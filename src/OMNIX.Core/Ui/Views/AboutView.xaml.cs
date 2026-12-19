@@ -67,7 +67,16 @@ namespace OMNIX.Core.Ui
         // System card: cached detection off the UI thread, short fa/en
         // text. Recent errors are NOT cached (they change as errors are
         // logged) and refresh independently without touching the card.
+        // VSTO/harness may have no SynchronizationContext: every async
+        // About operation runs through OfficeUi so continuations resume
+        // on the dispatcher (cross-thread TextBlock crash in CI).
         private async void LoadSystemCard()
+        {
+            try { await OfficeUi.RunAsync(Dispatcher, LoadSystemCardCore); }
+            catch (Exception ex) { Logger.Error("ui", "About system card failed", ex); }
+        }
+
+        private async Task LoadSystemCardCore()
         {
             bool fa = SettingsManager.Instance.Settings.UiLanguage == "fa";
             string key = SystemCardCache.KeyFor(fa ? "fa" : "en", Logger.HostName);
@@ -97,6 +106,12 @@ namespace OMNIX.Core.Ui
 
         private async void LoadRecentErrors(bool fa)
         {
+            try { await OfficeUi.RunAsync(Dispatcher, () => LoadRecentErrorsCore(fa)); }
+            catch (Exception ex) { Logger.Error("ui", "About recent errors failed", ex); }
+        }
+
+        private async Task LoadRecentErrorsCore(bool fa)
+        {
             try
             {
                 string errorText = await Task.Run(() =>
@@ -115,7 +130,7 @@ namespace OMNIX.Core.Ui
         private async void ExportDiagnostics(object sender, RoutedEventArgs e)
         {
             try { await OfficeUi.RunAsync(Dispatcher, ExportDiagnosticsCore); }
-            catch { DiagnosticsStatus.Text = Localization.Strings.T("S.DiagnosticsFailed"); DiagnosticsButton.IsEnabled = true; }
+            catch (Exception ex) { Logger.Error("ui", "Diagnostics export failed", ex); }
         }
 
         private async Task ExportDiagnosticsCore()
@@ -181,6 +196,12 @@ namespace OMNIX.Core.Ui
 
         private async void LoadLearningStatus()
         {
+            try { await OfficeUi.RunAsync(Dispatcher, LoadLearningStatusCore); }
+            catch (Exception ex) { Logger.Error("ui", "About LoadLearningStatus failed", ex); }
+        }
+
+        private async Task LoadLearningStatusCore()
+        {
             try
             {
                 string text = await Task.Run(() =>
@@ -196,6 +217,12 @@ namespace OMNIX.Core.Ui
         }
 
         private async void UpdateKnowledge(object sender, RoutedEventArgs e)
+        {
+            try { await OfficeUi.RunAsync(Dispatcher, () => UpdateKnowledgeCore(sender, e)); }
+            catch (Exception ex) { Logger.Error("ui", "About UpdateKnowledge failed", ex); }
+        }
+
+        private async Task UpdateKnowledgeCore(object sender, RoutedEventArgs e)
         {
             LearningUpdateButton.IsEnabled = false;
             LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Updating", Lang);
@@ -223,6 +250,12 @@ namespace OMNIX.Core.Ui
 
         private async void ShareRecipe(object sender, RoutedEventArgs e)
         {
+            try { await OfficeUi.RunAsync(Dispatcher, () => ShareRecipeCore(sender, e)); }
+            catch (Exception ex) { Logger.Error("ui", "About ShareRecipe failed", ex); }
+        }
+
+        private async Task ShareRecipeCore(object sender, RoutedEventArgs e)
+        {
             try
             {
                 string url = await Task.Run(() =>
@@ -240,6 +273,12 @@ namespace OMNIX.Core.Ui
         }
 
         private async void ExportRecipes(object sender, RoutedEventArgs e)
+        {
+            try { await OfficeUi.RunAsync(Dispatcher, () => ExportRecipesCore(sender, e)); }
+            catch (Exception ex) { Logger.Error("ui", "About ExportRecipes failed", ex); }
+        }
+
+        private async Task ExportRecipesCore(object sender, RoutedEventArgs e)
         {
             try
             {
