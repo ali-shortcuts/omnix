@@ -382,14 +382,14 @@ jobs:
           $cer = (Resolve-Path 'build\cert\OMNIX.cer').Path
           $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($cer)
           foreach ($storeName in @('TrustedPublisher','Root')) {
-            $store = New-Object System.Security.Cryptography.X509Certificates.X509Store($storeName, 'CurrentUser')
+            $store = New-Object System.Security.Cryptography.X509Certificates.X509Store($storeName, 'LocalMachine')
             try {
               $store.Open('ReadWrite')
               $store.Add($cert)
             } finally { $store.Close() }
-            $present = Get-ChildItem "Cert:\CurrentUser\$storeName" | Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' }
-            if (-not $present) { throw "Development certificate was not imported into CurrentUser\$storeName." }
-            Write-Host "Development publisher certificate pre-trusted in CurrentUser\$storeName by the smoke harness (ephemeral runner only)."
+            $present = Get-ChildItem "Cert:\LocalMachine\$storeName" | Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' }
+            if (-not $present) { throw "Development certificate was not imported into LocalMachine\$storeName." }
+            Write-Host "Development publisher certificate pre-trusted in LocalMachine\$storeName by the smoke harness (ephemeral runner only)."
           }
 
       # Simulated hosts: detection in installer.iss and
@@ -644,8 +644,8 @@ jobs:
           $settingsDir = Join-Path $env:LOCALAPPDATA 'OMNIX'
           Write-Host "Settings/logs directory still present after uninstall: $(Test-Path -LiteralPath $settingsDir) ($settingsDir)"
           foreach ($store in @('TrustedPublisher','Root')) {
-            $certPresent = [bool](Get-ChildItem "Cert:\CurrentUser\$store" -ErrorAction SilentlyContinue | Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' })
-            Write-Host "Development certificate still in CurrentUser\${store} after uninstall: $certPresent (harness cleanup removes it; product removal requires dev-cert-thumbprint.txt in {app})."
+            $certPresent = [bool](Get-ChildItem "Cert:\LocalMachine\$store" -ErrorAction SilentlyContinue | Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' })
+            Write-Host "Development certificate still in LocalMachine\${store} after uninstall: $certPresent (harness cleanup removes it; product removal requires dev-cert-thumbprint.txt in {app})."
           }
           if ($problems.Count -gt 0) {
             throw "Clean-removal assertions failed: $($problems -join '; ')"
@@ -707,12 +707,15 @@ jobs:
           }
           $thumb = '${{ steps.cert.outputs.thumbprint }}'
           if ($thumb) {
-            foreach ($store in @('TrustedPublisher','Root','My')) {
-              Get-ChildItem "Cert:\CurrentUser\$store" -ErrorAction SilentlyContinue |
+            foreach ($store in @('TrustedPublisher','Root')) {
+              Get-ChildItem "Cert:\LocalMachine\$store" -ErrorAction SilentlyContinue |
                 Where-Object { $_.Thumbprint -eq $thumb } |
                 ForEach-Object { Remove-Item -LiteralPath $_.PSPath -Force -ErrorAction SilentlyContinue }
             }
-            Write-Host 'Development test certificate removed from CurrentUser stores.'
+            Get-ChildItem "Cert:\CurrentUser\My" -ErrorAction SilentlyContinue |
+              Where-Object { $_.Thumbprint -eq $thumb } |
+              ForEach-Object { Remove-Item -LiteralPath $_.PSPath -Force -ErrorAction SilentlyContinue }
+            Write-Host 'Development test certificate removed from LocalMachine trust stores and CurrentUser My.'
           }
           try { Remove-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE" -ErrorAction Stop } catch {}
 
