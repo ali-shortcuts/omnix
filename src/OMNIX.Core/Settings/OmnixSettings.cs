@@ -43,7 +43,12 @@ namespace OMNIX.Core.Settings
         public string PreferredLocalProviderId { get; set; }
         public Dictionary<string, string> Models { get; set; }
         public Dictionary<string, List<string>> SavedModels { get; set; }
-        public int ExecutionStepDelayMs { get; set; }
+        private int _executionStepDelayMs;
+        public int ExecutionStepDelayMs
+        {
+            get { return _executionStepDelayMs; }
+            set { _executionStepDelayMs = value; }
+        }
         public bool ExecutionTeachingMode { get; set; }
         /// <summary>Vision override for the final-result screenshot check:
         /// Auto (known-model table + provider flags), Yes (model sees images),
@@ -85,12 +90,78 @@ namespace OMNIX.Core.Settings
             if (AgentRouter == null) AgentRouter = new CustomProviderConfig { Name = "Agent Router", BaseUrl = "https://agentrouter.org/v1", ApiType = "Anthropic", Model = "" };
             return AgentRouter;
         }
-        public int HistoryMaxMessages { get; set; }
-        public int HistoryMaxAgeDays { get; set; }
-        public int ContextMaxCells { get; set; }
-        public int ContextMaxChars { get; set; }
-        public int ContextMaxTokens { get; set; }
+        private int _historyMaxMessages;
+        private int _historyMaxAgeDays;
+        private int _contextMaxCells;
+        private int _contextMaxChars;
+        private int _contextMaxTokens;
+        public int HistoryMaxMessages
+        {
+            get { return _historyMaxMessages; }
+            set { _historyMaxMessages = value; }
+        }
+        public int HistoryMaxAgeDays
+        {
+            get { return _historyMaxAgeDays; }
+            set { _historyMaxAgeDays = value; }
+        }
+        public int ContextMaxCells
+        {
+            get { return _contextMaxCells; }
+            set { _contextMaxCells = value; }
+        }
+        public int ContextMaxChars
+        {
+            get { return _contextMaxChars; }
+            set { _contextMaxChars = value; }
+        }
+        public int ContextMaxTokens
+        {
+            get { return _contextMaxTokens; }
+            set { _contextMaxTokens = value; }
+        }
         public bool PreferLocalWhenAvailable { get; set; }
+
+        /// <summary>
+        /// Floors AND ceilings for every numeric limit. Only floors existed,
+        /// and they ran only during old-schema migration: a current-schema
+        /// settings file with HistoryMaxAgeDays=int.MaxValue made
+        /// DateTime.AddDays throw on every history load (history silently
+        /// empty), and ContextMaxChars=int.MaxValue disabled context caps.
+        /// Returns true when anything changed. Safe on null collections.
+        /// </summary>
+        public bool ClampLimits()
+        {
+            bool changed = false;
+            changed |= Clamp(ref _historyMaxMessages, 500, 10, 10000);
+            changed |= Clamp(ref _historyMaxAgeDays, 30, 1, 3650);
+            changed |= Clamp(ref _contextMaxCells, 2000, 10, 50000);
+            changed |= Clamp(ref _contextMaxChars, 6000, 500, 128 * 1024);
+            changed |= Clamp(ref _contextMaxTokens, 3000, 100, 128 * 1024);
+            changed |= Clamp(ref _executionStepDelayMs, 800, 0, 5000);
+            if (SavedModels != null)
+            {
+                foreach (var kv in SavedModels)
+                {
+                    if (kv.Value != null && kv.Value.Count > 500)
+                    {
+                        kv.Value.RemoveRange(500, kv.Value.Count - 500);
+                        changed = true;
+                    }
+                }
+            }
+            return changed;
+        }
+
+        private static bool Clamp(ref int value, int fallback, int min, int max)
+        {
+            int clamped = value <= 0 && min > 0 ? fallback
+                : value < min ? min
+                : value > max ? max : value;
+            if (clamped == value) return false;
+            value = clamped;
+            return true;
+        }
 
         public static OmnixSettings CreateDefaults()
         {

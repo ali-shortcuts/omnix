@@ -312,7 +312,11 @@ namespace OMNIX.Core.Ui
         {
             var operation = _providerOperation;
             _providerOperation = null;
-            if (operation != null) operation.Cancel();
+            if (operation != null)
+            {
+                try { operation.Cancel(); }
+                catch (ObjectDisposedException) { /* already ended */ }
+            }
             SetProviderOperationBusy(false);
         }
 
@@ -326,6 +330,7 @@ namespace OMNIX.Core.Ui
 
         private void EndProviderOperation(CancellationTokenSource operation)
         {
+            if (operation == null) return;
             if (ReferenceEquals(_providerOperation, operation))
             {
                 _providerOperation = null;
@@ -363,11 +368,11 @@ namespace OMNIX.Core.Ui
                     return;
                 }
 
-                Process.Start(new ProcessStartInfo
+                using (Process.Start(new ProcessStartInfo
                 {
                     FileName = uri.AbsoluteUri,
                     UseShellExecute = true
-                });
+                })) { /* disposing the handle does not kill the browser */ }
                 Logger.Gateway("Opened verified official " + purpose + " for provider=" + providerId + " host=" + uri.Host);
             }
             catch (Exception ex)
@@ -399,7 +404,11 @@ namespace OMNIX.Core.Ui
             {
                 // Diagnostics must not reconfigure the adapter used by an active Office chat.
                 var adapter = new ProviderRegistry().Get(info.Id);
-                if (adapter == null) return;
+                if (adapter == null)
+                {
+                    TestResultText.Text = Localization.Strings.T("S.Settings.NoCatalog");
+                    return;
+                }
                 adapter.Configure(gateway.Router.BuildCredentials(info.Id));
                 var models = await adapter.ListModelsAsync(operation.Token);
                 if (!ReferenceEquals(_providerOperation, operation)) return;
@@ -465,7 +474,11 @@ namespace OMNIX.Core.Ui
             try
             {
                 var adapter = new ProviderRegistry().Get(info.Id);
-                if (adapter == null) return;
+                if (adapter == null)
+                {
+                    TestResultText.Text = Localization.Strings.T("S.Settings.NoCatalog");
+                    return;
+                }
                 var credentials = gateway.Router.BuildCredentials(info.Id);
                 var result = await ProviderDiagnostics.TestConnectionOnlyAsync(adapter, credentials, operation.Token);
                 if (!ReferenceEquals(_providerOperation, operation)) return;
@@ -550,6 +563,17 @@ namespace OMNIX.Core.Ui
                     TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.Danger");
                 }
             }
+            catch (Exception ex)
+            {
+                // Without this, a non-cancellation failure left the status
+                // stuck on "Testing…" with only a log line to show for it.
+                Logger.Error("ui", "Model test failed", ex);
+                if (ReferenceEquals(_providerOperation, operation))
+                {
+                    TestResultText.Text = ErrorPresenter.Format(ex);
+                    TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.Danger");
+                }
+            }
             finally
             {
                 EndProviderOperation(operation);
@@ -600,6 +624,8 @@ namespace OMNIX.Core.Ui
                     candidates,
                     (result, completed, total) =>
                     {
+                        if (result == null || string.IsNullOrEmpty(result.ModelId)) return;
+                        if (Dispatcher.HasShutdownStarted) return;
                         Dispatcher.BeginInvoke(new Action(() =>
                         {
                             if (!ReferenceEquals(_providerOperation, operation)) return;
@@ -621,6 +647,16 @@ namespace OMNIX.Core.Ui
                 TestResultText.SetResourceReference(TextBlock.ForegroundProperty,
                     working > 0 ? "B.Success" : textOnly > 0 ? "B.ForegroundDim" : "B.Danger");
                 RefreshModelOptions(EffectiveModelId);
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException))
+            {
+                Logger.Error("ui", "Model verification failed", ex);
+                if (ReferenceEquals(_providerOperation, operation))
+                {
+                    TestResultText.Text = ErrorPresenter.Format(ex);
+                    TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.Danger");
+                    WorkingModelsOnlyCheck.Visibility = _modelVerification.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                }
             }
             catch (OperationCanceledException)
             {
@@ -687,7 +723,7 @@ namespace OMNIX.Core.Ui
             int textOnly = ordered.Count(x => x.State == ModelVerificationState.TextOnly);
             ModelVerificationText.Text = string.Format(Localization.Strings.T("S.Settings.VerificationSummary"), completed, total, working, textOnly);
             VerifiedModelsPanel.Children.Clear();
-            foreach (var result in ordered.Where(x => WorkingModelsOnlyCheck.IsChecked != true || x.Working).Where(x => string.IsNullOrWhiteSpace(VerifiedModelSearch.Text) || x.ModelId.IndexOf(VerifiedModelSearch.Text.Trim(), StringComparison.OrdinalIgnoreCase) >= 0).Take(100))
+            foreach (var result in ordered.Where(x => WorkingModelsOnlyCheck.IsChecked != true || x.Working).Where(x => !string.IsNullOrEmpty(x.ModelId) && (string.IsNullOrWhiteSpace(VerifiedModelSearch.Text) || x.ModelId.IndexOf(VerifiedModelSearch.Text.Trim(), StringComparison.OrdinalIgnoreCase) >= 0)).Take(100))
             {
                 var captured = result;
                 bool selectable = result.Working || result.State == ModelVerificationState.TextOnly;
@@ -725,6 +761,8 @@ namespace OMNIX.Core.Ui
 
         private void RememberModel(string model, bool keep)
         {
+            if (string.IsNullOrEmpty(_displayedProviderId) ||
+                string.IsNullOrEmpty(model)) return;
             var settings = SettingsManager.Instance.Settings;
             if (settings.SavedModels == null) settings.SavedModels = new Dictionary<string, List<string>>();
             List<string> models;
@@ -745,11 +783,16 @@ namespace OMNIX.Core.Ui
         {
             var gateway = Gateway;
             if (gateway == null) return;
+            if (!ProbeButton.IsEnabled) return; // queued double-click
             ProbeButton.IsEnabled = false;
             LocalStatusText.Text = Localization.Strings.T("S.Settings.ProbingLocal");
-            try { await gateway.ProbeLocalAsync(); } catch { }
-            UpdateLocalStatusText();
-            ProbeButton.IsEnabled = true;
+            try
+            {
+                try { await gateway.ProbeLocalAsync(); }
+                catch (Exception ex) { Logger.Error("ui", "Local provider probe failed", ex); }
+                UpdateLocalStatusText();
+            }
+            finally { ProbeButton.IsEnabled = true; }
         }
 
         private void OnLanguageChanged(object sender, SelectionChangedEventArgs e)
@@ -771,6 +814,7 @@ namespace OMNIX.Core.Ui
             if (_loading) return;
             var item = ThemeCombo.SelectedItem as ComboBoxItem;
             if (item == null) return;
+            if (ThemeCombo.SelectedIndex < 0) return;
             var settings = SettingsManager.Instance.Settings;
             settings.Theme = (ThemeMode)ThemeCombo.SelectedIndex;
             SettingsManager.Instance.Save();
@@ -834,6 +878,7 @@ namespace OMNIX.Core.Ui
             }
 
             if (_displayedProviderId == "cloudflare") settings.CloudflareAccountId = CloudflareAccountBox.Text.Trim();
+            if (settings.Models == null) settings.Models = new Dictionary<string, string>();
             settings.Models[_displayedProviderId] = EffectiveModelId;
             string key = ApiKeyBox.Password;
             if (!string.IsNullOrWhiteSpace(key))

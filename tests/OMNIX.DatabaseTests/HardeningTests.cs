@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using OMNIX.Core.Diagnostics;
 using OMNIX.Core.Logging;
+using OMNIX.Core.Ui;
 
 // Area-A hardening tests: installer compatibility gate (C# mirror of
 // installer/runtime-policy.iss CompatGateDecision), diagnostic-export
@@ -33,6 +34,8 @@ internal static class HardeningTests
         ExportRedactionTests();
         LogWriterTests();
         DispatcherPolicyTests();
+        SystemCardCacheHardeningTests();
+        BackgroundObserverTests();
     }
 
     private static void CompatGateTests()
@@ -300,5 +303,203 @@ internal static class HardeningTests
             new InvalidOperationException("one too many"), now.AddSeconds(2)),
             "dispatcher: flood over budget not handled");
         DispatcherExceptionPolicy.Reset();
+    }
+
+    // Area B (thread affinity / error handling): the About system-card
+    // cache must survive hostile loaders, and fire-and-forget background
+    // work must never fault its observer.
+    private static void SystemCardCacheHardeningTests()
+    {
+        string key = SystemCardCache.KeyFor("en", "Excel");
+        string[] hit;
+
+        // Loader returning a null task: faults, nothing cached, retry works.
+        {
+            var cache = new SystemCardCache();
+            int calls = 0;
+            Func<System.Threading.Tasks.Task<string[]>> loader = () =>
+            {
+                calls++;
+                if (calls == 1) return null;
+                return System.Threading.Tasks.Task.FromResult(new[] { "card", "" });
+            };
+            bool threw = false;
+            try { cache.GetOrLoadAsync(key, loader).GetAwaiter().GetResult(); }
+            catch (InvalidOperationException) { threw = true; }
+            Check(threw, "cache-hardening: null-task loader faults");
+            Check(!cache.TryGet(key, out hit),
+                "cache-hardening: null-task failure not cached");
+            Eq("card", cache.GetOrLoadAsync(key, loader).GetAwaiter().GetResult()[0],
+                "cache-hardening: retry after null task succeeds");
+        }
+
+        // Malformed result (short array): returned but never cached.
+        {
+            var cache = new SystemCardCache();
+            int calls = 0;
+            Func<System.Threading.Tasks.Task<string[]>> loader = () =>
+            {
+                calls++;
+                return System.Threading.Tasks.Task.FromResult(
+                    calls == 1 ? new[] { "only-one" } : new[] { "card", "hints" });
+            };
+            Eq(1, cache.GetOrLoadAsync(key, loader).GetAwaiter().GetResult().Length,
+                "cache-hardening: malformed result returned to waiter");
+            Check(!cache.TryGet(key, out hit),
+                "cache-hardening: malformed result not cached");
+            Eq("hints", cache.GetOrLoadAsync(key, loader).GetAwaiter().GetResult()[1],
+                "cache-hardening: malformed result retries detection");
+            Check(cache.TryGet(key, out hit),
+                "cache-hardening: well-formed retry cached");
+        }
+
+        // Null key normalizes instead of poisoning the entry.
+        {
+            var cache = new SystemCardCache();
+            cache.GetOrLoadAsync(null, () =>
+                System.Threading.Tasks.Task.FromResult(new[] { "card", "" }))
+                .GetAwaiter().GetResult();
+            Check(cache.TryGet(null, out hit) && hit[0] == "card",
+                "cache-hardening: null key round-trips");
+            Check(cache.TryGet("", out hit),
+                "cache-hardening: null key normalized to empty");
+        }
+
+        // Loader re-entering the cache (same key) must not deadlock or
+        // recurse: it receives the pending task, and returning it faults
+        // cleanly instead of self-awaiting forever.
+        {
+            var cache = new SystemCardCache();
+            Func<System.Threading.Tasks.Task<string[]>> reentrant = null;
+            reentrant = () => cache.GetOrLoadAsync(key, reentrant);
+            bool threw = false;
+            try { cache.GetOrLoadAsync(key, reentrant).GetAwaiter().GetResult(); }
+            catch (InvalidOperationException) { threw = true; }
+            Check(threw, "cache-hardening: re-entrant loader faults, no deadlock");
+            Check(!cache.TryGet(key, out hit),
+                "cache-hardening: re-entrant failure not cached");
+        }
+
+        // Loader that reads/invalidates the cache while running: invoked
+        // outside the lock, so no stall; invalidate wins, result uncached.
+        {
+            var cache = new SystemCardCache();
+            var result = cache.GetOrLoadAsync(key, () =>
+            {
+                string[] ignored;
+                cache.TryGet(key, out ignored);
+                cache.Invalidate();
+                return System.Threading.Tasks.Task.FromResult(new[] { "card", "" });
+            }).GetAwaiter().GetResult();
+            Eq("card", result[0], "cache-hardening: loader may re-enter cache reads");
+            Check(!cache.TryGet(key, out hit),
+                "cache-hardening: invalidate during load prevents caching");
+        }
+
+        // Superseded load: a slow load for key A finishing after key B
+        // must not evict B's entry.
+        {
+            var cache = new SystemCardCache();
+            string keyB = SystemCardCache.KeyFor("fa", "Excel");
+            var gate = new System.Threading.Tasks.TaskCompletionSource<string[]>();
+            var slowA = cache.GetOrLoadAsync(key, () => gate.Task);
+            cache.GetOrLoadAsync(keyB, () =>
+                System.Threading.Tasks.Task.FromResult(new[] { "fa-card", "" }))
+                .GetAwaiter().GetResult();
+            gate.SetResult(new[] { "en-card", "" });
+            Eq("en-card", slowA.GetAwaiter().GetResult()[0],
+                "cache-hardening: superseded waiter still gets its result");
+            Check(cache.TryGet(keyB, out hit) && hit[0] == "fa-card",
+                "cache-hardening: newer entry survives superseded completion");
+            Check(!cache.TryGet(key, out hit),
+                "cache-hardening: superseded result not cached");
+        }
+
+        // Concurrent waiters share one failure; failure is not cached.
+        {
+            var cache = new SystemCardCache();
+            var gate = new System.Threading.Tasks.TaskCompletionSource<string[]>();
+            int loads = 0;
+            Func<System.Threading.Tasks.Task<string[]>> loader =
+                () => { loads++; return gate.Task; };
+            var a = cache.GetOrLoadAsync(key, loader);
+            var b = cache.GetOrLoadAsync(key, loader);
+            gate.SetException(new InvalidOperationException("detect failed"));
+            int faults = 0;
+            try { a.GetAwaiter().GetResult(); } catch (InvalidOperationException) { faults++; }
+            try { b.GetAwaiter().GetResult(); } catch (InvalidOperationException) { faults++; }
+            Eq(2, faults, "cache-hardening: both waiters observe shared failure");
+            Eq(1, loads, "cache-hardening: shared failure loaded once");
+            Check(!cache.TryGet(key, out hit),
+                "cache-hardening: shared failure not cached");
+        }
+    }
+
+    private static void BackgroundObserverTests()
+    {
+        // Null task: no-op, completes, no error callback.
+        {
+            int errors = 0;
+            BackgroundTaskObserver.Observe(null, "probe",
+                (op, ex) => errors++).GetAwaiter().GetResult();
+            Eq(0, errors, "observer: null task is a no-op");
+        }
+
+        // Faulted task: reported once with its operation, observer completes.
+        {
+            string seenOp = null;
+            Exception seenEx = null;
+            var faulted = System.Threading.Tasks.Task.Run(() =>
+            {
+                throw new InvalidOperationException("probe down");
+            });
+            BackgroundTaskObserver.Observe(faulted, "local probe",
+                (op, ex) => { seenOp = op; seenEx = ex; })
+                .GetAwaiter().GetResult();
+            Eq("local probe", seenOp, "observer: fault reports operation");
+            Check(seenEx is InvalidOperationException,
+                "observer: fault reports exception");
+        }
+
+        // Cancelled task: not an error.
+        {
+            int errors = 0;
+            var cts = new System.Threading.CancellationTokenSource();
+            cts.Cancel();
+            var cancelled = System.Threading.Tasks.Task.Run(() =>
+            {
+                cts.Token.ThrowIfCancellationRequested();
+            }, cts.Token);
+            BackgroundTaskObserver.Observe(cancelled, "probe",
+                (op, ex) => errors++).GetAwaiter().GetResult();
+            Eq(0, errors, "observer: cancellation is not an error");
+            cts.Dispose();
+        }
+
+        // Throwing error callback cannot fault the observer.
+        {
+            var faulted = System.Threading.Tasks.Task.Run(() =>
+            {
+                throw new InvalidOperationException("probe down");
+            });
+            bool completed = true;
+            try
+            {
+                BackgroundTaskObserver.Observe(faulted, "probe",
+                    (op, ex) => { throw new InvalidOperationException("logger down"); })
+                    .GetAwaiter().GetResult();
+            }
+            catch { completed = false; }
+            Check(completed, "observer: throwing callback still completes");
+        }
+
+        // Successful task: no error callback.
+        {
+            int errors = 0;
+            BackgroundTaskObserver.Observe(
+                System.Threading.Tasks.Task.FromResult(0), "probe",
+                (op, ex) => errors++).GetAwaiter().GetResult();
+            Eq(0, errors, "observer: success stays silent");
+        }
     }
 }

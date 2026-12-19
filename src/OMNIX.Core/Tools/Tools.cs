@@ -200,7 +200,6 @@ namespace OMNIX.Core.Tools
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         public int Rejections { get; private set; }
-        public string[] LoadedIds { get { return _loaded.ToArray(); } }
 
         public void Reset() { _loaded.Clear(); Rejections = 0; }
 
@@ -262,8 +261,8 @@ namespace OMNIX.Core.Tools
     {
         public const int MaxGateRejections = 2;
         public const int LongRewriteChars = 400;
-        /// <summary>Same render cap as SkillSelector.DefaultMaxChars.</summary>
-        public const int MaxSliceChars = 2600;
+        /// <summary>Slice render cap (single source: SkillSelector).</summary>
+        public const int MaxSliceChars = Agent.SkillSelector.DefaultMaxChars;
 
         private static readonly HashSet<string> BuilderCapabilities =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -282,15 +281,18 @@ namespace OMNIX.Core.Tools
         private static readonly string[][] Aliases =
         {
             new[] { "تانگ", "طلا", "خوراکه", "دواخانه", "زرگری", "دکان", "قرض",
-                    "fuel", "petrol", "diesel", "gold", "grocery", "khoraka",
-                    "pharmacy", "mobile shop", "restaurant", "afghan",
-                    "fuel_station", "gold_shop" },
+                    "فاکتور", "fuel", "petrol", "diesel", "gold", "grocery",
+                    "khoraka", "pharmacy", "mobile shop", "restaurant",
+                    "afghan", "fuel_station", "gold_shop" },
             new[] { "formula", "فرمول" },
-            new[] { "powerpoint", "deck", "slide", "presentation", "سلاید", "ارائه" },
-            new[] { "word", "letter", "document", "contract", "نامه", "سند", "قرارداد" },
+            new[] { "powerpoint", "deck", "slide", "presentation", "سلاید",
+                    "اسلاید", "ارائه", "پاورپوینت" },
+            new[] { "word", "letter", "document", "contract", "paragraph",
+                    "نامه", "سند", "اسناد", "قرارداد", "پاراگراف", "متن", "ورد" },
             new[] { "database", "دیتابیس", "records", "school", "مکتب",
-                    "clinic", "کلینیک", "payroll", "معاش", "attendance", "حاضری",
-                    "excel", "table", "جدول" },
+                    "clinic", "کلینیک", "payroll", "معاش", "attendance",
+                    "حاضری", "excel", "اکسل", "table", "جدول", "chart",
+                    "نمودار", "pivot", "پیوت" },
         };
         private static readonly string[] AliasSkillIds =
         {
@@ -307,10 +309,10 @@ namespace OMNIX.Core.Tools
                 case ToolNames.InsertSlide:
                     return true;
                 case ToolNames.RewriteSelectedText:
-                    return ArgumentText(argumentsJson, "text").Length > LongRewriteChars;
+                    return ToolArguments.Parse(argumentsJson).Get("text", "").Length > LongRewriteChars;
                 case ToolNames.ExecuteOfficeCapability:
                     return BuilderCapabilities.Contains(
-                        ArgumentText(argumentsJson, "capability").Trim());
+                        ToolArguments.Parse(argumentsJson).Get("capability", "").Trim());
                 default:
                     return false;
             }
@@ -325,9 +327,9 @@ namespace OMNIX.Core.Tools
             if (packs == null || packs.Count == 0) return null;
             if (!RequiresSkill(toolName, argumentsJson)) return null;
 
-            string capability = ArgumentText(argumentsJson, "capability").Trim();
+            string capability = ToolArguments.Parse(argumentsJson).Get("capability", "").Trim();
             bool afghan = IsAfghanDomain(packs, host, requestText) ||
-                          AfghanTemplates.Contains(ArgumentText(argumentsJson, "template").Trim());
+                          AfghanTemplates.Contains(ToolArguments.Parse(argumentsJson).Get("template", "").Trim());
 
             string preferred;
             string[] acceptable;
@@ -398,9 +400,13 @@ namespace OMNIX.Core.Tools
                 .Any(s => s.Pack.Id == "afghan-business");
         }
 
-        /// <summary>Primary pack of a selection: in Excel an Afghan-domain
+        /// <summary>Primary pack of a selection. In Excel an Afghan-domain
         /// pack outranks the generic host pack (it carries the Dari
-        /// lexicon + build examples); elsewhere selector order wins.</summary>
+        /// lexicon + build examples, and every Excel gate accepts it).
+        /// In Word/PowerPoint the host pack must win over the Any-host
+        /// afghan-business pack: insert_slide/long-rewrite gates accept
+        /// only the host skill, so auto-loading afghan-business for e.g.
+        /// "اسلاید فروش" or "نامه قرض" left the first build rejected.</summary>
         public static Agent.SkillPack Primary(
             IList<Agent.SkillPack> selected, Agent.SkillHost host)
         {
@@ -409,6 +415,11 @@ namespace OMNIX.Core.Tools
             {
                 var afghan = selected.FirstOrDefault(p => p.Id == "afghan-business");
                 if (afghan != null) return afghan;
+            }
+            else
+            {
+                var hostPack = selected.FirstOrDefault(p => p.Host == host);
+                if (hostPack != null) return hostPack;
             }
             return selected[0];
         }
@@ -437,10 +448,11 @@ namespace OMNIX.Core.Tools
                 string.Equals(p.Id, normalizedId, StringComparison.OrdinalIgnoreCase));
             if (byId != null) return byId;
 
-            string lowered = q.ToLowerInvariant();
+            string lowered = Agent.SkillSelector.NormalizeText(q);
             for (int i = 0; i < Aliases.Length; i++)
             {
-                if (!Aliases[i].Any(a => lowered.Contains(a))) continue;
+                if (!Aliases[i].Any(a =>
+                        Agent.SkillSelector.TriggerMatches(a, lowered))) continue;
                 var aliased = compatible.FirstOrDefault(p => p.Id == AliasSkillIds[i]);
                 if (aliased != null) return aliased;
             }
@@ -454,7 +466,8 @@ namespace OMNIX.Core.Tools
                 foreach (string trigger in pack.Triggers)
                 {
                     if (Agent.SkillSelector.TriggerMatches(trigger, lowered) ||
-                        (lowered.Length >= 3 && trigger.ToLowerInvariant().Contains(lowered)))
+                        (lowered.Length >= 3 &&
+                         Agent.SkillSelector.NormalizeText(trigger).Contains(lowered)))
                         score = Math.Max(score, trigger.Length);
                 }
                 if (pack.TaskTypes.Any(t => string.Equals(t, q, StringComparison.OrdinalIgnoreCase)))
@@ -620,53 +633,34 @@ namespace OMNIX.Core.Tools
         private static List<string> DomainKeywords(string query)
         {
             var keywords = new List<string>();
-            string q = (query ?? "").Trim().ToLowerInvariant();
+            string q = Agent.SkillSelector.NormalizeText((query ?? "").Trim());
             if (q.Length == 0) return keywords;
             foreach (string token in q.Split(new[] { ' ', ',', '،', '/', '-' },
                          StringSplitOptions.RemoveEmptyEntries))
                 if (token.Length >= 2 && !keywords.Contains(token)) keywords.Add(token);
 
             // Expand a domain term to its lexicon so the slice keeps the
-            // lines that govern that domain.
-            string[][] expansions =
+            // lines that govern that domain. One row per domain: match
+            // terms first, then the extra lexicon words they pull in.
+            string[][] domains =
             {
-                new[] { "تانگ", "تیل", "fuel", "petrol", "diesel" },
-                new[] { "طلا", "gold", "زرگری" },
-                new[] { "خوراکه", "grocery", "khoraka" },
-                new[] { "دواخانه", "pharmacy" },
+                new[] { "تانگ", "تیل", "fuel", "petrol", "diesel",
+                        "پترول", "دیزل", "گاز" },
+                new[] { "طلا", "gold", "زرگری", "اجرت", "عیار", "مثقال", "گرام" },
+                new[] { "خوراکه", "grocery", "khoraka", "کیلو", "سیر", "کارتن" },
+                new[] { "دواخانه", "pharmacy", "دوا" },
                 new[] { "موبایل", "mobile" },
                 new[] { "رستورانت", "restaurant", "هوتل" },
                 new[] { "مکتب", "school" },
                 new[] { "کلینیک", "clinic" },
             };
-            string[][] lexicon =
-            {
-                new[] { "تانگ", "پترول", "دیزل", "گاز", "fuel" },
-                new[] { "طلا", "زرگری", "اجرت", "عیار", "مثقال", "گرام", "gold" },
-                new[] { "خوراکه", "کیلو", "سیر", "کارتن", "grocery" },
-                new[] { "دواخانه", "دوا", "pharmacy" },
-                new[] { "موبایل", "mobile" },
-                new[] { "رستورانت", "هوتل", "restaurant" },
-                new[] { "مکتب", "school" },
-                new[] { "کلینیک", "clinic" },
-            };
-            for (int i = 0; i < expansions.Length; i++)
-                if (expansions[i].Any(k => q.Contains(k)))
-                    foreach (string word in lexicon[i])
+            foreach (string[] domain in domains)
+                if (domain.Any(k => q.Contains(k)))
+                    foreach (string word in domain)
                         if (!keywords.Contains(word)) keywords.Add(word);
             return keywords;
         }
 
-        private static string ArgumentText(string argumentsJson, string key)
-        {
-            try
-            {
-                var obj = JObject.Parse(argumentsJson ?? "{}");
-                var token = obj[key];
-                return token == null ? "" : token.ToString();
-            }
-            catch { return ""; }
-        }
     }
 
     public sealed class ToolCall

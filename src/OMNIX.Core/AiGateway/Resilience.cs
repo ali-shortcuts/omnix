@@ -96,33 +96,4 @@ namespace OMNIX.Core.AiGateway
         }
     }
 
-    /// <summary>
-    /// Compatibility helper retained for older callers. New gateway routing uses
-    /// ProviderHealthTracker so failure streaks are isolated per provider.
-    /// </summary>
-    public sealed class FailoverPolicy
-    {
-        private int _consecutiveFailures;
-        private readonly int _threshold;
-
-        public FailoverPolicy(int threshold = 3)
-        {
-            _threshold = threshold;
-        }
-
-        public void RecordSuccess()
-        {
-            _consecutiveFailures = 0;
-        }
-
-        public void RecordFailure()
-        {
-            _consecutiveFailures++;
-        }
-
-        public bool ShouldSuggestFailover
-        {
-            get { return _consecutiveFailures >= _threshold; }
-        }
-    }
 }

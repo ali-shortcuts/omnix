@@ -146,7 +146,8 @@ namespace OMNIX.Core.Storage
                     throw new InvalidDataException("Decrypted history payload exceeded the 8 MB safety limit.");
 
                 string json = Encoding.UTF8.GetString(plain);
-                return JsonConvert.DeserializeObject<List<ChatTurn>>(json) ?? new List<ChatTurn>();
+                return JsonConvert.DeserializeObject<List<ChatTurn>>(json,
+                    new JsonSerializerSettings { MaxDepth = 16 }) ?? new List<ChatTurn>();
             }
             finally
             {
@@ -166,7 +167,8 @@ namespace OMNIX.Core.Storage
             try
             {
                 string json = Encoding.UTF8.GetString(encoded);
-                return JsonConvert.DeserializeObject<List<ChatTurn>>(json) ?? new List<ChatTurn>();
+                return JsonConvert.DeserializeObject<List<ChatTurn>>(json,
+                    new JsonSerializerSettings { MaxDepth = 16 }) ?? new List<ChatTurn>();
             }
             finally
             {
@@ -267,9 +269,12 @@ namespace OMNIX.Core.Storage
         {
             var list = source != null ? source.Where(t => t != null).ToList() : new List<ChatTurn>();
             var settings = SettingsManager.Instance.Settings;
-            DateTime cutoff = DateTime.UtcNow.AddDays(-Math.Max(1, settings.HistoryMaxAgeDays));
+            // Defensive ceilings at the use site too: AddDays(int.MaxValue)
+            // throws, which used to make every history load return empty.
+            int ageDays = Math.Max(1, Math.Min(3650, settings.HistoryMaxAgeDays));
+            DateTime cutoff = DateTime.UtcNow.AddDays(-ageDays);
             var trimmed = list.Where(t => t.TimestampUtc >= cutoff).ToList();
-            int max = Math.Max(10, settings.HistoryMaxMessages);
+            int max = Math.Max(10, Math.Min(10000, settings.HistoryMaxMessages));
             if (trimmed.Count > max)
                 trimmed = trimmed.Skip(trimmed.Count - max).ToList();
             return ApplyTextBudget(trimmed);
@@ -291,7 +296,10 @@ namespace OMNIX.Core.Storage
                 {
                     Role = turn.Role,
                     Text = text,
-                    Images = turn.Images,
+                    // Metadata only, capped: image bytes are request-scoped
+                    // and a legacy/hand-edited file must not resurrect them
+                    // (or an unbounded attachment list) into memory.
+                    Images = CloneImageMetadata(turn.Images),
                     TimestampUtc = turn.TimestampUtc
                 });
                 remaining -= text != null ? text.Length : 0;
@@ -301,29 +309,33 @@ namespace OMNIX.Core.Storage
             return newestFirst;
         }
 
+        private const int MaxImageMetadataPerTurn = 8;
+
+        private static List<ImageAttachment> CloneImageMetadata(List<ImageAttachment> images)
+        {
+            if (images == null || images.Count == 0) return null;
+            return images
+                .Where(i => i != null)
+                .Take(MaxImageMetadataPerTurn)
+                .Select(i => new ImageAttachment
+                {
+                    FileName = SafeLabel(i.FileName, 160),
+                    SourceLabel = SafeLabel(i.SourceLabel, 80),
+                    PngBytes = null
+                })
+                .ToList();
+        }
+
         private static ChatTurn CloneForPersistence(ChatTurn turn)
         {
-            var clone = new ChatTurn
+            return new ChatTurn
             {
                 Role = turn.Role,
                 Text = turn.Text,
-                TimestampUtc = turn.TimestampUtc
+                TimestampUtc = turn.TimestampUtc,
+                // Retain descriptive metadata only. No image bytes persisted.
+                Images = CloneImageMetadata(turn.Images)
             };
-
-            // Retain descriptive metadata only. No image bytes are persisted.
-            if (turn.Images != null && turn.Images.Count > 0)
-            {
-                clone.Images = turn.Images
-                    .Where(i => i != null)
-                    .Select(i => new ImageAttachment
-                    {
-                        FileName = SafeLabel(i.FileName, 160),
-                        SourceLabel = SafeLabel(i.SourceLabel, 80),
-                        PngBytes = null
-                    })
-                    .ToList();
-            }
-            return clone;
         }
 
         private static string TruncatePreservingEnds(string value, int maxChars)
@@ -336,13 +348,21 @@ namespace OMNIX.Core.Storage
             int available = maxChars - TruncatedMarker.Length;
             int head = available / 2;
             int tail = available - head;
-            return value.Substring(0, head) + TruncatedMarker + value.Substring(value.Length - tail, tail);
+            if (head > 0 && char.IsHighSurrogate(value[head - 1])) head--;
+            int tailStart = value.Length - tail;
+            if (tailStart > 0 && tailStart < value.Length && char.IsLowSurrogate(value[tailStart]))
+                tailStart++;
+            return value.Substring(0, head) + TruncatedMarker +
+                   value.Substring(tailStart, value.Length - tailStart);
         }
 
         private static string SafeLabel(string value, int max)
         {
             value = value ?? string.Empty;
-            return value.Length <= max ? value : value.Substring(0, max);
+            if (value.Length <= max) return value;
+            int cut = max;
+            if (cut > 0 && char.IsHighSurrogate(value[cut - 1])) cut--;
+            return value.Substring(0, cut);
         }
 
         private static bool StartsWith(byte[] blob, byte[] prefix)

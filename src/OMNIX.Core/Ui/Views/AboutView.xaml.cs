@@ -59,9 +59,18 @@ namespace OMNIX.Core.Ui
 
         private void ApplySystemCard(string[] result)
         {
-            SystemCardText.Text = result[0];
-            SystemHintsText.Text = result[1];
-            SystemHintsText.Visibility = result[1].Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            // Malformed detection output degrades to the failure text
+            // instead of faulting the async-void load wrapper.
+            if (result == null || result.Length < 2)
+            {
+                bool fa = SettingsManager.Instance.Settings.UiLanguage == "fa";
+                SystemCardText.Text = fa ? "شناسایی سیستم ناموفق بود" : "System detection failed";
+                SystemHintsText.Visibility = Visibility.Collapsed;
+                return;
+            }
+            SystemCardText.Text = result[0] ?? "";
+            SystemHintsText.Text = result[1] ?? "";
+            SystemHintsText.Visibility = string.IsNullOrEmpty(result[1]) ? Visibility.Collapsed : Visibility.Visible;
         }
 
         // System card: cached detection off the UI thread, short fa/en
@@ -98,8 +107,9 @@ namespace OMNIX.Core.Ui
                 if (SystemCardCache.KeyFor(nowFa ? "fa" : "en", Logger.HostName) == key)
                     ApplySystemCard(result);
             }
-            catch
+            catch (Exception ex)
             {
+                Logger.Error("ui", "System card detection failed", ex);
                 SystemCardText.Text = fa ? "شناسایی سیستم ناموفق بود" : "System detection failed";
             }
         }
@@ -124,7 +134,7 @@ namespace OMNIX.Core.Ui
                 bool nowFa = SettingsManager.Instance.Settings.UiLanguage == "fa";
                 if (nowFa == fa) RecentErrorsText.Text = errorText;
             }
-            catch { }
+            catch (Exception ex) { Logger.Error("ui", "Recent errors load failed", ex); }
         }
 
         private async void ExportDiagnostics(object sender, RoutedEventArgs e)
@@ -135,15 +145,21 @@ namespace OMNIX.Core.Ui
 
         private async Task ExportDiagnosticsCore()
         {
+            if (!DiagnosticsButton.IsEnabled) return; // queued double-click
+            // Disable before the modal dialog: its nested message pump
+            // could otherwise run a queued second click into a 2nd dialog.
+            DiagnosticsButton.IsEnabled = false;
             bool fa = SettingsManager.Instance.Settings.UiLanguage == "fa";
             var dialog = new Microsoft.Win32.SaveFileDialog {
                 Filter = "Diagnostic report (*.json)|*.json", DefaultExt = ".json", AddExtension = true,
                 FileName = "OMNIX-diagnostics-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json"
             };
-            if (dialog.ShowDialog() != true) return;
+            bool? picked;
+            try { picked = dialog.ShowDialog(); }
+            catch { DiagnosticsButton.IsEnabled = true; throw; }
+            if (picked != true) { DiagnosticsButton.IsEnabled = true; return; }
             if (PathPolicy.ValidateUserPickedExportPath(dialog.FileName, ".json") != null)
-            { DiagnosticsStatus.Text = Localization.Strings.T("S.Security.ExportPathInvalid"); return; }
-            DiagnosticsButton.IsEnabled = false;
+            { DiagnosticsStatus.Text = Localization.Strings.T("S.Security.ExportPathInvalid"); DiagnosticsButton.IsEnabled = true; return; }
             DiagnosticsStatus.Text = fa ? "در حال ساخت گزارش…" : "Preparing report…";
             try
             {
@@ -213,7 +229,11 @@ namespace OMNIX.Core.Ui
                 });
                 LearningStatus.Text = text;
             }
-            catch { LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang); }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Learning status load failed", ex);
+                LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang);
+            }
         }
 
         private async void UpdateKnowledge(object sender, RoutedEventArgs e)
@@ -224,6 +244,7 @@ namespace OMNIX.Core.Ui
 
         private async Task UpdateKnowledgeCore(object sender, RoutedEventArgs e)
         {
+            if (!LearningUpdateButton.IsEnabled) return; // queued double-click
             LearningUpdateButton.IsEnabled = false;
             LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Updating", Lang);
             try
@@ -244,7 +265,11 @@ namespace OMNIX.Core.Ui
                 LearningStatus.Text = string.Format(
                     OMNIX.Core.Localization.Strings.T(key, Lang), result.Version);
             }
-            catch { LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang); }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Knowledge update failed", ex);
+                LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang);
+            }
             finally { LearningUpdateButton.IsEnabled = true; }
         }
 
@@ -256,6 +281,8 @@ namespace OMNIX.Core.Ui
 
         private async Task ShareRecipeCore(object sender, RoutedEventArgs e)
         {
+            if (!LearningShareButton.IsEnabled) return; // queued double-click
+            LearningShareButton.IsEnabled = false;
             try
             {
                 string url = await Task.Run(() =>
@@ -269,7 +296,12 @@ namespace OMNIX.Core.Ui
                 Open(url);
                 LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.ShareOpened", Lang);
             }
-            catch { LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang); }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Share recipe failed", ex);
+                LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang);
+            }
+            finally { LearningShareButton.IsEnabled = true; }
         }
 
         private async void ExportRecipes(object sender, RoutedEventArgs e)
@@ -280,6 +312,8 @@ namespace OMNIX.Core.Ui
 
         private async Task ExportRecipesCore(object sender, RoutedEventArgs e)
         {
+            if (!LearningExportButton.IsEnabled) return; // queued double-click
+            LearningExportButton.IsEnabled = false;
             try
             {
                 var dialog = new Microsoft.Win32.SaveFileDialog {
@@ -293,15 +327,29 @@ namespace OMNIX.Core.Ui
                 int count = await Task.Run(() =>
                 {
                     var service = OMNIX.Core.Agent.Database.LearningService.OpenDefault();
-                    File.WriteAllText(destination, service.ExportRecipesJson(),
-                        new System.Text.UTF8Encoding(false));
+                    // Temp + replace, like diagnostics export: a failed
+                    // write never leaves a truncated recipes file behind.
+                    string temp = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    try
+                    {
+                        File.WriteAllText(temp, service.ExportRecipesJson(),
+                            new System.Text.UTF8Encoding(false));
+                        if (File.Exists(destination)) File.Replace(temp, destination, null);
+                        else File.Move(temp, destination);
+                    }
+                    finally { if (File.Exists(temp)) File.Delete(temp); }
                     return service.RecipeCount;
                 });
                 LearningStatus.Text = count == 0
                     ? OMNIX.Core.Localization.Strings.T("S.Learning.NoRecipe", Lang)
                     : OMNIX.Core.Localization.Strings.T("S.Learning.Exported", Lang);
             }
-            catch { LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang); }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Export recipes failed", ex);
+                LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang);
+            }
+            finally { LearningExportButton.IsEnabled = true; }
         }
 
         private static void Open(string url)

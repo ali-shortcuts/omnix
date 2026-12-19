@@ -56,6 +56,7 @@ namespace OMNIX.Core.Ui.Markdown
 
         public static void Render(FlowDocument doc, string markdown)
         {
+            if (doc == null) return;
             _renderDocument = doc;
             doc.Blocks.Clear();
             if (string.IsNullOrEmpty(markdown)) return;
@@ -418,7 +419,12 @@ namespace OMNIX.Core.Ui.Markdown
                         };
                         href.RequestNavigate += delegate(object sender, System.Windows.Navigation.RequestNavigateEventArgs e)
                         {
-                            Util.ProcessLauncher.Open(e.Uri.OriginalString);
+                            try
+                            {
+                                if (e.Uri != null)
+                                    Util.ProcessLauncher.Open(e.Uri.OriginalString);
+                            }
+                            catch { /* navigation is UX only */ }
                             e.Handled = true;
                         };
                         p.Inlines.Add(href);

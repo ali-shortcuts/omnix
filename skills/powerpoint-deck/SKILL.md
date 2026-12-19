@@ -2,11 +2,11 @@
 name: powerpoint-deck
 id: powerpoint-deck
 description: Build or improve a PowerPoint presentation. Use when the user asks for slides, a deck, a briefing or a training presentation.
-version: 1.1.0
+version: 1.2.0
 host: powerpoint
 title_en: PowerPoint decks
 title_fa: ارائه پاورپوینت
-triggers: presentation, ارائه, slides, سلاید, deck, briefing, آموزش, training, pitch
+triggers: presentation, ارائه, slide, سلاید, اسلاید, deck, briefing, آموزش, training, pitch, powerpoint, پاورپوینت, پرزنتیشن, table, جدول, chart, نمودار, list, لیست
 task_types: build-deck, improve-slide
 language: fa,en
 priority: 20

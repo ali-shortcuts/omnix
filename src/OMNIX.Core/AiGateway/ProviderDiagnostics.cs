@@ -324,7 +324,7 @@ namespace OMNIX.Core.AiGateway
         {
             try
             {
-                value = string.IsNullOrWhiteSpace(json) ? new JObject() : JObject.Parse(json);
+                value = string.IsNullOrWhiteSpace(json) ? new JObject() : OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(json);
                 return true;
             }
             catch

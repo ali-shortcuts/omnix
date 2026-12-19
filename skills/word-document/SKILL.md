@@ -2,11 +2,11 @@
 name: word-document
 id: word-document
 description: Write or restructure a Word document such as a letter, report, contract or meeting notes. Use for document drafting and formatting in Word.
-version: 1.1.0
+version: 1.2.0
 host: word
 title_en: Word documents
 title_fa: اسناد ورد
-triggers: letter, نامه, report, گزارش, contract, قرارداد, document, سند, meeting notes, صورت جلسه, write, بنویس
+triggers: letter, نامه, report, گزارش, contract, قرارداد, document, سند, اسناد, paragraph, پاراگراف, متن, text, word, ورد, essay, مقاله, heading, عنوان, table, جدول, chart, نمودار, list, لیست, meeting notes, صورت جلسه, write, بنویس
 task_types: write-document, format-document
 language: fa,en
 priority: 20

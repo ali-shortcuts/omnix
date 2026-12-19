@@ -2,11 +2,11 @@
 name: excel-database
 id: excel-database
 description: Build a multi-sheet record system (database) in Excel. Use when the user asks for a database or records system for a school, clinic, shop, payroll or similar.
-version: 1.3.1
+version: 1.4.0
 host: excel
 title_en: Excel database builder
 title_fa: ساخت دیتابیس در اکسل
-triggers: database, دیتابیس, table, جدول, records system, سیستم ثبت, school records, مکتب, clinic, کلینیک, payroll, معاش, attendance, حاضری
+triggers: database, دیتابیس, table, جدول, records, سیستم, ثبت, لیست, list, chart, نمودار, چارت, pivot, پیوت, excel, اکسل, spreadsheet, فورم, form, school, مکتب, clinic, کلینیک, payroll, معاش, attendance, حاضری
 task_types: build-database, create-system
 language: fa,en
 priority: 30

@@ -28,7 +28,15 @@ namespace OMNIX.Core.Localization
 
         public static string Normalize(string language)
         {
-            return string.Equals(language, Persian, StringComparison.OrdinalIgnoreCase) ? Persian : English;
+            // Accept culture forms ("fa-AF", "fa_IR") as well as the bare
+            // "fa" the settings store, so a language tag coming from
+            // Windows/Office culture info cannot silently fall to English.
+            if (!string.IsNullOrEmpty(language) &&
+                (string.Equals(language, Persian, StringComparison.OrdinalIgnoreCase) ||
+                 language.StartsWith(Persian + "-", StringComparison.OrdinalIgnoreCase) ||
+                 language.StartsWith(Persian + "_", StringComparison.OrdinalIgnoreCase)))
+                return Persian;
+            return English;
         }
 
         public static bool IsPersian(string language)
@@ -62,7 +70,9 @@ namespace OMNIX.Core.Localization
                 // (root-namespace prefix, LogicalName handling) cannot
                 // silently break localization; still fail loudly, listing
                 // what the assembly actually contains, if truly absent.
-                string suffix = resourceName.Substring(resourceName.IndexOf("Strings", StringComparison.Ordinal));
+                // Dot-boundary suffix (".Strings-fa.xml") so an unrelated
+                // resource merely ending in the same text cannot be picked.
+                string suffix = "." + resourceName.Substring(resourceName.IndexOf("Strings", StringComparison.Ordinal));
                 foreach (string candidate in assembly.GetManifestResourceNames())
                 {
                     if (candidate.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
@@ -83,12 +93,23 @@ namespace OMNIX.Core.Localization
                 {
                     var document = new XmlDocument { XmlResolver = null };
                     document.Load(reader);
+                    if (document.DocumentElement == null)
+                        throw new InvalidOperationException(
+                            "Embedded localization source is empty: " + resourceName);
                     foreach (XmlNode node in document.DocumentElement.ChildNodes)
                     {
                         var element = node as XmlElement;
                         if (element == null || element.LocalName != "String") continue;
                         var key = element.GetAttribute("Key", "http://schemas.microsoft.com/winfx/2006/xaml");
-                        if (!string.IsNullOrEmpty(key)) result.Add(key, element.InnerText);
+                        if (string.IsNullOrEmpty(key)) continue;
+                        // A duplicate key must fail loudly with its name:
+                        // Dictionary.Add's bare ArgumentException (cached by
+                        // the Lazy forever) gave no hint which key broke
+                        // every localized string in the pane.
+                        if (result.ContainsKey(key))
+                            throw new InvalidOperationException(
+                                "Duplicate localization key '" + key + "' in " + resourceName);
+                        result.Add(key, element.InnerText);
                     }
                 }
             }
@@ -124,11 +145,14 @@ namespace OMNIX.Core.Localization
 
         public static string T(string key, string language)
         {
+            if (string.IsNullOrEmpty(key)) return key ?? "";
             string value;
             var values = IsPersian(language) ? ValuesFa.Value : ValuesEn.Value;
-            if (values.TryGetValue(key, out value) && !string.IsNullOrEmpty(value)) return value;
-            // Missing translation falls back to English, never to the raw key alone.
-            return ValuesEn.Value.TryGetValue(key, out value) ? value : key;
+            if (values.TryGetValue(key, out value) && !string.IsNullOrWhiteSpace(value)) return value;
+            // Missing/blank translation falls back to English, and a blank
+            // English value to the raw key, never to an empty label.
+            return ValuesEn.Value.TryGetValue(key, out value) && !string.IsNullOrWhiteSpace(value)
+                ? value : key;
         }
 
         /// <summary>Keys present in one language but missing/empty in the other (test gate).</summary>

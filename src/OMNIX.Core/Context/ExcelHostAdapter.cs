@@ -710,7 +710,7 @@ namespace OMNIX.Core.Context
                 var derived = WriteTargeting.Derive("Excel", ToolNames.ExecuteOfficeCapability, argumentsJson);
                 if (derived.Citations.Count > 0) preview.Citations = derived.Citations;
                 preview.TargetLabel = derived.Label;
-                var root = JObject.Parse(argumentsJson ?? "{}");
+                var root = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(argumentsJson ?? "{}");
                 var args = root["args"] as JObject ?? root;
                 string address = (string)args["address"] ?? (string)args["range"];
                 string sheetName = (string)args["sheet"];

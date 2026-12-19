@@ -203,13 +203,15 @@
     <EmbeddedResource Include="..\..\skills\powerpoint-deck\SKILL.md"><LogicalName>OMNIX.Skills.powerpoint-deck.md</LogicalName><Link>Agent\Skills\powerpoint-deck.md</Link></EmbeddedResource>
     <EmbeddedResource Include="..\..\skills\afghan-business\SKILL.md"><LogicalName>OMNIX.Skills.afghan-business.md</LogicalName><Link>Agent\Skills\afghan-business.md</Link></EmbeddedResource>
     <EmbeddedResource Include="Reference\ExcelFunctions.json"><LogicalName>OMNIX.ExcelFunctions.json</LogicalName></EmbeddedResource>
-    <EmbeddedResource Include="Localization\Strings-en.xml"><LogicalName>OMNIX.Core.Localization.Strings-en.xml</LogicalName></EmbeddedResource>
-    <EmbeddedResource Include="Localization\Strings-fa.xml"><LogicalName>OMNIX.Core.Localization.Strings-fa.xml</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="Localization\Strings-en.xml"><LogicalName>OMNIX.Core.Localization.Strings-en.xml</LogicalName><WithCulture>false</WithCulture></EmbeddedResource>
+    <EmbeddedResource Include="Localization\Strings-fa.xml"><LogicalName>OMNIX.Core.Localization.Strings-fa.xml</LogicalName><WithCulture>false</WithCulture></EmbeddedResource>
     <!-- Strings-en.xml is EmbeddedResource only (parsed by Strings.LoadValues).
          The hyphen matters: "Strings.en.xml"/"Strings.fa.xml" made MSBuild
          AssignCulture treat en/fa as cultures and embed them into satellite
          assemblies, so the main assembly had no localization resource at
          runtime ("Embedded localization source is missing").
+         WithCulture=false is belt-and-braces so AssignCulture can never
+         move these into a satellite assembly even if renamed.
          Listing it also as Page made MSBuild markup-compile it to BAML and
          drop the raw embedded copy, so GetManifestResourceStream returned
          null at runtime ("Embedded localization source is missing."). -->

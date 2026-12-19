@@ -70,8 +70,15 @@ namespace OMNIX.Core.Ui
         public ChatView()
         {
             InitializeComponent();
-            Loaded += (sender,args)=>Theming.ThemeManager.Instance.ThemeChanged+=RefreshConversationTheme;
-            Unloaded += (sender,args)=>Theming.ThemeManager.Instance.ThemeChanged-=RefreshConversationTheme;
+            Loaded += (sender,args)=>{
+                // Loaded can re-fire on reparenting; never stack duplicates.
+                Theming.ThemeManager.Instance.ThemeChanged-=RefreshConversationTheme;
+                Theming.ThemeManager.Instance.ThemeChanged+=RefreshConversationTheme;
+            };
+            Unloaded += (sender,args)=>{
+                Theming.ThemeManager.Instance.ThemeChanged-=RefreshConversationTheme;
+                if (_jumpTimer != null) { _jumpTimer.Stop(); _jumpTimer = null; }
+            };
             // RichTextBox has no ScrollChanged of its own; its inner ScrollViewer's
             // routed event bubbles up to here.
             ConversationBox.AddHandler(ScrollViewer.ScrollChangedEvent,
@@ -134,7 +141,7 @@ namespace OMNIX.Core.Ui
                 var captured = chip;
                 var button = new Button
                 {
-                    Style = (Style)FindResource("ChipButtonStyle"),
+                    Style = TryFindResource("ChipButtonStyle") as Style,
                     Content = captured.Label,
                     ToolTip = captured.Prompt,
                     IsEnabled = !_busy
@@ -239,6 +246,7 @@ namespace OMNIX.Core.Ui
 
         private void RefreshConversationTheme()
         {
+            if (Dispatcher.HasShutdownStarted) return;
             Dispatcher.BeginInvoke(new Action(() =>
             {
                 if (!IsLoaded) return;
@@ -247,7 +255,16 @@ namespace OMNIX.Core.Ui
             }));
         }
 
-        public ContextMenu ActionsMenu { get { return (ContextMenu)FindResource("WorkspaceActions"); } }
+        public ContextMenu ActionsMenu
+        {
+            get
+            {
+                // SetBusy touches this on every request; a missing resource
+                // must degrade to an empty menu, not fault the chat flow.
+                return TryFindResource("WorkspaceActions") as ContextMenu
+                    ?? new ContextMenu();
+            }
+        }
         private WorkspaceView Workspace() {
             DependencyObject node=this;
             while(node!=null && !(node is WorkspaceView)) node=VisualTreeHelper.GetParent(node);
@@ -263,6 +280,7 @@ namespace OMNIX.Core.Ui
 
         public ChatBubble AppendTurn(ChatTurn turn)
         {
+            if (turn == null) return null;
             _allTurns.Add(turn);
             var bubble = CreateRendered(turn, -1);
             if (!_reloading)
@@ -287,7 +305,9 @@ namespace OMNIX.Core.Ui
 
         public void ReloadMessages(IEnumerable<ChatTurn> turns)
         {
-            _allTurns = turns != null ? turns.ToList() : new List<ChatTurn>();
+            _allTurns = turns != null
+                ? turns.Where(t => t != null).ToList()
+                : new List<ChatTurn>();
             MessagesPanel.Children.Clear();
             _bubbles.Clear();
             _parts.Clear();
@@ -337,12 +357,15 @@ namespace OMNIX.Core.Ui
                 Content = content,
                 Text = turn.Text ?? ""
             };
-            if (turn.HasImages && turn.Images[0].PngBytes != null)
+            var firstImage = turn.HasImages
+                ? turn.Images.FirstOrDefault(i => i != null && i.PngBytes != null && i.PngBytes.Length > 0)
+                : null;
+            if (firstImage != null)
             {
                 try
                 {
                     var bitmap = new BitmapImage();
-                    using (var source = new System.IO.MemoryStream(turn.Images[0].PngBytes))
+                    using (var source = new System.IO.MemoryStream(firstImage.PngBytes))
                     {
                         bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad;
                         bitmap.StreamSource = source; bitmap.EndInit(); bitmap.Freeze();
@@ -420,6 +443,7 @@ namespace OMNIX.Core.Ui
 
         private void OnShowEarlier(object sender, RoutedEventArgs e)
         {
+            if (_windowStart > _allTurns.Count) _windowStart = _allTurns.Count;
             if (_windowStart <= 0) return;
             int from = Math.Max(0, _windowStart - EarlierPage);
             // Preserve the reading position: remember offset/extent, prepend, then
@@ -468,7 +492,7 @@ namespace OMNIX.Core.Ui
         {
             var content = part.Content;
             text = text ?? "";
-            ConversationBox.Document.Foreground = (Brush)FindResource("B.Foreground");
+            ConversationBox.Document.Foreground = (TryFindResource("B.Foreground") as Brush ?? Brushes.Black);
             content.FlowDirection = MarkdownRenderer.DetectFlowDirection(text);
             if (streaming && part.StreamingParagraph != null && part.RenderedText != null
                 && text.StartsWith(part.RenderedText, StringComparison.Ordinal))
@@ -494,7 +518,7 @@ namespace OMNIX.Core.Ui
                 var doc = new FlowDocument();
                 doc.SetResourceReference(TextElement.ForegroundProperty, "B.Foreground");
                 // Resolve the pane brush explicitly for Markdown tables/code in VSTO.
-                doc.Foreground = (Brush)FindResource("B.Foreground");
+                doc.Foreground = (TryFindResource("B.Foreground") as Brush ?? Brushes.Black);
                 doc.LineHeight = ChatBubble.BodyLineHeight;
                 foreach (string key in new[]{"B.Foreground","B.ForegroundDim","B.Border","B.Accent","B.Link","B.CodeBackground","B.CodeKeyword","B.CodeString","B.CodeComment","B.CodeNumber"})
                 {
@@ -565,6 +589,7 @@ namespace OMNIX.Core.Ui
         private void QueueScrollToBottom()
         {
             if (_scrollQueued) return;
+            if (Dispatcher.HasShutdownStarted) return;
             _scrollQueued = true;
             // Background priority runs after layout, so the new content height is
             // known; coalescing keeps streaming tokens from queueing a scroll each.
@@ -592,9 +617,11 @@ namespace OMNIX.Core.Ui
             // Short eased glide instead of a jarring teleport; retargets each tick
             // so streaming growth during the glide is still landed on.
             if (_jumpTimer != null) { _jumpTimer.Stop(); _jumpTimer = null; }
-            _jumpTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
-            _jumpTimer.Tick += (s, args) =>
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+            _jumpTimer = timer;
+            timer.Tick += (s, args) =>
             {
+                if (!object.ReferenceEquals(_jumpTimer, timer)) return;
                 double offset = TranscriptVisible ? ConversationBox.VerticalOffset : MessagesScroll.VerticalOffset;
                 double viewport = TranscriptVisible ? ConversationBox.ViewportHeight : MessagesScroll.ViewportHeight;
                 double extent = TranscriptVisible ? ConversationBox.ExtentHeight : MessagesScroll.ExtentHeight;
@@ -602,15 +629,15 @@ namespace OMNIX.Core.Ui
                 double next = offset + (target - offset) * 0.4;
                 if (target - offset < 2 || next <= offset)
                 {
-                    _jumpTimer.Stop();
-                    _jumpTimer = null;
+                    timer.Stop();
+                    if (object.ReferenceEquals(_jumpTimer, timer)) _jumpTimer = null;
                     ScrollActiveToBottom();
                     return;
                 }
                 if (TranscriptVisible) ConversationBox.ScrollToVerticalOffset(next);
                 else MessagesScroll.ScrollToVerticalOffset(next);
             };
-            _jumpTimer.Start();
+            timer.Start();
         }
 
         // ------------------------------------------------------------- layout
@@ -692,7 +719,8 @@ namespace OMNIX.Core.Ui
         {
             if (!Dispatcher.CheckAccess())
             {
-                Dispatcher.BeginInvoke(new Action(() => ShowOperation(operation, phase)));
+                if (!Dispatcher.HasShutdownStarted)
+                    Dispatcher.BeginInvoke(new Action(() => ShowOperation(operation, phase)));
                 return;
             }
             if (!_busy) return;
@@ -779,17 +807,25 @@ namespace OMNIX.Core.Ui
             _pendingImage = image;
             if (image != null && image.PngBytes != null)
             {
-                var bmp = new BitmapImage();
-                using (var ms = new System.IO.MemoryStream(image.PngBytes))
+                try
                 {
-                    bmp.BeginInit();
-                    bmp.CacheOption = BitmapCacheOption.OnLoad;
-                    bmp.StreamSource = ms;
-                    bmp.EndInit();
+                    var bmp = new BitmapImage();
+                    using (var ms = new System.IO.MemoryStream(image.PngBytes))
+                    {
+                        bmp.BeginInit();
+                        bmp.CacheOption = BitmapCacheOption.OnLoad;
+                        bmp.StreamSource = ms;
+                        bmp.EndInit();
+                    }
+                    bmp.Freeze();
+                    PendingImage.Source = bmp;
+                    PendingImageBorder.Visibility = Visibility.Visible;
                 }
-                bmp.Freeze();
-                PendingImage.Source = bmp;
-                PendingImageBorder.Visibility = Visibility.Visible;
+                catch
+                {
+                    // Undecodable preview: keep the attachment, hide preview.
+                    PendingImageBorder.Visibility = Visibility.Collapsed;
+                }
             }
             else
             {

@@ -105,7 +105,7 @@
     </Compile>
   </ItemGroup>
   <ItemGroup>
-    <EmbeddedResource Include="OmnixRibbon.xml" />
+    <EmbeddedResource Include="OmnixRibbon.xml"><LogicalName>OMNIX.Excel.OmnixRibbon.xml</LogicalName><WithCulture>false</WithCulture></EmbeddedResource>
     <None Include="ThisAddIn.Designer.xml">
       <DependentUpon>ThisAddIn.cs</DependentUpon>
     </None>

@@ -98,16 +98,19 @@ namespace OMNIX.Core.AiGateway.Adapters
                         }
 
                         string json = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxCatalogBytes, ct).ConfigureAwait(false);
-                        var root = JObject.Parse(json);
+                        var root = ProviderProtocol.ParseObjectBounded(json);
                         var baseModels = new List<string>();
                         var freeRoutes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                         var vision = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-                        foreach (var m in root["data"] ?? new JArray())
+                        var data = root["data"] as JArray;
+                        if (data != null)
+                        foreach (var m in data.OfType<JObject>())
                         {
                             if (baseModels.Count >= MaxModels) break;
-                            string id = (string)m["id"];
-                            if (string.IsNullOrWhiteSpace(id)) continue;
+                            string id = ProviderProtocol.SafeString(m["id"]);
+                            if (string.IsNullOrWhiteSpace(id) ||
+                                id.Length > ProviderProtocol.MaxModelIdChars) continue;
                             baseModels.Add(id);
 
                             bool visionCapable = false;
@@ -115,7 +118,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                             {
                                 var modalities = m.SelectToken("architecture.input_modalities") as JArray;
                                 visionCapable = modalities != null && modalities.Any(x =>
-                                    string.Equals((string)x, "image", StringComparison.OrdinalIgnoreCase));
+                                    string.Equals(ProviderProtocol.SafeString(x), "image", StringComparison.OrdinalIgnoreCase));
                                 if (visionCapable) vision.Add(id);
                             }
                             catch { }
@@ -124,14 +127,18 @@ namespace OMNIX.Core.AiGateway.Adapters
                             {
                                 var providers = m["providers"] as JArray;
                                 if (providers == null) continue;
-                                foreach (var provider in providers)
+                                // Bound per-model provider scan and total
+                                // routes: MaxModels alone does not stop one
+                                // model carrying a huge providers array.
+                                foreach (var provider in providers.OfType<JObject>().Take(64))
                                 {
-                                    if (!string.Equals((string)provider["status"], "live", StringComparison.OrdinalIgnoreCase) ||
-                                        (bool?)provider["is_free"] != true)
+                                    if (freeRoutes.Count >= MaxModels) break;
+                                    if (!string.Equals(ProviderProtocol.SafeString(provider["status"]), "live", StringComparison.OrdinalIgnoreCase) ||
+                                        ProviderProtocol.SafeBool(provider["is_free"]) != true)
                                         continue;
 
-                                    string providerId = (string)provider["provider"];
-                                    if (string.IsNullOrWhiteSpace(providerId)) continue;
+                                    string providerId = ProviderProtocol.SafeString(provider["provider"]);
+                                    if (string.IsNullOrWhiteSpace(providerId) || providerId.Length > 128) continue;
                                     string route = id + ":" + providerId;
                                     freeRoutes.Add(route);
                                     if (visionCapable) vision.Add(route);

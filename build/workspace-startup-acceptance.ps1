@@ -155,7 +155,11 @@ class WorkspaceStartupRegression {
             var second=chat.AppendTurn(new ChatTurn {Role=ChatRole.Assistant,Text="Second message",TimestampUtc=DateTime.UtcNow});
             second.AppendStreamingText(" streamed");
             var conversation=(System.Windows.Controls.RichTextBox)chat.FindName("ConversationBox");
-            Check(conversation.Visibility==Visibility.Visible,"Continuous selection view is not the default");
+            var messagesScroll=(FrameworkElement)chat.FindName("MessagesScroll");
+            Check(conversation.Visibility==Visibility.Collapsed && messagesScroll.Visibility==Visibility.Visible,"Message cards are not the default view");
+            if (conversation.Visibility==Visibility.Collapsed)
+                chat.GetType().GetMethod("OnTranscript",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(chat,new object[]{null,null});
+            Check(conversation.Visibility==Visibility.Visible && messagesScroll.Visibility==Visibility.Collapsed,"Continuous selection view did not open");
             string text=new System.Windows.Documents.TextRange(conversation.Document.ContentStart,conversation.Document.ContentEnd).Text;
             Check(text.Contains("First message") && text.Contains("Second message streamed"),"Continuous conversation dropped a turn or streaming update");
             conversation.SelectAll();
@@ -1262,6 +1266,10 @@ $stdout = Join-Path $bin 'workspace-startup-test.stdout'
 $stderr = Join-Path $bin 'workspace-startup-test.stderr'
 $info = New-Object Diagnostics.ProcessStartInfo
 $info.FileName = $exe
+# The harness writes snapshots to the relative path build/artifact/*.png;
+# pin the working directory so they land in the repo artifact folder (where
+# CI uploads settings-*.png) regardless of the caller's current directory.
+$info.WorkingDirectory = $root
 $info.UseShellExecute = $false
 $info.RedirectStandardOutput = $true
 $info.RedirectStandardError = $true
@@ -1270,7 +1278,12 @@ $p.StartInfo = $info
 [void]$p.Start()
 $outRead = $p.StandardOutput.ReadToEndAsync()
 $errRead = $p.StandardError.ReadToEndAsync()
-if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'WPF startup/dispatcher exceeded 30 seconds.' }
+# 120s bound: the harness runs ~15 gateway/transport regressions (12 loopback
+# HTTP exchanges, segment loops) plus three compiled-WPF construction cycles
+# with settings/chat snapshots. A 30s total budget is fragile on a shared
+# windows-2022 runner and turns a slow-but-healthy run into a false failure;
+# 120s still bounds a genuine dispatcher hang to minutes.
+if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'WPF startup/dispatcher exceeded 120 seconds.' }
 $p.WaitForExit()
 $outRead.Result | Set-Content $stdout
 $errRead.Result | Set-Content $stderr

@@ -42,6 +42,9 @@ namespace OMNIX.Core.Util
             try
             {
                 exportToPath(path);
+                var info = new FileInfo(path);
+                if (!info.Exists || info.Length <= 0 || info.Length > ImageNormalizer.MaxOutputBytes)
+                    throw new InvalidDataException("Office capture exceeded the 20 MB OMNIX safety limit.");
                 byte[] bytes = File.ReadAllBytes(path);
                 ImageNormalizer.ValidatePngBytes(bytes, "Office capture");
                 return bytes;
@@ -148,9 +151,11 @@ namespace OMNIX.Core.Util
     {
         public static string Truncate(string s, int maxChars)
         {
-            if (s == null) return string.Empty;
+            if (s == null || maxChars <= 0) return string.Empty;
             if (s.Length <= maxChars) return s;
-            return s.Substring(0, maxChars) + Environment.NewLine + "…[TRUNCATED]";
+            int cut = maxChars;
+            if (cut > 0 && char.IsHighSurrogate(s[cut - 1])) cut--;
+            return s.Substring(0, cut) + Environment.NewLine + "…[TRUNCATED]";
         }
 
         public static string YesNo(bool b) { return b ? "yes" : "no"; }

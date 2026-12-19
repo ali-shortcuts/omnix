@@ -3,6 +3,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using OMNIX.Core.Logging;
 
 namespace OMNIX.Core.Ui.Dialogs
 {
@@ -42,14 +43,17 @@ namespace OMNIX.Core.Ui.Dialogs
 
         private static Brush Safe(string key)
         {
-            object v = Application.Current != null ? Application.Current.TryFindResource(key) : null;
-            return v as Brush ?? Brushes.White;
+            return Safe(key, Brushes.White);
         }
 
         private static Brush Safe(string key, Brush fallback)
         {
-            object v = Application.Current != null ? Application.Current.TryFindResource(key) : null;
-            return v as Brush ?? fallback;
+            try
+            {
+                object v = Application.Current != null ? Application.Current.TryFindResource(key) : null;
+                return v as Brush ?? fallback;
+            }
+            catch { return fallback; }
         }
 
         private sealed class ThemeText : TextBlock
@@ -129,14 +133,25 @@ namespace OMNIX.Core.Ui.Dialogs
             panel.Children.Add(buttons);
 
             window.Content = panel;
-            window.Owner = GetActiveWindow();
-            window.ShowDialog();
+            try
+            {
+                window.Owner = GetActiveWindow();
+                window.ShowDialog();
+            }
+            catch (Exception ex)
+            {
+                // Privacy confirmation fails CLOSED: a dialog that could
+                // not be shown is a "no", never an implicit allow.
+                Logger.Error("ui", "Cloud-send confirmation dialog failed", ex);
+                return Tuple.Create(false, false);
+            }
             return Tuple.Create(allowed, remember);
         }
 
         /// <summary>Write tool preview (before/after) — returns true when user applies.</summary>
         public static bool ConfirmWritePreview(Tools.WritePreview preview)
         {
+            if (preview == null) return false; // fail closed
             bool confirmed = false;
             string lang = Lang;
             var window = BuildShell(preview.Title ?? Localization.Strings.T("S.Tools.ConfirmTitle", lang));
@@ -220,8 +235,17 @@ namespace OMNIX.Core.Ui.Dialogs
             panel.Children.Add(buttons);
 
             window.Content = panel;
-            window.Owner = GetActiveWindow();
-            window.ShowDialog();
+            try
+            {
+                window.Owner = GetActiveWindow();
+                window.ShowDialog();
+            }
+            catch (Exception ex)
+            {
+                // Write confirmation fails CLOSED.
+                Logger.Error("ui", "Write-preview dialog failed", ex);
+                return false;
+            }
             return confirmed;
         }
 

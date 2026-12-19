@@ -113,13 +113,13 @@ namespace OMNIX.Core.AiGateway.Adapters
         private static ProviderToolCall DecodeGeminiFunctionCall(JObject call)
         {
             if (call == null) return null;
-            string functionName = (string)call["name"] ?? "";
+            string functionName = ProviderProtocol.SafeString(call["name"]) ?? "";
             var args = call["args"] as JObject ?? new JObject();
 
             if (string.Equals(functionName, "omnix_tool", StringComparison.OrdinalIgnoreCase))
             {
-                string tool = ToolNames.Normalize((string)args["tool"] ?? "");
-                string argsJson = (string)args["args_json"];
+                string tool = ToolNames.Normalize(ProviderProtocol.SafeString(args["tool"]) ?? "");
+                string argsJson = ProviderProtocol.SafeString(args["args_json"]);
                 if (string.IsNullOrWhiteSpace(argsJson) && args["args"] != null)
                     argsJson = args["args"].Type == JTokenType.String
                         ? (string)args["args"]
@@ -128,15 +128,19 @@ namespace OMNIX.Core.AiGateway.Adapters
                 {
                     Id = "",
                     Name = tool,
-                    ArgumentsJson = string.IsNullOrWhiteSpace(argsJson) ? "{}" : argsJson
+                    ArgumentsJson = string.IsNullOrWhiteSpace(argsJson) ? "{}"
+                        : argsJson.Length > ProviderProtocol.MaxFunctionArgChars
+                            ? "__MALFORMED_NATIVE_TOOL_ARGUMENTS__" : argsJson
                 };
             }
 
+            string directArgs = args.ToString(Formatting.None);
             return new ProviderToolCall
             {
                 Id = "",
                 Name = ToolNames.Normalize(functionName),
-                ArgumentsJson = args.ToString(Formatting.None)
+                ArgumentsJson = directArgs.Length > ProviderProtocol.MaxFunctionArgChars
+                    ? "__MALFORMED_NATIVE_TOOL_ARGUMENTS__" : directArgs
             };
         }
 
@@ -247,11 +251,11 @@ namespace OMNIX.Core.AiGateway.Adapters
                         bool streamComplete = false;
                         if (onDelta == null)
                         {
-                            string full = await ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
-                            var root = JObject.Parse(full);
+                            string full = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
+                            var root = ProviderProtocol.ParseObjectBounded(full);
                             foreach (JObject part in root.SelectTokens("candidates[0].content.parts[*]").OfType<JObject>())
                             {
-                                string text = (string)part["text"];
+                                string text = ProviderProtocol.SafeString(part["text"]);
                                 if (!string.IsNullOrEmpty(text))
                                 {
                                     if (sb.Length + text.Length > MaxAssistantChars)
@@ -263,7 +267,12 @@ namespace OMNIX.Core.AiGateway.Adapters
                                 if (functionCall != null)
                                 {
                                     var decoded = DecodeGeminiFunctionCall(functionCall);
-                                    if (decoded != null) nativeCalls.Add(decoded);
+                                    if (decoded != null)
+                                    {
+                                        if (nativeCalls.Count >= 16)
+                                            throw OmnixException.Provider("Gemini returned too many tool calls; response rejected.");
+                                        nativeCalls.Add(decoded);
+                                    }
                                 }
                             }
                         }
@@ -283,7 +292,7 @@ namespace OMNIX.Core.AiGateway.Adapters
 
                                     foreach (JObject part in chunk.SelectTokens("candidates[0].content.parts[*]").OfType<JObject>())
                                     {
-                                        string delta = (string)part["text"];
+                                        string delta = ProviderProtocol.SafeString(part["text"]);
                                         if (!string.IsNullOrEmpty(delta))
                                         {
                                             if (sb.Length + delta.Length > MaxAssistantChars)
@@ -339,6 +348,7 @@ namespace OMNIX.Core.AiGateway.Adapters
             try
             {
                 var list = new List<string>();
+                var seenModels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 string pageToken = null;
                 int pages = 0;
 
@@ -360,20 +370,25 @@ namespace OMNIX.Core.AiGateway.Adapters
                                     throw HttpStatusMapper.Map((int)response.StatusCode, err, "Gemini");
                                 }
 
-                                string json = await ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
-                                var root = JObject.Parse(json);
-                                foreach (var m in root["models"] ?? new JArray())
+                                string json = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
+                                var root = ProviderProtocol.ParseObjectBounded(json);
+                                var models = root["models"] as JArray;
+                                if (models != null)
+                                foreach (var m in models.OfType<JObject>())
                                 {
                                     if (list.Count >= MaxModels) break;
-                                    string name = (string)m["name"] ?? "";
+                                    string name = ProviderProtocol.SafeString(m["name"]) ?? "";
+                                    if (name.Length > ProviderProtocol.MaxModelIdChars) continue;
                                     if (name.StartsWith("models/", StringComparison.Ordinal)) name = name.Substring(7);
                                     var methods = m["supportedGenerationMethods"] as JArray;
-                                    if (methods != null && !methods.Any(t => (string)t == "generateContent")) continue;
+                                    if (methods != null && !methods.Any(t => ProviderProtocol.SafeString(t) == "generateContent")) continue;
                                     if (!name.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase)) continue;
-                                    if (!string.IsNullOrWhiteSpace(name) && !list.Contains(name, StringComparer.OrdinalIgnoreCase))
+                                    if (!string.IsNullOrWhiteSpace(name) && seenModels.Add(name))
                                         list.Add(name);
                                 }
-                                pageToken = list.Count >= MaxModels ? null : (string)root["nextPageToken"];
+                                pageToken = list.Count >= MaxModels ? null
+                                    : ProviderProtocol.SafeString(root["nextPageToken"]);
+                                if (pageToken != null && pageToken.Length > 2048) pageToken = null;
                             }
                         }
                         pages++;
@@ -403,25 +418,5 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public bool SupportsVisionNow() { return VisionCapability.Effective(Info.Id, Model, true, false); }
 
-        private static async Task<string> ReadBodyBoundedAsync(HttpContent content, int maxBytes, CancellationToken ct)
-        {
-            if (content == null) return string.Empty;
-            using (var stream = await content.ReadAsStreamAsync().ConfigureAwait(false))
-            using (var ms = new MemoryStream())
-            {
-                var buffer = new byte[8192];
-                while (true)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    int remaining = maxBytes + 1 - (int)ms.Length;
-                    if (remaining <= 0) throw new InvalidDataException("Gemini response exceeded OMNIX safety limit.");
-                    int read = await stream.ReadAsync(buffer, 0, Math.Min(buffer.Length, remaining), ct).ConfigureAwait(false);
-                    if (read <= 0) break;
-                    ms.Write(buffer, 0, read);
-                    if (ms.Length > maxBytes) throw new InvalidDataException("Gemini response exceeded OMNIX safety limit.");
-                }
-                return Encoding.UTF8.GetString(ms.ToArray());
-            }
-        }
     }
 }

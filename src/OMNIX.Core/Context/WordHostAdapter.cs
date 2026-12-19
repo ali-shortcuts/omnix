@@ -74,7 +74,7 @@ namespace OMNIX.Core.Context
                 {
                     if(capability=="paragraph.write")
                     {
-                        var target=Newtonsoft.Json.Linq.JObject.Parse(args.Get("args","{}"));
+                        var target=OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(args.Get("args","{}"));
                         int paragraph=(int)target["paragraph"];
                         var doc=_app.ActiveDocument;
                         if(paragraph>=1 && paragraph<=doc.Paragraphs.Count) doc.Paragraphs[paragraph].Range.Select();

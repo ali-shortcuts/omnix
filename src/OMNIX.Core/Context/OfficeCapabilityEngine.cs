@@ -180,7 +180,7 @@ namespace OMNIX.Core.Context
     {
         public static JObject Obj(string json)
         {
-            try { return string.IsNullOrWhiteSpace(json) ? new JObject() : JObject.Parse(json); }
+            try { return string.IsNullOrWhiteSpace(json) ? new JObject() : OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(json); }
             catch { throw new ArgumentException("Capability arguments must be valid JSON."); }
         }
 

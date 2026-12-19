@@ -124,7 +124,7 @@ namespace OMNIX.Core.AiGateway.Adapters
         private static ProviderToolCall DecodeOllamaToolCall(JObject call)
         {
             if (call == null) return null;
-            string functionName = (string)call.SelectToken("function.name") ?? "";
+            string functionName = ProviderProtocol.SafeString(call.SelectToken("function.name")) ?? "";
             JToken arguments = call.SelectToken("function.arguments");
 
             if (string.Equals(functionName, "omnix_tool", StringComparison.OrdinalIgnoreCase))
@@ -132,26 +132,30 @@ namespace OMNIX.Core.AiGateway.Adapters
                 var root = arguments as JObject;
                 if (root == null && arguments != null && arguments.Type == JTokenType.String)
                 {
-                    try { root = JObject.Parse((string)arguments); } catch { }
+                    try { root = ProviderProtocol.ParseObjectBounded((string)arguments); } catch { }
                 }
                 root = root ?? new JObject();
-                string tool = ToolNames.Normalize((string)root["tool"] ?? "");
+                string tool = ToolNames.Normalize(ProviderProtocol.SafeString(root["tool"]) ?? "");
                 JToken args = root["args"];
+                string wrappedArgs = args == null ? "{}" :
+                    args.Type == JTokenType.String ? (string)args : args.ToString(Formatting.None);
                 return new ProviderToolCall
                 {
                     Id = "",
                     Name = tool,
-                    ArgumentsJson = args == null ? "{}" :
-                        args.Type == JTokenType.String ? (string)args : args.ToString(Formatting.None)
+                    ArgumentsJson = wrappedArgs.Length > ProviderProtocol.MaxFunctionArgChars
+                        ? "__MALFORMED_NATIVE_TOOL_ARGUMENTS__" : wrappedArgs
                 };
             }
 
+            string directArgs = arguments == null ? "{}" :
+                arguments.Type == JTokenType.String ? (string)arguments : arguments.ToString(Formatting.None);
             return new ProviderToolCall
             {
                 Id = "",
                 Name = ToolNames.Normalize(functionName),
-                ArgumentsJson = arguments == null ? "{}" :
-                    arguments.Type == JTokenType.String ? (string)arguments : arguments.ToString(Formatting.None)
+                ArgumentsJson = directArgs.Length > ProviderProtocol.MaxFunctionArgChars
+                    ? "__MALFORMED_NATIVE_TOOL_ARGUMENTS__" : directArgs
             };
         }
 
@@ -241,7 +245,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                                     throw OmnixException.Provider("Ollama: " + tracker.LastError + ".");
                                 if (obj == null) break;
 
-                                string delta = (string)obj.SelectToken("message.content");
+                                string delta = ProviderProtocol.SafeString(obj.SelectToken("message.content"));
                                 if (!string.IsNullOrEmpty(delta))
                                 {
                                     if (sb.Length + delta.Length > MaxAssistantChars)
@@ -267,7 +271,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                                     }
                                 }
 
-                                if ((bool?)obj["done"] == true) break;
+                                if (ProviderProtocol.SafeBool(obj["done"]) == true) break;
                             }
                         }
 
@@ -306,13 +310,18 @@ namespace OMNIX.Core.AiGateway.Adapters
                     }
 
                     string json = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
-                    var root = JObject.Parse(json);
+                    var root = ProviderProtocol.ParseObjectBounded(json);
                     var list = new List<string>();
-                    foreach (var m in root["models"] ?? new JArray())
+                    var seenModels = new HashSet<string>(StringComparer.Ordinal);
+                    var models = root["models"] as JArray;
+                    if (models != null)
+                    foreach (var m in models.OfType<JObject>())
                     {
                         if (list.Count >= MaxModels) break;
-                        string name = (string)m["name"];
-                        if (!string.IsNullOrWhiteSpace(name)) list.Add(name);
+                        string name = ProviderProtocol.SafeString(m["name"]);
+                        if (!string.IsNullOrWhiteSpace(name) &&
+                            name.Length <= ProviderProtocol.MaxModelIdChars && seenModels.Add(name))
+                            list.Add(name);
                     }
                     _firstModel = list.FirstOrDefault();
                     return list;

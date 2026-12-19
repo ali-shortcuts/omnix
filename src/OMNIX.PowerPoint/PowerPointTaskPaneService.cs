@@ -23,6 +23,8 @@ namespace OMNIX.PowerPoint
         private readonly Dictionary<int, WorkspaceController> _controllers = new Dictionary<int, WorkspaceController>();
         private bool _clamping;
         private bool _disposed;
+        private bool _attached;
+        private int _startupTicks;
         private readonly HashSet<int> _automaticAttempts = new HashSet<int>();
         private readonly HashSet<int> _creating = new HashSet<int>();
         private System.Windows.Forms.Timer _startupTimer;
@@ -35,35 +37,75 @@ namespace OMNIX.PowerPoint
 
         public void AttachEvents()
         {
-            if (_disposed) return;
+            if (_disposed || _attached) return;
             _addIn.Application.WindowActivate += OnWindowActivate;
             _addIn.Application.WindowSelectionChange += OnWindowSelectionChange;
             _startupTimer = new System.Windows.Forms.Timer { Interval = 1500 };
             _startupTimer.Tick += OnStartupTick;
             _startupTimer.Start();
+            _attached = true; // only once fully attached
             Logger.Startup("PowerPointTaskPaneService events attached");
         }
 
         public void DetachEvents()
         {
-            if (_startupTimer != null) { _startupTimer.Stop(); _startupTimer.Dispose(); _startupTimer = null; }
+            _attached = false;
+            if (_startupTimer != null)
+            {
+                _startupTimer.Stop();
+                _startupTimer.Tick -= OnStartupTick;
+                _startupTimer.Dispose();
+                _startupTimer = null;
+            }
             try
             {
                 _addIn.Application.WindowActivate -= OnWindowActivate;
                 _addIn.Application.WindowSelectionChange -= OnWindowSelectionChange;
             }
-            catch { }
+            catch
+            {
+                // Application may already be torn down during shutdown.
+                Logger.Startup("DetachEvents: application events already gone");
+            }
         }
 
         private int KeyOf(Ppt.DocumentWindow window)
         {
+            if (window == null) return 0;
             try { return window.HWND; }
             catch { return 0; }
+        }
+
+        // Evaluating Application.ActiveWindow can itself throw (no window
+        // open) before KeyOf's guard runs; route every lookup through here.
+        // COM note: the ActiveWindow/Application RCWs are deliberately NOT
+        // Marshal.ReleaseComObject'd. Interop identity-unifies RCWs, so the
+        // instance obtained here may be the same RCW VSTO holds for the
+        // task pane's owner window; releasing it could invalidate the pane.
+        // The GC finalizer releases our reference when it is dropped.
+        private int ActiveWindowKey()
+        {
+            try { return KeyOf(_addIn.Application.ActiveWindow); }
+            catch { return 0; }
+        }
+
+        private object ActiveWindowObject()
+        {
+            try { return _addIn.Application.ActiveWindow; }
+            catch { return null; }
         }
 
         private void OnStartupTick(object sender, EventArgs args)
         {
             if (_disposed) return;
+            // No document window yet: retry briefly, then stop — opening a
+            // document later still arrives via WindowActivate. Ticking a
+            // COM call every 1.5s for the whole session is pure waste.
+            if (++_startupTicks > 40)
+            {
+                if (_startupTimer != null) _startupTimer.Stop();
+                return;
+            }
             try {
                 var window = _addIn.Application.ActiveWindow;
                 int key = KeyOf(window);
@@ -77,8 +119,24 @@ namespace OMNIX.PowerPoint
         {
             if (_disposed || key == 0 || _panes.ContainsKey(key)) return;
             if (!_automaticAttempts.Add(key)) return; // One automatic attempt per window.
-            var pane = EnsurePane(key, window);
-            if (pane != null) pane.Visible = true;
+            try
+            {
+                var pane = EnsurePane(key, window);
+                if (pane == null)
+                {
+                    // Transient failure (COM busy, no history yet): allow
+                    // the next window activation to retry instead of
+                    // permanently suppressing the automatic pane.
+                    _automaticAttempts.Remove(key);
+                    return;
+                }
+                pane.Visible = true;
+            }
+            catch
+            {
+                _automaticAttempts.Remove(key);
+                throw;
+            }
         }
 
         private void OnWindowActivate(Ppt.Presentation pres, Ppt.DocumentWindow wn)
@@ -101,7 +159,7 @@ namespace OMNIX.PowerPoint
         {
             try
             {
-                int key = KeyOf(_addIn.Application.ActiveWindow);
+                int key = ActiveWindowKey();
                 WorkspaceController controller;
                 if (key != 0 && _controllers.TryGetValue(key, out controller))
                     controller.RefreshContextBar();
@@ -123,22 +181,38 @@ namespace OMNIX.PowerPoint
             CustomTaskPane pane;
             if (_panes.TryGetValue(key, out pane) && pane != null) return pane;
 
-            object window = ownerWindow ?? _addIn.Application.ActiveWindow;
+            object window = ownerWindow ?? ActiveWindowObject();
             if (window == null) return null;
 
+            // Ribbon can precede startup: never build a controller on a
+            // null shared history.
+            ThisAddIn.EnsureSharedServices();
             var controller = new WorkspaceController(_adapter, ThisAddIn.SharedHistory);
             _controllers[key] = controller;
 
-            var hostControl = new TaskPaneHostControl(controller.View);
-            try { pane = _addIn.CustomTaskPanes.Add(hostControl, "OMNIX", window); }
-            catch {
+            TaskPaneHostControl hostControl = null;
+            try
+            {
+                hostControl = new TaskPaneHostControl(controller.View);
+                pane = _addIn.CustomTaskPanes.Add(hostControl, "OMNIX", window);
+                pane.DockPosition = Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionRight;
+                try { pane.Width = DefaultWidth; } catch { }
+                pane.VisibleChanged += OnPaneVisibleChanged;
+            }
+            catch
+            {
+                // Any failure after controller creation (host control, COM
+                // add, dock, subscribe) must release it: a leaked
+                // controller keeps its ThemeChanged subscription and
+                // provider state alive for the whole Office session.
                 _controllers.Remove(key);
-                try { controller.Dispose(); } finally { hostControl.Dispose(); }
+                try { controller.Dispose(); } catch { }
+                try { if (hostControl != null) hostControl.Dispose(); } catch { }
+                // If Add succeeded before a later step failed, do not leave
+                // an orphan pane in the VSTO collection.
+                try { if (pane != null) _addIn.CustomTaskPanes.Remove(pane); } catch { }
                 throw;
             }
-            pane.DockPosition = Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionRight;
-            try { pane.Width = DefaultWidth; } catch { }
-            pane.VisibleChanged += OnPaneVisibleChanged;
             _panes[key] = pane;
 
             // A VSTO CustomTaskPane is window-bound. When Office destroys the underlying
@@ -173,6 +247,8 @@ namespace OMNIX.PowerPoint
 
         private void OnPaneVisibleChanged(object sender, EventArgs e)
         {
+            try
+            {
             var pane = sender as CustomTaskPane;
             if (pane != null && !pane.Visible)
             {
@@ -181,11 +257,18 @@ namespace OMNIX.PowerPoint
                     if (ReferenceEquals(kv.Value, pane))
                     {
                         WorkspaceController controller;
-                        if (_controllers.TryGetValue(kv.Key, out controller))
+                        if (_controllers.TryGetValue(kv.Key, out controller) && controller != null)
                             controller.OnPaneClosing();
                         break;
                     }
                 }
+            }
+            }
+            catch (Exception ex)
+            {
+                // pane.Visible is a COM call; a torn-down pane must not
+                // throw back into Office from this event handler.
+                Logger.Error("ui", "OnPaneVisibleChanged failed", ex);
             }
         }
 
@@ -214,8 +297,10 @@ namespace OMNIX.PowerPoint
             if (_controllers.TryGetValue(key, out controller))
             {
                 _controllers.Remove(key);
-                try { if (controller != null) controller.OnPaneClosing(); } catch { }
-                try { if (controller != null) controller.Dispose(); } catch { }
+                try { if (controller != null) controller.OnPaneClosing(); }
+                catch (Exception ex) { Logger.Error("ui", "Pane closing failed", ex); }
+                try { if (controller != null) controller.Dispose(); }
+                catch (Exception ex) { Logger.Error("ui", "Controller dispose failed", ex); }
             }
 
             Logger.Startup("PowerPoint task pane released for window " + key + " (" + reason + ")");
@@ -224,7 +309,7 @@ namespace OMNIX.PowerPoint
         public void ToggleActive()
         {
             if (_disposed) return;
-            int key = KeyOf(_addIn.Application.ActiveWindow);
+            int key = ActiveWindowKey();
             if (key == 0) return;
             CustomTaskPane pane = EnsurePane(key);
             if (pane == null) return;
@@ -235,12 +320,13 @@ namespace OMNIX.PowerPoint
         public void ShowSettings()
         {
             if (_disposed) return;
-            int key = KeyOf(_addIn.Application.ActiveWindow);
+            int key = ActiveWindowKey();
+            if (key == 0) return;
             CustomTaskPane pane = EnsurePane(key);
             if (pane == null) return;
             pane.Visible = true;
             WorkspaceController controller;
-            if (_controllers.TryGetValue(key, out controller))
+            if (_controllers.TryGetValue(key, out controller) && controller != null)
                 controller.View.ShowSettingsTab();
         }
 
@@ -252,7 +338,8 @@ namespace OMNIX.PowerPoint
 
             foreach (var controller in _controllers.Values)
             {
-                try { if (controller != null) controller.Dispose(); } catch { }
+                try { if (controller != null) controller.Dispose(); }
+                catch (Exception ex) { Logger.Error("ui", "Controller dispose failed", ex); }
             }
             _controllers.Clear();
 
@@ -260,7 +347,8 @@ namespace OMNIX.PowerPoint
             {
                 if (pane == null) continue;
                 try { pane.VisibleChanged -= OnPaneVisibleChanged; } catch { }
-                try { _addIn.CustomTaskPanes.Remove(pane); } catch { }
+                try { _addIn.CustomTaskPanes.Remove(pane); }
+                catch (Exception ex) { Logger.Error("ui", "Task pane removal failed", ex); }
             }
             _panes.Clear();
             Logger.Startup("PowerPointTaskPaneService disposed all panes/controllers");

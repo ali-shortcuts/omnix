@@ -76,7 +76,8 @@ namespace OMNIX.Core.Settings
                 }
 
                 string json = Encoding.UTF8.GetString(blob, Magic.Length, blob.Length - Magic.Length);
-                var dto = JsonConvert.DeserializeObject<SettingsDto>(json);
+                var dto = JsonConvert.DeserializeObject<SettingsDto>(json,
+                    new JsonSerializerSettings { MaxDepth = 32 });
                 if (dto == null || dto.Settings == null)
                 {
                     BackupCorrupt("null payload");
@@ -87,8 +88,14 @@ namespace OMNIX.Core.Settings
                 Settings = dto.Settings;
                 bool migrated = MigrateSettingsIfNeeded();
                 bool foundPlaintextKeys;
+                JObject settingsRoot;
+                using (var reader = new JsonTextReader(new StringReader(json)))
+                {
+                    reader.MaxDepth = 32;
+                    settingsRoot = JObject.Load(reader);
+                }
                 var legacyKeys = LegacyKeyMigration.ExtractPlaintextKeys(
-                    JObject.Parse(json), out foundPlaintextKeys);
+                    settingsRoot, out foundPlaintextKeys);
 
                 lock (_plainKeys)
                 {
@@ -226,6 +233,8 @@ namespace OMNIX.Core.Settings
                 Settings.BusinessLocale = "Afghanistan; Dari; currency AFN";
                 changed = true;
             }
+            // Every load, every schema: numeric ceilings (see ClampLimits).
+            if (Settings.ClampLimits()) changed = true;
             return changed;
         }
 
@@ -265,11 +274,7 @@ namespace OMNIX.Core.Settings
                 };
             }
 
-            if (Settings.HistoryMaxMessages <= 0) Settings.HistoryMaxMessages = 500;
-            if (Settings.HistoryMaxAgeDays <= 0) Settings.HistoryMaxAgeDays = 30;
-            if (Settings.ContextMaxCells <= 0) Settings.ContextMaxCells = 2000;
-            if (Settings.ContextMaxChars <= 0) Settings.ContextMaxChars = 6000;
-            if (Settings.ContextMaxTokens <= 0) Settings.ContextMaxTokens = 3000;
+            Settings.ClampLimits();
         }
 
         public bool LastSaveSucceeded { get; private set; }

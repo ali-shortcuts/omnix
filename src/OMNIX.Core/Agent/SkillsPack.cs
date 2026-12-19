@@ -34,12 +34,10 @@ namespace OMNIX.Core.Agent
         public string Id;
         public string Version;          // major.minor.patch
         public SkillHost Host;
-        public string Description;      // what + when (routing text)
         public string TitleEn;
         public string TitleFa;
         public string[] Triggers;       // request keywords, fa and en
         public string[] TaskTypes;
-        public string[] Languages;
         public int Priority;            // tie-breaker, higher wins
         public string Instructions;
         public string[] Checks;
@@ -155,12 +153,10 @@ namespace OMNIX.Core.Agent
                 Id = id,
                 Version = version,
                 Host = host,
-                Description = Get(meta, "description") ?? "",
                 TitleEn = Get(meta, "title_en") ?? id,
                 TitleFa = Get(meta, "title_fa") ?? "",
                 Triggers = triggers,
                 TaskTypes = SplitList(Get(meta, "task_types")),
-                Languages = SplitList(Get(meta, "language")),
                 Priority = priority,
                 Instructions = instructions.Trim(),
                 Checks = checks,
@@ -295,6 +291,11 @@ namespace OMNIX.Core.Agent
 
         /// <summary>User packs: &lt;dir&gt;/*.md and &lt;dir&gt;/&lt;id&gt;/SKILL.md.
         /// Missing folder is normal (no user skills yet).</summary>
+        // A skills folder with thousands of .md files must not be read
+        // wholesale into the Office process at startup.
+        public const int MaxUserPacks = 64;
+        public const int MaxUserPackTotalChars = 1024 * 1024;
+
         public static List<KeyValuePair<string, string>> UserTexts(string dir)
         {
             var texts = new List<KeyValuePair<string, string>>();
@@ -308,14 +309,17 @@ namespace OMNIX.Core.Agent
                     string skill = Path.Combine(sub, "SKILL.md");
                     if (File.Exists(skill)) files.Add(skill);
                 }
+                long totalChars = 0;
                 foreach (string file in files.OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
                 {
+                    if (texts.Count >= MaxUserPacks || totalChars >= MaxUserPackTotalChars) break;
                     try
                     {
                         var info = new FileInfo(file);
                         if (info.Length > SkillPackParser.MaxPackChars * 2) continue;
-                        texts.Add(new KeyValuePair<string, string>(
-                            file, File.ReadAllText(file)));
+                        string text = File.ReadAllText(file);
+                        totalChars += text.Length;
+                        texts.Add(new KeyValuePair<string, string>(file, text));
                     }
                     catch { /* unreadable user file: skip, never crash */ }
                 }

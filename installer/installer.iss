@@ -495,14 +495,38 @@ begin
   if RegKeyExists(HKCU, Key) then RegDeleteKeyIncludingSubkeys(HKCU, Key);
 end;
 
-procedure RemoveOwnedRegistration(const Key, Host: String);
-var Actual, Expected: String;
+{ Canonical manifest URI. Percent-encode the characters that would
+  otherwise corrupt the URI or disagree with the maintenance script's
+  System.Uri form: a profile folder with a space (common) must produce
+  %20 here, or office-registration-maintenance.ps1 sees a mismatch,
+  rewrites the value, and uninstall then fails to recognise its own
+  registration. '%' is encoded first so existing escapes are not
+  double-processed. Non-ASCII folders stay literal here; the
+  maintenance script compares unescaped equivalence for those. }
+function ManifestUri(const Host: String): String;
+var P: String;
 begin
-  Expected := ExpandConstant('{app}') + '\OMNIX.' + Host + '.vsto';
-  StringChange(Expected, '\', '/');
-  Expected := 'file:///' + Expected + '|vstolocal';
+  P := ExpandConstant('{app}') + '\OMNIX.' + Host + '.vsto';
+  StringChange(P, '\', '/');
+  StringChange(P, '%', '%25');
+  StringChange(P, ' ', '%20');
+  StringChange(P, '#', '%23');
+  Result := 'file:///' + P + '|vstolocal';
+end;
+
+procedure RemoveOwnedRegistration(const Key, Host: String);
+var Actual, Expected, LegacyExpected: String;
+begin
+  Expected := ManifestUri(Host);
+  { Pre-encoding installers (and only they) wrote the raw path, so a
+    profile folder containing a space produced a literal-space URI.
+    Accept that legacy form too, or uninstall would strand the key. }
+  LegacyExpected := ExpandConstant('{app}') + '\OMNIX.' + Host + '.vsto';
+  StringChange(LegacyExpected, '\', '/');
+  LegacyExpected := 'file:///' + LegacyExpected + '|vstolocal';
   if RegQueryStringValue(HKCU, Key, 'Manifest', Actual) then
-    if CompareText(Actual, Expected) = 0 then RegDeleteKeyIncludingSubkeys(HKCU, Key)
+    if (CompareText(Actual, Expected) = 0) or
+       (CompareText(Actual, LegacyExpected) = 0) then RegDeleteKeyIncludingSubkeys(HKCU, Key)
     else InstallLog('UNINSTALL: preserved registration owned by another installation: ' + Key);
 end;
 
@@ -516,14 +540,6 @@ begin
     RemoveOwnedRegistration(Format(LegacyRegAddinsFmt, ['16.0', Host]), Host);
     RemoveOwnedRegistration(Format(LegacyRegAddinsFmt, ['15.0', Host]), Host);
   end;
-end;
-
-function ManifestUri(const Host: String): String;
-var P: String;
-begin
-  P := ExpandConstant('{app}') + '\OMNIX.' + Host + '.vsto';
-  StringChange(P, '\', '/');
-  Result := 'file:///' + P + '|vstolocal';
 end;
 
 function RegisterHost(const Host: String): Boolean;

@@ -418,7 +418,7 @@ namespace OMNIX.Core.Tools
             // create_data_table: exact headers/rows/title from the call.
             try
             {
-                var args = JObject.Parse(call.ArgumentsJson ?? "{}");
+                var args = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(call.ArgumentsJson ?? "{}");
                 var headers = args["headers"] as JArray;
                 if (headers != null)
                 {
@@ -656,7 +656,7 @@ namespace OMNIX.Core.Tools
                 case ToolNames.LoadSkill:
                     return ExecuteLoadSkill(call, adapter);
                 case ToolNames.GetOfficeTemplate:
-                    var templateArgs = Newtonsoft.Json.Linq.JObject.Parse(call.ArgumentsJson ?? "{}");
+                    var templateArgs = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(call.ArgumentsJson ?? "{}");
                     return ToolResult.Ok(Agent.OfficePlaybooks.Template(templateArgs, adapter.Host));
                 case ToolNames.SubmitExecutionPlan:
                     var targets=adapter as Agent.IPlanTargetInspectionHost;
@@ -943,7 +943,7 @@ namespace OMNIX.Core.Tools
                 return SpecFailure(_specRetryBudget.ExhaustedText());
 
             JObject args;
-            try { args = JObject.Parse(call.ArgumentsJson ?? "{}"); }
+            try { args = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(call.ArgumentsJson ?? "{}"); }
             catch { return SpecFailure("build_database arguments must be one JSON object: {\"template\":\"school\"} or {\"spec\":{...}}."); }
 
             List<string> errors;
@@ -1201,7 +1201,7 @@ namespace OMNIX.Core.Tools
                 string capabilityId = null;
                 if (toolName == ToolNames.ExecuteOfficeCapability)
                 {
-                    try { capabilityId = (string)JObject.Parse(argumentsJson ?? "{}")["capability"]; }
+                    try { capabilityId = (string)OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(argumentsJson ?? "{}")["capability"]; }
                     catch { }
                 }
                 var entry = new JournalEntry
@@ -1245,7 +1245,7 @@ namespace OMNIX.Core.Tools
             var keys = new List<string>();
             try
             {
-                var obj = JObject.Parse(argumentsJson ?? "{}");
+                var obj = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(argumentsJson ?? "{}");
                 foreach (var property in obj.Properties()) keys.Add(property.Name);
             }
             catch { }

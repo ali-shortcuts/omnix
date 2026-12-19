@@ -17,6 +17,7 @@ namespace OMNIX.Core.Ui
 
         public WorkspaceView(WorkspaceController controller)
         {
+            if (controller == null) throw new ArgumentNullException("controller");
             InitializeComponent();
             _controller = controller;
             ChatPage.Initialize(controller);
@@ -48,7 +49,7 @@ namespace OMNIX.Core.Ui
 
         public void OnPaneClosing()
         {
-            ChatPage.CancelPending();
+            if (ChatPage != null) ChatPage.CancelPending();
         }
 
         private int _referenceOffset;
@@ -81,7 +82,7 @@ namespace OMNIX.Core.Ui
             // S.Tab.Learn); only the reference content follows this picker.
 
             ReferenceText.Text = Reference.OfficeReference.Search(
-                host != null ? host.Content.ToString() : "Excel",
+                host != null && host.Content != null ? host.Content.ToString() : "Excel",
                 ReferenceQuery.Text,
                 _referenceOffset,
                 language);

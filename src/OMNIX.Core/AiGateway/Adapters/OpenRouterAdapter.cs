@@ -88,16 +88,19 @@ namespace OMNIX.Core.AiGateway.Adapters
                         }
 
                         string json = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxCatalogBytes, ct).ConfigureAwait(false);
-                        var root = JObject.Parse(json);
+                        var root = ProviderProtocol.ParseObjectBounded(json);
                         var all = new List<string>();
                         var free = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                         var vision = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-                        foreach (var m in root["data"] ?? new JArray())
+                        var data = root["data"] as JArray;
+                        if (data != null)
+                        foreach (var m in data.OfType<JObject>())
                         {
                             if (all.Count >= MaxModels) break;
-                            string id = (string)m["id"];
-                            if (string.IsNullOrEmpty(id)) continue;
+                            string id = ProviderProtocol.SafeString(m["id"]);
+                            if (string.IsNullOrEmpty(id) ||
+                                id.Length > ProviderProtocol.MaxModelIdChars) continue;
                             all.Add(id);
 
                             if (IsFreeModel(m, id)) free.Add(id);
@@ -105,7 +108,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                             try
                             {
                                 var modalities = m.SelectToken("architecture.input_modalities") as JArray;
-                                if (modalities != null && modalities.Any(t => string.Equals((string)t, "image", StringComparison.OrdinalIgnoreCase)))
+                                if (modalities != null && modalities.Any(t => string.Equals(ProviderProtocol.SafeString(t), "image", StringComparison.OrdinalIgnoreCase)))
                                     vision.Add(id);
                             }
                             catch { }

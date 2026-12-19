@@ -517,7 +517,7 @@ namespace OMNIX.Core.Context
                 if (derived.Citations.Count > 0) preview.Citations = derived.Citations;
                 preview.TargetLabel = derived.Label;
                 // Before-text snapshots for the text-setting capabilities.
-                var root = Newtonsoft.Json.Linq.JObject.Parse(argumentsJson ?? "{}");
+                var root = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(argumentsJson ?? "{}");
                 string capability = (string)root["capability"];
                 var args = root["args"] as Newtonsoft.Json.Linq.JObject ?? root;
                 int slideIndex = 0;

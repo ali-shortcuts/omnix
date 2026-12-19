@@ -30,19 +30,27 @@ namespace OMNIX.Core.ContextLimiter
         public static string[] SplitByChars(string text, int maxCharsPerChunk)
         {
             if (string.IsNullOrEmpty(text)) return new string[0];
-            if (text.Length <= maxCharsPerChunk) return new[] { text };
+            // A non-positive chunk size (corrupt setting) used to loop
+            // forever appending empty chunks until OOM. One chunk preserves
+            // the data; callers enforce their own overall caps.
+            if (maxCharsPerChunk <= 0 || text.Length <= maxCharsPerChunk)
+                return new[] { text };
 
             var parts = new System.Collections.Generic.List<string>();
             int start = 0;
             while (start < text.Length)
             {
                 int len = Math.Min(maxCharsPerChunk, text.Length - start);
-                // Prefer breaking at a newline so tables/rows stay intact.
                 int cut = start + len;
                 if (cut < text.Length)
                 {
-                    int nl = text.LastIndexOf('\n', cut, len);
+                    // Prefer breaking at a newline so tables/rows stay
+                    // intact. Search only inside this chunk: including the
+                    // char at `cut` made chunks maxCharsPerChunk+1 long.
+                    int nl = text.LastIndexOf('\n', cut - 1, len);
                     if (nl > start) len = nl - start + 1;
+                    else if (len > 1 && char.IsHighSurrogate(text[start + len - 1]))
+                        len--; // never split a surrogate pair across chunks
                 }
                 parts.Add(text.Substring(start, len));
                 start += len;
@@ -59,25 +67,43 @@ namespace OMNIX.Core.ContextLimiter
     {
         public static string Summarize(string text, int maxChars)
         {
-            if (string.IsNullOrEmpty(text)) return string.Empty;
+            if (string.IsNullOrEmpty(text) || maxChars <= 0) return string.Empty;
             if (text.Length <= maxChars) return text;
-            string[] lines = text.Split('\n');
+            // Index-scan lines instead of Split('\n'): splitting a huge
+            // selection allocated one string per line before any budget
+            // was applied. Only candidate lines are materialized, scanning
+            // stops once the budget is spent, and the marker is reserved
+            // inside maxChars so the result never exceeds the cap.
+            const string markerTail = " lines condensed — full data exceeded the context cap]";
+            int lineCount = 1;
+            for (int i = 0; i < text.Length; i++) if (text[i] == '\n') lineCount++;
+            string marker = "…[SUMMARY MODE: " + lineCount + markerTail;
+            int budget = Math.Max(0, maxChars - marker.Length - Environment.NewLine.Length);
             var keep = new StringBuilder();
-            int budget = maxChars;
-            foreach (string raw in lines)
+            int pos = 0;
+            while (pos < text.Length && budget > 0)
             {
-                string line = raw.TrimEnd();
-                if (line.Length == 0) continue;
-                bool structural = line.StartsWith("#") || line.StartsWith("---") || line.StartsWith("•");
-                if (structural || keep.Length < maxChars / 3)
+                int nl = text.IndexOf('\n', pos);
+                int end = nl < 0 ? text.Length : nl;
+                int lineEnd = end;
+                while (lineEnd > pos && char.IsWhiteSpace(text[lineEnd - 1])) lineEnd--;
+                if (lineEnd > pos)
                 {
-                    string piece = line + Environment.NewLine;
-                    if (piece.Length > budget) break;
-                    keep.Append(piece);
-                    budget -= piece.Length;
+                    bool structural = text[pos] == '#' || text[pos] == '•' ||
+                        (lineEnd - pos >= 3 && text[pos] == '-' && text[pos + 1] == '-' && text[pos + 2] == '-');
+                    if (structural || keep.Length < maxChars / 3)
+                    {
+                        int pieceLength = (lineEnd - pos) + Environment.NewLine.Length;
+                        if (pieceLength > budget) break;
+                        keep.Append(text, pos, lineEnd - pos);
+                        keep.Append(Environment.NewLine);
+                        budget -= pieceLength;
+                    }
                 }
+                if (nl < 0) break;
+                pos = nl + 1;
             }
-            keep.AppendLine("…[SUMMARY MODE: " + (lines.Length) + " lines condensed — full data exceeded the context cap]");
+            keep.Append(marker);
             return keep.ToString();
         }
     }
@@ -88,9 +114,24 @@ namespace OMNIX.Core.ContextLimiter
     /// </summary>
     public static class ContextLimiter
     {
+        // Token estimate that stops once the cap is exceeded instead of
+        // scanning an arbitrarily long payload to the end.
+        private static int EstimateTokensBounded(string text, int cap)
+        {
+            if (string.IsNullOrEmpty(text)) return 0;
+            int limit = Math.Min(text.Length, (cap + 1) * 4);
+            return TokenEstimator.EstimateTokens(
+                limit == text.Length ? text : text.Substring(0, limit));
+        }
+
         public static string BuildContextPayload(IHostAdapter adapter, OfficeContext ctx)
         {
+            if (adapter == null || ctx == null) return string.Empty;
             var settings = SettingsManager.Instance.Settings;
+            // Clamp locally as well as in settings sanitization: a corrupt
+            // huge cap must not let a whole workbook into the request.
+            int contextMaxChars = Math.Max(1000, Math.Min(128 * 1024, settings.ContextMaxChars));
+            int contextMaxTokens = Math.Max(250, Math.Min(128 * 1024, settings.ContextMaxTokens));
             var sb = new StringBuilder();
 
             sb.AppendLine("Host: " + adapter.HostDisplayName);
@@ -109,8 +150,8 @@ namespace OMNIX.Core.ContextLimiter
             if (!string.IsNullOrEmpty(selection))
             {
                 int selTokens = TokenEstimator.EstimateTokens(selection);
-                if (selTokens > settings.ContextMaxTokens / 2)
-                    selection = Summarizer.Summarize(selection, settings.ContextMaxChars / 2);
+                if (selTokens > contextMaxTokens / 2)
+                    selection = Summarizer.Summarize(selection, contextMaxChars / 2);
                 sb.AppendLine();
                 sb.AppendLine(UntrustedData.Wrap("CURRENT SELECTION", selection));
             }
@@ -119,14 +160,15 @@ namespace OMNIX.Core.ContextLimiter
             if (ctx.Host == HostType.Excel)
             {
                 sb.AppendLine();
-                sb.AppendLine("Named ranges: " + (ctx.NamedRanges ?? "(none)"));
-                sb.AppendLine("Charts: " + (ctx.ChartsInfo ?? "(none)"));
+                sb.AppendLine("Named ranges: " + TextUtil.Truncate(ctx.NamedRanges ?? "(none)", 2000));
+                sb.AppendLine("Charts: " + TextUtil.Truncate(ctx.ChartsInfo ?? "(none)", 2000));
                 if (!string.IsNullOrEmpty(ctx.ValuesPreview))
-                    sb.AppendLine(UntrustedData.Wrap("SELECTION VALUES", ctx.ValuesPreview));
+                    sb.AppendLine(UntrustedData.Wrap("SELECTION VALUES",
+                        TextUtil.Truncate(ctx.ValuesPreview, 4000)));
             }
             else if (ctx.Host == HostType.Word)
             {
-                sb.AppendLine("Headings: " + (ctx.HeadingsPreview ?? "(none)"));
+                sb.AppendLine("Headings: " + TextUtil.Truncate(ctx.HeadingsPreview ?? "(none)", 4000));
                 sb.AppendLine("Track Changes: " + TextUtil.YesNo(ctx.HasTrackChanges) +
                               " | Comments: " + ctx.CommentCount);
             }
@@ -137,8 +179,9 @@ namespace OMNIX.Core.ContextLimiter
             }
 
             string whole = sb.ToString();
-            if (TokenEstimator.EstimateTokens(whole) > settings.ContextMaxTokens)
-                whole = Summarizer.Summarize(whole, settings.ContextMaxChars);
+            if (EstimateTokensBounded(whole, contextMaxTokens) > contextMaxTokens ||
+                whole.Length > contextMaxChars)
+                whole = Summarizer.Summarize(whole, contextMaxChars);
             return whole;
         }
     }

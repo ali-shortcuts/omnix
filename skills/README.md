@@ -37,8 +37,9 @@ id + version, never user data.
 Drop a pack into `%AppData%\OMNIX\skills\`, either as
 `<id>\SKILL.md` or as a single `<anything>.md` file. A user pack with the
 same `id` as a bundled one replaces it; a new `id` extends the set.
-Malformed packs are skipped and logged, never crash Office. Restart
-Office (or the add-in) to reload.
+Malformed packs are skipped and logged, never crash Office. The user
+folder is re-scanned per request: a dropped/edited pack takes effect on
+the next request, no restart.
 
 Rules for a valid pack: kebab-case `id` (<=64 chars), `version` as
 `major.minor.patch`, `host` one of `excel|word|powerpoint|any`,

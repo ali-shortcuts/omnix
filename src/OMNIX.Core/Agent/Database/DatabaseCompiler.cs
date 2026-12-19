@@ -67,6 +67,7 @@ namespace OMNIX.Core.Agent.Database
 
         public static CompiledDatabasePlan Compile(DatabaseSpec spec)
         {
+            GuardSpecBounds(spec);
             var plan = new CompiledDatabasePlan { Title = spec.Title };
             int dataEnd = DataStartRow + spec.Capacity - 1;
             var ordered = DatabaseSpecParser.DependencyOrder(spec);
@@ -134,6 +135,43 @@ namespace OMNIX.Core.Agent.Database
                     MaxCompiledStages + " are supported. Fix: fewer entities/fields " +
                     "(each field adds format/validation/fill stages), or split the system.");
             return plan;
+        }
+
+        /// <summary>
+        /// Bounds for specs built in code (templates, composition, tests),
+        /// which bypass DatabaseSpecParser's caps. Without this, a spec with
+        /// Capacity=int.MaxValue overflowed dataEnd negative and a spec with
+        /// a huge entity/field/row count built an unbounded stage list
+        /// before the MaxCompiledStages check ever ran. Bounds are generous
+        /// versus the parser (8 entities/16 fields/20 rows) so shipped
+        /// templates are unaffected.
+        /// </summary>
+        private static void GuardSpecBounds(DatabaseSpec spec)
+        {
+            if (spec == null) throw new ArgumentException("spec is null. Fix: send a database spec.");
+            if (spec.Capacity < 20 || spec.Capacity > 500)
+                throw new ArgumentException("capacity must be 20..500 (got " + spec.Capacity + "). Fix: use 200.");
+            if (spec.Entities == null || spec.Entities.Count < 1 || spec.Entities.Count > 32)
+                throw new ArgumentException("spec must have 1..32 entities. Fix: one object per sheet.");
+            foreach (var entity in spec.Entities)
+            {
+                if (entity == null || entity.Fields == null ||
+                    entity.Fields.Count < 1 || entity.Fields.Count > 64)
+                    throw new ArgumentException("each entity must have 1..64 fields.");
+                if (entity.Rows == null) entity.Rows = new List<JObject>();
+                if (entity.Rows.Count > 1000)
+                    throw new ArgumentException("entity '" + entity.Key + "' has too many sample rows (max 1000).");
+                foreach (var field in entity.Fields)
+                {
+                    if (field == null) throw new ArgumentException("entity '" + entity.Key + "' has a null field.");
+                    if (field.Choices != null && field.Choices.Count > 500)
+                        throw new ArgumentException("field '" + field.Key + "' has too many choices (max 500).");
+                }
+            }
+            if (spec.Summary != null && spec.Summary.Metrics == null)
+                spec.Summary.Metrics = new List<DbMetric>();
+            if (spec.Summary != null && spec.Summary.Metrics.Count > 200)
+                throw new ArgumentException("summary has too many metrics (max 200).");
         }
 
         // ---------- reference lists sheet ----------

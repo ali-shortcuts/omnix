@@ -91,6 +91,7 @@ internal static class Program
         CompositionTests.Run(Check, Eq);
         GovLexiconTests.Run(Check, Eq);
         FuzzTests.Run(Check, Eq);
+        PerformanceTests.Run(Check, Eq);
         CorpusTests.Run(Check, Eq);
         Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
         return _failed == 0 ? 0 : 1;
@@ -1128,18 +1129,18 @@ internal static class Program
         Check(byTask.Any(p => p.Id == "excel-database"),
             "skills: task type selects without keywords");
 
-        // --- rendering: token cap, checks present, fa title ---
-        string section = SkillSelector.Render(faDb, true);
-        Check(section.Contains("excel-database") && section.Contains("Verify:"),
-            "skills: render has id and checks");
-        Check(section.Contains("ساخت دیتابیس"), "skills: render fa title when persian");
+        // --- rendering: single slice renderer (SkillGate.RenderSlice) ---
+        string section = SkillGate.RenderSlice(faDb[0], "دیتابیس مکتب", true);
+        Check(section.Contains("excel-database") && section.Contains("Verify"),
+            "skills: slice has id and checks");
+        Check(section.Contains("ساخت دیتابیس"), "skills: slice fa title when persian");
         Check(section.Length <= SkillSelector.DefaultMaxChars,
-            "skills: render within default cap", section.Length.ToString());
-        string tiny = SkillSelector.Render(faDb, false, 400);
+            "skills: slice within default cap", section.Length.ToString());
+        string tiny = SkillGate.RenderSlice(faDb[0], "database", false, 400);
         Check(tiny.Length <= 400 && tiny.Length > 0,
-            "skills: render hard-capped at 400", tiny.Length.ToString());
-        Eq("", SkillSelector.Render(new List<SkillPack>(), true),
-            "skills: empty selection renders empty");
+            "skills: slice hard-capped at 400", tiny.Length.ToString());
+        Eq("", SkillGate.RenderSlice(null, "x", true),
+            "skills: null pack renders empty");
 
         // --- parser validation / malformed tolerance ---
         string error;
@@ -1212,16 +1213,10 @@ internal static class Program
             try { Directory.Delete(dir, true); } catch { }
         }
 
-        // --- facade used by the gateway ---
+        // --- facade used by the gateway/executor ---
         Skills.UsePacksForTesting(packs);
-        string prompt = Skills.SkillsPromptSection("Excel", "دیتابیس کلینیک بساز", true);
-        Check(prompt.Contains("excel-database")
-              && prompt.Length <= SkillSelector.DefaultMaxChars,
-            "skills: facade prompt section for fa clinic database");
-        Eq("", Skills.SkillsPromptSection("Excel", "hello", false),
-            "skills: facade empty when nothing matches");
-        Check(Skills.CatalogSummary(true).Contains("excel-database"),
-            "skills: catalog summary lists packs");
+        Check(Skills.Packs.Count == packs.Count,
+            "skills: facade returns cached packs");
         Skills.UsePacksForTesting(null);
     }
 

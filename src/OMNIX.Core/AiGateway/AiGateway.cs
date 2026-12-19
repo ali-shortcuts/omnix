@@ -49,12 +49,6 @@ namespace OMNIX.Core.AiGateway
         public PrivacyGate Privacy { get { return _privacy; } }
         public ProviderHealthTracker Health { get { return _health; } }
 
-        /// <summary>
-        /// Raised when OMNIX can identify a genuinely usable alternative after a provider failure
-        /// or while the selected provider is in a short circuit-breaker cooldown. This is a suggestion only:
-        /// OMNIX never silently moves Office data from one cloud provider to another.
-        /// </summary>
-        public event Action<IProviderAdapter> SuggestFailover;
 
         internal static bool IsUnsupportedAccessClaim(string text)
         {
@@ -236,7 +230,7 @@ namespace OMNIX.Core.AiGateway
                     liveSystemPrompt += "\n" + Agent.OfficePlaybooks.Load(hostAdapter.Host, toolExecutor.Execution.OriginalRequest) + "\n" + Agent.RequestCoverage.Describe(toolExecutor.Execution.OriginalRequest, hostAdapter.Host) + "\n" + toolExecutor.Execution.Envelope();
                 // Auto-loaded skill slice beside the playbook section. This
                 // deliberately renders via SkillGate.RenderSlice (examples
-                // preserved) instead of Skills.SkillsPromptSection, whose
+                // preserved) instead of the deleted SkillsPromptSection, whose
                 // render drops examples over the cap; load_skill is primary.
                 if (!string.IsNullOrEmpty(autoLoadedSkillSection))
                     liveSystemPrompt += "\n" + autoLoadedSkillSection;
@@ -302,7 +296,6 @@ namespace OMNIX.Core.AiGateway
                 {
                     RuntimeDiagnosticJournal.Event("provider_guard", null, "circuit_open", null, ErrorCode.PROVIDER_ERROR, null);
                     RuntimeDiagnosticJournal.AbandonRequest("circuit_open", ErrorCode.PROVIDER_ERROR);
-                    SuggestAlternative(provider, req.HasImages, "circuit_open");
                     TimeSpan remaining = _health.GetRemainingCooldown(provider.Info.Id);
                     throw OmnixException.Provider(
                         "Provider=" + provider.Info.Id + "; category=circuit_open; retry_after_seconds=" +
@@ -379,8 +372,6 @@ namespace OMNIX.Core.AiGateway
                     _health.RecordFailure(provider.Info.Id, ex);
                     RuntimeDiagnosticJournal.Event("provider_call_end", null, "error", sw.ElapsedMilliseconds, ex.Code,
                         "round=" + (round + 1));
-                    if (ShouldSuggestAlternative(ex))
-                        SuggestAlternative(provider, req.HasImages, "request_failure_" + ex.Code);
                     RuntimeDiagnosticJournal.AbandonRequest("provider_error", ex.Code);
                     throw;
                 }
@@ -762,7 +753,7 @@ namespace OMNIX.Core.AiGateway
             }
             try
             {
-                JObject.Parse(json);
+                OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(json);
                 return true;
             }
             catch
@@ -842,121 +833,6 @@ namespace OMNIX.Core.AiGateway
                     sb.Append(ch);
             }
             return sb.Length == 0 ? "(invalid)" : sb.ToString();
-        }
-
-        private bool ShouldSuggestAlternative(OmnixException ex)
-        {
-            if (ex == null) return false;
-            if (ProviderHealthTracker.IsAvailabilityFailure(ex.Code)) return true;
-            return ex.Code == ErrorCode.AUTH_ERROR || ex.Code == ErrorCode.MODEL_ERROR;
-        }
-
-        private void SuggestAlternative(IProviderAdapter current, bool needsVision, string reason)
-        {
-            var handler = SuggestFailover;
-            if (handler == null) return;
-
-            var next = FindBestFailoverCandidate(current, needsVision);
-            if (next == null) return;
-
-            Logger.Gateway("Adaptive failover suggestion: current=" + (current != null ? current.Info.Id : "none") +
-                           " candidate=" + next.Info.Id +
-                           " reason=" + reason +
-                           " privacy=" + SettingsManager.Instance.Settings.Privacy +
-                           " needsVision=" + needsVision +
-                           " candidatePenalty=" + _health.GetRoutingPenalty(next.Info.Id));
-            handler(next);
-        }
-
-        /// <summary>
-        /// Chooses a failover SUGGESTION, not an automatic cloud destination. Priority is:
-        /// compatible local AI first, then configured cloud providers whose current access profile
-        /// includes a free tier/model/credit allowance, then other configured cloud providers.
-        /// Within the same class, recently healthy/lower-latency providers rank ahead of degraded
-        /// providers. Open circuits are excluded. LocalOnly never suggests a cloud provider.
-        /// </summary>
-        private IProviderAdapter FindBestFailoverCandidate(IProviderAdapter current, bool needsVision)
-        {
-            var settings = SettingsManager.Instance.Settings;
-            var candidates = new List<IProviderAdapter>();
-
-            foreach (var provider in _registry.All)
-            {
-                if (provider == null || provider.Info == null) continue;
-                if (current != null && string.Equals(provider.Info.Id, current.Info.Id, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                if (!IsFailoverCandidateUsable(provider, needsVision, settings.Privacy))
-                    continue;
-                candidates.Add(provider);
-            }
-
-            return candidates
-                .OrderBy(p => FailoverRank(p.Info))
-                .ThenBy(p => _health.GetRoutingPenalty(p.Info.Id))
-                .ThenBy(p => p.Info.DisplayName ?? p.Info.Id, StringComparer.OrdinalIgnoreCase)
-                .FirstOrDefault();
-        }
-
-        private bool IsFailoverCandidateUsable(IProviderAdapter provider, bool needsVision, PrivacyMode privacyMode)
-        {
-            if (_health.IsCircuitOpen(provider.Info.Id)) return false;
-
-            if (provider.Info.Kind == ProviderKind.Local)
-            {
-                if (string.Equals(provider.Info.Id, "ollama", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(provider.Info.Id, "lmstudio", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (!_registry.IsLocalAvailable(provider.Info.Id)) return false;
-                }
-            }
-            else
-            {
-                if (privacyMode == PrivacyMode.LocalOnly) return false;
-
-                if (string.Equals(provider.Info.Id, "custom", StringComparison.OrdinalIgnoreCase))
-                {
-                    var cp = SettingsManager.Instance.Settings.CustomProvider;
-                    if (cp == null || string.IsNullOrWhiteSpace(cp.BaseUrl)) return false;
-                }
-                else if (provider.Info.RequiresApiKey && !SettingsManager.Instance.HasApiKey(provider.Info.Id))
-                {
-                    return false;
-                }
-            }
-
-            try
-            {
-                provider.Configure(_router.BuildCredentials(provider.Info.Id));
-                if (needsVision && !provider.SupportsVisionNow()) return false;
-            }
-            catch
-            {
-                return false;
-            }
-
-            return true;
-        }
-
-        private static int FailoverRank(ProviderInfo info)
-        {
-            if (info == null) return 99;
-            if (info.Kind == ProviderKind.Local) return 0;
-
-            switch (info.AccessProfile)
-            {
-                case ProviderAccessProfile.FreeModelsAvailable:
-                    return 1;
-                case ProviderAccessProfile.FreeTierAvailable:
-                    return 2;
-                case ProviderAccessProfile.FreeCreditsAvailable:
-                    return 3;
-                case ProviderAccessProfile.AccountDependent:
-                    return 5;
-                case ProviderAccessProfile.CustomEndpoint:
-                    return 6;
-                default:
-                    return 7;
-            }
         }
 
         public static string BuildSystemPrompt(IHostAdapter hostAdapter, OfficeContext context)

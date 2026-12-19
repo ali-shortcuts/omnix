@@ -49,7 +49,7 @@ namespace OMNIX.Core.Agent
         public string Submit(string json, HostType host, Func<string,bool> targetExists)
         {
             if (json == null || json.Length > 60000) throw new ArgumentException("Plan exceeds 60,000 characters.");
-            var plan = JObject.Parse(json);
+            var plan = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(json);
             var steps = plan["steps"] as JArray;
             bool append = (bool?)plan["append"] == true;
             if (append)
@@ -252,7 +252,7 @@ namespace OMNIX.Core.Agent
             var step = Steps.FirstOrDefault(s => !_passed.Contains((string)s["id"]));
             if (step == null) return "Plan already completed. Do not repeat writes.";
             JObject args;
-            try { args = JObject.Parse(call.ArgumentsJson ?? "{}"); } catch { return "Invalid write arguments."; }
+            try { args = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(call.ArgumentsJson ?? "{}"); } catch { return "Invalid write arguments."; }
             if ((string)step["tool"] != call.Name || !JToken.DeepEquals(step["args"],args))
                 return "Write differs from the next pending plan step. Inspect the current state, then revise the pending operation if needed. " + Summary();
             string id = (string)step["id"];
@@ -273,7 +273,7 @@ namespace OMNIX.Core.Agent
             {
                 try
                 {
-                    string id = (string)JObject.Parse(call.ArgumentsJson ?? "{}")["capability"];
+                    string id = (string)OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(call.ArgumentsJson ?? "{}")["capability"];
                     if (new[]{"sheet.heading","shape.text","shape.format","table.cell_text","table.cell_shading","table.cell_alignment","paragraph.write"}.Contains(id)) return false;
                 }
                 catch { }
@@ -298,7 +298,7 @@ namespace OMNIX.Core.Agent
             try
             {
                 SaveCheckpoint = null;
-                var saved = JObject.Parse(PreviousCheckpoint);
+                var saved = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(PreviousCheckpoint);
                 if ((int?)saved["version"] != 2 || (string)saved["host"] != host.ToString()) return false;
                 string original = (string)saved["request"];
                 var candidate = saved["plan"] as JObject;

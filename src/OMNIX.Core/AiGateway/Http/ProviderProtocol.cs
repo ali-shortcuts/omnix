@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -21,6 +23,77 @@ namespace OMNIX.Core.AiGateway.Http
     /// </summary>
     public static class ProviderProtocol
     {
+        public const int MaxModelIds = 5000;
+        public const int MaxModelIdChars = 512;
+        public const int MaxFunctionCalls = 16;
+        public const int MaxFunctionArgChars = 128 * 1024;
+        public const int MaxJsonDepth = 64;
+
+        /// <summary>
+        /// Parses one provider JSON object with a hard nesting cap. A plain
+        /// JObject.Parse on a hostile/malformed endpoint body (megabytes of
+        /// "[[[[...") recurses inside Newtonsoft and can stack-overflow the
+        /// Office process — an uncatchable crash. MaxDepth turns that into a
+        /// catchable JsonReaderException. Trailing content is rejected too.
+        /// </summary>
+        public static JObject ParseObjectBounded(string json)
+        {
+            if (string.IsNullOrWhiteSpace(json))
+                throw new JsonReaderException("provider returned an empty JSON body");
+            using (var reader = new JsonTextReader(new StringReader(json)))
+            {
+                reader.DateParseHandling = DateParseHandling.None;
+                reader.MaxDepth = MaxJsonDepth;
+                var root = JObject.Load(reader);
+                if (reader.Read())
+                    throw new JsonReaderException("provider returned trailing content after the JSON object");
+                return root;
+            }
+        }
+
+        /// <summary>String value of a token, or null when it is not a JSON
+        /// string. A bare (string) cast throws on objects/arrays/numbers a
+        /// malformed gateway may send where text was expected.</summary>
+        public static string SafeString(JToken token)
+        {
+            return token != null && token.Type == JTokenType.String
+                ? (string)token : null;
+        }
+
+        public static int? SafeInt(JToken token)
+        {
+            if (token == null || token.Type != JTokenType.Integer) return null;
+            long value = (long)token;
+            return value < int.MinValue || value > int.MaxValue ? (int?)null : (int)value;
+        }
+
+        public static bool? SafeBool(JToken token)
+        {
+            return token != null && token.Type == JTokenType.Boolean
+                ? (bool)token : (bool?)null;
+        }
+
+        /// <summary>
+        /// OpenAI message/delta content: usually a string, but some
+        /// compatible gateways emit an array of parts
+        /// ([{"type":"text","text":"..."}]). Join the text parts instead of
+        /// crashing on the cast; non-text parts are ignored.
+        /// </summary>
+        public static string ExtractOpenAiContent(JToken token)
+        {
+            string text = SafeString(token);
+            if (text != null) return text;
+            var parts = token as JArray;
+            if (parts == null) return null;
+            var sb = new StringBuilder();
+            foreach (var part in parts.OfType<JObject>())
+            {
+                string partText = SafeString(part["text"]);
+                if (partText != null) sb.Append(partText);
+            }
+            return sb.Length == 0 ? null : sb.ToString();
+        }
+
         public static CustomApiMode ParseMode(string apiType)
         {
             if (string.Equals(apiType, "Anthropic", StringComparison.OrdinalIgnoreCase))
@@ -68,7 +141,9 @@ namespace OMNIX.Core.AiGateway.Http
         public static JObject BuildGeminiToolDeclaration(IEnumerable<string> toolNames)
         {
             var names = new JArray();
-            foreach (string name in toolNames) names.Add(name);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string name in toolNames ?? Enumerable.Empty<string>())
+                if (!string.IsNullOrWhiteSpace(name) && seen.Add(name)) names.Add(name);
             return new JObject
             {
                 ["functionDeclarations"] = new JArray(new JObject
@@ -103,9 +178,13 @@ namespace OMNIX.Core.AiGateway.Http
         {
             var parts = root == null ? null : root.SelectToken("candidates[0].content.parts") as JArray;
             if (parts == null) return "";
-            return string.Concat(parts.OfType<JObject>()
-                .Where(p => p["text"] != null)
-                .Select(p => (string)p["text"]));
+            var sb = new StringBuilder();
+            foreach (var part in parts.OfType<JObject>())
+            {
+                string text = SafeString(part["text"]);
+                if (text != null) sb.Append(text);
+            }
+            return sb.ToString();
         }
 
         /// <summary>Function calls of one Gemini response/chunk as (name, argsJson) pairs.</summary>
@@ -118,8 +197,12 @@ namespace OMNIX.Core.AiGateway.Http
             {
                 var call = part["functionCall"] as JObject;
                 if (call == null) continue;
-                string name = (string)call["name"] ?? "";
+                if (result.Count >= MaxFunctionCalls)
+                    throw new InvalidDataException("provider returned too many function calls");
+                string name = SafeString(call["name"]) ?? "";
                 string args = call["args"] != null ? call["args"].ToString(Formatting.None) : "{}";
+                if (args.Length > MaxFunctionArgChars)
+                    throw new InvalidDataException("provider function-call arguments exceeded the OMNIX safety limit");
                 result.Add(new KeyValuePair<string, string>(name, args));
             }
             return result;
@@ -133,19 +216,21 @@ namespace OMNIX.Core.AiGateway.Http
         public static List<string> ParseGeminiModels(JObject root)
         {
             var list = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
             var models = root == null ? null : root["models"] as JArray;
             if (models == null) return list;
             foreach (var model in models.OfType<JObject>())
             {
-                string name = (string)model["name"];
-                if (string.IsNullOrWhiteSpace(name)) continue;
+                if (list.Count >= MaxModelIds) break;
+                string name = SafeString(model["name"]);
+                if (string.IsNullOrWhiteSpace(name) || name.Length > MaxModelIdChars) continue;
                 var methods = model["supportedGenerationMethods"] as JArray;
                 if (methods != null && !methods.Any(m =>
-                        string.Equals((string)m, "generateContent", StringComparison.OrdinalIgnoreCase)))
+                        string.Equals(SafeString(m), "generateContent", StringComparison.OrdinalIgnoreCase)))
                     continue;
                 string id = name.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
                     ? name.Substring("models/".Length) : name;
-                if (!list.Contains(id)) list.Add(id);
+                if (seen.Add(id)) list.Add(id);
             }
             return list;
         }
@@ -154,12 +239,15 @@ namespace OMNIX.Core.AiGateway.Http
         public static List<string> ParseDataModels(JObject root)
         {
             var list = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
             var data = root == null ? null : root["data"] as JArray;
             if (data == null) return list;
             foreach (var model in data.OfType<JObject>())
             {
-                string id = (string)model["id"];
-                if (!string.IsNullOrWhiteSpace(id) && !list.Contains(id)) list.Add(id);
+                if (list.Count >= MaxModelIds) break;
+                string id = SafeString(model["id"]);
+                if (!string.IsNullOrWhiteSpace(id) && id.Length <= MaxModelIdChars && seen.Add(id))
+                    list.Add(id);
             }
             return list;
         }
@@ -185,7 +273,9 @@ namespace OMNIX.Core.AiGateway.Http
             if (end == start || !int.TryParse(technicalDetails.Substring(start, end - start), out seconds))
                 return 0;
             if (seconds > 30) return 0;
-            return Math.Max(1, seconds) * 1000;
+            // Retry-After: 0 means "retry now"; still leave a small gap so a
+            // hammering loop cannot burn counted free-tier attempts instantly.
+            return Math.Max(250, seconds * 1000);
         }
 
         /// <summary>Short user-facing error per HTTP status (fa/en), no provider body.</summary>
@@ -270,7 +360,15 @@ namespace OMNIX.Core.AiGateway.Http
                 SawTerminal = true;
                 return ProviderStreamEvent.Terminal;
             }
-            try { chunk = JObject.Parse(data); }
+            if (SawTerminal)
+            {
+                // Content after finish_reason/message_stop/done:true is a
+                // protocol violation (only a trailing [DONE] may follow a
+                // terminal chunk); appending it would splice two answers.
+                LastError = "provider sent data after the stream had finished";
+                return ProviderStreamEvent.Malformed;
+            }
+            try { chunk = ProviderProtocol.ParseObjectBounded(data); }
             catch
             {
                 // A non-JSON data line means bytes were lost or the endpoint
@@ -298,27 +396,27 @@ namespace OMNIX.Core.AiGateway.Http
         {
             // Anthropic: {"type":"error",...}; OpenAI/Gemini/Ollama:
             // {"error":{...}} or {"error":"..."}.
-            if (string.Equals((string)chunk["type"], "error", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(ProviderProtocol.SafeString(chunk["type"]), "error", StringComparison.OrdinalIgnoreCase))
                 return true;
             var error = chunk["error"];
             if (error != null && error.Type != JTokenType.Null &&
                 !(error.Type == JTokenType.String && string.IsNullOrWhiteSpace((string)error)))
                 return true;
             // Gemini safety block with no candidate is a refusal, not text.
-            string block = (string)chunk.SelectToken("promptFeedback.blockReason");
+            string block = ProviderProtocol.SafeString(chunk.SelectToken("promptFeedback.blockReason"));
             return !string.IsNullOrWhiteSpace(block);
         }
 
         private static bool IsTerminalChunk(JObject chunk)
         {
-            if (string.Equals((string)chunk["type"], "message_stop", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(ProviderProtocol.SafeString(chunk["type"]), "message_stop", StringComparison.OrdinalIgnoreCase))
                 return true; // Anthropic
-            if ((bool?)chunk["done"] == true)
+            if (ProviderProtocol.SafeBool(chunk["done"]) == true)
                 return true; // Ollama NDJSON
-            string finish = (string)chunk.SelectToken("choices[0].finish_reason");
+            string finish = ProviderProtocol.SafeString(chunk.SelectToken("choices[0].finish_reason"));
             if (!string.IsNullOrWhiteSpace(finish))
                 return true; // OpenAI-compatible
-            string geminiFinish = (string)chunk.SelectToken("candidates[0].finishReason");
+            string geminiFinish = ProviderProtocol.SafeString(chunk.SelectToken("candidates[0].finishReason"));
             return !string.IsNullOrWhiteSpace(geminiFinish); // Gemini
         }
 

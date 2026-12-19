@@ -6,6 +6,7 @@ using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using OMNIX.Core.Logging;
 using OMNIX.Core.Storage;
 using OMNIX.Core.Ui.Markdown;
 
@@ -64,6 +65,11 @@ namespace OMNIX.Core.Ui
         /// body keeps its own content direction.</summary>
         public void RefreshLanguage()
         {
+            if (!Dispatcher.CheckAccess())
+            {
+                Dispatcher.BeginInvoke(new Action(RefreshLanguage));
+                return;
+            }
             string lang = UiLanguage;
             _header.Text = HeaderText(lang);
             if (_copyButton != null)
@@ -72,6 +78,7 @@ namespace OMNIX.Core.Ui
 
         public ChatBubble(ChatTurn turn)
         {
+            if (turn == null) throw new ArgumentNullException("turn");
             IsUser = turn.Role == ChatRole.User;
             _timestampUtc = turn.TimestampUtc;
             string lang = UiLanguage;
@@ -217,14 +224,27 @@ namespace OMNIX.Core.Ui
                 IsUser ? "B.BubbleUserForeground" : "B.BubbleAiForeground");
             Child = stack;
 
-            if (turn.HasImages && turn.Images[0].PngBytes != null)
-                SetImage(turn.Images[0].PngBytes);
+            if (turn.HasImages)
+            {
+                foreach (var image in turn.Images)
+                {
+                    if (image != null && image.PngBytes != null &&
+                        image.PngBytes.Length > 0)
+                    {
+                        SetImage(image.PngBytes);
+                        break;
+                    }
+                }
+            }
 
             _rawText = turn.Text ?? "";
             Loaded += (sender, args) =>
             {
                 ApplyResolvedThemeResources();
                 if(IsVisible) AppendMarkdown(_rawText);
+                // Loaded can re-fire on reparenting without an intervening
+                // Unloaded; never stack duplicate singleton subscriptions.
+                Theming.ThemeManager.Instance.ThemeChanged -= RefreshTheme;
                 Theming.ThemeManager.Instance.ThemeChanged += RefreshTheme;
             };
             IsVisibleChanged += (sender,args)=> {if(IsVisible && IsLoaded) AppendMarkdown(_rawText);};
@@ -244,6 +264,12 @@ namespace OMNIX.Core.Ui
         public void SetCitations(IList<Agent.Database.CellCitation> citations,
             bool persian, Action<Agent.Database.CellCitation> onNavigate)
         {
+            if (!Dispatcher.CheckAccess())
+            {
+                Dispatcher.BeginInvoke(new Action(
+                    () => SetCitations(citations, persian, onNavigate)));
+                return;
+            }
             _citationsPanel.Children.Clear();
             if (citations == null || citations.Count == 0)
             {
@@ -312,6 +338,12 @@ namespace OMNIX.Core.Ui
             Func<Tools.JournalEntry, bool> onReject,
             Action<Agent.Database.CellCitation> onNavigate)
         {
+            if (!Dispatcher.CheckAccess())
+            {
+                Dispatcher.BeginInvoke(new Action(
+                    () => SetJournalEntries(entries, persian, onAccept, onReject, onNavigate)));
+                return;
+            }
             _journalPanel.Children.Clear();
             if (entries == null || entries.Count == 0)
             {
@@ -392,12 +424,14 @@ namespace OMNIX.Core.Ui
                 };
                 accept.Click += (sender, args) =>
                 {
-                    try { if (onAccept != null) onAccept(entry); } catch { }
+                    try { if (onAccept != null) onAccept(entry); }
+                    catch (Exception ex) { Logger.Error("ui", "Journal accept callback failed", ex); }
                     refresh();
                 };
                 reject.Click += (sender, args) =>
                 {
-                    try { if (onReject != null) onReject(entry); } catch { }
+                    try { if (onReject != null) onReject(entry); }
+                    catch (Exception ex) { Logger.Error("ui", "Journal reject callback failed", ex); }
                     refresh();
                 };
                 buttons.Children.Add(accept);
@@ -444,7 +478,7 @@ namespace OMNIX.Core.Ui
                 _copyFeedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
                 _copyFeedbackTimer.Tick += (s, args) =>
                 {
-                    _copyFeedbackTimer.Stop();
+                    if (_copyFeedbackTimer != null) _copyFeedbackTimer.Stop();
                     _copyButton.Content = "⧉";
                     _copyButton.ToolTip = Localization.Strings.T("S.Chat.Copy", UiLanguage);
                 };
@@ -455,6 +489,7 @@ namespace OMNIX.Core.Ui
 
         private void RefreshTheme()
         {
+            if (Dispatcher.HasShutdownStarted) return;
             Dispatcher.BeginInvoke(new Action(() =>
             {
                 if (!IsLoaded || !IsVisible) return;
@@ -466,6 +501,11 @@ namespace OMNIX.Core.Ui
         public void SetImage(byte[] png)
         {
             if (png == null) return;
+            if (!Dispatcher.CheckAccess())
+            {
+                Dispatcher.BeginInvoke(new Action(() => SetImage(png)));
+                return;
+            }
             try
             {
                 var image = new System.Windows.Media.Imaging.BitmapImage();
@@ -480,14 +520,27 @@ namespace OMNIX.Core.Ui
                 _image.Source = image;
                 _image.Visibility = Visibility.Visible;
             }
-            catch { }
+            catch (Exception ex) { Logger.Error("ui", "Bubble image decode failed", ex); }
         }
 
         /// <summary>Streaming: appends chunk text and re-renders the markdown view.</summary>
+        private void RaiseTextUpdated(bool streaming)
+        {
+            var handler = TextUpdated;
+            if (handler == null) return;
+            try { handler(_rawText, streaming); }
+            catch (Exception ex) { Logger.Error("ui", "Bubble TextUpdated handler failed", ex); }
+        }
+
         public void AppendText(string chunk)
         {
+            if (!Dispatcher.CheckAccess())
+            {
+                Dispatcher.BeginInvoke(new Action(() => AppendText(chunk)));
+                return;
+            }
             _rawText += chunk ?? "";
-            if(TextUpdated!=null) TextUpdated(_rawText,false);
+            RaiseTextUpdated(false);
             if (!IsLoaded || !IsVisible) return;
             AppendMarkdown(_rawText);
         }
@@ -497,9 +550,15 @@ namespace OMNIX.Core.Ui
         public void AppendStreamingText(string chunk)
         {
             if (string.IsNullOrEmpty(chunk)) return;
+            if (!Dispatcher.CheckAccess())
+            {
+                // BeginInvoke preserves order, so queued chunks stay sequenced.
+                Dispatcher.BeginInvoke(new Action(() => AppendStreamingText(chunk)));
+                return;
+            }
             bool firstChunk = _rawText.Length == 0;
             _rawText += chunk;
-            if(TextUpdated!=null) TextUpdated(_rawText,true);
+            RaiseTextUpdated(true);
             if (!IsLoaded || !IsVisible) return;
             var paragraph = _doc.Blocks.LastBlock as Paragraph;
             if (paragraph == null)
@@ -516,17 +575,41 @@ namespace OMNIX.Core.Ui
 
         public void ReplaceText(string fullText)
         {
+            if (!Dispatcher.CheckAccess())
+            {
+                Dispatcher.BeginInvoke(new Action(() => ReplaceText(fullText)));
+                return;
+            }
             _rawText = fullText ?? "";
-            if(TextUpdated!=null) TextUpdated(_rawText,false);
+            RaiseTextUpdated(false);
             if (!IsLoaded || !IsVisible) return;
             AppendMarkdown(_rawText);
         }
 
         private void AppendMarkdown(string text)
         {
-            ApplyResolvedThemeResources();
-            _doc.FlowDirection = MarkdownRenderer.DetectFlowDirection(text);
-            MarkdownRenderer.Render(_doc, text);
+            try
+            {
+                ApplyResolvedThemeResources();
+                _doc.FlowDirection = MarkdownRenderer.DetectFlowDirection(text);
+                MarkdownRenderer.Render(_doc, text);
+            }
+            catch (Exception ex)
+            {
+                // A renderer failure must not escape Loaded/timer paths or
+                // leave a half-rendered document: fall back to plain text.
+                Logger.Error("ui", "Markdown render failed; plain-text fallback", ex);
+                try
+                {
+                    _doc.Blocks.Clear();
+                    _doc.Blocks.Add(new Paragraph(new Run(text ?? ""))
+                    {
+                        Margin = new Thickness(0),
+                        LineHeight = BodyLineHeight
+                    });
+                }
+                catch { }
+            }
         }
 
         /// <summary>

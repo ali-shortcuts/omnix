@@ -47,7 +47,12 @@ namespace OMNIX.Core.AiGateway.Http
                 AllowAutoRedirect = false
             };
             var client = new HttpClient(handler);
-            client.Timeout = timeout ?? TimeSpan.FromSeconds(120);
+            // HttpClient.Timeout throws on zero/negative; clamp caller values
+            // so a corrupt setting can never crash provider construction.
+            TimeSpan effective = timeout ?? TimeSpan.FromSeconds(120);
+            if (effective <= TimeSpan.Zero) effective = TimeSpan.FromSeconds(120);
+            if (effective > TimeSpan.FromMinutes(10)) effective = TimeSpan.FromMinutes(10);
+            client.Timeout = effective;
             client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
             return client;
         }
@@ -103,7 +108,8 @@ namespace OMNIX.Core.AiGateway.Http
             // otherwise-valid JSON text.
             Decoder decoder = new UTF8Encoding(false, true).GetDecoder();
             var pending = new StringBuilder();
-            int scanFrom = 0;      // pending[0..scanFrom) contains no '\n'
+            int start = 0;         // pending[0..start) already yielded
+            int scanFrom = 0;      // pending[start..scanFrom) contains no '\n'
             long totalChars = 0;
             bool firstChar = true;
 
@@ -134,35 +140,44 @@ namespace OMNIX.Core.AiGateway.Http
                     decoder.Convert(bytes, byteIndex, read - byteIndex, chars, 0, chars.Length, false,
                         out bytesUsed, out charsUsed, out completed);
                     byteIndex += bytesUsed;
-                    for (int i = 0; i < charsUsed; i++)
+                    int offset = 0;
+                    // A BOM before the first "data:" would otherwise
+                    // swallow the first chunk of the answer.
+                    if (firstChar && charsUsed > 0)
                     {
-                        // A BOM before the first "data:" would otherwise
-                        // swallow the first chunk of the answer.
-                        if (firstChar && chars[i] == '\uFEFF') continue;
+                        if (chars[0] == '\uFEFF') offset = 1;
                         firstChar = false;
-                        pending.Append(chars[i]);
                     }
+                    if (charsUsed > offset) pending.Append(chars, offset, charsUsed - offset);
                     totalChars += charsUsed;
-                    if (pending.Length > MaxPendingChars)
+                    if (pending.Length - start > MaxPendingChars)
                         throw new InvalidDataException("Provider stream contains an over-sized line/no-newline payload.");
                     if (totalChars > MaxTotalChars)
                         throw new InvalidDataException("Provider stream exceeded the OMNIX safety limit.");
                 }
 
-                // Extract complete lines scanning only newly arrived text:
-                // a slow-drip endpoint (tiny reads, long line) must stay
-                // linear, not re-copy/re-scan the whole pending buffer
-                // after every network chunk.
-                int consumed = 0;
+                // Extract complete lines scanning only newly arrived text.
+                // Consumed text is dropped by advancing `start`, never by
+                // Remove(0, n): shifting the pending tail after every socket
+                // read is O(n^2) memmove for a slow-drip endpoint that mixes
+                // short complete lines with one long growing line.
                 for (int i = scanFrom; i < pending.Length; i++)
                 {
                     if (pending[i] != '\n') continue;
-                    string line = pending.ToString(consumed, i - consumed).TrimEnd('\r');
-                    consumed = i + 1;
+                    string line = pending.ToString(start, i - start).TrimEnd('\r');
+                    start = i + 1;
+                    scanFrom = start;
                     yield return line;
                 }
-                if (consumed > 0) pending.Remove(0, consumed);
                 scanFrom = pending.Length;
+                // Compact occasionally so the yielded prefix cannot grow
+                // without bound across a long stream.
+                if (start >= 65536 && start >= pending.Length / 2)
+                {
+                    pending.Remove(0, start);
+                    scanFrom -= start;
+                    start = 0;
+                }
             }
 
             // Flush any final decoder state and a final line that was not newline-terminated.
@@ -170,16 +185,18 @@ namespace OMNIX.Core.AiGateway.Http
             bool flushCompleted;
             decoder.Convert(new byte[0], 0, 0, chars, 0, chars.Length, true,
                 out flushBytes, out flushChars, out flushCompleted);
-            for (int i = 0; i < flushChars; i++)
+            int flushOffset = 0;
+            if (firstChar && flushChars > 0)
             {
-                if (firstChar && chars[i] == '\uFEFF') continue;
+                if (chars[0] == '\uFEFF') flushOffset = 1;
                 firstChar = false;
-                pending.Append(chars[i]);
             }
-            if (pending.Length > MaxPendingChars)
+            if (flushChars > flushOffset) pending.Append(chars, flushOffset, flushChars - flushOffset);
+            totalChars += flushChars;
+            if (pending.Length - start > MaxPendingChars || totalChars > MaxTotalChars)
                 throw new InvalidDataException("Provider stream final line exceeded the safety limit.");
-            if (pending.Length > 0)
-                yield return pending.ToString().TrimEnd('\r');
+            if (pending.Length > start)
+                yield return pending.ToString(start, pending.Length - start).TrimEnd('\r');
         }
 
         /// <summary>
@@ -198,16 +215,22 @@ namespace OMNIX.Core.AiGateway.Http
                 while (true)
                 {
                     ct.ThrowIfCancellationRequested();
-                    int remaining = maxBytes + 1 - (int)ms.Length;
+                    // long arithmetic: maxBytes == int.MaxValue must not wrap
+                    // the +1 sentinel negative and reject every body.
+                    long remaining = (long)maxBytes + 1L - ms.Length;
                     if (remaining <= 0)
                         throw new InvalidDataException("HTTP response body exceeded the OMNIX safety limit.");
-                    int read = await stream.ReadAsync(buffer, 0, Math.Min(buffer.Length, remaining), ct).ConfigureAwait(false);
+                    int read = await stream.ReadAsync(buffer, 0,
+                        (int)Math.Min(buffer.Length, remaining), ct).ConfigureAwait(false);
                     if (read <= 0) break;
                     ms.Write(buffer, 0, read);
                     if (ms.Length > maxBytes)
                         throw new InvalidDataException("HTTP response body exceeded the OMNIX safety limit.");
                 }
-                return Encoding.UTF8.GetString(ms.ToArray());
+                // Strict UTF-8, same rule as the streaming reader: invalid
+                // bytes are a provider protocol error, not U+FFFD silently
+                // spliced into assistant text or tool arguments.
+                return new UTF8Encoding(false, true).GetString(ms.ToArray());
             }
         }
 
@@ -226,6 +249,10 @@ namespace OMNIX.Core.AiGateway.Http
             catch (InvalidDataException)
             {
                 return "(provider error body exceeded OMNIX safety limit)";
+            }
+            catch (DecoderFallbackException)
+            {
+                return "(provider error body was not valid UTF-8)";
             }
             catch
             {

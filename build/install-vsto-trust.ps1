@@ -28,7 +28,17 @@ try {
         if(-not(Test-Path -LiteralPath $manifest -PathType Leaf)){throw "Missing $officeName manifest."}
         $arguments='/Install "'+$manifest+'"'
         if($Silent){$arguments+=' /Silent'}
-        $process=Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
+        # Bounded wait: an unbounded -Wait lets a stuck deployment (e.g. a
+        # trust dialog in a session that cannot show it) hang Setup forever
+        # in ssPostInstall with no diagnostic. 180s per host is far above a
+        # healthy local deployment; on expiry kill only this child process
+        # and fail with a specific message.
+        $process=Start-Process -FilePath $installer -ArgumentList $arguments -PassThru
+        if(-not $process.WaitForExit(180000)){
+            try{$process.Kill()}catch{}
+            throw "Microsoft VSTO deployment for $officeName did not exit within 180 seconds and was stopped. Review its deployment/trust error; security policy was not changed."
+        }
+        $process.WaitForExit()
         if($process.ExitCode -ne 0){throw "Microsoft VSTO deployment for $officeName returned $($process.ExitCode). Review its deployment/trust error; security policy was not changed."}
     }
     'Microsoft VSTO deployment succeeded.' | Set-Content (Join-Path $logRoot 'vsto-deployment.log')

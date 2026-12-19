@@ -29,7 +29,9 @@ namespace OMNIX.Core.Agent.Database
         public bool IsPersian { get { return Language != "en"; } }
         public DbEntity Entity(string key)
         {
-            return Entities.FirstOrDefault(e => string.Equals(e.Key, key, StringComparison.Ordinal));
+            if (Entities == null) return null;
+            return Entities.FirstOrDefault(e => e != null &&
+                string.Equals(e.Key, key, StringComparison.Ordinal));
         }
     }
 
@@ -44,12 +46,15 @@ namespace OMNIX.Core.Agent.Database
 
         public DbField Field(string key)
         {
-            return Fields.FirstOrDefault(f => string.Equals(f.Key, key, StringComparison.Ordinal));
+            if (Fields == null) return null;
+            return Fields.FirstOrDefault(f => f != null &&
+                string.Equals(f.Key, key, StringComparison.Ordinal));
         }
         public int FieldIndex(string key)
         {
+            if (Fields == null) return -1;
             for (int i = 0; i < Fields.Count; i++)
-                if (string.Equals(Fields[i].Key, key, StringComparison.Ordinal)) return i;
+                if (Fields[i] != null && string.Equals(Fields[i].Key, key, StringComparison.Ordinal)) return i;
             return -1;
         }
     }
