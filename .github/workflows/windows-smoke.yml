@@ -369,15 +369,27 @@ jobs:
       # only this ephemeral test harness does, and cleanup removes it.
       # This phase does not prove the interactive trust-prompt flow.
       - name: 'Phase B prep: pre-trust development publisher certificate (test harness only)'
+        # Import-Certificate into CurrentUser\Root raises the interactive
+        # Windows certificate-install security dialog, which hangs a
+        # non-interactive runner until the job timeout (observed: two
+        # runs stuck ~59 minutes in this step). The X509Store API adds
+        # the certificate without any UI. The step timeout bounds any
+        # future hang to minutes instead of the 60-minute job limit.
+        timeout-minutes: 5
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $cer = (Resolve-Path 'build\cert\OMNIX.cer').Path
-          foreach ($store in @('TrustedPublisher','Root')) {
-            Import-Certificate -FilePath $cer -CertStoreLocation "Cert:\CurrentUser\$store" | Out-Null
-            $present = Get-ChildItem "Cert:\CurrentUser\$store" | Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' }
-            if (-not $present) { throw "Development certificate was not imported into CurrentUser\$store." }
-            Write-Host "Development publisher certificate pre-trusted in CurrentUser\$store by the smoke harness (ephemeral runner only)."
+          $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($cer)
+          foreach ($storeName in @('TrustedPublisher','Root')) {
+            $store = New-Object System.Security.Cryptography.X509Certificates.X509Store($storeName, 'CurrentUser')
+            try {
+              $store.Open('ReadWrite')
+              $store.Add($cert)
+            } finally { $store.Close() }
+            $present = Get-ChildItem "Cert:\CurrentUser\$storeName" | Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' }
+            if (-not $present) { throw "Development certificate was not imported into CurrentUser\$storeName." }
+            Write-Host "Development publisher certificate pre-trusted in CurrentUser\$storeName by the smoke harness (ephemeral runner only)."
           }
 
       # Simulated hosts: detection in installer.iss and
