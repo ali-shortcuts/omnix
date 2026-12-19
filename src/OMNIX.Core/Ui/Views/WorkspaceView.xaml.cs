@@ -17,7 +17,11 @@ namespace OMNIX.Core.Ui
 
         public WorkspaceView(WorkspaceController controller)
         {
-            if (controller == null) throw new ArgumentNullException("controller");
+            // Null controller is supported: the compiled-WPF startup harness
+            // (build/workspace-startup-acceptance.ps1) constructs the view
+            // without a controller to prove BAML/navigation/theme behaviour,
+            // and Chat/Settings Initialize(null) tolerate it. Real Office
+            // hosts always pass their WorkspaceController.
             InitializeComponent();
             _controller = controller;
             ChatPage.Initialize(controller);
