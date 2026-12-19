@@ -186,6 +186,12 @@ class WorkspaceStartupRegression {
             chat.SetBusy(true);chat.SetBusy(false);
             Check(((FrameworkElement)chat.FindName("ExecutionBorder")).Visibility==Visibility.Collapsed,"Finished execution panel still occupies chat space");
             view.UpdateLayout();Snapshot(view,"chat-compact-"+mode);
+            // Toggle back to message cards: the next theme cycle reuses this
+            // ChatView, and its first assertion is that cards are the default
+            // view. Leaving the transcript open made the Light cycle fail
+            // that assertion even though the Dark cycle had just opened it.
+            chat.GetType().GetMethod("OnTranscript",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(chat,new object[]{null,null});
+            Check(conversation.Visibility==Visibility.Collapsed && messagesScroll.Visibility==Visibility.Visible,"Continuous selection view did not close back to message cards");
         }
     }
     class FakeHost : IHostAdapter, IIndexedHostAdapter, IOfficeAccessHost {

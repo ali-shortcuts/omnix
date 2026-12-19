@@ -34,9 +34,9 @@ Require $util 'PngBitmapEncoder' 'accepted non-PNG source formats must be re-enc
 Require $util 'ValidatePngBytes' 'Office captures and normalized uploads must verify the PNG signature.'
 
 $controller = 'src/OMNIX.Core/Ui/WorkspaceController.cs'
-Require $controller 'ImageNormalizer.LoadFileAsPng(dlg.FileName)' 'disk uploads must be normalized before ImageAttachment creation.'
+Require $controller 'ImageNormalizer.LoadFileAsPng(pickedFile)' 'disk uploads must be normalized before ImageAttachment creation.'
 Require $controller 'ImageNormalizer.ValidatePngBytes(png' 'Office view captures must be validated before attachment.'
-Require $controller 'GetFileNameWithoutExtension(dlg.FileName) + ".png"' 'normalized disk attachment filename must match its actual PNG encoding.'
+Require $controller 'GetFileNameWithoutExtension(pickedFile) + ".png"' 'normalized disk attachment filename must match its actual PNG encoding.'
 
 Parse-Ps 'tools/image-normalization-acceptance.ps1'
 Require 'tools/image-normalization-acceptance.ps1' 'IMAGE-NORMALIZATION-RUNTIME-001' 'compiled image normalization needs a stable TestId.'

@@ -385,6 +385,10 @@ end;
 function OnVstoDownloadProgress(const Url, FileName: String; const Progress, ProgressMax: Int64): Boolean;
 begin
   Result := True;
+  { Silent installs have no visible wizard; touching WizardForm controls
+    from the download-progress callback is unnecessary and unsafe there.
+    Progress is still bounded by the download itself and logged on exit. }
+  if WizardSilent then exit;
   try
     if ProgressMax > 0 then
       WizardForm.StatusLabel.Caption :=
