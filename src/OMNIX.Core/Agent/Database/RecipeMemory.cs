@@ -152,7 +152,7 @@ namespace OMNIX.Core.Agent.Database
         public int Corrections;             // model repair rounds needed, most recent recording
         public int SuccessCount;            // recordings that verified
         public int FailureCount;            // recordings that did not verify
-        public string AppVersion = "";      // sanitized, e.g. "1.0.0"
+        public string AppVersion = "";      // sanitized, e.g. "0.1"
         public string FirstSeenUtc = "";    // ISO-8601 UTC, "yyyy-MM-ddTHH:mm:ssZ"
         public string LastSeenUtc = "";
 

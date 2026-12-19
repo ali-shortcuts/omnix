@@ -1,9 +1,10 @@
-# OMNIX v4.0.0 — Release Notes / یادداشت انتشار
+# OMNIX v0.1 — Release Notes / یادداشت انتشار
 
-> Draft prepared 2026-12-19. Version scheme in repo: preview tags
-> `v4.0.0-preview.N` (latest `v4.0.0-preview.77`); installer version is
-> injected at build time (`MyAppVersion`, default `1.0.0-dev`); assembly
-> versions are `1.0.0.0`. Proposed final release: **v4.0.0**.
+> Draft prepared 2026-12-19. Product version reset by owner decision:
+> **v0.1** everywhere (installer `MyAppVersion` default `0.1`,
+> assemblies internally `0.1.0.0` (.NET requires 4 parts, never displayed), About/installer/tag show v0.1). Earlier `v4.0.0-preview.N`
+> tags were development previews, not product versions. Knowledge-pack
+> and skill versions are independent content versions (see below).
 
 ## فارسی
 

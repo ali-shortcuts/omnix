@@ -17,7 +17,7 @@
 
 #define MyAppName "OMNIX"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0-dev"
+  #define MyAppVersion "0.1"
 #endif
 #define MyAppPublisher "Mr Ali"
 

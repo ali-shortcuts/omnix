@@ -27,7 +27,7 @@ namespace OMNIX.Core.Ui
             try
             {
                 Version v = Assembly.GetExecutingAssembly().GetName().Version;
-                VersionText.Text = "v" + v.ToString(3);
+                VersionText.Text = "v" + v.ToString(2); // display v0.1; assembly stays 0.1.0.0 internally
             }
             catch { }
             LoadSystemCard();

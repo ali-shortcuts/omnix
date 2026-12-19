@@ -349,7 +349,7 @@ namespace OMNIX.Core.Agent.Database
                 var spec = DatabaseTemplates.Load(name, new JObject(), out errors);
                 if (spec == null) continue; // a broken template must not break the pack
                 pack.Recipes.Add(RecipeMemory.FromSpec(spec, name, verified: true,
-                    corrections: 0, stageCount: 0, appVersion: "1.0.0", utcStamp: stamp));
+                    corrections: 0, stageCount: 0, appVersion: "0.1", utcStamp: stamp));
                 pack.TemplateDefaults[name + ".language"] = spec.Language;
                 pack.TemplateDefaults[name + ".capacity"] =
                     spec.Capacity.ToString(CultureInfo.InvariantCulture);
