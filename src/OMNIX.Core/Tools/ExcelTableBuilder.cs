@@ -219,9 +219,24 @@ namespace OMNIX.Core.Tools
                         " data rows, " + formulas + " real Excel formulas, " + dates +
                         " typed dates. A styled table and fitted columns will be created." +
                         (plan["design"] is JObject
-                            ? " The embedded design (column widths, sheet direction, tab colour, print setup) will be applied."
+                            ? " The embedded design (title/subtitle/notes rows, column widths, sheet direction, tab colour, print setup) will be applied."
                             : ""),
-                ArgumentsJson = plan.ToString(Formatting.None)
+                ArgumentsJson = plan.ToString(Formatting.None),
+                TargetLabel = Agent.Database.CellCitation.FormatSheetRange(resolved, "A1", false),
+                Citations = new List<Agent.Database.CellCitation>
+                {
+                    new Agent.Database.CellCitation
+                    {
+                        Sheet = resolved, Address = "A1",
+                        Label = ToolNames.CreateDataTable,
+                        Kind = Agent.Database.CitationKind.GeneralTarget
+                    }
+                },
+                JournalSnapshot = new JournalSnapshot
+                {
+                    Kind = JournalRevertKind.ExcelNewSheets,
+                    Sheets = new List<string> { resolved }
+                }
             };
         }
 
@@ -248,17 +263,57 @@ namespace OMNIX.Core.Tools
 
                 int headerRow = HeaderRow(plan);
                 string title = (string)plan["title"];
+                // Design subtitle/notes rows, re-validated in pure logic
+                // (model-callable tool: design is untrusted input).
+                var design = plan["design"] as JObject;
+                var rowPlan = Agent.Database.DesignSystem.ResolveExcelRows(
+                    design, headerRow, rows.Count, DateTime.Today);
                 if (!string.IsNullOrWhiteSpace(title))
                 {
-                    var heading = created.Range["A1"].Resize[Math.Min(2, HeaderRow(plan) - 1), headers.Count];
+                    // With a design, heading splits: title row 1, subtitle
+                    // row 2, spacer row 3. Without one, legacy merged
+                    // banner over the rows above the header.
+                    int headingRows = rowPlan.SplitHeading
+                        ? 1 : Math.Min(2, HeaderRow(plan) - 1);
+                    var heading = created.Range["A1"].Resize[headingRows, headers.Count];
                     heading.Merge();
                     heading.NumberFormat = "@";
                     heading.Value2 = title;
-                    heading.Font.Size = 18;
+                    heading.Font.Size = Agent.Database.DesignSystem.TitleFontSize;
                     heading.Font.Bold = true;
                     heading.HorizontalAlignment = Excel.XlHAlign.xlHAlignCenter;
-                    heading.RowHeight = 32;
+                    heading.VerticalAlignment = Excel.XlVAlign.xlVAlignCenter;
+                    ((Excel.Range)created.Rows[1]).RowHeight =
+                        Agent.Database.DesignSystem.TitleRowHeight;
                     heading.Borders.LineStyle = Excel.XlLineStyle.xlContinuous;
+                    if (design != null)
+                    {
+                        heading.Interior.Color = Agent.Database.DesignSystem.OleColor(
+                            Agent.Database.DesignSystem.AccentTint);
+                        heading.Font.Color = Agent.Database.DesignSystem.OleColor(
+                            Agent.Database.DesignSystem.Accent);
+                        string font = (string)design["font"];
+                        if (font == "Tahoma" || font == "Calibri")
+                            heading.Font.Name = font;
+                    }
+                    if (rowPlan.SplitHeading)
+                    {
+                        var subtitle = ((Excel.Range)created.Cells[rowPlan.SubtitleRowNumber, 1])
+                            .Resize[1, headers.Count];
+                        subtitle.Merge();
+                        subtitle.NumberFormat = "@";
+                        subtitle.Value2 = rowPlan.SubtitleText;
+                        subtitle.Font.Size = rowPlan.SubtitleFontSize;
+                        subtitle.Font.Color = Agent.Database.DesignSystem.OleColor(
+                            rowPlan.SubtitleFontColor);
+                        subtitle.HorizontalAlignment = AlignmentOf(rowPlan.SubtitleAlignment);
+                        subtitle.VerticalAlignment = Excel.XlVAlign.xlVAlignCenter;
+                        string font = (string)design["font"];
+                        if (font == "Tahoma" || font == "Calibri")
+                            subtitle.Font.Name = font;
+                        ((Excel.Range)created.Rows[rowPlan.SubtitleRowNumber]).RowHeight =
+                            rowPlan.SubtitleRowHeightPt;
+                    }
                 }
                 int dataRowCount = Math.Max(1, rows.Count);
                 var area = ((Excel.Range)created.Cells[headerRow, 1]).Resize[dataRowCount + 1, headers.Count];
@@ -299,6 +354,26 @@ namespace OMNIX.Core.Tools
                 }
                 ((Excel.Range)created.Cells[headerRow, 1]).Resize[1, headers.Count].EntireRow.AutoFit();
                 ApplyDesign(created, plan, headerRow, headers.Count, area);
+                if (rowPlan.NotesText != null)
+                {
+                    var notes = ((Excel.Range)created.Cells[rowPlan.NotesRowNumber, 1])
+                        .Resize[1, headers.Count];
+                    notes.Merge();
+                    notes.NumberFormat = "@";
+                    notes.Value2 = rowPlan.NotesText;
+                    notes.Font.Size = rowPlan.NotesFontSize;
+                    notes.Font.Italic = true;
+                    notes.Font.Color = Agent.Database.DesignSystem.OleColor(
+                        rowPlan.NotesFontColor);
+                    notes.HorizontalAlignment = AlignmentOf(rowPlan.NotesAlignment);
+                    notes.VerticalAlignment = Excel.XlVAlign.xlVAlignCenter;
+                    notes.WrapText = true;
+                    string notesFont = design != null ? (string)design["font"] : null;
+                    if (notesFont == "Tahoma" || notesFont == "Calibri")
+                        notes.Font.Name = notesFont;
+                    ((Excel.Range)created.Rows[rowPlan.NotesRowNumber]).RowHeight =
+                        rowPlan.NotesRowHeightPt;
+                }
 
                 if(rows.Count>0)
                 {
@@ -372,7 +447,8 @@ namespace OMNIX.Core.Tools
 
         /// <summary>
         /// Consume the deterministic design object the database compiler embeds
-        /// as plan["design"] (DesignSystem.SheetDesign): exact column widths
+        /// as plan["design"] (DesignSystem.SheetDesign; subtitle/notes rows
+        /// are written in Apply via ResolveExcelRows): exact column widths
         /// (overriding AutoFit), RTL sheet view for Persian, tab colour, header/
         /// spacer row heights, body font, and print setup (orientation, A4,
         /// fit-to-width with tall=auto, repeated header row, footer, gridlines
@@ -441,10 +517,7 @@ namespace OMNIX.Core.Tools
                 // Tall = 0 means "as many pages tall as needed" in Excel; the
                 // page.fit capability clamps tall >= 1, which would shrink a
                 // long register onto one page, so fit is set here directly.
-                // The Excel PIA PageSetup has no FitToPage property (that is
-                // VBA-only); Zoom = false is what enables fit-to-page, the
-                // same pattern the page.fit capability uses.
-                setup.Zoom = false;
+                setup.Zoom = false; // FitToPage is VBA-only; Zoom=false enables fit-to-page in the PIA
                 setup.FitToPagesWide = fitWide;
                 setup.FitToPagesTall = fitTall;
             }
@@ -479,17 +552,17 @@ namespace OMNIX.Core.Tools
             return true;
         }
 
+        private static Excel.XlHAlign AlignmentOf(string alignment)
+        {
+            if (alignment == "right") return Excel.XlHAlign.xlHAlignRight;
+            if (alignment == "center") return Excel.XlHAlign.xlHAlignCenter;
+            return Excel.XlHAlign.xlHAlignLeft;
+        }
+
         private static bool TryOleColor(string hex, out int ole)
         {
-            ole = 0;
-            if (hex == null || hex.Length != 7 || hex[0] != '#') return false;
-            int rgb;
-            if (!int.TryParse(hex.Substring(1),
-                    System.Globalization.NumberStyles.HexNumber,
-                    CultureInfo.InvariantCulture, out rgb)) return false;
-            // Excel OLE colour is BGR, not RGB.
-            ole = ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF);
-            return true;
+            ole = Agent.Database.DesignSystem.OleColor(hex);
+            return ole >= 0;
         }
     }
 }

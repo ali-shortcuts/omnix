@@ -28,6 +28,9 @@ namespace OMNIX.Core.Agent.Database
             { "pharmacy", J(Pharmacy) },
             { "mobile_shop", J(MobileShop) },
             { "restaurant", J(Restaurant) },
+            { "gov_payroll", J(GovPayroll) },
+            { "correspondence", J(Correspondence) },
+            { "warehouse", J(Warehouse) },
         };
 
         public static bool TryGet(string name, out string json)
@@ -534,5 +537,22 @@ namespace OMNIX.Core.Agent.Database
           {'label':'مجموع خرید مواد (افغانی)','entity':'purchases','field':'total','aggregate':'sum'},
           {'label':'باقی‌مانده به تأمین‌کنندگان (افغانی)','entity':'purchases','field':'balance','aggregate':'sum'},
           {'label':'مجموع مصارف (افغانی)','entity':'expenses','field':'amount','aggregate':'sum'}]}}";
+        // ---------- Government office family (دفاتر دولتی) ----------
+        // Composed from primitives; rates/grades configurable, never invented.
+        private const string GovPayroll = @"{
+          'kind':'gov_payroll','title':'دیتابیس حاضری و معاش دولتی {organization}',
+          'language':'fa','rtl':true,
+          'compose':['gov_employee','attendance','leave','gov_payroll','summary_metrics']}";
+
+        private const string Correspondence = @"{
+          'kind':'correspondence','title':'دفتر وارده و صادره {organization}',
+          'language':'fa','rtl':true,
+          'compose':['correspondence','archive_file','approval','summary_metrics']}";
+
+        private const string Warehouse = @"{
+          'kind':'warehouse','title':'دیتابیس تحویلخانه {organization}',
+          'language':'fa','rtl':true,
+          'compose':['warehouse_issue','supplier','employee','summary_metrics']}";
+
     }
 }

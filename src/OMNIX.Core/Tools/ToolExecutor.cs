@@ -132,6 +132,21 @@ namespace OMNIX.Core.Tools
                 var selected = Agent.SkillSelector.Select(
                     Agent.Skills.Packs, host, requestText);
                 var pack = SkillGate.Primary(selected, host);
+                // Novel domain (no template): auto-load the composition
+                // slice — primitives the model combines like digits.
+                if (host == Agent.SkillHost.Excel &&
+                    CompositionPrimitives.IsNovelDomain(requestText))
+                {
+                    _skillGate.MarkLoaded("excel-database");
+                    _skillGate.MarkLoaded("afghan-business");
+                    RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,
+                        "auto_loaded_composition", null, null,
+                        "skill=composition; version=1");
+                    return "OMNIX AUTO-LOADED SKILL (already loaded for this request; " +
+                           "follow it exactly and call load_skill again only if the " +
+                           "domain or host changes):\n" +
+                           CompositionPrimitives.RenderSlice(requestText, persian);
+                }
                 if (pack == null) return "";
                 _skillGate.MarkLoaded(pack.Id);
                 RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,
@@ -222,6 +237,23 @@ namespace OMNIX.Core.Tools
                 adapter != null ? adapter.Host.ToString() : "Excel");
             var packs = Agent.Skills.Packs;
             var pack = SkillGate.Resolve(packs, host, query, Execution.OriginalRequest);
+            // Unknown domain: no template fits, so load_skill returns the
+            // composition slice (primitives + rules + novel examples) and
+            // satisfies the gate for excel-database/afghan-business.
+            string domainText = (query + " " + Execution.OriginalRequest).Trim();
+            if (host == Agent.SkillHost.Excel &&
+                CompositionPrimitives.IsNovelDomain(domainText))
+            {
+                _skillGate.MarkLoaded("excel-database");
+                _skillGate.MarkLoaded("afghan-business");
+                RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,
+                    "loaded_composition", null, null,
+                    "skill=composition; version=1");
+                bool fa = Localization.Strings.IsPersian(
+                    Settings.SettingsManager.Instance.Settings.UiLanguage);
+                return ToolResult.Ok(
+                    CompositionPrimitives.RenderSlice(domainText, fa));
+            }
             if (pack == null)
             {
                 RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,

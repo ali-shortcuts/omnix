@@ -38,6 +38,7 @@ namespace OMNIX.Core.Agent.Database
         public string Key = "";
         public string Sheet = "";
         public string Title = "";
+        public string Primitive;       // composition digit this entity came from
         public List<DbField> Fields = new List<DbField>();
         public List<JObject> Rows = new List<JObject>();
 
@@ -63,6 +64,7 @@ namespace OMNIX.Core.Agent.Database
         public List<string> Choices;   // null unless choice; "provinces" resolved at parse time
         public bool ChoicesAreProvinces;
         public string LookupEntity;    // lookup: target entity key
+        public string LookupPrimitive; // lookup: target primitive id (resolved in Normalize)
         public string LookupField;     // lookup: target field key whose values are offered
         public string Formula;         // formula: arithmetic over {fieldKey} placeholders
         public string AutoFromEntity;  // autoFrom: INDEX/MATCH pull from another entity
@@ -179,7 +181,30 @@ namespace OMNIX.Core.Agent.Database
             if (string.IsNullOrWhiteSpace(spec.Title) || spec.Title.Length > 120)
                 errors.Add("title is required, at most 120 characters. Fix: e.g. \"title\":\"دیتابیس مکتب\".");
 
+            // Compositional spec: "compose":["customer","rental","payment"]
+            // lists the digits; code expands each primitive into an entity.
+            // Entries may also be objects {primitive,key,sheet,title,fields,rows}
+            // to rename or extend a digit. summary_metrics adds no sheet
+            // (the گزارش summary is generated from totals automatically).
             var entities = root["entities"] as JArray;
+            var compose = root["compose"] as JArray;
+            if (compose != null)
+            {
+                if (entities == null) entities = new JArray();
+                foreach (var token in compose)
+                {
+                    if (token.Type == JTokenType.String)
+                    {
+                        string id = (string)token;
+                        var primitive = CompositionPrimitives.ById(id);
+                        if (primitive != null && !primitive.IsEntity) continue;
+                        entities.Add(new JObject { ["primitive"] = id });
+                    }
+                    else if (token is JObject) entities.Add(token);
+                    else errors.Add("compose entries must be primitive ids or objects. Known primitives: " +
+                                    CompositionPrimitives.KnownIds + ".");
+                }
+            }
             if (entities == null || entities.Count < 1 || entities.Count > MaxEntities)
             {
                 errors.Add("entities must be an array of 1.." + MaxEntities + " tables. Fix: one object per sheet.");
@@ -243,14 +268,80 @@ namespace OMNIX.Core.Agent.Database
             entity.Sheet = Str(obj, "sheet", "", errors, at + ".sheet");
             entity.Title = Str(obj, "title", entity.Sheet, errors, at + ".title");
 
+            // Composition digit: {"primitive":"rental"} expands canonical
+            // Dari/English headings, types, formulas and lookups from the
+            // catalogue; model fields override by key or append.
+            SkillPrimitive primitive = null;
+            string primitiveId = Str(obj, "primitive", null, errors, at + ".primitive");
+            if (!string.IsNullOrWhiteSpace(primitiveId))
+            {
+                primitive = CompositionPrimitives.ById(primitiveId);
+                if (primitive == null)
+                    errors.Add(at + ".primitive \"" + primitiveId + "\" is not a known digit. " +
+                               "Fix: pick from " + CompositionPrimitives.KnownIds + ".");
+                else if (!primitive.IsEntity)
+                    errors.Add(at + ".primitive \"" + primitiveId + "\" is the summary digit; " +
+                               "it adds no sheet. Fix: remove it from entities (گزارش is automatic).");
+                else
+                {
+                    entity.Primitive = primitive.Id;
+                    if (entity.Key.Length == 0) entity.Key = primitive.Id;
+                    if (entity.Sheet.Length == 0)
+                        entity.Sheet = persian ? primitive.SheetFa : primitive.SheetEn;
+                    if (string.IsNullOrWhiteSpace(entity.Title) ||
+                        entity.Title == Str(obj, "sheet", "", errors, at + ".sheet"))
+                        entity.Title = persian ? primitive.TitleFa : primitive.TitleEn;
+                    foreach (var pf in primitive.Fields)
+                        entity.Fields.Add(pf.ToDbField(persian));
+                }
+            }
+
             var fields = obj["fields"] as JArray;
-            if (fields == null || fields.Count < 1 || fields.Count > MaxFields)
+            if (fields != null && fields.Count > MaxFields)
                 errors.Add(at + ".fields must be an array of 1.." + MaxFields + " fields.");
-            else
+            else if (fields != null)
                 for (int i = 0; i < fields.Count; i++)
-                    entity.Fields.Add(ParseField(fields[i] as JObject, at + ".fields[" + i + "]", errors, persian));
+                {
+                    var parsed = ParseField(fields[i] as JObject,
+                        at + ".fields[" + i + "]", errors, persian);
+                    int existing = entity.FieldIndex(parsed.Key);
+                    if (existing >= 0 && primitive != null)
+                        entity.Fields[existing] = parsed; // override the digit's field
+                    else
+                        entity.Fields.Add(parsed);
+                }
+            if (entity.Fields.Count < 1 || entity.Fields.Count > MaxFields)
+                errors.Add(at + ".fields must be an array of 1.." + MaxFields +
+                           " fields (or use \"primitive\":\"<digit>\" / root \"compose\").");
 
             var rows = obj["rows"] as JArray;
+            if (rows == null && primitive != null && primitive.Sample != null)
+            {
+                var sample = new JObject();
+                foreach (var pair in primitive.Sample)
+                {
+                    object value = pair.Value;
+                    // English composition: sample choice/province values
+                    // must match the English drop-downs, not Dari ones.
+                    if (!persian && value is string)
+                    {
+                        var pf = primitive.Fields.FirstOrDefault(f => f.Key == pair.Key);
+                        if (pf != null && pf.ChoicesFa != null && pf.ChoicesEn != null)
+                        {
+                            int ix = Array.IndexOf(pf.ChoicesFa, (string)value);
+                            if (ix >= 0 && ix < pf.ChoicesEn.Length)
+                                value = pf.ChoicesEn[ix];
+                        }
+                        else if (pair.Key == "province")
+                        {
+                            int ix = AfghanReference.ProvinceNamesFa.ToList().IndexOf((string)value);
+                            if (ix >= 0) value = AfghanReference.ProvinceNamesEn[ix];
+                        }
+                    }
+                    sample[pair.Key] = JToken.FromObject(value);
+                }
+                entity.Rows.Add(sample);
+            }
             if (rows != null)
             {
                 if (rows.Count > MaxSampleRows)
@@ -323,6 +414,32 @@ namespace OMNIX.Core.Agent.Database
         /// <summary>Deterministic defaults so the model may omit boilerplate.</summary>
         private static void Normalize(DatabaseSpec spec)
         {
+            // Resolve primitive lookups (sale.customer -> the customer
+            // entity). If that digit was not composed in, the field stays
+            // a plain text column with the same heading — a partial
+            // composition still builds instead of failing.
+            var byPrimitive = new Dictionary<string, DbEntity>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entity in spec.Entities)
+                if (entity.Primitive != null && !byPrimitive.ContainsKey(entity.Primitive))
+                    byPrimitive[entity.Primitive] = entity;
+            foreach (var entity in spec.Entities)
+                foreach (var field in entity.Fields)
+                {
+                    if (field.LookupPrimitive == null) continue;
+                    DbEntity target;
+                    if (byPrimitive.TryGetValue(field.LookupPrimitive, out target) &&
+                        target.Key != entity.Key &&
+                        target.Field(field.LookupField ?? "") != null)
+                    {
+                        field.Type = "lookup";
+                        field.LookupEntity = target.Key;
+                    }
+                    else if (field.Type == "lookup")
+                    {
+                        field.Type = "text";
+                        field.LookupEntity = null;
+                    }
+                }
             foreach (var entity in spec.Entities)
             {
                 if (!entity.Fields.Any(f => f.Type == "id"))

@@ -4,11 +4,13 @@ Evidence-based re-audit of every requirement Ali gave on 2026-12-19, verified
 against code + tests on branch `muse/database-engine` (not memory claims).
 Six parallel area audits; feasible gaps fixed in the same round.
 
-**Verification after hardening round (2026-12-19):** pure-logic suite
-**2,764 passed, 0 failed** (corpus 1,316 cases, 31,856 formulas, 13,812
-values reconciled; +wiring 783, fuzz 127, security 102, hardening 90,
-journal 41 checks); localization gate **228 keys fa+en**; all 14
-contract-gate scripts in `contract.yml` PASS (pwsh). End-to-end chain:
+**Verification after compositional + government + lexicon round
+(2026-12-19):** pure-logic suite **3,272 passed, 0 failed** (corpus
+1,316 cases; +composition 12 novel domains, government templates,
+Dari lexicon, detail dead-ends); localization gate **228 keys
+fa+en** PASS. Contract-gate PowerShell scripts could not run on
+this Linux box (no pwsh) — CI must confirm; no workflow files were
+changed in this round. End-to-end chain:
 `AGENT-WIRING.md`; security decisions: `SECURITY.md`. Real Windows/Office behaviour remains
 **UNPROVEN** until CI + the real-machine test (`DATABASE-REAL-MACHINE-TEST.md`).
 
@@ -34,6 +36,10 @@ UNPROVEN = needs real Windows/Office.
 | 15 | Design system details | DONE / UNPROVEN | Alignment rules, palette contrast recomputed ≥4.5:1, borders, tab colours. Builder applies widths/RTL/print/footer/font plus subtitle row (split heading, Jalali/Gregorian date) and notes row from design object (hostile design re-validated). Word/PPT writers consume design constants (Word 22/16/11 plan + table shading/banding/repeat; PPT 32/20 plan, 18pt floor, accent bar/table). Remaining: totals medium border, Word footer field, sheet protection. |
 | 16 | Formula precision, examples honesty | DONE | Guarded arithmetic, unit-aware formats (فیصدی→%, گرام decimals, افغانی label), `AFGHAN-EXAMPLES.md` honest (zero downloadable Afghan templates; synthetic corpus counts updated to measured values). |
 | 17 | Safety | DONE/PARTIAL | Preview/confirm (Plan default; Edit auto-apply is user-chosen, journalled), whitelist 26 tools, no VBA/shell/connections/mail-merge/export. **Fix:** external-access smuggling closed — hyperlink schemes, Word field whitelist, external/DDE/WEBSERVICE formula refusal, validation-source restriction (`OfficeWriteSafety`, 48 tests). Hardening: SSRF metadata-endpoint block (all encodings; LAN Ollama kept working, documented), legacy plaintext keys migrated to DPAPI + purged, path-traversal/device-name validation, knowledge-pack caps/integrity fuzz. PARTIAL: Excel grouped undo (no API), DB partial build keeps sheets by design (journal covers created sheets). |
+
+| 18 | Compositional skill (digits 0–9) | DONE / UNPROVEN | 31 primitives (`CompositionPrimitives.cs`) with fa/en headings, formulas, forbidden mistakes; unknown domain → load_skill composition slice (≤2600 chars, gate enforced, weak-model auto-load) → model lists digits in `spec.compose` → code expands/validates/compiles. 12 novel domains end-to-end mocked (کرایه موتر، خیاطی، رهنمای معاملات، هوتل، لابراتوار، چاپخانه، سالون عروسی، کورس آموزشی، زراعت، مالداری، کتابخانه، ورکشاپ ترمیم) totals reconciled; weak-model partial/unknown/duplicate variants repaired or precisely rejected. `COMPOSITIONAL-SKILL.md`. |
+| 19 | Afghan government offices | DONE / UNPROVEN | 9 gov digits (gov_employee بست/قدم, gov_payroll قابل تادیه, leave, correspondence وارده/صادره, archive_file, budget_allotment تخصیص, procurement تدارکات, warehouse_issue تحویلخانه, travel_expense) + template family gov_payroll/correspondence/warehouse; aliases شعبه/ریاست/وزارت/بست/قدم. Rates/grades never invented — configurable fields; attested structure + sources + unverified list in `AFGHAN-GOVERNMENT.md`. |
+| 20 | Dari lexicon + detail dead-ends | DONE | 85+ canonical headings with variants/transliterations (`DariLexicon.cs`), forbidden Iranian substitutes enforced by validator (بنزین فروشی، داروخانه، بیمارستان، دانشگاه، خودرو، تلفن همراه، مغازه…); every primitive heading tested clean. Details encoded+tested: ولد/تذکره duplicates, same-day نمبر, نیمه‌پرداخت, برگشتی/لغو, Jalali leap/rollover, negative موجودی exposed, نرخ snapshot, AFN/USD separated, امضا sign-off, ثبت‌کننده audit, soft-delete. `DARI-LEXICON.md`. |
 
 ## Remaining unproven (needs real Windows/Office)
 VSTO loading, pane/RTL visuals, staged COM smoothness + pacing feel,

@@ -401,6 +401,353 @@
       "lastSeenUtc": "2026-12-19T00:00:00Z"
     },
     {
+      "hash": "28510d2155de5215630b8413aefb7413d9c534b23de9e27622c4d73a370b8253",
+      "kind": "gov_payroll",
+      "template": "gov_payroll",
+      "language": "fa",
+      "entities": [
+        {
+          "key": "gov_employee",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "name",
+              "type": "text"
+            },
+            {
+              "key": "father",
+              "type": "text"
+            },
+            {
+              "key": "tazkira",
+              "type": "text"
+            },
+            {
+              "key": "bast",
+              "type": "choice"
+            },
+            {
+              "key": "employment_type",
+              "type": "choice"
+            },
+            {
+              "key": "qadam",
+              "type": "number"
+            },
+            {
+              "key": "position",
+              "type": "text"
+            },
+            {
+              "key": "branch",
+              "type": "text"
+            },
+            {
+              "key": "province",
+              "type": "choice"
+            },
+            {
+              "key": "phone",
+              "type": "phone"
+            },
+            {
+              "key": "hire_date",
+              "type": "jalali-date"
+            },
+            {
+              "key": "status",
+              "type": "choice"
+            }
+          ]
+        },
+        {
+          "key": "attendance",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "date",
+              "type": "jalali-date"
+            },
+            {
+              "key": "employee",
+              "type": "text"
+            },
+            {
+              "key": "status",
+              "type": "choice"
+            },
+            {
+              "key": "note",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "key": "leave",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "employee",
+              "type": "lookup"
+            },
+            {
+              "key": "leave_type",
+              "type": "choice"
+            },
+            {
+              "key": "from_date",
+              "type": "jalali-date"
+            },
+            {
+              "key": "to_date",
+              "type": "jalali-date"
+            },
+            {
+              "key": "days",
+              "type": "number"
+            },
+            {
+              "key": "entitlement",
+              "type": "number"
+            },
+            {
+              "key": "remaining",
+              "type": "formula"
+            },
+            {
+              "key": "approved",
+              "type": "choice"
+            },
+            {
+              "key": "remarks",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "key": "gov_payroll",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "employee",
+              "type": "lookup"
+            },
+            {
+              "key": "month",
+              "type": "choice"
+            },
+            {
+              "key": "year",
+              "type": "number"
+            },
+            {
+              "key": "base",
+              "type": "money"
+            },
+            {
+              "key": "allowances",
+              "type": "money"
+            },
+            {
+              "key": "overtime",
+              "type": "money"
+            },
+            {
+              "key": "gross",
+              "type": "formula"
+            },
+            {
+              "key": "deductions",
+              "type": "money"
+            },
+            {
+              "key": "tax",
+              "type": "money"
+            },
+            {
+              "key": "pension",
+              "type": "money"
+            },
+            {
+              "key": "net",
+              "type": "formula"
+            },
+            {
+              "key": "bank_account",
+              "type": "text"
+            },
+            {
+              "key": "status",
+              "type": "choice"
+            },
+            {
+              "key": "signature",
+              "type": "text"
+            }
+          ]
+        }
+      ],
+      "stageCount": 0,
+      "verified": true,
+      "corrections": 0,
+      "successCount": 1,
+      "failureCount": 0,
+      "appVersion": "1.0.0",
+      "firstSeenUtc": "2026-12-19T00:00:00Z",
+      "lastSeenUtc": "2026-12-19T00:00:00Z"
+    },
+    {
+      "hash": "36781dca70bf80000154d2e376a6108d8fa8f21d0d46ac01d5b0215f3e295479",
+      "kind": "correspondence",
+      "template": "correspondence",
+      "language": "fa",
+      "entities": [
+        {
+          "key": "correspondence",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "date",
+              "type": "jalali-date"
+            },
+            {
+              "key": "direction",
+              "type": "choice"
+            },
+            {
+              "key": "reference",
+              "type": "text"
+            },
+            {
+              "key": "party",
+              "type": "text"
+            },
+            {
+              "key": "subject",
+              "type": "text"
+            },
+            {
+              "key": "branch",
+              "type": "text"
+            },
+            {
+              "key": "attachments",
+              "type": "number"
+            },
+            {
+              "key": "file_no",
+              "type": "text"
+            },
+            {
+              "key": "status",
+              "type": "choice"
+            },
+            {
+              "key": "registered_by",
+              "type": "text"
+            },
+            {
+              "key": "remarks",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "key": "archive_file",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "file_no",
+              "type": "text"
+            },
+            {
+              "key": "title",
+              "type": "text"
+            },
+            {
+              "key": "branch",
+              "type": "text"
+            },
+            {
+              "key": "year",
+              "type": "number"
+            },
+            {
+              "key": "location",
+              "type": "text"
+            },
+            {
+              "key": "pages",
+              "type": "number"
+            },
+            {
+              "key": "status",
+              "type": "choice"
+            },
+            {
+              "key": "remarks",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "key": "approval",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "date",
+              "type": "jalali-date"
+            },
+            {
+              "key": "requester",
+              "type": "text"
+            },
+            {
+              "key": "subject",
+              "type": "text"
+            },
+            {
+              "key": "amount",
+              "type": "money"
+            },
+            {
+              "key": "status",
+              "type": "choice"
+            }
+          ]
+        }
+      ],
+      "stageCount": 0,
+      "verified": true,
+      "corrections": 0,
+      "successCount": 1,
+      "failureCount": 0,
+      "appVersion": "1.0.0",
+      "firstSeenUtc": "2026-12-19T00:00:00Z",
+      "lastSeenUtc": "2026-12-19T00:00:00Z"
+    },
+    {
       "hash": "3be0dd0cddd6c307d2ff029ba50c5eb48d54a180b56052308eacd05b7a02b3a3",
       "kind": "clinic",
       "template": "clinic",
@@ -583,6 +930,129 @@
             },
             {
               "key": "date",
+              "type": "jalali-date"
+            }
+          ]
+        }
+      ],
+      "stageCount": 0,
+      "verified": true,
+      "corrections": 0,
+      "successCount": 1,
+      "failureCount": 0,
+      "appVersion": "1.0.0",
+      "firstSeenUtc": "2026-12-19T00:00:00Z",
+      "lastSeenUtc": "2026-12-19T00:00:00Z"
+    },
+    {
+      "hash": "4171d8eda889793f003da9fc2fdf2804c05e950358a4b697cee4bdf4a1927ef2",
+      "kind": "warehouse",
+      "template": "warehouse",
+      "language": "fa",
+      "entities": [
+        {
+          "key": "warehouse_issue",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "date",
+              "type": "jalali-date"
+            },
+            {
+              "key": "item",
+              "type": "text"
+            },
+            {
+              "key": "unit",
+              "type": "text"
+            },
+            {
+              "key": "qty_in",
+              "type": "number"
+            },
+            {
+              "key": "qty_out",
+              "type": "number"
+            },
+            {
+              "key": "remaining",
+              "type": "formula"
+            },
+            {
+              "key": "party",
+              "type": "text"
+            },
+            {
+              "key": "unit_price",
+              "type": "money"
+            },
+            {
+              "key": "total_value",
+              "type": "formula"
+            },
+            {
+              "key": "signature",
+              "type": "text"
+            },
+            {
+              "key": "remarks",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "key": "supplier",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "name",
+              "type": "text"
+            },
+            {
+              "key": "phone",
+              "type": "phone"
+            },
+            {
+              "key": "address",
+              "type": "text"
+            },
+            {
+              "key": "note",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "key": "employee",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "name",
+              "type": "text"
+            },
+            {
+              "key": "job",
+              "type": "text"
+            },
+            {
+              "key": "phone",
+              "type": "phone"
+            },
+            {
+              "key": "base_salary",
+              "type": "money"
+            },
+            {
+              "key": "hire_date",
               "type": "jalali-date"
             }
           ]
@@ -2207,12 +2677,16 @@
     "attendance_payroll.language": "fa",
     "clinic.capacity": "200",
     "clinic.language": "fa",
+    "correspondence.capacity": "200",
+    "correspondence.language": "fa",
     "default.capacity": "200",
     "default.language": "fa",
     "fuel_station.capacity": "300",
     "fuel_station.language": "fa",
     "gold_shop.capacity": "300",
     "gold_shop.language": "fa",
+    "gov_payroll.capacity": "200",
+    "gov_payroll.language": "fa",
     "grocery.capacity": "300",
     "grocery.language": "fa",
     "mobile_shop.capacity": "300",
@@ -2224,7 +2698,9 @@
     "school.capacity": "200",
     "school.language": "fa",
     "shop.capacity": "300",
-    "shop.language": "fa"
+    "shop.language": "fa",
+    "warehouse.capacity": "200",
+    "warehouse.language": "fa"
   },
-  "checksum": "d4e060d55e0d5575df95add13685e53c4b88bc165dd86b629de8903993957726"
+  "checksum": "f8199c17111f3c1a2b8f5b11f7a128aa61d151d6a10f63cf9674f43141792ba8"
 }

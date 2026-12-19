@@ -18,6 +18,8 @@
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\JalaliCalendar.cs" Link="Database\JalaliCalendar.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\AfghanReference.cs" Link="Database\AfghanReference.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\DatabaseSpec.cs" Link="Database\DatabaseSpec.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\CompositionPrimitives.cs" Link="Database\CompositionPrimitives.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\DariLexicon.cs" Link="Database\DariLexicon.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\DatabaseCompiler.cs" Link="Database\DatabaseCompiler.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\DesignSystem.cs" Link="Database\DesignSystem.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\DatabaseTemplates.cs" Link="Database\DatabaseTemplates.cs" />

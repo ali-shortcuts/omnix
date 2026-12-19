@@ -95,6 +95,8 @@
     <Compile Include="Agent\Database\JalaliCalendar.cs" />
     <Compile Include="Agent\Database\AfghanReference.cs" />
     <Compile Include="Agent\Database\DatabaseSpec.cs" />
+    <Compile Include="Agent\Database\CompositionPrimitives.cs" />
+    <Compile Include="Agent\Database\DariLexicon.cs" />
     <Compile Include="Agent\Database\DatabaseCompiler.cs" />
     <Compile Include="Agent\Database\StageRunner.cs" />
     <Compile Include="Agent\Database\DesignSystem.cs" />

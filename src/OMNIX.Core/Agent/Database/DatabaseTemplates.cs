@@ -18,7 +18,9 @@ namespace OMNIX.Core.Agent.Database
             "school", "clinic", "attendance_payroll", "shop",
             // Afghan domain pack (AfghanTemplates.cs, code-embedded):
             "fuel_station", "gold_shop", "grocery", "pharmacy",
-            "mobile_shop", "restaurant"
+            "mobile_shop", "restaurant",
+            // Government office family (compose-based):
+            "gov_payroll", "correspondence", "warehouse"
         };
 
         public static bool IsTemplate(string name)

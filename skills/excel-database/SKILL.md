@@ -2,7 +2,7 @@
 name: excel-database
 id: excel-database
 description: Build a multi-sheet record system (database) in Excel. Use when the user asks for a database or records system for a school, clinic, shop, payroll or similar.
-version: 1.2.0
+version: 1.3.0
 host: excel
 title_en: Excel database builder
 title_fa: ساخت دیتابیس در اکسل
@@ -13,7 +13,7 @@ priority: 30
 ---
 ## Instructions
 1. For any database/system request call build_database ONCE; never hand-build sheets cell by cell and never submit an execution plan first.
-2. Prefer a template (school, clinic, attendance_payroll, shop) and pass the organization name only if the user gave one; use a custom spec only when no template fits.
+2. Prefer a template (school, clinic, attendance_payroll, shop, fuel_station, gold_shop, grocery, pharmacy, mobile_shop, restaurant, gov_payroll, correspondence, warehouse) and pass the organization name only if the user gave one. No template fits: compose primitives like digits (load_skill returns the composition slice) via {"spec":{"title":...,"compose":["customer","order","payment"]}}; hand-written custom spec only when composition cannot express it.
 3. Keep sampleData on unless the user says no examples, so formulas and drop-downs are visibly proven.
 4. If the tool returns SPEC ERRORS, fix exactly what each error names and retry, at most 3 attempts; never fall back to manual tables.
 5. After success, name every sheet created and quote the exact sheet/range citations from the tool result; do not invent addresses or values.
