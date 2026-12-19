@@ -1295,7 +1295,14 @@ $outRead.Result | Set-Content $stdout
 $errRead.Result | Set-Content $stderr
 Get-Content $stdout | Write-Host
 Get-Content $stderr | Write-Host
-if ($p.ExitCode -ne 0) { throw "WPF startup regression failed ($($p.ExitCode))." }
+if ($p.ExitCode -ne 0) {
+    # Surface the harness exception as a GitHub annotation: step logs are
+    # not always readable (public log download can 403), annotations are.
+    $detail = ($errRead.Result -replace '%','%25' -replace "`r",'%0D' -replace "`n",'%0A')
+    if ($detail.Length -gt 1500) { $detail = $detail.Substring(0,1500) }
+    Write-Host "::error title=WPF workspace startup regression::$detail"
+    throw "WPF startup regression failed ($($p.ExitCode))."
+}
 New-Item -ItemType Directory -Force (Join-Path $root 'build\artifact') | Out-Null
 @{TestId='WORKSPACE-STARTUP-WPF-001';OverallPass=$true;Cycles=3;ColdBackgroundLocalization=$true;CredentialConstructionBounded=$true;DarkAndLightDropdownContrastPass=$true;EditableModelBindingPass=$true;OfficePaneDispatcherPass=$true;AsyncContinuationWithoutSynchronizationContextPass=$true;AnthropicPayloadPass=$true;OpenAIAndAnthropicHttpAndStreamingPass=$true;NavigationScopeIsolationPass=$true;TablePlanValidationPass=$true;RealOfficeTested=$false} | ConvertTo-Json | Set-Content (Join-Path $root 'build\artifact\workspace-startup-acceptance.json')
 
