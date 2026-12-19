@@ -16,13 +16,15 @@ namespace OMNIX.Core.Localization
         public const string Persian = "fa";
 
         private static readonly Lazy<Dictionary<string, string>> ValuesEn =
-            new Lazy<Dictionary<string, string>>(() => LoadValues("OMNIX.Core.Localization.Strings.source.xaml"), true);
+            new Lazy<Dictionary<string, string>>(() => LoadValues("OMNIX.Core.Localization.Strings.en.xml"), true);
         private static readonly Lazy<Dictionary<string, string>> ValuesFa =
-            new Lazy<Dictionary<string, string>>(() => LoadValues("OMNIX.Core.Localization.Strings.fa.source.xaml"), true);
-        [ThreadStatic]
-        private static ResourceDictionary _dictEn;
-        [ThreadStatic]
-        private static ResourceDictionary _dictFa;
+            new Lazy<Dictionary<string, string>>(() => LoadValues("OMNIX.Core.Localization.Strings.fa.xml"), true);
+        // No cached ResourceDictionary: it is a DispatcherObject owned by
+        // its creating thread, so a shared/cached instance merged into a
+        // pane on another UI thread throws "The calling thread cannot
+        // access this object because a different thread owns it."
+        // DictionaryFor therefore builds a fresh instance per call (228
+        // entries; negligible) from the thread-safe plain value tables.
 
         public static string Normalize(string language)
         {
@@ -52,9 +54,30 @@ namespace OMNIX.Core.Localization
         private static Dictionary<string, string> LoadValues(string resourceName)
         {
             var result = new Dictionary<string, string>(StringComparer.Ordinal);
-            using (var stream = typeof(Strings).Assembly.GetManifestResourceStream(resourceName))
+            var assembly = typeof(Strings).Assembly;
+            var stream = assembly.GetManifestResourceStream(resourceName);
+            if (stream == null)
             {
-                if (stream == null) throw new InvalidOperationException("Embedded localization source is missing.");
+                // Fall back to a suffix match so a manifest-name variation
+                // (root-namespace prefix, LogicalName handling) cannot
+                // silently break localization; still fail loudly, listing
+                // what the assembly actually contains, if truly absent.
+                string suffix = resourceName.Substring(resourceName.IndexOf("Strings", StringComparison.Ordinal));
+                foreach (string candidate in assembly.GetManifestResourceNames())
+                {
+                    if (candidate.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        stream = assembly.GetManifestResourceStream(candidate);
+                        break;
+                    }
+                }
+            }
+            using (stream)
+            {
+                if (stream == null)
+                    throw new InvalidOperationException(
+                        "Embedded localization source is missing: " + resourceName +
+                        ". Assembly resources: " + string.Join(", ", assembly.GetManifestResourceNames()));
                 var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
                 using (var reader = XmlReader.Create(stream, settings))
                 {
@@ -79,14 +102,19 @@ namespace OMNIX.Core.Localization
 
         public static ResourceDictionary DictionaryFor(string language)
         {
-            bool fa = IsPersian(language);
-            ResourceDictionary cached = fa ? _dictFa : _dictEn;
-            if (cached != null) return cached;
+            // Fresh instance per call: see the DispatcherObject note above.
             var dictionary = new ResourceDictionary();
-            foreach (var item in (fa ? ValuesFa.Value : ValuesEn.Value))
+            foreach (var item in (IsPersian(language) ? ValuesFa.Value : ValuesEn.Value))
                 dictionary.Add(item.Key, item.Value);
-            if (fa) _dictFa = dictionary; else _dictEn = dictionary;
             return dictionary;
+        }
+
+        /// <summary>True for a dictionary built by DictionaryFor (either
+        /// language), so ApplyLanguage can remove the previously merged
+        /// instance without holding a cross-thread reference to it.</summary>
+        public static bool IsStringsDictionary(ResourceDictionary dictionary)
+        {
+            return dictionary != null && dictionary.Contains("S.Tab.Chat");
         }
 
         public static string T(string key)

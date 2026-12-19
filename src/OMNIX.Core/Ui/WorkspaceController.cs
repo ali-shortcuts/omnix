@@ -220,10 +220,12 @@ namespace OMNIX.Core.Ui
             string lang = Localization.Strings.Normalize(language);
             Localization.Strings.SetCurrentLanguage(lang);
             var dictionaries = View.Resources.MergedDictionaries;
-            var stringsEn = Localization.Strings.DictionaryFor(Localization.Strings.English);
-            var stringsFa = Localization.Strings.DictionaryFor(Localization.Strings.Persian);
-            dictionaries.Remove(stringsEn);
-            dictionaries.Remove(stringsFa);
+            // Remove by identity of content, not instance: DictionaryFor
+            // returns a fresh DispatcherObject per call (thread affinity),
+            // so the previously merged instance is a different object.
+            for (int i = dictionaries.Count - 1; i >= 0; i--)
+                if (Localization.Strings.IsStringsDictionary(dictionaries[i]))
+                    dictionaries.RemoveAt(i);
             dictionaries.Add(Localization.Strings.DictionaryFor(lang));
             View.FlowDirection = Localization.Strings.IsPersian(lang)
                 ? FlowDirection.RightToLeft

@@ -17,8 +17,8 @@ def load(name):
     tree = ET.parse(ROOT / "src/OMNIX.Core/Localization" / name)
     return {el.get(X): (el.text or "") for el in tree.getroot()}
 
-en = load("Strings.xaml")
-fa = load("Strings.fa.xaml")
+en = load("Strings.en.xml")
+fa = load("Strings.fa.xml")
 errors = []
 for key in sorted(set(en) | set(fa)):
     if key not in en:

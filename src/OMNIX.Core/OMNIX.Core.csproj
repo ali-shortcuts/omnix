@@ -203,9 +203,12 @@
     <EmbeddedResource Include="..\..\skills\powerpoint-deck\SKILL.md"><LogicalName>OMNIX.Skills.powerpoint-deck.md</LogicalName><Link>Agent\Skills\powerpoint-deck.md</Link></EmbeddedResource>
     <EmbeddedResource Include="..\..\skills\afghan-business\SKILL.md"><LogicalName>OMNIX.Skills.afghan-business.md</LogicalName><Link>Agent\Skills\afghan-business.md</Link></EmbeddedResource>
     <EmbeddedResource Include="Reference\ExcelFunctions.json"><LogicalName>OMNIX.ExcelFunctions.json</LogicalName></EmbeddedResource>
-    <EmbeddedResource Include="Localization\Strings.xaml"><LogicalName>OMNIX.Core.Localization.Strings.source.xaml</LogicalName></EmbeddedResource>
-    <EmbeddedResource Include="Localization\Strings.fa.xaml"><LogicalName>OMNIX.Core.Localization.Strings.fa.source.xaml</LogicalName></EmbeddedResource>
-    <Page Include="Localization\Strings.xaml"><SubType>Designer</SubType><Generator>MSBuild:Compile</Generator></Page>
+    <EmbeddedResource Include="Localization\Strings.en.xml"><LogicalName>OMNIX.Core.Localization.Strings.en.xml</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="Localization\Strings.fa.xml"><LogicalName>OMNIX.Core.Localization.Strings.fa.xml</LogicalName></EmbeddedResource>
+    <!-- Strings.en.xml is EmbeddedResource only (parsed by Strings.LoadValues).
+         Listing it also as Page made MSBuild markup-compile it to BAML and
+         drop the raw embedded copy, so GetManifestResourceStream returned
+         null at runtime ("Embedded localization source is missing."). -->
     <Page Include="Theming\Themes\Dark.xaml"><SubType>Designer</SubType><Generator>MSBuild:Compile</Generator></Page>
     <Page Include="Theming\Themes\Light.xaml"><SubType>Designer</SubType><Generator>MSBuild:Compile</Generator></Page>
     <Page Include="Ui\Views\AboutView.xaml"><SubType>Designer</SubType><Generator>MSBuild:Compile</Generator></Page>
