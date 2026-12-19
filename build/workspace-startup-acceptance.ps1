@@ -180,7 +180,10 @@ class WorkspaceStartupRegression {
             second.ReplaceText("**Final answer**");
             text=new System.Windows.Documents.TextRange(conversation.Document.ContentStart,conversation.Document.ContentEnd).Text;
             Check(text.Contains("First message") && text.Contains("Final answer") && !text.Contains("Second message"),"Final response replacement duplicated or removed messages");
-            var input=(TextBox)chat.FindName("InputBox");Check(input.Height<=56 && input.VerticalScrollBarVisibility==ScrollBarVisibility.Auto,"Composer is not compact and scrollable");
+            var input=(TextBox)chat.FindName("InputBox");view.UpdateLayout();
+            // Height is NaN (auto-sized between MinHeight/MaxHeight in XAML);
+            // assert the rendered height and the compact bounds instead.
+            Check(input.ActualHeight>0 && input.ActualHeight<=56 && input.MinHeight<=40 && input.MaxHeight<=120 && input.VerticalScrollBarVisibility==ScrollBarVisibility.Auto,"Composer is not compact and scrollable: actual="+input.ActualHeight+" min="+input.MinHeight+" max="+input.MaxHeight);
             Check(((RadioButton)view.FindName("TabSettings")).Visibility==Visibility.Collapsed,"Header still contains the settings tab row");
             Check(chat.ActionsMenu.Items.Count>=6,"Header menu is missing conversation actions");
             chat.SetBusy(true);chat.SetBusy(false);
