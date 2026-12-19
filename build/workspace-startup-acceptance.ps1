@@ -62,7 +62,9 @@ class WorkspaceStartupRegression {
             var provider=(ComboBox)settings.FindName("ProviderCombo");
             provider.ItemsSource=new ProviderRegistry().All.Select(p=>p.Info).ToList();
             provider.DisplayMemberPath="DisplayName";
-            provider.SelectedIndex=0;
+            // Registry is free-first (kilo first); this regression exercises the
+            // Custom provider path, so select it by Id, never by position.
+            provider.SelectedItem=((System.Collections.Generic.List<ProviderInfo>)provider.ItemsSource).First(p=>p.Id=="custom");
             Check(provider.SelectedItem.ToString()=="Custom Provider","Provider selected label must display its name");
             var model=(ComboBox)settings.FindName("ModelCombo");
             model.ItemsSource=new[]{"model-one", "model-two-with-a-long-name"};

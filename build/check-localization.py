@@ -29,7 +29,7 @@ for key in sorted(set(en) | set(fa)):
         errors.append(f"empty value: {key}")
 
 ALLOW = {
-    "OMNIX", "v1.0.0", "Excel", "Word", "PowerPoint", "English", "فارسی",
+    "OMNIX", "v0.1", "Excel", "Word", "PowerPoint", "English", "فارسی",
     "OpenAI-compatible", "Anthropic-compatible", "Gemini-compatible",
     # About page: fixed content mandated by spec Section 8.
     "Powered by Mr Ali", "Email", "Telegram", "Telegram Channel", "Facebook",
