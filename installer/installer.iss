@@ -354,8 +354,9 @@ begin
   else if Decision = 3 then Result := CustomMessage('CompatOfficeTooOld')
   else if Decision = 4 then
     { Keep the established first sentence: CI log checks match it. }
-    Result := 'No supported desktop Excel, Word or PowerPoint installation was detected.' +
-      #13#10 + CustomMessage('CompatOfficeNotFound')
+    { #13#10 must not start a line: Inno Setup preprocessing reads a
+      line-initial # as a preprocessor directive and aborts. }
+    Result := 'No supported desktop Excel, Word or PowerPoint installation was detected.' + #13#10 + CustomMessage('CompatOfficeNotFound')
   else Result := '';
 end;
 

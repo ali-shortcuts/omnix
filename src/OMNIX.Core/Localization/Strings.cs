@@ -16,9 +16,9 @@ namespace OMNIX.Core.Localization
         public const string Persian = "fa";
 
         private static readonly Lazy<Dictionary<string, string>> ValuesEn =
-            new Lazy<Dictionary<string, string>>(() => LoadValues("OMNIX.Core.Localization.Strings.en.xml"), true);
+            new Lazy<Dictionary<string, string>>(() => LoadValues("OMNIX.Core.Localization.Strings-en.xml"), true);
         private static readonly Lazy<Dictionary<string, string>> ValuesFa =
-            new Lazy<Dictionary<string, string>>(() => LoadValues("OMNIX.Core.Localization.Strings.fa.xml"), true);
+            new Lazy<Dictionary<string, string>>(() => LoadValues("OMNIX.Core.Localization.Strings-fa.xml"), true);
         // No cached ResourceDictionary: it is a DispatcherObject owned by
         // its creating thread, so a shared/cached instance merged into a
         // pane on another UI thread throws "The calling thread cannot
