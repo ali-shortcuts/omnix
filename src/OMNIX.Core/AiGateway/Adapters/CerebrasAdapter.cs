@@ -23,13 +23,13 @@ namespace OMNIX.Core.AiGateway.Adapters
             Info = new ProviderInfo
             {
                 Id = "cerebras",
-                DisplayName = "Cerebras — free trial available",
+                DisplayName = "Cerebras",
                 Kind = ProviderKind.Cloud,
                 Vision = VisionSupport.No,
                 DefaultModel = "gpt-oss-120b",
                 RequiresApiKey = true,
                 AccessProfile = ProviderAccessProfile.AccountDependent,
-                AccessNotes = "Cerebras currently advertises free trial credits for new accounts; continued API usage and limits depend on the account/plan.",
+                AccessNotes = "One-time $5 trial credit (30 days) after adding a verified payment method; no permanent free tier. See ProviderRegistry for dated evidence.",
                 Notes = "Very fast OpenAI-compatible inference. Current OMNIX integration is text-only."
             };
         }
@@ -81,6 +81,6 @@ namespace OMNIX.Core.AiGateway.Adapters
             }
         }
 
-        public bool SupportsVisionNow() { return false; }
+        public bool SupportsVisionNow() { return VisionCapability.Effective(Info.Id, Model, false, true); }
     }
 }

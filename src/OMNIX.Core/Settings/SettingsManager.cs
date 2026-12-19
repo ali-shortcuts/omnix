@@ -207,6 +207,14 @@ namespace OMNIX.Core.Settings
             if (!Settings.Models.ContainsKey("mistral")) Settings.Models["mistral"] = "mistral-small-latest";
             if (!Settings.Models.ContainsKey("huggingface")) Settings.Models["huggingface"] = "openai/gpt-oss-120b:fastest";
             if (!Settings.Models.ContainsKey("cerebras")) Settings.Models["cerebras"] = "gpt-oss-120b";
+            if (!Settings.Models.ContainsKey("kilo")) Settings.Models["kilo"] = "kilo-auto/free";
+            if (!Settings.Models.ContainsKey("zai")) Settings.Models["zai"] = "glm-4.7-flash";
+            if (!Settings.Models.ContainsKey("cohere")) Settings.Models["cohere"] = "command-a-plus-05-2026";
+            if (!Settings.Models.ContainsKey("qwen")) Settings.Models["qwen"] = "qwen3.8-flash";
+            if (!Settings.Models.ContainsKey("sambanova")) Settings.Models["sambanova"] = "gpt-oss-120b";
+            if (!Settings.Models.ContainsKey("nvidia")) Settings.Models["nvidia"] = "nvidia/nemotron-3.5-lightning-30b-a3b";
+            if (!Settings.Models.ContainsKey("siliconflow")) Settings.Models["siliconflow"] = "deepseek-ai/DeepSeek-V4-Flash";
+            if (!Settings.Models.ContainsKey("cloudflare")) Settings.Models["cloudflare"] = "@cf/openai/gpt-oss-120b";
             if (!Settings.Models.ContainsKey("ollama")) Settings.Models["ollama"] = "";
             if (!Settings.Models.ContainsKey("lmstudio")) Settings.Models["lmstudio"] = "";
             if (!Settings.Models.ContainsKey("custom")) Settings.Models["custom"] = "gpt-4o-mini";

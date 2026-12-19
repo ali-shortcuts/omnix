@@ -10,8 +10,9 @@
 $ErrorActionPreference = "Continue"
 $root = Split-Path -Parent $PSScriptRoot
 $report = Join-Path $root "build\defender-report.txt"
-$exe = Get-ChildItem (Join-Path $root "installer\Output") -Filter "OMNIX-Setup-*.exe" |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+# Both installer variants (Lite + Offline) are scanned when present.
+$exes = @(Get-ChildItem (Join-Path $root "installer\Output") -Filter "OMNIX-Setup-*.exe" |
+    Sort-Object Name)
 
 function Log($line) {
     $line | Tee-Object -FilePath $report -Append | Write-Host
@@ -20,11 +21,13 @@ function Log($line) {
 if (Test-Path $report) { Remove-Item $report -Force }
 Log "=== OMNIX Windows Defender check ($(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')) ==="
 
-if (-not $exe) {
+if ($exes.Count -eq 0) {
     Log "INSTALL_ERROR: no OMNIX-Setup exe found in installer/Output."
     exit 1
 }
-Log "Target: $($exe.FullName) ($([math]::Round($exe.Length/1MB,2)) MB)"
+foreach ($exe in $exes) {
+    Log "Target: $($exe.FullName) ($([math]::Round($exe.Length/1MB,2)) MB)"
+}
 
 # 1) Is real-time protection actually ON? (must be for an honest test)
 $mp = $null
@@ -41,12 +44,14 @@ if ($mp) {
     Log "WARNING: Get-MpComputerStatus unavailable on this runner image. Continuing with a passive signature + threat check."
 }
 
-# 2) Explicit scan of the installer
-try {
-    Start-MpScan -ScanType CustomScan -ScanPath $exe.FullName
-    Log "Custom scan of the installer completed without exception."
-} catch {
-    Log "Start-MpScan failed: $($_.Exception.Message)"
+# 2) Explicit scan of each installer variant
+foreach ($exe in $exes) {
+    try {
+        Start-MpScan -ScanType CustomScan -ScanPath $exe.FullName
+        Log "Custom scan of $($exe.Name) completed without exception."
+    } catch {
+        Log "Start-MpScan failed for $($exe.Name): $($_.Exception.Message)"
+    }
 }
 
 # 3) Did anything get quarantined / detected?

@@ -18,6 +18,28 @@
 #endif
 #define MyAppPublisher "Mr Ali"
 
+; Two variants from this one script (see docs/SIZE-AUDIT.md):
+;   Lite    (default)        OMNIX-Setup-<ver>-Lite.exe
+;           No bundled VSTO Runtime. Only if the runtime check fails does
+;           Setup download vstor_redist.exe (~39.9 MB) from Microsoft,
+;           after a consent prompt in non-silent installs.
+;   Offline (/DOfflineBundle) OMNIX-Setup-<ver>-Offline.exe
+;           Bundles payload\vstor_redist.exe; needs no network at install.
+; CI pins the expected SHA-256 of the Microsoft download with
+; /DVstoSha256=<hex> (computed from its signature-verified copy). When the
+; define is empty, the downloaded file is still Authenticode-checked for a
+; valid Microsoft signer before it is launched.
+#ifndef VstoSha256
+  #define VstoSha256 ""
+#endif
+#ifdef OfflineBundle
+  #define VariantSuffix "-Offline"
+#else
+  #define VariantSuffix "-Lite"
+#endif
+; Same official Microsoft URL CI downloads the redistributable from.
+#define VstoDownloadUrl "https://download.microsoft.com/download/8/6/4/8641e164-7796-4b34-81c7-30d24a5bd533/vstor_redist.exe"
+
 [Setup]
 AppId={{D5F28A04-617E-4C29-8F5D-A014E8C6B537}
 AppName={#MyAppName}
@@ -29,7 +51,7 @@ DisableDirPage=yes
 DefaultGroupName=OMNIX
 DisableProgramGroupPage=yes
 OutputDir=Output
-OutputBaseFilename=OMNIX-Setup-{#MyAppVersion}
+OutputBaseFilename=OMNIX-Setup-{#MyAppVersion}{#VariantSuffix}
 SetupIconFile=..\build\omni.ico
 Compression=lzma2/max
 SolidCompression=yes
@@ -45,8 +67,13 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
 Source: "payload\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; Excludes: "vstor_redist.exe"
-#if FileExists(AddBackslash(SourcePath) + "payload\vstor_redist.exe")
-Source: "payload\vstor_redist.exe"; DestDir: "{tmp}"; Flags: dontcopy
+#ifdef OfflineBundle
+  #if !FileExists(AddBackslash(SourcePath) + "payload\vstor_redist.exe")
+    #error OfflineBundle requires payload\vstor_redist.exe (download it from Microsoft first); refusing to build a mislabelled Offline installer.
+  #endif
+; vstor_redist.exe is already a compressed Microsoft package; recompressing it
+; gains ~nothing and only slows compilation, so store it as-is.
+Source: "payload\vstor_redist.exe"; DestDir: "{tmp}"; Flags: dontcopy nocompression
 #endif
 
 [Icons]
@@ -205,6 +232,100 @@ begin
   if Result then RegDeleteValue(HKCU, 'Software\OMNIX\Setup', 'RuntimeRecoveryRequested');
 end;
 
+{ --- VSTO Runtime acquisition (bundled for Offline, download for Lite) --- }
+
+function OnVstoDownloadProgress(const Url, FileName: String; const Progress, ProgressMax: Int64): Boolean;
+begin
+  Result := True;
+  try
+    if ProgressMax > 0 then
+      WizardForm.StatusLabel.Caption :=
+        'Downloading Microsoft VSTO Runtime... ' + IntToStr((Progress * 100) div ProgressMax) + '%';
+  except
+  end;
+end;
+
+{ Authenticode check via PowerShell: valid signature, Microsoft signer.
+  Runs for every downloaded redistributable, pinned hash or not. }
+function VerifyMicrosoftSignature(const FilePath: String): Boolean;
+var
+  EscapedPath, Params: String;
+  ResultCode: Integer;
+begin
+  Result := False;
+  EscapedPath := FilePath;
+  StringChange(EscapedPath, '''', '''''');
+  Params := '-NoProfile -NonInteractive -Command "$s = Get-AuthenticodeSignature -LiteralPath ''' +
+    EscapedPath + '''; if ($s.Status -eq ''Valid'' -and $s.SignerCertificate.Subject -match ' +
+    '''O=Microsoft Corporation'') { exit 0 } else { exit 1 }"';
+  if Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params, '',
+       SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Result := (ResultCode = 0);
+  InstallLog('VSTO download Authenticode Microsoft-signer check pass=' + B2S(Result));
+end;
+
+{ Resolves a local vstor_redist.exe to run, or returns False with a user-facing
+  error. Called from PrepareToInstall, i.e. before any existing OMNIX
+  installation is touched, so every failure here preserves it. }
+function AcquireVstoRedist(var VstoExe, ErrorMessage: String): Boolean;
+var
+  DownloadedBytes: Int64;
+begin
+  Result := False;
+  ErrorMessage := '';
+  VstoExe := ExpandConstant('{tmp}') + '\vstor_redist.exe';
+#ifdef OfflineBundle
+  try ExtractTemporaryFile('vstor_redist.exe'); except end;
+  if not FileExists(VstoExe) then
+  begin
+    ErrorMessage := 'The bundled Microsoft VSTO Runtime is missing. Download a complete OMNIX installer.';
+    exit;
+  end;
+  Result := True;
+#else
+  if not WizardSilent then
+    if MsgBox('Microsoft VSTO Runtime is not installed.' + #13#10#13#10 +
+         'Download it now from Microsoft (about 39.9 MB)?' + #13#10 +
+         'Choose No to cancel and use the Offline installer instead, which needs no download.',
+         mbConfirmation, MB_YESNO) <> IDYES then
+    begin
+      ErrorMessage := 'Microsoft VSTO Runtime is required but the download was declined. ' +
+        'Run OMNIX-Setup-{#MyAppVersion}-Offline.exe instead (no download needed), ' +
+        'or install the runtime from Microsoft, then retry. The existing OMNIX installation was preserved.';
+      exit;
+    end;
+  InstallLog('VSTO Runtime download starting (SHA-256 pinned=' +
+    B2S('{#VstoSha256}' <> '') + '): {#VstoDownloadUrl}');
+  try
+    { Raises on network failure or SHA-256 mismatch (when a hash is pinned). }
+    DownloadedBytes := DownloadTemporaryFile('{#VstoDownloadUrl}', 'vstor_redist.exe',
+      '{#VstoSha256}', @OnVstoDownloadProgress);
+  except
+    InstallLog('VSTO_DOWNLOAD_ERROR: ' + GetExceptionMessage);
+    ErrorMessage := 'Microsoft VSTO Runtime could not be downloaded from Microsoft. ' +
+      'Check the Internet connection and retry, or run OMNIX-Setup-{#MyAppVersion}-Offline.exe ' +
+      'instead (no download needed). The existing OMNIX installation was preserved.';
+    exit;
+  end;
+  InstallLog('VSTO Runtime downloaded: ' + IntToStr(DownloadedBytes) + ' bytes.');
+  if (DownloadedBytes <= 0) or (not FileExists(VstoExe)) then
+  begin
+    ErrorMessage := 'Microsoft VSTO Runtime download did not produce a usable file. ' +
+      'Run OMNIX-Setup-{#MyAppVersion}-Offline.exe instead (no download needed). ' +
+      'The existing OMNIX installation was preserved.';
+    exit;
+  end;
+  if not VerifyMicrosoftSignature(VstoExe) then
+  begin
+    ErrorMessage := 'The downloaded Microsoft VSTO Runtime failed signature verification and was not run. ' +
+      'Run OMNIX-Setup-{#MyAppVersion}-Offline.exe instead (no download needed). ' +
+      'The existing OMNIX installation was preserved.';
+    exit;
+  end;
+  Result := True;
+#endif
+end;
+
 procedure PreserveOfficeResiliencyState();
 begin
   InstallLog('Office Resiliency state preserved unchanged.');
@@ -327,13 +448,13 @@ begin
   MaintenanceTaskInstalled := False;
 
   ForceDirectories(ExpandConstant('{localappdata}') + '\OMNIX\logs');
-  InstallLog('=== OMNIX setup initialized ({#MyAppVersion}) ===');
+  InstallLog('=== OMNIX setup initialized ({#MyAppVersion}{#VariantSuffix}) ===');
 
   DetectHosts();
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var VstoExe: String; ResultCode, Decision: Integer; RecoveryRequested: Cardinal;
+var VstoExe, AcquireError: String; ResultCode, Decision: Integer; RecoveryRequested: Cardinal;
 begin
   Result := '';
   NeedsRestart := False;
@@ -362,12 +483,13 @@ begin
     end;
     if not VstoRuntimeInstalled() then
     begin
-      { Complete prerequisites before touching an existing OMNIX installation. }
-      try ExtractTemporaryFile('vstor_redist.exe'); except end;
-      VstoExe := ExpandConstant('{tmp}') + '\vstor_redist.exe';
-      if not FileExists(VstoExe) then
+      { Complete prerequisites before touching an existing OMNIX installation.
+        Offline extracts the bundled redistributable; Lite downloads it from
+        Microsoft (consent + hash/signature verification). Any failure aborts
+        here, preserving the existing installation. }
+      if not AcquireVstoRedist(VstoExe, AcquireError) then
       begin
-        Result := 'The bundled Microsoft VSTO Runtime is missing. Download a complete OMNIX installer.';
+        Result := AcquireError;
         exit;
       end;
       if not ShellExec('runas', VstoExe, '/q /norestart', '', SW_SHOW, ewWaitUntilTerminated, ResultCode) then
@@ -416,7 +538,12 @@ end;
 function UpdateReadyMemo(const Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
   MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
 begin
-  Result := 'Office hosts detected: ' + HostsSummary() + NewLine +
+#ifdef OfflineBundle
+  Result := 'Installer: Offline (Microsoft VSTO Runtime bundled; no download)' + NewLine +
+#else
+  Result := 'Installer: Lite (Microsoft VSTO Runtime, about 39.9 MB, is downloaded from Microsoft only if it is missing)' + NewLine +
+#endif
+            'Office hosts detected: ' + HostsSummary() + NewLine +
             'VSTO registration: HKCU\Software\Microsoft\Office\<Host>\Addins\OMNIX' + NewLine +
             'Install folder: ' + ExpandConstant('{localappdata}') + '\Programs\OMNIX' + NewLine + NewLine +
             'OMNIX modifies only its own add-in registration. Office Trust Center and Resiliency remain unchanged.' + NewLine;
@@ -540,8 +667,10 @@ begin
 
   if CurUninstallStep = usPostUninstall then
   begin
-    if MsgBox('Also remove OMNIX settings and chat history (' + ExpandConstant('{localappdata}') + '\OMNIX)?' + #13#10 +
-              'Choose Yes only if you do NOT plan to reinstall.', mbConfirmation, MB_YESNO) = IDYES then
+    { SuppressibleMsgBox: silent uninstall must never hang on this prompt;
+      default IDNO keeps settings/history (learning recipes survive reinstall). }
+    if SuppressibleMsgBox('Also remove OMNIX settings and chat history (' + ExpandConstant('{localappdata}') + '\OMNIX)?' + #13#10 +
+              'Choose Yes only if you do NOT plan to reinstall.', mbConfirmation, MB_YESNO, IDNO) = IDYES then
       DelTree(ExpandConstant('{localappdata}') + '\OMNIX', True, True, True);
   end;
 end;

@@ -69,7 +69,8 @@ namespace OMNIX.Core.AiGateway.Adapters
         public bool SupportsVisionNow()
         {
             string m = (Model ?? "").ToLowerInvariant();
-            return m.Contains("vision") || m.Contains("llava") || m.Contains("vl") || m.Contains("qwen2.5vl");
+            bool flag = m.Contains("vision") || m.Contains("llava") || m.Contains("vl") || m.Contains("qwen2.5vl");
+            return VisionCapability.Effective(Info.Id, Model, flag, false);
         }
     }
 }

@@ -142,7 +142,7 @@ namespace OMNIX.Core.Context
                     return;
                 }
 
-                if (toolName == ToolNames.CreateDataTable && stage == OfficeExecutionStage.Verify)
+                if (toolName == ToolNames.CreateDataTable && stage != OfficeExecutionStage.Inspect)
                 {
                     string sheetName = args.Get("sheet", "");
                     if (string.IsNullOrWhiteSpace(sheetName)) return;

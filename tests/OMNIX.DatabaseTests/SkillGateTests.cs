@@ -1,0 +1,241 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using OMNIX.Core.Agent;
+using OMNIX.Core.Tools;
+
+// Skill-via-tool-call gate tests (part M): load_skill whitelist/resolve/
+// slice rendering and the mandatory gate before gated builders.
+// Called once from Program.Main with its Check/Eq.
+internal static class SkillGateTests
+{
+    private static Action<bool, string, string> _check;
+    private static Action<object, object, string> _eq;
+
+    private static void Check(bool condition, string name, string detail = null)
+    {
+        _check(condition, name, detail);
+    }
+
+    private static void Eq(object expected, object actual, string name)
+    {
+        _eq(expected, actual, name);
+    }
+
+    public static void Run(Action<bool, string, string> check,
+                           Action<object, object, string> eq)
+    {
+        _check = check;
+        _eq = eq;
+
+        var packs = SkillLoader.Merge(
+            SkillLoader.BundledTexts(typeof(SkillGateTests).Assembly),
+            new List<KeyValuePair<string, string>>());
+        Check(packs.Count >= 5, "skillgate: bundled packs load", packs.Count.ToString());
+
+        // --- load_skill is whitelisted, read-only, normalized ---
+        Check(ToolNames.IsWhitelisted(ToolNames.LoadSkill),
+            "skillgate: load_skill whitelisted");
+        Check(!ToolNames.IsWriteTool(ToolNames.LoadSkill),
+            "skillgate: load_skill is not a write tool");
+        Eq("load_skill", ToolNames.Normalize("load-skill"),
+            "skillgate: load-skill normalizes");
+
+        // --- gated builders vs exempt small edits ---
+        Check(SkillGate.RequiresSkill("build_database", "{}"),
+            "skillgate: build_database gated");
+        Check(SkillGate.RequiresSkill("create_data_table", "{}"),
+            "skillgate: create_data_table gated");
+        Check(SkillGate.RequiresSkill("insert_slide", "{}"),
+            "skillgate: insert_slide gated");
+        Check(!SkillGate.RequiresSkill("write_to_cell", "{}"),
+            "skillgate: single-cell edit exempt");
+        Check(!SkillGate.RequiresSkill("insert_formula", "{}"),
+            "skillgate: single formula exempt");
+        Check(!SkillGate.RequiresSkill("format_range", "{}"),
+            "skillgate: format exempt");
+        Check(!SkillGate.RequiresSkill("add_speaker_notes", "{}"),
+            "skillgate: speaker notes exempt");
+        Check(!SkillGate.RequiresSkill("rewrite_selected_text", "{\"text\":\"short\"}"),
+            "skillgate: short rewrite exempt");
+        Check(SkillGate.RequiresSkill("rewrite_selected_text",
+                "{\"text\":\"" + new string('x', SkillGate.LongRewriteChars + 1) + "\"}"),
+            "skillgate: document-scale rewrite gated");
+        Check(SkillGate.RequiresSkill("execute_office_capability",
+                "{\"capability\":\"table.add\"}"),
+            "skillgate: table.add capability gated");
+        Check(SkillGate.RequiresSkill("execute_office_capability",
+                "{\"capability\":\"chart.create\"}"),
+            "skillgate: chart.create capability gated");
+        Check(!SkillGate.RequiresSkill("execute_office_capability",
+                "{\"capability\":\"range.autofit\"}"),
+            "skillgate: layout capability exempt");
+
+        // --- gate rejects build without skill, with precise instruction ---
+        const string fuelRequest = "برای تانگ تیلم دیتابیس بساز";
+        var fuelReq = SkillGate.RequirementFor(packs, SkillHost.Excel,
+            "build_database", "{\"template\":\"fuel_station\"}", fuelRequest);
+        Check(fuelReq != null && fuelReq.PreferredId == "afghan-business",
+            "skillgate: fuel build requires afghan-business");
+        var state = new SkillGateState();
+        Eq(SkillGateDecision.RejectLoadFirst, state.Check(fuelReq),
+            "skillgate: build without skill rejected");
+        string rejection = SkillGate.RejectionText(fuelReq);
+        Check(rejection.Contains("load_skill") && rejection.Contains("afghan-business") &&
+              rejection.Contains("nothing was built"),
+            "skillgate: rejection instructs load_skill first", rejection);
+
+        // excel-database alone does NOT satisfy an Afghan-domain build.
+        state.MarkLoaded("excel-database");
+        Eq(SkillGateDecision.RejectLoadFirst, state.Check(fuelReq),
+            "skillgate: excel-database alone insufficient for تانگ تیل");
+
+        // --- accepts after load_skill (matching skill marked loaded) ---
+        state.MarkLoaded("afghan-business");
+        Eq(SkillGateDecision.Allow, state.Check(fuelReq),
+            "skillgate: build allowed after load_skill");
+        Eq("afghan-business", state.LoadedAcceptable(fuelReq),
+            "skillgate: loaded skill identified for diagnostics");
+
+        // Generic database build: excel-database satisfies.
+        var genericReq = SkillGate.RequirementFor(packs, SkillHost.Excel,
+            "build_database", "{\"template\":\"school\"}", "دیتابیس مکتب بساز");
+        Check(genericReq != null && genericReq.PreferredId == "excel-database",
+            "skillgate: generic build prefers excel-database");
+        var genericState = new SkillGateState();
+        genericState.MarkLoaded("excel-database");
+        Eq(SkillGateDecision.Allow, genericState.Check(genericReq),
+            "skillgate: generic build allowed after excel-database");
+
+        // Afghan template requires afghan-business even if request vague.
+        var vagueReq = SkillGate.RequirementFor(packs, SkillHost.Excel,
+            "build_database", "{\"template\":\"gold_shop\"}", "build it");
+        Check(vagueReq != null && vagueReq.PreferredId == "afghan-business",
+            "skillgate: gold_shop template requires afghan-business");
+
+        // Deck/document builders map to their host skills.
+        var deckReq = SkillGate.RequirementFor(packs, SkillHost.PowerPoint,
+            "insert_slide", "{}", "make a presentation");
+        Check(deckReq != null && deckReq.PreferredId == "powerpoint-deck",
+            "skillgate: insert_slide requires powerpoint-deck");
+        var docReq = SkillGate.RequirementFor(packs, SkillHost.Word,
+            "rewrite_selected_text",
+            "{\"text\":\"" + new string('y', SkillGate.LongRewriteChars + 1) + "\"}",
+            "rewrite this letter");
+        Check(docReq != null && docReq.PreferredId == "word-document",
+            "skillgate: long rewrite requires word-document");
+        Check(SkillGate.RequirementFor(packs, SkillHost.Excel,
+                "write_to_cell", "{}", fuelRequest) == null,
+            "skillgate: exempt tool has no requirement");
+        Check(SkillGate.RequirementFor(new List<SkillPack>(), SkillHost.Excel,
+                "build_database", "{}", fuelRequest) == null,
+            "skillgate: no packs fails open (never bricks builds)");
+
+        // --- bounded auto-recovery: N rejections, then auto-load ---
+        var weak = new SkillGateState();
+        Eq(SkillGateDecision.RejectLoadFirst, weak.Check(fuelReq),
+            "skillgate: weak model rejection 1");
+        Eq(SkillGateDecision.RejectLoadFirst, weak.Check(fuelReq),
+            "skillgate: weak model rejection 2");
+        Eq(SkillGate.MaxGateRejections, weak.Rejections,
+            "skillgate: rejections bounded at max");
+        Eq(SkillGateDecision.AutoLoadAndRetry, weak.Check(fuelReq),
+            "skillgate: auto-load after bound");
+        Eq(SkillGateDecision.Allow, weak.Check(fuelReq),
+            "skillgate: build allowed after auto-load");
+
+        // --- per-request reset ---
+        weak.Reset();
+        Eq(0, weak.Rejections, "skillgate: reset clears rejections");
+        Eq(0, weak.LoadedIds.Length, "skillgate: reset clears loaded skills");
+        Eq(SkillGateDecision.RejectLoadFirst, weak.Check(fuelReq),
+            "skillgate: gate applies again next request");
+
+        // --- auto-load detection for a Dari domain request ---
+        var selected = SkillSelector.Select(packs, SkillHost.Excel, fuelRequest);
+        var primary = SkillGate.Primary(selected, SkillHost.Excel);
+        Check(primary != null && primary.Id == "afghan-business",
+            "skillgate: auto-load picks afghan-business for تانگ تیل",
+            primary == null ? "none" : primary.Id);
+        var autoState = new SkillGateState();
+        autoState.MarkLoaded(primary.Id);
+        Eq(SkillGateDecision.Allow, autoState.Check(fuelReq),
+            "skillgate: auto-loaded skill satisfies gate before first build");
+
+        // --- load_skill resolution: id, Dari term, English domain ---
+        Eq("afghan-business",
+            SkillGate.Resolve(packs, SkillHost.Excel, "afghan-business", "").Id,
+            "skillgate: resolve by skill id");
+        Eq("afghan-business",
+            SkillGate.Resolve(packs, SkillHost.Excel, "تانگ تیل", "").Id,
+            "skillgate: resolve تانگ تیل");
+        Eq("afghan-business",
+            SkillGate.Resolve(packs, SkillHost.Excel, "طلا فروشی", "").Id,
+            "skillgate: resolve طلا فروشی");
+        Eq("afghan-business",
+            SkillGate.Resolve(packs, SkillHost.Excel, "fuel", "").Id,
+            "skillgate: resolve fuel");
+        Eq("excel-database",
+            SkillGate.Resolve(packs, SkillHost.Excel, "excel-database", "").Id,
+            "skillgate: resolve excel-database");
+        Eq("powerpoint-deck",
+            SkillGate.Resolve(packs, SkillHost.PowerPoint, "presentation", "").Id,
+            "skillgate: resolve presentation in PowerPoint");
+        Eq("afghan-business",
+            SkillGate.Resolve(packs, SkillHost.Excel, "", fuelRequest).Id,
+            "skillgate: empty domain detects from request");
+        Check(SkillGate.Resolve(packs, SkillHost.Excel, "zzzzqqqq", "") == null,
+            "skillgate: unknown domain unresolved");
+        Check(SkillGate.Resolve(packs, SkillHost.Word, "excel-database", "") == null,
+            "skillgate: host-incompatible skill does not resolve");
+        Check(SkillGate.CatalogText(packs, SkillHost.Excel).Contains("afghan-business"),
+            "skillgate: catalog lists host skills");
+
+        // --- slice content: examples for the three Afghan domains ---
+        var afghan = packs.First(p => p.Id == "afghan-business");
+        string slice = SkillGate.RenderSlice(afghan, "afghan-business", true);
+        Check(slice.Length <= SkillGate.MaxSliceChars,
+            "skillgate: afghan slice within cap", slice.Length.ToString());
+        Check(slice.Contains("تانگ تیل") && slice.Contains("طلا فروشی") &&
+              slice.Contains("خوراکه فروشی"),
+            "skillgate: afghan slice examples cover تانگ تیل/طلا فروشی/خوراکه فروشی");
+        Check(slice.Contains("fuel_station") && slice.Contains("gold_shop") &&
+              slice.Contains("grocery"),
+            "skillgate: afghan slice examples map to templates");
+        Check(slice.Contains("بنزین فروشی") && slice.Contains("Verify"),
+            "skillgate: afghan slice carries forbidden terms + checks");
+        Check(slice.Contains("afghan-business v" + afghan.Version),
+            "skillgate: slice names skill and version");
+
+        // Domain slice: fuel example first, still bounded.
+        string fuelSlice = SkillGate.RenderSlice(afghan, "تانگ تیل", true);
+        Check(fuelSlice.Length <= SkillGate.MaxSliceChars,
+            "skillgate: fuel slice within cap", fuelSlice.Length.ToString());
+        Check(fuelSlice.Contains("fuel_station") && fuelSlice.Contains("بنزین فروشی"),
+            "skillgate: fuel slice has template example + forbidden term");
+        Check(fuelSlice.IndexOf("fuel_station", StringComparison.Ordinal) <
+              fuelSlice.IndexOf("gold_shop", StringComparison.Ordinal),
+            "skillgate: domain example ordered first");
+
+        // Other packs render bounded with examples intact.
+        foreach (string id in new[] { "excel-database", "excel-formulas",
+                                      "word-document", "powerpoint-deck" })
+        {
+            var pack = packs.First(p => p.Id == id);
+            string rendered = SkillGate.RenderSlice(pack, id, false);
+            Check(rendered.Length <= SkillGate.MaxSliceChars && rendered.Length > 200,
+                "skillgate: " + id + " slice bounded", rendered.Length.ToString());
+            Check(rendered.Contains("Examples") && rendered.Contains("Verify"),
+                "skillgate: " + id + " slice has examples + checks");
+        }
+
+        // Auto-load wrapper stays bounded too.
+        string autoText = SkillGate.AutoLoadText(fuelReq,
+            SkillGate.RenderSlice(afghan, fuelRequest, true,
+                SkillGate.MaxSliceChars - 200));
+        Check(autoText.Length <= SkillGate.MaxSliceChars + 200 &&
+              autoText.Contains("AUTO-LOADED") && autoText.Contains("retry"),
+            "skillgate: auto-load text bounded with retry instruction",
+            autoText.Length.ToString());
+    }
+}

@@ -894,6 +894,7 @@ class WorkspaceStartupRegression {
         Check(ToolNames.IsWhitelisted(ToolNames.FormatRange) && ToolNames.IsWriteTool(ToolNames.FormatRange),"format_range must remain inside confirmed write boundary");
         Check(ToolNames.IsWhitelisted(ToolNames.ListOfficeCapabilities) && !ToolNames.IsWriteTool(ToolNames.ListOfficeCapabilities),"capability discovery must be read-only");
         Check(ToolNames.IsWhitelisted(ToolNames.ExecuteOfficeCapability) && ToolNames.IsWriteTool(ToolNames.ExecuteOfficeCapability),"capability execution must remain inside confirmed write boundary");
+        Check(ToolNames.IsWhitelisted(ToolNames.BuildDatabase) && ToolNames.IsWriteTool(ToolNames.BuildDatabase),"build_database must remain inside confirmed write boundary");
         Check(OfficeCapabilityRegistry.ForHost(HostType.Excel).Count >= 85,"Excel capability catalog is unexpectedly narrow");
         Check(OfficeCapabilityRegistry.ForHost(HostType.Word).Count >= 64,"Word capability catalog is unexpectedly narrow");
         Check(OfficeCapabilityRegistry.ForHost(HostType.PowerPoint).Count >= 51,"PowerPoint capability catalog is unexpectedly narrow");

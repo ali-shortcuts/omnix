@@ -21,7 +21,7 @@ namespace OMNIX.Core.Agent
         {
             string result=Read("contract.md")+"\n"+Read(host+".md");
             string q=(request??"").ToLowerInvariant();
-            foreach(string term in new[]{"shop","sale","invoice","stock","gold","inventory","business","دکان","طلا","فروش","مشتری","انبار","دیتابیس","database"})
+            foreach(string term in new[]{"shop","sale","invoice","stock","gold","inventory","business","school","clinic","payroll","attendance","دکان","طلا","فروش","مشتری","انبار","دیتابیس","مکتب","کلینیک","معاش","حاضری","database"})
                 if(q.Contains(term)) { result+="\n"+Read("business.md"); break; }
             return result;
         }

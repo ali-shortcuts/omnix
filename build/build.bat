@@ -1,7 +1,10 @@
 @echo off
 REM ============================================================================
 REM build.bat — local Windows build (no CI needed).
-REM Produces: bin outputs + installer/payload + installer/Output/OMNIX-Setup-1.0.0.exe
+REM Produces: bin outputs + installer/payload + installer/Output/OMNIX-Setup-1.0.0-dev-Lite.exe
+REM (Lite downloads the Microsoft VSTO Runtime at install time only if missing.
+REM  For the Offline variant, put vstor_redist.exe in installer\payload and run
+REM  ISCC /DOfflineBundle installer\installer.iss — see docs\SIZE-AUDIT.md.)
 REM Requirements: Visual Studio 2022 with ".NET desktop development" + "Office
 REM development" workloads (build\ensure-vsto-sdk.ps1 verifies this for you).
 REM Run from a normal command prompt (the script locates MSBuild itself).
@@ -67,6 +70,6 @@ if not exist %ISCC% (
 if errorlevel 1 exit /b 1
 
 echo.
-echo === DONE: installer\Output\OMNIX-Setup-1.0.0.exe ===
+echo === DONE: installer\Output\OMNIX-Setup-1.0.0-dev-Lite.exe ===
 echo Run it, open Excel/Word/PowerPoint and look for the OMNIX tab.
 endlocal

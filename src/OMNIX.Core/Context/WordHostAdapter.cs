@@ -404,7 +404,20 @@ namespace OMNIX.Core.Context
 
         public string ListCapabilities(string query, int offset) { return OfficeCapabilityRegistry.Search(HostType.Word, query, offset); }
         public WritePreview PrepareCapability(string argumentsJson) { return WordCapabilityEngine.Prepare(_app, argumentsJson); }
-        public void ApplyCapability(string argumentsJson) { WordCapabilityEngine.Apply(_app, argumentsJson); }
+        public void ApplyCapability(string argumentsJson)
+        {
+            // Group the whole capability into one native Word undo step where supported.
+            Word.UndoRecord undo = null;
+            try
+            {
+                try { undo = _app.UndoRecord; if (undo != null) undo.StartCustomRecord("OMNIX office capability"); } catch { undo = null; }
+                WordCapabilityEngine.Apply(_app, argumentsJson);
+            }
+            finally
+            {
+                if (undo != null) { try { undo.EndCustomRecord(); } catch { } }
+            }
+        }
 
         public WritePreview PrepareWrite(string toolName, string argumentsJson)
         {

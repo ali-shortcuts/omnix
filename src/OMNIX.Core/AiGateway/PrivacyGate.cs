@@ -259,6 +259,10 @@ namespace OMNIX.Core.AiGateway
                 case "sambanova":
                 case "siliconflow":
                 case "nvidia":
+                case "kilo":
+                case "zai":
+                case "cohere":
+                case "qwen":
                     creds.ApiKey = SettingsManager.Instance.GetApiKey(providerId);
                     break;
                 case "cloudflare":

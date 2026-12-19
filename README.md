@@ -2,7 +2,7 @@
 
 Native AI workspace for Microsoft Office.
 
-OMNIX is a Windows Office AI bridge: a native **C# / WPF / VSTO** add-in that connects **Excel, Word and PowerPoint** to local AI runtimes, cloud providers and custom OpenAI-compatible endpoints from one docked workspace inside Office.
+OMNIX is a Windows Office AI bridge: a native **C# / WPF / VSTO** add-in that connects **Excel, Word and PowerPoint** to local AI runtimes, cloud providers and custom OpenAI/Anthropic/Gemini-compatible endpoints from one docked workspace inside Office.
 
 > **Release status:** unified v4 development preview. The solution and development installer are built and hardened in Windows CI, but this repository does **not** call the current branch production-ready until the real-machine release gates in [issue #53](https://github.com/ali-shortcuts/omnix/issues/53) pass. Green hosted CI is not a substitute for real desktop Excel/Word/PowerPoint.
 
@@ -14,6 +14,8 @@ Download the Windows **.exe** from [the current release](https://github.com/ali-
 2. Run `OMNIX-AI-OFFICE-Setup-DEV.exe` and review the normal Microsoft deployment prompts.
 3. If the installer requests a Windows restart, restart and run Setup again.
 4. Open a document, workbook or presentation. OMNIX is designed to open its docked workspace automatically; this still requires real Office acceptance on the target environment.
+
+**Database engine:** asking for a database (school, clinic, attendance/payroll, shop, or a custom system) now goes through a deterministic compiler: the model fills a compact spec or picks an Afghan template, and code generates sheets, formulas, drop-downs, Jalali dates, AFN formats and a summary in visible, verified stages. See [docs/DATABASE-ENGINE.md](docs/DATABASE-ENGINE.md) and the [real-machine checklist](docs/DATABASE-REAL-MACHINE-TEST.md). Pure-logic tests run in CI on Linux; real Excel behaviour still requires the machine gates above.
 
 **Status:** CI builds and automated checks pass. Actual Office UI, restart and production signing approval remain pending. Do not treat a development preview as a fully validated production release.
 

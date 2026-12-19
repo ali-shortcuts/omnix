@@ -18,8 +18,9 @@
             <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
             <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Padding" Value="6,3" />
-            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Padding" Value="9,5" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Template">
@@ -28,7 +29,7 @@
                         <Border x:Name="bd" Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                CornerRadius="8" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
                                               RecognizesAccessKey="True" />
                         </Border>
@@ -54,14 +55,14 @@
 
         <Style x:Key="TabToggle" TargetType="RadioButton">
             <Setter Property="Foreground" Value="{DynamicResource B.ForegroundDim}" />
-            <Setter Property="FontSize" Value="12" />
-            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="FontWeight" Value="Bold" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="bd" Background="Transparent" CornerRadius="6" Padding="10,4">
+                        <Border x:Name="bd" Background="Transparent" CornerRadius="8" Padding="10,3">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
@@ -91,17 +92,17 @@
 
         <!-- Header: brand + tabs -->
         <Border Grid.Row="0" Background="{DynamicResource B.Background}"
-                BorderBrush="{DynamicResource B.Border}" BorderThickness="0,0,0,1" Padding="8,6">
+                BorderBrush="{DynamicResource B.Border}" BorderThickness="0,0,0,1" Padding="8,3">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Orientation="Horizontal" Grid.Column="0" Margin="0,0,8,0">
-                    <TextBlock Text="OMNIX" FontSize="14" FontWeight="Bold"
+                    <TextBlock Text="OMNIX" FontSize="15" FontWeight="Bold"
                                Foreground="{DynamicResource B.Accent}" VerticalAlignment="Center" />
                 </StackPanel>
-                <WrapPanel Grid.Column="1" HorizontalAlignment="Right">
+                <WrapPanel Grid.Column="1">
                     <RadioButton x:Name="TabChat" Style="{StaticResource TabToggle}"
                                  GroupName="OmnixTabs"
                                  Content="{DynamicResource S.Tab.Chat}" Checked="ShowChat" />
@@ -109,9 +110,9 @@
                                  GroupName="OmnixTabs" Content="{DynamicResource S.Tab.Settings}" Checked="ShowSettings" />
                     <RadioButton x:Name="TabAbout" Visibility="Collapsed" Style="{StaticResource TabToggle}"
                                  GroupName="OmnixTabs" Content="{DynamicResource S.Tab.About}" Checked="ShowAbout" />
-                    <RadioButton x:Name="TabLearn" Visibility="Collapsed" Style="{StaticResource TabToggle}" GroupName="OmnixTabs" Content="Learn" Checked="ShowLearn" />
+                    <RadioButton x:Name="TabLearn" Visibility="Collapsed" Style="{StaticResource TabToggle}" GroupName="OmnixTabs" Content="{DynamicResource S.Tab.Learn}" Checked="ShowLearn" />
                     <Button x:Name="WorkspaceMenuButton" Content="☰" FontFamily="Segoe UI Symbol" Style="{StaticResource OmnixButton}"
-                            Click="OpenWorkspaceMenu" Margin="6,0,0,0" Padding="9,4" ToolTip="Menu"
+                            Click="OpenWorkspaceMenu" Margin="6,0,0,0" Padding="8,2" ToolTip="{DynamicResource S.Menu}"
                             AutomationProperties.AutomationId="OMNIX.WorkspaceMenu" AutomationProperties.Name="Workspace menu" />
                 </WrapPanel>
             </Grid>
@@ -137,10 +138,10 @@
                             <ComboBoxItem Content="فارسی" Tag="fa" />
                         </ComboBox>
                     </Grid>
-                    <TextBox x:Name="ReferenceQuery" TextChanged="ReferenceChanged" ToolTip="Search function name" Margin="0,6" />
+                    <TextBox x:Name="ReferenceQuery" TextChanged="ReferenceChanged" ToolTip="{DynamicResource S.Reference.SearchFunction}" Margin="0,6" />
                     <WrapPanel>
-                        <Button x:Name="ReferencePreviousButton" Content="Previous" Click="ReferencePrevious" />
-                        <Button x:Name="ReferenceNextButton" Content="Next" Click="ReferenceNext" Margin="6,0" />
+                        <Button x:Name="ReferencePreviousButton" Content="{DynamicResource S.Previous}" Click="ReferencePrevious" />
+                        <Button x:Name="ReferenceNextButton" Content="{DynamicResource S.Next}" Click="ReferenceNext" Margin="6,0" />
                     </WrapPanel>
                 </StackPanel>
                 <TextBox x:Name="ReferenceText" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"

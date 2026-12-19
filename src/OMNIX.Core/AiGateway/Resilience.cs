@@ -1,13 +1,16 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using OMNIX.Core.AiGateway.Http;
 using OMNIX.Core.Errors;
 
 namespace OMNIX.Core.AiGateway
 {
     /// <summary>
     /// Layer 9 resilience. Retries only failures that are reasonably transient; authentication,
-    /// model/configuration, privacy, quota/rate-limit and other deterministic failures fail fast.
+    /// model/configuration, privacy and other deterministic failures fail fast. A 429 is retried
+    /// only when the provider sent a short Retry-After (per-minute refill), never for a daily
+    /// quota, so counted free-tier attempts are not wasted.
     /// Provider response bodies are never copied into retry diagnostics.
     /// </summary>
     public static class RetryPolicy
@@ -77,11 +80,15 @@ namespace OMNIX.Core.AiGateway
 
             string details = ex.TechnicalDetails ?? string.Empty;
             return details.IndexOf("category=provider_unavailable", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   details.IndexOf("category=provider_timeout", StringComparison.OrdinalIgnoreCase) >= 0;
+                   details.IndexOf("category=provider_timeout", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   ProviderProtocol.RateLimitRetryDelayMs(details) > 0;
         }
 
         private static int GetDelayMs(OmnixException ex, int retryCount)
         {
+            int rateLimitDelay = ex == null ? 0
+                : ProviderProtocol.RateLimitRetryDelayMs(ex.TechnicalDetails);
+            if (rateLimitDelay > 0) return rateLimitDelay;
             bool providerOutage = ex != null && ex.Code == ErrorCode.PROVIDER_ERROR;
             if (providerOutage)
                 return retryCount <= 1 ? 750 : 1800;

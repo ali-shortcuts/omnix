@@ -7,7 +7,8 @@
              d:DesignWidth="360" d:DesignHeight="600"
              AutomationProperties.AutomationId="OMNIX.ChatView"
              AutomationProperties.Name="OMNIX Chat"
-             Background="{DynamicResource B.Background}">
+             Background="{DynamicResource B.Background}"
+             SizeChanged="OnChatViewSizeChanged">
 
     <UserControl.Resources>
         <Style x:Key="MiniButton" TargetType="Button">
@@ -16,7 +17,7 @@
             <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Padding" Value="6,2" />
-            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="FontSize" Value="11" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Template">
@@ -44,6 +45,30 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <!-- Primary send action: accent fill, slightly larger than the mini buttons. -->
+        <Style x:Key="SendButtonStyle" TargetType="Button" BasedOn="{StaticResource MiniButton}">
+            <Setter Property="Background" Value="{DynamicResource B.Accent}" />
+            <Setter Property="Foreground" Value="{DynamicResource B.AccentForeground}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource B.Accent}" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="Padding" Value="10,6" />
+        </Style>
+        <!-- Floating pill shown only while the user is scrolled away from the bottom. -->
+        <Style x:Key="JumpButtonStyle" TargetType="Button" BasedOn="{StaticResource MiniButton}">
+            <Setter Property="Background" Value="{DynamicResource B.Accent}" />
+            <Setter Property="Foreground" Value="{DynamicResource B.AccentForeground}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource B.Accent}" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Padding" Value="12,4" />
+        </Style>
+        <!-- Quick-action chip: small pill above the input; tap sends its prompt. -->
+        <Style x:Key="ChipButtonStyle" TargetType="Button" BasedOn="{StaticResource MiniButton}">
+            <Setter Property="Padding" Value="8,3" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Margin" Value="2,0,2,4" />
+        </Style>
         <ContextMenu x:Key="WorkspaceActions" Background="{DynamicResource B.Surface}" Foreground="{DynamicResource B.Foreground}">
             <ContextMenu.Resources>
                 <Style TargetType="MenuItem">
@@ -59,48 +84,123 @@
             </ContextMenu.Resources>
             <MenuItem Header="{DynamicResource S.Tab.Settings}" Click="OnMenuSettings" />
             <MenuItem Header="{DynamicResource S.Tab.About}" Click="OnMenuAbout" />
-            <MenuItem Header="Learn" Click="OnMenuLearn" />
+            <MenuItem Header="{DynamicResource S.Tab.Learn}" Click="OnMenuLearn" />
             <Separator />
             <MenuItem x:Name="NewChatButton" Header="{DynamicResource S.Chat.NewChat}" Click="OnNewChat" AutomationProperties.AutomationId="OMNIX.NewChatButton" />
-            <MenuItem x:Name="CopyButton" Header="Copy all" Click="OnCopy" AutomationProperties.AutomationId="OMNIX.CopyButton" />
-            <MenuItem Header="Message cards" Click="OnTranscript" />
-            <MenuItem Header="Import TXT" Click="OnImportText" />
+            <MenuItem x:Name="CopyButton" Header="{DynamicResource S.Chat.CopyAll}" Click="OnCopy" AutomationProperties.AutomationId="OMNIX.CopyButton" />
+            <MenuItem Header="{DynamicResource S.Chat.MessageCards}" Click="OnTranscript" />
+            <MenuItem Header="{DynamicResource S.Chat.ImportTxt}" Click="OnImportText" />
             <MenuItem x:Name="ClearButton" Header="{DynamicResource S.Chat.Clear}" Click="OnClear" AutomationProperties.AutomationId="OMNIX.ClearButton" />
-            <MenuItem x:Name="RetryButton" Header="Retry" Click="OnRetry" Visibility="Collapsed" />
+            <MenuItem x:Name="RetryButton" Header="{DynamicResource S.Chat.Retry}" Click="OnRetry" Visibility="Collapsed" />
         </ContextMenu>
     </UserControl.Resources>
 
-    <DockPanel LastChildFill="True">
+    <!--
+      Layout contract (round 2): the message list is the ONLY star row and takes every
+      pixel the pane offers. Everything else is a compact Auto row pinned around it:
+      execution status (collapsible) on top; status / pending image / input / context
+      pinned at the bottom. No fixed heights cap the conversation at any dock size.
+    -->
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
 
-        <!-- Context bar (bottom): what the AI currently "sees" -->
-        <Border DockPanel.Dock="Bottom" Background="{DynamicResource B.Surface}"
-                BorderBrush="{DynamicResource B.Border}" BorderThickness="0,1,0,0" Padding="8,3">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <TextBlock Grid.Column="0" Text="{DynamicResource S.Chat.ContextSee}"
-                           FontSize="10" Foreground="{DynamicResource B.ForegroundDim}"
-                           VerticalAlignment="Center" Margin="0,0,5,0" />
-                <TextBlock x:Name="ContextText" Grid.Column="1" Text="—" FontSize="10"
-                           AutomationProperties.AutomationId="OMNIX.ContextText"
-                           AutomationProperties.Name="OMNIX Office context"
-                           Foreground="{DynamicResource B.ForegroundDim}" TextTrimming="CharacterEllipsis"
-                           VerticalAlignment="Center" />
-            </Grid>
+        <!-- Execution status: one compact line; details (speed / lesson / steps) collapse. -->
+        <Border x:Name="ExecutionBorder" Grid.Row="0" Visibility="Collapsed" CornerRadius="8"
+                Background="{DynamicResource B.Surface}" BorderBrush="{DynamicResource B.Accent}"
+                BorderThickness="1" Padding="8,5" Margin="6,5,6,2">
+            <StackPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="ExecutionText" Grid.Column="0" FontSize="13" FontWeight="Bold"
+                               Foreground="{DynamicResource B.Foreground}"
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                               AutomationProperties.AutomationId="OMNIX.ExecutionStatus" />
+                    <Button x:Name="ExecutionToggle" Grid.Column="1" Style="{StaticResource MiniButton}"
+                            Content="▾" Padding="6,0" FontSize="11" Margin="6,0,0,0"
+                            ToolTip="{DynamicResource S.Chat.Steps}" Click="OnExecutionToggle"
+                            AutomationProperties.AutomationId="OMNIX.ExecutionToggle"
+                            AutomationProperties.Name="Execution details" />
+                </Grid>
+                <StackPanel x:Name="ExecutionDetails">
+                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                        <TextBlock x:Name="SpeedLabel" Text="{DynamicResource S.Speed}" FontSize="11" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource B.ForegroundDim}" Margin="0,0,6,0" />
+                        <ComboBox x:Name="SpeedBox" FontSize="11" MinWidth="92" Padding="4,1"
+                                  AutomationProperties.AutomationId="OMNIX.ExecutionSpeed"
+                                  AutomationProperties.Name="Execution speed"
+                                  SelectionChanged="OnSpeedChanged">
+                            <ComboBoxItem Content="{DynamicResource S.Speed.Slow}" Tag="1500" />
+                            <ComboBoxItem Content="{DynamicResource S.Speed.Normal}" Tag="800" />
+                            <ComboBoxItem Content="{DynamicResource S.Speed.Fast}" Tag="300" />
+                            <ComboBoxItem Content="{DynamicResource S.Speed.Instant}" Tag="1" />
+                        </ComboBox>
+                    </StackPanel>
+                    <TextBlock x:Name="ExecutionLesson" Visibility="Collapsed" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource B.Foreground}" Margin="0,3,0,0" AutomationProperties.AutomationId="OMNIX.ExecutionLesson" />
+                    <Expander x:Name="StepsExpander" Header="{DynamicResource S.Chat.Steps}" FontSize="11"
+                              Foreground="{DynamicResource B.ForegroundDim}" Margin="0,2,0,0">
+                        <TextBox x:Name="ExecutionHistory" IsReadOnly="True" TextWrapping="Wrap"
+                                 MaxHeight="80" VerticalScrollBarVisibility="Auto" FontSize="10.5"
+                                 Background="{DynamicResource B.Surface}" Foreground="{DynamicResource B.Foreground}"
+                                 BorderThickness="0" AutomationProperties.AutomationId="OMNIX.ExecutionHistory" />
+                    </Expander>
+                </StackPanel>
+            </StackPanel>
         </Border>
 
+        <!-- Earlier-history loader: only present when older messages are not rendered. -->
+        <Border x:Name="ShowEarlierBorder" Grid.Row="1" Visibility="Collapsed" Padding="6,3,6,1">
+            <Button x:Name="ShowEarlierButton" Style="{StaticResource MiniButton}"
+                    HorizontalAlignment="Center" Click="OnShowEarlier"
+                    AutomationProperties.AutomationId="OMNIX.ShowEarlierButton" />
+        </Border>
+
+        <!-- Messages: ALL remaining height. Bubbles are the default surface; the plain
+             transcript is the alternate view (menu toggle). Jump pill overlays bottom. -->
+        <Grid Grid.Row="2">
+            <ScrollViewer x:Name="MessagesScroll" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled"
+                          CanContentScroll="False"
+                          AutomationProperties.AutomationId="OMNIX.MessagesScroll"
+                          Padding="4,2,4,4"
+                          ScrollChanged="OnMessagesScrollChanged">
+                <StackPanel x:Name="MessagesPanel"
+                            AutomationProperties.AutomationId="OMNIX.MessagesPanel" />
+            </ScrollViewer>
+            <RichTextBox x:Name="ConversationBox" Visibility="Collapsed" IsReadOnly="True" IsDocumentEnabled="True"
+                         VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                         Background="{DynamicResource B.Background}" Foreground="{DynamicResource B.Foreground}"
+                         BorderThickness="0" Padding="10,6" FontSize="13"
+                         AutomationProperties.AutomationId="OMNIX.ConversationBody" AutomationProperties.Name="OMNIX conversation">
+                <FlowDocument PagePadding="0" ColumnWidth="Infinity" FontFamily="Segoe UI" FontSize="13" LineHeight="17.5" />
+            </RichTextBox>
+            <Button x:Name="JumpToBottomButton" Style="{StaticResource JumpButtonStyle}"
+                    Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                    Margin="0,0,0,10" Click="OnJumpToBottom"
+                    AutomationProperties.AutomationId="OMNIX.JumpToBottomButton" />
+        </Grid>
+
         <!-- Status line (errors / confirmations) -->
-        <Border x:Name="StatusBorder" DockPanel.Dock="Bottom" Visibility="Collapsed"
-                Background="{DynamicResource B.Surface}" Padding="8,4"
+        <Border x:Name="StatusBorder" Grid.Row="3" Visibility="Collapsed"
+                Background="{DynamicResource B.Surface}" Padding="8,3"
                 BorderBrush="{DynamicResource B.Border}" BorderThickness="0,1,0,0">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="StatusText" Grid.Column="0" FontSize="10.5" TextWrapping="Wrap"
+                <TextBlock x:Name="StatusText" Grid.Column="0" FontSize="11" TextWrapping="Wrap"
                            AutomationProperties.AutomationId="OMNIX.StatusText"
                            AutomationProperties.Name="OMNIX status"
                            Foreground="{DynamicResource B.Danger}" />
@@ -111,11 +211,11 @@
         </Border>
 
         <!-- Pending image strip -->
-        <Border x:Name="PendingImageBorder" DockPanel.Dock="Bottom" Visibility="Collapsed"
+        <Border x:Name="PendingImageBorder" Grid.Row="4" Visibility="Collapsed"
                 BorderBrush="{DynamicResource B.Border}" BorderThickness="0,1,0,0"
-                Background="{DynamicResource B.Surface}" Padding="8,4">
+                Background="{DynamicResource B.Surface}" Padding="8,3">
             <StackPanel Orientation="Horizontal">
-                <Image x:Name="PendingImage" Width="64" Height="48" Stretch="Uniform"
+                <Image x:Name="PendingImage" Width="56" Height="40" Stretch="Uniform"
                        AutomationProperties.AutomationId="OMNIX.PendingImage" />
                 <TextBlock x:Name="PendingImageLabel" Text="{DynamicResource S.Chat.AttachedImage}"
                            FontSize="10.5" VerticalAlignment="Center" Margin="6,0,6,0"
@@ -126,8 +226,19 @@
             </StackPanel>
         </Border>
 
-        <!-- Input row -->
-        <Border DockPanel.Dock="Bottom" Padding="6,6" Background="{DynamicResource B.Background}">
+        <!-- Quick-action chips: host/selection-aware suggestions, wrap to at most
+             two rows (scrolls beyond that), direction follows the UI language. -->
+        <Border x:Name="QuickChipsBorder" Grid.Row="5" Padding="6,4,6,0"
+                Background="{DynamicResource B.Background}">
+            <ScrollViewer MaxHeight="62" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled">
+                <WrapPanel x:Name="QuickChipsPanel"
+                           AutomationProperties.AutomationId="OMNIX.QuickChipsPanel" />
+            </ScrollViewer>
+        </Border>
+
+        <!-- Input row: auto-grows with the draft, never a fixed tall box. -->
+        <Border Grid.Row="6" Padding="6,5,6,3" Background="{DynamicResource B.Background}">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
@@ -139,11 +250,11 @@
                     <Button x:Name="AttachDocButton" Style="{StaticResource MiniButton}"
                             AutomationProperties.AutomationId="OMNIX.AttachDocumentButton"
                             Content="📎" ToolTip="{DynamicResource S.Chat.AttachImage}"
-                            Click="OnAttachFromDocument" />
+                            Click="OnAttachFromDocument" Padding="5,1" />
                     <Button x:Name="UploadButton" Style="{StaticResource MiniButton}"
                             AutomationProperties.AutomationId="OMNIX.UploadImageButton"
                             Content="＋" ToolTip="{DynamicResource S.Chat.UploadImage}"
-                            Click="OnUploadImage" Margin="0,2,0,0" />
+                            Click="OnUploadImage" Margin="0,2,0,0" Padding="5,1" />
                 </StackPanel>
 
                 <TextBox x:Name="InputBox" Grid.Column="1"
@@ -154,13 +265,13 @@
                          BorderBrush="{DynamicResource B.Border}"
                          CaretBrush="{DynamicResource B.Foreground}"
                          AcceptsReturn="True" TextWrapping="Wrap"
-                         FontSize="13" Height="56" MinHeight="48" MaxHeight="88" VerticalScrollBarVisibility="Auto"
-                         VerticalContentAlignment="Top" Padding="8,7"
-                         PreviewKeyDown="OnInputKeyDown" />
+                         FontSize="13.5" MinHeight="38" MaxHeight="120" VerticalScrollBarVisibility="Auto"
+                         VerticalContentAlignment="Top" Padding="8,6"
+                         PreviewKeyDown="OnInputKeyDown" TextChanged="OnInputTextChanged" />
 
                 <Button x:Name="SendButton" Grid.Column="2" Margin="4,0,0,0"
                         AutomationProperties.AutomationId="OMNIX.SendButton"
-                        Style="{StaticResource MiniButton}" Content="{DynamicResource S.Chat.Send}"
+                        Style="{StaticResource SendButtonStyle}" Content="{DynamicResource S.Chat.Send}"
                         Click="OnSend" VerticalAlignment="Bottom" MinWidth="46" />
                 <Button x:Name="StopButton" Grid.Column="2" Margin="4,0,0,0"
                         AutomationProperties.AutomationId="OMNIX.StopButton"
@@ -169,43 +280,23 @@
             </Grid>
         </Border>
 
-        <!-- Toolbar + messages -->
-        <Grid>
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-            </Grid.RowDefinitions>
-
-            <Border x:Name="ExecutionBorder" Grid.Row="1" Visibility="Collapsed"
-                    Background="{DynamicResource B.Surface}" BorderBrush="{DynamicResource B.Accent}"
-                    BorderThickness="3,0,0,0" Padding="8,6" Margin="6,4">
-                <StackPanel>
-                    <TextBlock x:Name="ExecutionText" FontSize="12" FontWeight="SemiBold"
-                               Foreground="{DynamicResource B.Foreground}" TextWrapping="Wrap"
-                               AutomationProperties.AutomationId="OMNIX.ExecutionStatus" />
-                    <TextBlock x:Name="ExecutionLesson" Visibility="Collapsed" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource B.Foreground}" Margin="0,4,0,0" AutomationProperties.AutomationId="OMNIX.ExecutionLesson" />
-                    <Expander Visibility="Collapsed" Header="Steps" Foreground="{DynamicResource B.ForegroundDim}" Margin="0,4,0,0">
-                        <TextBox x:Name="ExecutionHistory" IsReadOnly="True" TextWrapping="Wrap"
-                                 MaxHeight="120" VerticalScrollBarVisibility="Auto" FontSize="11"
-                                 Background="{DynamicResource B.Surface}" Foreground="{DynamicResource B.Foreground}"
-                                 BorderThickness="0" AutomationProperties.AutomationId="OMNIX.ExecutionHistory" />
-                    </Expander>
-                </StackPanel>
-            </Border>
-            <RichTextBox x:Name="ConversationBox" Grid.Row="2" IsReadOnly="True" IsDocumentEnabled="True"
-                         VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                         Background="{DynamicResource B.Background}" Foreground="{DynamicResource B.Foreground}"
-                         BorderThickness="0" Padding="10,8" FontSize="13"
-                         AutomationProperties.AutomationId="OMNIX.ConversationBody" AutomationProperties.Name="OMNIX conversation">
-                <FlowDocument PagePadding="0" ColumnWidth="Infinity" FontFamily="Segoe UI" FontSize="13" />
-            </RichTextBox>
-            <ScrollViewer x:Name="MessagesScroll" Grid.Row="2" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"
-                          AutomationProperties.AutomationId="OMNIX.MessagesScroll"
-                          Padding="4,4,4,2">
-                <StackPanel x:Name="MessagesPanel"
-                            AutomationProperties.AutomationId="OMNIX.MessagesPanel" />
-            </ScrollViewer>
-        </Grid>
-    </DockPanel>
+        <!-- Context bar: one thin line, what the AI currently "sees". -->
+        <Border Grid.Row="7" Background="{DynamicResource B.Surface}"
+                BorderBrush="{DynamicResource B.Border}" BorderThickness="0,1,0,0" Padding="8,2">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="{DynamicResource S.Chat.ContextSee}"
+                           FontSize="9.5" Foreground="{DynamicResource B.ForegroundDim}"
+                           VerticalAlignment="Center" Margin="0,0,5,0" />
+                <TextBlock x:Name="ContextText" Grid.Column="1" Text="—" FontSize="9.5"
+                           AutomationProperties.AutomationId="OMNIX.ContextText"
+                           AutomationProperties.Name="OMNIX Office context"
+                           Foreground="{DynamicResource B.ForegroundDim}" TextTrimming="CharacterEllipsis"
+                           VerticalAlignment="Center" />
+            </Grid>
+        </Border>
+    </Grid>
 </UserControl>

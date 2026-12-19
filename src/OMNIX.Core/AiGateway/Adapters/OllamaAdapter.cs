@@ -333,7 +333,8 @@ namespace OMNIX.Core.AiGateway.Adapters
         public bool SupportsVisionNow()
         {
             string m = (Model ?? "").ToLowerInvariant();
-            return KnownVisionMarkers.Any(marker => m.Contains(marker));
+            bool flag = KnownVisionMarkers.Any(marker => m.Contains(marker));
+            return VisionCapability.Effective(Info.Id, Model, flag, false);
         }
     }
 }

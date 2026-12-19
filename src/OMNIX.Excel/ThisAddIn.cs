@@ -31,6 +31,20 @@ namespace OMNIX.Excel
         private void ThisAddIn_Startup(object sender, System.EventArgs e)
         {
             Logger.Startup("ThisAddIn_Startup begin — Excel version: " + SafeVersion());
+            Logger.HostName = "Excel";
+            Logger.OfficeVersion = SafeVersion();
+            // Environment self-check off the startup path: detect Office/Windows/
+            // runtimes/registration and log short fix hints instead of failing silently.
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    var env = OMNIX.Core.Diagnostics.EnvironmentDetector.Detect("Excel");
+                    foreach (string hint in env.SelfCheckHints(false))
+                        Logger.Startup("Self-check: " + hint);
+                }
+                catch (Exception ex) { Logger.Error("diagnostics", "Environment self-check failed", ex); }
+            });
 
             AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
             System.Threading.Tasks.TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;

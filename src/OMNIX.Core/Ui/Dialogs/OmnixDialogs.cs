@@ -126,34 +126,53 @@ namespace OMNIX.Core.Ui.Dialogs
         {
             bool confirmed = false;
             var window = BuildShell(preview.Title ?? Localization.Strings.T("S.Tools.ConfirmTitle"));
+            // Long diffs scroll inside their text area; the dialog itself also
+            // never grows past the work area.
+            window.MaxHeight = Math.Max(320, SystemParameters.WorkArea.Height * 0.92);
+            bool fa = false;
+            try { fa = Localization.Strings.IsPersian(
+                Settings.SettingsManager.Instance.Settings.UiLanguage); }
+            catch { }
+            window.FlowDirection = fa ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+            bool hasDiff = preview.Diff != null && preview.Diff.Entries != null
+                           && preview.Diff.Entries.Count > 0;
 
             var panel = new StackPanel { Margin = new Thickness(16), MinWidth = 380 };
             panel.Children.Add(new ThemeText(preview.Title, 14, bold: true));
 
-            panel.Children.Add(new ThemeText("Before:", 12, dim: true));
+            panel.Children.Add(new ThemeText(fa ? "قبل:" : "Before:", 12, dim: true));
             var before = new TextBox
             {
                 Text = preview.Before ?? "",
                 IsReadOnly = true,
                 FontSize = 11.5,
                 TextWrapping = TextWrapping.Wrap,
-                MaxHeight = 110,
+                MaxHeight = 80,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 Background = Safe("B.Surface")
             };
             panel.Children.Add(before);
 
-            panel.Children.Add(new ThemeText("After:", 12, dim: true));
+            panel.Children.Add(new ThemeText(
+                hasDiff ? (fa ? "بعد — تغییرات دقیق:" : "After — exact changes:")
+                        : (fa ? "بعد:" : "After:"), 12, dim: true));
+            // preview.After already ends with the exact preview-diff text
+            // (DatabaseCompiler.PreviewText); give it a tall, scrollable area
+            // so every change can be read before confirming.
             var after = new TextBox
             {
                 Text = preview.After ?? "",
                 IsReadOnly = true,
                 FontSize = 11.5,
                 TextWrapping = TextWrapping.Wrap,
-                MaxHeight = 110,
+                MaxHeight = hasDiff ? 300 : 140,
+                MinHeight = hasDiff ? 120 : 0,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 Background = Safe("B.Surface")
             };
+            System.Windows.Automation.AutomationProperties.SetAutomationId(after, "OMNIX.WritePreviewAfter");
             panel.Children.Add(after);
 
             panel.Children.Add(new ThemeText(preview.ToolName == Tools.ToolNames.CreateDataTable

@@ -176,9 +176,9 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public bool SupportsVisionNow()
         {
-            if (string.Equals(Model, "openrouter/free", StringComparison.OrdinalIgnoreCase)) return true;
-            if (_visionModels == null) return false;
-            return _visionModels.Contains(Model);
+            bool flag = string.Equals(Model, "openrouter/free", StringComparison.OrdinalIgnoreCase) ||
+                (_visionModels != null && _visionModels.Contains(Model));
+            return VisionCapability.Effective(Info.Id, Model, flag, false);
         }
 
         public bool IsCurrentModelFree()

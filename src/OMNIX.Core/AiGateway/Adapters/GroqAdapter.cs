@@ -26,7 +26,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                 DisplayName = "Groq",
                 Kind = ProviderKind.Cloud,
                 Vision = VisionSupport.DependsOnModel,
-                DefaultModel = "llama-3.3-70b-versatile",
+                DefaultModel = "openai/gpt-oss-120b",
                 RequiresApiKey = true,
                 Notes = "Very fast text models. Vision only with vision-capable models."
             };
@@ -74,7 +74,8 @@ namespace OMNIX.Core.AiGateway.Adapters
         public bool SupportsVisionNow()
         {
             string m = (Model ?? "").ToLowerInvariant();
-            return m.Contains("vision") || m.Contains("llama-4") || m.Contains("scout") || m.Contains("maverick");
+            bool flag = m.Contains("vision") || m.Contains("llama-4") || m.Contains("scout") || m.Contains("maverick");
+            return VisionCapability.Effective(Info.Id, Model, flag, false);
         }
     }
 }

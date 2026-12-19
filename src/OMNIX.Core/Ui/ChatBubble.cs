@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using OMNIX.Core.Storage;
 using OMNIX.Core.Ui.Markdown;
 
@@ -12,7 +14,11 @@ namespace OMNIX.Core.Ui
     /// <summary>
     /// One chat message (spec Section 5): user and AI bubbles with different colors and
     /// alignment; AI answers are rendered as Markdown (real tables, highlighted code blocks,
-    /// monospace Excel formulas). Streaming appends text into the existing bubble.
+    /// monospace Excel formulas). Streaming appends text into the existing bubble only —
+    /// the rest of the message list is never rebuilt per token.
+    ///
+    /// Typography is deliberately compact (13px body, 17.5px line height) so many lines
+    /// fit in the docked pane; headings/status stay larger and bold via the renderer.
     ///
     /// Deterministic UI Automation IDs are deliberately exposed on the bubble and message body.
     /// Real Office acceptance can therefore prove that a provider response actually reached the
@@ -20,19 +26,35 @@ namespace OMNIX.Core.Ui
     /// </summary>
     public sealed class ChatBubble : Border
     {
+        internal const double BodyFontSize = 13.0;
+        internal const double BodyLineHeight = 17.5; // ~1.35 x body size
+
         private readonly RichTextBox _body;
+        private readonly WrapPanel _citationsPanel;
         private readonly TextBlock _header;
+        private readonly Button _copyButton;
         private readonly Image _image;
         private readonly FlowDocument _doc;
         private string _rawText = "";
+        private DispatcherTimer _copyFeedbackTimer;
 
         public string RawText { get { return _rawText; } }
         public event Action<string,bool> TextUpdated;
         public bool IsUser { get; private set; }
 
+        private static string UiLanguage
+        {
+            get
+            {
+                try { return OMNIX.Core.Settings.SettingsManager.Instance.Settings.UiLanguage; }
+                catch { return "en"; }
+            }
+        }
+
         public ChatBubble(ChatTurn turn)
         {
             IsUser = turn.Role == ChatRole.User;
+            string lang = UiLanguage;
 
             System.Windows.Automation.AutomationProperties.SetAutomationId(
                 this, IsUser ? "OMNIX.UserBubble" : "OMNIX.AssistantBubble");
@@ -40,10 +62,11 @@ namespace OMNIX.Core.Ui
                 this, IsUser ? "OMNIX user message" : "OMNIX assistant message");
 
             CornerRadius = new CornerRadius(10);
-            Padding = new Thickness(8, 6, 8, 6);
-            Margin = new Thickness(IsUser ? 28 : 4, 3, IsUser ? 4 : 28, 3);
-            MaxWidth = 420;
-
+            Padding = new Thickness(9, 6, 9, 6);
+            // Alignment/margins mirror automatically under RTL FlowDirection, so the
+            // user bubble always sits on the "end" side and the assistant on "start".
+            Margin = new Thickness(IsUser ? 36 : 2, 3, IsUser ? 2 : 36, 3);
+            MaxWidth = 560; // ChatView narrows this to a fraction of the pane width.
             if (IsUser)
             {
                 SetResourceReference(BackgroundProperty, "B.BubbleUser");
@@ -57,27 +80,61 @@ namespace OMNIX.Core.Ui
 
             var stack = new StackPanel();
 
+            // Header row: name + small timestamp, copy button on assistant messages.
+            var headerRow = new Grid { Margin = new Thickness(0, 0, 0, 2) };
+            headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
             _header = new TextBlock
             {
                 FontSize = 10,
                 FontWeight = FontWeights.SemiBold,
-                Opacity = 0.8,
-                Margin = new Thickness(0, 0, 0, 2)
+                Opacity = 0.85,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
             };
             System.Windows.Automation.AutomationProperties.SetAutomationId(
                 _header, IsUser ? "OMNIX.UserMessageHeader" : "OMNIX.AssistantMessageHeader");
-            _header.Text = (IsUser ? Localization.Strings.T("S.Chat.You") : Localization.Strings.T("S.Chat.Assistant"))
+            _header.Text = (IsUser ? Localization.Strings.T("S.Chat.You", lang)
+                                   : Localization.Strings.T("S.Chat.Assistant", lang))
                            + "  ·  " + turn.TimestampUtc.ToLocalTime().ToString("HH:mm");
             _header.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
-            stack.Children.Add(_header);
+            Grid.SetColumn(_header, 0);
+            headerRow.Children.Add(_header);
+
+            if (!IsUser)
+            {
+                _copyButton = new Button
+                {
+                    Content = "⧉",
+                    FontSize = 11,
+                    Padding = new Thickness(5, 0, 5, 1),
+                    Margin = new Thickness(6, 0, 0, 0),
+                    Background = Brushes.Transparent,
+                    BorderThickness = new Thickness(1),
+                    Cursor = Cursors.Hand,
+                    FocusVisualStyle = null,
+                    ToolTip = Localization.Strings.T("S.Chat.Copy", lang),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                _copyButton.SetResourceReference(Control.ForegroundProperty, "B.ForegroundDim");
+                _copyButton.SetResourceReference(Control.BorderBrushProperty, "B.Border");
+                System.Windows.Automation.AutomationProperties.SetAutomationId(_copyButton, "OMNIX.CopyMessageButton");
+                System.Windows.Automation.AutomationProperties.SetName(_copyButton, "Copy message");
+                _copyButton.Click += OnCopyClicked;
+                Grid.SetColumn(_copyButton, 1);
+                headerRow.Children.Add(_copyButton);
+            }
+            stack.Children.Add(headerRow);
 
             _doc = new FlowDocument
             {
                 PagePadding = new Thickness(0),
-                ColumnWidth = double.PositiveInfinity
+                ColumnWidth = double.PositiveInfinity,
+                LineHeight = BodyLineHeight
             };
             _doc.SetCurrentValue(System.Windows.Documents.TextElement.FontFamilyProperty, new FontFamily("Segoe UI"));
-            _doc.SetCurrentValue(System.Windows.Documents.TextElement.FontSizeProperty, 12.0);
+            _doc.SetCurrentValue(System.Windows.Documents.TextElement.FontSizeProperty, BodyFontSize);
             _doc.SetResourceReference(TextElement.ForegroundProperty,
                 IsUser ? "B.BubbleUserForeground" : "B.BubbleAiForeground");
 
@@ -103,6 +160,16 @@ namespace OMNIX.Core.Ui
             _body.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
             _body.IsDocumentEnabled = true;
             stack.Children.Add(_body);
+
+            // Citation chips (build report locations); filled by SetCitations.
+            _citationsPanel = new WrapPanel
+            {
+                Margin = new Thickness(0, 5, 0, 0),
+                Visibility = Visibility.Collapsed
+            };
+            System.Windows.Automation.AutomationProperties.SetAutomationId(
+                _citationsPanel, "OMNIX.CitationChipsPanel");
+            stack.Children.Add(_citationsPanel);
 
             _image = new Image
             {
@@ -130,7 +197,98 @@ namespace OMNIX.Core.Ui
                 Theming.ThemeManager.Instance.ThemeChanged += RefreshTheme;
             };
             IsVisibleChanged += (sender,args)=> {if(IsVisible && IsLoaded) AppendMarkdown(_rawText);};
-            Unloaded += (sender, args) => Theming.ThemeManager.Instance.ThemeChanged -= RefreshTheme;
+            Unloaded += (sender, args) =>
+            {
+                Theming.ThemeManager.Instance.ThemeChanged -= RefreshTheme;
+                if (_copyFeedbackTimer != null) { _copyFeedbackTimer.Stop(); _copyFeedbackTimer = null; }
+            };
+        }
+
+        /// <summary>
+        /// Small clickable location chips under the bubble (label + exact
+        /// sheet/range). Clicking one asks the controller to navigate there.
+        /// Capped so a huge build never floods the pane; the full list stays
+        /// in the report text itself.
+        /// </summary>
+        public void SetCitations(IList<Agent.Database.CellCitation> citations,
+            bool persian, Action<Agent.Database.CellCitation> onNavigate)
+        {
+            _citationsPanel.Children.Clear();
+            if (citations == null || citations.Count == 0)
+            {
+                _citationsPanel.Visibility = Visibility.Collapsed;
+                return;
+            }
+            const int maxChips = 30;
+            int shown = Math.Min(citations.Count, maxChips);
+            for (int i = 0; i < shown; i++)
+            {
+                var citation = citations[i];
+                if (citation == null) continue;
+                string text = (string.IsNullOrEmpty(citation.Label) ? "" : citation.Label + " · ")
+                              + citation.Format(persian);
+                var chip = new Button
+                {
+                    Content = Localization.BidiText.ForUi(text, persian),
+                    FontSize = 10.5,
+                    Padding = new Thickness(7, 2, 7, 3),
+                    Margin = new Thickness(2, 0, 2, 4),
+                    BorderThickness = new Thickness(1),
+                    Cursor = Cursors.Hand,
+                    FocusVisualStyle = null,
+                    ToolTip = string.IsNullOrEmpty(citation.Explanation)
+                        ? Localization.BidiText.ForUi(citation.Format(persian), persian)
+                        : Localization.BidiText.ForUi(citation.Explanation, persian)
+                };
+                chip.SetResourceReference(Control.BackgroundProperty, "B.Surface");
+                chip.SetResourceReference(Control.ForegroundProperty, "B.Foreground");
+                chip.SetResourceReference(Control.BorderBrushProperty, "B.Border");
+                System.Windows.Automation.AutomationProperties.SetAutomationId(chip, "OMNIX.CitationChip");
+                System.Windows.Automation.AutomationProperties.SetName(chip, text);
+                chip.Click += (sender, args) =>
+                {
+                    try { if (onNavigate != null) onNavigate(citation); }
+                    catch { /* navigation is UX only */ }
+                };
+                _citationsPanel.Children.Add(chip);
+            }
+            if (citations.Count > shown)
+            {
+                var more = new TextBlock
+                {
+                    Text = "+" + (citations.Count - shown),
+                    FontSize = 10.5,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(2, 0, 2, 4)
+                };
+                more.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
+                _citationsPanel.Children.Add(more);
+            }
+            _citationsPanel.Visibility = _citationsPanel.Children.Count > 0
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void OnCopyClicked(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(_rawText)) Clipboard.SetText(_rawText);
+            }
+            catch { return; } // clipboard busy (another app) — leave the icon unchanged
+            _copyButton.Content = "✓";
+            _copyButton.ToolTip = Localization.Strings.T("S.Chat.Copied", UiLanguage);
+            if (_copyFeedbackTimer == null)
+            {
+                _copyFeedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
+                _copyFeedbackTimer.Tick += (s, args) =>
+                {
+                    _copyFeedbackTimer.Stop();
+                    _copyButton.Content = "⧉";
+                    _copyButton.ToolTip = Localization.Strings.T("S.Chat.Copy", UiLanguage);
+                };
+            }
+            _copyFeedbackTimer.Stop();
+            _copyFeedbackTimer.Start();
         }
 
         private void RefreshTheme()
@@ -170,23 +328,28 @@ namespace OMNIX.Core.Ui
             if(TextUpdated!=null) TextUpdated(_rawText,false);
             if (!IsLoaded || !IsVisible) return;
             AppendMarkdown(_rawText);
-            ScrollToEndSafe();
         }
 
-        /// <summary>Incremental plain-text preview; Markdown is rendered once on completion.</summary>
+        /// <summary>Incremental plain-text preview; Markdown is rendered once on completion.
+        /// Only this bubble's last paragraph grows — no list rebuild per token.</summary>
         public void AppendStreamingText(string chunk)
         {
             if (string.IsNullOrEmpty(chunk)) return;
+            bool firstChunk = _rawText.Length == 0;
             _rawText += chunk;
             if(TextUpdated!=null) TextUpdated(_rawText,true);
             if (!IsLoaded || !IsVisible) return;
             var paragraph = _doc.Blocks.LastBlock as Paragraph;
-            if (paragraph == null) { paragraph = new Paragraph(); _doc.Blocks.Add(paragraph); }
+            if (paragraph == null)
+            {
+                paragraph = new Paragraph { Margin = new Thickness(0), LineHeight = BodyLineHeight };
+                _doc.Blocks.Add(paragraph);
+            }
             paragraph.Inlines.Add(new Run(chunk));
-            if (_rawText.Length == chunk.Length)
-                _doc.FlowDirection = System.Text.RegularExpressions.Regex.IsMatch(chunk, @"[\u0600-\u06ff]")
-                    ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
-            ScrollToEndSafe();
+            if (firstChunk)
+                _doc.FlowDirection = MarkdownRenderer.DetectFlowDirection(chunk);
+            // No ScrollToEnd here: the bubble sizes to content inside the outer
+            // ScrollViewer, which ChatView follows only while pinned to the bottom.
         }
 
         public void ReplaceText(string fullText)
@@ -195,14 +358,12 @@ namespace OMNIX.Core.Ui
             if(TextUpdated!=null) TextUpdated(_rawText,false);
             if (!IsLoaded || !IsVisible) return;
             AppendMarkdown(_rawText);
-            ScrollToEndSafe();
         }
 
         private void AppendMarkdown(string text)
         {
             ApplyResolvedThemeResources();
-            _doc.FlowDirection = System.Text.RegularExpressions.Regex.IsMatch(text ?? "", @"^[^A-Za-z\u0600-\u06ff]*[\u0600-\u06ff]")
-                ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+            _doc.FlowDirection = MarkdownRenderer.DetectFlowDirection(text);
             MarkdownRenderer.Render(_doc, text);
         }
 
@@ -237,17 +398,6 @@ namespace OMNIX.Core.Ui
 
             _doc.Foreground = foreground;
             _body.Foreground = foreground;
-        }
-
-        private void ScrollToEndSafe()
-        {
-            _body.ScrollToEnd();
-        }
-
-        private static Brush Find(string key)
-        {
-            object v = Application.Current != null ? Application.Current.TryFindResource(key) : null;
-            return v as Brush ?? Brushes.Transparent;
         }
     }
 }

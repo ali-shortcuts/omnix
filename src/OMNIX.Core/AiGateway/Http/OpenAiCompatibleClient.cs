@@ -33,10 +33,11 @@ namespace OMNIX.Core.AiGateway.Http
         private readonly string _catalogPath;
         private readonly bool _pagedCatalog;
         private readonly bool _anthropic;
+        private readonly CustomApiMode _mode;
         private readonly string _providerDisplayName;
         private readonly Dictionary<string, string> _extraHeaders;
 
-        public OpenAiCompatibleClient(string baseUrl, string providerDisplayName, Dictionary<string, string> extraHeaders = null, bool anthropic = false, string catalogPath = null, bool pagedCatalog = false)
+        public OpenAiCompatibleClient(string baseUrl, string providerDisplayName, Dictionary<string, string> extraHeaders = null, bool anthropic = false, string catalogPath = null, bool pagedCatalog = false, CustomApiMode mode = CustomApiMode.OpenAi)
         {
             if (string.IsNullOrWhiteSpace(baseUrl)) throw new ArgumentException("baseUrl is required", "baseUrl");
             _baseUrl = baseUrl.TrimEnd('/');
@@ -44,7 +45,8 @@ namespace OMNIX.Core.AiGateway.Http
             _pagedCatalog = pagedCatalog;
             _providerDisplayName = providerDisplayName;
             _extraHeaders = extraHeaders;
-            _anthropic = anthropic;
+            _mode = anthropic ? CustomApiMode.Anthropic : mode;
+            _anthropic = _mode == CustomApiMode.Anthropic;
         }
 
         private static JObject BuildMessage(ChatTurn turn)
@@ -237,6 +239,7 @@ namespace OMNIX.Core.AiGateway.Http
         public string BuildPayload(ChatRequest request, bool stream)
         {
             request = ChatRequestBudgeter.Apply(request);
+            if (_mode == CustomApiMode.Gemini) return BuildGeminiPayload(request);
 
             var messages = new JArray();
             if (!string.IsNullOrEmpty(request.SystemPrompt))
@@ -293,6 +296,42 @@ namespace OMNIX.Core.AiGateway.Http
             return payload.ToString(Formatting.None);
         }
 
+        private string BuildGeminiPayload(ChatRequest request)
+        {
+            var contents = new JArray();
+            var turns = new List<ChatTurn>();
+            if (request.History != null) turns.AddRange(request.History);
+            if (request.UserTurn != null) turns.Add(request.UserTurn);
+            foreach (var turn in turns)
+            {
+                if (turn.Role == ChatRole.System) continue;
+                var parts = new JArray();
+                if (!string.IsNullOrEmpty(turn.Text))
+                    parts.Add(new JObject { { "text", turn.Text } });
+                if (turn.HasImages)
+                    foreach (var img in turn.Images.Where(i => i != null && i.PngBytes != null && i.PngBytes.Length > 0))
+                    {
+                        if (img.PngBytes.Length > MaxImageBytes)
+                            throw OmnixException.Model("Image attachment exceeds the 20 MB OMNIX safety limit.");
+                        parts.Add(new JObject { { "inlineData", new JObject
+                            { { "mimeType", "image/png" }, { "data", Convert.ToBase64String(img.PngBytes) } } } });
+                    }
+                if (parts.Count == 0) parts.Add(new JObject { { "text", "" } });
+                contents.Add(new JObject
+                {
+                    { "role", turn.Role == ChatRole.Assistant ? "model" : "user" },
+                    { "parts", parts }
+                });
+            }
+            var payload = new JObject { { "contents", contents } };
+            if (!string.IsNullOrEmpty(request.SystemPrompt))
+                payload["systemInstruction"] = new JObject
+                    { { "parts", new JArray(new JObject { { "text", request.SystemPrompt } }) } };
+            if (request.UseNativeTools)
+                payload["tools"] = new JArray(ProviderProtocol.BuildGeminiToolDeclaration(ToolNames.AllWhitelisted));
+            return payload.ToString(Formatting.None);
+        }
+
         public async Task<ChatResponse> SendAsync(ChatRequest request, string apiKey, string model,
             Action<string> onDelta, CancellationToken ct)
         {
@@ -337,12 +376,16 @@ namespace OMNIX.Core.AiGateway.Http
             try
             {
                 using (var client = HttpClientFactory.Create())
-                using (var req = new HttpRequestMessage(HttpMethod.Post, _baseUrl + (_anthropic ? "/messages" : "/chat/completions")))
+                using (var req = new HttpRequestMessage(HttpMethod.Post, ProviderProtocol.ChatEndpoint(_mode, _baseUrl, _configuredModel, onDelta != null)))
                 {
                     if (_anthropic)
                     {
                         req.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
                         if (!string.IsNullOrEmpty(apiKey)) req.Headers.TryAddWithoutValidation("x-api-key", apiKey);
+                    }
+                    else if (_mode == CustomApiMode.Gemini)
+                    {
+                        if (!string.IsNullOrEmpty(apiKey)) req.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
                     }
                     else if (!string.IsNullOrEmpty(apiKey))
                         req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
@@ -356,7 +399,8 @@ namespace OMNIX.Core.AiGateway.Http
                         if (!response.IsSuccessStatusCode)
                         {
                             string err = await SseLineReader.ReadErrorBodyAsync(response, ct).ConfigureAwait(false);
-                            throw HttpStatusMapper.Map((int)response.StatusCode, err, _providerDisplayName);
+                            throw HttpStatusMapper.Map((int)response.StatusCode, err, _providerDisplayName,
+                                RetryAfterSeconds(response));
                         }
 
                         var sb = new StringBuilder();
@@ -374,7 +418,13 @@ namespace OMNIX.Core.AiGateway.Http
                             var root = JObject.Parse(full);
                             model = (string)root.SelectToken("model") ?? model;
                             string text;
-                            if (_anthropic)
+                            if (_mode == CustomApiMode.Gemini)
+                            {
+                                text = ProviderProtocol.ParseGeminiText(root);
+                                foreach (var call in ProviderProtocol.ParseGeminiFunctionCalls(root))
+                                    nativeCalls.Add(DecodeProviderToolCall("", call.Key, call.Value));
+                            }
+                            else if (_anthropic)
                             {
                                 text = string.Concat((root["content"] as JArray ?? new JArray())
                                     .Where(x => (string)x["type"] == "text")
@@ -408,7 +458,20 @@ namespace OMNIX.Core.AiGateway.Http
                                     if ((string)chunk["type"] == "error")
                                         throw OmnixException.Provider("Provider streaming error; response body redacted.");
 
-                                    if (_anthropic)
+                                    if (_mode == CustomApiMode.Gemini)
+                                    {
+                                        string delta = ProviderProtocol.ParseGeminiText(chunk);
+                                        if (!string.IsNullOrEmpty(delta))
+                                        {
+                                            if (sb.Length + delta.Length > MaxAssistantChars)
+                                                throw OmnixException.Provider(_providerDisplayName + " streamed an over-sized assistant response.");
+                                            sb.Append(delta);
+                                            onDelta(delta);
+                                        }
+                                        foreach (var call in ProviderProtocol.ParseGeminiFunctionCalls(chunk))
+                                            nativeCalls.Add(DecodeProviderToolCall("", call.Key, call.Value));
+                                    }
+                                    else if (_anthropic)
                                     {
                                         string type = (string)chunk["type"] ?? "";
                                         int index = (int?)chunk["index"] ?? 0;
@@ -558,6 +621,10 @@ namespace OMNIX.Core.AiGateway.Http
                             req.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
                             if (!string.IsNullOrEmpty(apiKey)) req.Headers.TryAddWithoutValidation("x-api-key", apiKey);
                         }
+                        else if (_mode == CustomApiMode.Gemini)
+                        {
+                            if (!string.IsNullOrEmpty(apiKey)) req.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
+                        }
                         else if (!string.IsNullOrEmpty(apiKey))
                             req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
                         if (_extraHeaders != null)
@@ -567,10 +634,17 @@ namespace OMNIX.Core.AiGateway.Http
                             if (!response.IsSuccessStatusCode)
                             {
                                 string err = await SseLineReader.ReadErrorBodyAsync(response, ct).ConfigureAwait(false);
-                                throw HttpStatusMapper.Map((int)response.StatusCode, err, _providerDisplayName);
+                                throw HttpStatusMapper.Map((int)response.StatusCode, err, _providerDisplayName,
+                                    RetryAfterSeconds(response));
                             }
                             string json = await ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
                             var root = JObject.Parse(json);
+                            if (_mode == CustomApiMode.Gemini)
+                            {
+                                foreach (string id in ProviderProtocol.ParseGeminiModels(root))
+                                    if (!list.Contains(id)) list.Add(id);
+                                return list;
+                            }
                             foreach (var m in root["data"] ?? new JArray())
                             {
                                 string id = (string)m["id"];
@@ -597,6 +671,25 @@ namespace OMNIX.Core.AiGateway.Http
             catch (OmnixException) { throw; }
             catch (HttpRequestException) { throw OmnixException.Network(_providerDisplayName + " model discovery could not reach the endpoint."); }
             catch (Exception) { throw OmnixException.Provider(_providerDisplayName + " returned an invalid model catalog. Enter a model ID manually."); }
+        }
+
+        /// <summary>Retry-After as whole seconds (delta or HTTP-date), capped; null when absent/invalid.</summary>
+        private static int? RetryAfterSeconds(System.Net.Http.HttpResponseMessage response)
+        {
+            try
+            {
+                var retryAfter = response.Headers.RetryAfter;
+                if (retryAfter == null) return null;
+                double seconds;
+                if (retryAfter.Delta.HasValue) seconds = retryAfter.Delta.Value.TotalSeconds;
+                else if (retryAfter.Date.HasValue)
+                    seconds = (retryAfter.Date.Value - DateTimeOffset.UtcNow).TotalSeconds;
+                else return null;
+                if (seconds < 0) seconds = 0;
+                if (seconds > 3600) seconds = 3600;
+                return (int)Math.Ceiling(seconds);
+            }
+            catch { return null; }
         }
 
         private static async Task<string> ReadBodyBoundedAsync(HttpContent content, int maxBytes, CancellationToken ct)

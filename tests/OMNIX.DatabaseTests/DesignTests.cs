@@ -1,0 +1,344 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+using OMNIX.Core.Agent.Database;
+
+// Golden tests for the deterministic design system (DesignSystem.cs) and its
+// application into compiled plans, fa + en. Pure logic, no Office required.
+internal static class DesignTests
+{
+    private static Action<bool, string, string> _check;
+    private static Action<object, object, string> _eq;
+
+    public static void Run(Action<bool, string, string> check, Action<object, object, string> eq)
+    {
+        _check = check;
+        _eq = eq;
+        ContrastTests();
+        DecisionTests();
+        PersianPlanTests();
+        EnglishPlanTests();
+        WordPptTests();
+    }
+
+    private static void Check(bool condition, string name, string detail = null)
+    {
+        _check(condition, name, detail);
+    }
+
+    private static void Eq(object expected, object actual, string name)
+    {
+        _eq(expected, actual, name);
+    }
+
+    private static void ContrastTests()
+    {
+        // WCAG 2.2 AA: normal text >= 4.5:1, computed not eyeballed.
+        var pairs = new[]
+        {
+            Tuple.Create(DesignSystem.AccentInk, DesignSystem.Accent, "header white on accent"),
+            Tuple.Create(DesignSystem.Ink, DesignSystem.Paper, "ink on paper"),
+            Tuple.Create(DesignSystem.Ink, DesignSystem.BandFill, "ink on band"),
+            Tuple.Create(DesignSystem.Ink, DesignSystem.DerivedFill, "ink on derived"),
+            Tuple.Create(DesignSystem.Ink, DesignSystem.AccentTint, "ink on totals tint"),
+            Tuple.Create(DesignSystem.Accent, DesignSystem.AccentTint, "title accent on tint"),
+            Tuple.Create(DesignSystem.Muted, DesignSystem.Paper, "muted on paper"),
+            Tuple.Create(DesignSystem.SuccessText, DesignSystem.SuccessFill, "success pair"),
+            Tuple.Create(DesignSystem.WarningText, DesignSystem.WarningFill, "warning pair"),
+            Tuple.Create(DesignSystem.DangerText, DesignSystem.DangerFill, "danger pair"),
+            Tuple.Create(DesignSystem.TabSummary, DesignSystem.Paper, "summary tab"),
+            Tuple.Create(DesignSystem.TabReference, DesignSystem.Paper, "reference tab"),
+            Tuple.Create(DesignSystem.TabData, DesignSystem.Paper, "data tab")
+        };
+        foreach (var pair in pairs)
+        {
+            double ratio = DesignSystem.ContrastRatio(pair.Item1, pair.Item2);
+            Check(ratio >= 4.5, "design contrast AA: " + pair.Item3,
+                ratio.ToString("0.00") + ":1");
+        }
+        Check(Math.Abs(DesignSystem.ContrastRatio("#000000", "#FFFFFF") - 21.0) < 0.01,
+            "design contrast: black/white is 21:1");
+        Check(Math.Abs(DesignSystem.ContrastRatio(DesignSystem.Accent, DesignSystem.Accent) - 1.0) < 0.001,
+            "design contrast: same colour is 1:1");
+    }
+
+    private static DbField Field(string key, string label, string type)
+    {
+        return new DbField { Key = key, Label = label, Type = type };
+    }
+
+    private static void DecisionTests()
+    {
+        // Alignment: text follows reading direction, money/numbers right in
+        // both languages, codes/dates/choices centred.
+        Eq("right", DesignSystem.AlignmentFor(Field("name", "نام", "text"), true), "design align: fa text right");
+        Eq("left", DesignSystem.AlignmentFor(Field("name", "Name", "text"), false), "design align: en text left");
+        Eq("right", DesignSystem.AlignmentFor(Field("fee", "فیس", "money"), true), "design align: fa money right");
+        Eq("right", DesignSystem.AlignmentFor(Field("fee", "Fee", "money"), false), "design align: en money right");
+        Eq("right", DesignSystem.AlignmentFor(Field("qty", "Qty", "number"), false), "design align: number right");
+        Eq("center", DesignSystem.AlignmentFor(Field("id", "کد", "id"), true), "design align: id centre");
+        Eq("center", DesignSystem.AlignmentFor(Field("phone", "تلفن", "phone"), true), "design align: phone centre");
+        Eq("center", DesignSystem.AlignmentFor(Field("d", "تاریخ", "jalali-date"), true), "design align: jalali centre");
+        Eq("center", DesignSystem.AlignmentFor(Field("s", "حالت", "choice"), true), "design align: choice centre");
+
+        // Widths by type.
+        Eq(8.0, DesignSystem.WidthFor(Field("id", "ID", "id")), "design width: id");
+        Eq(16.0, DesignSystem.WidthFor(Field("phone", "Phone", "phone")), "design width: phone");
+        Eq(13.0, DesignSystem.WidthFor(Field("d", "Date", "jalali-date")), "design width: date");
+        Eq(18.0, DesignSystem.WidthFor(Field("fee", "Fee", "money")), "design width: money");
+        Eq(26.0, DesignSystem.WidthFor(Field("name", "نام", "text")), "design width: name wide");
+        Eq(36.0, DesignSystem.WidthFor(Field("address", "آدرس", "text")), "design width: address widest");
+        Check(DesignSystem.WrapFor(Field("address", "آدرس", "text")), "design wrap: address wraps");
+        Check(!DesignSystem.WrapFor(Field("name", "نام", "text")), "design wrap: name does not wrap");
+
+        // Number formats: AFN whole, red parentheses negatives, decimals only
+        // for measured quantities, percent as fraction, phone/date as text.
+        var fa = new DatabaseSpec { Language = "fa" };
+        var en = new DatabaseSpec { Language = "en" };
+        Eq(DesignSystem.MoneyFormatFa, DesignSystem.NumberFormatFor(fa, Field("fee", "فیس", "money")),
+            "design format: fa money");
+        Check(DesignSystem.MoneyFormatFa.Contains("#,##0") && DesignSystem.MoneyFormatFa.Contains("[Red]("),
+            "design format: money thousands + red parentheses");
+        Eq(DesignSystem.MoneyFormatEn, DesignSystem.NumberFormatFor(en, Field("fee", "Fee", "money")),
+            "design format: en money");
+        Eq(DesignSystem.DecimalFormat, DesignSystem.NumberFormatFor(fa, Field("grams", "وزن (گرام)", "number")),
+            "design format: gold grams decimal");
+        Eq(DesignSystem.PercentFormat, DesignSystem.NumberFormatFor(en, Field("rate", "Rate %", "number")),
+            "design format: percent");
+        Eq(DesignSystem.IntegerFormat, DesignSystem.NumberFormatFor(en, Field("qty", "Qty", "number")),
+            "design format: plain number integer");
+        Eq("@", DesignSystem.NumberFormatFor(fa, Field("phone", "تلفن", "phone")),
+            "design format: phone text");
+        Eq("@", DesignSystem.NumberFormatFor(fa, Field("d", "تاریخ", "jalali-date")),
+            "design format: jalali text");
+
+        // Print orientation by table width; freeze by column count.
+        Eq("portrait", DesignSystem.OrientationFor(new[]
+            { Field("name", "Name", "text"), Field("fee", "Fee", "money") }),
+            "design print: narrow portrait");
+        Eq("landscape", DesignSystem.OrientationFor(Enumerable.Range(0, 9)
+            .Select(i => Field("f" + i, "F" + i, "text"))),
+            "design print: wide landscape");
+        Eq("A5", DesignSystem.FreezeAddress(4), "design freeze: narrow A5");
+        Eq("B5", DesignSystem.FreezeAddress(9), "design freeze: wide B5");
+
+        Eq(DesignSystem.TabData, DesignSystem.TabColorFor("data"), "design tab: data");
+        Eq(DesignSystem.TabSummary, DesignSystem.TabColorFor("summary"), "design tab: summary");
+        Eq(DesignSystem.TabReference, DesignSystem.TabColorFor("reference"), "design tab: reference");
+        Check(DesignSystem.TabData != DesignSystem.TabSummary &&
+              DesignSystem.TabSummary != DesignSystem.TabReference,
+            "design tab: roles distinct");
+    }
+
+    private static CompiledStage Stage(CompiledDatabasePlan plan, string id)
+    {
+        return plan.Stages.FirstOrDefault(s => s.Id == id);
+    }
+
+    private static JObject DesignOf(CompiledStage createStage)
+    {
+        return createStage.Args["design"] as JObject;
+    }
+
+    private static void PersianPlanTests()
+    {
+        string json = @"{""title"":""دیتابیس مکتب نور"",""language"":""fa"",""entities"":[
+          {""key"":""students"",""sheet"":""شاگردان"",""title"":""فهرست شاگردان"",""fields"":[
+            {""key"":""name"",""label"":""نام"",""type"":""text"",""required"":true},
+            {""key"":""phone"",""label"":""تلفن"",""type"":""phone""},
+            {""key"":""fee"",""label"":""فیس (افغانی)"",""type"":""money"",""total"":true},
+            {""key"":""paid"",""label"":""پرداخت‌شده (افغانی)"",""type"":""money"",""total"":true},
+            {""key"":""balance"",""label"":""باقی‌مانده (افغانی)"",""type"":""formula"",""formula"":""{fee}-{paid}"",""total"":true},
+            {""key"":""enrolled"",""label"":""تاریخ شمولیت"",""type"":""jalali-date""}],
+           ""rows"":[{""name"":""احمد (نمونه)"",""phone"":""0700123456"",""fee"":12000,""paid"":8000,""enrolled"":""1403/07/15""},
+                     {""name"":""مریم (نمونه)"",""phone"":""0799876543"",""fee"":12000,""paid"":12000,""enrolled"":""1403/07/16""}]}]}";
+        List<string> errors;
+        var spec = DatabaseSpecParser.Parse(json, out errors);
+        Check(spec != null, "design fa: spec parses", string.Join("; ", errors));
+        if (spec == null) return;
+        var plan = DatabaseCompiler.Compile(spec);
+        Check(plan.Stages.Count <= 80, "design fa: within stage bound", plan.Stages.Count + " stages");
+        Check(plan.Stages.Select(s => s.Id).Distinct().Count() == plan.Stages.Count,
+            "design fa: stage ids unique");
+
+        // columns: id A, name B, phone C, fee D, paid E, balance F, enrolled G; capacity 200 -> dataEnd 204
+        var create = Stage(plan, "db-create-students");
+        var design = DesignOf(create);
+        Check(design != null, "design fa: design object embedded");
+        Eq(true, (bool)design["rtl"], "design fa: RTL flag");
+        Eq("Tahoma", (string)design["font"], "design fa: font");
+        Eq(DesignSystem.TabData, (string)design["tabColor"], "design fa: data tab colour");
+        Eq(DesignSystem.Accent, (string)design["header"]["fillColor"], "design fa: header fill");
+        Eq(DesignSystem.AccentInk, (string)design["header"]["fontColor"], "design fa: header font colour");
+        Eq("center", (string)design["header"]["alignment"], "design fa: header centred");
+        Eq(DesignSystem.BandFill, (string)design["body"]["bandFill"], "design fa: band fill");
+        Eq("landscape", (string)design["print"]["orientation"], "design fa: wide money table landscape");
+        Eq(1, (int)design["print"]["fitToPagesWide"], "design fa: fit one page wide");
+        Eq(0, (int)design["print"]["fitToPagesTall"], "design fa: fit tall auto");
+        Eq("$4:$4", (string)design["print"]["repeatRows"], "design fa: repeat header row");
+        Check(((string)design["print"]["footer"]).Contains("&P"), "design fa: footer page number");
+        Eq(206, (int)design["totalsRow"]["row"], "design fa: totals row below capacity");
+        var cols = (JArray)design["columns"];
+        Eq(26.0, (double)cols[1]["width"], "design fa: name column width");
+        Eq("right", (string)cols[1]["alignment"], "design fa: name alignment right");
+        Eq("center", (string)cols[2]["alignment"], "design fa: phone alignment centre");
+        Eq("right", (string)cols[3]["alignment"], "design fa: money alignment right");
+        Eq(DesignSystem.MoneyFormatFa, (string)cols[3]["numberFormat"], "design fa: money format in design");
+        Eq(true, (bool)cols[5]["derived"], "design fa: balance marked derived");
+        var totals = (JArray)design["totalsRow"]["cells"];
+        Check(totals.Any(t => (string)t["formula"] == "=SUM(F5:F204)"),
+            "design fa: totals formula in design");
+        var never = (JArray)design["actionMap"]["neverWrite"];
+        Check(never.Any(n => ((string)n).StartsWith("A1:")), "design fa: action map protects title");
+        Check(((JArray)design["actionMap"]["derivedDoNotType"])
+                .Any(n => (string)n == "F5:F204"),
+            "design fa: action map derived range");
+
+        // Applied finishing stages.
+        var header = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-hdr-") &&
+            (string)s.Args["sheet"] == "شاگردان");
+        Check(header != null, "design fa: header stage applied");
+        if (header != null)
+        {
+            Eq("format_range", header.Tool, "design fa: header tool");
+            Eq("A4:G4", (string)header.Args["address"], "design fa: header range");
+            Eq(DesignSystem.Accent, (string)header.Args["fillColor"], "design fa: header stage fill");
+            Eq(DesignSystem.AccentInk, (string)header.Args["fontColor"], "design fa: header stage font");
+            Eq(true, (bool)header.Args["bold"], "design fa: header stage bold");
+            Eq("center", (string)header.Args["horizontalAlignment"], "design fa: header stage centred");
+            Eq(true, (bool)header.Args["wrapText"], "design fa: header stage wrap");
+        }
+        var tab = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-tab-") &&
+            (string)s.Args["args"]["sheet"] == "شاگردان");
+        Check(tab != null && (string)tab.Args["capability"] == "worksheet.tab_color" &&
+              (string)tab.Args["args"]["color"] == DesignSystem.TabData,
+            "design fa: tab colour stage applied");
+        var summaryTab = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-tab-") &&
+            (string)s.Args["args"]["color"] == DesignSystem.TabSummary);
+        Check(summaryTab != null, "design fa: summary tab colour distinct");
+        var print = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-print-") &&
+            (string)s.Args["args"]["sheet"] == "شاگردان");
+        Check(print != null && (string)print.Args["capability"] == "page.orientation",
+            "design fa: print orientation stage applied");
+        var band = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-band-") &&
+            (string)s.Args["args"]["sheet"] == "شاگردان");
+        Check(band != null && (string)band.Args["capability"] == "conditional.formula" &&
+              (string)band.Args["args"]["formula"] == "=ROW()/2=ROUND(ROW()/2,0)" &&
+              (string)band.Args["args"]["fillColor"] == DesignSystem.BandFill,
+            "design fa: banding stage applied");
+        var neg = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-neg-"));
+        Check(neg != null && (string)neg.Args["capability"] == "conditional.cell_value" &&
+              (string)neg.Args["args"]["fillColor"] == DesignSystem.DangerFill,
+            "design fa: negative balance stage applied");
+        var title = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-title-") &&
+            (string)s.Args["sheet"] == "شاگردان");
+        Check(title != null && (string)title.Args["fillColor"] == DesignSystem.AccentTint &&
+              (int)title.Args["fontSize"] == DesignSystem.TitleFontSize,
+            "design fa: title banner stage applied");
+
+        // Totals row written with live SUMs and exact expected sample values.
+        var totalsBalance = plan.Stages.FirstOrDefault(s =>
+            s.Tool == "insert_formula" && (string)s.Args["address"] == "F206");
+        Check(totalsBalance != null && (string)totalsBalance.Args["formula"] == "=SUM(F5:F204)",
+            "design fa: totals SUM stage");
+        if (totalsBalance != null)
+            Eq(4000.0, Convert.ToDouble(totalsBalance.Checks[0]["value"]),
+                "design fa: totals expected balance 4000");
+        var totalsLabel = plan.Stages.FirstOrDefault(s =>
+            s.Tool == "write_to_cell" && (string)s.Args["value"] == "مجموع");
+        Check(totalsLabel != null, "design fa: totals label stage");
+        var totalsStyle = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-totals-style-"));
+        Check(totalsStyle != null && (bool)totalsStyle.Args["bold"] &&
+              (string)totalsStyle.Args["fillColor"] == DesignSystem.AccentTint,
+            "design fa: totals style bold tinted");
+
+        // Per-column format stages carry design alignment + derived marking.
+        var nameFormat = Stage(plan, "db-format-students-name");
+        Check(nameFormat != null && (string)nameFormat.Args["horizontalAlignment"] == "right" &&
+              (string)nameFormat.Args["border"] == "thin",
+            "design fa: text column format stage");
+        var balanceFormat = Stage(plan, "db-format-students-balance");
+        Check(balanceFormat != null &&
+              (string)balanceFormat.Args["fillColor"] == DesignSystem.DerivedFill &&
+              (bool)balanceFormat.Args["italic"] &&
+              (string)balanceFormat.Args["horizontalAlignment"] == "right",
+            "design fa: derived column marked");
+        var feeFormat = Stage(plan, "db-format-students-fee");
+        Check(feeFormat != null &&
+              (string)feeFormat.Args["numberFormat"] == DesignSystem.MoneyFormatFa,
+            "design fa: money column format stage");
+
+        // Summary design: value column highlighted, note styled.
+        Check(Stage(plan, "ds-summary-value") != null, "design fa: summary value stage");
+        Check(Stage(plan, "ds-summary-note") != null, "design fa: summary note stage");
+        var summaryDesign = DesignOf(Stage(plan, "db-summary"));
+        Eq("summary", (string)summaryDesign["role"], "design fa: summary role");
+        Eq(DesignSystem.TabSummary, (string)summaryDesign["tabColor"], "design fa: summary tab in design");
+    }
+
+    private static void EnglishPlanTests()
+    {
+        string json = @"{""title"":""Library"",""language"":""en"",""capacity"":100,""entities"":[
+          {""key"":""books"",""sheet"":""Books"",""title"":""Books"",""fields"":[
+            {""key"":""title"",""label"":""Title"",""type"":""text""},
+            {""key"":""price"",""label"":""Price (AFN)"",""type"":""money"",""total"":true},
+            {""key"":""qty"",""label"":""Qty"",""type"":""number""},
+            {""key"":""value"",""label"":""Value (AFN)"",""type"":""formula"",""formula"":""{price}*{qty}"",""total"":true}],
+           ""rows"":[{""title"":""Sample book"",""price"":500,""qty"":3}]}]}";
+        List<string> errors;
+        var spec = DatabaseSpecParser.Parse(json, out errors);
+        Check(spec != null, "design en: spec parses", string.Join("; ", errors));
+        if (spec == null) return;
+        var plan = DatabaseCompiler.Compile(spec);
+        Check(plan.Stages.Count <= 80, "design en: within stage bound", plan.Stages.Count + " stages");
+        var design = DesignOf(Stage(plan, "db-create-books"));
+        Eq(false, (bool)design["rtl"], "design en: no RTL");
+        Eq("Calibri", (string)design["font"], "design en: font");
+        var cols = (JArray)design["columns"];
+        Eq("left", (string)cols[1]["alignment"], "design en: text alignment left");
+        Eq("right", (string)cols[2]["alignment"], "design en: money alignment right");
+        Eq(DesignSystem.MoneyFormatEn, (string)cols[2]["numberFormat"], "design en: money format");
+        Check(((string)design["print"]["footer"]).Contains("Page &P of &N"),
+            "design en: footer page numbers");
+        var header = plan.Stages.FirstOrDefault(s => s.Id.StartsWith("ds-hdr-") &&
+            (string)s.Args["sheet"] == "Books");
+        Check(header != null && (string)header.Args["fillColor"] == DesignSystem.Accent,
+            "design en: header stage applied");
+        var totals = plan.Stages.FirstOrDefault(s =>
+            s.Tool == "insert_formula" && (string)s.Args["formula"] == "=SUM(E5:E104)");
+        Check(totals != null, "design en: totals SUM stage");
+        if (totals != null)
+            Eq(1500.0, Convert.ToDouble(totals.Checks[0]["value"]),
+                "design en: totals expected value 1500");
+        var label = plan.Stages.FirstOrDefault(s =>
+            s.Tool == "write_to_cell" && (string)s.Args["value"] == "Total");
+        Check(label != null, "design en: totals label stage");
+    }
+
+    private static void WordPptTests()
+    {
+        Eq("right", DesignSystem.Word.Alignment(true), "design word: fa right");
+        Eq("left", DesignSystem.Word.Alignment(false), "design word: en left");
+        Eq(DesignSystem.Accent, DesignSystem.Word.TableHeaderFill, "design word: table header accent");
+        Check(DesignSystem.Word.TableHeaderBold && DesignSystem.Word.TableHeaderRepeat,
+            "design word: table header bold + repeat");
+        Check(DesignSystem.Word.TitleFontSize > DesignSystem.Word.Heading1FontSize &&
+              DesignSystem.Word.Heading1FontSize > DesignSystem.Word.BodyFontSize,
+            "design word: type scale descending");
+        Eq("PAGE", DesignSystem.Word.PageNumberField, "design word: page number field");
+
+        Eq("right", DesignSystem.Ppt.Alignment(true), "design ppt: fa right");
+        Check(DesignSystem.Ppt.TitleFits("Quarterly report"), "design ppt: short title fits");
+        Check(!DesignSystem.Ppt.TitleFits(new string('x', DesignSystem.Ppt.MaxTitleChars + 1)),
+            "design ppt: long title rejected");
+        Check(DesignSystem.Ppt.BulletsFit(new[] { "One", "Two" }), "design ppt: few bullets fit");
+        Check(!DesignSystem.Ppt.BulletsFit(Enumerable.Range(0, DesignSystem.Ppt.MaxBulletsPerSlide + 1)
+                .Select(i => "b" + i)),
+            "design ppt: too many bullets rejected");
+        Check(!DesignSystem.Ppt.BulletsFit(new[] { new string('x', DesignSystem.Ppt.MaxBulletChars + 1) }),
+            "design ppt: long bullet rejected");
+        Check(DesignSystem.Ppt.BodyFontSize >= DesignSystem.Ppt.MinimumFontSize,
+            "design ppt: body at or above minimum size");
+    }
+}

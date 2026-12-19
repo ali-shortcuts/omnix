@@ -22,7 +22,7 @@ namespace OMNIX.Core.AiGateway.Adapters
         private ProviderCredentials _creds;
         private bool? _visionProbeResult;
         private string _baseUrl;
-        private bool _anthropic;
+        private CustomApiMode _mode = CustomApiMode.OpenAi;
 
         public CustomOpenAiCompatibleAdapter(string id = "custom")
         {
@@ -36,7 +36,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                 RequiresApiKey = true,
                 AccessProfile = ProviderAccessProfile.CustomEndpoint,
                 AccessNotes = "API key is optional. Loopback http/https endpoints are local; every non-loopback custom endpoint must use HTTPS and is treated as cloud.",
-                Notes = "Configure an OpenAI-compatible Base URL, model, and optional API key."
+                Notes = "OpenAI, Anthropic or Gemini-compatible Base URL, model, and optional API key."
             };
         }
 
@@ -49,8 +49,7 @@ namespace OMNIX.Core.AiGateway.Adapters
             var cp = SettingsManager.Instance.Settings.EndpointConfig(Info.Id);
             if (string.IsNullOrWhiteSpace(url) && cp != null) url = cp.BaseUrl;
 
-            _anthropic = string.Equals(_creds.ApiType ?? (cp != null ? cp.ApiType : null),
-                "Anthropic", StringComparison.OrdinalIgnoreCase);
+            _mode = ProviderProtocol.ParseMode(_creds.ApiType ?? (cp != null ? cp.ApiType : null));
             Uri parsed = new Uri(NormalizeBaseUrl(url));
             _baseUrl = parsed.AbsoluteUri.TrimEnd('/');
             Info.Kind = IsLoopbackEndpoint(parsed) ? ProviderKind.Local : ProviderKind.Cloud;
@@ -88,9 +87,15 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public bool SupportsVisionNow()
         {
-            if (_visionProbeResult.HasValue) return _visionProbeResult.Value;
-            var cp = SettingsManager.Instance.Settings.EndpointConfig(Info.Id);
-            return cp != null && cp.SupportsVision == true;
+            bool flag;
+            if (_visionProbeResult.HasValue) flag = _visionProbeResult.Value;
+            else
+            {
+                var cp = SettingsManager.Instance.Settings.EndpointConfig(Info.Id);
+                flag = cp != null && cp.SupportsVision == true;
+            }
+            return VisionCapability.Effective(Info.Id,
+                _creds != null ? _creds.Model : null, flag, false);
         }
 
         public static bool IsLoopbackEndpoint(string raw)
@@ -141,7 +146,7 @@ namespace OMNIX.Core.AiGateway.Adapters
         {
             var parsed = ValidateEndpoint(raw);
             string value = parsed.GetLeftPart(UriPartial.Path).TrimEnd('/');
-            foreach (string suffix in new[] { "/chat/completions", "/messages", "/models" })
+            foreach (string suffix in new[] { "/chat/completions", "/messages", "/models", ":generateContent", ":streamGenerateContent" })
             {
                 if (value.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
                     return value.Substring(0, value.Length - suffix.Length);
@@ -161,7 +166,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                 _baseUrl = parsed.AbsoluteUri.TrimEnd('/');
                 Info.Kind = IsLoopbackEndpoint(parsed) ? ProviderKind.Local : ProviderKind.Cloud;
             }
-            return new OpenAiCompatibleClient(_baseUrl, "Custom", null, _anthropic);
+            return new OpenAiCompatibleClient(_baseUrl, "Custom", null, false, null, false, _mode);
         }
     }
 }

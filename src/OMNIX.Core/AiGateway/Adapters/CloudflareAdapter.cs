@@ -28,6 +28,6 @@ namespace OMNIX.Core.AiGateway.Adapters
             if(string.IsNullOrWhiteSpace(_credentials.Model)) throw Errors.OmnixException.Model("Select a model first.");
             return _client.SendAsync(request,_credentials.ApiKey,_credentials.Model,delta,ct);
         }
-        public bool SupportsVisionNow() { return false; }
+        public bool SupportsVisionNow() { return VisionCapability.Effective(Info.Id, _credentials != null ? _credentials.Model : null, false, false); }
     }
 }

@@ -6,18 +6,38 @@ using System.Xml;
 
 namespace OMNIX.Core.Localization
 {
-    /// <summary>One embedded string source, usable before WPF starts and from worker threads.</summary>
+    /// <summary>
+    /// Embedded fa/en string sources, usable before WPF starts and from worker
+    /// threads. Language is selected, never mixed: one dictionary at a time.
+    /// </summary>
     public static class Strings
     {
-        private static readonly Lazy<Dictionary<string, string>> Values =
-            new Lazy<Dictionary<string, string>>(LoadValues, true);
-        [ThreadStatic]
-        private static ResourceDictionary _dict;
+        public const string English = "en";
+        public const string Persian = "fa";
 
-        private static Dictionary<string, string> LoadValues()
+        private static readonly Lazy<Dictionary<string, string>> ValuesEn =
+            new Lazy<Dictionary<string, string>>(() => LoadValues("OMNIX.Core.Localization.Strings.source.xaml"), true);
+        private static readonly Lazy<Dictionary<string, string>> ValuesFa =
+            new Lazy<Dictionary<string, string>>(() => LoadValues("OMNIX.Core.Localization.Strings.fa.source.xaml"), true);
+        [ThreadStatic]
+        private static ResourceDictionary _dictEn;
+        [ThreadStatic]
+        private static ResourceDictionary _dictFa;
+
+        public static string Normalize(string language)
+        {
+            return string.Equals(language, Persian, StringComparison.OrdinalIgnoreCase) ? Persian : English;
+        }
+
+        public static bool IsPersian(string language)
+        {
+            return Normalize(language) == Persian;
+        }
+
+        private static Dictionary<string, string> LoadValues(string resourceName)
         {
             var result = new Dictionary<string, string>(StringComparer.Ordinal);
-            using (var stream = typeof(Strings).Assembly.GetManifestResourceStream("OMNIX.Core.Localization.Strings.source.xaml"))
+            using (var stream = typeof(Strings).Assembly.GetManifestResourceStream(resourceName))
             {
                 if (stream == null) throw new InvalidOperationException("Embedded localization source is missing.");
                 var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null };
@@ -39,20 +59,49 @@ namespace OMNIX.Core.Localization
 
         public static ResourceDictionary Dictionary
         {
-            get
-            {
-                if (_dict != null) return _dict;
-                var dictionary = new ResourceDictionary();
-                foreach (var item in Values.Value) dictionary.Add(item.Key, item.Value);
-                _dict = dictionary;
-                return dictionary;
-            }
+            get { return DictionaryFor(English); }
+        }
+
+        public static ResourceDictionary DictionaryFor(string language)
+        {
+            bool fa = IsPersian(language);
+            ResourceDictionary cached = fa ? _dictFa : _dictEn;
+            if (cached != null) return cached;
+            var dictionary = new ResourceDictionary();
+            foreach (var item in (fa ? ValuesFa.Value : ValuesEn.Value))
+                dictionary.Add(item.Key, item.Value);
+            if (fa) _dictFa = dictionary; else _dictEn = dictionary;
+            return dictionary;
         }
 
         public static string T(string key)
         {
+            return T(key, English);
+        }
+
+        public static string T(string key, string language)
+        {
             string value;
-            return Values.Value.TryGetValue(key, out value) ? value : key;
+            var values = IsPersian(language) ? ValuesFa.Value : ValuesEn.Value;
+            if (values.TryGetValue(key, out value) && !string.IsNullOrEmpty(value)) return value;
+            // Missing translation falls back to English, never to the raw key alone.
+            return ValuesEn.Value.TryGetValue(key, out value) ? value : key;
+        }
+
+        /// <summary>Keys present in one language but missing/empty in the other (test gate).</summary>
+        public static List<string> MissingKeys()
+        {
+            var missing = new List<string>();
+            foreach (var pair in ValuesEn.Value)
+            {
+                string fa;
+                if (!ValuesFa.Value.TryGetValue(pair.Key, out fa) || string.IsNullOrWhiteSpace(fa))
+                    missing.Add("fa:" + pair.Key);
+                if (string.IsNullOrWhiteSpace(pair.Value)) missing.Add("en:" + pair.Key);
+            }
+            foreach (var pair in ValuesFa.Value)
+                if (!ValuesEn.Value.ContainsKey(pair.Key)) missing.Add("en:" + pair.Key);
+            return missing;
         }
     }
 }

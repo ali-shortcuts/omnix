@@ -45,6 +45,11 @@ namespace OMNIX.Core.Settings
         public Dictionary<string, List<string>> SavedModels { get; set; }
         public int ExecutionStepDelayMs { get; set; }
         public bool ExecutionTeachingMode { get; set; }
+        /// <summary>Vision override for the final-result screenshot check:
+        /// Auto (known-model table + provider flags), Yes (model sees images),
+        /// No (never send an image; structural layout check instead).
+        /// Default Auto; old settings files deserialize as Auto.</summary>
+        public Tools.VisionOverride VisionOverride { get; set; }
         public string BusinessLocale { get; set; }
         public string CloudflareAccountId { get; set; }
         public bool ConfirmEveryWrite { get; set; }
@@ -73,7 +78,7 @@ namespace OMNIX.Core.Settings
             s.BusinessLocale = "Afghanistan; Dari; currency AFN";
             s.Theme = ThemeMode.System;
             s.UiLanguage = "en";
-            s.SelectedProviderId = "gemini";
+            s.SelectedProviderId = "zai";
             s.PreferredLocalProviderId = "ollama";
             s.Models = new Dictionary<string, string>
             {
@@ -83,6 +88,14 @@ namespace OMNIX.Core.Settings
                 { "mistral", "mistral-small-latest" },
                 { "huggingface", "openai/gpt-oss-120b:fastest" },
                 { "cerebras", "gpt-oss-120b" },
+                { "kilo", "kilo-auto/free" },
+                { "zai", "glm-4.7-flash" },
+                { "cohere", "command-a-plus-05-2026" },
+                { "qwen", "qwen3.8-flash" },
+                { "sambanova", "gpt-oss-120b" },
+                { "nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b" },
+                { "siliconflow", "deepseek-ai/DeepSeek-V4-Flash" },
+                { "cloudflare", "@cf/openai/gpt-oss-120b" },
                 { "ollama", "" },
                 { "lmstudio", "" },
                 { "custom", "" }

@@ -1,0 +1,1344 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+using OMNIX.Core.Agent;
+using OMNIX.Core.Agent.Database;
+using OMNIX.Core.AiGateway;
+using OMNIX.Core.AiGateway.Http;
+using OMNIX.Core.Diagnostics;
+using OMNIX.Core.Logging;
+using OMNIX.Core.Localization;
+using OMNIX.Core.Tools;
+
+// Golden/contract tests for the deterministic database engine.
+// Pure logic only (spec validation, compiler plan, Jalali, templates):
+// runs on Linux/macOS/Windows with `dotnet run`, no Office required.
+// Exit code 0 = all passed.
+internal static class Program
+{
+    private static int _passed, _failed;
+
+    private static void Check(bool condition, string name, string detail = null)
+    {
+        if (condition) { _passed++; Console.WriteLine("PASS " + name); }
+        else { _failed++; Console.WriteLine("FAIL " + name + (detail == null ? "" : " :: " + detail)); }
+    }
+
+    private static void Eq(object expected, object actual, string name)
+    {
+        Check(object.Equals(expected, actual), name,
+            "expected <" + expected + "> got <" + actual + ">");
+    }
+
+    private static string TemplateReader(string fileName)
+    {
+        // Embedded in the test assembly with the same logical names as OMNIX.Core.
+        using (var stream = typeof(Program).Assembly.GetManifestResourceStream("OMNIX.Agent." + fileName))
+        {
+            if (stream == null) throw new InvalidOperationException("missing " + fileName);
+            using (var reader = new StreamReader(stream)) return reader.ReadToEnd();
+        }
+    }
+
+    private static DatabaseSpec LoadTemplate(string name, JObject parameters = null)
+    {
+        List<string> errors;
+        var spec = DatabaseTemplates.Load(name, parameters ?? new JObject(), out errors, TemplateReader);
+        Check(spec != null, "template loads: " + name, string.Join("; ", errors));
+        return spec;
+    }
+
+    private static CompiledStage Stage(CompiledDatabasePlan plan, string id)
+    {
+        return plan.Stages.FirstOrDefault(s => s.Id == id);
+    }
+
+    private static string FormulaAt(CompiledStage createStage, int row, int col)
+    {
+        var cell = ((JArray)createStage.Args["rows"])[row][col] as JObject;
+        return cell == null ? null : (string)cell["formula"];
+    }
+
+    private static int Main()
+    {
+        JalaliTests();
+        ReferenceTests();
+        TemplateTests();
+        CustomSpecTests();
+        ValidationErrorTests();
+        FormulaCatalogTests();
+        LargeSampleTests();
+        ProviderProtocolTests();
+        ProviderPresetTests();
+        LearningTests();
+        DiagnosticsTests();
+        BidiTests();
+        PatternsTests();
+        SkillsTests();
+        VisualTests();
+        DesignTests.Run(Check, Eq);
+        AfghanTests.Run(Check, Eq);
+        SkillGateTests.Run(Check, Eq);
+        CorpusTests.Run(Check, Eq);
+        Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
+        return _failed == 0 ? 0 : 1;
+    }
+
+    private static void JalaliTests()
+    {
+        Eq("2024-03-20", JalaliCalendar.ToGregorian(1403, 1, 1).ToString("yyyy-MM-dd"), "jalali 1403/01/01");
+        Eq("2025-03-21", JalaliCalendar.ToGregorian(1404, 1, 1).ToString("yyyy-MM-dd"), "jalali 1404/01/01");
+        Eq("2024-09-22", JalaliCalendar.ToGregorian(1403, 7, 1).ToString("yyyy-MM-dd"), "jalali 1403/07/01");
+        Eq("1403/07/15", JalaliCalendar.Format(new DateTime(2024, 10, 6)), "gregorian->jalali");
+        int y, m, d;
+        Check(JalaliCalendar.TryParse("۱۴۰۳/۰۷/۱۵", out y, out m, out d) && y == 1403 && m == 7 && d == 15,
+            "jalali parse Persian digits");
+        Check(!JalaliCalendar.TryParse("1403/13/01", out y, out m, out d), "jalali rejects month 13");
+        Check(!JalaliCalendar.IsValid(1402, 12, 30), "jalali 1402 not leap: Esfand 30 invalid");
+        Check(JalaliCalendar.IsValid(1403, 12, 30), "jalali 1403 leap: Esfand 30 valid");
+        Eq(12, JalaliCalendar.MonthNamesFa.Length, "jalali month names");
+        Eq("حمل", JalaliCalendar.MonthNamesFa[0], "jalali first month Hamal");
+    }
+
+    private static void ReferenceTests()
+    {
+        Eq(34, AfghanReference.ProvinceNamesFa.Count, "34 provinces fa");
+        Eq(34, AfghanReference.ProvinceNamesEn.Count, "34 provinces en");
+        Check(AfghanReference.IsProvince("کابل") && AfghanReference.IsProvince("Herat"), "province lookup");
+        Check(!AfghanReference.IsProvince("تهران"), "non-Afghan province rejected");
+        Check(AfghanReference.IsPhone("0700 123 456"), "phone 07xx");
+        Check(AfghanReference.IsPhone("+93 799 123 456"), "phone +93");
+        Check(!AfghanReference.IsPhone("12345"), "phone rejects short");
+    }
+
+    private static void TemplateTests()
+    {
+        foreach (string name in DatabaseTemplates.Names)
+        {
+            var spec = LoadTemplate(name, new JObject { ["organization"] = "نمونه" });
+            if (spec == null) continue;
+            var plan = DatabaseCompiler.Compile(spec);
+            Check(plan.Stages.Count >= 10, name + ": staged plan", plan.Stages.Count + " stages");
+            Check(plan.Sheets.Contains(spec.Summary.Sheet), name + ": summary sheet planned");
+            Check(plan.Stages.All(s => s.Checks.Count >= 1 && s.Checks.Count <= 12),
+                name + ": every stage has 1-12 postconditions");
+            Check(plan.Stages.Select(s => s.Id).Distinct().Count() == plan.Stages.Count,
+                name + ": stage ids unique");
+            // Dependency order: every lookup target sheet is created before its dependent.
+            var createOrder = plan.Stages.Where(s => s.Id.StartsWith("db-create-"))
+                .Select(s => s.Id.Substring("db-create-".Length)).ToList();
+            foreach (var entity in spec.Entities)
+                foreach (var field in entity.Fields.Where(f => f.Type == "lookup"))
+                    Check(createOrder.IndexOf(field.LookupEntity) < createOrder.IndexOf(entity.Key),
+                        name + ": " + field.LookupEntity + " before " + entity.Key);
+            // No stage may exceed create_data_table limits.
+            foreach (var stage in plan.Stages.Where(s => s.Tool == "create_data_table"))
+            {
+                int headers = ((JArray)stage.Args["headers"]).Count;
+                int rows = ((JArray)stage.Args["rows"]).Count;
+                Check(headers <= 24 && rows <= 50 && (rows + 1) * headers <= 512,
+                    name + ": " + stage.Id + " within table limits");
+            }
+        }
+
+        // School golden assertions.
+        var school = LoadTemplate("school", new JObject { ["organization"] = "مکتب نور" });
+        var schoolPlan = DatabaseCompiler.Compile(school);
+        var students = Stage(schoolPlan, "db-create-students");
+        Check(students != null, "school: students stage exists");
+        var studentEntity = school.Entity("students");
+        int balanceCol = studentEntity.FieldIndex("balance");
+        int feeCol = studentEntity.FieldIndex("fee");
+        int paidCol = studentEntity.FieldIndex("paid");
+        string expectedBalance = "=IF(COUNT($" + DatabaseCompiler.ColumnLetter(feeCol + 1) + "5,$" +
+            DatabaseCompiler.ColumnLetter(paidCol + 1) + "5)<2,\"\",$" +
+            DatabaseCompiler.ColumnLetter(feeCol + 1) + "5-$" +
+            DatabaseCompiler.ColumnLetter(paidCol + 1) + "5)";
+        Eq(expectedBalance, FormulaAt(students, 0, balanceCol), "school: balance formula computed by code");
+        Eq("=ROW()-4", FormulaAt(students, 0, 0), "school: id formula");
+        var formulaCheck = students.Checks.OfType<JObject>()
+            .FirstOrDefault(c => (string)c["kind"] == "formula");
+        Check(formulaCheck != null, "school: exact formula postcondition present");
+        if (formulaCheck != null)
+        {
+            double fee = Convert.ToDouble(studentEntity.Rows[0]["fee"]);
+            double paid = Convert.ToDouble(studentEntity.Rows[0]["paid"]);
+            Eq(fee - paid, Convert.ToDouble(formulaCheck["value"]), "school: expected balance value");
+        }
+        // Province drop-down must reference the lists sheet, not an over-long inline list.
+        var provinceValidation = schoolPlan.Stages.FirstOrDefault(s =>
+            s.Tool == "execute_office_capability" &&
+            (string)s.Args["capability"] == "validation.list" &&
+            ((string)s.Args["args"]["source"] ?? "").Contains("فهرست‌ها"));
+        Check(provinceValidation != null, "school: provinces validation via reference sheet");
+        Check(schoolPlan.Sheets[0] == "فهرست‌ها", "school: lists sheet first");
+        // Summary totals are code-computed SUM over capacity range.
+        var summary = Stage(schoolPlan, "db-summary");
+        string summaryJson = summary.Args.ToString();
+        Check(summaryJson.Contains("=SUM(") && summaryJson.Contains("$5:$") &&
+              summaryJson.Contains((5 + school.Capacity - 1).ToString()),
+            "school: summary SUM over capacity range", summaryJson.Substring(0, Math.Min(200, summaryJson.Length)));
+
+        // Shop autoFrom golden: unit price pulled by INDEX/MATCH from products.
+        var shop = LoadTemplate("shop");
+        var shopPlan = DatabaseCompiler.Compile(shop);
+        var sales = Stage(shopPlan, "db-create-sales");
+        var salesEntity = shop.Entity("sales");
+        int unitPriceCol = salesEntity.FieldIndex("unit_price");
+        string autoFormula = FormulaAt(sales, 0, unitPriceCol);
+        Check(autoFormula != null && autoFormula.Contains("INDEX(") && autoFormula.Contains("MATCH(") &&
+              autoFormula.Contains("اجناس"), "shop: autoFrom INDEX/MATCH formula", autoFormula);
+
+        // sampleData=false strips rows but keeps structure/formulas stages.
+        var bare = LoadTemplate("clinic", new JObject { ["sampleData"] = false });
+        Check(bare.Entities.All(e => e.Rows.Count == 0), "clinic: sampleData=false clears rows");
+        var barePlan = DatabaseCompiler.Compile(bare);
+        Check(barePlan.Stages.Any(s => s.Id.StartsWith("db-fill-")), "clinic: fill-down stages without samples");
+    }
+
+    private static void CustomSpecTests()
+    {
+        // 1) Persian school database as a model would emit it (compact spec).
+        string json = @"{""title"":""دیتابیس مکتب نور"",""language"":""fa"",""entities"":[
+          {""key"":""classes"",""sheet"":""صنف‌ها"",""title"":""فهرست صنف‌ها"",""fields"":[
+            {""key"":""name"",""label"":""نام صنف"",""type"":""text"",""required"":true},
+            {""key"":""fee"",""label"":""فیس (افغانی)"",""type"":""money""}],
+           ""rows"":[{""name"":""صنف اول"",""fee"":12000},{""name"":""صنف دوم"",""fee"":14000}]},
+          {""key"":""students"",""sheet"":""شاگردان"",""title"":""فهرست شاگردان"",""fields"":[
+            {""key"":""name"",""label"":""نام"",""type"":""text"",""required"":true},
+            {""key"":""class"",""label"":""صنف"",""type"":""lookup"",""lookup"":{""entity"":""classes"",""field"":""name""}},
+            {""key"":""fee"",""label"":""فیس (افغانی)"",""type"":""money"",""autoFrom"":{""entity"":""classes"",""matchField"":""name"",""valueField"":""fee""},""total"":true},
+            {""key"":""paid"",""label"":""پرداخت‌شده (افغانی)"",""type"":""money"",""total"":true},
+            {""key"":""balance"",""label"":""باقی‌مانده (افغانی)"",""type"":""formula"",""formula"":""{fee}-{paid}"",""total"":true},
+            {""key"":""enrolled"",""label"":""تاریخ شمولیت"",""type"":""jalali-date""}],
+           ""rows"":[{""name"":""احمد (نمونه)"",""class"":""صنف اول"",""paid"":8000,""enrolled"":""1403/07/15""}]}]}";
+        List<string> errors;
+        var spec = DatabaseSpecParser.Parse(json, out errors);
+        Check(spec != null, "custom fa school spec parses", string.Join("; ", errors));
+        if (spec != null)
+        {
+            Eq("id", spec.Entity("students").Fields[0].Key, "custom: id auto-added");
+            var plan = DatabaseCompiler.Compile(spec);
+            Eq("صنف‌ها", plan.Sheets[0], "custom: dependency sheet first");
+            Check(plan.Sheets.Contains("گزارش"), "custom: auto summary sheet");
+            var create = Stage(plan, "db-create-students");
+            // columns: id A, name B, class C, fee D(auto), paid E, balance F, enrolled G
+            Eq("=IF(COUNT($D5,$E5)<2,\"\",$D5-$E5)", FormulaAt(create, 0, 5), "custom: balance formula exact");
+            string feeFormula = FormulaAt(create, 0, 3);
+            Check(feeFormula != null && feeFormula.Contains("INDEX('صنف‌ها'!$C$5:$C$204") &&
+                  feeFormula.Contains("MATCH($C5,'صنف‌ها'!$B$5:$B$204,0)"),
+                "custom: fee autoFrom exact", feeFormula);
+            var lookupValidation = plan.Stages.FirstOrDefault(s => s.Id == "db-validate-students-class");
+            Eq("='صنف‌ها'!$B$5:$B$204", (string)lookupValidation.Args["args"]["source"],
+                "custom: lookup validation source exact");
+            var summary = Stage(plan, "db-summary");
+            Check(summary.Args.ToString().Contains("=SUM('شاگردان'!$F$5:$F$204)"),
+                "custom: summary balance total exact");
+        }
+
+        // 2) English custom spec.
+        string en = @"{""title"":""Library"",""language"":""en"",""capacity"":100,""entities"":[
+          {""key"":""books"",""sheet"":""Books"",""title"":""Books"",""fields"":[
+            {""key"":""title"",""label"":""Title"",""type"":""text""},
+            {""key"":""price"",""label"":""Price (AFN)"",""type"":""money"",""total"":true},
+            {""key"":""qty"",""label"":""Qty"",""type"":""number""},
+            {""key"":""value"",""label"":""Value (AFN)"",""type"":""formula"",""formula"":""{price}*{qty}"",""total"":true}],
+           ""rows"":[{""title"":""Sample book"",""price"":500,""qty"":3}]}]}";
+        var enSpec = DatabaseSpecParser.Parse(en, out errors);
+        Check(enSpec != null, "custom en spec parses", string.Join("; ", errors));
+        if (enSpec != null)
+        {
+            var plan = DatabaseCompiler.Compile(enSpec);
+            Check(plan.Sheets.Contains("Summary"), "custom en: Summary sheet");
+            var create = Stage(plan, "db-create-books");
+            Eq("=IF(COUNT($C5,$D5)<2,\"\",$C5*$D5)", FormulaAt(create, 0, 4), "custom en: value formula exact");
+            var check = create.Checks.OfType<JObject>().FirstOrDefault(c => (string)c["kind"] == "formula");
+            Check(check != null && Convert.ToDouble(check["value"]) == 1500, "custom en: expected value 1500");
+        }
+
+        // 3) Minimal spec: one entity, no rows, no summary -> defaults fill in.
+        string minimal = @"{""title"":""دیتابیس ساده"",""entities"":[
+          {""key"":""items"",""sheet"":""اقلام"",""title"":""اقلام"",""fields"":[
+            {""key"":""name"",""label"":""نام"",""type"":""text""}]}]}";
+        var minSpec = DatabaseSpecParser.Parse(minimal, out errors);
+        Check(minSpec != null, "minimal spec parses", string.Join("; ", errors));
+        if (minSpec != null)
+        {
+            var plan = DatabaseCompiler.Compile(minSpec);
+            Check(plan.Stages.Any(s => s.Id == "db-create-items"), "minimal: create stage");
+            Check(plan.Stages.Any(s => s.Id == "db-freeze-items"), "minimal: freeze stage");
+        }
+    }
+
+    private static void FormulaCatalogTests()
+    {
+        Eq("=ROW()-4", FormulaCatalog.SequenceId(4), "catalog: sequence id");
+        Eq("=IF(COUNT($D5,$E5)<2,\"\",$D5-$E5)",
+            FormulaCatalog.GuardedArithmetic("$D5-$E5", new List<string> { "$D5", "$E5" }),
+            "catalog: guarded balance");
+        Eq("=SUM('شاگردان'!$F$5:$F$204)", FormulaCatalog.Sum("شاگردان", "F", 5, 204), "catalog: sum");
+        Eq("=COUNTIF('حاضری'!$D$5:$D$204,\"حاضر\")",
+            FormulaCatalog.CountIf("حاضری", "D", 5, 204, "حاضر"), "catalog: countif");
+        Eq("=SUMIF('فروش'!$G$5:$G$204,\"پرداخت‌شده\",'فروش'!$F$5:$F$204)",
+            FormulaCatalog.SumIf("فروش", "G", "F", 5, 204, "پرداخت‌شده"), "catalog: sumif");
+        string lookup = FormulaCatalog.LookupValue("$C5", "اجناس", "B", "E", 5, 204);
+        Check(lookup.Contains("INDEX('اجناس'!$E$5:$E$204") && lookup.Contains("MATCH($C5,'اجناس'!$B$5:$B$204,0)"),
+            "catalog: lookup INDEX/MATCH", lookup);
+    }
+
+    private static void LargeSampleTests()
+    {
+        // Ready-made large sample: 6 entities, capacity 500, conditional metrics.
+        var entities = new JArray();
+        string[] kinds = { "a", "b", "c", "d", "e", "f" };
+        foreach (string kind in kinds)
+        {
+            var fields = new JArray(
+                new JObject { ["key"] = "name", ["label"] = "نام " + kind, ["type"] = "text" },
+                new JObject { ["key"] = "status", ["label"] = "حالت", ["type"] = "choice",
+                    ["choices"] = new JArray("حاضر", "غایب") },
+                new JObject { ["key"] = "amount", ["label"] = "مبلغ (افغانی)", ["type"] = "money", ["total"] = true },
+                new JObject { ["key"] = "paid", ["label"] = "پرداخت (افغانی)", ["type"] = "money", ["total"] = true },
+                new JObject { ["key"] = "balance", ["label"] = "باقی (افغانی)", ["type"] = "formula",
+                    ["formula"] = "{amount}-{paid}", ["total"] = true });
+            var rows = new JArray();
+            for (int i = 0; i < 10; i++)
+                rows.Add(new JObject { ["name"] = "نمونه " + i, ["status"] = i % 2 == 0 ? "حاضر" : "غایب",
+                    ["amount"] = 1000 + i * 100, ["paid"] = 500 + i * 50 });
+            entities.Add(new JObject { ["key"] = "e" + kind, ["sheet"] = "شیت " + kind,
+                ["title"] = "جدول " + kind, ["fields"] = fields, ["rows"] = rows });
+        }
+        var root = new JObject
+        {
+            ["title"] = "دیتابیس بزرگ نمونه", ["language"] = "fa", ["capacity"] = 500,
+            ["entities"] = entities,
+            ["summary"] = new JObject { ["metrics"] = new JArray(
+                new JObject { ["label"] = "حاضرها", ["entity"] = "ea", ["field"] = "status",
+                    ["criteria"] = "حاضر", ["aggregate"] = "countif" },
+                new JObject { ["label"] = "مبلغ حاضرها", ["entity"] = "ea", ["field"] = "status",
+                    ["criteria"] = "حاضر", ["sumField"] = "amount", ["aggregate"] = "sumif" }) }
+        };
+        var errors = new List<string>();
+        var spec = DatabaseSpecParser.Parse(root, errors);
+        Check(spec != null, "large sample parses", string.Join("; ", errors));
+        if (spec == null) return;
+        var plan = DatabaseCompiler.Compile(spec);
+        Check(plan.Stages.Count <= 80, "large sample within compiled stage bound", plan.Stages.Count + " stages");
+        Check(plan.Stages.All(s => s.Checks.Count >= 1), "large sample: all stages verified");
+        var summary = Stage(plan, "db-summary");
+        string summaryJson = summary.Args.ToString();
+        Check(summaryJson.Contains("COUNTIF(") && summaryJson.Contains("SUMIF("),
+            "large sample: conditional metrics compiled");
+        // Totals reconcile on sample data: sum(balance) == sum(amount)-sum(paid).
+        var entity = spec.Entity("ea");
+        double amount = entity.Rows.Sum(r => Convert.ToDouble(r["amount"]));
+        double paid = entity.Rows.Sum(r => Convert.ToDouble(r["paid"]));
+        double balance = 0;
+        foreach (var row in entity.Rows)
+        {
+            double value;
+            Check(DatabaseCompiler.TryEvaluateFormula(spec, entity, entity.Field("balance"), row, out value),
+                "large sample: balance evaluates");
+            balance += value;
+        }
+        Eq(amount - paid, balance, "large sample: totals reconcile");
+    }
+
+    private static void ProviderProtocolTests()
+    {
+        // Mode parsing + endpoints (request shape per compatibility mode).
+        Eq(CustomApiMode.OpenAi, ProviderProtocol.ParseMode("OpenAI"), "provider: mode openai");
+        Eq(CustomApiMode.Anthropic, ProviderProtocol.ParseMode("anthropic"), "provider: mode anthropic");
+        Eq(CustomApiMode.Gemini, ProviderProtocol.ParseMode("Gemini"), "provider: mode gemini");
+        Eq("https://api.example.com/v1/chat/completions",
+            ProviderProtocol.ChatEndpoint(CustomApiMode.OpenAi, "https://api.example.com/v1", "m", true),
+            "provider: openai endpoint");
+        Eq("https://api.example.com/v1/messages",
+            ProviderProtocol.ChatEndpoint(CustomApiMode.Anthropic, "https://api.example.com/v1", "m", true),
+            "provider: anthropic endpoint");
+        Eq("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+            ProviderProtocol.ChatEndpoint(CustomApiMode.Gemini,
+                "https://generativelanguage.googleapis.com/v1beta", "models/gemini-2.5-flash", true),
+            "provider: gemini stream endpoint");
+        Eq("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+            ProviderProtocol.ChatEndpoint(CustomApiMode.Gemini,
+                "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash", false),
+            "provider: gemini endpoint");
+
+        // Mocked Gemini response: text + function call (build_database spec).
+        var gemini = JObject.Parse(@"{""candidates"":[{""content"":{""role"":""model"",""parts"":[
+            {""text"":""ساختن دیتابیس""},
+            {""functionCall"":{""name"":""omnix_tool"",""args"":{""tool"":""build_database"",""args"":{""template"":""school""}}}}]}}]}");
+        Eq("ساختن دیتابیس", ProviderProtocol.ParseGeminiText(gemini), "provider: gemini text parse");
+        var calls = ProviderProtocol.ParseGeminiFunctionCalls(gemini);
+        Check(calls.Count == 1 && calls[0].Key == "omnix_tool" && calls[0].Value.Contains("build_database"),
+            "provider: gemini function call parse");
+        // Mocked Gemini streaming chunk.
+        var chunk = JObject.Parse(@"{""candidates"":[{""content"":{""parts"":[{""text"":""سلام ""}]}}]}");
+        Eq("سلام ", ProviderProtocol.ParseGeminiText(chunk), "provider: gemini stream chunk parse");
+        // Gemini tool declaration: whitelist enum, no additionalProperties.
+        var declaration = ProviderProtocol.BuildGeminiToolDeclaration(new[] { "build_database", "create_data_table" });
+        string declarationJson = declaration.ToString();
+        Check(declarationJson.Contains("build_database") && !declarationJson.Contains("additionalProperties"),
+            "provider: gemini tool declaration shape");
+        // Mocked catalogs.
+        var geminiModels = JObject.Parse(@"{""models"":[
+            {""name"":""models/gemini-2.5-flash"",""supportedGenerationMethods"":[""generateContent""]},
+            {""name"":""models/text-embedding-004"",""supportedGenerationMethods"":[""embedContent""]}]}");
+        var parsed = ProviderProtocol.ParseGeminiModels(geminiModels);
+        Check(parsed.Count == 1 && parsed[0] == "gemini-2.5-flash", "provider: gemini models filtered");
+        var dataModels = JObject.Parse(@"{""data"":[{""id"":""meta/llama-3.3-70b-instruct""},{""id"":""@cf/meta/llama-3.1-8b""}]}");
+        Eq(2, ProviderProtocol.ParseDataModels(dataModels).Count, "provider: openai/anthropic models parse");
+        // Short errors, no provider body.
+        Check(ProviderProtocol.ShortError(401, true).Contains("کلید"), "provider: short fa auth error");
+        Check(ProviderProtocol.ShortError(429, false).Contains("Rate limit"), "provider: short en rate error");
+    }
+
+    private static void ProviderPresetTests()
+    {
+        // Catalog integrity: every compatible preset is a dated, HTTPS, free-first claim.
+        var presets = ProviderPresets.Compatible;
+        Check(presets.Length == 7, "preset: 7 compatible presets");
+        Check(presets.Select(p => p.Id).Distinct().Count() == presets.Length, "preset: ids unique");
+        foreach (var preset in presets)
+        {
+            Check(preset.BaseUrl.StartsWith("https://") && !preset.BaseUrl.EndsWith("/"),
+                "preset: https base url " + preset.Id, preset.BaseUrl);
+            Check(!string.IsNullOrWhiteSpace(preset.DefaultModel), "preset: default model " + preset.Id);
+            Check(preset.ApiKeyUrl != null && preset.ApiKeyUrl.StartsWith("https://"),
+                "preset: https key url " + preset.Id);
+            Check(preset.AccessVerifiedUtc == ProviderPresets.VerifiedDate,
+                "preset: dated access claim " + preset.Id);
+            Check(preset.AccessProfile == ProviderAccessProfile.FreeTierAvailable ||
+                  preset.AccessProfile == ProviderAccessProfile.FreeModelsAvailable ||
+                  preset.AccessProfile == ProviderAccessProfile.FreeCreditsAvailable,
+                "preset: free access profile " + preset.Id);
+            // Request shape: OpenAI-compatible chat + models endpoints derive from the base URL.
+            Eq(preset.BaseUrl + "/chat/completions",
+                ProviderProtocol.ChatEndpoint(CustomApiMode.OpenAi, preset.BaseUrl, preset.DefaultModel, true),
+                "preset: chat endpoint " + preset.Id);
+            Eq(preset.BaseUrl + "/models",
+                ProviderProtocol.ModelsEndpoint(CustomApiMode.OpenAi, preset.BaseUrl),
+                "preset: models endpoint " + preset.Id);
+            if (preset.FreeModels.Length > 0)
+                Check(preset.FreeModels.Contains(preset.DefaultModel),
+                    "preset: default is a known free model " + preset.Id);
+        }
+
+        // New free presets: exact endpoints/defaults verified 2026-12-19.
+        var kilo = ProviderPresets.Get("kilo");
+        Check(kilo != null && !kilo.RequiresApiKey && kilo.DefaultModel == "kilo-auto/free",
+            "preset: kilo is keyless with free router default");
+        Eq("https://ai-gateway.kilo.ai/api/v1", kilo.BaseUrl, "preset: kilo base url");
+        var zai = ProviderPresets.Get("zai");
+        Eq("glm-4.7-flash", zai.DefaultModel, "preset: zai free flash default");
+        Eq("https://api.z.ai/api/paas/v4", zai.BaseUrl, "preset: zai base url");
+        var cohere = ProviderPresets.Get("cohere");
+        Eq("https://api.cohere.ai/compatibility/v1", cohere.BaseUrl, "preset: cohere compatibility url");
+        Eq("command-a-plus-05-2026", cohere.DefaultModel, "preset: cohere trial default");
+        var qwen = ProviderPresets.Get("qwen");
+        Eq("https://dashscope-intl.aliyuncs.com/compatible-mode/v1", qwen.BaseUrl,
+            "preset: qwen singapore compatible url");
+        Check(qwen.AccessNotes.Contains("Free Quota Only"), "preset: qwen warns about auto-billing");
+        Check(kilo.AccessNotes.Contains("confidential"), "preset: kilo warns about prompt logging");
+        Check(ProviderPresets.Get("nvidia").AccessNotes.Contains("Afghanistan"),
+            "preset: nvidia notes afghanistan verification exclusion");
+        Check(ProviderPresets.Get("does-not-exist") == null, "preset: unknown id is null");
+
+        // Mocked live catalogs: free models surface first, stale free ids are not invented.
+        var kiloCatalog = JObject.Parse(@"{""data"":[{""id"":""anthropic/claude-sonnet""},
+            {""id"":""kilo-auto/free""},{""id"":""openai/gpt-5""}]}");
+        var ordered = ProviderPresets.OrderModels(kilo, ProviderProtocol.ParseDataModels(kiloCatalog));
+        Check(ordered.Count == 3 && ordered[0] == "kilo-auto/free",
+            "preset: kilo free router ordered first", string.Join(",", ordered));
+        var zaiCatalog = new List<string> { "glm-5.3", "glm-4.5-flash", "glm-4.7-flash" };
+        var zaiOrdered = ProviderPresets.OrderModels(zai, zaiCatalog);
+        Check(zaiOrdered[0] == "glm-4.7-flash" && zaiOrdered[1] == "glm-4.5-flash" &&
+              zaiOrdered[2] == "glm-5.3" && zaiOrdered.Count == 3,
+            "preset: zai free flash ordered before paid", string.Join(",", zaiOrdered));
+        var stale = ProviderPresets.OrderModels(zai, new List<string> { "glm-5.3" });
+        Check(stale.Count == 1 && stale[0] == "glm-5.3",
+            "preset: missing free ids are not invented");
+        Check(ProviderPresets.OrderModels(null, zaiCatalog).Count == 3,
+            "preset: null preset keeps catalog order");
+
+        // 429 behavior: retry only a short provider Retry-After, never a daily quota.
+        Eq(5000, ProviderProtocol.RateLimitRetryDelayMs(
+            "Provider=Groq; HTTP=429; category=rate_limit_or_quota; retry_after_seconds=5; provider_response_body=REDACTED"),
+            "preset: 429 short retry-after honored");
+        Eq(0, ProviderProtocol.RateLimitRetryDelayMs(
+            "Provider=OpenRouter; HTTP=429; category=rate_limit_or_quota; provider_response_body=REDACTED"),
+            "preset: 429 without retry-after fails fast");
+        Eq(0, ProviderProtocol.RateLimitRetryDelayMs(
+            "Provider=Groq; HTTP=429; category=rate_limit_or_quota; retry_after_seconds=3600"),
+            "preset: 429 daily quota not retried");
+        Eq(0, ProviderProtocol.RateLimitRetryDelayMs(
+            "Provider=Mistral; HTTP=402; category=payment_required; retry_after_seconds=5"),
+            "preset: 402 never retried as rate limit");
+        Check(ProviderProtocol.ShortError(402, false).Contains("credit"),
+            "preset: short en payment error");
+        Check(ProviderProtocol.ShortError(402, true).Contains("اعتبار"),
+            "preset: short fa payment error");
+    }
+
+    private static void ExpectError(string json, string fragment, string name)
+    {
+        List<string> errors;
+        var spec = DatabaseSpecParser.Parse(json, out errors);
+        Check(spec == null && errors.Any(e => e.Contains(fragment)), name,
+            string.Join("; ", errors));
+    }
+
+    private static void ValidationErrorTests()
+    {
+        ExpectError(@"{""title"":""x"",""entities"":[{""key"":""a"",""sheet"":""الف"",""title"":""الف"",""fields"":[{""key"":""n"",""label"":""نام"",""type"":""blob""}]}]}",
+            "unknown type", "error: unknown type with repair list");
+        ExpectError(@"{""title"":""x"",""entities"":[{""key"":""a"",""sheet"":""الف"",""title"":""الف"",""fields"":[{""key"":""n"",""label"":""نام"",""type"":""text""},{""key"":""n"",""label"":""نام۲"",""type"":""text""}]}]}",
+            "duplicate field key", "error: duplicate field");
+        ExpectError(@"{""title"":""x"",""entities"":[{""key"":""a"",""sheet"":""الف"",""title"":""الف"",""fields"":[{""key"":""c"",""label"":""صنف"",""type"":""lookup"",""lookup"":{""entity"":""nope"",""field"":""name""}}]}]}",
+            "does not exist", "error: bad lookup target");
+        ExpectError(@"{""title"":""x"",""entities"":[{""key"":""a"",""sheet"":""الف"",""title"":""الف"",""fields"":[{""key"":""fee"",""label"":""فیس"",""type"":""money""},{""key"":""b"",""label"":""باقی"",""type"":""formula"",""formula"":""=SUM(D5:D9)""}]}]}",
+            "only use {field} placeholders", "error: raw Excel formula rejected");
+        ExpectError(@"{""title"":""x"",""entities"":[{""key"":""a"",""sheet"":""الف"",""title"":""الف"",""fields"":[{""key"":""b"",""label"":""باقی"",""type"":""formula"",""formula"":""{fee}-{paid}""}]}]}",
+            "unknown field {fee}", "error: formula unknown placeholder");
+        ExpectError(@"{""title"":""x"",""language"":""ps"",""entities"":[{""key"":""a"",""sheet"":""الف"",""title"":""الف"",""fields"":[{""key"":""n"",""label"":""نام"",""type"":""text""}]}]}",
+            "language must be", "error: only fa/en languages");
+        ExpectError("not json", "not valid JSON", "error: malformed JSON");
+        List<string> errors;
+        var bad = DatabaseTemplates.Load("hospital", new JObject(), out errors, TemplateReader);
+        Check(bad == null && errors.Any(e => e.Contains("Available templates")),
+            "error: unknown template lists options");
+    }
+    // --- Learning/memory: recipe store, anonymization, knowledge pack ---
+
+    private static DatabaseSpec MakeSpec(string entityKey)
+    {
+        var spec = new DatabaseSpec { Kind = "custom", Title = "t", Language = "fa" };
+        var entity = new DbEntity { Key = entityKey, Sheet = "s", Title = "s" };
+        entity.Fields.Add(new DbField { Key = "id", Label = "id", Type = "id" });
+        entity.Fields.Add(new DbField { Key = "name", Label = "name", Type = "text" });
+        spec.Entities.Add(entity);
+        return spec;
+    }
+
+    private static void LearningTests()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "omnix-learning-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // Structural hash: stable, shape-only, matches the Python canonical form.
+            Eq("f8469bd9311043708c0b57139733e865877ca6e71ffd01b347057f666c97e210",
+                RecipeMemory.StructuralHash(MakeSpec("items")), "learning: structural hash vector");
+            Eq(RecipeMemory.StructuralHash(MakeSpec("items")),
+                RecipeMemory.StructuralHash(MakeSpec("items")), "learning: structural hash stable");
+            Check(RecipeMemory.StructuralHash(MakeSpec("items")) !=
+                  RecipeMemory.StructuralHash(MakeSpec("things")), "learning: hash differs by shape");
+
+            // Default path lives under the user profile, outside program files.
+            Check(RecipeStore.DefaultPath.EndsWith("recipes.json") &&
+                  RecipeStore.DefaultPath.Contains("OMNIX"), "learning: default path in AppData",
+                RecipeStore.DefaultPath);
+
+            // Record + dedupe + counts + persistence round-trip.
+            string path = Path.Combine(dir, "recipes.json");
+            var store = new RecipeStore(path);
+            Check(store.Load() && store.Recipes.Count == 0, "learning: missing file loads empty");
+            var first = store.Record(MakeSpec("items"), null, verified: false, corrections: 2,
+                stageCount: 7, appVersion: "1.0.0", utcStamp: "2026-12-19T00:00:00Z");
+            var again = store.Record(MakeSpec("items"), null, verified: true, corrections: 0,
+                stageCount: 7, appVersion: "1.0.0", utcStamp: "2026-12-19T01:00:00Z");
+            Eq(1, store.Recipes.Count, "learning: dedupe by structural hash");
+            Check(ReferenceEquals(first, again) && again.SuccessCount == 1 && again.FailureCount == 1 &&
+                  again.Verified && again.StageCount == 7, "learning: counts accumulate on dedupe");
+            var reopened = new RecipeStore(path);
+            Check(reopened.Load() && reopened.Recipes.Count == 1 &&
+                  reopened.Recipes[0].Hash == again.Hash && reopened.Recipes[0].SuccessCount == 1,
+                "learning: recipes persist to disk and reload");
+
+            // Corrupt file must not crash the host app.
+            File.WriteAllText(path, "{not json");
+            var corrupt = new RecipeStore(path);
+            Check(!corrupt.Load() && corrupt.Recipes.Count == 0 && corrupt.LastError != null,
+                "learning: corrupt memory loads empty with error note");
+
+            // Bound: 505 distinct shapes keep at most 500, newest survive.
+            var bounded = new RecipeStore(Path.Combine(dir, "bounded.json"));
+            var baseTime = new DateTime(2026, 12, 19, 0, 0, 0, DateTimeKind.Utc);
+            for (int i = 0; i < 505; i++)
+                bounded.Record(MakeSpec("e" + i), null, verified: true, corrections: 0,
+                    utcStamp: baseTime.AddMinutes(i).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"));
+            Eq(RecipeStore.MaxRecipes, bounded.Recipes.Count, "learning: store bounded at 500");
+            Check(bounded.FindByHash(RecipeMemory.StructuralHash(MakeSpec("e504"))) != null,
+                "learning: newest recipe kept when trimming");
+            Check(bounded.FindByHash(RecipeMemory.StructuralHash(MakeSpec("e0"))) == null,
+                "learning: oldest least-proven recipe evicted");
+
+            // Anonymization: distinctive Persian names/values must never appear
+            // in the export or the prefilled issue URL; keys/types must.
+            string secretJson = @"{""title"":""دیتابیس محرمانه زرغونه"",""language"":""fa"",""entities"":[
+              {""key"":""students"",""sheet"":""فهرست محرمانه"",""title"":""عنوان محرمانه زرغونه"",""fields"":[
+                {""key"":""name"",""label"":""نام خانوادگی محرمانه"",""type"":""text"",""required"":true},
+                {""key"":""status"",""label"":""وضعیت محرمانه"",""type"":""choice"",""choices"":[""گزینه محرمانه الف"",""گزینه محرمانه ب""]},
+                {""key"":""fee"",""label"":""فیس محرمانه"",""type"":""money""}],
+               ""rows"":[{""name"":""زرغونه احمدی"",""status"":""گزینه محرمانه الف"",""fee"":987654}]}]}";
+            List<string> errors;
+            var secretSpec = DatabaseSpecParser.Parse(secretJson, out errors);
+            Check(secretSpec != null, "learning: secret spec parses", string.Join("; ", errors));
+            if (secretSpec != null)
+            {
+                var recipe = RecipeMemory.FromSpec(secretSpec, null, true, 1, 9, "1.0.0",
+                    "2026-12-19T00:00:00Z");
+                string export = RecipeMemory.ExportAnonymized(recipe);
+                string issueUrl = RecipeMemory.GitHubIssueUrl("ali-shortcuts/omnix", recipe);
+                string decoded = Uri.UnescapeDataString(issueUrl);
+                foreach (string secret in new[] { "محرمانه", "زرغونه", "احمدی", "987654", "فهرست", "گزینه" })
+                    Check(!export.Contains(secret) && !decoded.Contains(secret),
+                        "learning: export/issue contain no '" + secret + "'");
+                Check(export.Contains("\"students\"") && export.Contains("\"fee\"") &&
+                      export.Contains("\"money\""), "learning: export keeps keys and types");
+                Check(issueUrl.StartsWith("https://github.com/ali-shortcuts/omnix/issues/new?title=") &&
+                      issueUrl.Length <= 7000 && decoded.Contains(recipe.Hash),
+                    "learning: prefilled issue URL shape", issueUrl.Substring(0, 80));
+                bool threw = false;
+                try { RecipeMemory.GitHubIssueUrl("not a repo", recipe); }
+                catch (ArgumentException) { threw = true; }
+                Check(threw, "learning: issue URL rejects malformed repo");
+            }
+
+            // Knowledge pack: checksum vector (Python-computed) + bundled pack.
+            var vector = new KnowledgePack { Version = "1.0.0", GeneratedUtc = "2026-12-19T00:00:00Z" };
+            vector.TemplateDefaults["default.language"] = "fa";
+            Eq("ec8003967e90fe1b2e6e49304e4c5630561372b1b5bc871115550d6b6d570c28",
+                vector.ComputeChecksum(), "learning: pack checksum vector matches Python");
+
+            var bundled = KnowledgePack.BundledPack();
+            Eq("1.0.0", bundled.Version, "learning: bundled pack version");
+            Eq(10, bundled.Recipes.Count, "learning: bundled pack has 10 template seed recipes");
+            Check(DatabaseTemplates.Names.All(n => bundled.Recipes.Any(r => r.Template == n)),
+                "learning: bundled seeds cover all templates");
+            Check(bundled.VerifyChecksum(), "learning: bundled pack checksum verifies");
+            // Same content as knowledge/knowledge-pack.json generated by Python.
+            Eq("713b637ad759ba4079064bda677468262f1b582bef6acac365e67d2d1f5f2a56",
+                bundled.Checksum, "learning: bundled pack matches repo knowledge-pack.json");
+            Eq("300", bundled.TemplateDefaults["attendance_payroll.capacity"],
+                "learning: bundled template defaults");
+
+            // Tamper detection.
+            string tampered = bundled.Serialize().Replace(
+                "\"version\": \"1.0.0\"", "\"version\": \"9.9.9\"");
+            var tamperedPack = KnowledgePack.Parse(tampered);
+            Check(tamperedPack != null && !tamperedPack.VerifyChecksum(),
+                "learning: tampered pack fails checksum");
+            Check(KnowledgePack.Parse("not json") == null, "learning: malformed pack rejected");
+
+            // Version comparison.
+            Check(new KnowledgePack { Version = "1.10.0" }.IsNewerThan("1.9.9"),
+                "learning: 1.10.0 newer than 1.9.9");
+            Check(!new KnowledgePack { Version = "1.0.0" }.IsNewerThan("1.0.0"),
+                "learning: equal version is not newer");
+            Check(new KnowledgePack { Version = "2.0" }.IsNewerThan("1.9.9"),
+                "learning: 2.0 newer than 1.9.9");
+
+            // Merge: union by hash, counts sum, newer remote defaults win,
+            // inputs unmutated, checksum re-stamped.
+            var remote = bundled.Clone();
+            remote.Version = "1.1.0";
+            remote.GeneratedUtc = "2026-12-20T00:00:00Z";
+            remote.TemplateDefaults["default.capacity"] = "250";
+            remote.Recipes.First(r => r.Template == "school").SuccessCount = 3;
+            remote.Recipes.Add(RecipeMemory.FromSpec(MakeSpec("items"), null, true, 0, 5,
+                "1.1.0", "2026-12-20T00:00:00Z"));
+            remote.StampChecksum();
+            var merged = KnowledgePack.Merge(bundled, remote);
+            Eq("1.1.0", merged.Version, "learning: merge takes newer version");
+            Eq(11, merged.Recipes.Count, "learning: merge unions recipes by hash");
+            Eq(4, merged.Recipes.First(r => r.Template == "school").SuccessCount,
+                "learning: merge sums success counts");
+            Eq("250", merged.TemplateDefaults["default.capacity"],
+                "learning: newer remote default wins");
+            Check(merged.VerifyChecksum(), "learning: merged pack checksum verifies");
+            Eq("1.0.0", bundled.Version, "learning: merge does not mutate local input");
+            Eq(1, bundled.Recipes.First(r => r.Template == "school").SuccessCount,
+                "learning: merge does not mutate local recipes");
+
+            // Older remote: never downgrade, its defaults do not win.
+            var older = bundled.Clone();
+            older.Version = "0.9.0";
+            older.TemplateDefaults["default.capacity"] = "999";
+            older.StampChecksum();
+            var notDowngraded = KnowledgePack.Merge(bundled, older);
+            Eq("1.0.0", notDowngraded.Version, "learning: merge never downgrades version");
+            Eq("200", notDowngraded.TemplateDefaults["default.capacity"],
+                "learning: older remote default does not win");
+
+            // TryUpdate with mocked fetcher: success / offline / checksum / up-to-date.
+            KnowledgePack updated;
+            string error;
+            Check(KnowledgePack.TryUpdate("https://example.invalid/pack.json", bundled,
+                    url => remote.Serialize(), out updated, out error) &&
+                  updated.Version == "1.1.0" && error == null,
+                "learning: mocked fetch updates pack", error);
+            Check(!KnowledgePack.TryUpdate("https://example.invalid/pack.json", bundled,
+                    url => { throw new InvalidOperationException("no network"); },
+                    out updated, out error) &&
+                  ReferenceEquals(updated, bundled) && error != null && error.Contains("offline"),
+                "learning: offline fetch keeps current pack", error);
+            Check(!KnowledgePack.TryUpdate("https://example.invalid/pack.json", bundled,
+                    url => tampered, out updated, out error) &&
+                  ReferenceEquals(updated, bundled) && error != null && error.Contains("checksum"),
+                "learning: checksum mismatch keeps current pack", error);
+            Check(!KnowledgePack.TryUpdate("https://example.invalid/pack.json", bundled,
+                    url => bundled.Serialize(), out updated, out error) && error == null,
+                "learning: same version is up-to-date, not an error", error);
+            Check(!KnowledgePack.TryUpdate("http://example.invalid/pack.json", bundled,
+                    url => remote.Serialize(), out updated, out error) && error != null,
+                "learning: non-https pack URL rejected", error);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    private static void DiagnosticsTests()
+    {
+        // Redaction: keys, bearer, assignments, user paths, URL queries, long tokens.
+        string dirty = "Authorization: Bear" + "er abcdef1234567890 " +
+            "api" + "_key=sk" + "-proj-1234567890abcdef " +
+            "\"api" + "_key\": \"secretvalue123\" " +
+            "pass" + "word=hunter2 " +
+            "C:" + "\\Users\\ali\\Documents\\file.xlsx " +
+            "https://api.example.com/v1?api" + "_key=zzz123456789 " +
+            "tok" + "en " + new string('A', 48);
+        string clean = LogRedactor.Redact(dirty);
+        Check(!clean.Contains("abcdef1234567890"), "redact: bearer removed");
+        Check(!clean.Contains("sk-proj"), "redact: sk key removed");
+        Check(!clean.Contains("secretvalue123"), "redact: api_key removed");
+        Check(!clean.Contains("hunter2"), "redact: password removed");
+        Check(!clean.Contains("\\ali\\"), "redact: user name removed");
+        Check(!clean.Contains("zzz123456789"), "redact: url query removed");
+        Check(!clean.Contains(new string('A', 48)), "redact: long token removed");
+        Check(LogRedactor.Redact("normal log line 123") == "normal log line 123", "redact: plain text untouched");
+        Check(LogRedactor.Redact(null) == "", "redact: null safe");
+
+        // Structured error: fields present, secrets gone, caps applied.
+        string line = LogRedactor.StructuredError("Excel", "16.0", "build_database",
+            "System.Exception", -2146827284, "failed with sk-1234567890abcdef", new string('x', 5000));
+        var obj = JObject.Parse(line);
+        Check((string)obj["host"] == "Excel" && (string)obj["operation"] == "build_database", "structured error fields");
+        Check(!line.Contains("sk-1234"), "structured error redacted");
+        Check(((string)obj["stack"]).Length <= 3001, "structured error stack capped");
+
+        // Rotation policy.
+        Check(!LogRedactor.ShouldRotate(LogRedactor.MaxLogBytes), "rotation: at cap keeps");
+        Check(LogRedactor.ShouldRotate(LogRedactor.MaxLogBytes + 1), "rotation: over cap rotates");
+        Check(LogRedactor.BackupName("a.log", 3) == "a.log.3", "rotation: backup name");
+
+        // Environment naming + system card + self-check hints.
+        var env = new EnvironmentInfo
+        {
+            CurrentHost = "Excel", OfficeVersionRaw = "16.0.17928.20114", OfficePlatform = "x64",
+            WindowsBuild = 22631, DotNet48OrLater = true, VstoRuntimePresent = true
+        };
+        Check(env.OfficeMajor == 16 && env.Bitness == "64-bit" && env.WindowsName == "Windows 11", "env: naming");
+        Check(env.IsReady && env.SystemCard(false).Contains("Ready"), "env: ready card en");
+        Check(env.SystemCard(true).Contains("آماده"), "env: ready card fa");
+        env.AddinLoadBehavior["Excel"] = 2;
+        Check(!env.IsReady && env.SelfCheckHints(false).Count == 1, "env: disabled add-in hint");
+        Check(env.SelfCheckHints(true)[0].Contains("غیرفعال"), "env: hint fa");
+        var old = new EnvironmentInfo { OfficeVersionRaw = "15.0", WindowsBuild = 19045 };
+        Check(old.OfficeName == "Office 2013" && old.WindowsName == "Windows 10", "env: 2013/win10");
+        Check(old.SelfCheckHints(false).Count == 2, "env: missing runtime hints");
+
+        // Compatibility matrix + formula version safety incl. edge cases.
+        Check(OfficeCompatibility.FunctionAvailable("SUMIFS", 15), "compat: SUMIFS in 2013");
+        Check(!OfficeCompatibility.FunctionAvailable("XLOOKUP", 15), "compat: XLOOKUP not in 2013");
+        Check(OfficeCompatibility.FallbackFor("XLOOKUP") == "INDEX+MATCH", "compat: xlookup fallback");
+        Check(!OfficeCompatibility.FunctionAvailable("NOPE", 16), "compat: unknown fails closed");
+        Check(FormulaCatalog.IsCompatibleWith("=IFERROR(INDEX(A:A,MATCH(B1,C:C,0)),\"\")", 15), "formula compat: lookup ok 2013");
+        Check(!FormulaCatalog.IsCompatibleWith("=XLOOKUP(A1,B:B,C:C)", 15), "formula compat: xlookup rejected 2013");
+        Check(FormulaCatalog.FunctionsUsed("=SUM(A1:A5)+AVERAGE(B1:B5)").Count == 2, "formula functions extracted");
+        Check(FormulaCatalog.FunctionsUsed("").Count == 0, "formula functions empty");
+        // Every template formula must be 2013-compatible (locale-safe canonical form).
+        foreach (string name in DatabaseTemplates.Names)
+        {
+            var errors = new List<string>();
+            var spec = DatabaseTemplates.Load(name, new JObject(), out errors);
+            var plan = DatabaseCompiler.Compile(spec);
+            bool allOk = true;
+            foreach (var stage in plan.Stages)
+            {
+                string args = stage.Args.ToString(Newtonsoft.Json.Formatting.None);
+                foreach (System.Text.RegularExpressions.Match m in
+                    System.Text.RegularExpressions.Regex.Matches(args, "=([A-Z][A-Z0-9]*(\\([^=]*?\\))?)"))
+                    if (!FormulaCatalog.IsCompatibleWith(m.Value, FormulaCatalog.MinOfficeMajor)) allOk = false;
+                if (args.Contains("XLOOKUP") || args.Contains("TEXTJOIN")) allOk = false;
+            }
+            Check(allOk, "template formulas 2013-safe: " + name);
+        }
+    }
+
+    private static void BidiTests()
+    {
+        string fa = "مدل GPT-4o در Excel نسخه 16.0 آماده است";
+        string isolated = BidiText.IsolateLtr(fa);
+        Check(isolated.Contains("\u2066GPT-4o\u2069"), "bidi: model name isolated in fa");
+        Check(isolated.Contains("\u2066Excel\u2069"), "bidi: host name isolated in fa");
+        Check(isolated.Contains("\u206616.0\u2069"), "bidi: version number isolated in fa");
+        Check(BidiText.IsolateLtr(isolated) == isolated, "bidi: idempotent");
+        Check(BidiText.IsolateLtr("") == "" && BidiText.IsolateLtr(null) == "", "bidi: empty safe");
+        string en = "Sheet شاگردان is ready";
+        Check(BidiText.IsolateRtl(en).Contains("\u2067شاگردان\u2069"), "bidi: persian isolated in en");
+        Check(BidiText.ForUi(fa, true) == isolated, "bidi: ForUi fa");
+        Check(BidiText.ForUi(en, false).Contains("\u2067"), "bidi: ForUi en");
+    }
+
+    // Round 2 competitor patterns: citations, formula explanations,
+    // preview-diff, quick-action chips. All pure logic, fa + en.
+    private static void PatternsTests()
+    {
+        // --- citation formatting ---
+        Eq("«شاگردان» A4:H20", CellCitation.FormatSheetRange("شاگردان", "A4:H20", true),
+            "citation: fa format exact");
+        Eq("\"Students\" A4:H20", CellCitation.FormatSheetRange("Students", "A4:H20", false),
+            "citation: en format exact");
+        Eq("«گزارش»", CellCitation.FormatSheetRange("گزارش", null, true),
+            "citation: sheet-only format");
+
+        // --- citations + explanations + diff from a compiled fa plan ---
+        string json = @"{""title"":""دیتابیس مکتب نور"",""language"":""fa"",""entities"":[
+          {""key"":""classes"",""sheet"":""صنف‌ها"",""title"":""فهرست صنف‌ها"",""fields"":[
+            {""key"":""name"",""label"":""نام صنف"",""type"":""text"",""required"":true},
+            {""key"":""fee"",""label"":""فیس (افغانی)"",""type"":""money""}],
+           ""rows"":[{""name"":""صنف اول"",""fee"":12000},{""name"":""صنف دوم"",""fee"":14000}]},
+          {""key"":""students"",""sheet"":""شاگردان"",""title"":""فهرست شاگردان"",""fields"":[
+            {""key"":""name"",""label"":""نام"",""type"":""text"",""required"":true},
+            {""key"":""class"",""label"":""صنف"",""type"":""lookup"",""lookup"":{""entity"":""classes"",""field"":""name""}},
+            {""key"":""fee"",""label"":""فیس (افغانی)"",""type"":""money"",""autoFrom"":{""entity"":""classes"",""matchField"":""name"",""valueField"":""fee""},""total"":true},
+            {""key"":""paid"",""label"":""پرداخت‌شده (افغانی)"",""type"":""money"",""total"":true},
+            {""key"":""balance"",""label"":""باقی‌مانده (افغانی)"",""type"":""formula"",""formula"":""{fee}-{paid}"",""total"":true},
+            {""key"":""enrolled"",""label"":""تاریخ شمولیت"",""type"":""jalali-date""}],
+           ""rows"":[{""name"":""احمد (نمونه)"",""class"":""صنف اول"",""paid"":8000,""enrolled"":""1403/07/15""}]}]}";
+        List<string> errors;
+        var spec = DatabaseSpecParser.Parse(json, out errors);
+        Check(spec != null, "patterns: fa spec parses", string.Join("; ", errors));
+        if (spec == null) return;
+        var plan = DatabaseCompiler.Compile(spec);
+        var citations = DatabaseCitations.Build(spec, plan);
+
+        var studentsTable = citations.FirstOrDefault(c =>
+            c.Kind == CitationKind.Table && c.Sheet == "شاگردان");
+        Eq("A4:G5", studentsTable != null ? studentsTable.Address : null,
+            "citation: students table range exact");
+        Eq("«شاگردان» A4:G5", studentsTable != null ? studentsTable.Format(true) : null,
+            "citation: students table fa text");
+        var ready = citations.FirstOrDefault(c =>
+            c.Kind == CitationKind.ReadyRange && c.Sheet == "شاگردان");
+        Eq("A5:G204", ready != null ? ready.Address : null, "citation: ready range to capacity");
+        var balanceCol = citations.FirstOrDefault(c =>
+            c.Kind == CitationKind.FormulaColumn && c.Sheet == "شاگردان" && c.Address == "F5:F204");
+        Check(balanceCol != null, "citation: balance formula column F5:F204");
+        Check(balanceCol != null && balanceCol.Explanation != null &&
+              balanceCol.Explanation.Contains("منهای") && balanceCol.Explanation.Contains("پرداخت‌شده"),
+            "explain: balance fa", balanceCol != null ? balanceCol.Explanation : null);
+        var feeCol = citations.FirstOrDefault(c =>
+            c.Kind == CitationKind.FormulaColumn && c.Sheet == "شاگردان" && c.Address == "D5:D204");
+        Check(feeCol != null && feeCol.Explanation != null &&
+              feeCol.Explanation.Contains("«صنف‌ها» C5:C204"),
+            "explain: lookup cites source range", feeCol != null ? feeCol.Explanation : null);
+        var summary = citations.FirstOrDefault(c => c.Kind == CitationKind.Summary);
+        Eq("A4:B10", summary != null ? summary.Address : null, "citation: summary range exact");
+        var metricCells = citations.Where(c => c.Kind == CitationKind.MetricValue).ToList();
+        Eq(5, metricCells.Count, "citation: five metric cells");
+        Eq("B9", metricCells.Count > 0 ? metricCells[metricCells.Count - 1].Address : null,
+            "citation: last metric cell B9");
+        Check(metricCells.Any(c => c.Explanation != null &&
+              c.Explanation.Contains("مجموع «باقی‌مانده (افغانی)» در «شاگردان» F5:F204")),
+            "explain: sum metric cites source range");
+        Check(metricCells.Any(c => c.Explanation != null && c.Explanation.Contains("می‌شمارد")),
+            "explain: count metric fa");
+
+        string report = DatabaseCitations.ReportText(citations, true);
+        Check(report.StartsWith("نشانی‌های دقیق:") && report.Contains("«شاگردان» A4:G5") &&
+              report.Contains("«گزارش» B9"), "citation: fa report block");
+        Eq("", DatabaseCitations.ReportText(new List<CellCitation>(), true),
+            "citation: empty report is empty");
+
+        // Partial build: only sheets already created are cited.
+        int studentsCreate = plan.Stages.FindIndex(st => st.Id == "db-create-students");
+        var partial = DatabaseCitations.Build(spec, plan, studentsCreate);
+        Check(partial.All(c => c.Sheet == "صنف‌ها") && partial.Count > 0,
+            "citation: partial build cites only created sheets");
+        Eq(0, DatabaseCitations.Build(spec, plan, 0).Count,
+            "citation: nothing completed, nothing cited");
+
+        // --- preview-diff ---
+        var diff = BuildPreviewDiff.Build(spec, plan);
+        Eq(plan.Sheets.Count, diff.CountOf(PreviewDiffKind.NewSheet), "diff: new sheets");
+        Eq(2, diff.CountOf(PreviewDiffKind.TableWritten), "diff: tables written");
+        Eq(4, diff.CountOf(PreviewDiffKind.FormulaColumn), "diff: formula columns");
+        Eq(1, diff.CountOf(PreviewDiffKind.DropDown), "diff: drop-downs");
+        Eq(5, diff.CountOf(PreviewDiffKind.SummaryMetric), "diff: summary metrics");
+        Eq(3, diff.CountOf(PreviewDiffKind.FreezePanes), "diff: freeze panes");
+        Eq(1, diff.CountOf(PreviewDiffKind.Untouched), "diff: untouched guarantee");
+        string diffFa = diff.ToText(true);
+        Check(diffFa.StartsWith("تغییرات دقیق:") && diffFa.Contains("A4:G5") &&
+              diffFa.Contains("هیچ شیت یا داده موجودی"), "diff: fa text exact ranges");
+        string diffEn = diff.ToText(false);
+        Check(diffEn.StartsWith("Exact changes:") && diffEn.Contains("A4:G5") &&
+              diffEn.Contains("No existing sheet"), "diff: en text exact ranges");
+        Check(diff.Entries.All(e => !string.IsNullOrEmpty(e.TextFa) &&
+              !string.IsNullOrEmpty(e.TextEn)), "diff: every entry bilingual");
+        var metricEntry = diff.Entries.FirstOrDefault(e => e.Kind == PreviewDiffKind.SummaryMetric);
+        var metricCitation = metricEntry != null ? metricEntry.ToCitation(true) : null;
+        Check(metricCitation != null && metricCitation.Sheet == "گزارش" &&
+              metricCitation.Address == "B5", "diff: entry converts to citation");
+        string preview = DatabaseCompiler.PreviewText(spec, plan);
+        Check(preview.Contains("تغییرات دقیق:") && preview.Contains("A4:G5"),
+            "diff: confirmation preview includes exact changes");
+
+        // --- formula explainer: every kind, fa + en ---
+        Check(FormulaExplainer.Explain(FormulaKind.Sum, false, "Fee", "\"Students\" D5:D204")
+              .Contains("Adds up \"Fee\""), "explain: sum en");
+        Check(FormulaExplainer.Explain(FormulaKind.Average, true, "نمره", "«شاگردان» E5:E204")
+              .Contains("میانگین «نمره»"), "explain: average fa");
+        Check(FormulaExplainer.Explain(FormulaKind.Count, false, null, "\"Students\" B5:B204")
+              .Contains("Counts the rows"), "explain: count en");
+        Check(FormulaExplainer.Explain(FormulaKind.CountIf, true, "حاضری", "«حاضری» D5:D204", "حاضر")
+              .Contains("«حاضر»"), "explain: countif fa criteria");
+        Check(FormulaExplainer.Explain(FormulaKind.SumIf, false, "Status", "\"Sales\" C5:C204",
+              "پرداخت‌شده", "Amount").Contains("only for rows where \"Status\""),
+            "explain: sumif en");
+        Check(FormulaExplainer.Explain(FormulaKind.Lookup, false, "Fee", "\"Classes\" C5:C204")
+              .Contains("Looks up \"Fee\""), "explain: lookup en");
+        Check(FormulaExplainer.Explain(FormulaKind.Product, true, "تعداد", null, null, "قیمت")
+              .Contains("«تعداد» ضربدر «قیمت»"), "explain: product fa");
+        Check(FormulaExplainer.Explain(FormulaKind.SequenceId, false, "ID", null)
+              .Contains("Automatic row number"), "explain: sequence id en");
+        Eq(null, FormulaExplainer.ForField(spec, spec.Entity("students"),
+              spec.Entity("students").Field("name")), "explain: plain field has none");
+
+        // --- en spec: product formula + countif/sumif/average metrics ---
+        string en = @"{""title"":""Shop"",""language"":""en"",""capacity"":100,""entities"":[
+          {""key"":""sales"",""sheet"":""Sales"",""title"":""Sales"",""fields"":[
+            {""key"":""item"",""label"":""Item"",""type"":""text""},
+            {""key"":""status"",""label"":""Status"",""type"":""choice"",""choices"":[""Paid"",""Unpaid""]},
+            {""key"":""qty"",""label"":""Qty"",""type"":""number""},
+            {""key"":""price"",""label"":""Price (AFN)"",""type"":""money""},
+            {""key"":""total"",""label"":""Total (AFN)"",""type"":""formula"",""formula"":""{qty}*{price}""}],
+           ""rows"":[{""item"":""Sample"",""status"":""Paid"",""qty"":2,""price"":500}]}],
+          ""summary"":{""sheet"":""Summary"",""title"":""Summary"",""metrics"":[
+            {""label"":""Paid sales"",""entity"":""sales"",""field"":""status"",""aggregate"":""countif"",""criteria"":""Paid""},
+            {""label"":""Paid amount"",""entity"":""sales"",""field"":""status"",""sumField"":""total"",""aggregate"":""sumif"",""criteria"":""Paid""},
+            {""label"":""Average price"",""entity"":""sales"",""field"":""price"",""aggregate"":""average""}]}}";
+        var enSpec = DatabaseSpecParser.Parse(en, out errors);
+        Check(enSpec != null, "patterns: en spec parses", string.Join("; ", errors));
+        if (enSpec != null)
+        {
+            var enPlan = DatabaseCompiler.Compile(enSpec);
+            var enCitations = DatabaseCitations.Build(enSpec, enPlan);
+            var totalCol = enCitations.FirstOrDefault(c => c.Kind == CitationKind.FormulaColumn &&
+                c.Address == "F5:F104");
+            Check(totalCol != null && totalCol.Explanation != null &&
+                  totalCol.Explanation.Contains("\"Qty\" times \"Price (AFN)\""),
+                "explain: product en from spec", totalCol != null ? totalCol.Explanation : null);
+            var enMetrics = enCitations.Where(c => c.Kind == CitationKind.MetricValue).ToList();
+            Eq(3, enMetrics.Count, "citation: en metric cells");
+            Check(enMetrics.Any(c => c.Explanation != null &&
+                  c.Explanation.Contains("Counts rows where \"Status\" is \"Paid\" (\"Sales\" C5:C104)")),
+                "explain: countif en from spec");
+            Check(enMetrics.Any(c => c.Explanation != null &&
+                  c.Explanation.Contains("Adds up \"Total (AFN)\" only for rows")),
+                "explain: sumif en from spec");
+            Check(enMetrics.Any(c => c.Explanation != null &&
+                  c.Explanation.Contains("Averages \"Price (AFN)\" in \"Sales\" E5:E104")),
+                "explain: average en from spec");
+            string enReport = DatabaseCitations.ReportText(enCitations, false);
+            Check(enReport.StartsWith("Exact locations:") && enReport.Contains("\"Sales\" A4:F5"),
+                "citation: en report block");
+            var enDiff = BuildPreviewDiff.Build(enSpec, enPlan);
+            Check(enDiff.ToText(false).Contains("Drop-down \"Status\"") &&
+                  enDiff.ToText(true).Contains("فهرست انتخابی"),
+                "diff: en spec bilingual drop-down entry");
+        }
+
+        // --- quick-action chips ---
+        Eq(QuickActionHost.Word, QuickActions.ParseHost("Word"), "chips: parse Word");
+        Eq(QuickActionHost.PowerPoint, QuickActions.ParseHost("PowerPoint"), "chips: parse PowerPoint");
+        Eq(QuickActionHost.Excel, QuickActions.ParseHost("Excel"), "chips: parse Excel");
+        Eq(QuickActionHost.Excel, QuickActions.ParseHost(null), "chips: parse fallback Excel");
+
+        foreach (QuickActionHost host in Enum.GetValues(typeof(QuickActionHost)))
+            foreach (bool fa in new[] { true, false })
+                foreach (bool sel in new[] { true, false })
+                {
+                    var chips = QuickActions.For(host, sel, fa);
+                    string at = "chips: " + host + (fa ? " fa" : " en") + (sel ? " sel" : " nosel");
+                    Check(chips.Count > 0 && chips.Count <= QuickActions.MaxChips, at + " capped");
+                    Check(chips.Select(c => c.Id).Distinct().Count() == chips.Count, at + " ids unique");
+                    Check(chips.All(c => !string.IsNullOrEmpty(c.Label) && c.Label.Length <= 28 &&
+                          !string.IsNullOrEmpty(c.Prompt)), at + " short labels, prompts set");
+                    Check(sel ? chips[0].NeedsSelection : chips.All(c => !c.NeedsSelection),
+                        at + " selection ordering");
+                }
+
+        var excelFa = QuickActions.For(QuickActionHost.Excel, false, true);
+        Eq("build-school-db", excelFa[0].Id, "chips: excel fa first id");
+        Eq("دیتابیس مکتب بساز", excelFa[0].Label, "chips: excel fa first label");
+        var excelSel = QuickActions.For(QuickActionHost.Excel, true, true);
+        Eq("check-table", excelSel[0].Id, "chips: excel selection first");
+        Check(excelSel.Any(c => c.Id == "explain-formula" && c.Label == "فرمول را توضیح بده"),
+            "chips: explain formula fa");
+        Check(excelSel.Any(c => c.Id == "build-school-db"),
+            "chips: starters still offered with selection");
+        Eq("rewrite-selection", QuickActions.For(QuickActionHost.Word, true, true)[0].Id,
+            "chips: word selection first");
+        Eq("improve-slide", QuickActions.For(QuickActionHost.PowerPoint, true, false)[0].Id,
+            "chips: powerpoint selection first");
+        Check(QuickActions.For(QuickActionHost.Excel, true, false)
+              .Any(c => c.Label == "Explain formula"), "chips: explain formula en");
+        Check(QuickActions.For(QuickActionHost.Word, false, false)
+              .All(c => c.Prompt.All(ch => ch < 0x600 || ch > 0x6FF)),
+            "chips: en prompts have no Persian");
+    }
+
+    private static string SkillText(string id, string version, string host,
+        string triggers, string instructions)
+    {
+        return "---\nname: " + id + "\nid: " + id + "\ndescription: test skill\n" +
+               "version: " + version + "\nhost: " + host + "\n" +
+               "title_en: " + id + " en\ntitle_fa: عنوان\n" +
+               "triggers: " + triggers + "\ntask_types: build-database\n" +
+               "language: fa,en\npriority: 5\n---\n" +
+               "## Instructions\n" + instructions + "\n" +
+               "## Checks\n- first check\n- second check\n" +
+               "## Examples\n- one example\n";
+    }
+
+    private static void SkillsTests()
+    {
+        // --- bundled packs load from embedded resources ---
+        var diagnostics = new List<string>();
+        var packs = SkillLoader.Merge(
+            SkillLoader.BundledTexts(typeof(Program).Assembly),
+            new List<KeyValuePair<string, string>>(), diagnostics);
+        Eq(5, packs.Count, "skills: five bundled packs");
+        Eq(0, diagnostics.Count, "skills: bundled packs all valid");
+        foreach (string id in new[] { "excel-database", "excel-formulas",
+                     "word-document", "powerpoint-deck", "afghan-business" })
+        {
+            var pack = packs.FirstOrDefault(p => p.Id == id);
+            Check(pack != null, "skills: bundled " + id);
+            if (pack == null) continue;
+            Check(pack.Checks.Length >= 4, "skills: " + id + " has checks");
+            Check(pack.Examples.Length >= 1, "skills: " + id + " has examples");
+            Check(pack.Triggers.Any(t => t.Any(c => c >= 0x600 && c <= 0x6FF)),
+                "skills: " + id + " has Persian triggers");
+            Check(!string.IsNullOrWhiteSpace(pack.TitleFa),
+                "skills: " + id + " has fa title");
+        }
+        Eq(SkillHost.Excel, packs.First(p => p.Id == "excel-database").Host,
+            "skills: excel-database host");
+        Eq(SkillHost.Any, packs.First(p => p.Id == "afghan-business").Host,
+            "skills: afghan-business any host");
+
+        // --- selection: host + keywords, fa and en ---
+        var faDb = SkillSelector.Select(packs, SkillHost.Excel, "دیتابیس مکتب بساز");
+        Check(faDb.Count >= 1 && faDb[0].Id == "excel-database",
+            "skills: fa database request selects excel-database first");
+        var enFormula = SkillSelector.Select(packs, SkillHost.Excel,
+            "add a formula to sum the sales column");
+        Check(enFormula.Any(p => p.Id == "excel-formulas"),
+            "skills: en formula request selects excel-formulas");
+        Check(enFormula.Count <= 2, "skills: selection capped at 2");
+        var faGold = SkillSelector.Select(packs, SkillHost.Excel, "بل فروش دکان طلا");
+        Check(faGold.Any(p => p.Id == "afghan-business"),
+            "skills: fa gold shop selects afghan-business");
+        var wordLetter = SkillSelector.Select(packs, SkillHost.Word, "یک نامه رسمی بنویس");
+        Check(wordLetter.Count >= 1 && wordLetter[0].Id == "word-document",
+            "skills: fa letter selects word-document");
+        Check(SkillSelector.Select(packs, SkillHost.Word, "دیتابیس مکتب بساز")
+              .All(p => p.Id != "excel-database"),
+            "skills: excel skill never selected in Word");
+        var deck = SkillSelector.Select(packs, SkillHost.PowerPoint, "make a presentation");
+        Check(deck.Count >= 1 && deck[0].Id == "powerpoint-deck",
+            "skills: en presentation selects powerpoint-deck");
+        Eq(0, SkillSelector.Select(packs, SkillHost.Excel, "hello there").Count,
+            "skills: unrelated request selects nothing");
+        Check(!SkillSelector.Select(packs, SkillHost.Excel, "summarize this")
+              .Any(p => p.Id == "excel-formulas"),
+            "skills: ascii trigger needs word boundary (sum != summarize)");
+        var byTask = SkillSelector.Select(packs, SkillHost.Excel, "do it", "build-database");
+        Check(byTask.Any(p => p.Id == "excel-database"),
+            "skills: task type selects without keywords");
+
+        // --- rendering: token cap, checks present, fa title ---
+        string section = SkillSelector.Render(faDb, true);
+        Check(section.Contains("excel-database") && section.Contains("Verify:"),
+            "skills: render has id and checks");
+        Check(section.Contains("ساخت دیتابیس"), "skills: render fa title when persian");
+        Check(section.Length <= SkillSelector.DefaultMaxChars,
+            "skills: render within default cap", section.Length.ToString());
+        string tiny = SkillSelector.Render(faDb, false, 400);
+        Check(tiny.Length <= 400 && tiny.Length > 0,
+            "skills: render hard-capped at 400", tiny.Length.ToString());
+        Eq("", SkillSelector.Render(new List<SkillPack>(), true),
+            "skills: empty selection renders empty");
+
+        // --- parser validation / malformed tolerance ---
+        string error;
+        Check(SkillPackParser.Parse("no frontmatter", "t", out error) == null
+              && error != null, "skills: malformed no-frontmatter skipped");
+        Check(SkillPackParser.Parse(SkillText("Bad Id!", "1.0.0", "excel", "x", "do"),
+              "t", out error) == null, "skills: malformed id skipped");
+        Check(SkillPackParser.Parse(SkillText("ok-id", "v1", "excel", "x", "do"),
+              "t", out error) == null, "skills: malformed version skipped");
+        Check(SkillPackParser.Parse(SkillText("ok-id", "1.0.0", "outlook", "x", "do"),
+              "t", out error) == null, "skills: malformed host skipped");
+        Check(SkillPackParser.Parse("---\nid: ok-id\nversion: 1.0.0\nhost: excel\n" +
+              "triggers: x\n---\n## Instructions\ndo it\n", "t", out error) == null,
+            "skills: missing Checks skipped");
+        var parsed = SkillPackParser.Parse(
+            SkillText("ok-id", "1.2.3", "word", "alpha, بتا", "do it"), "t", out error);
+        Check(parsed != null && parsed.Version == "1.2.3"
+              && parsed.Host == SkillHost.Word && parsed.Triggers.Length == 2
+              && parsed.Checks.Length == 2, "skills: valid pack parses fully");
+        Check(SkillPack.CompareVersions("1.10.0", "1.9.9") > 0
+              && SkillPack.CompareVersions("2.0.0", "2.0.0") == 0,
+            "skills: version compare numeric");
+
+        // --- override precedence: user > bundled, higher version in-source ---
+        var userOverride = new List<KeyValuePair<string, string>>
+        {
+            new KeyValuePair<string, string>("user/excel-database.md",
+                SkillText("excel-database", "0.1.0", "excel", "database",
+                    "USER OVERRIDE instructions")),
+            new KeyValuePair<string, string>("user/broken.md", "garbage"),
+            new KeyValuePair<string, string>("user/new.md",
+                SkillText("my-skill", "1.0.0", "any", "zebra", "zebra things"))
+        };
+        diagnostics = new List<string>();
+        var merged = SkillLoader.Merge(
+            SkillLoader.BundledTexts(typeof(Program).Assembly), userOverride, diagnostics);
+        Eq(6, merged.Count, "skills: user pack extends set");
+        Check(merged.First(p => p.Id == "excel-database")
+              .Instructions.Contains("USER OVERRIDE"),
+            "skills: user pack overrides bundled even at lower version");
+        Check(diagnostics.Any(d => d.Contains("malformed")),
+            "skills: malformed user pack logged, not fatal");
+        var dupes = SkillLoader.Merge(new[]
+        {
+            SkillText("dup", "1.0.0", "excel", "x", "old"),
+            SkillText("dup", "1.1.0", "excel", "x", "new"),
+            SkillText("dup", "1.0.5", "excel", "x", "older")
+        }, null);
+        Check(dupes.Count == 1 && dupes[0].Instructions == "new",
+            "skills: higher version wins within a source");
+
+        // --- user folder loading from disk ---
+        string dir = Path.Combine(Path.GetTempPath(),
+            "omnix-skills-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(dir, "folder-skill"));
+            File.WriteAllText(Path.Combine(dir, "folder-skill", "SKILL.md"),
+                SkillText("folder-skill", "1.0.0", "excel", "folder", "from folder"));
+            File.WriteAllText(Path.Combine(dir, "loose.md"),
+                SkillText("loose-skill", "1.0.0", "word", "loose", "from file"));
+            File.WriteAllText(Path.Combine(dir, "ignore.txt"), "not a skill");
+            var fromDisk = SkillLoader.Merge(null, SkillLoader.UserTexts(dir));
+            Eq(2, fromDisk.Count, "skills: user folder SKILL.md + loose .md load");
+            Eq(0, SkillLoader.UserTexts(Path.Combine(dir, "missing")).Count,
+                "skills: missing user folder is fine");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+
+        // --- facade used by the gateway ---
+        Skills.UsePacksForTesting(packs);
+        string prompt = Skills.SkillsPromptSection("Excel", "دیتابیس کلینیک بساز", true);
+        Check(prompt.Contains("excel-database")
+              && prompt.Length <= SkillSelector.DefaultMaxChars,
+            "skills: facade prompt section for fa clinic database");
+        Eq("", Skills.SkillsPromptSection("Excel", "hello", false),
+            "skills: facade empty when nothing matches");
+        Check(Skills.CatalogSummary(true).Contains("excel-database"),
+            "skills: catalog summary lists packs");
+        Skills.UsePacksForTesting(null);
+    }
+
+    private static void VisualTests()
+    {
+        // --- H2 capture triggers / bounds ---
+        Check(VisualLoop.Decide("build_database", true, false, 0, false, true, true).Capture,
+            "visual: database complete captures");
+        Eq(VisualCaptureTrigger.DatabaseComplete,
+            VisualLoop.Decide("build_database", true, false, 0, false, true, true).Trigger,
+            "visual: database trigger");
+        Eq(VisualCaptureTrigger.Failure,
+            VisualLoop.Decide("build_database", false, false, 0, false, true, true).Trigger,
+            "visual: database failure captures partial state");
+        Check(!VisualLoop.Decide("build_database", false, true, 0, false, true, true).Capture,
+            "visual: write-not-started never captures");
+        Check(!VisualLoop.Decide("create_data_table", true, false, 0, true, true, true).Capture,
+            "visual: stopped never captures");
+        Check(!VisualLoop.Decide("create_data_table", true, false, 0, false, false, true).Capture,
+            "visual: unknown vision never captures");
+        Check(!VisualLoop.Decide("create_data_table", true, false, 0, false, true, false).Capture,
+            "visual: privacy gate blocks capture");
+        Check(!VisualLoop.Decide("create_data_table", true, false,
+                VisualLoop.MaxCapturesPerRequest, false, true, true).Capture,
+            "visual: capture budget exhausted");
+        Check(!VisualLoop.Decide("write_to_cell", true, false, 0, false, true, true).Capture,
+            "visual: plain cell write does not capture");
+        Check(VisualLoop.Decide("insert_slide", true, false, 0, false, true, true).Capture,
+            "visual: insert_slide captures");
+        Check(VisualLoop.Decide("rewrite_selected_text", true, false, 0, false, true, true).Capture,
+            "visual: word rewrite captures page view");
+
+        // --- final-result capture at completion (I2) ---
+        Eq(VisualCaptureTrigger.FinalResult,
+            VisualLoop.Decide("verify_execution_plan", true, false, 0, false, true, true).Trigger,
+            "visual: passed verify captures finished result");
+        Eq(VisualCaptureTrigger.Failure,
+            VisualLoop.Decide("verify_execution_plan", false, false, 0, false, true, true).Trigger,
+            "visual: failed verify captures state to repair");
+        Check(VisualLoop.Decide("execute_office_capability", "chart.create",
+                true, false, 0, false, true, true).Capture,
+            "visual: chart.create captures");
+        Check(VisualLoop.Decide("execute_office_capability", "table.create",
+                true, false, 0, false, true, true).Capture,
+            "visual: table.create captures");
+        Check(!VisualLoop.Decide("execute_office_capability", "range.clear_contents",
+                true, false, 0, false, true, true).Capture,
+            "visual: non-layout capability does not capture");
+        Check(VisualLoop.IsCaptureSizeAcceptable(1024), "visual: small png accepted");
+        Check(!VisualLoop.IsCaptureSizeAcceptable(0), "visual: empty png rejected");
+        Check(!VisualLoop.IsCaptureSizeAcceptable(VisualLoop.MaxCapturePngBytes + 1),
+            "visual: oversized png dropped to structural");
+
+        // --- safe repair bounds (H2) ---
+        Check(VisualLoop.IsSafeVisualRepair("format_range",
+                new[] { "sheet", "address", "autofitColumns" }),
+            "visual: autofit repair is safe");
+        Check(VisualLoop.IsSafeVisualRepair("format_range",
+                new[] { "address", "wrapText", "horizontalAlignment" }),
+            "visual: wrap+align repair is safe");
+        Check(!VisualLoop.IsSafeVisualRepair("format_range",
+                new[] { "address", "autofitColumns", "fillColor" }),
+            "visual: fill makes repair unsafe");
+        Check(!VisualLoop.IsSafeVisualRepair("write_to_cell", new[] { "autofitColumns" }),
+            "visual: only format_range repairs");
+        Check(!VisualLoop.IsSafeVisualRepair("format_range", new[] { "address" }),
+            "visual: repair needs a fix key");
+        Check(VisualLoop.MayRepair(0, false, false), "visual: first repair allowed");
+        Check(!VisualLoop.MayRepair(VisualLoop.MaxVisualRepairsPerRequest, false, false),
+            "visual: repair budget exhausted");
+        Check(!VisualLoop.MayRepair(0, true, false), "visual: same fix never replayed");
+        Check(!VisualLoop.MayRepair(0, false, true), "visual: stopped repair blocked");
+        Eq(VisualFixKind.AutofitRows,
+            VisualLoop.FixKindOf(new[] { "address", "autofitRows" }), "visual: fix kind rows");
+
+        // --- pacing + target label (H2) ---
+        Eq(0, VisualLoop.EffectivePaceMs(1, false), "visual: instant pace is zero");
+        Eq(40, VisualLoop.EffectivePaceMs(300, false), "visual: fast pace 40ms");
+        Eq(800, VisualLoop.EffectivePaceMs(800, false), "visual: normal pace kept");
+        Eq(800, VisualLoop.EffectivePaceMs(1, true), "visual: teaching pace floor");
+        Eq("Sheet1!A1:F20", VisualLoop.TargetLabel("Sheet1", "A1:F20", null),
+            "visual: target label sheet range");
+        Eq("Slide 3", VisualLoop.TargetLabel(null, null, "3"), "visual: target label slide");
+        Eq("", VisualLoop.TargetLabel(null, null, "x"), "visual: target label empty");
+
+        // --- verdict prompt (H2 + checklist) ---
+        string enPrompt = VisualLoop.VerdictPrompt(false, VisualCaptureTrigger.FinalResult, 2);
+        Check(enPrompt.Contains("chart/table") && enPrompt.Contains("at most 2") &&
+              enPrompt.Contains("Never change data"), "visual: en verdict checklist bounded");
+        string faPrompt = VisualLoop.VerdictPrompt(true, VisualCaptureTrigger.FinalResult, 1);
+        Check(faPrompt.Contains("بررسی چشمی") && faPrompt.Contains("داده یا فرمول"),
+            "visual: fa verdict prompt");
+
+        // --- vision routing (I2) ---
+        Check(VisualLoop.RouteVision(VisionOverride.Auto, "zai", "glm-4.6v-flash", false, false).SupportsVision,
+            "vision: known zai vision model");
+        Eq("known_model", VisualLoop.RouteVision(VisionOverride.Auto, "zai", "glm-4.6v-flash", false, false).Source,
+            "vision: known model source");
+        Check(!VisualLoop.RouteVision(VisionOverride.Auto, "zai", "glm-4.7-flash", false, false).SupportsVision,
+            "vision: known text flash model gets no image");
+        Check(VisualLoop.RouteVision(VisionOverride.Auto, "qwen", "qwen2.5-vl-72b", false, false).SupportsVision,
+            "vision: qwen vl known");
+        Check(VisualLoop.RouteVision(VisionOverride.Auto, "custom", "gpt-4o-mini", false, false).SupportsVision,
+            "vision: custom gpt-4o known");
+        Check(!VisualLoop.RouteVision(VisionOverride.Auto, "groq", "openai/gpt-oss-120b", false, false).SupportsVision,
+            "vision: gpt-oss text only");
+        Check(!VisualLoop.RouteVision(VisionOverride.Auto, "kilo", "some-unknown-model", false, false).SupportsVision,
+            "vision: unknown model fail-safe no vision");
+        Eq("unknown_no_vision",
+            VisualLoop.RouteVision(VisionOverride.Auto, "kilo", "some-unknown-model", false, false).Source,
+            "vision: unknown source");
+        Check(VisualLoop.RouteVision(VisionOverride.Yes, "kilo", "some-unknown-model", false, false).SupportsVision,
+            "vision: override yes wins over unknown");
+        Check(!VisualLoop.RouteVision(VisionOverride.No, "gemini", "gemini-3.8-flash", true, false).SupportsVision,
+            "vision: override no wins over provider flag");
+        Check(VisualLoop.RouteVision(VisionOverride.Auto, "openrouter", "vendor/model-x", true, false).SupportsVision,
+            "vision: live catalog flag wins");
+        Check(!VisualLoop.RouteVision(VisionOverride.Auto, "cerebras", "gpt-oss-120b", false, true).SupportsVision,
+            "vision: provider no-vision respected");
+        Check(VisualLoop.RouteVision(VisionOverride.Auto, "groq", "meta-llama/llama-4-scout-17b", false, false).SupportsVision,
+            "vision: groq scout known");
+        Check(!VisualLoop.RouteVision(VisionOverride.Auto, "mistral", "scout", false, false).SupportsVision,
+            "vision: provider-scoped pattern does not leak");
+        Check(VisualLoop.KnownVisionTableDate.Length == 10, "vision: table is dated");
+
+        // --- structural fallback scoring (I2) ---
+        var clean = new VisualLoop.StructuralLayout();
+        clean.Columns.Add(new VisualLoop.LayoutColumn { WidthChars = 20, LongestContentChars = 12 });
+        clean.Columns.Add(new VisualLoop.LayoutColumn { WidthChars = 14, LongestContentChars = 10 });
+        var cleanReport = VisualLoop.StructuralCheck(clean, false);
+        Eq(100, cleanReport.Score, "structural: clean layout scores 100");
+        Check(cleanReport.Summary(false).Contains(
+                "Visual check was structural (model has no vision)"),
+            "structural: en summary states structural");
+        Check(cleanReport.Summary(true).Contains("بررسی ظاهری ساختاری بود (مدل تصویر نمی‌بیند)"),
+            "structural: fa summary states structural");
+
+        var bad = new VisualLoop.StructuralLayout();
+        bad.Columns.Add(new VisualLoop.LayoutColumn { WidthChars = 8, LongestContentChars = 30 });
+        bad.Columns.Add(new VisualLoop.LayoutColumn { WidthChars = 60, LongestContentChars = 5 });
+        bad.Columns.Add(new VisualLoop.LayoutColumn { WidthChars = 0, LongestContentChars = 120 });
+        bad.TitleChars = 60; bad.TitleMergedWidthChars = 30;
+        bad.RowHeightsPt.Add(8);
+        bad.HasChart = true; bad.ChartSeriesCount = 0;
+        bad.SlideWidthPt = 720; bad.SlideHeightPt = 405;
+        bad.Shapes.Add(new VisualLoop.LayoutShape { Left = 700, Top = 0, Width = 100, Height = 50, TextChars = 10 });
+        bad.Shapes.Add(new VisualLoop.LayoutShape { Left = 0, Top = 0, Width = 200, Height = 100, TextChars = 20 });
+        bad.Shapes.Add(new VisualLoop.LayoutShape { Left = 10, Top = 10, Width = 200, Height = 100, TextChars = 20 });
+        bad.TableColumns.Add(new VisualLoop.LayoutColumn { WidthChars = 6, LongestContentChars = 25 });
+        var badReport = VisualLoop.StructuralCheck(bad, false);
+        Check(badReport.Score < 60, "structural: bad layout scores low", badReport.Score.ToString());
+        Check(badReport.Issues.Any(i => i.Contains("too narrow")), "structural: narrow column flagged");
+        Check(badReport.Issues.Any(i => i.Contains("table column")), "structural: narrow table column flagged");
+        Check(badReport.Issues.Any(i => i.Contains("very long text")), "structural: very long text flagged");
+        Check(badReport.Issues.Any(i => i.Contains("Title")), "structural: title overflow flagged");
+        Check(badReport.Issues.Any(i => i.Contains("row height")), "structural: tiny row flagged");
+        Check(badReport.Issues.Any(i => i.Contains("no data series")), "structural: empty chart flagged");
+        Check(badReport.Issues.Any(i => i.Contains("beyond the slide")), "structural: shape out of bounds flagged");
+        Check(badReport.Issues.Any(i => i.Contains("overlap")), "structural: overlapping text shapes flagged");
+        var crowded = new VisualLoop.StructuralLayout { HasChart = true, ChartSeriesCount = 12 };
+        Check(VisualLoop.StructuralCheck(crowded, true).Issues.Any(i => i.Contains("نمودار")),
+            "structural: crowded chart flagged fa");
+        var wrapped = new VisualLoop.StructuralLayout();
+        wrapped.Columns.Add(new VisualLoop.LayoutColumn
+            { WidthChars = 10, LongestContentChars = 40, WrapText = true });
+        Eq(100, VisualLoop.StructuralCheck(wrapped, false).Score,
+            "structural: wrapped narrow column is fine");
+        Eq(100, VisualLoop.StructuralCheck(null, false).Score, "structural: null layout safe");
+        Check(VisualLoop.StructuralPrompt(false, 2).Contains("at most 2") &&
+              VisualLoop.StructuralPrompt(true, 2).Contains("ساختاری"),
+            "structural: prompt bounded fa/en");
+    }
+}

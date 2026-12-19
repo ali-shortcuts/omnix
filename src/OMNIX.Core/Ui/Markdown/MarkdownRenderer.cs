@@ -18,17 +18,60 @@ namespace OMNIX.Core.Ui.Markdown
     /// </summary>
     public static class MarkdownRenderer
     {
+        // Compact chat typography: 13px body in the bubble, ~1.35 line height so
+        // many lines fit in the pane. Headings stay bold/larger.
+        internal const double BodyLineHeight = 17.5;
+        private const double CodeFontSize = 11.5;
+        private const double CodeLineHeight = 15.0;
+        // Above this, regex Markdown could stall Office; render plain paragraphs.
+        private const int MaxMarkdownChars = 120000;
+
         [ThreadStatic] private static FlowDocument _renderDocument;
         private static readonly Regex InlineCode = new Regex("`([^`]+)`", RegexOptions.Compiled);
+        private static readonly Regex BoldItalic = new Regex(@"\*\*\*([^*]+)\*\*\*", RegexOptions.Compiled);
         private static readonly Regex Bold = new Regex(@"\*\*([^*]+)\*\*", RegexOptions.Compiled);
         private static readonly Regex Italic = new Regex(@"(?<!\*)\*([^*\n]+)\*(?!\*)", RegexOptions.Compiled);
+        private static readonly Regex UnderscoreItalic = new Regex(@"(?<![\w])_([^_\n]+)_(?![\w])", RegexOptions.Compiled);
+        private static readonly Regex Strike = new Regex(@"~~([^~\n]+)~~", RegexOptions.Compiled);
         private static readonly Regex Link = new Regex(@"\[([^\]]+)\]\(([^)]+)\)", RegexOptions.Compiled);
+
+        /// <summary>
+        /// Direction by majority script in the first chunk of text, so a Persian
+        /// answer that merely starts with an English term (or vice versa) still
+        /// aligns to its real language. Code blocks stay LTR islands regardless.
+        /// </summary>
+        public static FlowDirection DetectFlowDirection(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return FlowDirection.LeftToRight;
+            int rtl = 0, ltr = 0;
+            int limit = Math.Min(text.Length, 400);
+            for (int i = 0; i < limit; i++)
+            {
+                char c = text[i];
+                if (c >= '\u0600' && c <= '\u06FF') rtl++;
+                else if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) ltr++;
+            }
+            return rtl > ltr ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+        }
 
         public static void Render(FlowDocument doc, string markdown)
         {
             _renderDocument = doc;
             doc.Blocks.Clear();
             if (string.IsNullOrEmpty(markdown)) return;
+            if (markdown.Length > MaxMarkdownChars)
+            {
+                foreach (string chunk in markdown.Replace("\r\n", "\n").Split('\n'))
+                {
+                    if (chunk.Trim().Length == 0) continue;
+                    doc.Blocks.Add(new Paragraph(new Run(chunk))
+                    {
+                        Margin = new Thickness(0, 2, 0, 2),
+                        LineHeight = BodyLineHeight
+                    });
+                }
+                return;
+            }
 
             string[] lines = markdown.Replace("\r\n", "\n").Split('\n');
             int i = 0;
@@ -73,9 +116,10 @@ namespace OMNIX.Core.Ui.Markdown
                     int level = 0;
                     while (level < trimmed.Length && trimmed[level] == '#') level++;
                     var p = new Paragraph();
-                    p.FontSize = level <= 1 ? 16 : (level == 2 ? 14.5 : 13.5);
+                    p.FontSize = level <= 1 ? 15.5 : (level == 2 ? 14.5 : 13.5);
                     p.FontWeight = FontWeights.Bold;
-                    p.Margin = new Thickness(0, 8, 0, 4);
+                    p.LineHeight = p.FontSize * 1.3;
+                    p.Margin = new Thickness(0, 7, 0, 3);
                     AddInlineRuns(p, trimmed.Substring(level).Trim());
                     doc.Blocks.Add(p);
                     i++;
@@ -100,6 +144,7 @@ namespace OMNIX.Core.Ui.Markdown
                     {
                         Margin = new Thickness(10, 2, 0, 2),
                         Padding = new Thickness(6, 2, 0, 2),
+                        LineHeight = BodyLineHeight,
                         BorderBrush = TryFindBrush("B.Accent"),
                         BorderThickness = new Thickness(2, 0, 0, 0)
                     };
@@ -109,21 +154,36 @@ namespace OMNIX.Core.Ui.Markdown
                     continue;
                 }
 
+                // Bullet list, with nesting from leading indent (2 spaces per level).
                 if (trimmed.StartsWith("- ") || trimmed.StartsWith("* ") || trimmed.StartsWith("• "))
                 {
-                    var p = new Paragraph { Margin = new Thickness(12, 1, 0, 1) };
-                    p.Inlines.Add(new Run("•  ") { Foreground = TryFindBrush("B.Accent") });
-                    AddInlineRuns(p, trimmed.Substring(2));
+                    int indent = Math.Min(3, (line.Length - trimmed.Length) / 2);
+                    string item = trimmed.Substring(2);
+                    var p = new Paragraph
+                    {
+                        Margin = new Thickness(12 + indent * 14, 1, 0, 1),
+                        LineHeight = BodyLineHeight
+                    };
+                    string marker = "•  ";
+                    if (item.StartsWith("[ ] ")) { marker = "☐  "; item = item.Substring(4); }
+                    else if (item.StartsWith("[x] ") || item.StartsWith("[X] ")) { marker = "☑  "; item = item.Substring(4); }
+                    p.Inlines.Add(new Run(marker) { Foreground = TryFindBrush("B.Accent") });
+                    AddInlineRuns(p, item);
                     doc.Blocks.Add(p);
                     i++;
                     continue;
                 }
 
-                if (trimmed.Length > 2 && char.IsDigit(trimmed[0]) && trimmed[1] == '.' ||
-                    trimmed.Length > 3 && char.IsDigit(trimmed[0]) && char.IsDigit(trimmed[1]) && trimmed[2] == '.')
+                if ((trimmed.Length > 2 && char.IsDigit(trimmed[0]) && trimmed[1] == '.') ||
+                    (trimmed.Length > 3 && char.IsDigit(trimmed[0]) && char.IsDigit(trimmed[1]) && trimmed[2] == '.'))
                 {
+                    int indent = Math.Min(3, (line.Length - trimmed.Length) / 2);
                     int dot = trimmed.IndexOf('.');
-                    var p = new Paragraph { Margin = new Thickness(12, 1, 0, 1) };
+                    var p = new Paragraph
+                    {
+                        Margin = new Thickness(12 + indent * 14, 1, 0, 1),
+                        LineHeight = BodyLineHeight
+                    };
                     p.Inlines.Add(new Run(trimmed.Substring(0, dot + 1) + "  ") { Foreground = TryFindBrush("B.Accent") });
                     AddInlineRuns(p, trimmed.Substring(dot + 1).TrimStart());
                     doc.Blocks.Add(p);
@@ -155,7 +215,7 @@ namespace OMNIX.Core.Ui.Markdown
                     paraLines.Add(nx);
                     i++;
                 }
-                var bodyPara = new Paragraph { Margin = new Thickness(0, 2, 0, 2) };
+                var bodyPara = new Paragraph { Margin = new Thickness(0, 2, 0, 2), LineHeight = BodyLineHeight };
                 AddInlineRuns(bodyPara, string.Join(" ", paraLines));
                 doc.Blocks.Add(bodyPara);
             }
@@ -186,12 +246,9 @@ namespace OMNIX.Core.Ui.Markdown
             var headerRow = new TableRow { Background = TryFindBrush("B.Surface") };
             foreach (string h in header)
             {
-                var cell = new TableCell(new Paragraph(new Run(h.Trim())
-                {
-                    FontWeight = FontWeights.Bold,
-                    FontSize = 11
-                }))
-                { Padding = new Thickness(4) };
+                var hp = new Paragraph { Margin = new Thickness(0), LineHeight = 15, FontWeight = FontWeights.Bold, FontSize = 11.5 };
+                AddInlineRuns(hp, h.Trim());
+                var cell = new TableCell(hp) { Padding = new Thickness(4, 3, 4, 3) };
                 headerRow.Cells.Add(cell);
             }
             var rg = new TableRowGroup();
@@ -205,9 +262,11 @@ namespace OMNIX.Core.Ui.Markdown
                 for (int c = 0; c < cols; c++)
                 {
                     string val = c < row.Length ? row[c].Trim() : "";
-                    var cell = new TableCell(new Paragraph(new Run(val) { FontSize = 11 }))
+                    var cp = new Paragraph { Margin = new Thickness(0), LineHeight = 15, FontSize = 11.5 };
+                    AddInlineRuns(cp, val);
+                    var cell = new TableCell(cp)
                     {
-                        Padding = new Thickness(4),
+                        Padding = new Thickness(4, 3, 4, 3),
                         BorderBrush = TryFindBrush("B.Border"),
                         BorderThickness = new Thickness(0, 0, 0, 0.5)
                     };
@@ -242,21 +301,35 @@ namespace OMNIX.Core.Ui.Markdown
 
         private static Block BuildCodeBlock(string code, string lang)
         {
-            var table = new Table { CellSpacing = 0, Margin = new Thickness(0, 4, 0, 6) };
+            // Code/formulas are always an LTR island, even inside a Persian (RTL) answer.
+            var table = new Table
+            {
+                CellSpacing = 0,
+                Margin = new Thickness(0, 4, 0, 6),
+                FlowDirection = FlowDirection.LeftToRight
+            };
             AddColumns(table, 1);
             var row = new TableRow();
-            var cell = new TableCell { Padding = new Thickness(6), Background = TryFindBrush("B.CodeBackground") };
+            var cell = new TableCell { Padding = new Thickness(6, 5, 6, 5), Background = TryFindBrush("B.CodeBackground") };
 
             bool isExcel = string.Equals(lang, "excel", StringComparison.OrdinalIgnoreCase) ||
                            string.Equals(lang, "formula", StringComparison.OrdinalIgnoreCase);
-            var para = new Paragraph { Margin = new Thickness(0) };
+            var para = new Paragraph
+            {
+                Margin = new Thickness(0),
+                FontSize = CodeFontSize,
+                LineHeight = CodeLineHeight,
+                FlowDirection = FlowDirection.LeftToRight,
+                TextAlignment = TextAlignment.Left
+            };
 
             if (string.IsNullOrEmpty(lang))
             {
                 para.Inlines.Add(new Run(code)
                 {
                     FontFamily = new FontFamily("Consolas, Courier New"),
-                    FontSize = 11
+                    FontSize = CodeFontSize,
+                    FlowDirection = FlowDirection.LeftToRight
                 });
             }
             else
@@ -278,9 +351,15 @@ namespace OMNIX.Core.Ui.Markdown
 
             CollectMatches(matches, InlineCode.Matches(text), InlineMatchType.Code);
             CollectMatches(matches, Link.Matches(text), InlineMatchType.Link);
+            CollectMatches(matches, BoldItalic.Matches(text), InlineMatchType.BoldItalic);
             CollectMatches(matches, Bold.Matches(text), InlineMatchType.Bold);
+            CollectMatches(matches, Strike.Matches(text), InlineMatchType.Strike);
             CollectMatches(matches, Italic.Matches(text), InlineMatchType.Italic);
-            matches.Sort((a, b) => a.Index.CompareTo(b.Index));
+            CollectMatches(matches, UnderscoreItalic.Matches(text), InlineMatchType.Italic);
+            // Earliest first; at the same start the longest (***x*** over **x**) wins.
+            matches.Sort((a, b) => a.Index != b.Index
+                ? a.Index.CompareTo(b.Index)
+                : b.Length.CompareTo(a.Length));
 
             // resolve overlaps (keep earliest, drop nested)
             var accepted = new List<MatchToken>();
@@ -306,13 +385,20 @@ namespace OMNIX.Core.Ui.Markdown
                         p.Inlines.Add(new Run(Strip(inner, 1))
                         {
                             FontFamily = new FontFamily("Consolas, Courier New"),
-                            FontSize = 11,
+                            FontSize = CodeFontSize,
+                            FlowDirection = FlowDirection.LeftToRight,
                             Background = TryFindBrush("B.CodeBackground"),
                             Foreground = TryFindBrush("B.CodeKeyword")
                         });
                         break;
+                    case InlineMatchType.BoldItalic:
+                        p.Inlines.Add(new Run(Strip(inner, 3)) { FontWeight = FontWeights.Bold, FontStyle = FontStyles.Italic });
+                        break;
                     case InlineMatchType.Bold:
                         p.Inlines.Add(new Run(Strip(inner, 2)) { FontWeight = FontWeights.Bold });
+                        break;
+                    case InlineMatchType.Strike:
+                        p.Inlines.Add(new Run(Strip(inner, 2)) { TextDecorations = TextDecorations.Strikethrough });
                         break;
                     case InlineMatchType.Italic:
                         p.Inlines.Add(new Run(Strip(inner, 1)) { FontStyle = FontStyles.Italic });
@@ -363,7 +449,7 @@ namespace OMNIX.Core.Ui.Markdown
             return key.Contains("Border") ? Brushes.LightGray : Brushes.Black;
         }
 
-        private enum InlineMatchType { Code, Bold, Italic, Link }
+        private enum InlineMatchType { Code, Bold, BoldItalic, Italic, Strike, Link }
 
         private sealed class MatchToken
         {

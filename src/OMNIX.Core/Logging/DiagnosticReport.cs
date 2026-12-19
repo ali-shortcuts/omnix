@@ -98,7 +98,7 @@ namespace OMNIX.Core.Logging
             if(trace!="no-trace" && (trace==null || !Regex.IsMatch(trace,"\\A[0-9a-f]{16}\\z"))) return null;
             var e=new JObject();e["traceId"]=trace;e["event"]=raw["event"].DeepClone();
             if(raw["provider"]!=null && raw["provider"].Type==JTokenType.String &&
-                new[]{"custom","agentrouter","sambanova","nvidia","siliconflow","cloudflare","gemini","groq","openrouter","mistral","huggingface","cerebras","ollama","lmstudio"}.Contains((string)raw["provider"])) e["provider"]=raw["provider"].DeepClone();
+                new[]{"custom","agentrouter","kilo","zai","cohere","qwen","sambanova","nvidia","siliconflow","cloudflare","gemini","groq","openrouter","mistral","huggingface","cerebras","ollama","lmstudio"}.Contains((string)raw["provider"])) e["provider"]=raw["provider"].DeepClone();
             DateTime stamp;
             if(raw["tsUtc"]!=null && raw["tsUtc"].Type==JTokenType.String && DateTime.TryParse((string)raw["tsUtc"],CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind,out stamp)) e["tsUtc"]=stamp.ToUniversalTime().ToString("o");
             foreach(string key in new[]{"elapsedMs","thread","processId"})

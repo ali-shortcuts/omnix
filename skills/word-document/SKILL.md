@@ -1,0 +1,29 @@
+---
+name: word-document
+id: word-document
+description: Write or restructure a Word document such as a letter, report, contract or meeting notes. Use for document drafting and formatting in Word.
+version: 1.0.0
+host: word
+title_en: Word documents
+title_fa: اسناد ورد
+triggers: letter, نامه, report, گزارش, contract, قرارداد, document, سند, meeting notes, صورت جلسه, write, بنویس
+task_types: write-document, format-document
+language: fa,en
+priority: 20
+---
+## Instructions
+1. Inspect the document structure first; edit in place and preserve existing styles unless asked to rebuild.
+2. Use real styles (Title, Heading 1/2, Normal), never fake headings with bold enlarged body text.
+3. Persian text is right-to-left with right alignment; keep embedded numbers, dates and Latin names in logical order.
+4. One idea per paragraph; headings short; lists only where items are truly parallel.
+5. Never invent names, dates, amounts or facts the user did not give; leave a clear placeholder and say so.
+6. Dates for Afghan official documents: Jalali (e.g. 1403/07/15) unless the user asks Gregorian.
+## Checks
+- Title and headings use heading styles and appear in the navigation outline.
+- No placeholder text remains unreported; every bracketed gap is listed in the reply.
+- RTL paragraphs align right and punctuation sits at the correct end.
+- Names, amounts and dates match the user's input exactly.
+- Document reads in order top to bottom with no duplicated or missing section.
+## Examples
+- «یک نامه رسمی برای مکتب بنویس» -> title, date (Jalali), greeting, 2-3 short paragraphs, closing, signature placeholder.
+- Meeting notes -> heading with date, attendees, decisions list, action items with owners.

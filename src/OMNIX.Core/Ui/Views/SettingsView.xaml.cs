@@ -51,7 +51,11 @@ namespace OMNIX.Core.Ui
             "cloud.cerebras.ai",
             "ollama.com",
             "docs.ollama.com",
-            "lmstudio.ai", "cloud.sambanova.ai", "docs.sambanova.ai", "build.nvidia.com", "docs.api.nvidia.com"
+            "lmstudio.ai", "cloud.sambanova.ai", "docs.sambanova.ai", "build.nvidia.com", "docs.api.nvidia.com",
+            "kilo.ai",
+            "z.ai", "docs.z.ai",
+            "dashboard.cohere.com", "docs.cohere.com",
+            "modelstudio.console.alibabacloud.com", "www.alibabacloud.com"
         };
 
         public SettingsView()
@@ -115,6 +119,8 @@ namespace OMNIX.Core.Ui
                 VisibleStepsCheck.IsChecked = settings.ExecutionStepDelayMs > 0;
                 TeachingModeCheck.IsChecked = settings.ExecutionTeachingMode;
                 TeachingModeCheck.Content = settings.UiLanguage == "fa" ? "حالت آموزشی" : "Teaching mode";
+                VisionCombo.SelectedIndex = (int)settings.VisionOverride;
+                LanguageCombo.SelectedIndex = settings.UiLanguage == "fa" ? 1 : 0;
                 StepDelaySlider.Value = settings.ExecutionStepDelayMs > 0 ? settings.ExecutionStepDelayMs : 350;
                 BusinessLocaleBox.Text = settings.BusinessLocale ?? "Afghanistan; Dari; currency AFN";
                 ModelCombo.ItemsSource = new[] { "Custom Model" };
@@ -136,7 +142,7 @@ namespace OMNIX.Core.Ui
                 var cp = settings.EndpointConfig(_displayedProviderId);
                 CustomNameBox.Text = cp != null ? cp.Name : "";
                 CustomBaseUrlBox.Text = cp != null ? cp.BaseUrl : "";
-                CustomApiTypeCombo.SelectedIndex = cp != null && cp.ApiType == "Anthropic" ? 1 : 0;
+                CustomApiTypeCombo.SelectedIndex = cp != null && cp.ApiType == "Anthropic" ? 1 : cp != null && cp.ApiType == "Gemini" ? 2 : 0;
 
                 PrivacyLocalOnly.IsChecked = settings.Privacy == PrivacyMode.LocalOnly;
                 PrivacyCloudAllowed.IsChecked = settings.Privacy == PrivacyMode.CloudAllowed;
@@ -178,10 +184,26 @@ namespace OMNIX.Core.Ui
             CustomProviderSection.Visibility = (info.Id == "custom" || info.Id == "agentrouter") ? Visibility.Visible : Visibility.Collapsed;
             LocalProviderSection.Visibility = info.Id == "ollama" || info.Id == "lmstudio" ? Visibility.Visible : Visibility.Collapsed;
             bool needsKey = info.RequiresApiKey;
-            bool hasKey = needsKey && SettingsManager.Instance.HasApiKey(info.Id);
+            bool isLocal = info.Id == "ollama" || info.Id == "lmstudio";
+            // Keyless cloud presets (Kilo): the key box stays visible but optional —
+            // free models work with no key, a saved key only unlocks paid models.
+            // Nothing in save/test/load/verify blocks on an empty key for them
+            // (SaveDisplayedProviderFields stores a key only when one was typed).
+            bool optionalKey = !needsKey && !isLocal;
+            bool showKeyBox = needsKey || optionalKey;
+            bool hasKey = showKeyBox && SettingsManager.Instance.HasApiKey(info.Id);
 
-            ApiKeyLabel.Visibility = needsKey ? Visibility.Visible : Visibility.Collapsed;
-            ApiKeyBox.Visibility = needsKey ? Visibility.Visible : Visibility.Collapsed;
+            ApiKeyLabel.Visibility = showKeyBox ? Visibility.Visible : Visibility.Collapsed;
+            ApiKeyBox.Visibility = showKeyBox ? Visibility.Visible : Visibility.Collapsed;
+            if (optionalKey)
+            {
+                bool fa = SettingsManager.Instance.Settings.UiLanguage == "fa";
+                ApiKeyLabel.Text = fa ? "کلید API (اختیاری)" : "API key (optional)";
+            }
+            else
+            {
+                ApiKeyLabel.SetResourceReference(TextBlock.TextProperty, "S.Settings.ApiKey");
+            }
 
             if (needsKey)
             {
@@ -190,11 +212,12 @@ namespace OMNIX.Core.Ui
             }
             else
             {
-                KeyStateText.SetResourceReference(TextBlock.TextProperty, "S.Settings.NoApiKeyRequired");
+                KeyStateText.SetResourceReference(TextBlock.TextProperty,
+                    hasKey ? "S.Settings.ApiKeyStored" : "S.Settings.NoApiKeyRequired");
                 KeyStateText.Visibility = Visibility.Visible;
             }
 
-            GetApiKeyButton.Visibility = needsKey && !string.IsNullOrWhiteSpace(info.ApiKeyUrl)
+            GetApiKeyButton.Visibility = showKeyBox && !string.IsNullOrWhiteSpace(info.ApiKeyUrl)
                 ? Visibility.Visible : Visibility.Collapsed;
             ProviderDocsButton.Visibility = !string.IsNullOrWhiteSpace(info.DocumentationUrl)
                 ? Visibility.Visible : Visibility.Collapsed;
@@ -254,7 +277,7 @@ namespace OMNIX.Core.Ui
             if (endpoint != null) {
                 CustomNameBox.Text = endpoint.Name;
                 CustomBaseUrlBox.Text = endpoint.BaseUrl;
-                CustomApiTypeCombo.SelectedIndex = endpoint.ApiType == "Anthropic" ? 1 : 0;
+                CustomApiTypeCombo.SelectedIndex = endpoint.ApiType == "Anthropic" ? 1 : endpoint.ApiType == "Gemini" ? 2 : 0;
             }
             settings.SelectedProviderId = info.Id;
             string model;
@@ -729,6 +752,21 @@ namespace OMNIX.Core.Ui
             ProbeButton.IsEnabled = true;
         }
 
+        private void OnLanguageChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_loading) return;
+            var item = LanguageCombo.SelectedItem as ComboBoxItem;
+            if (item == null) return;
+            string lang = item.Tag as string ?? "en";
+            var settings = SettingsManager.Instance.Settings;
+            settings.UiLanguage = lang;
+            SettingsManager.Instance.Save();
+            TeachingModeCheck.Content = lang == "fa" ? "حالت آموزشی" : "Teaching mode";
+            var info = ProviderCombo.SelectedItem as ProviderInfo;
+            if (info != null) UpdateProviderUi(info); // optional-key label follows language
+            if (_controller != null) _controller.ApplyLanguage(lang);
+        }
+
         private void OnThemeChanged(object sender, SelectionChangedEventArgs e)
         {
             if (_loading) return;
@@ -785,7 +823,7 @@ namespace OMNIX.Core.Ui
             var customConfig = settings.EndpointConfig(_displayedProviderId);
             if (customConfig != null && (_displayedProviderId == "custom" || _displayedProviderId == "agentrouter"))
             {
-                string apiType = CustomApiTypeCombo.SelectedIndex == 1 ? "Anthropic" : "OpenAI";
+                string apiType = CustomApiTypeCombo.SelectedIndex == 1 ? "Anthropic" : CustomApiTypeCombo.SelectedIndex == 2 ? "Gemini" : "OpenAI";
                 if (!string.Equals(customConfig.ApiType, apiType, StringComparison.Ordinal) ||
                     !string.IsNullOrWhiteSpace(ApiKeyBox.Password) || !string.Equals(customConfig.BaseUrl, CustomBaseUrlBox.Text.Trim(), StringComparison.Ordinal) ||
                     (!string.Equals(customConfig.Model, EffectiveModelId, StringComparison.Ordinal)))
@@ -815,6 +853,11 @@ namespace OMNIX.Core.Ui
             settings.ConfirmEveryWrite = ConfirmWritesCheck.IsChecked == true;
             settings.ExecutionStepDelayMs = VisibleStepsCheck.IsChecked == true ? (int)StepDelaySlider.Value : 0;
             settings.ExecutionTeachingMode = TeachingModeCheck.IsChecked == true;
+            settings.VisionOverride = VisionCombo.SelectedIndex == 1
+                ? Tools.VisionOverride.Yes
+                : VisionCombo.SelectedIndex == 2
+                    ? Tools.VisionOverride.No
+                    : Tools.VisionOverride.Auto;
             if (settings.ExecutionTeachingMode) settings.ExecutionStepDelayMs = Math.Max(800, settings.ExecutionStepDelayMs);
             settings.BusinessLocale = BusinessLocaleBox.Text.Trim();
             settings.PreferLocalWhenAvailable = PreferLocalCheck.IsChecked == true;

@@ -1,0 +1,40 @@
+# OMNIX skills
+
+Native skill packs for the OMNIX agent. Each skill is one folder with a
+`SKILL.md`: frontmatter metadata, then `## Instructions`, `## Checks` and
+`## Examples`. The format follows the open Agent Skills convention
+(folder + `SKILL.md`, `name`/`description` frontmatter, progressive
+disclosure) with OMNIX fields added (`host`, `triggers`, `task_types`,
+`title_fa`, `priority`); see `docs/SKILLS-RESEARCH.md`.
+
+Bundled packs are embedded into OMNIX.Core at build time (csproj
+`EmbeddedResource`, logical name `OMNIX.Skills.<id>.md`, same pattern as
+`Agent/Playbooks`). At runtime only the 1-2 skills matching the host and
+request are injected into the prompt, capped in length — the rest cost
+nothing.
+
+## Bundled skills
+
+| id | host | use |
+|---|---|---|
+| excel-database | excel | multi-sheet record systems via build_database |
+| excel-formulas | excel | formulas, totals, lookups, explanations |
+| word-document | word | letters, reports, contracts, notes |
+| powerpoint-deck | powerpoint | slides and briefings |
+| afghan-business | any | AFN, Jalali, gold, shop/invoice/stock defaults |
+
+## Adding or overriding a skill (user)
+
+Drop a pack into `%AppData%\OMNIX\skills\`, either as
+`<id>\SKILL.md` or as a single `<anything>.md` file. A user pack with the
+same `id` as a bundled one replaces it; a new `id` extends the set.
+Malformed packs are skipped and logged, never crash Office. Restart
+Office (or the add-in) to reload.
+
+Rules for a valid pack: kebab-case `id` (<=64 chars), `version` as
+`major.minor.patch`, `host` one of `excel|word|powerpoint|any`,
+non-empty `triggers`, and non-empty Instructions and Checks sections.
+Instructions are written for the model in English; `title_fa`/`title_en`
+are the user-facing labels. Keep instructions short and checks concrete:
+checks are the acceptance criteria the agent verifies before reporting
+done.

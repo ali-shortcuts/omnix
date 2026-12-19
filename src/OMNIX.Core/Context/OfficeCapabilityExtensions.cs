@@ -138,6 +138,7 @@ namespace OMNIX.Core.Context
             Add(x,HostType.PowerPoint,"shape.visible","Shapes","Show/hide a shape.","slide,shape,visible=true|false");
             Add(x,HostType.PowerPoint,"shape.flip_horizontal","Shapes","Flip shape horizontally.","slide,shape");
             Add(x,HostType.PowerPoint,"shape.flip_vertical","Shapes","Flip shape vertically.","slide,shape");
+            x.AddRange(OfficeCapabilityMedia.Descriptors());
             return x;
         }
 
@@ -253,7 +254,7 @@ namespace OMNIX.Core.Context
                     var ws=sheet();var formula=ws.Range[CapabilityArgs.S(a,"formulaCell","")];var changing=ws.Range[CapabilityArgs.S(a,"changingCell","")];
                     if(!Convert.ToBoolean(formula.HasFormula))throw new InvalidOperationException("formulaCell must contain a formula.");
                     formula.GoalSeek(CapabilityArgs.D(a,"goal",0,-1e15,1e15),changing);return true; }
-                default: return false;
+                default: return OfficeCapabilityMedia.TryApplyExcel(app,id,a);
             }
         }
 
@@ -321,7 +322,7 @@ namespace OMNIX.Core.Context
                 case "page.size": {var p=sel.Sections[1].PageSetup;p.PageWidth=(float)CapabilityArgs.D(a,"width",612,100,2000);p.PageHeight=(float)CapabilityArgs.D(a,"height",792,100,3000);return true;}
                 case "caption.insert": { string label=CapabilityArgs.S(a,"label","Figure");sel.InsertCaption(label,CapabilityArgs.S(a,"title",""),Type.Missing,Word.WdCaptionPosition.wdCaptionPositionBelow);return true; }
                 case "textbox.add": { var sh=doc.Shapes.AddTextbox(Office.MsoTextOrientation.msoTextOrientationHorizontal,(float)CapabilityArgs.D(a,"left",50,0,5000),(float)CapabilityArgs.D(a,"top",50,0,5000),(float)CapabilityArgs.D(a,"width",250,1,5000),(float)CapabilityArgs.D(a,"height",80,1,5000),sel.Range);sh.TextFrame.TextRange.Text=CapabilityArgs.S(a,"text","");return true; }
-                default:return false;
+                default:return OfficeCapabilityMedia.TryApplyWord(app,id,a);
             }
         }
 
@@ -370,7 +371,7 @@ namespace OMNIX.Core.Context
                 case "shape.visible": shape().Visible=CapabilityArgs.B(a,"visible",true)?Office.MsoTriState.msoTrue:Office.MsoTriState.msoFalse;return true;
                 case "shape.flip_horizontal": shape().Flip(Office.MsoFlipCmd.msoFlipHorizontal);return true;
                 case "shape.flip_vertical": shape().Flip(Office.MsoFlipCmd.msoFlipVertical);return true;
-                default:return false;
+                default:return OfficeCapabilityMedia.TryApplyPowerPoint(app,id,a);
             }
         }
     }

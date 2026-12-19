@@ -221,7 +221,8 @@ namespace OMNIX.Core.Context
             if(!OfficeCapabilityRegistry.Exists(HostType.Excel,id)) throw new ArgumentException("Unsupported Excel capability: "+id);
             var wb=app.ActiveWorkbook; if(wb==null) throw new InvalidOperationException("No active workbook.");
             string target=CapabilityArgs.S(a,"sheet", app.ActiveSheet is Excel.Worksheet ? ((Excel.Worksheet)app.ActiveSheet).Name : "");
-            return new WritePreview{ToolName=ToolNames.ExecuteOfficeCapability,Title="Excel capability — "+id,Before="Current workbook: "+wb.Name+(target.Length>0?"; target sheet: "+target:""),After="Execute "+id+" with validated Office Object Model arguments.",ArgumentsJson=json};
+            string detail=OfficeCapabilityMedia.DescribePreview(HostType.Excel,id,a);
+            return new WritePreview{ToolName=ToolNames.ExecuteOfficeCapability,Title="Excel capability — "+id,Before="Current workbook: "+wb.Name+(target.Length>0?"; target sheet: "+target:""),After=detail??"Execute "+id+" with validated Office Object Model arguments.",ArgumentsJson=json};
         }
 
         public static void Apply(Excel.Application app,string json)
@@ -307,6 +308,7 @@ namespace OMNIX.Core.Context
         {
             var root=CapabilityArgs.Obj(json); string id=CapabilityArgs.Capability(root);
             if(!OfficeCapabilityRegistry.Exists(HostType.Word,id)) throw new ArgumentException("Unsupported Word capability: "+id);
+            string detail=OfficeCapabilityMedia.DescribePreview(HostType.Word,id,CapabilityArgs.Args(root));
             var doc=app.ActiveDocument; if(doc==null) throw new InvalidOperationException("No active Word document.");
             if(id=="paragraph.write")
             {
@@ -316,7 +318,7 @@ namespace OMNIX.Core.Context
                     Before="Guarded paragraph target in "+doc.Name+"; inspected expectedBefore must match or the requested text must already exist.",
                     After=(string)args["role"]+": "+(text.Length>160?text.Substring(0,160)+"…":text), ArgumentsJson=json };
             }
-            return new WritePreview{ToolName=ToolNames.ExecuteOfficeCapability,Title="Word capability — "+id,Before="Document: "+doc.Name+"; selection="+app.Selection.Start+"-"+app.Selection.End,After="Execute "+id+" against the active document/selection.",ArgumentsJson=json};
+            return new WritePreview{ToolName=ToolNames.ExecuteOfficeCapability,Title="Word capability — "+id,Before="Document: "+doc.Name+"; selection="+app.Selection.Start+"-"+app.Selection.End,After=detail??"Execute "+id+" against the active document/selection.",ArgumentsJson=json};
         }
         public static void Apply(Word.Application app,string json)
         {
@@ -367,7 +369,8 @@ namespace OMNIX.Core.Context
             var root=CapabilityArgs.Obj(json); string id=CapabilityArgs.Capability(root);
             if(!OfficeCapabilityRegistry.Exists(HostType.PowerPoint,id)) throw new ArgumentException("Unsupported PowerPoint capability: "+id);
             var p=app.ActivePresentation; if(p==null) throw new InvalidOperationException("No active presentation.");
-            return new WritePreview{ToolName=ToolNames.ExecuteOfficeCapability,Title="PowerPoint capability — "+id,Before="Presentation: "+p.Name+"; slides="+p.Slides.Count,After="Execute "+id+" against the specified slide/shape.",ArgumentsJson=json};
+            string detail=OfficeCapabilityMedia.DescribePreview(HostType.PowerPoint,id,CapabilityArgs.Args(root));
+            return new WritePreview{ToolName=ToolNames.ExecuteOfficeCapability,Title="PowerPoint capability — "+id,Before="Presentation: "+p.Name+"; slides="+p.Slides.Count,After=detail??"Execute "+id+" against the specified slide/shape.",ArgumentsJson=json};
         }
         public static void Apply(Ppt.Application app,string json)
         {

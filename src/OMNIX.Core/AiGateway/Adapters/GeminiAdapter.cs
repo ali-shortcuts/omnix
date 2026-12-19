@@ -389,7 +389,7 @@ namespace OMNIX.Core.AiGateway.Adapters
             }
         }
 
-        public bool SupportsVisionNow() { return true; }
+        public bool SupportsVisionNow() { return VisionCapability.Effective(Info.Id, Model, true, false); }
 
         private static async Task<string> ReadBodyBoundedAsync(HttpContent content, int maxBytes, CancellationToken ct)
         {

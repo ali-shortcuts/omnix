@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Pure-logic tests for the database engine. Compiles the exact same source
+       files that ship in OMNIX.Core (net48) against net8.0, so spec validation,
+       the compiler, Jalali conversion and templates are proven on any OS.
+       Real Office behaviour still requires a Windows + Office machine. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>7.3</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>OMNIX.DatabaseTests</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\JalaliCalendar.cs" Link="Database\JalaliCalendar.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\AfghanReference.cs" Link="Database\AfghanReference.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\DatabaseSpec.cs" Link="Database\DatabaseSpec.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\DatabaseCompiler.cs" Link="Database\DatabaseCompiler.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\DesignSystem.cs" Link="Database\DesignSystem.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\DatabaseTemplates.cs" Link="Database\DatabaseTemplates.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\RecipeMemory.cs" Link="Database\RecipeMemory.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\KnowledgePack.cs" Link="Database\KnowledgePack.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Logging\LogRedactor.cs" Link="Logging\LogRedactor.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Diagnostics\EnvironmentInfo.cs" Link="Diagnostics\EnvironmentInfo.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Localization\BidiText.cs" Link="Localization\BidiText.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\FormulaCatalog.cs" Link="Database\FormulaCatalog.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\FormulaCatalogue.cs" Link="Database\FormulaCatalogue.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\CellCitation.cs" Link="Database\CellCitation.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\FormulaExplainer.cs" Link="Database\FormulaExplainer.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\BuildPreviewDiff.cs" Link="Database\BuildPreviewDiff.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\AfghanIntent.cs" Link="Database\AfghanIntent.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\AfghanTemplates.cs" Link="Database\AfghanTemplates.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\QuickActions.cs" Link="Agent\QuickActions.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Http\ProviderProtocol.cs" Link="Http\ProviderProtocol.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\ProviderPresets.cs" Link="AiGateway\ProviderPresets.cs" />
+    <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_school.json" LogicalName="OMNIX.Agent.db_school.json" />
+    <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_clinic.json" LogicalName="OMNIX.Agent.db_clinic.json" />
+    <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_attendance_payroll.json" LogicalName="OMNIX.Agent.db_attendance_payroll.json" />
+    <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_shop.json" LogicalName="OMNIX.Agent.db_shop.json" />
+    <Compile Include="..\..\src\OMNIX.Core\Tools\VisualLoop.cs" Link="Tools\VisualLoop.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Tools\Tools.cs" Link="Tools\Tools.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\SkillsPack.cs" Link="Agent\SkillsPack.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\SkillsSelector.cs" Link="Agent\SkillsSelector.cs" />
+    <EmbeddedResource Include="..\..\skills\excel-database\SKILL.md" LogicalName="OMNIX.Skills.excel-database.md" />
+    <EmbeddedResource Include="..\..\skills\excel-formulas\SKILL.md" LogicalName="OMNIX.Skills.excel-formulas.md" />
+    <EmbeddedResource Include="..\..\skills\word-document\SKILL.md" LogicalName="OMNIX.Skills.word-document.md" />
+    <EmbeddedResource Include="..\..\skills\powerpoint-deck\SKILL.md" LogicalName="OMNIX.Skills.powerpoint-deck.md" />
+    <EmbeddedResource Include="..\..\skills\afghan-business\SKILL.md" LogicalName="OMNIX.Skills.afghan-business.md" />
+  </ItemGroup>
+</Project>

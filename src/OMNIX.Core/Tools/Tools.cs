@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -14,6 +15,10 @@ namespace OMNIX.Core.Tools
     public static class ToolNames
     {
         public const string GetOfficeTemplate = "get_office_template";
+        // Read-only skill loader: the model MUST tool-call this before any
+        // gated build (see SkillGate). Returns the matching skill slice
+        // (checklist + Dari lexicon + worked examples), token-bounded.
+        public const string LoadSkill = "load_skill";
         public const string SubmitExecutionPlan = "submit_execution_plan";
         public const string VerifyExecutionPlan = "verify_execution_plan";
         // read-only
@@ -40,17 +45,18 @@ namespace OMNIX.Core.Tools
         public const string HighlightRange = "highlight_range";
         public const string FormatRange = "format_range";
         public const string ExecuteOfficeCapability = "execute_office_capability";
+        public const string BuildDatabase = "build_database";
 
         private static readonly HashSet<string> Whitelist = new HashSet<string>(StringComparer.Ordinal)
         {
-            GetOfficeTemplate, SubmitExecutionPlan, VerifyExecutionPlan, ReadOfficeAccess, SearchConversation, SearchOfficeReference, ReadDocumentMap, ReadDocumentSection, ReadSelection, ReadDocument, ReadPresentation,
+            GetOfficeTemplate, LoadSkill, SubmitExecutionPlan, VerifyExecutionPlan, ReadOfficeAccess, SearchConversation, SearchOfficeReference, ReadDocumentMap, ReadDocumentSection, ReadSelection, ReadDocument, ReadPresentation,
             CaptureChartAsImage, CaptureSlideAsImage, CaptureCurrentViewAsImage, ListOfficeCapabilities,
-            CreateDataTable, WriteToCell, InsertFormula, RewriteSelectedText, InsertSlide, AddSpeakerNotes, HighlightRange, FormatRange, ExecuteOfficeCapability
+            CreateDataTable, WriteToCell, InsertFormula, RewriteSelectedText, InsertSlide, AddSpeakerNotes, HighlightRange, FormatRange, ExecuteOfficeCapability, BuildDatabase
         };
 
         private static readonly HashSet<string> WriteTools = new HashSet<string>(StringComparer.Ordinal)
         {
-            CreateDataTable, WriteToCell, InsertFormula, RewriteSelectedText, InsertSlide, AddSpeakerNotes, HighlightRange, FormatRange, ExecuteOfficeCapability
+            CreateDataTable, WriteToCell, InsertFormula, RewriteSelectedText, InsertSlide, AddSpeakerNotes, HighlightRange, FormatRange, ExecuteOfficeCapability, BuildDatabase
         };
 
         public static bool IsWhitelisted(string name) { return !string.IsNullOrEmpty(name) && Whitelist.Contains(name); }
@@ -88,6 +94,490 @@ namespace OMNIX.Core.Tools
         }
     }
 
+    /// <summary>What a gated build tool needs loaded before it may run.</summary>
+    public sealed class SkillRequirement
+    {
+        public string ToolName;
+        /// <summary>Skill named in the gate instruction / auto-loaded.</summary>
+        public string PreferredId;
+        /// <summary>Any one of these loaded skills satisfies the gate.</summary>
+        public string[] AcceptableIds;
+    }
+
+    public enum SkillGateDecision
+    {
+        Allow,
+        /// <summary>Recoverable: nothing built; call load_skill first.</summary>
+        RejectLoadFirst,
+        /// <summary>Bound reached: OMNIX auto-loaded the skill into this
+        /// result; nothing built yet, retry the build now.</summary>
+        AutoLoadAndRetry
+    }
+
+    /// <summary>
+    /// Per-request skill-gate state. The gateway resets it at request start;
+    /// load_skill (model-called or auto-loaded) marks skills here. Pure
+    /// logic, unit-tested without Office.
+    /// </summary>
+    public sealed class SkillGateState
+    {
+        private readonly HashSet<string> _loaded =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        public int Rejections { get; private set; }
+        public string[] LoadedIds { get { return _loaded.ToArray(); } }
+
+        public void Reset() { _loaded.Clear(); Rejections = 0; }
+
+        public void MarkLoaded(string skillId)
+        {
+            if (!string.IsNullOrWhiteSpace(skillId)) _loaded.Add(skillId.Trim());
+        }
+
+        public bool IsSatisfied(SkillRequirement requirement)
+        {
+            return requirement == null ||
+                   requirement.AcceptableIds.Any(id => _loaded.Contains(id));
+        }
+
+        /// <summary>First acceptable skill actually loaded (for diagnostics;
+        /// skill id/version only, never user data).</summary>
+        public string LoadedAcceptable(SkillRequirement requirement)
+        {
+            if (requirement == null) return null;
+            return requirement.AcceptableIds.FirstOrDefault(id => _loaded.Contains(id));
+        }
+
+        public SkillGateDecision Check(SkillRequirement requirement)
+        {
+            if (IsSatisfied(requirement)) return SkillGateDecision.Allow;
+            if (Rejections < SkillGate.MaxGateRejections)
+            {
+                Rejections++;
+                return SkillGateDecision.RejectLoadFirst;
+            }
+            // Bounded auto-recovery for weak models that ignore the
+            // instruction: load it for them (content rides in this tool
+            // result, so they still read it before building), then allow.
+            MarkLoaded(requirement.PreferredId);
+            return SkillGateDecision.AutoLoadAndRetry;
+        }
+    }
+
+    /// <summary>
+    /// Skill-via-tool-call enforcement. The model must invoke load_skill
+    /// (tool-calling section) and follow the skill's worked examples before
+    /// building; gated builder tools are blocked until the matching skill
+    /// is loaded in this request.
+    ///
+    /// Gated (builders): build_database, create_data_table, insert_slide,
+    /// document-scale rewrite_selected_text (&gt;400 chars), and builder
+    /// capabilities (table.add, chart.create/insert, pivot.create,
+    /// slide.add). Exempt (small edits, gating would only add a round):
+    /// write_to_cell, insert_formula, format_range, highlight_range,
+    /// add_speaker_notes, short rewrite_selected_text, all other
+    /// capabilities and every read tool.
+    ///
+    /// Fail-open only when no skill packs exist at all (broken install must
+    /// not brick builds); with packs present the gate is fail-closed but
+    /// recoverable and bounded (see SkillGateState.Check).
+    /// </summary>
+    public static class SkillGate
+    {
+        public const int MaxGateRejections = 2;
+        public const int LongRewriteChars = 400;
+        /// <summary>Same render cap as SkillSelector.DefaultMaxChars.</summary>
+        public const int MaxSliceChars = 2600;
+
+        private static readonly HashSet<string> BuilderCapabilities =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { "table.add", "chart.create", "chart.insert", "pivot.create", "slide.add" };
+
+        // build_database templates that are Afghan-domain businesses: they
+        // require afghan-business even if the request text was vague.
+        private static readonly HashSet<string> AfghanTemplates =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { "fuel_station", "gold_shop", "grocery", "pharmacy",
+              "mobile_shop", "restaurant", "shop" };
+
+        // Domain/alias -> skill id, ordered: specific domains before generic
+        // host words so "gold shop database" resolves to afghan-business.
+        private static readonly string[][] Aliases =
+        {
+            new[] { "تانگ", "طلا", "خوراکه", "دواخانه", "زرگری", "دکان", "قرض",
+                    "fuel", "petrol", "diesel", "gold", "grocery", "khoraka",
+                    "pharmacy", "mobile shop", "restaurant", "afghan",
+                    "fuel_station", "gold_shop" },
+            new[] { "formula", "فرمول" },
+            new[] { "powerpoint", "deck", "slide", "presentation", "سلاید", "ارائه" },
+            new[] { "word", "letter", "document", "contract", "نامه", "سند", "قرارداد" },
+            new[] { "database", "دیتابیس", "records", "school", "مکتب",
+                    "clinic", "کلینیک", "payroll", "معاش", "attendance", "حاضری",
+                    "excel", "table", "جدول" },
+        };
+        private static readonly string[] AliasSkillIds =
+        {
+            "afghan-business", "excel-formulas", "powerpoint-deck",
+            "word-document", "excel-database"
+        };
+
+        public static bool RequiresSkill(string toolName, string argumentsJson)
+        {
+            switch (toolName)
+            {
+                case ToolNames.BuildDatabase:
+                case ToolNames.CreateDataTable:
+                case ToolNames.InsertSlide:
+                    return true;
+                case ToolNames.RewriteSelectedText:
+                    return ArgumentText(argumentsJson, "text").Length > LongRewriteChars;
+                case ToolNames.ExecuteOfficeCapability:
+                    return BuilderCapabilities.Contains(
+                        ArgumentText(argumentsJson, "capability").Trim());
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>Requirement for a tool call, or null when exempt or no
+        /// packs are installed (fail-open, see class summary).</summary>
+        public static SkillRequirement RequirementFor(
+            IList<Agent.SkillPack> packs, Agent.SkillHost host,
+            string toolName, string argumentsJson, string requestText)
+        {
+            if (packs == null || packs.Count == 0) return null;
+            if (!RequiresSkill(toolName, argumentsJson)) return null;
+
+            string capability = ArgumentText(argumentsJson, "capability").Trim();
+            bool afghan = IsAfghanDomain(packs, host, requestText) ||
+                          AfghanTemplates.Contains(ArgumentText(argumentsJson, "template").Trim());
+
+            string preferred;
+            string[] acceptable;
+            if (toolName == ToolNames.InsertSlide || capability == "slide.add" ||
+                (capability == "table.add" && host == Agent.SkillHost.PowerPoint))
+            {
+                preferred = "powerpoint-deck";
+                acceptable = new[] { "powerpoint-deck" };
+            }
+            else if (toolName == ToolNames.RewriteSelectedText ||
+                     (capability == "table.add" && host == Agent.SkillHost.Word))
+            {
+                preferred = "word-document";
+                acceptable = new[] { "word-document" };
+            }
+            else if (afghan)
+            {
+                // Afghan domain build: the Dari lexicon/examples are the
+                // point; excel-database alone does not satisfy the gate.
+                preferred = "afghan-business";
+                acceptable = new[] { "afghan-business" };
+            }
+            else if (capability.StartsWith("chart.", StringComparison.OrdinalIgnoreCase) ||
+                     capability.StartsWith("pivot.", StringComparison.OrdinalIgnoreCase))
+            {
+                preferred = "excel-database";
+                acceptable = new[] { "excel-database", "excel-formulas", "afghan-business" };
+            }
+            else
+            {
+                preferred = "excel-database";
+                acceptable = new[] { "excel-database", "afghan-business" };
+            }
+
+            acceptable = acceptable
+                .Where(id => packs.Any(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase)))
+                .ToArray();
+            if (acceptable.Length == 0) return null;
+            if (!acceptable.Contains(preferred)) preferred = acceptable[0];
+            return new SkillRequirement
+            {
+                ToolName = toolName,
+                PreferredId = preferred,
+                AcceptableIds = acceptable
+            };
+        }
+
+        private static bool IsAfghanDomain(
+            IList<Agent.SkillPack> packs, Agent.SkillHost host, string requestText)
+        {
+            if (string.IsNullOrWhiteSpace(requestText)) return false;
+            if (!packs.Any(p => p.Id == "afghan-business")) return false;
+            return Agent.SkillSelector.ScoreAll(packs, host, requestText)
+                .Any(s => s.Pack.Id == "afghan-business");
+        }
+
+        /// <summary>Primary pack of a selection: in Excel an Afghan-domain
+        /// pack outranks the generic host pack (it carries the Dari
+        /// lexicon + build examples); elsewhere selector order wins.</summary>
+        public static Agent.SkillPack Primary(
+            IList<Agent.SkillPack> selected, Agent.SkillHost host)
+        {
+            if (selected == null || selected.Count == 0) return null;
+            if (host == Agent.SkillHost.Excel)
+            {
+                var afghan = selected.FirstOrDefault(p => p.Id == "afghan-business");
+                if (afghan != null) return afghan;
+            }
+            return selected[0];
+        }
+
+        /// <summary>
+        /// Resolves a load_skill argument: skill id ("afghan-business"),
+        /// domain term ("تانگ تیل", "fuel", "طلا فروشی") or empty (detect
+        /// from the request). Host-incompatible packs never resolve.
+        /// Returns null when nothing matches.
+        /// </summary>
+        public static Agent.SkillPack Resolve(
+            IList<Agent.SkillPack> packs, Agent.SkillHost host,
+            string query, string requestText)
+        {
+            if (packs == null || packs.Count == 0) return null;
+            var compatible = packs.Where(p =>
+                p.Host == Agent.SkillHost.Any || p.Host == host).ToList();
+            if (compatible.Count == 0) return null;
+
+            string q = (query ?? "").Trim();
+            if (q.Length == 0)
+                return Primary(Agent.SkillSelector.Select(packs, host, requestText), host);
+
+            string normalizedId = q.ToLowerInvariant().Replace('_', '-').Replace(' ', '-');
+            var byId = compatible.FirstOrDefault(p =>
+                string.Equals(p.Id, normalizedId, StringComparison.OrdinalIgnoreCase));
+            if (byId != null) return byId;
+
+            string lowered = q.ToLowerInvariant();
+            for (int i = 0; i < Aliases.Length; i++)
+            {
+                if (!Aliases[i].Any(a => lowered.Contains(a))) continue;
+                var aliased = compatible.FirstOrDefault(p => p.Id == AliasSkillIds[i]);
+                if (aliased != null) return aliased;
+            }
+
+            // Trigger / title / task-type match, longest trigger wins.
+            Agent.SkillPack best = null;
+            int bestScore = 0;
+            foreach (var pack in compatible)
+            {
+                int score = 0;
+                foreach (string trigger in pack.Triggers)
+                {
+                    if (Agent.SkillSelector.TriggerMatches(trigger, lowered) ||
+                        (lowered.Length >= 3 && trigger.ToLowerInvariant().Contains(lowered)))
+                        score = Math.Max(score, trigger.Length);
+                }
+                if (pack.TaskTypes.Any(t => string.Equals(t, q, StringComparison.OrdinalIgnoreCase)))
+                    score = Math.Max(score, 20);
+                if (score > bestScore) { bestScore = score; best = pack; }
+            }
+            if (best != null) return best;
+
+            return Primary(Agent.SkillSelector.Select(packs, host, q), host);
+        }
+
+        public static string CatalogText(IList<Agent.SkillPack> packs, Agent.SkillHost host)
+        {
+            if (packs == null) return "";
+            return string.Join(", ", packs
+                .Where(p => p.Host == Agent.SkillHost.Any || p.Host == host)
+                .Select(p => p.Id).ToArray());
+        }
+
+        public static string RejectionText(SkillRequirement requirement)
+        {
+            return "SKILL REQUIRED — nothing was built. Before " + requirement.ToolName +
+                   ", call load_skill {\"domain\":\"" + requirement.PreferredId +
+                   "\"} first, read its checklist and worked examples, then retry " +
+                   requirement.ToolName + " copying the matching example exactly " +
+                   "(headings, formulas, design, Dari terms). Do not invent structure. " +
+                   "/ اول مهارت را با load_skill بارگذاری کن و طبق مثال‌هایش بساز.";
+        }
+
+        public static string AutoLoadText(SkillRequirement requirement, string slice)
+        {
+            return "SKILL AUTO-LOADED — nothing was built yet. You tried " +
+                   requirement.ToolName + " without loading the skill, so OMNIX " +
+                   "loaded it for you:\n" + slice +
+                   "\nNow retry " + requirement.ToolName +
+                   " once, following the examples above exactly.";
+        }
+
+        /// <summary>
+        /// Token-bounded skill slice for load_skill: strict checklist,
+        /// Dari lexicon (inside the pack instructions), verify/forbidden
+        /// checks and worked examples — examples are reserved first and
+        /// never dropped for the cap (unlike the prompt-section render);
+        /// instruction lines are domain-sliced to fit. Result never
+        /// exceeds maxChars.
+        /// </summary>
+        public static string RenderSlice(
+            Agent.SkillPack pack, string query, bool persian,
+            int maxChars = MaxSliceChars)
+        {
+            if (pack == null) return "";
+            if (maxChars < 400) maxChars = 400;
+            var keywords = DomainKeywords(query);
+
+            string header = "SKILL LOADED [" + pack.Id + " v" + pack.Version +
+                            " — " + pack.Title(persian) +
+                            "] Follow this checklist and its examples EXACTLY; " +
+                            "do not invent headings, formulas, terms or design. " +
+                            "مهارت بارگذاری شد؛ دقیقاً طبق مثال‌ها بساز.";
+            string footer = "Next: call the build tool once, copying the matching " +
+                            "example's structure, formulas and design.";
+
+            var examples = pack.Examples
+                .OrderByDescending(e => KeywordHits(e, keywords))
+                .ToList();
+            var checks = pack.Checks.ToList();
+
+            // Reserve header + checks + examples + footer; instructions get
+            // whatever budget remains, domain-relevant lines first.
+            int reserved = header.Length + footer.Length + 60 +
+                           checks.Sum(c => c.Length + 3) +
+                           examples.Sum(e => e.Length + 3);
+            while (reserved > maxChars - 300 && examples.Count > 1)
+            {
+                // Drop the least domain-relevant example only as last resort.
+                reserved -= examples[examples.Count - 1].Length + 3;
+                examples.RemoveAt(examples.Count - 1);
+            }
+            int instructionBudget = Math.Max(0, maxChars - reserved);
+
+            var lines = pack.Instructions
+                .Split('\n').Select(l => l.Trim())
+                .Where(l => l.Length > 0).ToList();
+            var kept = new bool[lines.Count];
+            int used = 0;
+            foreach (int i in lines
+                         .Select((line, index) => index)
+                         .OrderByDescending(i => LineScore(lines[i], i, keywords))
+                         .ThenBy(i => i))
+            {
+                string line = lines[i];
+                if (used + line.Length + 1 <= instructionBudget)
+                {
+                    kept[i] = true;
+                    used += line.Length + 1;
+                }
+                else if (LineScore(line, i, keywords) >= 6 &&
+                         instructionBudget - used > 160 &&
+                         line.IndexOf("\"entities\"", StringComparison.Ordinal) < 0)
+                {
+                    lines[i] = line.Substring(0, instructionBudget - used - 2).TrimEnd() + "…";
+                    kept[i] = true;
+                    used = instructionBudget;
+                }
+            }
+
+            var sb = new StringBuilder();
+            sb.AppendLine(header);
+            sb.AppendLine("Checklist:");
+            bool skeletonDropped = false;
+            for (int i = 0; i < lines.Count; i++)
+            {
+                if (kept[i]) sb.AppendLine(lines[i]);
+                else if (lines[i].IndexOf("\"entities\"", StringComparison.Ordinal) >= 0)
+                    skeletonDropped = true;
+            }
+            if (skeletonDropped)
+                sb.AppendLine("Custom spec (no template fits): keys ASCII snake_case, " +
+                              "Dari labels with units, computed fields are formulas " +
+                              "({qty}*{rate}, {total}-{paid}) omitted from sample rows.");
+            sb.AppendLine("Verify — any failed check is a forbidden mistake:");
+            foreach (string check in checks) sb.AppendLine("- " + check);
+            if (examples.Count > 0)
+            {
+                sb.AppendLine("Examples — copy this pattern:");
+                foreach (string example in examples) sb.AppendLine("- " + example);
+            }
+            sb.Append(footer);
+
+            string result = sb.ToString();
+            if (result.Length > maxChars)
+            {
+                int cut = result.LastIndexOf('\n', maxChars - 1);
+                result = result.Substring(0, cut > 200 ? cut : maxChars - 1).TrimEnd() + "…";
+            }
+            return result;
+        }
+
+        private static int LineScore(string line, int index, List<string> keywords)
+        {
+            int score = Math.Min(12, KeywordHits(line, keywords) * 4);
+            if (index < 2) score += 2;
+            if (line.IndexOf("NEVER", StringComparison.Ordinal) >= 0 ||
+                line.IndexOf("ALWAYS", StringComparison.Ordinal) >= 0 ||
+                line.IndexOf("mandatory", StringComparison.OrdinalIgnoreCase) >= 0)
+                score += 2;
+            if (line.IndexOf("build_database", StringComparison.Ordinal) >= 0 ||
+                line.IndexOf("template", StringComparison.OrdinalIgnoreCase) >= 0)
+                score += 2;
+            // The long JSON spec skeleton only rides along if budget remains
+            // after the rules; a short summary replaces it otherwise.
+            if (line.IndexOf("\"entities\"", StringComparison.Ordinal) >= 0) score -= 6;
+            return score;
+        }
+
+        private static int KeywordHits(string text, List<string> keywords)
+        {
+            if (string.IsNullOrEmpty(text) || keywords.Count == 0) return 0;
+            string lowered = text.ToLowerInvariant();
+            return keywords.Count(k => lowered.Contains(k));
+        }
+
+        private static List<string> DomainKeywords(string query)
+        {
+            var keywords = new List<string>();
+            string q = (query ?? "").Trim().ToLowerInvariant();
+            if (q.Length == 0) return keywords;
+            foreach (string token in q.Split(new[] { ' ', ',', '،', '/', '-' },
+                         StringSplitOptions.RemoveEmptyEntries))
+                if (token.Length >= 2 && !keywords.Contains(token)) keywords.Add(token);
+
+            // Expand a domain term to its lexicon so the slice keeps the
+            // lines that govern that domain.
+            string[][] expansions =
+            {
+                new[] { "تانگ", "تیل", "fuel", "petrol", "diesel" },
+                new[] { "طلا", "gold", "زرگری" },
+                new[] { "خوراکه", "grocery", "khoraka" },
+                new[] { "دواخانه", "pharmacy" },
+                new[] { "موبایل", "mobile" },
+                new[] { "رستورانت", "restaurant", "هوتل" },
+                new[] { "مکتب", "school" },
+                new[] { "کلینیک", "clinic" },
+            };
+            string[][] lexicon =
+            {
+                new[] { "تانگ", "پترول", "دیزل", "گاز", "fuel" },
+                new[] { "طلا", "زرگری", "اجرت", "عیار", "مثقال", "گرام", "gold" },
+                new[] { "خوراکه", "کیلو", "سیر", "کارتن", "grocery" },
+                new[] { "دواخانه", "دوا", "pharmacy" },
+                new[] { "موبایل", "mobile" },
+                new[] { "رستورانت", "هوتل", "restaurant" },
+                new[] { "مکتب", "school" },
+                new[] { "کلینیک", "clinic" },
+            };
+            for (int i = 0; i < expansions.Length; i++)
+                if (expansions[i].Any(k => q.Contains(k)))
+                    foreach (string word in lexicon[i])
+                        if (!keywords.Contains(word)) keywords.Add(word);
+            return keywords;
+        }
+
+        private static string ArgumentText(string argumentsJson, string key)
+        {
+            try
+            {
+                var obj = JObject.Parse(argumentsJson ?? "{}");
+                var token = obj[key];
+                return token == null ? "" : token.ToString();
+            }
+            catch { return ""; }
+        }
+    }
+
     public sealed class ToolCall
     {
         public string Name { get; set; }
@@ -102,6 +592,9 @@ namespace OMNIX.Core.Tools
         public byte[] CapturedPng { get; set; }
         // A contract rejection occurred before preview/apply. It is not a native write failure.
         public bool WriteNotStarted { get; set; }
+        // Code-generated sheet/range citations for what was built (build_database).
+        // UI may render these as clickable chips via CitationNavigator; null otherwise.
+        public List<Agent.Database.CellCitation> Citations { get; set; }
 
         public static ToolResult Ok(string contentForModel, string uiNote = null)
         {
@@ -121,6 +614,9 @@ namespace OMNIX.Core.Tools
         public string Before { get; set; }
         public string After { get; set; }
         public string ArgumentsJson { get; set; }
+        // Exact preview-diff model for database builds (already rendered into
+        // After as text); UI may render entries structurally. Null otherwise.
+        public Agent.Database.BuildPreviewDiff Diff { get; set; }
     }
 
     /// <summary>Minimal JSON argument accessor with defaults.</summary>

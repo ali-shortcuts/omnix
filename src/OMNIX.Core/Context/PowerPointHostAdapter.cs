@@ -407,7 +407,11 @@ namespace OMNIX.Core.Context
 
         public string ListCapabilities(string query, int offset) { return OfficeCapabilityRegistry.Search(HostType.PowerPoint, query, offset); }
         public WritePreview PrepareCapability(string argumentsJson) { return PowerPointCapabilityEngine.Prepare(_app, argumentsJson); }
-        public void ApplyCapability(string argumentsJson) { PowerPointCapabilityEngine.Apply(_app, argumentsJson); }
+        public void ApplyCapability(string argumentsJson)
+        {
+            try { _app.StartNewUndoEntry(); } catch { }
+            PowerPointCapabilityEngine.Apply(_app, argumentsJson);
+        }
 
         public WritePreview PrepareWrite(string toolName, string argumentsJson)
         {

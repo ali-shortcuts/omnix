@@ -107,6 +107,54 @@ namespace OMNIX.Core.Agent
             return "Plan accepted. Execute the next pending step exactly; a native check follows each write. " + Summary();
         }
 
+        public bool HasStartedOrApplied { get { return _started.Count > 0 || _applied.Count > 0; } }
+        public bool HasPlan { get { return _plan != null; } }
+
+        /// <summary>
+        /// Registers a deterministically compiled plan (database engine). Same tool,
+        /// postcondition, destination and collision validation as a model-submitted
+        /// plan; only the step bound differs because code, not the model, authored
+        /// every step. RequestCoverage is not re-applied: the compiler is the coverage.
+        /// </summary>
+        public string SubmitCompiled(JArray steps, HostType host, Func<string,bool> targetExists)
+        {
+            if (HasStartedOrApplied)
+                throw new ArgumentException("A previous plan already started executing; finish or verify it before a compiled build.");
+            if (steps == null || steps.Count < 1 || steps.Count > 80)
+                throw new ArgumentException("Compiled plan requires 1-80 steps.");
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var token in steps)
+            {
+                var step = token as JObject;
+                if (step == null) throw new ArgumentException("Each compiled step must be an object.");
+                string id = (string)step["id"], tool = (string)step["tool"];
+                if (string.IsNullOrWhiteSpace(id) || id.Length > 40 || !ids.Add(id))
+                    throw new ArgumentException("Compiled step IDs must be unique and at most 40 characters.");
+                if (!ToolNames.IsWriteTool(tool) || tool == ToolNames.BuildDatabase || !(step["args"] is JObject))
+                    throw new ArgumentException("Compiled step requires a real write tool and args object.");
+                var checks = step["checks"] as JArray;
+                if (checks == null || checks.Count < 1 || checks.Count > 12)
+                    throw new ArgumentException("Each compiled step requires 1-12 native postconditions.");
+                foreach (var c in checks) ValidateCheck(c as JObject, host);
+                if (tool == ToolNames.CreateDataTable && host == HostType.Excel)
+                {
+                    var table = ExcelTableBuilder.ValidatePlan(step["args"].ToString(Formatting.None));
+                    string destination = (string)table["sheet"];
+                    if (!destinations.Add(destination))
+                        throw new ArgumentException("Two creation steps target the same worksheet: " + destination);
+                    if (targetExists != null && targetExists(destination))
+                        throw new ArgumentException("Creation destination already exists: " + destination +
+                            ". Existing data was not overwritten. Call build_database again with a different title or sheetSuffix.");
+                }
+            }
+            _plan = new JObject { ["steps"] = steps.DeepClone() };
+            _host = host.ToString();
+            _started.Clear(); _applied.Clear(); _passed.Clear(); _attempts.Clear();
+            Checkpoint();
+            return "Compiled plan accepted (" + steps.Count + " stages). " + Summary();
+        }
+
         public static void ValidateCheck(JObject c, HostType host)
         {
             if (c == null) throw new ArgumentException("Postcondition must be an object.");
@@ -332,8 +380,10 @@ namespace OMNIX.Core.Agent
             var failures = new List<string>();
             foreach (var token in (JArray)step["checks"])
             {
-                // Only wait between native operations; never move Office COM to worker threads.
-                if (host is IVisibleOfficeExecutionHost) await Task.Delay(1, ct).ConfigureAwait(true);
+                // Yield between native operations so UI can paint/Stop; never move
+                // Office COM to worker threads. Task.Yield, not Delay(1): Windows
+                // timer granularity makes Delay(1) cost ~15ms per check.
+                if (host is IVisibleOfficeExecutionHost) await Task.Yield();
                 ct.ThrowIfCancellationRequested();
                 validateScope?.Invoke();
                 ct.ThrowIfCancellationRequested();

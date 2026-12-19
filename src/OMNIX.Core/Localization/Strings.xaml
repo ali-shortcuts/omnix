@@ -7,6 +7,8 @@
     <sys:String x:Key="S.Tab.Chat">Chat</sys:String>
     <sys:String x:Key="S.Tab.Settings">Settings</sys:String>
     <sys:String x:Key="S.Tab.About">About</sys:String>
+    <sys:String x:Key="S.Tab.Learn">Learn</sys:String>
+    <sys:String x:Key="S.Menu">Menu</sys:String>
 
     <!-- === Ribbon === -->
     <sys:String x:Key="S.Ribbon.OpenWorkspace">Open Workspace</sys:String>
@@ -117,4 +119,52 @@
     <!-- === Installer / misc === -->
     <sys:String x:Key="S.Misc.Version">Version</sys:String>
     <sys:String x:Key="S.Misc.Office">Host</sys:String>
+    <sys:String x:Key="S.System">System</sys:String>
+    <sys:String x:Key="S.Diagnostics">Diagnostic report</sys:String>
+    <sys:String x:Key="S.Chat.CopyAll">Copy all</sys:String>
+    <sys:String x:Key="S.Chat.MessageCards">Message cards</sys:String>
+    <sys:String x:Key="S.Chat.ImportTxt">Import TXT</sys:String>
+    <sys:String x:Key="S.Chat.Steps">Steps</sys:String>
+    <sys:String x:Key="S.Chat.JumpToBottom">Bottom</sys:String>
+    <sys:String x:Key="S.Chat.ShowEarlier">Earlier messages</sys:String>
+    <sys:String x:Key="S.Settings.Endpoint">Endpoint</sys:String>
+    <sys:String x:Key="S.Settings.AccountId">Account ID</sys:String>
+    <sys:String x:Key="S.Settings.DetectModels">Detect models</sys:String>
+    <sys:String x:Key="S.Settings.ExactModelId">Exact model ID</sys:String>
+    <sys:String x:Key="S.Settings.TestModel">Test model</sys:String>
+    <sys:String x:Key="S.Settings.VerifyModels">Verify models</sys:String>
+    <sys:String x:Key="S.Stop">Stop</sys:String>
+    <sys:String x:Key="S.Settings.CompatibleOnly">Show OMNIX tool-compatible models only</sys:String>
+    <sys:String x:Key="S.Settings.SearchVerified">Search verified models</sys:String>
+    <sys:String x:Key="S.Settings.General">General settings</sys:String>
+    <sys:String x:Key="S.Settings.Execution">Execution</sys:String>
+    <sys:String x:Key="S.Settings.ConfirmEveryEdit">Confirm every edit</sys:String>
+    <sys:String x:Key="S.Settings.VisibleSteps">Visible steps</sys:String>
+    <sys:String x:Key="S.Settings.TeachingMode">Teaching mode</sys:String>
+    <sys:String x:Key="S.Settings.TeachingHint">Show a short explanation of actual execution stages</sys:String>
+    <sys:String x:Key="S.Settings.StagePause">Stage pause (ms)</sys:String>
+    <sys:String x:Key="S.Settings.StagePauseHint">Delay between visible Office operations</sys:String>
+    <sys:String x:Key="S.Settings.BusinessDefaults">Business defaults</sys:String>
+    <sys:String x:Key="S.Settings.Privacy">Privacy</sys:String>
+    <sys:String x:Key="S.Settings.LocalOnly">Local only</sys:String>
+    <sys:String x:Key="S.Settings.AskBeforeSending">Ask before sending</sys:String>
+    <sys:String x:Key="S.Save">Save</sys:String>
+    <sys:String x:Key="S.Reference.SearchFunction">Search function name</sys:String>
+    <sys:String x:Key="S.Previous">Previous</sys:String>
+    <sys:String x:Key="S.Next">Next</sys:String>
+    <sys:String x:Key="S.Settings.TestConnectionHint">Tests provider endpoint/authentication/model catalog only. It does not test the selected model.</sys:String>
+    <sys:String x:Key="S.Settings.TestModelHint">Runs a tiny document-free OMNIX tool-calling probe against only the selected model. Provider usage limits and charges may apply.</sys:String>
+    <sys:String x:Key="S.Settings.VerifyModelsHint">Verifies detected models one at a time for actual OMNIX tool calling with a bounded document-free probe. Stop at any time. Provider usage limits and charges may apply.</sys:String>
+    <sys:String x:Key="S.Speed">Speed</sys:String>
+    <sys:String x:Key="S.Speed.Slow">Slow</sys:String>
+    <sys:String x:Key="S.Speed.Normal">Normal</sys:String>
+    <sys:String x:Key="S.Speed.Fast">Fast</sys:String>
+    <sys:String x:Key="S.Speed.Instant">Instant</sys:String>
+    <sys:String x:Key="S.Visual.Checking">Checking layout</sys:String>
+    <sys:String x:Key="S.Visual.Structural">Structural layout check</sys:String>
+    <sys:String x:Key="S.Settings.Vision">Model vision (final screenshot check)</sys:String>
+    <sys:String x:Key="S.Settings.Vision.Auto">Auto (known models)</sys:String>
+    <sys:String x:Key="S.Settings.Vision.Yes">Vision: yes</sys:String>
+    <sys:String x:Key="S.Settings.Vision.No">Vision: no</sys:String>
+    <sys:String x:Key="S.Settings.VisionHint">Auto uses the known-model list. Choose No if your model cannot see images; OMNIX then checks layout structurally.</sys:String>
 </ResourceDictionary>

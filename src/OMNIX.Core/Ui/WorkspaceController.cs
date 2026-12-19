@@ -43,6 +43,44 @@ namespace OMNIX.Core.Ui
         private string _activeOperation = "request";
         private string _activePhase = "preparing";
 
+        // Citations from tool results during the current request (build_database),
+        // fed by ToolExecutor.ResultObserver (wired in the constructor).
+        private readonly List<Agent.Database.CellCitation> _pendingCitations =
+            new List<Agent.Database.CellCitation>();
+        private readonly object _citationGate = new object();
+
+        public void NoteToolCitations(IList<Agent.Database.CellCitation> citations)
+        {
+            if (citations == null || citations.Count == 0) return;
+            lock (_citationGate) _pendingCitations.AddRange(citations);
+        }
+
+        private void AttachPendingCitations(ChatBubble bubble)
+        {
+            List<Agent.Database.CellCitation> citations;
+            lock (_citationGate)
+            {
+                citations = new List<Agent.Database.CellCitation>(_pendingCitations);
+                _pendingCitations.Clear();
+            }
+            AttachCitations(bubble, citations);
+        }
+
+        /// <summary>Render citation chips under an assistant bubble; click jumps
+        /// to the cited sheet/range (Excel only, no-op elsewhere).</summary>
+        public void AttachCitations(ChatBubble bubble, IList<Agent.Database.CellCitation> citations)
+        {
+            if (bubble == null || citations == null || citations.Count == 0) return;
+            bool persian = Localization.Strings.IsPersian(
+                SettingsManager.Instance.Settings.UiLanguage);
+            bubble.SetCitations(citations, persian, citation =>
+            {
+                // Chip clicks run on the Office UI thread, as TryNavigate requires.
+                try { CitationNavigator.TryNavigate(_adapter, citation); }
+                catch { /* navigation is UX only */ }
+            });
+        }
+
         public WorkspaceView View { get; private set; }
         public AiGateway.AiGateway Gateway { get { return _gateway; } }
         public ProviderRegistry GatewayRegistry { get { return _gateway.Registry; } }
@@ -60,6 +98,7 @@ namespace OMNIX.Core.Ui
             _gateway = new AiGateway.AiGateway(new ProviderRegistry());
 
             _toolExecutor = new ToolExecutor();
+            _toolExecutor.ResultObserver = r => { if (r != null) NoteToolCitations(r.Citations); };
             _toolExecutor.OperationProgress = (operation, phase) =>
             {
                 _activeOperation = operation; _activePhase = phase;
@@ -99,10 +138,56 @@ namespace OMNIX.Core.Ui
 
             View = new WorkspaceView(this);
             Theming.ThemeManager.Instance.ApplyTo(View);
-            View.Resources.MergedDictionaries.Add(Localization.Strings.Dictionary);
+            ApplyLanguage(Settings.SettingsManager.Instance.Settings.UiLanguage);
             Theming.ThemeManager.Instance.ThemeChanged += OnThemeChanged;
             RefreshContextBar(initial: true);
             ObserveBackground(Task.Run(() => _gateway.ProbeLocalAsync()), "initial local provider probe");
+        }
+
+        /// <summary>
+        /// Selected language only, applied immediately: swap the string
+        /// dictionary and mirror the whole pane (fa = full RTL, en = full LTR).
+        /// </summary>
+        public void ApplyLanguage(string language)
+        {
+            string lang = Localization.Strings.Normalize(language);
+            var dictionaries = View.Resources.MergedDictionaries;
+            var stringsEn = Localization.Strings.DictionaryFor(Localization.Strings.English);
+            var stringsFa = Localization.Strings.DictionaryFor(Localization.Strings.Persian);
+            dictionaries.Remove(stringsEn);
+            dictionaries.Remove(stringsFa);
+            dictionaries.Add(Localization.Strings.DictionaryFor(lang));
+            View.FlowDirection = Localization.Strings.IsPersian(lang)
+                ? FlowDirection.RightToLeft
+                : FlowDirection.LeftToRight;
+            if (View.Chat != null) View.Chat.RefreshQuickActions(); // chip labels follow language
+        }
+
+        /// <summary>Feed host/selection into the quick-action chips. Called from
+        /// RefreshContextBar, which Office selection/activation events already drive.</summary>
+        private void UpdateQuickActions(OfficeContext ctx)
+        {
+            if (ctx == null || View == null || View.Chat == null) return;
+            View.Chat.RefreshQuickActions(ctx.Host.ToString(), HasSelection(ctx));
+        }
+
+        private static bool HasSelection(OfficeContext ctx)
+        {
+            switch (ctx.Host)
+            {
+                case HostType.Excel:
+                    // A multi-cell range, or a single cell that actually holds
+                    // something; one empty cell means starter actions.
+                    string address = ctx.SelectionAddress ?? "";
+                    return address.IndexOf(':') >= 0 || address.IndexOf(',') >= 0
+                        || !string.IsNullOrWhiteSpace(ctx.SelectionText);
+                case HostType.Word:
+                    return !string.IsNullOrWhiteSpace(ctx.SelectionText);
+                case HostType.PowerPoint:
+                    return ctx.CurrentSlideIndex > 0; // a slide is always current
+                default:
+                    return false;
+            }
         }
 
         // ------------------------------------------------------------------ lifecycle
@@ -129,6 +214,7 @@ namespace OMNIX.Core.Ui
                     _pendingContextRefresh = true;
                     CancelActiveRequest();
                     View.Chat.SetContextText(ctx.ContextBarText);
+                    UpdateQuickActions(ctx);
                     Logger.Ui("Active Office document changed during AI request; request cancelled and context switch deferred.");
                     return;
                 }
@@ -143,6 +229,7 @@ namespace OMNIX.Core.Ui
                 }
 
                 View.Chat.SetContextText(ctx.ContextBarText);
+                UpdateQuickActions(ctx);
             }
             catch (Exception ex)
             {
@@ -240,6 +327,7 @@ namespace OMNIX.Core.Ui
             int requestScopeVersion = Volatile.Read(ref _documentScopeVersion);
 
             _busy = true;
+            lock (_citationGate) _pendingCitations.Clear();
             View.Chat.SetBusy(true);
 
             var userTurn = new ChatTurn
@@ -362,6 +450,7 @@ namespace OMNIX.Core.Ui
 
                 assistantTurn.Text = sb.Length > 0 ? sb.ToString() : Localization.Strings.T("S.Chat.Cancelled");
                 bubble.ReplaceText(assistantTurn.Text);
+                AttachPendingCitations(bubble);
                 _turns.Add(assistantTurn);
                 Persist(requestDocKey);
             }
@@ -377,6 +466,7 @@ namespace OMNIX.Core.Ui
                 // A user pressing Stop in the SAME document remains a normal visible cancellation.
                 assistantTurn.Text = sb.ToString() + Environment.NewLine + Localization.Strings.T("S.Chat.Cancelled");
                 bubble.ReplaceText(assistantTurn.Text);
+                AttachPendingCitations(bubble);
                 _turns.Add(assistantTurn);
                 Persist(requestDocKey);
             }
@@ -388,6 +478,7 @@ namespace OMNIX.Core.Ui
                 flushDeltas();
                 assistantTurn.Text = sb.ToString() + Environment.NewLine + "[Interrupted — check applied changes before retrying.]";
                 bubble.ReplaceText(assistantTurn.Text);
+                AttachPendingCitations(bubble);
                 _turns.Add(assistantTurn);
                 Persist(requestDocKey);
                 View.Chat.ShowError(ErrorPresenter.Format(ex));
@@ -401,6 +492,7 @@ namespace OMNIX.Core.Ui
                 flushDeltas();
                 assistantTurn.Text = sb.ToString() + Environment.NewLine + "[Interrupted — check applied changes before retrying.]";
                 bubble.ReplaceText(assistantTurn.Text);
+                AttachPendingCitations(bubble);
                 _turns.Add(assistantTurn);
                 Persist(requestDocKey);
                 View.Chat.ShowError(ErrorPresenter.Format(ex));

@@ -30,6 +30,35 @@ namespace OMNIX.Core.Ui
             }
             catch { }
             DiagnosticsButton.Content = SettingsManager.Instance.Settings.UiLanguage == "fa" ? "گزارش تشخیص" : "Diagnostic report";
+            LoadSystemCard();
+        }
+
+        // System card + last errors: detected off the UI thread, short fa/en text.
+        private async void LoadSystemCard()
+        {
+            bool fa = SettingsManager.Instance.Settings.UiLanguage == "fa";
+            SystemTitle.Text = fa ? "سیستم" : "System";
+            try
+            {
+                var result = await Task.Run(() =>
+                {
+                    var env = OMNIX.Core.Diagnostics.EnvironmentDetector.Detect(Logger.HostName);
+                    string hints = string.Join("\n", env.SelfCheckHints(fa));
+                    var errors = Logger.RecentErrors(3);
+                    string errorText = errors.Count == 0
+                        ? (fa ? "خطای تازه‌ای نیست ✅" : "No recent errors ✅")
+                        : (fa ? "آخرین خطاها: " : "Recent errors: ") + errors.Count;
+                    return new[] { env.SystemCard(fa), hints, errorText };
+                });
+                SystemCardText.Text = result[0];
+                SystemHintsText.Text = result[1];
+                SystemHintsText.Visibility = result[1].Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+                RecentErrorsText.Text = result[2];
+            }
+            catch
+            {
+                SystemCardText.Text = fa ? "شناسایی سیستم ناموفق بود" : "System detection failed";
+            }
         }
 
         private async void ExportDiagnostics(object sender, RoutedEventArgs e)
@@ -53,6 +82,27 @@ namespace OMNIX.Core.Ui
                 string destination = dialog.FileName;
                 int requests = await Task.Run(() => {
                     var report = DiagnosticReport.Collect();
+                    try
+                    {
+                        var env = OMNIX.Core.Diagnostics.EnvironmentDetector.Detect(Logger.HostName);
+                        report["environment"] = new Newtonsoft.Json.Linq.JObject
+                        {
+                            ["host"] = env.CurrentHost, ["office"] = env.OfficeName,
+                            ["officeVersion"] = env.OfficeVersionRaw, ["bitness"] = env.Bitness,
+                            ["windows"] = env.WindowsName, ["windowsBuild"] = env.WindowsBuild,
+                            ["word"] = env.WordInstalled, ["excel"] = env.ExcelInstalled,
+                            ["powerPoint"] = env.PowerPointInstalled,
+                            ["dotNet48"] = env.DotNet48OrLater, ["vsto"] = env.VstoRuntimePresent,
+                            ["ready"] = env.IsReady
+                        };
+                        var recent = new Newtonsoft.Json.Linq.JArray();
+                        foreach (string line in Logger.RecentErrors(20))
+                        {
+                            try { recent.Add(Newtonsoft.Json.Linq.JObject.Parse(line)); } catch { }
+                        }
+                        report["recentErrors"] = recent;
+                    }
+                    catch { }
                     string temp = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
                     try {
                         File.WriteAllText(temp, report.ToString(Formatting.Indented), new System.Text.UTF8Encoding(false));

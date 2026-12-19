@@ -44,8 +44,21 @@
             <TextBlock x:Name="VersionText" Text="v1.0.0" FontSize="11"
                        Foreground="{DynamicResource B.ForegroundDim}" Margin="0,0,0,10" />
 
-            <Button x:Name="DiagnosticsButton" Content="Diagnostic report" Click="ExportDiagnostics"
-                    HorizontalAlignment="Left" Padding="10,6" Margin="0,0,0,6"
+            <Border Background="{DynamicResource B.Surface}" CornerRadius="10" Padding="12,10" Margin="0,0,0,10">
+                <StackPanel>
+                    <TextBlock x:Name="SystemTitle" Text="{DynamicResource S.System}" FontSize="15" FontWeight="Bold"
+                               Foreground="{DynamicResource B.Foreground}" />
+                    <TextBlock x:Name="SystemCardText" Text="…" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"
+                               Foreground="{DynamicResource B.Foreground}" Margin="0,4,0,0" />
+                    <TextBlock x:Name="SystemHintsText" FontSize="12" TextWrapping="Wrap"
+                               Foreground="{DynamicResource B.ForegroundDim}" Margin="0,4,0,0" />
+                    <TextBlock x:Name="RecentErrorsText" FontSize="12" TextWrapping="Wrap"
+                               Foreground="{DynamicResource B.ForegroundDim}" Margin="0,6,0,0" />
+                </StackPanel>
+            </Border>
+
+            <Button x:Name="DiagnosticsButton" Content="{DynamicResource S.Diagnostics}" Click="ExportDiagnostics"
+                    Padding="10,6" Margin="0,0,0,6"
                     Foreground="{DynamicResource B.Foreground}" Background="{DynamicResource B.Surface}" />
             <TextBlock x:Name="DiagnosticsStatus" TextWrapping="Wrap" Margin="0,0,0,10"
                        Foreground="{DynamicResource B.ForegroundDim}" />

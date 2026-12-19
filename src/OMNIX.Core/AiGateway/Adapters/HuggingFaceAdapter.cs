@@ -38,13 +38,13 @@ namespace OMNIX.Core.AiGateway.Adapters
             Info = new ProviderInfo
             {
                 Id = "huggingface",
-                DisplayName = "Hugging Face — monthly free credits",
+                DisplayName = "Hugging Face",
                 Kind = ProviderKind.Cloud,
                 Vision = VisionSupport.DependsOnModel,
                 DefaultModel = "openai/gpt-oss-120b:fastest",
                 RequiresApiKey = true,
-                AccessProfile = ProviderAccessProfile.FreeCreditsAvailable,
-                AccessNotes = "Free accounts currently receive small monthly Inference Providers credits. Exact live routes marked free by the provider catalog are listed first when available.",
+                AccessProfile = ProviderAccessProfile.AccountDependent,
+                AccessNotes = "Free accounts get no inference credits since Nov 2026; credits must be purchased. See ProviderRegistry for dated evidence.",
                 Notes = "OpenAI-compatible Hugging Face router across many inference providers. Availability, pricing and free promotions are discovered dynamically."
             };
         }
@@ -179,8 +179,9 @@ namespace OMNIX.Core.AiGateway.Adapters
         public bool SupportsVisionNow()
         {
             string baseId = StripRoutingSuffix(Model);
-            if (_visionModels == null) return false;
-            return _visionModels.Contains(Model) || _visionModels.Contains(baseId);
+            bool flag = _visionModels != null &&
+                (_visionModels.Contains(Model) || _visionModels.Contains(baseId));
+            return VisionCapability.Effective(Info.Id, Model, flag, false);
         }
 
         public bool IsCurrentModelCurrentlyFree()
