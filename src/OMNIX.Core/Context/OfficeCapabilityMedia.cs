@@ -610,7 +610,7 @@ namespace OMNIX.Core.Context
                 if (range == null) throw new InvalidOperationException("Pivot table read-back verification failed (no result range).");
                 Release(range);
                 if (!string.Equals(pivot.Name, spec.Name, StringComparison.OrdinalIgnoreCase)
-                    || pivot.DataFields.Count != spec.ValueFields.Length)
+                    || ((Excel.PivotFields)pivot.DataFields[Type.Missing]).Count != spec.ValueFields.Length)
                     throw new InvalidOperationException("Pivot table read-back verification failed.");
             }
             catch (Exception ex)
@@ -647,7 +647,7 @@ namespace OMNIX.Core.Context
 
         private static bool DataFieldCaptionExists(Excel.PivotTable pivot, string caption)
         {
-            foreach (Excel.PivotField field in pivot.DataFields)
+            foreach (Excel.PivotField field in (Excel.PivotFields)pivot.DataFields[Type.Missing])
                 if (string.Equals(field.Name, caption, StringComparison.OrdinalIgnoreCase)) return true;
             return false;
         }
@@ -706,7 +706,7 @@ namespace OMNIX.Core.Context
                 if (!vertical && !horizontal)
                     throw new ArgumentException("Sparkline destination must be a single column with one cell per source row, or a single row with one cell per source column.");
                 int before = destination.SparklineGroups.Count;
-                group = destination.SparklineGroups.Add(sparkType, source);
+                group = destination.SparklineGroups.Add(sparkType, source.Address);
                 if (group == null || destination.SparklineGroups.Count < before + 1)
                     throw new InvalidOperationException("Sparkline read-back verification failed.");
             }
@@ -759,7 +759,7 @@ namespace OMNIX.Core.Context
                         FillChartData(shape.Chart, spec);
                         if (doc.InlineShapes.Count != before + 1
                             || shape.Type != Word.WdInlineShapeType.wdInlineShapeChart
-                            || !shape.HasChart)
+                            || shape.HasChart != Office.MsoTriState.msoTrue)
                             throw new InvalidOperationException("Chart insert read-back verification failed.");
                     }
                     catch (Exception ex)
@@ -914,12 +914,12 @@ namespace OMNIX.Core.Context
                     {
                         case "none": effect = Ppt.PpEntryEffect.ppEffectNone; break;
                         case "fade": effect = Ppt.PpEntryEffect.ppEffectFadeSmoothly; break;
-                        case "push": effect = Ppt.PpEntryEffect.ppEffectPush; break;
-                        case "wipe": effect = Ppt.PpEntryEffect.ppEffectWipe; break;
-                        case "split": effect = Ppt.PpEntryEffect.ppEffectSplit; break;
-                        case "blinds": effect = Ppt.PpEntryEffect.ppEffectBlinds; break;
-                        case "checkerboard": effect = Ppt.PpEntryEffect.ppEffectCheckerboard; break;
-                        case "cover": effect = Ppt.PpEntryEffect.ppEffectCover; break;
+                        case "push": effect = Ppt.PpEntryEffect.ppEffectPushLeft; break;
+                        case "wipe": effect = Ppt.PpEntryEffect.ppEffectWipeRight; break;
+                        case "split": effect = Ppt.PpEntryEffect.ppEffectSplitHorizontalOut; break;
+                        case "blinds": effect = Ppt.PpEntryEffect.ppEffectBlindsHorizontal; break;
+                        case "checkerboard": effect = Ppt.PpEntryEffect.ppEffectCheckerboardAcross; break;
+                        case "cover": effect = Ppt.PpEntryEffect.ppEffectCoverLeft; break;
                         case "dissolve": effect = Ppt.PpEntryEffect.ppEffectDissolve; break;
                         default:
                             throw new ArgumentException("type must be none, fade, push, wipe, split, blinds, checkerboard, cover or dissolve.");
@@ -955,15 +955,39 @@ namespace OMNIX.Core.Context
         /// rectangle is written, SetSourceData bounds the chart to that rectangle so no default
         /// sample data survives, and the workbook is always closed again.
         /// </summary>
-        private static void FillChartData(Office.Chart chart,
+        // Word.Chart and PowerPoint.Chart share no common interop type in
+        // Microsoft.Office.Core, so the chart is driven by late binding.
+        // Every member used here exists on both host chart objects.
+        private static object ChartGet(object target, string name)
+        {
+            return target.GetType().InvokeMember(name,
+                System.Reflection.BindingFlags.GetProperty, null, target, null);
+        }
+
+        private static void ChartSet(object target, string name, object value)
+        {
+            target.GetType().InvokeMember(name,
+                System.Reflection.BindingFlags.SetProperty, null, target,
+                new[] { value });
+        }
+
+        private static object ChartCall(object target, string name, params object[] args)
+        {
+            return target.GetType().InvokeMember(name,
+                System.Reflection.BindingFlags.InvokeMethod, null, target, args);
+        }
+
+        private static void FillChartData(object chart,
             OfficeCapabilityInputValidation.ChartSpec spec)
         {
             Excel.Workbook workbook = null;
             Excel.Worksheet sheet = null;
+            object chartData = null;
             try
             {
-                chart.ChartData.Activate();
-                workbook = chart.ChartData.Workbook as Excel.Workbook;
+                chartData = ChartGet(chart, "ChartData");
+                ChartCall(chartData, "Activate");
+                workbook = ChartGet(chartData, "Workbook") as Excel.Workbook;
                 if (workbook == null)
                     throw new InvalidOperationException("Embedded chart workbook is unavailable.");
                 sheet = workbook.Worksheets[1] as Excel.Worksheet;
@@ -990,30 +1014,38 @@ namespace OMNIX.Core.Context
 
                 string lastColumn = ColumnLetter(spec.Series.Length + 1);
                 int lastRow = spec.Categories.Length + 1;
-                chart.SetSourceData(sheet.Name + "!$A$1:$" + lastColumn + "$" + lastRow,
+                ChartCall(chart, "SetSourceData",
+                    sheet.Name + "!$A$1:$" + lastColumn + "$" + lastRow,
                     Office.XlRowCol.xlColumns);
-                chart.PlotBy = Office.XlRowCol.xlColumns;
+                ChartSet(chart, "PlotBy", Office.XlRowCol.xlColumns);
                 if (spec.Title.Length > 0)
                 {
-                    chart.HasTitle = true;
-                    chart.ChartTitle.Text = spec.Title;
+                    ChartSet(chart, "HasTitle", true);
+                    ChartSet(ChartGet(chart, "ChartTitle"), "Text", spec.Title);
                 }
                 else
                 {
-                    chart.HasTitle = false;
+                    ChartSet(chart, "HasTitle", false);
                 }
-                chart.HasLegend = spec.Series.Length > 1;
-                chart.Refresh();
+                ChartSet(chart, "HasLegend", spec.Series.Length > 1);
+                ChartCall(chart, "Refresh");
 
-                var series = chart.SeriesCollection() as Office.SeriesCollection;
+                var series = ChartCall(chart, "SeriesCollection") as Office.SeriesCollection;
                 int seriesCount = series == null ? -1 : series.Count;
                 Release(series);
                 if (seriesCount != spec.Series.Length)
                     throw new InvalidOperationException("Chart data read-back verification failed (series=" +
                                                         seriesCount + ", expected " + spec.Series.Length + ").");
-                if (spec.Title.Length > 0 && (!chart.HasTitle
-                    || !string.Equals(chart.ChartTitle.Text, spec.Title, StringComparison.Ordinal)))
-                    throw new InvalidOperationException("Chart title read-back verification failed.");
+                if (spec.Title.Length > 0)
+                {
+                    bool hasTitle = Convert.ToBoolean(ChartGet(chart, "HasTitle"),
+                        CultureInfo.InvariantCulture);
+                    string titleText = Convert.ToString(
+                        ChartGet(ChartGet(chart, "ChartTitle"), "Text"),
+                        CultureInfo.InvariantCulture);
+                    if (!hasTitle || !string.Equals(titleText, spec.Title, StringComparison.Ordinal))
+                        throw new InvalidOperationException("Chart title read-back verification failed.");
+                }
             }
             finally
             {
@@ -1023,6 +1055,7 @@ namespace OMNIX.Core.Context
                 }
                 Release(sheet);
                 Release(workbook);
+                Release(chartData);
             }
         }
 
