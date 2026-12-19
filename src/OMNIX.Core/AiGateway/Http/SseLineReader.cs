@@ -89,12 +89,23 @@ namespace OMNIX.Core.AiGateway.Http
             }
         }
 
+        // Whole-stream ceiling (data + keepalive comments): the assistant
+        // text cap is 2M chars and tool arguments are capped far below
+        // this, so anything larger is a malformed/hostile endpoint.
+        private const int MaxTotalChars = 24 * 1024 * 1024;
+
         private static IEnumerable<string> ReadLines(Stream stream, CancellationToken ct)
         {
             var bytes = new byte[BufferBytes];
             var chars = new char[Encoding.UTF8.GetMaxCharCount(BufferBytes)];
-            Decoder decoder = Encoding.UTF8.GetDecoder();
+            // Strict UTF-8: invalid/truncated sequences are a provider
+            // protocol error, never silently replaced with U+FFFD inside
+            // otherwise-valid JSON text.
+            Decoder decoder = new UTF8Encoding(false, true).GetDecoder();
             var pending = new StringBuilder();
+            int scanFrom = 0;      // pending[0..scanFrom) contains no '\n'
+            long totalChars = 0;
+            bool firstChar = true;
 
             while (true)
             {
@@ -123,21 +134,35 @@ namespace OMNIX.Core.AiGateway.Http
                     decoder.Convert(bytes, byteIndex, read - byteIndex, chars, 0, chars.Length, false,
                         out bytesUsed, out charsUsed, out completed);
                     byteIndex += bytesUsed;
-                    if (charsUsed > 0) pending.Append(chars, 0, charsUsed);
+                    for (int i = 0; i < charsUsed; i++)
+                    {
+                        // A BOM before the first "data:" would otherwise
+                        // swallow the first chunk of the answer.
+                        if (firstChar && chars[i] == '\uFEFF') continue;
+                        firstChar = false;
+                        pending.Append(chars[i]);
+                    }
+                    totalChars += charsUsed;
                     if (pending.Length > MaxPendingChars)
                         throw new InvalidDataException("Provider stream contains an over-sized line/no-newline payload.");
+                    if (totalChars > MaxTotalChars)
+                        throw new InvalidDataException("Provider stream exceeded the OMNIX safety limit.");
                 }
 
-                string acc = pending.ToString();
-                int newline;
-                while ((newline = acc.IndexOf('\n')) >= 0)
+                // Extract complete lines scanning only newly arrived text:
+                // a slow-drip endpoint (tiny reads, long line) must stay
+                // linear, not re-copy/re-scan the whole pending buffer
+                // after every network chunk.
+                int consumed = 0;
+                for (int i = scanFrom; i < pending.Length; i++)
                 {
-                    string line = acc.Substring(0, newline).TrimEnd('\r');
-                    acc = acc.Substring(newline + 1);
+                    if (pending[i] != '\n') continue;
+                    string line = pending.ToString(consumed, i - consumed).TrimEnd('\r');
+                    consumed = i + 1;
                     yield return line;
                 }
-                pending.Clear();
-                pending.Append(acc);
+                if (consumed > 0) pending.Remove(0, consumed);
+                scanFrom = pending.Length;
             }
 
             // Flush any final decoder state and a final line that was not newline-terminated.
@@ -145,7 +170,12 @@ namespace OMNIX.Core.AiGateway.Http
             bool flushCompleted;
             decoder.Convert(new byte[0], 0, 0, chars, 0, chars.Length, true,
                 out flushBytes, out flushChars, out flushCompleted);
-            if (flushChars > 0) pending.Append(chars, 0, flushChars);
+            for (int i = 0; i < flushChars; i++)
+            {
+                if (firstChar && chars[i] == '\uFEFF') continue;
+                firstChar = false;
+                pending.Append(chars[i]);
+            }
             if (pending.Length > MaxPendingChars)
                 throw new InvalidDataException("Provider stream final line exceeded the safety limit.");
             if (pending.Length > 0)

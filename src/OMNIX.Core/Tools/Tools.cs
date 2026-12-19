@@ -247,8 +247,9 @@ namespace OMNIX.Core.Tools
     ///
     /// Gated (builders): build_database, create_data_table, insert_slide,
     /// document-scale rewrite_selected_text (&gt;400 chars), and builder
-    /// capabilities (table.add, chart.create/insert, pivot.create,
-    /// slide.add). Exempt (small edits, gating would only add a round):
+    /// capabilities (table.add/create/insert — the per-host table builders —
+    /// chart.create/insert, pivot.create, slide.add). Exempt (small edits,
+    /// gating would only add a round):
     /// write_to_cell, insert_formula, format_range, highlight_range,
     /// add_speaker_notes, short rewrite_selected_text, all other
     /// capabilities and every read tool.
@@ -266,7 +267,8 @@ namespace OMNIX.Core.Tools
 
         private static readonly HashSet<string> BuilderCapabilities =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            { "table.add", "chart.create", "chart.insert", "pivot.create", "slide.add" };
+            { "table.add", "table.create", "table.insert",
+              "chart.create", "chart.insert", "pivot.create", "slide.add" };
 
         // build_database templates that are Afghan-domain businesses: they
         // require afghan-business even if the request text was vague.
@@ -329,14 +331,20 @@ namespace OMNIX.Core.Tools
 
             string preferred;
             string[] acceptable;
+            // Host builders map to the host skill first: chart.insert exists
+            // in Word/PowerPoint (not Excel), table.insert is Word's table
+            // builder and table.create is Excel's — gating them to an Excel
+            // skill in Word/PowerPoint would be unloadable there.
             if (toolName == ToolNames.InsertSlide || capability == "slide.add" ||
-                (capability == "table.add" && host == Agent.SkillHost.PowerPoint))
+                (host == Agent.SkillHost.PowerPoint &&
+                 (capability == "table.add" || capability == "chart.insert")))
             {
                 preferred = "powerpoint-deck";
                 acceptable = new[] { "powerpoint-deck" };
             }
             else if (toolName == ToolNames.RewriteSelectedText ||
-                     (capability == "table.add" && host == Agent.SkillHost.Word))
+                     (host == Agent.SkillHost.Word &&
+                      (capability == "table.insert" || capability == "chart.insert")))
             {
                 preferred = "word-document";
                 acceptable = new[] { "word-document" };
@@ -360,8 +368,16 @@ namespace OMNIX.Core.Tools
                 acceptable = new[] { "excel-database", "afghan-business" };
             }
 
+            // Only host-compatible packs can satisfy the gate: load_skill
+            // refuses host-incompatible skills, so requiring one (e.g.
+            // powerpoint-deck for insert_slide attempted in Excel) would
+            // dead-end the model until auto-load. With none compatible the
+            // gate fails open and the executor's own host check reports the
+            // real problem ("tool not supported by <host>").
             acceptable = acceptable
-                .Where(id => packs.Any(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase)))
+                .Where(id => packs.Any(p =>
+                    string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase) &&
+                    (p.Host == Agent.SkillHost.Any || p.Host == host)))
                 .ToArray();
             if (acceptable.Length == 0) return null;
             if (!acceptable.Contains(preferred)) preferred = acceptable[0];
@@ -670,6 +686,9 @@ namespace OMNIX.Core.Tools
         // Code-generated sheet/range citations for what was built (build_database).
         // UI may render these as clickable chips via CitationNavigator; null otherwise.
         public List<Agent.Database.CellCitation> Citations { get; set; }
+        // Undo-journal entry for this applied write (accept/reject review in
+        // the pane); null for reads and writes that never applied.
+        public JournalEntry JournalEntry { get; set; }
 
         public static ToolResult Ok(string contentForModel, string uiNote = null)
         {
@@ -692,6 +711,15 @@ namespace OMNIX.Core.Tools
         // Exact preview-diff model for database builds (already rendered into
         // After as text); UI may render entries structurally. Null otherwise.
         public Agent.Database.BuildPreviewDiff Diff { get; set; }
+        // General preview-diff generalization: deterministic target chips for
+        // every write (not only database builds), derived from validated
+        // arguments / live COM reads at preview time.
+        public List<Agent.Database.CellCitation> Citations { get; set; }
+        public string TargetLabel { get; set; }
+        // Before-state snapshot captured at preview time for the undo
+        // journal; null when no faithful snapshot exists (Reject then
+        // honestly unavailable for that change).
+        public JournalSnapshot JournalSnapshot { get; set; }
     }
 
     /// <summary>Minimal JSON argument accessor with defaults.</summary>

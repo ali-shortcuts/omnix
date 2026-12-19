@@ -358,19 +358,31 @@ namespace OMNIX.Core.Tools
         }
 
         /// <summary>
-        /// Re-read layout facts the existing adapters expose, bounded:
-        /// content lengths per column from the current selection (values
-        /// themselves are never copied into the report), title length, and
-        /// chart/table/shape counts from the document map. Column widths,
-        /// row heights, merged widths, chart series and shape bounds are
-        /// supported by VisualLoop.StructuralCheck but are not exposed by
-        /// the current adapter reads, so they stay unknown here (checks
-        /// skip, never guess) until Context adapters surface them.
+        /// Re-read real layout metrics from the host adapter
+        /// (IStructuralLayoutHost: Excel column widths/row heights/merged
+        /// title/print area/chart series, Word paragraph/table metrics,
+        /// PowerPoint shape bounds/text overflow), merged with exact
+        /// create_data_table header/row lengths from the call and
+        /// selection/document-map fallbacks. Values themselves are never
+        /// copied into the report — only lengths/counts/positions.
         /// </summary>
         private VisualLoop.StructuralLayout ReadStructuralLayout(
             ToolCall call, IHostAdapter adapter, CancellationToken ct)
         {
             var layout = new VisualLoop.StructuralLayout();
+            var structuralHost = adapter as IStructuralLayoutHost;
+            if (structuralHost != null)
+            {
+                try
+                {
+                    EnsureRequestScope(ct);
+                    layout = VisualLoop.MergeStructural(layout,
+                        structuralHost.ReadStructuralLayout());
+                    EnsureRequestScope(ct);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch { }
+            }
             // create_data_table: exact headers/rows/title from the call.
             try
             {
@@ -379,8 +391,13 @@ namespace OMNIX.Core.Tools
                 if (headers != null)
                 {
                     for (int c = 0; c < headers.Count && c < 24; c++)
-                        layout.Columns.Add(new VisualLoop.LayoutColumn
-                        { LongestContentChars = ((string)headers[c] ?? "").Length });
+                    {
+                        while (layout.Columns.Count <= c)
+                            layout.Columns.Add(new VisualLoop.LayoutColumn());
+                        int headerLen = ((string)headers[c] ?? "").Length;
+                        if (headerLen > layout.Columns[c].LongestContentChars)
+                            layout.Columns[c].LongestContentChars = headerLen;
+                    }
                     var rows = args["rows"] as JArray;
                     if (rows != null)
                         foreach (var row in rows.OfType<JArray>())
@@ -750,6 +767,15 @@ namespace OMNIX.Core.Tools
             try
             {
                 preview = adapter.PrepareWrite(call.Name, call.ArgumentsJson);
+                // General preview-diff floor: every write preview carries a
+                // deterministic target (chips + label) even when the adapter
+                // did not refine it from live COM state.
+                if (preview != null && (preview.Citations == null || preview.Citations.Count == 0))
+                {
+                    var derived = WriteTargeting.Derive(adapter.Host.ToString(), call.Name, call.ArgumentsJson);
+                    if (derived.Citations.Count > 0) preview.Citations = derived.Citations;
+                    if (string.IsNullOrEmpty(preview.TargetLabel)) preview.TargetLabel = derived.Label;
+                }
                 RuntimeDiagnosticJournal.Event("write_preview_end", call.Name, "success",
                     RuntimeDiagnosticJournal.ElapsedMs(previewTimer), null, null);
             }
@@ -848,7 +874,21 @@ namespace OMNIX.Core.Tools
                     : Localization.Strings.T("S.Tools.Applied");
             var verifier = adapter as Agent.IPlanVerificationHost;
             string verification = verifier != null ? await Execution.AfterWriteAsync(verifier, ct, () => EnsureRequestScope(ct)).ConfigureAwait(true) : "";
-            return ToolResult.Ok("CHANGE APPLIED. " + hint + "\n" + verification, hint);
+            // Undo journal (P3): every applied write is journalled with its
+            // before/after preview, exact target citations and the
+            // before-snapshot captured at preview time, for per-change
+            // accept/reject in the pane. Journal failure never fails the write.
+            var entry = JournalApplied(adapter, call.Name, applyArguments, preview, null, null);
+            string citationLine = preview.Citations != null && preview.Citations.Count > 0
+                ? "\nExact target: " + string.Join(", ",
+                    preview.Citations.Select(c => c.Format(false)).ToArray()) +
+                  ". Quote this exact citation; do not invent an address."
+                : "";
+            var applied = ToolResult.Ok(
+                "CHANGE APPLIED. " + hint + citationLine + "\n" + verification, hint);
+            applied.Citations = preview.Citations;
+            applied.JournalEntry = entry;
+            return applied;
         }
 
 
@@ -953,70 +993,79 @@ namespace OMNIX.Core.Tools
                 return ToolResult.Fail("The user reviewed the database preview and CANCELLED. Do not retry without asking why.");
 
             var verifier = adapter as Agent.IPlanVerificationHost;
-            int completed = 0;
-            foreach (var stage in plan.Stages)
+            // Staged loop lives in the pure StageRunner so COM failure,
+            // verification failure and Stop at every stage type are
+            // simulated in tests; the seams below are the native parts.
+            ToolCall currentStageCall = null;
+            var runner = new StageRunner
             {
-                EnsureRequestScope(ct);
-                var stageCall = new ToolCall
+                EnsureScope = () => EnsureRequestScope(ct),
+                BeforeWrite = stage =>
                 {
-                    Name = stage.Tool,
-                    ArgumentsJson = stage.Args.ToString(Newtonsoft.Json.Formatting.None)
-                };
-                string rejection = Execution.BeforeWrite(stageCall);
-                if (rejection != null)
-                    return PartialDatabase(spec, plan, completed, template, "stage " + stage.Id + " rejected: " + rejection);
-                _lastBuiltStageCall = stageCall;
-                try { OperationProgress?.Invoke(stage.Description + StageTarget(stageCall), "apply"); } catch { }
-                Reveal(adapter, stageCall, OfficeExecutionStage.Apply);
-                await PaceAsync(adapter, ct).ConfigureAwait(true);
-                EnsureRequestScope(ct);
-                try
-                {
-                    Execution.MarkApplying();
-                    adapter.ApplyWrite(stage.Tool, stageCall.ArgumentsJson);
-                }
-                catch (OperationCanceledException) { throw; }
-                catch (Exception ex)
-                {
-                    return PartialDatabase(spec, plan, completed, template,
-                        "stage " + stage.Id + " (" + stage.Description + ") failed: " + ex.Message);
-                }
-                Reveal(adapter, stageCall, OfficeExecutionStage.Verify);
-                await PaceAsync(adapter, ct).ConfigureAwait(true);
-                string verification = verifier != null
-                    ? await Execution.AfterWriteAsync(verifier, ct, () => EnsureRequestScope(ct)).ConfigureAwait(true)
-                    : "";
-                if (verifier != null && !verification.StartsWith("POSTCONDITIONS PASSED", StringComparison.Ordinal))
-                {
-                    // Bounded self-repair: idempotent stages (format/validation/fill/freeze)
-                    // are re-applied once and re-verified; creation is never replayed.
-                    bool repaired = false;
-                    if (stage.Tool != ToolNames.CreateDataTable)
+                    currentStageCall = new ToolCall
                     {
-                        try
-                        {
-                            try { OperationProgress?.Invoke(stage.Description + StageTarget(stageCall), "verify"); } catch { }
-                            adapter.ApplyWrite(stage.Tool, stageCall.ArgumentsJson);
-                            verification = await Execution.AfterWriteAsync(verifier, ct, () => EnsureRequestScope(ct)).ConfigureAwait(true);
-                            repaired = verification.StartsWith("POSTCONDITIONS PASSED", StringComparison.Ordinal);
-                        }
-                        catch (OperationCanceledException) { throw; }
-                        catch { repaired = false; }
+                        Name = stage.Tool,
+                        ArgumentsJson = stage.Args.ToString(Newtonsoft.Json.Formatting.None)
+                    };
+                    return Execution.BeforeWrite(currentStageCall);
+                },
+                OnPhase = (stage, phase) =>
+                {
+                    if (phase == "apply")
+                    {
+                        _lastBuiltStageCall = currentStageCall;
+                        try { OperationProgress?.Invoke(stage.Description + StageTarget(currentStageCall), "apply"); } catch { }
+                        Reveal(adapter, currentStageCall, OfficeExecutionStage.Apply);
                     }
-                    if (!repaired)
-                        return PartialDatabase(spec, plan, completed, template,
-                            "stage " + stage.Id + " applied but verification failed: " + verification);
-                }
-                completed++;
+                    else if (phase == "verify")
+                    {
+                        Reveal(adapter, currentStageCall, OfficeExecutionStage.Verify);
+                    }
+                    else if (phase == "repair")
+                    {
+                        try { OperationProgress?.Invoke(stage.Description + StageTarget(currentStageCall), "verify"); } catch { }
+                    }
+                },
+                Pace = () => PaceAsync(adapter, ct),
+                MarkApplying = () => Execution.MarkApplying(),
+                Apply = stage => adapter.ApplyWrite(stage.Tool, currentStageCall.ArgumentsJson),
+                Verify = verifier == null
+                    ? (Func<CompiledStage, System.Threading.Tasks.Task<string>>)null
+                    : stage => Execution.AfterWriteAsync(verifier, ct, () => EnsureRequestScope(ct))
+            };
+            var run = await runner.RunAsync(plan.Stages).ConfigureAwait(true);
+            int completed = run.Completed;
+            if (run.Outcome == StageRunOutcome.Stopped)
+            {
+                // Exact partial state (verified stages, created-sheet
+                // citations, journal entry) is recorded and surfaced to the
+                // pane before cancellation aborts the request loop; Stop
+                // must not erase what already landed in the workbook.
+                var partial = PartialDatabase(adapter, spec, plan, completed, template, run.Failure);
+                try { ResultObserver?.Invoke(partial); } catch { }
+                throw new OperationCanceledException(partial.ContentForModel, ct);
             }
+            if (!run.Success)
+                return PartialDatabase(adapter, spec, plan, completed, template, run.Failure);
 
             // Final self-verification: re-read every native postcondition once more
             // (values, formulas, headers, table shapes) before reporting success.
-            string finalCheck = verifier != null
-                ? await Execution.VerifyAllAsync(verifier, ct, () => EnsureRequestScope(ct)).ConfigureAwait(true)
-                : "native verification unavailable";
+            string finalCheck;
+            try
+            {
+                finalCheck = verifier != null
+                    ? await Execution.VerifyAllAsync(verifier, ct, () => EnsureRequestScope(ct)).ConfigureAwait(true)
+                    : "native verification unavailable";
+            }
+            catch (OperationCanceledException)
+            {
+                var partial = PartialDatabase(adapter, spec, plan, completed, template,
+                    "stopped during final self-verification");
+                try { ResultObserver?.Invoke(partial); } catch { }
+                throw new OperationCanceledException(partial.ContentForModel, ct);
+            }
             if (verifier != null && !Execution.Complete)
-                return PartialDatabase(spec, plan, completed, template,
+                return PartialDatabase(adapter, spec, plan, completed, template,
                     "final self-verification did not pass: " + finalCheck);
             RecordRecipe(spec, template, true, plan.Stages.Count);
             // Deterministic citations + formula explanations from the compiled
@@ -1030,6 +1079,13 @@ namespace OMNIX.Core.Tools
                 "\nQuote these exact citations in your reply so the user can find each table, total and formula.";
             var result = ToolResult.Ok(done, spec.IsPersian ? "دیتابیس ساخته و بررسی شد" : "Database built and verified");
             result.Citations = citations;
+            result.JournalEntry = JournalApplied(adapter, ToolNames.BuildDatabase,
+                call.ArgumentsJson, preview, citations,
+                new JournalSnapshot
+                {
+                    Kind = JournalRevertKind.ExcelNewSheets,
+                    Sheets = plan.Sheets.ToList()
+                });
             return result;
         }
 
@@ -1063,7 +1119,7 @@ namespace OMNIX.Core.Tools
             catch { }
         }
 
-        private ToolResult PartialDatabase(DatabaseSpec spec, CompiledDatabasePlan plan, int completed, string template, string failure)
+        private ToolResult PartialDatabase(IHostAdapter adapter, DatabaseSpec spec, CompiledDatabasePlan plan, int completed, string template, string failure)
         {
             RecordRecipe(spec, template, false, plan.Stages.Count);
             // Cite only sheets whose create stage completed — never claim a
@@ -1078,7 +1134,72 @@ namespace OMNIX.Core.Tools
                       DatabaseCitations.ReportText(citations, spec.IsPersian)
                     : ""));
             result.Citations = citations;
+            // Partial builds are journalled too: Reject deletes exactly the
+            // sheets that were created, nothing else.
+            var createdSheets = citations.Select(c => c.Sheet)
+                .Where(sh => !string.IsNullOrEmpty(sh))
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (createdSheets.Count > 0)
+                result.JournalEntry = JournalApplied(adapter, ToolNames.BuildDatabase,
+                    "{}", new WritePreview
+                    {
+                        ToolName = ToolNames.BuildDatabase,
+                        Title = spec.Title,
+                        Before = "Existing worksheets remain unchanged.",
+                        After = "Partial build: sheets created: " + string.Join(", ", createdSheets),
+                        TargetLabel = string.Join(", ", createdSheets)
+                    }, citations,
+                    new JournalSnapshot
+                    {
+                        Kind = JournalRevertKind.ExcelNewSheets,
+                        Sheets = createdSheets
+                    });
             return result;
+        }
+
+        /// <summary>Append one applied write to the persistent undo journal.
+        /// Metadata-only diagnostics (tool/host/reversible); before-values
+        /// stay in the DPAPI-protected journal file, never in logs.</summary>
+        private static JournalEntry JournalApplied(IHostAdapter adapter, string toolName,
+            string argumentsJson, WritePreview preview,
+            List<CellCitation> citations, JournalSnapshot snapshot)
+        {
+            try
+            {
+                string capabilityId = null;
+                if (toolName == ToolNames.ExecuteOfficeCapability)
+                {
+                    try { capabilityId = (string)JObject.Parse(argumentsJson ?? "{}")["capability"]; }
+                    catch { }
+                }
+                var entry = new JournalEntry
+                {
+                    Host = adapter != null ? adapter.Host.ToString() : "",
+                    ToolName = toolName,
+                    CapabilityId = capabilityId,
+                    Title = preview != null ? preview.Title : toolName,
+                    TargetLabel = preview != null ? preview.TargetLabel : null,
+                    Before = preview != null ? preview.Before : null,
+                    After = preview != null ? preview.After : null,
+                    Citations = citations ?? (preview != null ? preview.Citations : null),
+                    Snapshot = snapshot ?? (preview != null ? preview.JournalSnapshot : null),
+                    State = JournalState.PendingReview
+                };
+                if (string.IsNullOrEmpty(entry.TargetLabel) &&
+                    entry.Citations != null && entry.Citations.Count > 0)
+                    entry.TargetLabel = entry.Citations[0].Format(false);
+                ChangeJournalStore.Prepare(entry);
+                bool persisted = ChangeJournalStore.Default.Append(entry);
+                RuntimeDiagnosticJournal.Event("change_journal", toolName,
+                    persisted ? "journalled" : "journal_failed", null, null,
+                    "host=" + entry.Host + ";reversible=" + entry.Reversible);
+                return entry;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("journal", "Change journal append failed", ex);
+                return null;
+            }
         }
 
         private static string StageTarget(ToolCall stageCall)

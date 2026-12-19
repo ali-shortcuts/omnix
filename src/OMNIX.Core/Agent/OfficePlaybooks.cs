@@ -82,7 +82,7 @@ namespace OMNIX.Core.Agent
                 ["args"]=new JObject { ["capability"]="paragraph.write",["args"]=args },
                 ["checks"]=new JArray(new JObject { ["kind"]="text",["paragraph"]=index,["text"]=text,["exact"]=true },
                     new JObject { ["kind"]="paragraph_style",["paragraph"]=index,["styleId"]=Tools.WordParagraphWriter.StyleId(role) },
-                    new JObject { ["kind"]="paragraph_format",["paragraph"]=index,["fontSize"]=role=="title"?20:role=="heading"?14:12,
+                    new JObject { ["kind"]="paragraph_format",["paragraph"]=index,["fontSize"]=Database.DesignSystem.Word.PlanFor(role,rtl).FontSize,
                         ["bold"]=role!="body",["rtl"]=rtl,["alignment"]=role=="title"?"center":rtl?"right":"left" }) });
         }
         public static string Template(string name,string sheet,HostType host)

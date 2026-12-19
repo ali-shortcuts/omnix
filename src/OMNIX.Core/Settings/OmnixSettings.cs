@@ -52,11 +52,31 @@ namespace OMNIX.Core.Settings
         public Tools.VisionOverride VisionOverride { get; set; }
         public string BusinessLocale { get; set; }
         public string CloudflareAccountId { get; set; }
+        /// <summary>LEGACY, read-only for migration: the old "confirm every
+        /// edit" checkbox was removed (Ask/Plan/Edit supersede it). The
+        /// property stays so settings files written by older builds still
+        /// deserialize; SettingsManager consumes and clears it once via
+        /// <see cref="ConsumeLegacyConfirmEveryWrite"/>. Nothing else may
+        /// read it to decide behaviour.</summary>
         public bool ConfirmEveryWrite { get; set; }
         /// <summary>Ask/Plan/Edit permission mode. Plan (0) is the default,
-        /// including for settings files written before the mode existed.
-        /// Supersedes ConfirmEveryWrite (kept for file compatibility).</summary>
+        /// including for settings files written before the mode existed.</summary>
         public Tools.AgentMode AgentMode { get; set; }
+
+        /// <summary>One-time migration of the legacy ConfirmEveryWrite
+        /// flag. Returns true when the settings changed (caller saves).
+        /// Safety rules: legacy true meant "confirm writes", which is
+        /// exactly Plan (already the default), so it never loosens or
+        /// tightens an explicit Ask/Edit choice; legacy false was also
+        /// the old default, so it must NOT be read as consent to Edit
+        /// auto-apply. Either way the flag is cleared so it cannot
+        /// re-fire on later loads.</summary>
+        public static bool ConsumeLegacyConfirmEveryWrite(OmnixSettings settings)
+        {
+            if (settings == null || !settings.ConfirmEveryWrite) return false;
+            settings.ConfirmEveryWrite = false;
+            return true;
+        }
         public CustomProviderConfig CustomProvider { get; set; }
         public CustomProviderConfig AgentRouter { get; set; }
         public CustomProviderConfig EndpointConfig(string id)

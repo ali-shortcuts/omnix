@@ -11,6 +11,8 @@ using OMNIX.Core.Diagnostics;
 using OMNIX.Core.Logging;
 using OMNIX.Core.Localization;
 using OMNIX.Core.Tools;
+using OMNIX.Core.Settings;
+using OMNIX.Core.Ui;
 
 // Golden/contract tests for the deterministic database engine.
 // Pure logic only (spec validation, compiler plan, Jalali, templates):
@@ -82,6 +84,11 @@ internal static class Program
         AfghanTests.Run(Check, Eq);
         SkillGateTests.Run(Check, Eq);
         SafetyTests.Run(Check, Eq);
+        HardeningTests.Run(Check, Eq);
+        JournalTests.Run(Check, Eq);
+        SecurityTests.Run(Check, Eq);
+        WiringTests.Run(Check, Eq);
+        FuzzTests.Run(Check, Eq);
         CorpusTests.Run(Check, Eq);
         Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
         return _failed == 0 ? 0 : 1;
@@ -1293,6 +1300,93 @@ internal static class Program
         Eq(40, VisualLoop.EffectivePaceMs(300, false), "visual: fast pace 40ms");
         Eq(800, VisualLoop.EffectivePaceMs(800, false), "visual: normal pace kept");
         Eq(800, VisualLoop.EffectivePaceMs(1, true), "visual: teaching pace floor");
+
+        // --- About system-card cache (Area D): no rebuild/flicker loop ---
+        {
+            var cache = new SystemCardCache();
+            string enKey = SystemCardCache.KeyFor("en", "Excel");
+            string faKey = SystemCardCache.KeyFor("fa", "Excel");
+            Check(enKey != faKey, "about-cache: language is part of the key");
+            Eq(enKey, SystemCardCache.KeyFor("EN", " excel "), "about-cache: key normalized");
+            string[] hit;
+            Check(!cache.TryGet(enKey, out hit), "about-cache: cold miss");
+            int loads = 0;
+            Func<System.Threading.Tasks.Task<string[]>> loader = () =>
+            {
+                loads++;
+                return System.Threading.Tasks.Task.FromResult(new[] { "card", "hints" });
+            };
+            var first = cache.GetOrLoadAsync(enKey, loader).GetAwaiter().GetResult();
+            var second = cache.GetOrLoadAsync(enKey, loader).GetAwaiter().GetResult();
+            Eq(1, loads, "about-cache: second load served from cache");
+            Check(object.ReferenceEquals(first, second), "about-cache: same cached value");
+            Check(cache.TryGet(enKey, out hit) && hit[0] == "card",
+                "about-cache: synchronous paint hit (no placeholder flicker)");
+            Check(!cache.TryGet(faKey, out hit),
+                "about-cache: language change misses (invalidates)");
+            cache.GetOrLoadAsync(faKey, loader).GetAwaiter().GetResult();
+            Eq(2, loads, "about-cache: new language re-detects once");
+            Check(!cache.TryGet(enKey, out hit),
+                "about-cache: stale language entry replaced");
+            cache.Invalidate();
+            Check(!cache.TryGet(faKey, out hit), "about-cache: explicit invalidate clears");
+            // Failures are not cached: the next load retries.
+            int attempts = 0;
+            Func<System.Threading.Tasks.Task<string[]>> flaky = () =>
+            {
+                attempts++;
+                if (attempts == 1)
+                    throw new InvalidOperationException("detect failed");
+                return System.Threading.Tasks.Task.FromResult(new[] { "ok", "" });
+            };
+            bool threw = false;
+            try { cache.GetOrLoadAsync(enKey, flaky).GetAwaiter().GetResult(); }
+            catch (InvalidOperationException) { threw = true; }
+            Check(threw, "about-cache: load failure surfaces");
+            Eq("ok", cache.GetOrLoadAsync(enKey, flaky).GetAwaiter().GetResult()[0],
+                "about-cache: failure not cached, retry succeeds");
+            // Concurrent same-key loads share one detection.
+            var shared = new SystemCardCache();
+            var gate = new System.Threading.Tasks.TaskCompletionSource<string[]>();
+            int sharedLoads = 0;
+            Func<System.Threading.Tasks.Task<string[]>> slow = () => { sharedLoads++; return gate.Task; };
+            var pendingA = shared.GetOrLoadAsync(enKey, slow);
+            var pendingB = shared.GetOrLoadAsync(enKey, slow);
+            gate.SetResult(new[] { "shared", "" });
+            Eq("shared", pendingA.GetAwaiter().GetResult()[0], "about-cache: shared load A");
+            Eq("shared", pendingB.GetAwaiter().GetResult()[0], "about-cache: shared load B");
+            Eq(1, sharedLoads, "about-cache: concurrent loads deduped");
+        }
+
+        // --- Legacy ConfirmEveryWrite migration (Area D) ---
+        {
+            // Old file, flag on, no mode field: Plan (confirm) kept, flag consumed.
+            var legacy = new OmnixSettings { ConfirmEveryWrite = true };
+            Check(OmnixSettings.ConsumeLegacyConfirmEveryWrite(legacy),
+                "settings: legacy confirm flag consumed once");
+            Check(!legacy.ConfirmEveryWrite && legacy.AgentMode == AgentMode.Plan,
+                "settings: legacy true maps to Plan, flag cleared");
+            Check(!OmnixSettings.ConsumeLegacyConfirmEveryWrite(legacy),
+                "settings: migration does not re-fire");
+            // Explicit Edit choice + stale flag: Edit preserved.
+            var edit = new OmnixSettings { ConfirmEveryWrite = true, AgentMode = AgentMode.Edit };
+            OmnixSettings.ConsumeLegacyConfirmEveryWrite(edit);
+            Check(edit.AgentMode == AgentMode.Edit && !edit.ConfirmEveryWrite,
+                "settings: explicit Edit preserved over stale legacy flag");
+            // Legacy false was the old default: never read as Edit consent.
+            var plain = new OmnixSettings { ConfirmEveryWrite = false };
+            Check(!OmnixSettings.ConsumeLegacyConfirmEveryWrite(plain) &&
+                  plain.AgentMode == AgentMode.Plan,
+                "settings: legacy false stays Plan (no silent auto-apply)");
+            Check(!OmnixSettings.ConsumeLegacyConfirmEveryWrite(null),
+                "settings: null migration is a no-op");
+            // Old JSON with the removed field still deserializes.
+            var parsed = Newtonsoft.Json.JsonConvert.DeserializeObject<OmnixSettings>(
+                "{\"ConfirmEveryWrite\":true,\"AgentMode\":2}");
+            Check(parsed != null && parsed.ConfirmEveryWrite &&
+                  parsed.AgentMode == AgentMode.Edit,
+                "settings: old saved ConfirmEveryWrite value still loads");
+        }
         Eq("Sheet1!A1:F20", VisualLoop.TargetLabel("Sheet1", "A1:F20", null),
             "visual: target label sheet range");
         Eq("Slide 3", VisualLoop.TargetLabel(null, null, "3"), "visual: target label slide");
@@ -1384,5 +1478,95 @@ internal static class Program
         Check(VisualLoop.StructuralPrompt(false, 2).Contains("at most 2") &&
               VisualLoop.StructuralPrompt(true, 2).Contains("ساختاری"),
             "structural: prompt bounded fa/en");
+        // --- clipboard preservation decision (Area B) ---
+        var emptyClip = VisualLoop.DecideClipboardCapture(true, true, 0, 0, false);
+        Check(emptyClip.MayCapture &&
+              emptyClip.Restore == ClipboardRestoreAction.Clear,
+            "clipboard: empty clipboard captures then clears");
+        var textClip = VisualLoop.DecideClipboardCapture(true, false, 3, 0, false);
+        Check(textClip.MayCapture &&
+              textClip.Restore == ClipboardRestoreAction.RestoreSnapshot,
+            "clipboard: restorable text snapshot captures and restores");
+        var imageClip = VisualLoop.DecideClipboardCapture(true, false, 1, 0, false);
+        Check(imageClip.MayCapture, "clipboard: non-text restorable format captures");
+        Check(!VisualLoop.DecideClipboardCapture(false, false, 0, 0, false).MayCapture,
+            "clipboard: locked/unreadable clipboard skips capture");
+        Eq("clipboard_locked_or_unreadable",
+            VisualLoop.DecideClipboardCapture(false, true, 0, 0, false).Reason,
+            "clipboard: locked reason even if reported empty");
+        Check(!VisualLoop.DecideClipboardCapture(true, false, 2, 1, false).MayCapture,
+            "clipboard: one unrestorable format skips capture");
+        Check(!VisualLoop.DecideClipboardCapture(true, false, 0, 0, false).MayCapture,
+            "clipboard: non-empty with nothing restorable skips capture");
+        Check(!VisualLoop.DecideClipboardCapture(true, false, 1, 0, true).MayCapture,
+            "clipboard: oversized snapshot skips capture");
+        Check(VisualLoop.IsTransientClipboardFormat("Ole Private Data") &&
+              !VisualLoop.IsTransientClipboardFormat("UnicodeText") &&
+              !VisualLoop.IsTransientClipboardFormat("FileDrop"),
+            "clipboard: transient formats classified");
+        Check(VisualLoop.ShouldRetryClipboardRestore(0) &&
+              VisualLoop.ShouldRetryClipboardRestore(VisualLoop.MaxClipboardRestoreAttempts - 1) &&
+              !VisualLoop.ShouldRetryClipboardRestore(VisualLoop.MaxClipboardRestoreAttempts),
+            "clipboard: restore retry bounded");
+
+        // --- structural metrics deepened (Area B) ---
+        Eq(6, VisualLoop.PrintAreaColumnCount("$A$1:$F$20"), "structural: print area columns");
+        Eq(4, VisualLoop.PrintAreaColumnCount("'My Sheet'!$B$1:$E$9"), "structural: print area sheet-qualified");
+        Eq(0, VisualLoop.PrintAreaColumnCount(""), "structural: no print area unknown");
+        Eq(0, VisualLoop.PrintAreaColumnCount("garbage"), "structural: bad print area unknown");
+        var printBad = new VisualLoop.StructuralLayout
+            { PrintAreaColumnCount = 3, ContentColumnCount = 7 };
+        Check(VisualLoop.StructuralCheck(printBad, false).Issues
+                .Any(i => i.Contains("print area")),
+            "structural: print area excludes columns flagged");
+        Check(VisualLoop.StructuralCheck(printBad, true).Issues
+                .Any(i => i.Contains("چاپ")),
+            "structural: print area flagged fa");
+        var wordBad = new VisualLoop.StructuralLayout
+        {
+            LongestParagraphChars = 2000, TablesMissingHeaderRepeat = 1,
+            TableWidthPt = 700, PageContentWidthPt = 450
+        };
+        var wordReport = VisualLoop.StructuralCheck(wordBad, false);
+        Check(wordReport.Issues.Any(i => i.Contains("paragraph is very long")),
+            "structural: long Word paragraph flagged");
+        Check(wordReport.Issues.Any(i => i.Contains("does not repeat")),
+            "structural: Word header repeat flagged");
+        Check(wordReport.Issues.Any(i => i.Contains("wider than the page")),
+            "structural: Word table wider than page flagged");
+        var pptBad = new VisualLoop.StructuralLayout
+            { SlideWidthPt = 960, SlideHeightPt = 540 };
+        pptBad.Shapes.Add(new VisualLoop.LayoutShape
+            { Left = 10, Top = 10, Width = 300, Height = 80, TextChars = 200,
+              TextOverflowRatio = 1.6, MinFontSizePt = 9 });
+        var pptReport = VisualLoop.StructuralCheck(pptBad, false);
+        Check(pptReport.Issues.Any(i => i.Contains("overflow their frame")),
+            "structural: PPT text overflow flagged");
+        Check(pptReport.Issues.Any(i => i.Contains("very small text")),
+            "structural: PPT tiny font flagged");
+        Check(VisualLoop.StructuralCheck(pptBad, true).Issues
+                .Any(i => i.Contains("سرریز")),
+            "structural: PPT overflow flagged fa");
+        var hidden = new VisualLoop.StructuralLayout { HiddenColumnCount = 1 };
+        Check(VisualLoop.StructuralCheck(hidden, false).Issues
+                .Any(i => i.Contains("Hidden")),
+            "structural: hidden column flagged");
+        // Merge: adapter widths + call content lengths combine.
+        var adapterSide = new VisualLoop.StructuralLayout
+            { PrintAreaColumnCount = 6, ContentColumnCount = 6 };
+        adapterSide.Columns.Add(new VisualLoop.LayoutColumn { WidthChars = 10 });
+        adapterSide.RowHeightsPt.Add(18);
+        var callSide = new VisualLoop.StructuralLayout { TitleChars = 12 };
+        callSide.Columns.Add(new VisualLoop.LayoutColumn { LongestContentChars = 30 });
+        callSide.Columns.Add(new VisualLoop.LayoutColumn { LongestContentChars = 5 });
+        var mergedLayout = VisualLoop.MergeStructural(adapterSide, callSide);
+        Eq(10.0, mergedLayout.Columns[0].WidthChars, "structural merge: width kept");
+        Eq(30, mergedLayout.Columns[0].LongestContentChars, "structural merge: content max");
+        Eq(2, mergedLayout.Columns.Count, "structural merge: columns union");
+        Eq(12, mergedLayout.TitleChars, "structural merge: title kept");
+        Check(VisualLoop.StructuralCheck(mergedLayout, false).Issues
+                .Any(i => i.Contains("too narrow")),
+            "structural merge: merged narrow column scored");
+
     }
 }

@@ -49,6 +49,17 @@ namespace OMNIX.Core.Ui
             new List<Agent.Database.CellCitation>();
         private readonly object _citationGate = new object();
 
+        // Undo-journal entries from writes applied during the current
+        // request, for per-change accept/reject under the assistant bubble.
+        private readonly List<Tools.JournalEntry> _pendingJournal =
+            new List<Tools.JournalEntry>();
+
+        public void NoteToolJournal(Tools.JournalEntry entry)
+        {
+            if (entry == null) return;
+            lock (_citationGate) _pendingJournal.Add(entry);
+        }
+
         public void NoteToolCitations(IList<Agent.Database.CellCitation> citations)
         {
             if (citations == null || citations.Count == 0) return;
@@ -64,6 +75,52 @@ namespace OMNIX.Core.Ui
                 _pendingCitations.Clear();
             }
             AttachCitations(bubble, citations);
+            AttachPendingJournal(bubble);
+        }
+
+        private void AttachPendingJournal(ChatBubble bubble)
+        {
+            List<Tools.JournalEntry> entries;
+            lock (_citationGate)
+            {
+                entries = new List<Tools.JournalEntry>(_pendingJournal);
+                _pendingJournal.Clear();
+            }
+            if (bubble == null || entries.Count == 0) return;
+            bool persian = Localization.Strings.IsPersian(
+                SettingsManager.Instance.Settings.UiLanguage);
+            bubble.SetJournalEntries(entries, persian,
+                entry =>
+                {
+                    // Accept = keep the change; record the decision.
+                    if (entry.Accept()) Tools.ChangeJournalStore.Default.UpdateState(entry);
+                    RuntimeDiagnosticJournal.Event("change_journal", entry.ToolName,
+                        "accepted", null, null, "host=" + entry.Host);
+                },
+                entry =>
+                {
+                    // Reject = revert exactly this change from its snapshot.
+                    string error = null;
+                    bool reverted = false;
+                    var reverter = _adapter as Context.IChangeReverter;
+                    if (reverter == null) error = "Revert is unavailable in this host.";
+                    else
+                    {
+                        try { reverted = reverter.TryRevertChange(entry, out error); }
+                        catch (Exception ex) { error = ex.Message; }
+                    }
+                    entry.MarkRejected(reverted, error);
+                    Tools.ChangeJournalStore.Default.UpdateState(entry);
+                    RuntimeDiagnosticJournal.Event("change_journal", entry.ToolName,
+                        reverted ? "rejected_reverted" : "revert_failed",
+                        null, null, "host=" + entry.Host);
+                    return reverted;
+                },
+                citation =>
+                {
+                    try { CitationNavigator.TryNavigate(_adapter, citation); }
+                    catch { /* navigation is UX only */ }
+                });
         }
 
         /// <summary>Render citation chips under an assistant bubble; click jumps
@@ -98,7 +155,12 @@ namespace OMNIX.Core.Ui
             _gateway = new AiGateway.AiGateway(new ProviderRegistry());
 
             _toolExecutor = new ToolExecutor();
-            _toolExecutor.ResultObserver = r => { if (r != null) NoteToolCitations(r.Citations); };
+            _toolExecutor.ResultObserver = r =>
+            {
+                if (r == null) return;
+                NoteToolCitations(r.Citations);
+                NoteToolJournal(r.JournalEntry);
+            };
             _toolExecutor.OperationProgress = (operation, phase) =>
             {
                 _activeOperation = operation; _activePhase = phase;
@@ -170,6 +232,7 @@ namespace OMNIX.Core.Ui
             {
                 View.Chat.RefreshQuickActions(); // chip labels follow language
                 View.Chat.RefreshLanguage();     // code-set labels (bubble headers, pill)
+                if (View.About != null) View.About.RefreshLanguage(); // cached card re-keys by language
             }
         }
 

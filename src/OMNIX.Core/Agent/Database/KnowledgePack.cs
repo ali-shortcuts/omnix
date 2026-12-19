@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using OMNIX.Core.Security;
 
 namespace OMNIX.Core.Agent.Database
 {
@@ -25,6 +26,16 @@ namespace OMNIX.Core.Agent.Database
     /// </summary>
     public sealed class KnowledgePack
     {
+        // Integrity/size caps: a fetched or on-disk pack is untrusted input.
+        // No archive handling exists anywhere in OMNIX (packs are single JSON
+        // documents), so there is no zip-slip surface; these caps bound the
+        // JSON surface instead. See docs/SECURITY.md.
+        public const int MaxPackChars = 2 * 1024 * 1024;
+        public const int MaxRecipes = 2000;
+        public const int MaxTemplateDefaults = 500;
+        public const int MaxDefaultKeyChars = 128;
+        public const int MaxDefaultValueChars = 512;
+
         public string Version = "1.0.0";        // semver-ish "major.minor.patch"
         public string GeneratedUtc = "";        // ISO-8601 UTC stamp
         public List<BuildRecipe> Recipes = new List<BuildRecipe>();
@@ -69,8 +80,12 @@ namespace OMNIX.Core.Agent.Database
 
         public bool VerifyChecksum()
         {
-            return Checksum != null && Checksum.Length == 64 &&
-                   string.Equals(Checksum, ComputeChecksum(), StringComparison.OrdinalIgnoreCase);
+            if (Checksum == null || Checksum.Length != 64) return false;
+            string expected = ComputeChecksum();
+            int diff = 0;
+            for (int i = 0; i < 64; i++)
+                diff |= char.ToLowerInvariant(Checksum[i]) ^ expected[i];
+            return diff == 0;
         }
 
         public KnowledgePack Clone()
@@ -96,12 +111,14 @@ namespace OMNIX.Core.Agent.Database
             pack = null;
             error = null;
             if (string.IsNullOrWhiteSpace(json)) { error = "knowledge pack is empty"; return false; }
+            if (json.Length > MaxPackChars) { error = "knowledge pack exceeds size limit"; return false; }
             JObject root;
             try
             {
                 using (var reader = new JsonTextReader(new StringReader(json)))
                 {
                     reader.DateParseHandling = DateParseHandling.None;
+                    reader.MaxDepth = 32;
                     root = JObject.Load(reader);
                 }
             }
@@ -119,6 +136,10 @@ namespace OMNIX.Core.Agent.Database
             }
             var recipesToken = root["recipes"] as JArray;
             if (recipesToken == null) { error = "knowledge pack recipes must be an array"; return false; }
+            if (recipesToken.Count > MaxRecipes) { error = "knowledge pack has too many recipes"; return false; }
+            string checksum = Str(root, "checksum").Trim();
+            if (checksum.Length > 0 && !IsHex64(checksum))
+            { error = "knowledge pack checksum is not sha-256 hex"; return false; }
 
             var result = new KnowledgePack
             {
@@ -126,10 +147,13 @@ namespace OMNIX.Core.Agent.Database
                 GeneratedUtc = RecipeMemory.SanitizeTimestamp(Str(root, "generatedUtc")),
                 Checksum = Str(root, "checksum").Trim().ToLowerInvariant()
             };
+            var seenHashes = new HashSet<string>(StringComparer.Ordinal);
             foreach (var token in recipesToken)
             {
                 var recipe = BuildRecipe.FromJson(token as JObject);
                 if (recipe == null) { error = "knowledge pack recipe entry is not an object"; return false; }
+                if (!seenHashes.Add(recipe.Hash))
+                { error = "knowledge pack contains duplicate recipe hashes"; return false; }
                 result.Recipes.Add(recipe);
             }
             var defaults = root["templateDefaults"] as JObject;
@@ -138,15 +162,22 @@ namespace OMNIX.Core.Agent.Database
                 error = "knowledge pack templateDefaults must be an object";
                 return false;
             }
+            if (defaults != null && defaults.Count > MaxTemplateDefaults)
+            { error = "knowledge pack has too many template defaults"; return false; }
             if (defaults != null)
                 foreach (var prop in defaults.Properties())
                 {
+                    if (prop.Name.Length == 0 || prop.Name.Length > MaxDefaultKeyChars ||
+                        prop.Name.Any(c => c < 0x20 || c == 0x7f))
+                    { error = "knowledge pack default key is invalid"; return false; }
                     // String values only: keeps canonical form identical across tools.
                     if (prop.Value.Type != JTokenType.String)
                     {
                         error = "knowledge pack default '" + prop.Name + "' must be a string";
                         return false;
                     }
+                    if (((string)prop.Value).Length > MaxDefaultValueChars)
+                    { error = "knowledge pack default '" + prop.Name + "' is too long"; return false; }
                     result.TemplateDefaults[prop.Name] = (string)prop.Value;
                 }
             pack = result;
@@ -174,7 +205,7 @@ namespace OMNIX.Core.Agent.Database
 
         private static int[] ParseVersion(string version)
         {
-            if (string.IsNullOrWhiteSpace(version)) return null;
+            if (string.IsNullOrWhiteSpace(version) || version.Length > 32) return null;
             string core = version.Trim().Split('-')[0];
             var parts = core.Split('.');
             if (parts.Length == 0 || parts.Length > 4) return null;
@@ -182,7 +213,7 @@ namespace OMNIX.Core.Agent.Database
             for (int i = 0; i < parts.Length; i++)
             {
                 int n;
-                if (!int.TryParse(parts[i], NumberStyles.None, CultureInfo.InvariantCulture, out n) || n < 0)
+                if (!int.TryParse(parts[i], NumberStyles.None, CultureInfo.InvariantCulture, out n) || n < 0 || n > 9999)
                     return null;
                 numbers[i] = n;
             }
@@ -262,8 +293,11 @@ namespace OMNIX.Core.Agent.Database
             merged = currentPack;
             error = null;
             if (fetcher == null) { error = "no fetcher configured"; return false; }
-            if (string.IsNullOrWhiteSpace(url) ||
-                !url.Trim().StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            Uri packUri;
+            EndpointClass packClass;
+            EndpointError packError;
+            if (!EndpointPolicy.TryValidateCustomEndpoint(url, out packUri, out packClass, out packError) ||
+                !string.Equals(packUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
             {
                 error = "knowledge pack URL must be https";
                 return false;
@@ -278,6 +312,11 @@ namespace OMNIX.Core.Agent.Database
             if (string.IsNullOrWhiteSpace(json))
             {
                 error = "offline or fetch failed: empty response";
+                return false;
+            }
+            if (json.Length > MaxPackChars)
+            {
+                error = "knowledge pack exceeds size limit; keeping current pack";
                 return false;
             }
             KnowledgePack remote;
@@ -317,6 +356,15 @@ namespace OMNIX.Core.Agent.Database
             }
             pack.Recipes = pack.Recipes.OrderBy(r => r.Hash, StringComparer.Ordinal).ToList();
             return pack.StampChecksum();
+        }
+
+        private static bool IsHex64(string value)
+        {
+            if (value.Length != 64) return false;
+            foreach (char c in value)
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+                    return false;
+            return true;
         }
 
         private static string Str(JObject obj, string key)

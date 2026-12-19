@@ -244,6 +244,7 @@ namespace OMNIX.Core.AiGateway.Adapters
 
                         var sb = new StringBuilder();
                         var nativeCalls = new List<ProviderToolCall>();
+                        bool streamComplete = false;
                         if (onDelta == null)
                         {
                             string full = await ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
@@ -268,13 +269,17 @@ namespace OMNIX.Core.AiGateway.Adapters
                         }
                         else
                         {
+                            var tracker = new ProviderStreamTracker();
                             using (var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
                             {
                                 foreach (string data in SseLineReader.ReadDataLines(stream, ct))
                                 {
                                     JObject chunk;
-                                    try { chunk = JObject.Parse(data); }
-                                    catch { continue; }
+                                    var streamEvent = tracker.Observe(data, out chunk);
+                                    if (streamEvent == ProviderStreamEvent.Error ||
+                                        streamEvent == ProviderStreamEvent.Malformed)
+                                        throw OmnixException.Provider("Gemini: " + tracker.LastError + ".");
+                                    if (chunk == null) break; // [DONE]
 
                                     foreach (JObject part in chunk.SelectTokens("candidates[0].content.parts[*]").OfType<JObject>())
                                     {
@@ -294,13 +299,20 @@ namespace OMNIX.Core.AiGateway.Adapters
                                             if (decoded != null &&
                                                 !nativeCalls.Any(x => string.Equals(x.Name, decoded.Name, StringComparison.Ordinal) &&
                                                                       string.Equals(x.ArgumentsJson, decoded.ArgumentsJson, StringComparison.Ordinal)))
+                                            {
+                                                if (nativeCalls.Count >= 16)
+                                                    throw OmnixException.Provider("Gemini streamed too many tool calls; response rejected.");
                                                 nativeCalls.Add(decoded);
+                                            }
                                         }
                                     }
                                 }
                             }
+                            streamComplete = tracker.IsComplete;
                         }
 
+                        if (onDelta != null && !streamComplete)
+                            throw OmnixException.Provider("Gemini stream ended before completion (truncated response).");
                         if (nativeCalls.Count > 0)
                             Logger.Gateway("Gemini response contains native tool call(s): count=" + nativeCalls.Count);
 

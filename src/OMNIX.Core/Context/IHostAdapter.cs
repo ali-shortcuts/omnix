@@ -51,6 +51,19 @@ namespace OMNIX.Core.Context
         string CapabilitySummary { get; }
     }
 
+    /// <summary>
+    /// Real layout metrics for the no-vision structural check
+    /// (VisualLoop.StructuralCheck): column widths/row heights/merged
+    /// title/print area (Excel), paragraph/table metrics (Word), shape
+    /// bounds/overflow (PowerPoint). Bounded reads; only lengths, counts
+    /// and positions leave the adapter — never cell/paragraph values.
+    /// Unknown metrics stay 0 and their checks skip, never guess.
+    /// </summary>
+    public interface IStructuralLayoutHost
+    {
+        VisualLoop.StructuralLayout ReadStructuralLayout();
+    }
+
     public interface IOfficeAccessHost
     {
         string ReadOfficeAccess();
@@ -61,6 +74,15 @@ namespace OMNIX.Core.Context
         string ListCapabilities(string query, int offset);
         WritePreview PrepareCapability(string argumentsJson);
         void ApplyCapability(string argumentsJson);
+    }
+
+    /// <summary>Optional undo-journal revert: undo exactly one journalled
+    /// change from its before-snapshot. Must fail (false + error) rather
+    /// than guess when the document no longer matches the snapshot.
+    /// Called on the Office UI thread, like all adapter calls.</summary>
+    public interface IChangeReverter
+    {
+        bool TryRevertChange(JournalEntry entry, out string error);
     }
 
     public interface IHostAdapter

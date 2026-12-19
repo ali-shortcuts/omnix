@@ -243,7 +243,14 @@ namespace OMNIX.Core.Agent.Database
         private static int Int(JObject obj, string key)
         {
             var token = obj[key];
-            return token == null || token.Type != JTokenType.Integer ? 0 : (int)token;
+            if (token == null || token.Type != JTokenType.Integer) return 0;
+            // Clamp instead of casting: a hostile pack with counts beyond
+            // Int32 must not throw out of the parser (malformed-pack fuzz).
+            long value;
+            try { value = (long)token; }
+            catch { return 0; }
+            if (value < 0) return 0;
+            return value > 1000000 ? 1000000 : (int)value;
         }
 
         private static bool Bool(JObject obj, string key)
@@ -457,6 +464,9 @@ namespace OMNIX.Core.Agent.Database
     public sealed class RecipeStore
     {
         public const int MaxRecipes = 500;
+        // 500 anonymized recipes serialize well under this; a bigger file is
+        // corrupt/hostile and must not be read whole into an Office process.
+        public const long MaxRecipeFileBytes = 4L * 1024L * 1024L;
 
         private readonly List<BuildRecipe> _recipes = new List<BuildRecipe>();
 
@@ -495,15 +505,21 @@ namespace OMNIX.Core.Agent.Database
             try
             {
                 if (!File.Exists(Path)) return true;
+                if (new FileInfo(Path).Length > MaxRecipeFileBytes)
+                    throw new InvalidDataException(
+                        "recipes file exceeds the " + (MaxRecipeFileBytes / (1024 * 1024)) + " MB safety limit");
                 JObject root;
                 using (var reader = new JsonTextReader(new StringReader(File.ReadAllText(Path))))
                 {
                     reader.DateParseHandling = DateParseHandling.None;
+                    reader.MaxDepth = 32;
                     root = JObject.Load(reader);
                 }
                 var recipes = root["recipes"] as JArray;
                 if (recipes != null)
-                    foreach (var token in recipes)
+                    // Bound the walk before materializing: Trim alone would
+                    // still parse every entry of a hostile 100k-recipe file.
+                    foreach (var token in recipes.Take(MaxRecipes * 2))
                     {
                         var recipe = BuildRecipe.FromJson(token as JObject);
                         if (recipe != null) _recipes.Add(recipe);

@@ -98,6 +98,15 @@ routing, failover and adapter send-guards all agree. Precedence:
 - Known limit, shared with existing capture tools: the cloud-send approval
   dialog names the provider and document context, not "an image of the
   current view" specifically. Making that explicit is future UI work.
+- **Clipboard is never clobbered.** Excel `CopyPicture` and Word
+  `CopyAsPicture` write to the user's clipboard, so both run inside
+  `ClipboardGuard`: every format is snapshotted (detached, ≤32 MB)
+  first and restored afterwards (empty clipboard → cleared, so the
+  capture image is not pasted by accident). Locked clipboard,
+  unrestorable format, or oversized payload → capture is skipped and
+  the structural check runs instead. Decision logic is pure
+  (`VisualLoop.DecideClipboardCapture`, tested). PowerPoint
+  `Slide.Export` / Excel `Chart.Export` never touch the clipboard.
 - Capture failure is advisory: it is logged/journalled and never turns a
   verified write into a failure. Cancellation/scope loss always propagates.
 
@@ -114,20 +123,26 @@ never copied into the report — only lengths/counts/positions.
 
 Scoring flags: column/table-column too narrow for its content (known
 width, no wrap), far-too-wide columns, very long text where width is
-unknown, title longer than its merged width, tiny row heights, chart
-with zero or >8 series, shapes beyond slide bounds, heavily overlapping
+unknown, title longer than its merged width, tiny row heights, hidden
+rows/columns, print area excluding content columns, chart with zero or
+>8 series, very long Word paragraphs, long tables without repeating
+headers, tables wider than the page, shapes beyond slide bounds, text
+shapes overflowing their frame or using tiny fonts, heavily overlapping
 text shapes. The short fa/en report always states
 "Visual check was structural (model has no vision)" /
 «بررسی ظاهری ساختاری بود (مدل تصویر نمی‌بیند)», is appended to the tool
 result with the same bounded safe-fix instruction, and the model must
 repeat that disclosure in its final report.
 
-Honest limit: current adapter reads do **not** expose column widths, row
-heights, merged widths, chart series counts or shape bounds, so those
-checks stay unknown (skipped, never guessed) in the live path today; the
-pure logic already handles them and lights up when Context adapters
-surface them (parallel capability work). Today the live report mainly
-covers content-length/title/chart-presence signals.
+Adapter reads now expose the real metrics (`IStructuralLayoutHost`,
+bounded, lengths/counts/positions only): Excel column widths/wrap/hidden,
+row heights/hidden, merged-title width, print-area span vs content
+columns, chart series count; Word paragraph lengths, table column widths
+vs cell content, header-repeat on long tables, table width vs page
+content width; PowerPoint slide size, shape bounds, rendered-text
+overflow (`BoundHeight` vs frame height), smallest font, table columns.
+`ToolExecutor` merges these with exact `create_data_table` lengths
+(`VisualLoop.MergeStructural`). Unknown metrics still skip, never guess.
 
 ## Action indicator
 
@@ -159,7 +174,11 @@ Now (`VisualLoop.EffectivePaceMs`):
 - **Fast (300 preset): 40 ms** — selection movement stays perceptible,
   ~7× faster than before. (A custom slider value of exactly 300 also maps
   to the fast band; other slider values 100–2000 are honoured as chosen.)
-- Normal/Slow/custom unchanged; teaching mode still forces ≥800 ms.
+- Normal/Slow/custom unchanged; teaching mode still forces ≥800 ms per
+  step (the 800 ms floor). This is disclosed in the UI, not silent: the
+  SpeedBox tooltip (`S.Speed.TeachingFloor`, fa/en) and the Settings
+  teaching-mode hint both state that Fast/Instant cannot go below
+  800 ms while teaching mode is on.
 - Other delays audited and intentionally kept: provider retry backoff
   (`Resilience.cs`, network politeness, not pacing), privacy-gate probe
   timeout. `Agent/ExecutionPlan.cs` has a `Task.Delay(1)` per verification
@@ -207,7 +226,8 @@ and fa/en UI languages. Until such a case exists, UIA stays out.
 - Vision models' actual layout judgement on fa/RTL sheets (merged title
   rows, Jalali dates) and whether 40 ms Fast pacing feels right.
 - The full chain capture → repair → re-capture with a real vision provider,
-  including the confirmation dialog flow when ConfirmEveryWrite is on.
+  including the confirmation dialog flow in Plan mode (legacy ConfirmEveryWrite
+  checkbox removed; Ask/Plan/Edit supersede it).
 - Final-result targeting: does revealing the last database stage reliably
   select the summary/built range before capture on real Excel, and does a
   passed verify leave the selection on the finished result?
@@ -215,3 +235,6 @@ and fa/en UI languages. Until such a case exists, UIA stays out.
   change) and the Settings vision override combo in the real pane.
 - Structural fallback on a real no-vision model: report usefulness and
   whether models repeat the structural disclosure in the final reply.
+- Clipboard snapshot/restore with real payloads (Excel range copy, image,
+  file drop, delayed-rendering OLE) and the skip-capture path when a
+  format cannot be detached.

@@ -20,6 +20,7 @@ internal static class DesignTests
         PersianPlanTests();
         EnglishPlanTests();
         WordPptTests();
+        ConsumptionTests();
     }
 
     private static void Check(bool condition, string name, string detail = null)
@@ -314,6 +315,115 @@ internal static class DesignTests
         var label = plan.Stages.FirstOrDefault(s =>
             s.Tool == "write_to_cell" && (string)s.Args["value"] == "Total");
         Check(label != null, "design en: totals label stage");
+    }
+
+    private static void ConsumptionTests()
+    {
+        // Subtitle + notes rows resolved from a compiled fa design.
+        string json = @"{""title"":""مکتب"",""language"":""fa"",""entities"":[
+          {""key"":""students"",""sheet"":""شاگردان"",""title"":""فهرست شاگردان"",""fields"":[
+            {""key"":""name"",""label"":""نام"",""type"":""text""},
+            {""key"":""fee"",""label"":""فیس (افغانی)"",""type"":""money"",""total"":true}],
+           ""rows"":[{""name"":""احمد (نمونه)"",""fee"":100}]}]}";
+        List<string> errors;
+        var spec = DatabaseSpecParser.Parse(json, out errors);
+        Check(spec != null, "design consume fa: spec parses", string.Join("; ", errors));
+        if (spec == null) return;
+        var plan = DatabaseCompiler.Compile(spec);
+        var create = Stage(plan, "db-create-students");
+        var design = DesignOf(create);
+        var today = new DateTime(2026, 12, 19);
+        var rows = DesignSystem.ResolveExcelRows(design, 4, 1, today);
+        Check(rows.SplitHeading, "design consume fa: heading splits title/subtitle");
+        Eq(2, rows.SubtitleRowNumber, "design consume fa: subtitle row 2");
+        Check(rows.SubtitleText != null && rows.SubtitleText.Contains("ثبت و پیگیری") &&
+              rows.SubtitleText.Contains(JalaliCalendar.Format(today)),
+            "design consume fa: subtitle text + Jalali date", rows.SubtitleText);
+        Eq("right", rows.SubtitleAlignment, "design consume fa: subtitle right");
+        Eq(DesignSystem.Muted, rows.SubtitleFontColor, "design consume fa: subtitle muted");
+        Check(rows.NotesText != null && rows.NotesText.Contains("یادداشت"),
+            "design consume fa: notes text resolved");
+        Eq((int)design["notes"]["row"], rows.NotesRowNumber,
+            "design consume fa: notes row from design");
+        Check(rows.NotesRowNumber > (int)design["totalsRow"]["row"],
+            "design consume fa: notes below totals");
+        // Heading check targets merged title row 1 only after the split.
+        Check(create.Checks.Any(c => (string)c["kind"] == "heading" &&
+              ((string)c["address"]).EndsWith("1")),
+            "design consume fa: heading check is title row 1");
+        var titleStage = plan.Stages.FirstOrDefault(st => st.Id.StartsWith("ds-title-"));
+        Check(titleStage == null || ((string)titleStage.Args["address"]).EndsWith("1"),
+            "design consume fa: title style stage does not restyle subtitle");
+
+        // English: Gregorian date, left alignment.
+        var enDesign = DesignSystem.SheetDesign(
+            new DatabaseSpec { Language = "en" }, "data", "Books",
+            new List<DbField> { Field("name", "Name", "text") }, 104);
+        var enRows = DesignSystem.ResolveExcelRows(enDesign, 4, 1, today);
+        Check(enRows.SplitHeading && enRows.SubtitleText.Contains("2026-12-19"),
+            "design consume en: subtitle + Gregorian date", enRows.SubtitleText);
+        Eq("left", enRows.SubtitleAlignment, "design consume en: subtitle left");
+        Check(enRows.NotesText != null && enRows.NotesText.StartsWith("Note:"),
+            "design consume en: notes text");
+
+        // Hostile/malformed design cannot write formulas or far rows.
+        var hostile = new JObject
+        {
+            ["language"] = "en",
+            ["subtitle"] = new JObject
+            {
+                ["row"] = 2, ["text"] = "=HYPERLINK(\"x\")",
+                ["fontColor"] = "red;evil", ["alignment"] = "sideways",
+                ["fontSize"] = 500
+            },
+            ["notes"] = new JObject { ["row"] = 1000000, ["text"] = "note" }
+        };
+        var hostileRows = DesignSystem.ResolveExcelRows(hostile, 4, 1, today);
+        Check(!hostileRows.SplitHeading, "design consume: formula subtitle rejected");
+        Check(hostileRows.NotesText == null, "design consume: far notes row rejected");
+        var overData = new JObject
+        {
+            ["language"] = "en",
+            ["notes"] = new JObject { ["row"] = 5, ["text"] = "over data" }
+        };
+        Check(DesignSystem.ResolveExcelRows(overData, 4, 10, today).NotesText == null,
+            "design consume: notes over data rejected");
+        Check(!DesignSystem.ResolveExcelRows(design, 3, 1, today).SplitHeading,
+            "design consume: no split without spacer row");
+        Check(DesignSystem.ResolveExcelRows(null, 4, 1, today).NotesText == null,
+            "design consume: null design safe");
+
+        // Word/PPT writer plans are the design constants, fa + en.
+        var wordTitle = DesignSystem.Word.PlanFor("title", true);
+        Eq(22, wordTitle.FontSize, "design word plan: title 22");
+        Eq(DesignSystem.Accent, wordTitle.FontColor, "design word plan: title accent");
+        Eq("center", wordTitle.Alignment, "design word plan: title centred");
+        Eq("Tahoma", wordTitle.FontName, "design word plan: fa font");
+        var wordBody = DesignSystem.Word.PlanFor("body", false);
+        Eq(11, wordBody.FontSize, "design word plan: body 11");
+        Eq("left", wordBody.Alignment, "design word plan: en body left");
+        Eq("Calibri", wordBody.FontName, "design word plan: en font");
+        Check(Math.Abs(wordBody.LineSpacing - 1.15) < 0.001,
+            "design word plan: 1.15 spacing");
+        Eq(16, DesignSystem.Word.PlanFor("heading", true).FontSize,
+            "design word plan: heading 16");
+        Eq("right", DesignSystem.Word.PlanFor("heading", true).Alignment,
+            "design word plan: fa heading right");
+
+        var pptFa = DesignSystem.Ppt.PlanFor(true);
+        Eq(32, pptFa.TitleFontSizePt, "design ppt plan: title 32");
+        Eq(20, pptFa.BodyFontSizePt, "design ppt plan: body 20");
+        Eq("right", pptFa.Alignment, "design ppt plan: fa right");
+        Eq(DesignSystem.Accent, pptFa.TitleColorHex, "design ppt plan: title accent");
+        Eq("left", DesignSystem.Ppt.PlanFor(false).Alignment, "design ppt plan: en left");
+        Eq(18.0, DesignSystem.Ppt.ClampFontSize(9), "design ppt plan: font floor 18");
+        Eq(24.0, DesignSystem.Ppt.ClampFontSize(24), "design ppt plan: font kept above floor");
+        Check(DesignSystem.IsPersianText("فهرست شاگردان"), "design script: Persian detected");
+        Check(!DesignSystem.IsPersianText("Student list"), "design script: English detected");
+        Check(!DesignSystem.IsPersianText(""), "design script: empty safe");
+        // OLE colour is BGR: #0F4C5C -> 0x5C4C0F.
+        Eq(0x5C4C0F, DesignSystem.OleColor(DesignSystem.Accent), "design ole: accent BGR");
+        Eq(-1, DesignSystem.OleColor("teal"), "design ole: malformed rejected");
     }
 
     private static void WordPptTests()

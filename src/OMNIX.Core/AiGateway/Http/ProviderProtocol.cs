@@ -214,4 +214,120 @@ namespace OMNIX.Core.AiGateway.Http
             }
         }
     }
+
+    /// <summary>What one streamed provider chunk turned out to be.</summary>
+    public enum ProviderStreamEvent
+    {
+        Chunk,      // ordinary content/tool delta; process it
+        Terminal,   // stream finished cleanly (may still carry content)
+        Error,      // provider sent an error object mid-stream
+        Malformed   // data line was not a JSON object / caps exceeded
+    }
+
+    /// <summary>
+    /// Pure state machine over streamed provider chunks (OpenAI SSE,
+    /// Anthropic SSE, Gemini SSE, Ollama NDJSON). It exists so a truncated
+    /// or corrupt stream can never be mistaken for a complete answer:
+    /// callers feed every data line through Observe, process Chunk/Terminal
+    /// payloads, fail cleanly on Error/Malformed, and after EOF require
+    /// IsComplete — a connection that simply drops mid-answer (no [DONE],
+    /// finish_reason, message_stop, finishReason or done:true) is a
+    /// provider error, not a short reply. Chunk count and total data size
+    /// are capped so a malformed endpoint cannot keep an Office process
+    /// parsing forever inside the round timeout.
+    /// </summary>
+    public sealed class ProviderStreamTracker
+    {
+        public const int MaxChunks = 100000;
+        public const int MaxDataChars = 16 * 1024 * 1024;
+
+        public int ChunkCount { get; private set; }
+        public long DataChars { get; private set; }
+        public bool SawTerminal { get; private set; }
+        public string LastError { get; private set; }
+
+        /// <summary>True only when a real terminal marker was observed.</summary>
+        public bool IsComplete { get { return SawTerminal; } }
+
+        public ProviderStreamEvent Observe(string data, out JObject chunk)
+        {
+            chunk = null;
+            ChunkCount++;
+            DataChars += data == null ? 0 : data.Length;
+            if (ChunkCount > MaxChunks || DataChars > MaxDataChars)
+            {
+                LastError = "provider stream exceeded the OMNIX safety limit (" +
+                            ChunkCount + " chunks, " + DataChars + " chars)";
+                return ProviderStreamEvent.Malformed;
+            }
+            if (string.IsNullOrWhiteSpace(data))
+            {
+                LastError = "provider sent an empty streaming chunk";
+                return ProviderStreamEvent.Malformed;
+            }
+            if (data == "[DONE]")
+            {
+                SawTerminal = true;
+                return ProviderStreamEvent.Terminal;
+            }
+            try { chunk = JObject.Parse(data); }
+            catch
+            {
+                // A non-JSON data line means bytes were lost or the endpoint
+                // is not speaking the protocol; silently skipping it (the
+                // old behaviour) dropped tool-argument fragments and then
+                // presented the remainder as a complete response.
+                LastError = "provider sent a malformed streaming chunk";
+                return ProviderStreamEvent.Malformed;
+            }
+
+            if (IsErrorChunk(chunk))
+            {
+                LastError = "provider streaming error; response body redacted";
+                return ProviderStreamEvent.Error;
+            }
+            if (IsTerminalChunk(chunk))
+            {
+                SawTerminal = true;
+                return ProviderStreamEvent.Terminal;
+            }
+            return ProviderStreamEvent.Chunk;
+        }
+
+        private static bool IsErrorChunk(JObject chunk)
+        {
+            // Anthropic: {"type":"error",...}; OpenAI/Gemini/Ollama:
+            // {"error":{...}} or {"error":"..."}.
+            if (string.Equals((string)chunk["type"], "error", StringComparison.OrdinalIgnoreCase))
+                return true;
+            var error = chunk["error"];
+            if (error != null && error.Type != JTokenType.Null &&
+                !(error.Type == JTokenType.String && string.IsNullOrWhiteSpace((string)error)))
+                return true;
+            // Gemini safety block with no candidate is a refusal, not text.
+            string block = (string)chunk.SelectToken("promptFeedback.blockReason");
+            return !string.IsNullOrWhiteSpace(block);
+        }
+
+        private static bool IsTerminalChunk(JObject chunk)
+        {
+            if (string.Equals((string)chunk["type"], "message_stop", StringComparison.OrdinalIgnoreCase))
+                return true; // Anthropic
+            if ((bool?)chunk["done"] == true)
+                return true; // Ollama NDJSON
+            string finish = (string)chunk.SelectToken("choices[0].finish_reason");
+            if (!string.IsNullOrWhiteSpace(finish))
+                return true; // OpenAI-compatible
+            string geminiFinish = (string)chunk.SelectToken("candidates[0].finishReason");
+            return !string.IsNullOrWhiteSpace(geminiFinish); // Gemini
+        }
+
+        /// <summary>Clean bilingual verdict for a stream that ended early.</summary>
+        public string IncompleteText(bool persian)
+        {
+            return persian
+                ? "پاسخ پرووایدر نیمه‌کاره قطع شد؛ دوباره تلاش کنید."
+                : "Provider response was cut off mid-stream; please retry.";
+        }
+    }
 }

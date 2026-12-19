@@ -10,9 +10,12 @@ can apply as visible finishing stages. This doc is the rationale.
 ## Excel layout
 
 ```
-Row 1-2  Title banner, merged A:last — 18pt bold, accent text on accent tint,
-         centred, thin border. (Row 2 becomes the subtitle/date line once the
-         table builder splits the merged heading — see Hooks.)
+Row 1    Title banner, merged A:last — 18pt bold, accent text on accent tint,
+         centred, thin border.
+Row 2    Subtitle/date line, merged A:last — 10pt muted, reading-direction
+         alignment, build date appended (Jalali fa / Gregorian en). Written
+         by ExcelTableBuilder from design.subtitle (validated in
+         DesignSystem.ResolveExcelRows).
 Row 3    Spacer (8pt).
 Row 4    Header — 11pt bold white on deep teal, centred, wrap, thin border,
          AutoFilter buttons (native Excel Table), height 30.
@@ -25,7 +28,8 @@ Row N+2  Totals — label «مجموع»/Total + live =SUM per total field, bold
          accent-tint fill, thin border (medium top border is a builder hook;
          format_range only supports thin/none). Summary-sheet metrics remain
          the primary totals; this row is the in-sheet cross-check.
-Row N+4  Notes (design object; summary sheet note is written + styled).
+Row N+4  Notes — 10pt italic muted, wrapped, merged A:last; written by
+         ExcelTableBuilder from design.notes (below totals, never over data).
 ```
 
 Freeze panes at `A5` (title+header stay), `B5` for wide tables (≥8 columns,
@@ -155,10 +159,9 @@ Native styles only: Title 22, Heading 1 16 (accent), Heading 2 13, Normal 11
 at 1.15 spacing; A4 margins 2 cm; alignment right for Persian / left for
 English; tables get accent header fill + white bold text, banded rows,
 header row repeated on every page; footer page-number field (`PAGE`) centred.
-Constants: `DesignSystem.Word`. Existing Word build paths use native
-title/heading/body styles; table shading/margins/footer are capability hooks
-(`page.margins`, `field.insert` exist; table-cell shading needs the Word
-adapter).
+Constants: `DesignSystem.Word`, consumed via `Word.PlanFor` by
+`WordParagraphWriter` and by `table.insert` shading/banding/repeat.
+Margins/footer remain capability hooks (`page.margins`, `field.insert`).
 
 ## PowerPoint
 
@@ -179,17 +182,23 @@ from `design.rtl`, tab colour, header/spacer row heights, body font
 gridlines off). All values are re-validated/clamped in the builder because
 `create_data_table` is also model-callable.
 
+Subtitle/notes rows are now consumed by the builder (split heading,
+date appended, notes below totals; hostile design values re-validated in
+`DesignSystem.ResolveExcelRows`). Word/PPT constants are consumed by the
+writers: `WordParagraphWriter` applies `DesignSystem.Word.PlanFor`
+(22/16/11, accent headings, Tahoma/Calibri, 1.15 spacing, fa right /
+en left; playbook/coverage checks use the same plan), `table.insert`
+applies accent header shading + white bold + banding + header repeat,
+`insert_slide`/textbox/table capabilities apply `DesignSystem.Ppt.PlanFor`
+(32 accent title, 20 ink body, 18pt floor, alignment by script, accent
+bar on inserted slides).
+
 Still documented, not applied:
 
-1. Split heading into title row 1 + subtitle row 2 with build date appended
-   (Jalali fa / Gregorian en); data/totals/notes row heights; medium top
-   border on totals; notes row text.
+1. Data/totals row heights in builder; medium top border on totals.
 2. `Context` capability `page.fit` — accept `pagesTall = 0` (auto) before
    the compiler may emit it (builder sets fit directly meanwhile).
-3. Word adapter — table header shading/repeat, footer page field;
-   `DesignSystem.Word`/`Ppt` constants are not yet consumed by the Word/PPT
-   build paths (Word writer uses its own 20/14/12 scale, title centred bold,
-   fa right / en left).
+3. Word footer page-number field on document creation.
 4. Sheet protection (optional, user opt-in): lock derived + totals cells,
    leave input columns unlocked; never protect with a password by default.
 

@@ -96,6 +96,7 @@
     <Compile Include="Agent\Database\AfghanReference.cs" />
     <Compile Include="Agent\Database\DatabaseSpec.cs" />
     <Compile Include="Agent\Database\DatabaseCompiler.cs" />
+    <Compile Include="Agent\Database\StageRunner.cs" />
     <Compile Include="Agent\Database\DesignSystem.cs" />
     <Compile Include="Agent\Database\FormulaCatalogue.cs" />
     <Compile Include="Agent\Database\DatabaseTemplates.cs" />
@@ -127,6 +128,7 @@
     <Compile Include="AiGateway\ProviderPresets.cs" />
     <Compile Include="AiGateway\ProviderRegistry.cs" />
     <Compile Include="AiGateway\Resilience.cs" />
+    <Compile Include="Context\ClipboardGuard.cs" />
     <Compile Include="Context\ContextModels.cs" />
     <Compile Include="Context\ExcelHostAdapter.cs" />
     <Compile Include="Context\IHostAdapter.cs" />
@@ -149,6 +151,7 @@
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="Security\UntrustedData.cs" />
     <Compile Include="Security\OfficeWriteSafety.cs" />
+    <Compile Include="Security\SecurityPolicy.cs" />
     <Compile Include="Settings\OmnixSettings.cs" />
     <Compile Include="Settings\SettingsManager.cs" />
     <Compile Include="Storage\ChatStorage.cs" />
@@ -157,12 +160,14 @@
     <Compile Include="Tools\ExcelTableBuilder.cs" />
     <Compile Include="Tools\ExcelCellBatch.cs" />
     <Compile Include="Tools\CitationNavigator.cs" />
+    <Compile Include="Tools\ChangeJournal.cs" />
     <Compile Include="Tools\Tools.cs" />
     <Compile Include="Tools\VisualLoop.cs" />
     <Compile Include="Ui\ChatBubble.cs" />
     <Compile Include="Ui\Dialogs\OmnixDialogs.cs" />
     <Compile Include="Ui\Markdown\MarkdownRenderer.cs" />
     <Compile Include="Ui\TaskPaneHostControl.cs" />
+    <Compile Include="Ui\SystemCardCache.cs" />
     <Compile Include="Ui\Views\AboutView.xaml.cs"><DependentUpon>AboutView.xaml</DependentUpon></Compile>
     <Compile Include="Ui\Views\ChatView.xaml.cs"><DependentUpon>ChatView.xaml</DependentUpon></Compile>
     <Compile Include="Ui\Views\SettingsView.xaml.cs"><DependentUpon>SettingsView.xaml</DependentUpon></Compile>

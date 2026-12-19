@@ -7,6 +7,7 @@ using System.Reflection;
 using System.IO;
 using System.Threading.Tasks;
 using OMNIX.Core.Logging;
+using OMNIX.Core.Security;
 using OMNIX.Core.Settings;
 using Newtonsoft.Json;
 
@@ -33,31 +34,82 @@ namespace OMNIX.Core.Ui
             LoadLearningStatus();
         }
 
-        // System card + last errors: detected off the UI thread, short fa/en text.
+        // Cached across AboutView instances (pane/window recreation): the
+        // card is painted synchronously from cache, so it never flickers
+        // back to the placeholder or re-runs detection on every load.
+        // The cache key carries language + host, so a fa/en switch or a
+        // different Office host invalidates by construction.
+        private static readonly SystemCardCache CardCache = new SystemCardCache();
+
+        /// <summary>Explicit environment-change signal (e.g. runtime
+        /// installed while Office stayed open): next About load re-detects.</summary>
+        public static void InvalidateSystemCardCache()
+        {
+            CardCache.Invalidate();
+        }
+
+        /// <summary>fa/en switch: code-set text (system card, recent
+        /// errors, learning status) follows the new language. XAML
+        /// DynamicResource text is swapped by WorkspaceController.</summary>
+        public void RefreshLanguage()
+        {
+            LoadSystemCard();
+            LoadLearningStatus();
+        }
+
+        private void ApplySystemCard(string[] result)
+        {
+            SystemCardText.Text = result[0];
+            SystemHintsText.Text = result[1];
+            SystemHintsText.Visibility = result[1].Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        // System card: cached detection off the UI thread, short fa/en
+        // text. Recent errors are NOT cached (they change as errors are
+        // logged) and refresh independently without touching the card.
         private async void LoadSystemCard()
         {
             bool fa = SettingsManager.Instance.Settings.UiLanguage == "fa";
+            string key = SystemCardCache.KeyFor(fa ? "fa" : "en", Logger.HostName);
+            string[] cached;
+            if (CardCache.TryGet(key, out cached)) ApplySystemCard(cached);
+            LoadRecentErrors(fa);
+            if (cached != null) return;
             try
             {
-                var result = await Task.Run(() =>
+                var result = await CardCache.GetOrLoadAsync(key, () => Task.Run(() =>
                 {
                     var env = OMNIX.Core.Diagnostics.EnvironmentDetector.Detect(Logger.HostName);
                     string hints = string.Join("\n", env.SelfCheckHints(fa));
-                    var errors = Logger.RecentErrors(3);
-                    string errorText = errors.Count == 0
-                        ? (fa ? "خطای تازه‌ای نیست ✅" : "No recent errors ✅")
-                        : (fa ? "آخرین خطاها: " : "Recent errors: ") + errors.Count;
-                    return new[] { env.SystemCard(fa), hints, errorText };
-                });
-                SystemCardText.Text = result[0];
-                SystemHintsText.Text = result[1];
-                SystemHintsText.Visibility = result[1].Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-                RecentErrorsText.Text = result[2];
+                    return new[] { env.SystemCard(fa), hints };
+                }));
+                // Language/host may have changed while detecting; only
+                // paint if this load still matches the current settings.
+                bool nowFa = SettingsManager.Instance.Settings.UiLanguage == "fa";
+                if (SystemCardCache.KeyFor(nowFa ? "fa" : "en", Logger.HostName) == key)
+                    ApplySystemCard(result);
             }
             catch
             {
                 SystemCardText.Text = fa ? "شناسایی سیستم ناموفق بود" : "System detection failed";
             }
+        }
+
+        private async void LoadRecentErrors(bool fa)
+        {
+            try
+            {
+                string errorText = await Task.Run(() =>
+                {
+                    var errors = Logger.RecentErrors(3);
+                    return errors.Count == 0
+                        ? (fa ? "خطای تازه‌ای نیست ✅" : "No recent errors ✅")
+                        : (fa ? "آخرین خطاها: " : "Recent errors: ") + errors.Count;
+                });
+                bool nowFa = SettingsManager.Instance.Settings.UiLanguage == "fa";
+                if (nowFa == fa) RecentErrorsText.Text = errorText;
+            }
+            catch { }
         }
 
         private async void ExportDiagnostics(object sender, RoutedEventArgs e)
@@ -74,6 +126,8 @@ namespace OMNIX.Core.Ui
                 FileName = "OMNIX-diagnostics-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json"
             };
             if (dialog.ShowDialog() != true) return;
+            if (PathPolicy.ValidateUserPickedExportPath(dialog.FileName, ".json") != null)
+            { DiagnosticsStatus.Text = Localization.Strings.T("S.Security.ExportPathInvalid"); return; }
             DiagnosticsButton.IsEnabled = false;
             DiagnosticsStatus.Text = fa ? "در حال ساخت گزارش…" : "Preparing report…";
             try
@@ -194,6 +248,8 @@ namespace OMNIX.Core.Ui
                     FileName = "omnix-recipes-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json"
                 };
                 if (dialog.ShowDialog() != true) return;
+                if (PathPolicy.ValidateUserPickedExportPath(dialog.FileName, ".json") != null)
+                { LearningStatus.Text = Localization.Strings.T("S.Security.ExportPathInvalid"); return; }
                 string destination = dialog.FileName;
                 int count = await Task.Run(() =>
                 {
@@ -212,6 +268,27 @@ namespace OMNIX.Core.Ui
         private static void Open(string url)
         {
             Util.ProcessLauncher.Open(url);
+        }
+
+        // Link cards are focusable; Enter/Space activates the focused card
+        // (same target as the mouse handler named in its Tag).
+        private void LinkCard_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key != Key.Enter && e.Key != Key.Space) return;
+            var card = sender as FrameworkElement;
+            string target = card != null ? card.Tag as string : null;
+            if (target == null) return;
+            e.Handled = true;
+            switch (target)
+            {
+                case "Email": Open_Email(sender, null); break;
+                case "Telegram": Open_Telegram(sender, null); break;
+                case "TelegramChannel": Open_TelegramChannel(sender, null); break;
+                case "Facebook": Open_Facebook(sender, null); break;
+                case "TikTok": Open_TikTok(sender, null); break;
+                case "Instagram": Open_Instagram(sender, null); break;
+                case "YouTube": Open_YouTube(sender, null); break;
+            }
         }
 
         private void Open_Email(object sender, MouseButtonEventArgs e) { Open("mailto:Ali.hekmati2026@gmail.com"); }

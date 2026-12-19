@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using OMNIX.Core.AiGateway.Http;
 using OMNIX.Core.Errors;
+using OMNIX.Core.Security;
 using OMNIX.Core.Settings;
 using OMNIX.Core.Storage;
 
@@ -13,9 +14,10 @@ namespace OMNIX.Core.AiGateway.Adapters
     /// Custom provider: any OpenAI-compatible endpoint (Name + Base URL + optional API Key + Model).
     /// Loopback endpoints (localhost / 127.0.0.1 / ::1) are classified as Local after Configure,
     /// so Privacy Mode can use a local custom server without pretending data leaves the PC.
-    /// Remote custom endpoints MUST use HTTPS because Office context and optional API credentials
-    /// must never be sent over clear-text HTTP. All remote endpoints remain Cloud and pass through
-    /// the normal cloud privacy gate.
+    /// Public custom endpoints MUST use HTTPS; loopback/private-LAN HTTP is the
+    /// user's explicit intent (Ollama/LM Studio/LAN box) but non-loopback stays
+    /// Cloud for privacy. Cloud metadata/link-local targets are always blocked.
+    /// Full decision: EndpointPolicy + docs/SECURITY.md.
     /// </summary>
     public sealed class CustomOpenAiCompatibleAdapter : IProviderAdapter
     {
@@ -35,7 +37,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                 DefaultModel = "",
                 RequiresApiKey = true,
                 AccessProfile = ProviderAccessProfile.CustomEndpoint,
-                AccessNotes = "API key is optional. Loopback http/https endpoints are local; every non-loopback custom endpoint must use HTTPS and is treated as cloud.",
+                AccessNotes = "API key is optional. Loopback endpoints are local; private-LAN endpoints may use HTTP (explicit user intent) but are treated as cloud for privacy; public endpoints must use HTTPS. Cloud metadata addresses are always blocked.",
                 Notes = "OpenAI, Anthropic or Gemini-compatible Base URL, model, and optional API key."
             };
         }
@@ -55,7 +57,9 @@ namespace OMNIX.Core.AiGateway.Adapters
             Info.Kind = IsLoopbackEndpoint(parsed) ? ProviderKind.Local : ProviderKind.Cloud;
             Info.AccessNotes = Info.Kind == ProviderKind.Local
                 ? "Loopback custom endpoint: treated as Local AI; request data stays on this PC unless that local server forwards it elsewhere."
-                : "Remote HTTPS custom endpoint: treated as Cloud; OMNIX cloud privacy rules apply. Cost, retention and limits are defined by the endpoint owner.";
+                : EndpointPolicy.Classify(parsed.Host) == EndpointClass.PrivateLan
+                    ? "Private-LAN custom endpoint: data goes to that LAN server (clear-text HTTP allowed only because you configured it); OMNIX cloud privacy rules apply."
+                    : "Remote HTTPS custom endpoint: treated as Cloud; OMNIX cloud privacy rules apply. Cost, retention and limits are defined by the endpoint owner.";
 
             if (string.IsNullOrWhiteSpace(_creds.Model) && cp != null) _creds.Model = cp.Model;
             if (string.IsNullOrWhiteSpace(_creds.Model)) _creds.Model = Info.DefaultModel;
@@ -112,33 +116,22 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         private static Uri ValidateEndpoint(string raw)
         {
-            if (string.IsNullOrWhiteSpace(raw))
-                throw OmnixException.Provider("Custom provider Base URL is not configured. Set it in Settings.");
-
             Uri parsed;
-            if (!Uri.TryCreate(raw.Trim(), UriKind.Absolute, out parsed) ||
-                !(string.Equals(parsed.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
-                  string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)))
+            EndpointClass endpointClass;
+            EndpointError error;
+            if (!EndpointPolicy.TryValidateCustomEndpoint(raw, out parsed, out endpointClass, out error))
             {
-                throw OmnixException.Provider("Custom provider Base URL must be an absolute http:// or https:// URL.");
+                string key;
+                switch (error)
+                {
+                    case EndpointError.Empty: key = "S.Security.EndpointEmpty"; break;
+                    case EndpointError.MetadataBlocked: key = "S.Security.EndpointMetadata"; break;
+                    case EndpointError.HttpsRequired: key = "S.Security.EndpointHttps"; break;
+                    case EndpointError.EmbeddedSecret: key = "S.Security.EndpointSecret"; break;
+                    default: key = "S.Security.EndpointInvalid"; break;
+                }
+                throw OmnixException.Provider(Localization.Strings.T(key));
             }
-
-            if (!string.IsNullOrEmpty(parsed.UserInfo))
-                throw OmnixException.Provider("Custom provider Base URL must not embed a username or password. Store the API key in OMNIX Settings instead.");
-
-            bool loopback = IsLoopbackEndpoint(parsed);
-            if (!loopback && !string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
-            {
-                throw OmnixException.Provider(
-                    "Remote custom providers must use HTTPS. Clear-text HTTP is allowed only for localhost/loopback endpoints.");
-            }
-
-            if (!string.IsNullOrEmpty(parsed.Fragment))
-                throw OmnixException.Provider("Custom provider Base URL must not contain a URL fragment (#...).");
-
-            if (!string.IsNullOrEmpty(parsed.Query))
-                throw OmnixException.Provider("Custom provider Base URL must not contain query parameters. Store credentials in the API key field.");
-
             return parsed;
         }
 

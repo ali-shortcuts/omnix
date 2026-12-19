@@ -275,13 +275,65 @@ The market has converged on: sidebar chat over the open file, direct agentic edi
 
 | Pattern | Status | Evidence / honest limits |
 |---|---|---|
-| P1 Preview-diff | **Done for database builds; partial generally** | `BuildPreviewDiff` exact entries rendered into the confirmation dialog (`WritePreview.Diff` + `DatabaseCompiler.PreviewText`); every other write goes through `PrepareWrite` before/after preview + confirmation. No universal structured Change Set UI yet — the dialog renders diff *text*, entries are not individually selectable. |
-| P2 Citations | **Done for database builds (Excel)** | `DatabaseCitations` (code-generated sheet/range + formula explanation) → `ToolResult.Citations` → clickable chips (`ChatBubble.SetCitations`) → `CitationNavigator.TryNavigate` selects the range. Not yet for general chat answers, Word sections, or slides. |
+| P1 Preview-diff | **Done for database builds; generalized generally (2026-12-19 hardening)** | `BuildPreviewDiff` exact entries for DB builds; every other write preview now also carries a deterministic target (`WritePreview.TargetLabel`/`Citations`, derived by `WriteTargeting` from validated arguments and refined from live COM state in the adapters) shown in the confirmation dialog above the before/after text. Still no multi-change Change Set with per-entry checkboxes — writes apply one tool call at a time, reviewed per change after apply (P3). |
+| P2 Citations | **Done for database builds + general writes (2026-12-19 hardening)** | DB: `DatabaseCitations` → chips → `CitationNavigator`. General writes: deterministic target chips (`CitationKind.GeneralTarget`) for cell/range/table/capability writes (sheet+address, click-navigable in Excel), Word rewrites (char range), PowerPoint notes/slides/shapes (slide/shape label); the exact citation is also returned to the model to quote. Read-only answers still rely on model-quoted citations. |
 | P4 Quick actions | **Done** | `Agent/QuickActions.cs` host/selection/language-aware chips wired in `ChatView`/`WorkspaceController.RefreshContextBar`; tap sends the prompt through the normal send path. Context chip = existing context bar. |
 | P5 Formula explainer | **Partial** | Deterministic `FormulaExplainer` explains compiled fields/metrics in preview-diff and citation tooltips (fa/en). Explaining an arbitrary existing cell formula is a quick-action prompt to the model, not a deterministic parser with live precedent values. |
 | P6 Ask/Plan/Edit modes | **Done (2026-12-19)** | `AgentMode`/`AgentModePolicy` (`Tools.cs`), persisted setting (Plan default, incl. old settings files), mode combo in the chat context bar (fa/en). Ask: gateway drops mutation enforcement/plan/resume, executor blocks every write recoverably. Plan: preview + approval before *every* write (supersedes legacy routine auto-apply/`ConfirmEveryWrite`). Edit: applies without the dialog. Mode stated in the system prompt. Real-Office behaviour still unproven. |
-| P3 Accept/reject per change + undo journal | **Backlog** | Needs the universal Change Set (P1) plus before-value snapshots; not cleanly feasible as a small change. Whole-change approve/cancel exists today. |
-| P8 `=OMNIX()` cell functions | **Backlog** | Needs COM automation UDF registration, recalc/caching and cost controls; volatile LLM UDFs are a known footgun (see P8 caution). Not attempted. |
+| P3 Accept/reject per change + undo journal | **Done, scoped (2026-12-19 hardening)** | Every applied write (general, capability, table, DB build incl. partial) is journalled (`Tools/ChangeJournal.cs`): before/after, exact target citations, and a before-snapshot captured at preview time — Excel range values/formulas + number-format/font/fill subset (≤2,000 cells), created-sheet lists, Word rewrite text (exact-match guard), PowerPoint notes/shape text and inserted-slide title. Persisted DPAPI-protected under `%LOCALAPPDATA%\OMNIX\journal` (200 entries / 90 days / 4 MB caps, oldest decided dropped first). Per-change Accept/Reject rows under the assistant bubble (fa/en); Reject reverts that change only via `IChangeReverter`. Honest limits: no snapshot ⇒ Reject disabled with reason (structural/object capabilities, over-cap ranges, blank inserted slides); borders/merges/validation/objects not captured; Word tracked-changes review list not implemented. Real-Office revert behaviour unproven. |
+| P8 `=OMNIX()` cell functions | **Decided: not now (2026-12-19)** | Feasibility researched; a VSTO add-in cannot register worksheet functions by itself — it needs a separately COM-registered Automation Add-in (or an XLL/Excel-DNA shim), installer registration per Office bitness, and a synchronous calc-thread design that conflicts with Plan-mode preview/privacy consent and per-recalc cost. Full decision + future design in §11.1. |
+
+### 11.1 `=OMNIX()` worksheet functions — decision (2026-12-19): do not implement now
+
+**Question:** can the existing VSTO add-in expose `=OMNIX(...)` / `=OMNIX.AI(...)`
+worksheet functions without heavy dependencies?
+
+**Evidence:**
+
+- A VSTO add-in by itself registers **no** worksheet functions. Managed UDFs
+  require a separate **Automation Add-in**: a `ComVisible` class (AutoDual or an
+  explicit IDispatch interface) COM-registered (`RegAsm`/codebase, `Programmable`
+  ProgID key), then added to Excel's add-in list by ProgID
+  (`Application.AddIns.Add(progId)`, `Installed = true`); the function name is
+  the method name, so a dotted `=OMNIX.AI(...)` is not even expressible — it
+  would be `=OMNIX_AI(...)`. Sources: [Using C# .NET UDFs in Excel](https://adamtibi.net/07-2012/using-c-sharp-net-user-defined-functions-udf-in-excel),
+  [AddIns.Add method (Excel)](https://learn.microsoft.com/en-us/office/vba/api/excel.addins.add),
+  [Programming User-Defined Functions (VSTO book)](https://flylib.com/books/en/2.54.1.27/1/).
+- OMNIX today is registered purely as a VSTO deployment manifest in HKCU
+  (`installer.iss`: `LoadBehavior` + `Manifest`, no COM registration, assembly
+  `ComVisible(false)`). Adding UDFs therefore means new installer work:
+  COM registration matching **Office bitness** (32- vs 64-bit Excel), per-user
+  ProgID keys, uninstall cleanup, and a second load path that can fail
+  independently of the pane. That is exactly the fragile surface the Lite
+  installer work is trying to shrink.
+- The XLL route is heavier: a native XLL exporting `xlAutoOpen` etc., linked
+  against the Excel C API (`xlcall32.lib`, separate 32/64-bit builds), or
+  Excel-DNA as a third-party dependency with its own packing/signing story.
+  Source: [Creating XLLs (Microsoft Learn)](https://learn.microsoft.com/en-us/office/client-developer/excel/creating-xlls).
+- Even registered, an Automation-Add-in UDF is **synchronous on Excel's calc
+  thread**: an LLM call inside it blocks recalculation, has no async/cancel/
+  Stop, no preview/confirmation (bypassing Plan mode and the cloud-send
+  privacy gate), and re-runs on recalc — re-billing and re-sending cell data
+  unless a cache + explicit-refresh layer is built first. Automation UDFs
+  also get no Function Wizard descriptions/argument help.
+- `RequestComAddInAutomationService` (exposing an object to other solutions)
+  does not register worksheet functions; it is not a shortcut.
+
+**Decision:** not genuinely feasible as a small, dependency-light addition to
+the current VSTO shape, and the naive version would violate OMNIX's own
+safety posture (preview-first, consent, Stop, cost control). **Do not ship
+`=OMNIX()` now.**
+
+**Future design, if revisited:** (1) ship the bulk-row wizard first (preview
+first N rows, cost estimate, Stop — reuses staged execution, no new
+registration); (2) only then, a separate optional `OMNIX.Functions` Automation
+Add-in assembly with deterministic functions first (e.g. Jalali conversion,
+Afghan phone validation — no network, no consent issue), registered by the
+installer per Office bitness with clean uninstall; (3) AI functions
+(`=OMNIX_AI`, `=OMNIX_TRANSLATE`, `=OMNIX_CLASSIFY`) only with input-hash
+caching, explicit refresh, a per-workbook opt-in that satisfies the privacy
+gate, and a hard daily call cap. Each step needs real-Office proof on
+2013+/32- and 64-bit before claiming support.
 
 ---
 

@@ -9,6 +9,8 @@ namespace OMNIX.Core.Logging
     /// Layer 9 (Diagnostics): local file logger.
     /// Logs live in %LOCALAPPDATA%\OMNIX\logs\*.log and rotate at ~5 MB.
     /// NEVER log API keys or protected document content (Ironclad Rule 6).
+    /// All writes go through LogFileWriter: disk-full, locked files and
+    /// cross-process rotation races drop the line, never throw into Office.
     /// </summary>
     public static class Logger
     {
@@ -46,7 +48,7 @@ namespace OMNIX.Core.Logging
         public static void Error(string source, string message, Exception ex)
         {
             Write(source, message + (ex == null ? "" : " | " + ex.GetType().Name + ": " + ex.Message + " | stack: " + ex.StackTrace));
-            // Structured, redacted error record for the Diagnostics section/export.
+            // Structured, export-redacted error record for Diagnostics/export.
             try
             {
                 string line = LogRedactor.StructuredError(HostName, OfficeVersion, source,
@@ -55,17 +57,15 @@ namespace OMNIX.Core.Logging
                     (message ?? "") + (ex == null ? "" : " | " + ex.Message),
                     ex == null ? "" : ex.StackTrace);
                 lock (Gate)
-                {
-                    Directory.CreateDirectory(LogsDir);
-                    string path = Path.Combine(LogsDir, "errors.jsonl");
-                    RotateIfNeeded(path);
-                    File.AppendAllText(path, line + Environment.NewLine, Encoding.UTF8);
-                }
+                    LogFileWriter.TryAppend(Path.Combine(LogsDir, "errors.jsonl"),
+                        line + Environment.NewLine);
             }
             catch { }
         }
 
-        /// <summary>Last structured errors, newest first, for the Diagnostics UI.</summary>
+        /// <summary>Last structured errors, newest first, for the Diagnostics
+        /// UI/export. Lines are export-redacted again on read so records
+        /// written by older builds cannot leak a URL host+path.</summary>
         public static System.Collections.Generic.List<string> RecentErrors(int max)
         {
             var result = new System.Collections.Generic.List<string>();
@@ -73,9 +73,19 @@ namespace OMNIX.Core.Logging
             {
                 string path = Path.Combine(LogsDir, "errors.jsonl");
                 if (!File.Exists(path)) return result;
-                string[] lines = File.ReadAllLines(path, Encoding.UTF8);
+                string[] lines;
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                           FileShare.ReadWrite | FileShare.Delete))
+                using (var reader = new StreamReader(stream, Encoding.UTF8))
+                {
+                    var all = new System.Collections.Generic.List<string>();
+                    string line;
+                    while ((line = reader.ReadLine()) != null) all.Add(line);
+                    lines = all.ToArray();
+                }
                 for (int i = lines.Length - 1; i >= 0 && result.Count < max; i--)
-                    if (!string.IsNullOrWhiteSpace(lines[i])) result.Add(lines[i]);
+                    if (!string.IsNullOrWhiteSpace(lines[i]))
+                        result.Add(LogRedactor.RedactForExport(lines[i]));
             }
             catch { }
             return result;
@@ -85,17 +95,13 @@ namespace OMNIX.Core.Logging
         {
             try
             {
+                var line = new StringBuilder();
+                line.Append(DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss.fff")).Append("Z [")
+                    .Append(Thread.CurrentThread.ManagedThreadId).Append("] ")
+                    .Append(LogRedactor.Redact(message)).Append(Environment.NewLine);
                 lock (Gate)
-                {
-                    Directory.CreateDirectory(LogsDir);
-                    string path = Path.Combine(LogsDir, streamName + ".log");
-                    RotateIfNeeded(path);
-                    var line = new StringBuilder();
-                    line.Append(DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss.fff")).Append("Z [")
-                        .Append(Thread.CurrentThread.ManagedThreadId).Append("] ").Append(LogRedactor.Redact(message))
-                        .Append(Environment.NewLine);
-                    File.AppendAllText(path, line.ToString(), Encoding.UTF8);
-                }
+                    LogFileWriter.TryAppend(Path.Combine(LogsDir, streamName + ".log"),
+                        line.ToString());
             }
             catch
             {
@@ -108,38 +114,12 @@ namespace OMNIX.Core.Logging
             try
             {
                 lock (Gate)
-                {
-                    Directory.CreateDirectory(LogsDir);
-                    string path = Path.Combine(LogsDir, streamName + ".jsonl");
-                    RotateIfNeeded(path);
-                    File.AppendAllText(path, LogRedactor.Redact(json ?? "{}") + Environment.NewLine, Encoding.UTF8);
-                }
+                    LogFileWriter.TryAppend(Path.Combine(LogsDir, streamName + ".jsonl"),
+                        LogRedactor.Redact(json ?? "{}") + Environment.NewLine);
             }
             catch
             {
                 // Diagnostics must never crash the add-in.
-            }
-        }
-
-        private static void RotateIfNeeded(string path)
-        {
-            try
-            {
-                if (File.Exists(path) && LogRedactor.ShouldRotate(new FileInfo(path).Length))
-                {
-                    string oldest = LogRedactor.BackupName(path, LogRedactor.KeepBackups);
-                    if (File.Exists(oldest)) File.Delete(oldest);
-                    for (int i = LogRedactor.KeepBackups - 1; i >= 1; i--)
-                    {
-                        string from = LogRedactor.BackupName(path, i);
-                        if (File.Exists(from)) File.Move(from, LogRedactor.BackupName(path, i + 1));
-                    }
-                    File.Move(path, LogRedactor.BackupName(path, 1));
-                }
-            }
-            catch
-            {
-                // best effort
             }
         }
     }

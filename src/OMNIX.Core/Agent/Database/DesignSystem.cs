@@ -63,10 +63,10 @@ namespace OMNIX.Core.Agent.Database
         public const double TotalsRowHeight = 20;
         public const double NotesRowHeight = 30;
 
-        // Layout rows are the compiler convention: title 1-2, spacer 3,
-        // header 4, data from 5. Subtitle/date occupies row 2 once the table
-        // builder splits the merged heading (documented hook); until then the
-        // subtitle text travels in the design object.
+        // Layout rows are the compiler convention: title 1, subtitle/date 2,
+        // spacer 3, header 4, data from 5. ExcelTableBuilder splits the
+        // heading into title row 1 + subtitle row 2 when a design object is
+        // present (ResolveExcelRows below).
         public const int TitleRow = 1;
         public const int SubtitleRow = 2;
         public const int SpacerRow = 3;
@@ -220,8 +220,8 @@ namespace OMNIX.Core.Agent.Database
 
         public static string SubtitleText(DatabaseSpec spec, string sheetTitle)
         {
-            // Subtitle/date row is not written yet (title banner spans rows
-            // 1-2); the text travels in the design object for that hook.
+            // Written by ExcelTableBuilder into subtitle row 2, with the
+            // build date appended (Jalali fa / Gregorian en).
             return spec.IsPersian
                 ? "ثبت و پیگیری روزانه — ردیف‌های نمونه با «(نمونه)» مشخص‌اند"
                 : "Daily register — sample rows are marked \"(sample)\"";
@@ -262,10 +262,9 @@ namespace OMNIX.Core.Agent.Database
         // ---------- sheet design object embedded in the compiled plan ----------
         /// <summary>
         /// The complete design contract for one sheet. Golden tests assert it;
-        /// ExcelTableBuilder.ApplyDesign consumes the parts no stage tool can
-        /// apply (column widths, RTL view, print titles/footer/fit, tab colour,
-        /// row heights). Still documented-only: subtitle row split, notes row
-        /// text, medium totals top border.
+        /// ExcelTableBuilder consumes it: title/subtitle split, notes row,
+        /// column widths, RTL view, print titles/footer/fit, tab colour,
+        /// row heights. Medium totals top border stays documented-only.
         /// </summary>
         public static JObject SheetDesign(DatabaseSpec spec, string role, string title,
             List<DbField> fields, int dataEnd)
@@ -316,7 +315,7 @@ namespace OMNIX.Core.Agent.Database
                 ["tabColor"] = TabColorFor(role),
                 ["title"] = new JObject
                 {
-                    ["range"] = "A" + TitleRow + ":" + lastCol + SubtitleRow,
+                    ["range"] = "A" + TitleRow + ":" + lastCol + TitleRow,
                     ["text"] = title,
                     ["fontSize"] = TitleFontSize, ["bold"] = true,
                     ["alignment"] = "center",
@@ -424,6 +423,158 @@ namespace OMNIX.Core.Agent.Database
             };
         }
 
+        // ---------- consumption plans (pure; writers apply them) ----------
+        // create_data_table is model-callable, so a supplied design object is
+        // untrusted input: ResolveExcelRows re-validates/clamps every value
+        // and drops anything malformed instead of letting it reach COM.
+
+        /// <summary>Excel OLE colour (BGR int) for a #RRGGBB constant;
+        /// -1 when malformed. Shared by Excel/Word/PowerPoint writers.</summary>
+        public static int OleColor(string hex)
+        {
+            if (hex == null || hex.Length != 7 || hex[0] != '#') return -1;
+            int rgb;
+            if (!int.TryParse(hex.Substring(1),
+                    System.Globalization.NumberStyles.HexNumber,
+                    System.Globalization.CultureInfo.InvariantCulture, out rgb))
+                return -1;
+            return ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF);
+        }
+
+        /// <summary>True when the text is predominantly Arabic-script
+        /// (Persian). Writers without a language argument (insert_slide,
+        /// paragraph.write rtl flag aside) use this to pick alignment.</summary>
+        public static bool IsPersianText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            int arabic = 0, latin = 0;
+            foreach (char ch in text)
+            {
+                if (ch >= '\u0600' && ch <= '\u06FF') arabic++;
+                else if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) latin++;
+            }
+            return arabic > 0 && arabic >= latin;
+        }
+
+        /// <summary>Validated title/subtitle/notes row plan for the Excel
+        /// builder. Null text = do not write that row.</summary>
+        public sealed class ExcelRowPlan
+        {
+            public bool SplitHeading;          // title row 1 + subtitle row 2
+            public string SubtitleText;        // date already appended
+            public int SubtitleRowNumber;
+            public string SubtitleAlignment;
+            public string SubtitleFontColor;
+            public double SubtitleFontSize;
+            public double SubtitleRowHeightPt;
+            public string NotesText;
+            public int NotesRowNumber;
+            public string NotesAlignment;
+            public string NotesFontColor;
+            public double NotesFontSize;
+            public double NotesRowHeightPt;
+        }
+
+        private static string BoundedText(JToken token, int maxChars)
+        {
+            if (token == null || token.Type != JTokenType.String) return null;
+            string text = ((string)token ?? "").Trim();
+            if (text.Length == 0 || text.Length > maxChars) return null;
+            if (text.Any(char.IsControl)) return null;
+            // A leading '=' would become a formula if written as Value2 on
+            // some paths; design text is never a formula.
+            if (text.StartsWith("=", StringComparison.Ordinal)) return null;
+            return text;
+        }
+
+        private static string ValidColor(JToken token, string fallback)
+        {
+            string hex = token != null && token.Type == JTokenType.String ? (string)token : null;
+            return OleColor(hex) >= 0 ? hex : fallback;
+        }
+
+        private static string ValidAlignment(JToken token, bool persian)
+        {
+            string value = token != null && token.Type == JTokenType.String ? (string)token : null;
+            return value == "left" || value == "right" || value == "center"
+                ? value : StartAlignment(persian);
+        }
+
+        private static double ClampedNumber(JToken token, double fallback, double min, double max)
+        {
+            if (token == null || (token.Type != JTokenType.Integer &&
+                                  token.Type != JTokenType.Float)) return fallback;
+            double value = Convert.ToDouble(token,
+                System.Globalization.CultureInfo.InvariantCulture);
+            if (double.IsNaN(value) || double.IsInfinity(value)) return fallback;
+            return Math.Max(min, Math.Min(max, value));
+        }
+
+        private static int IntOr(JToken token, int fallback)
+        {
+            return token != null && token.Type == JTokenType.Integer &&
+                   (long)token >= int.MinValue && (long)token <= int.MaxValue
+                ? (int)token : fallback;
+        }
+
+        /// <summary>
+        /// Resolve subtitle + notes rows from a design object.
+        /// Subtitle: only when the heading can split (header row &gt;= 4,
+        /// i.e. rows 1-3 are title/subtitle/spacer) and the design carries
+        /// subtitle text; the build date is appended in the design's
+        /// calendar. Notes: only below the written data (never over data,
+        /// totals are the compiler's stage) and within a bounded distance,
+        /// so a hostile design cannot write to row 1,000,000.
+        /// </summary>
+        public static ExcelRowPlan ResolveExcelRows(JObject design, int headerRow,
+            int dataRowCount, DateTime today)
+        {
+            var plan = new ExcelRowPlan();
+            if (design == null) return plan;
+            bool persian = design["language"] == null ||
+                           (string)design["language"] != "en";
+
+            var subtitle = design["subtitle"] as JObject;
+            string subtitleText = subtitle != null ? BoundedText(subtitle["text"], 200) : null;
+            int subtitleRow = subtitle != null ? IntOr(subtitle["row"], SubtitleRow) : SubtitleRow;
+            if (subtitleText != null && headerRow >= 4 &&
+                subtitleRow >= 2 && subtitleRow < headerRow)
+            {
+                string append = subtitle["appendDate"] != null &&
+                                subtitle["appendDate"].Type == JTokenType.String
+                    ? (string)subtitle["appendDate"] : null;
+                string date = append == "jalali" ? JalaliCalendar.Format(today)
+                            : append == "gregorian"
+                                ? today.ToString("yyyy-MM-dd",
+                                    System.Globalization.CultureInfo.InvariantCulture)
+                                : null;
+                plan.SplitHeading = true;
+                plan.SubtitleRowNumber = subtitleRow;
+                plan.SubtitleText = date == null ? subtitleText
+                    : subtitleText + (persian ? " — " : " — ") + date;
+                plan.SubtitleAlignment = ValidAlignment(subtitle["alignment"], persian);
+                plan.SubtitleFontColor = ValidColor(subtitle["fontColor"], Muted);
+                plan.SubtitleFontSize = ClampedNumber(subtitle["fontSize"], SmallFontSize, 8, 14);
+                plan.SubtitleRowHeightPt = ClampedNumber(subtitle["rowHeight"], SubtitleRowHeight, 10, 40);
+            }
+
+            var notes = design["notes"] as JObject;
+            string notesText = notes != null ? BoundedText(notes["text"], 300) : null;
+            int notesRow = notes != null ? IntOr(notes["row"], 0) : 0;
+            int firstFreeRow = headerRow + Math.Max(1, dataRowCount) + 2;
+            if (notesText != null && notesRow >= firstFreeRow &&
+                notesRow <= headerRow + 5000)
+            {
+                plan.NotesText = notesText;
+                plan.NotesRowNumber = notesRow;
+                plan.NotesAlignment = ValidAlignment(notes["alignment"], persian);
+                plan.NotesFontColor = ValidColor(notes["fontColor"], Muted);
+                plan.NotesFontSize = ClampedNumber(notes["fontSize"], SmallFontSize, 8, 14);
+                plan.NotesRowHeightPt = ClampedNumber(notes["rowHeight"], NotesRowHeight, 12, 60);
+            }
+            return plan;
+        }
+
         // ---------- Word ----------
         public static class Word
         {
@@ -445,6 +596,46 @@ namespace OMNIX.Core.Agent.Database
             public const string PageNumberField = "PAGE"; // footer, centred
             public static string Alignment(bool persian) { return StartAlignment(persian); }
             public static string HeadingColor { get { return Accent; } }
+
+            /// <summary>Validated paragraph formatting for one role; the
+            /// Word writer applies exactly this (no writer-local scale).</summary>
+            public sealed class ParagraphPlan
+            {
+                public int FontSize;
+                public bool Bold;
+                public string FontColor;
+                public string FontName;
+                public string Alignment;   // center | right | left
+                public double LineSpacing; // multiple
+                public double SpaceAfterPt;
+            }
+
+            public static ParagraphPlan PlanFor(string role, bool persian)
+            {
+                var plan = new ParagraphPlan
+                {
+                    FontName = FontFor(persian),
+                    LineSpacing = BodyLineSpacing,
+                    Alignment = Alignment(persian)
+                };
+                switch (role)
+                {
+                    case "title":
+                        plan.FontSize = TitleFontSize; plan.Bold = true;
+                        plan.FontColor = Accent; plan.Alignment = "center";
+                        plan.SpaceAfterPt = 12;
+                        break;
+                    case "heading":
+                        plan.FontSize = Heading1FontSize; plan.Bold = true;
+                        plan.FontColor = HeadingColor; plan.SpaceAfterPt = 6;
+                        break;
+                    default: // body
+                        plan.FontSize = BodyFontSize; plan.Bold = false;
+                        plan.FontColor = Ink; plan.SpaceAfterPt = 6;
+                        break;
+                }
+                return plan;
+            }
         }
 
         // ---------- PowerPoint ----------
@@ -466,6 +657,45 @@ namespace OMNIX.Core.Agent.Database
             {
                 return title != null && title.Length <= MaxTitleChars;
             }
+            /// <summary>Validated slide formatting; insert_slide and the
+            /// textbox/table capabilities apply exactly this.</summary>
+            public sealed class SlidePlan
+            {
+                public int TitleFontSizePt;
+                public int BodyFontSizePt;
+                public string TitleColorHex;
+                public string BodyColorHex;
+                public string BackgroundHex;
+                public string AccentBarHex;
+                public string FontName;
+                public string Alignment; // right | left
+                public bool RightToLeft;
+            }
+
+            public static SlidePlan PlanFor(bool persian)
+            {
+                return new SlidePlan
+                {
+                    TitleFontSizePt = TitleFontSize,
+                    BodyFontSizePt = BodyFontSize,
+                    TitleColorHex = TitleColor,
+                    BodyColorHex = BodyColor,
+                    BackgroundHex = Background,
+                    AccentBarHex = AccentBar,
+                    FontName = FontFor(persian),
+                    Alignment = Alignment(persian),
+                    RightToLeft = persian
+                };
+            }
+
+            /// <summary>Never shrink type below the design minimum to make
+            /// text fit; split the slide instead (docs/DESIGN-SYSTEM.md).</summary>
+            public static double ClampFontSize(double requested)
+            {
+                if (double.IsNaN(requested) || requested <= 0) return BodyFontSize;
+                return Math.Max(MinimumFontSize, Math.Min(96, requested));
+            }
+
             public static bool BulletsFit(IEnumerable<string> bullets)
             {
                 var list = (bullets ?? Enumerable.Empty<string>()).ToList();

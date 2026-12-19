@@ -115,7 +115,6 @@ namespace OMNIX.Core.Ui
                 ModelVerificationText.Text = "";
                 VerifiedModelsPanel.Children.Clear();
                 CloudflareAccountBox.Text = settings.CloudflareAccountId ?? "";
-                ConfirmWritesCheck.IsChecked = settings.ConfirmEveryWrite;
                 VisibleStepsCheck.IsChecked = settings.ExecutionStepDelayMs > 0;
                 TeachingModeCheck.IsChecked = settings.ExecutionTeachingMode;
                 VisionCombo.SelectedIndex = (int)settings.VisionOverride;
@@ -850,7 +849,6 @@ namespace OMNIX.Core.Ui
             else if (PrivacyCloudAllowed.IsChecked == true) settings.Privacy = PrivacyMode.CloudAllowed;
             else settings.Privacy = PrivacyMode.AskBeforeSending;
 
-            settings.ConfirmEveryWrite = ConfirmWritesCheck.IsChecked == true;
             settings.ExecutionStepDelayMs = VisibleStepsCheck.IsChecked == true ? (int)StepDelaySlider.Value : 0;
             settings.ExecutionTeachingMode = TeachingModeCheck.IsChecked == true;
             settings.VisionOverride = VisionCombo.SelectedIndex == 1

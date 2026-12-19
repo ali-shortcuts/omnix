@@ -229,13 +229,17 @@ namespace OMNIX.Core.AiGateway.Adapters
 
                         var sb = new StringBuilder();
                         var nativeCalls = new List<ProviderToolCall>();
+                        var tracker = new ProviderStreamTracker();
                         using (var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
                         {
                             foreach (string line in SseLineReader.ReadNdjsonLines(stream, ct))
                             {
                                 JObject obj;
-                                try { obj = JObject.Parse(line); }
-                                catch { continue; }
+                                var streamEvent = tracker.Observe(line, out obj);
+                                if (streamEvent == ProviderStreamEvent.Error ||
+                                    streamEvent == ProviderStreamEvent.Malformed)
+                                    throw OmnixException.Provider("Ollama: " + tracker.LastError + ".");
+                                if (obj == null) break;
 
                                 string delta = (string)obj.SelectToken("message.content");
                                 if (!string.IsNullOrEmpty(delta))
@@ -255,7 +259,11 @@ namespace OMNIX.Core.AiGateway.Adapters
                                         if (decoded != null &&
                                             !nativeCalls.Any(x => string.Equals(x.Name, decoded.Name, StringComparison.Ordinal) &&
                                                                   string.Equals(x.ArgumentsJson, decoded.ArgumentsJson, StringComparison.Ordinal)))
+                                        {
+                                            if (nativeCalls.Count >= 16)
+                                                throw OmnixException.Provider("Ollama streamed too many tool calls; response rejected.");
                                             nativeCalls.Add(decoded);
+                                        }
                                     }
                                 }
 
@@ -263,6 +271,8 @@ namespace OMNIX.Core.AiGateway.Adapters
                             }
                         }
 
+                        if (!tracker.IsComplete)
+                            throw OmnixException.Provider("Ollama stream ended before completion (truncated response).");
                         if (nativeCalls.Count > 0)
                             Logger.Gateway("Ollama response contains native tool call(s): count=" + nativeCalls.Count);
 

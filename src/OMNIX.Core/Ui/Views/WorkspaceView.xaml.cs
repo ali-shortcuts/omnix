@@ -27,6 +27,7 @@ namespace OMNIX.Core.Ui
 
         public ChatView Chat { get { return ChatPage; } }
         public SettingsView Settings { get { return SettingsPage; } }
+        public AboutView About { get { return AboutPage; } }
 
         private void OpenWorkspaceMenu(object sender, RoutedEventArgs e)
         {

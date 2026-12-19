@@ -62,7 +62,8 @@ namespace OMNIX.Core.Agent.Database
         {
             try
             {
-                if (File.Exists(_packPath))
+                if (File.Exists(_packPath) &&
+                    new FileInfo(_packPath).Length <= KnowledgePack.MaxPackChars)
                 {
                     var saved = KnowledgePack.Parse(File.ReadAllText(_packPath));
                     if (saved != null && saved.VerifyChecksum() &&
@@ -150,20 +151,35 @@ namespace OMNIX.Core.Agent.Database
             return store;
         }
 
-        /// <summary>Real HTTPS GET of the public pack. No credentials, bounded size/time.</summary>
+        /// <summary>
+        /// Real HTTPS GET of the public pack. No credentials, redirects refused
+        /// (a redirect could bounce the fetch to a different origin), and the
+        /// body is streamed with a hard cap instead of buffering unboundedly.
+        /// </summary>
         public static string FetchHttps(string url)
         {
-            using (var client = new HttpClient())
+            var handler = new HttpClientHandler { AllowAutoRedirect = false };
+            using (var client = new HttpClient(handler))
             {
                 client.Timeout = TimeSpan.FromSeconds(20);
                 client.DefaultRequestHeaders.UserAgent.ParseAdd("OMNIX");
-                using (var response = client.GetAsync(url).GetAwaiter().GetResult())
+                using (var response = client.GetAsync(url,
+                    HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult())
                 {
                     response.EnsureSuccessStatusCode();
-                    byte[] bytes = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
-                    if (bytes.Length > 2 * 1024 * 1024)
-                        throw new InvalidOperationException("knowledge pack too large");
-                    return Encoding.UTF8.GetString(bytes);
+                    using (var stream = response.Content.ReadAsStreamAsync().GetAwaiter().GetResult())
+                    using (var ms = new MemoryStream())
+                    {
+                        var buffer = new byte[8192];
+                        int read;
+                        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                        {
+                            if (ms.Length + read > KnowledgePack.MaxPackChars)
+                                throw new InvalidOperationException("knowledge pack too large");
+                            ms.Write(buffer, 0, read);
+                        }
+                        return Encoding.UTF8.GetString(ms.ToArray());
+                    }
                 }
             }
         }

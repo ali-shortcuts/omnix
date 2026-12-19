@@ -143,6 +143,7 @@
                         <TextBlock x:Name="SpeedLabel" Text="{DynamicResource S.Speed}" FontSize="11" VerticalAlignment="Center"
                                    Foreground="{DynamicResource B.ForegroundDim}" Margin="0,0,6,0" />
                         <ComboBox x:Name="SpeedBox" Style="{StaticResource OmnixCombo}" MinHeight="24" FontSize="11" MinWidth="92" Padding="4,1"
+                                  ToolTip="{DynamicResource S.Speed.TeachingFloor}"
                                   AutomationProperties.AutomationId="OMNIX.ExecutionSpeed"
                                   AutomationProperties.Name="Execution speed"
                                   SelectionChanged="OnSpeedChanged">

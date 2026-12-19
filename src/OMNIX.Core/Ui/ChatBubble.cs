@@ -31,6 +31,7 @@ namespace OMNIX.Core.Ui
 
         private readonly RichTextBox _body;
         private readonly WrapPanel _citationsPanel;
+        private readonly StackPanel _journalPanel;
         private readonly TextBlock _header;
         private readonly Button _copyButton;
         private readonly Image _image;
@@ -190,6 +191,17 @@ namespace OMNIX.Core.Ui
                 _citationsPanel, "OMNIX.CitationChipsPanel");
             stack.Children.Add(_citationsPanel);
 
+            // Undo-journal review rows (accept/reject per change); filled by
+            // SetJournalEntries after a request that applied writes.
+            _journalPanel = new StackPanel
+            {
+                Margin = new Thickness(0, 5, 0, 0),
+                Visibility = Visibility.Collapsed
+            };
+            System.Windows.Automation.AutomationProperties.SetAutomationId(
+                _journalPanel, "OMNIX.JournalReviewPanel");
+            stack.Children.Add(_journalPanel);
+
             _image = new Image
             {
                 MaxHeight = 160,
@@ -285,6 +297,137 @@ namespace OMNIX.Core.Ui
             }
             _citationsPanel.Visibility = _citationsPanel.Children.Count > 0
                 ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+
+        /// <summary>
+        /// Per-change accept/reject review (competitor pattern P3): one row
+        /// per journalled write with its exact target, Accept (keep) and
+        /// Reject (revert that change only). Reject is disabled with an
+        /// honest reason when no before-snapshot exists. Callbacks run on
+        /// the UI thread; onReject returns true when the revert succeeded.
+        /// </summary>
+        public void SetJournalEntries(IList<Tools.JournalEntry> entries, bool persian,
+            Action<Tools.JournalEntry> onAccept,
+            Func<Tools.JournalEntry, bool> onReject,
+            Action<Agent.Database.CellCitation> onNavigate)
+        {
+            _journalPanel.Children.Clear();
+            if (entries == null || entries.Count == 0)
+            {
+                _journalPanel.Visibility = Visibility.Collapsed;
+                return;
+            }
+            string lang = persian ? "fa" : "en";
+            var title = new TextBlock
+            {
+                Text = Localization.Strings.T("S.Journal.ReviewTitle", lang),
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 0, 3)
+            };
+            title.SetResourceReference(TextBlock.ForegroundProperty, "B.Foreground");
+            _journalPanel.Children.Add(title);
+
+            foreach (var entry in entries)
+            {
+                if (entry == null) continue;
+                var row = new StackPanel { Margin = new Thickness(0, 0, 0, 4) };
+                string target = !string.IsNullOrEmpty(entry.TargetLabel)
+                    ? entry.TargetLabel : (entry.Title ?? entry.ToolName ?? "");
+                var label = new TextBlock
+                {
+                    Text = Localization.BidiText.ForUi(target, persian),
+                    FontSize = 11,
+                    TextWrapping = TextWrapping.Wrap,
+                    ToolTip = Localization.BidiText.ForUi(
+                        (entry.Before ?? "") + "\n→\n" + (entry.After ?? ""), persian)
+                };
+                label.SetResourceReference(TextBlock.ForegroundProperty, "B.Foreground");
+                System.Windows.Automation.AutomationProperties.SetAutomationId(
+                    label, "OMNIX.JournalEntryTarget");
+                row.Children.Add(label);
+
+                var buttons = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Margin = new Thickness(0, 2, 0, 0)
+                };
+                var stateText = new TextBlock
+                {
+                    FontSize = 11,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(6, 0, 0, 0),
+                    TextWrapping = TextWrapping.Wrap
+                };
+                stateText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
+                System.Windows.Automation.AutomationProperties.SetAutomationId(
+                    stateText, "OMNIX.JournalEntryState");
+
+                var accept = MakeJournalButton(
+                    Localization.Strings.T("S.Journal.Accept", lang), "OMNIX.JournalAccept");
+                var reject = MakeJournalButton(
+                    Localization.Strings.T("S.Journal.Reject", lang), "OMNIX.JournalReject");
+                if (!entry.Reversible)
+                {
+                    reject.IsEnabled = false;
+                    reject.ToolTip = Localization.Strings.T("S.Journal.NotReversible", lang);
+                }
+
+                Action refresh = () =>
+                {
+                    bool decided = entry.State == Tools.JournalState.Accepted ||
+                                   entry.State == Tools.JournalState.Rejected;
+                    accept.IsEnabled = !decided;
+                    reject.IsEnabled = !decided && entry.Reversible;
+                    stateText.Text =
+                        entry.State == Tools.JournalState.Accepted
+                            ? Localization.Strings.T("S.Journal.Accepted", lang)
+                        : entry.State == Tools.JournalState.Rejected
+                            ? Localization.Strings.T("S.Journal.Rejected", lang)
+                        : entry.State == Tools.JournalState.RevertFailed
+                            ? string.Format(Localization.Strings.T("S.Journal.RevertFailed", lang),
+                                entry.RevertError ?? "")
+                        : "";
+                };
+                accept.Click += (sender, args) =>
+                {
+                    try { if (onAccept != null) onAccept(entry); } catch { }
+                    refresh();
+                };
+                reject.Click += (sender, args) =>
+                {
+                    try { if (onReject != null) onReject(entry); } catch { }
+                    refresh();
+                };
+                buttons.Children.Add(accept);
+                buttons.Children.Add(reject);
+                buttons.Children.Add(stateText);
+                row.Children.Add(buttons);
+                refresh();
+                _journalPanel.Children.Add(row);
+            }
+            _journalPanel.Visibility = Visibility.Visible;
+        }
+
+        private Button MakeJournalButton(string text, string automationId)
+        {
+            var button = new Button
+            {
+                Content = text,
+                FontSize = 11,
+                Padding = new Thickness(9, 2, 9, 3),
+                Margin = new Thickness(0, 0, 6, 0),
+                BorderThickness = new Thickness(1),
+                Cursor = Cursors.Hand,
+                FocusVisualStyle = null
+            };
+            button.SetResourceReference(Control.BackgroundProperty, "B.Surface");
+            button.SetResourceReference(Control.ForegroundProperty, "B.Foreground");
+            button.SetResourceReference(Control.BorderBrushProperty, "B.Border");
+            System.Windows.Automation.AutomationProperties.SetAutomationId(button, automationId);
+            System.Windows.Automation.AutomationProperties.SetName(button, text);
+            return button;
         }
 
         private void OnCopyClicked(object sender, RoutedEventArgs e)

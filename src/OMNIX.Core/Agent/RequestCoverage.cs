@@ -53,7 +53,7 @@ namespace OMNIX.Core.Agent
                            !nativeChecks.Any(c => (string)c["kind"]=="paragraph_style" && (int?)c["paragraph"]==paragraph &&
                             (int?)c["styleId"]==Tools.WordParagraphWriter.StyleId(role)) ||
                            !nativeChecks.Any(c => (string)c["kind"]=="paragraph_format" && (int?)c["paragraph"]==paragraph &&
-                            (int?)c["fontSize"]==(role=="title"?20:role=="heading"?14:12) && (bool?)c["bold"]==(role!="body") &&
+                            (int?)c["fontSize"]==(Database.DesignSystem.Word.PlanFor(role,rtl).FontSize) && (bool?)c["bold"]==(role!="body") &&
                             (bool?)c["rtl"]==rtl && (string)c["alignment"]==(role=="title"?"center":rtl?"right":"left")))
                             return "REQUEST COVERAGE: paragraph.write requires its exact target text, native role style and complete expected paragraph formatting checks.";
                     }

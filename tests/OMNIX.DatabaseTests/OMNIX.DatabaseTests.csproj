@@ -36,6 +36,9 @@
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\AfghanTemplates.cs" Link="Database\AfghanTemplates.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\QuickActions.cs" Link="Agent\QuickActions.cs" />
     <Compile Include="..\..\src\OMNIX.Core\AiGateway\Http\ProviderProtocol.cs" Link="Http\ProviderProtocol.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Http\SseLineReader.cs" Link="Http\SseLineReader.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Security\UntrustedData.cs" Link="Security\UntrustedData.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\StageRunner.cs" Link="Database\StageRunner.cs" />
     <Compile Include="..\..\src\OMNIX.Core\AiGateway\ProviderPresets.cs" Link="AiGateway\ProviderPresets.cs" />
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_school.json" LogicalName="OMNIX.Agent.db_school.json" />
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_clinic.json" LogicalName="OMNIX.Agent.db_clinic.json" />
@@ -43,7 +46,11 @@
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_shop.json" LogicalName="OMNIX.Agent.db_shop.json" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\VisualLoop.cs" Link="Tools\VisualLoop.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Security\OfficeWriteSafety.cs" Link="Security\OfficeWriteSafety.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Security\SecurityPolicy.cs" Link="Security\SecurityPolicy.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\Tools.cs" Link="Tools\Tools.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Tools\ChangeJournal.cs" Link="Tools\ChangeJournal.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Ui\SystemCardCache.cs" Link="Ui\SystemCardCache.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Settings\OmnixSettings.cs" Link="Settings\OmnixSettings.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\SkillsPack.cs" Link="Agent\SkillsPack.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\SkillsSelector.cs" Link="Agent\SkillsSelector.cs" />
     <EmbeddedResource Include="..\..\skills\excel-database\SKILL.md" LogicalName="OMNIX.Skills.excel-database.md" />

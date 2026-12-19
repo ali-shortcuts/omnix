@@ -13,7 +13,10 @@ namespace OMNIX.Core.Agent.Database
         FormulaColumn,
         Summary,
         MetricValue,
-        ReferenceList
+        ReferenceList,
+        /// <summary>Deterministic target of a general (non-database) write:
+        /// sheet/range, slide/shape or paragraph, from validated arguments.</summary>
+        GeneralTarget
     }
 
     /// <summary>

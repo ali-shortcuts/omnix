@@ -89,7 +89,7 @@ namespace OMNIX.Core.Diagnostics
 
         public bool IsReady
         {
-            get { return DotNet48OrLater && VstoRuntimePresent && OfficeMajor >= OfficeCompatibility.MinimumSupportedMajor && SelfCheckHints(false).Count == 0; }
+            get { return DotNet48OrLater && VstoRuntimePresent && CompatibilityGate.IsWindowsSupported(WindowsBuild) && OfficeMajor >= OfficeCompatibility.MinimumSupportedMajor && SelfCheckHints(false).Count == 0; }
         }
 
         /// <summary>Short fix hints when registration/load looks broken; empty = healthy.</summary>
@@ -113,6 +113,9 @@ namespace OMNIX.Core.Diagnostics
             if (OfficeMajor > 0 && OfficeMajor < OfficeCompatibility.MinimumSupportedMajor)
                 hints.Add(fa ? "این نسخهٔ Office قدیمی است؛ Office 2013 یا جدیدتر لازم است."
                              : "This Office is too old; Office 2013 or newer is required.");
+            if (WindowsBuild > 0 && !CompatibilityGate.IsWindowsSupported(WindowsBuild))
+                hints.Add(fa ? "این Windows قدیمی است؛ Windows 10 یا 11 لازم است."
+                             : "This Windows is too old; Windows 10 or 11 is required.");
             return hints;
         }
     }
@@ -167,6 +170,86 @@ namespace OMNIX.Core.Diagnostics
                 case "power-query": return officeMajor >= 16;
                 default: return false;
             }
+        }
+    }
+
+    /// <summary>Installer compatibility-gate outcome. Numeric values mirror
+    /// CompatGateDecision in installer/runtime-policy.iss exactly:
+    /// 0 allow, 1 allow + warn about older Office, 2 block (Windows),
+    /// 3 block (Office too old), 4 block (no Office found).</summary>
+    public enum CompatGateDecision
+    {
+        Allow = 0,
+        AllowWithOlderOfficeWarning = 1,
+        BlockWindowsTooOld = 2,
+        BlockOfficeTooOld = 3,
+        BlockOfficeNotFound = 4
+    }
+
+    /// <summary>
+    /// Pure version-gate decision shared (by mirrored logic) with the Inno
+    /// installer: Windows 10/11 (build &gt;= 10240) and Office 2013+
+    /// (major &gt;= 15) are hard requirements. An older Office sitting next
+    /// to a supported one only warns — OMNIX registers for the supported
+    /// hosts and never for the older ones. Unknown values fail closed.
+    /// </summary>
+    public static class CompatibilityGate
+    {
+        public const int MinimumWindowsBuild = 10240; // Windows 10 RTM
+
+        public static bool IsWindowsSupported(int windowsBuild)
+        {
+            return windowsBuild >= MinimumWindowsBuild;
+        }
+
+        public static bool IsOfficeSupported(int officeMajor)
+        {
+            return officeMajor >= OfficeCompatibility.MinimumSupportedMajor;
+        }
+
+        public static CompatGateDecision Evaluate(int windowsBuild, int highestOfficeMajor,
+            bool olderOfficePresent)
+        {
+            if (!IsWindowsSupported(windowsBuild)) return CompatGateDecision.BlockWindowsTooOld;
+            if (IsOfficeSupported(highestOfficeMajor))
+                return olderOfficePresent
+                    ? CompatGateDecision.AllowWithOlderOfficeWarning
+                    : CompatGateDecision.Allow;
+            if (highestOfficeMajor > 0 || olderOfficePresent)
+                return CompatGateDecision.BlockOfficeTooOld;
+            return CompatGateDecision.BlockOfficeNotFound;
+        }
+
+        /// <summary>Major version from a version string ("16.0.17928" -&gt; 16,
+        /// "15.0" -&gt; 15); 0 when unparsable.</summary>
+        public static int OfficeMajorFromVersion(string version)
+        {
+            if (string.IsNullOrWhiteSpace(version)) return 0;
+            string head = version.Trim();
+            int dot = head.IndexOf('.');
+            if (dot > 0) head = head.Substring(0, dot);
+            int major;
+            return int.TryParse(head, out major) && major > 0 ? major : 0;
+        }
+
+        /// <summary>Major version from an Office install path segment
+        /// ("...\Microsoft Office\root\Office16\EXCEL.EXE" -&gt; 16,
+        /// "...\Office14\WINWORD.EXE" -&gt; 14); 0 when no OfficeNN segment
+        /// exists (custom install folder — caller must use registry data,
+        /// never guess).</summary>
+        public static int OfficeMajorFromPath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return 0;
+            string[] segments = path.Trim().Trim('"').Split('\\', '/');
+            foreach (string segment in segments)
+            {
+                string s = segment.Trim();
+                if (s.Length <= 6 || !s.StartsWith("Office", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                int major;
+                if (int.TryParse(s.Substring(6), out major) && major > 0) return major;
+            }
+            return 0;
         }
     }
 }

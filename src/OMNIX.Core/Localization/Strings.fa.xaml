@@ -141,6 +141,12 @@
     <sys:String x:Key="S.Learning.ShareOpened">GitHub باز شد: دستور را آنجا بررسی کنید و برای اشتراک Submit بزنید. بستن زبانه یعنی هیچ‌چیز اشتراک نشده.</sys:String>
     <sys:String x:Key="S.Learning.Exported">دستورها خروجی گرفته شدند (فقط ساختار).</sys:String>
     <sys:String x:Key="S.Learning.Failed">عملیات یادگیری ناموفق بود.</sys:String>
+    <sys:String x:Key="S.Security.EndpointEmpty">نشانی سرور سفارشی تنظیم نشده است. آن را در تنظیمات وارد کنید.</sys:String>
+    <sys:String x:Key="S.Security.EndpointInvalid">نشانی سرور سفارشی باید یک نشانی کامل http:// یا https:// باشد.</sys:String>
+    <sys:String x:Key="S.Security.EndpointMetadata">آن نشانی متعلق به متادیتای ابری/شبکهٔ محلی خاص است و برای ایمنی مسدود شده. نشانی سرور هوش مصنوعی خود را وارد کنید.</sys:String>
+    <sys:String x:Key="S.Security.EndpointHttps">سرور سفارشی عمومی باید HTTPS باشد. HTTP بدون رمز فقط برای localhost یا شبکهٔ خصوصی شما مجاز است.</sys:String>
+    <sys:String x:Key="S.Security.EndpointSecret">نشانی سرور سفارشی نباید نام کاربری، رمز، query یا fragment داشته باشد. کلید API را در تنظیمات OMNIX ذخیره کنید.</sys:String>
+    <sys:String x:Key="S.Security.ExportPathInvalid">آن مقصد، مسیر معتبری برای فایل خروجی نیست.</sys:String>
     <sys:String x:Key="S.Diagnostics">گزارش تشخیص</sys:String>
     <sys:String x:Key="S.Tab.Learn">یادگیری</sys:String>
     <sys:String x:Key="S.Chat.CopyAll">کپی همه</sys:String>
@@ -160,10 +166,9 @@
     <sys:String x:Key="S.Settings.SearchVerified">جستجوی مدل‌های بررسی‌شده</sys:String>
     <sys:String x:Key="S.Settings.General">تنظیمات عمومی</sys:String>
     <sys:String x:Key="S.Settings.Execution">اجرا</sys:String>
-    <sys:String x:Key="S.Settings.ConfirmEveryEdit">تأیید هر ویرایش</sys:String>
     <sys:String x:Key="S.Settings.VisibleSteps">مراحل قابل مشاهده</sys:String>
     <sys:String x:Key="S.Settings.TeachingMode">حالت آموزشی</sys:String>
-    <sys:String x:Key="S.Settings.TeachingHint">توضیح کوتاه مراحل واقعی اجرا</sys:String>
+    <sys:String x:Key="S.Settings.TeachingHint">توضیح کوتاه مراحل واقعی اجرا؛ هر مرحله دست‌کم ۸۰۰ میلی‌ثانیه می‌ماند</sys:String>
     <sys:String x:Key="S.Settings.StagePause">مکث هر مرحله (میلی‌ثانیه)</sys:String>
     <sys:String x:Key="S.Settings.StagePauseHint">فاصلهٔ بین عملیات قابل مشاهده</sys:String>
     <sys:String x:Key="S.Settings.BusinessDefaults">پیش‌فرض‌های کسب‌وکار</sys:String>
@@ -183,6 +188,7 @@
     <sys:String x:Key="S.Speed.Normal">عادی</sys:String>
     <sys:String x:Key="S.Speed.Fast">سریع</sys:String>
     <sys:String x:Key="S.Speed.Instant">فوری</sys:String>
+    <sys:String x:Key="S.Speed.TeachingFloor">حالت آموزشی هر مرحله را دست‌کم ۸۰۰ میلی‌ثانیه نگه می‌دارد، حتی در سرعت سریع/فوری.</sys:String>
     <sys:String x:Key="S.Visual.Checking">بررسی چیدمان</sys:String>
     <sys:String x:Key="S.Visual.Structural">بررسی ساختاری چیدمان</sys:String>
     <sys:String x:Key="S.Settings.Vision">بینایی مدل (بررسی عکس نتیجهٔ نهایی)</sys:String>
@@ -233,5 +239,14 @@
     <sys:String x:Key="S.Privacy.AllowOnce">فقط این بار اجازه بده</sys:String>
     <sys:String x:Key="S.Tools.UndoSheet">برای برگرداندن، کاربرگ تازه را حذف کنید؛ Ctrl+Z تضمین‌شده نیست.</sys:String>
     <sys:String x:Key="S.Tools.UndoDepends">امکان برگرداندن به این عملیات Office بستگی دارد.</sys:String>
+    <sys:String x:Key="S.Journal.ReviewTitle">بررسی تغییرات</sys:String>
+    <sys:String x:Key="S.Journal.Accept">پذیرفتن</sys:String>
+    <sys:String x:Key="S.Journal.Reject">رد کردن</sys:String>
+    <sys:String x:Key="S.Journal.Accepted">پذیرفته شد</sys:String>
+    <sys:String x:Key="S.Journal.Rejected">رد شد — برگردانده شد</sys:String>
+    <sys:String x:Key="S.Journal.RevertFailed">برگرداندن ناکام شد: {0}</sys:String>
+    <sys:String x:Key="S.Journal.NotReversible">برای این تغییر نسخهٔ پیشین ثبت نشده است، پس OMNIX نمی‌تواند آن را برگرداند. از Ctrl+Z استفاده کنید یا خودتان برگردانید.</sys:String>
+    <sys:String x:Key="S.Journal.WillJournal">این تغییر در دفتر برگردان ثبت می‌شود؛ پس از اعمال می‌توانید آن را جداگانه بپذیرید یا رد کنید.</sys:String>
+    <sys:String x:Key="S.Journal.Target">هدف: {0}</sys:String>
     <sys:String x:Key="S.DiagnosticsFailed">صدور گزارش ناموفق بود.</sys:String>
 </ResourceDictionary>

@@ -32,6 +32,7 @@ namespace OMNIX.Word
             Logger.HostName = "Word";
             AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
             System.Threading.Tasks.TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
+            RegisterDispatcherHandler();
             Logger.OfficeVersion = SafeVersion();
             // Environment self-check off the startup path: detect Office/Windows/
             // runtimes/registration and log short fix hints instead of failing silently.
@@ -91,6 +92,50 @@ namespace OMNIX.Word
             e.SetObserved();
         }
 
+        // WPF task-pane exceptions surface on the Office UI dispatcher, not
+        // AppDomain: capture them into the structured log. Handled is set
+        // only where DispatcherExceptionPolicy deems it safe (ordinary UI
+        // exceptions, not fatal/load failures or repeat loops), so a pane
+        // bug cannot crash Office but a broken add-in is not hidden either.
+        private static void RegisterDispatcherHandler()
+        {
+            try
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                dispatcher.UnhandledException -= OnDispatcherUnhandledException;
+                dispatcher.UnhandledException += OnDispatcherUnhandledException;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("ui-dispatcher", "Could not register DispatcherUnhandledException handler", ex);
+            }
+        }
+
+        private static void UnregisterDispatcherHandler()
+        {
+            try
+            {
+                System.Windows.Threading.Dispatcher.CurrentDispatcher.UnhandledException -= OnDispatcherUnhandledException;
+            }
+            catch { }
+        }
+
+        private static void OnDispatcherUnhandledException(object sender,
+            System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)
+        {
+            try
+            {
+                bool handled = DispatcherExceptionPolicy.ShouldMarkHandled(e.Exception);
+                e.Handled = handled;
+                Logger.Error("ui-dispatcher",
+                    "Dispatcher.UnhandledException (handled=" + handled + ")", e.Exception);
+            }
+            catch
+            {
+                // The handler itself must never throw into Office.
+            }
+        }
+
         private string SafeVersion()
         {
             try { return Application.Version; } catch { return "?"; }
@@ -113,6 +158,7 @@ namespace OMNIX.Word
                 Logger.Error("startup-debug", "Word pane shutdown cleanup failed", ex);
             }
 
+            UnregisterDispatcherHandler();
             AppDomain.CurrentDomain.UnhandledException -= OnUnhandledException;
             System.Threading.Tasks.TaskScheduler.UnobservedTaskException -= OnUnobservedTaskException;
             Logger.Startup("ThisAddIn_Shutdown complete");

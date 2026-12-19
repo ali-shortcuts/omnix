@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using Newtonsoft.Json.Linq;
+using OMNIX.Core.Security;
 using Excel = Microsoft.Office.Interop.Excel;
 using Word = Microsoft.Office.Interop.Word;
 using Ppt = Microsoft.Office.Interop.PowerPoint;
@@ -37,20 +38,10 @@ namespace OMNIX.Core.Context
         {
             if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("path is required for picture.insert.");
             string p = path.Trim();
-            if (p.Length > 1024) throw new ArgumentException("path is too long.");
-            if (p.IndexOf("://", StringComparison.Ordinal) >= 0)
-                throw new ArgumentException("path must be a local file path, not a URL.");
-            if (p.StartsWith("\\\\", StringComparison.Ordinal) || p.StartsWith("//", StringComparison.Ordinal))
-                throw new ArgumentException("Network (UNC) picture paths are not allowed; use a local file.");
-            // Accept a Windows drive-letter path explicitly so validation is identical
-            // wherever it runs (Path.IsPathRooted alone rejects C:\... off Windows).
-            bool driveRooted = p.Length >= 3 && char.IsLetter(p[0]) && p[1] == ':'
-                               && (p[2] == '\\' || p[2] == '/');
-            if (!driveRooted && !Path.IsPathRooted(p))
-                throw new ArgumentException("path must be an absolute local path (for example C:\\Pictures\\chart.png).");
-            // A second colon after the drive letter means an alternate data stream or a device path.
-            if (p.IndexOf(':', 2) >= 0)
-                throw new ArgumentException("path must be a plain local file path.");
+            // Structural rules (UNC/device/ADS/traversal/reserved names) live in
+            // PathPolicy so they are unit-tested without COM; see docs/SECURITY.md.
+            string structural = PathPolicy.ValidateModelLocalPath(p);
+            if (structural != null) throw new ArgumentException(structural);
             string ext = Path.GetExtension(p);
             if (ext.Length == 0 || !PictureExtensions.Contains(ext))
                 throw new ArgumentException("Unsupported picture type '" + ext + "'. Allowed: png, jpg, jpeg, gif, bmp, tif, tiff, emf, wmf, svg.");

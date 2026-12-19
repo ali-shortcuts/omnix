@@ -68,6 +68,25 @@ namespace OMNIX.Core.Tools
         public string Reason { get; set; }
     }
 
+    /// <summary>What must happen to the user's clipboard after a capture
+    /// that had to go through it (Excel CopyPicture / Word CopyAsPicture).</summary>
+    public enum ClipboardRestoreAction
+    {
+        None = 0,
+        /// <summary>Clipboard was empty before: clear the capture image so
+        /// the user does not paste OMNIX's screenshot by accident.</summary>
+        Clear,
+        /// <summary>Put the snapshotted user data back, all formats.</summary>
+        RestoreSnapshot
+    }
+
+    public sealed class ClipboardCaptureDecision
+    {
+        public bool MayCapture { get; set; }
+        public ClipboardRestoreAction Restore { get; set; }
+        public string Reason { get; set; }
+    }
+
     public static class VisualLoop
     {
         /// <summary>Hard cap on automatic captures per request. Never loop forever.</summary>
@@ -313,6 +332,79 @@ namespace OMNIX.Core.Tools
         }
 
 
+        // ---- Clipboard preservation for capture ----
+        // Excel Range.CopyPicture and Word Range.CopyAsPicture both write to
+        // the Windows clipboard, which belongs to the user: whatever they
+        // copied (text, an image, files, an Excel range) must survive an
+        // OMNIX capture byte-for-byte, or the capture must not happen.
+        // PowerPoint Slide.Export and Excel Chart.Export never touch the
+        // clipboard and need no guard. Pure decision; the WPF snapshot /
+        // restore mechanics live in Context/ClipboardGuard.cs.
+
+        /// <summary>Snapshot size cap. Above this, restoring would mean
+        /// holding (and re-rendering) a huge payload on the Office UI
+        /// thread; skip the capture instead of risking the user's data.</summary>
+        public const long MaxClipboardSnapshotBytes = 32L * 1024L * 1024L;
+
+        /// <summary>Formats that carry no user payload of their own (OLE
+        /// bookkeeping / duplicate wrappers). Failing to snapshot one of
+        /// these does not block capture; every other format must be
+        /// restorable or capture is skipped.</summary>
+        public static bool IsTransientClipboardFormat(string format)
+        {
+            if (string.IsNullOrEmpty(format)) return true;
+            switch (format)
+            {
+                case "Ole Private Data":
+                case "DataObject":
+                case "System.Windows.DataObject":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>
+        /// Decide whether a clipboard-mediated capture may proceed.
+        /// snapshotRead=false covers a locked clipboard (another app holds
+        /// it open) and any read failure: unknown contents must never be
+        /// overwritten, so capture is skipped and the structural check
+        /// runs instead. wasEmpty: capture, then clear. Non-text data is
+        /// fine as long as every format was snapshotted restorable.
+        /// </summary>
+        public static ClipboardCaptureDecision DecideClipboardCapture(
+            bool snapshotRead, bool wasEmpty,
+            int restorableFormats, int unrestorableFormats, bool oversized)
+        {
+            if (!snapshotRead)
+                return new ClipboardCaptureDecision { MayCapture = false,
+                    Restore = ClipboardRestoreAction.None, Reason = "clipboard_locked_or_unreadable" };
+            if (oversized)
+                return new ClipboardCaptureDecision { MayCapture = false,
+                    Restore = ClipboardRestoreAction.None, Reason = "clipboard_snapshot_oversized" };
+            if (wasEmpty)
+                return new ClipboardCaptureDecision { MayCapture = true,
+                    Restore = ClipboardRestoreAction.Clear, Reason = "clipboard_was_empty" };
+            if (unrestorableFormats > 0)
+                return new ClipboardCaptureDecision { MayCapture = false,
+                    Restore = ClipboardRestoreAction.None, Reason = "clipboard_format_not_restorable" };
+            if (restorableFormats <= 0)
+                return new ClipboardCaptureDecision { MayCapture = false,
+                    Restore = ClipboardRestoreAction.None, Reason = "clipboard_nothing_restorable" };
+            return new ClipboardCaptureDecision { MayCapture = true,
+                Restore = ClipboardRestoreAction.RestoreSnapshot, Reason = "clipboard_snapshot_restorable" };
+        }
+
+        /// <summary>Restore is retried a bounded number of times: the
+        /// clipboard can be momentarily locked by the capturing app
+        /// itself right after CopyPicture/CopyAsPicture.</summary>
+        public const int MaxClipboardRestoreAttempts = 5;
+
+        public static bool ShouldRetryClipboardRestore(int failedAttempts)
+        {
+            return failedAttempts >= 0 && failedAttempts < MaxClipboardRestoreAttempts;
+        }
+
         // ---- Vision routing (which models may receive the screenshot) ----
 
         /// <summary>Date the known-model table below was last consolidated.
@@ -433,6 +525,11 @@ namespace OMNIX.Core.Tools
         {
             public double Left, Top, Width, Height;
             public int TextChars;
+            /// <summary>Rendered text height / shape height (PowerPoint
+            /// TextRange.BoundHeight). 0 = unknown, &gt;1 = text overflows.</summary>
+            public double TextOverflowRatio;
+            /// <summary>Smallest run font size in pt. 0 = unknown.</summary>
+            public double MinFontSizePt;
         }
 
         /// <summary>Layout facts re-read from the document (only what the
@@ -450,6 +547,20 @@ namespace OMNIX.Core.Tools
             public double SlideWidthPt, SlideHeightPt; // 0 = unknown
             public List<LayoutShape> Shapes = new List<LayoutShape>();
             public List<LayoutColumn> TableColumns = new List<LayoutColumn>();
+            // Excel print setup (0 = unknown / no print area set).
+            public int PrintAreaColumnCount;
+            public int ContentColumnCount;
+            public int HiddenColumnCount;
+            public int HiddenRowCount;
+            // Word paragraph/table metrics (0 = unknown).
+            public int ParagraphCount;
+            public int LongestParagraphChars;
+            public int TableCount;
+            /// <summary>Long tables (&gt;10 rows) whose header row does not
+            /// repeat on every page.</summary>
+            public int TablesMissingHeaderRepeat;
+            public double TableWidthPt;       // widest table, 0 = unknown
+            public double PageContentWidthPt; // page width minus margins
             public StructuralLayout() { ChartSeriesCount = -1; }
         }
 
@@ -535,6 +646,63 @@ namespace OMNIX.Core.Tools
                         : outside + " shape(s) extend beyond the slide bounds.");
                 }
             }
+            if (layout.PrintAreaColumnCount > 0 && layout.ContentColumnCount > 0 &&
+                layout.PrintAreaColumnCount < layout.ContentColumnCount)
+            {
+                report.Score -= 15;
+                report.Issues.Add(persian
+                    ? "محدودهٔ چاپ همهٔ ستون‌های محتوا را شامل نمی‌شود؛ بخشی چاپ نخواهد شد."
+                    : "The print area does not cover all content columns; part will not print.");
+            }
+            if (layout.HiddenColumnCount > 0 || layout.HiddenRowCount > 0)
+            {
+                report.Score -= 5;
+                report.Issues.Add(persian
+                    ? "ستون یا ردیف پنهان در محدوده هست؛ ممکن است داده دیده نشود."
+                    : "Hidden column(s) or row(s) in the range may hide data.");
+            }
+            if (layout.LongestParagraphChars > 1200)
+            {
+                report.Score -= 10;
+                report.Issues.Add(persian
+                    ? "یک پاراگراف بسیار بلند است؛ شکستن آن خوانایی را بهتر می‌کند."
+                    : "A paragraph is very long; splitting it would read better.");
+            }
+            if (layout.TablesMissingHeaderRepeat > 0)
+            {
+                report.Score -= 10;
+                report.Issues.Add(persian
+                    ? "سربرگ جدول بلند در هر صفحه تکرار نمی‌شود."
+                    : "A long table's header row does not repeat on every page.");
+            }
+            if (layout.TableWidthPt > 0 && layout.PageContentWidthPt > 0 &&
+                layout.TableWidthPt > layout.PageContentWidthPt * 1.02)
+            {
+                report.Score -= 15;
+                report.Issues.Add(persian
+                    ? "جدول از پهنای صفحه عریض‌تر است و بریده چاپ می‌شود."
+                    : "A table is wider than the page content width and will print cut off.");
+            }
+            int overflowing = 0, tinyFont = 0;
+            foreach (var shape in layout.Shapes)
+            {
+                if (shape.TextChars > 0 && shape.TextOverflowRatio > 1.05) overflowing++;
+                if (shape.TextChars > 0 && shape.MinFontSizePt > 0 && shape.MinFontSizePt < 12) tinyFont++;
+            }
+            if (overflowing > 0)
+            {
+                report.Score -= Math.Min(30, overflowing * 15);
+                report.Issues.Add(persian
+                    ? overflowing + " شکل متنی سرریز دارد؛ متن از قاب بیرون می‌زند."
+                    : overflowing + " text shape(s) overflow their frame.");
+            }
+            if (tinyFont > 0)
+            {
+                report.Score -= Math.Min(10, tinyFont * 5);
+                report.Issues.Add(persian
+                    ? tinyFont + " شکل متن بسیار ریز دارد."
+                    : tinyFont + " shape(s) use very small text.");
+            }
             // Heavy overlap between text shapes hides text.
             for (int i = 0; i < layout.Shapes.Count; i++)
             {
@@ -602,6 +770,95 @@ namespace OMNIX.Core.Tools
                     ? wasteful + " ستون بیش از حد پهن است."
                     : wasteful + " column(s) far wider than their content.");
             }
+        }
+
+        /// <summary>
+        /// Merge two layout reads (e.g. real adapter metrics + exact
+        /// create_data_table header/row lengths from the call). Known
+        /// widths/heights win over unknown; content lengths take the max;
+        /// counts take the max; shapes/table columns concatenate bounded.
+        /// Neither input is mutated.
+        /// </summary>
+        public static StructuralLayout MergeStructural(StructuralLayout a, StructuralLayout b)
+        {
+            if (a == null) return b ?? new StructuralLayout();
+            if (b == null) return a;
+            var merged = new StructuralLayout
+            {
+                LongestLineChars = Math.Max(a.LongestLineChars, b.LongestLineChars),
+                TitleChars = Math.Max(a.TitleChars, b.TitleChars),
+                TitleMergedWidthChars = Math.Max(a.TitleMergedWidthChars, b.TitleMergedWidthChars),
+                HasChart = a.HasChart || b.HasChart,
+                ChartSeriesCount = Math.Max(a.ChartSeriesCount, b.ChartSeriesCount),
+                SlideWidthPt = Math.Max(a.SlideWidthPt, b.SlideWidthPt),
+                SlideHeightPt = Math.Max(a.SlideHeightPt, b.SlideHeightPt),
+                PrintAreaColumnCount = Math.Max(a.PrintAreaColumnCount, b.PrintAreaColumnCount),
+                ContentColumnCount = Math.Max(a.ContentColumnCount, b.ContentColumnCount),
+                HiddenColumnCount = Math.Max(a.HiddenColumnCount, b.HiddenColumnCount),
+                HiddenRowCount = Math.Max(a.HiddenRowCount, b.HiddenRowCount),
+                ParagraphCount = Math.Max(a.ParagraphCount, b.ParagraphCount),
+                LongestParagraphChars = Math.Max(a.LongestParagraphChars, b.LongestParagraphChars),
+                TableCount = Math.Max(a.TableCount, b.TableCount),
+                TablesMissingHeaderRepeat = Math.Max(a.TablesMissingHeaderRepeat, b.TablesMissingHeaderRepeat),
+                TableWidthPt = Math.Max(a.TableWidthPt, b.TableWidthPt),
+                PageContentWidthPt = Math.Max(a.PageContentWidthPt, b.PageContentWidthPt)
+            };
+            int cols = Math.Max(a.Columns.Count, b.Columns.Count);
+            for (int i = 0; i < cols; i++)
+            {
+                var x = i < a.Columns.Count ? a.Columns[i] : null;
+                var y = i < b.Columns.Count ? b.Columns[i] : null;
+                merged.Columns.Add(new LayoutColumn
+                {
+                    WidthChars = Math.Max(x != null ? x.WidthChars : 0, y != null ? y.WidthChars : 0),
+                    LongestContentChars = Math.Max(x != null ? x.LongestContentChars : 0,
+                                                   y != null ? y.LongestContentChars : 0),
+                    WrapText = (x != null && x.WrapText) || (y != null && y.WrapText)
+                });
+            }
+            merged.RowHeightsPt.AddRange(a.RowHeightsPt);
+            if (merged.RowHeightsPt.Count == 0) merged.RowHeightsPt.AddRange(b.RowHeightsPt);
+            merged.Shapes.AddRange(a.Shapes);
+            merged.Shapes.AddRange(b.Shapes);
+            merged.TableColumns.AddRange(a.TableColumns);
+            if (merged.TableColumns.Count == 0) merged.TableColumns.AddRange(b.TableColumns);
+            return merged;
+        }
+
+        /// <summary>Column span of an Excel print area such as
+        /// "$A$1:$F$20" (sheet-qualified and multi-area forms tolerated;
+        /// widest area wins). 0 when unset/unparseable — unknown, never
+        /// guessed.</summary>
+        public static int PrintAreaColumnCount(string printArea)
+        {
+            if (string.IsNullOrWhiteSpace(printArea)) return 0;
+            int best = 0;
+            foreach (string area in printArea.Split(','))
+            {
+                string[] ends = area.Split(':');
+                if (ends.Length != 2) continue;
+                int first = ColumnIndexOf(ends[0]);
+                int last = ColumnIndexOf(ends[1]);
+                if (first > 0 && last >= first)
+                    best = Math.Max(best, last - first + 1);
+            }
+            return best;
+        }
+
+        private static int ColumnIndexOf(string cellRef)
+        {
+            if (string.IsNullOrEmpty(cellRef)) return 0;
+            int i = cellRef.LastIndexOf('!');
+            string cell = (i >= 0 ? cellRef.Substring(i + 1) : cellRef)
+                .Trim().Trim('\'').Replace("$", "");
+            int value = 0; bool any = false;
+            foreach (char ch in cell)
+            {
+                if (ch >= 'A' && ch <= 'Z') { value = value * 26 + (ch - 'A' + 1); any = true; }
+                else if (ch >= 'a' && ch <= 'z') { value = value * 26 + (ch - 'a' + 1); any = true; }
+                else break;
+            }
+            return any ? value : 0;
         }
 
         /// <summary>Short instruction appended with a structural report:

@@ -143,6 +143,12 @@
     <sys:String x:Key="S.Learning.ShareOpened">GitHub opened: review the recipe there and press Submit to share. Closing the tab shares nothing.</sys:String>
     <sys:String x:Key="S.Learning.Exported">Recipes exported (structure only).</sys:String>
     <sys:String x:Key="S.Learning.Failed">Learning action failed.</sys:String>
+    <sys:String x:Key="S.Security.EndpointEmpty">Custom provider Base URL is not configured. Set it in Settings.</sys:String>
+    <sys:String x:Key="S.Security.EndpointInvalid">Custom provider Base URL must be an absolute http:// or https:// URL.</sys:String>
+    <sys:String x:Key="S.Security.EndpointMetadata">That address is a cloud metadata/link-local endpoint and is blocked for safety. Use your AI server address instead.</sys:String>
+    <sys:String x:Key="S.Security.EndpointHttps">Public custom providers must use HTTPS. Clear-text HTTP is allowed only for localhost or your private LAN.</sys:String>
+    <sys:String x:Key="S.Security.EndpointSecret">Custom provider Base URL must not embed a username, password, query or fragment. Store the API key in OMNIX Settings instead.</sys:String>
+    <sys:String x:Key="S.Security.ExportPathInvalid">That destination is not a valid export file path.</sys:String>
     <sys:String x:Key="S.Diagnostics">Diagnostic report</sys:String>
     <sys:String x:Key="S.Chat.CopyAll">Copy all</sys:String>
     <sys:String x:Key="S.Chat.MessageCards">Message cards</sys:String>
@@ -161,10 +167,9 @@
     <sys:String x:Key="S.Settings.SearchVerified">Search verified models</sys:String>
     <sys:String x:Key="S.Settings.General">General settings</sys:String>
     <sys:String x:Key="S.Settings.Execution">Execution</sys:String>
-    <sys:String x:Key="S.Settings.ConfirmEveryEdit">Confirm every edit</sys:String>
     <sys:String x:Key="S.Settings.VisibleSteps">Visible steps</sys:String>
     <sys:String x:Key="S.Settings.TeachingMode">Teaching mode</sys:String>
-    <sys:String x:Key="S.Settings.TeachingHint">Show a short explanation of actual execution stages</sys:String>
+    <sys:String x:Key="S.Settings.TeachingHint">Show a short explanation of actual execution stages; each step stays at least 800 ms</sys:String>
     <sys:String x:Key="S.Settings.StagePause">Stage pause (ms)</sys:String>
     <sys:String x:Key="S.Settings.StagePauseHint">Delay between visible Office operations</sys:String>
     <sys:String x:Key="S.Settings.BusinessDefaults">Business defaults</sys:String>
@@ -183,6 +188,7 @@
     <sys:String x:Key="S.Speed.Normal">Normal</sys:String>
     <sys:String x:Key="S.Speed.Fast">Fast</sys:String>
     <sys:String x:Key="S.Speed.Instant">Instant</sys:String>
+    <sys:String x:Key="S.Speed.TeachingFloor">Teaching mode keeps each step at least 800 ms, even on Fast/Instant.</sys:String>
     <sys:String x:Key="S.Visual.Checking">Checking layout</sys:String>
     <sys:String x:Key="S.Visual.Structural">Structural layout check</sys:String>
     <sys:String x:Key="S.Settings.Vision">Model vision (final screenshot check)</sys:String>
@@ -233,5 +239,14 @@
     <sys:String x:Key="S.Privacy.AllowOnce">Allow once</sys:String>
     <sys:String x:Key="S.Tools.UndoSheet">To reverse this, delete the new worksheet. Ctrl+Z is not guaranteed.</sys:String>
     <sys:String x:Key="S.Tools.UndoDepends">Undo availability depends on this Office operation.</sys:String>
+    <sys:String x:Key="S.Journal.ReviewTitle">Review changes</sys:String>
+    <sys:String x:Key="S.Journal.Accept">Accept</sys:String>
+    <sys:String x:Key="S.Journal.Reject">Reject</sys:String>
+    <sys:String x:Key="S.Journal.Accepted">Accepted</sys:String>
+    <sys:String x:Key="S.Journal.Rejected">Rejected — reverted</sys:String>
+    <sys:String x:Key="S.Journal.RevertFailed">Revert failed: {0}</sys:String>
+    <sys:String x:Key="S.Journal.NotReversible">No before-snapshot for this change, so OMNIX cannot revert it. Use Ctrl+Z or undo it manually.</sys:String>
+    <sys:String x:Key="S.Journal.WillJournal">This change will be recorded in the undo journal; after applying you can accept or reject it on its own.</sys:String>
+    <sys:String x:Key="S.Journal.Target">Target: {0}</sys:String>
     <sys:String x:Key="S.DiagnosticsFailed">Report export failed.</sys:String>
 </ResourceDictionary>

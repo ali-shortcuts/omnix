@@ -540,7 +540,7 @@ namespace OMNIX.Core.Agent.Database
                 Checks = new JArray(new JObject
                 {
                     ["kind"] = "heading", ["sheet"] = sheet,
-                    ["address"] = "A1:" + ColumnLetter(entity != null ? entity.Fields.Count : 2) + "2",
+                    ["address"] = "A1:" + ColumnLetter(entity != null ? entity.Fields.Count : 2) + "1",
                     ["text"] = title
                 }),
                 RevealSheet = sheet,
@@ -685,7 +685,7 @@ namespace OMNIX.Core.Agent.Database
             return new JObject
             {
                 ["kind"] = "heading", ["sheet"] = sh.Sheet,
-                ["address"] = "A1:" + sh.LastCol + "2", ["text"] = sh.Title
+                ["address"] = "A1:" + sh.LastCol + "1", ["text"] = sh.Title
             };
         }
 
@@ -738,7 +738,7 @@ namespace OMNIX.Core.Agent.Database
 
         private static CompiledStage TitleDesignStage(DatabaseSpec spec, DesignSheet sh, int i)
         {
-            string address = "A1:" + sh.LastCol + "2";
+            string address = "A1:" + sh.LastCol + "1";
             return FormatStage(sh, "ds-title-" + i,
                 spec.IsPersian ? "طراحی عنوان «" + sh.Sheet + "»"
                                : "Design title of \"" + sh.Sheet + "\"",
@@ -1015,7 +1015,7 @@ namespace OMNIX.Core.Agent.Database
             return new JObject
             {
                 ["kind"] = "heading", ["sheet"] = sheet,
-                ["address"] = "A1:" + lastCol + "2",
+                ["address"] = "A1:" + lastCol + "1",
                 ["text"] = title,
                 ["aboveTable"] = "A" + HeaderRow + ":" + lastCol + (HeaderRow + tableRows)
             };
@@ -1081,6 +1081,7 @@ namespace OMNIX.Core.Agent.Database
         {
             private readonly string _text;
             private int _pos;
+            private int _depth;
             public ArithmeticParser(string text) { _text = text; }
 
             public double Parse()
@@ -1118,14 +1119,27 @@ namespace OMNIX.Core.Agent.Database
 
             private double Factor()
             {
-                if (Eat('-')) return -Factor();
-                if (Eat('+')) return Factor();
-                if (Eat('('))
+                // Spec validation caps nesting, but never let a programmatic
+                // spec overflow the stack inside Office: depth is bounded
+                // and excess is a FormatException the caller already handles.
+                if (++_depth > 64) throw new FormatException("expression nested too deep");
+                try
                 {
-                    double value = Expression();
-                    if (!Eat(')')) throw new FormatException("missing )");
-                    return value;
+                    if (Eat('-')) return -Factor();
+                    if (Eat('+')) return Factor();
+                    if (Eat('('))
+                    {
+                        double value = Expression();
+                        if (!Eat(')')) throw new FormatException("missing )");
+                        return value;
+                    }
+                    return Number();
                 }
+                finally { _depth--; }
+            }
+
+            private double Number()
+            {
                 Skip();
                 int start = _pos;
                 while (_pos < _text.Length && (char.IsDigit(_text[_pos]) || _text[_pos] == '.')) _pos++;

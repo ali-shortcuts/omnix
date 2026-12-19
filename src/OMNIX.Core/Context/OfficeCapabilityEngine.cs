@@ -362,7 +362,7 @@ namespace OMNIX.Core.Context
                 case "selection.style": sel.set_Style(CapabilityArgs.S(a,"style","Normal")); break;
                 case "selection.bullets": if(CapabilityArgs.B(a,"enabled",true))sel.Range.ListFormat.ApplyBulletDefault();else sel.Range.ListFormat.RemoveNumbers(); break;
                 case "selection.numbering": if(CapabilityArgs.B(a,"enabled",true))sel.Range.ListFormat.ApplyNumberDefault();else sel.Range.ListFormat.RemoveNumbers(); break;
-                case "table.insert": doc.Tables.Add(sel.Range,CapabilityArgs.I(a,"rows",2,1,200),CapabilityArgs.I(a,"columns",2,1,63)); break;
+                case "table.insert": { var t=doc.Tables.Add(sel.Range,CapabilityArgs.I(a,"rows",2,1,200),CapabilityArgs.I(a,"columns",2,1,63)); ApplyWordTableDesign(t); break; }
                 case "table.add_row": { var t=table(); if(CapabilityArgs.S(a,"position","after")=="before")t.Rows.Add(t.Rows[1]);else t.Rows.Add(); break; }
                 case "table.add_column": { var t=table(); if(CapabilityArgs.S(a,"position","after")=="before")t.Columns.Add(t.Columns[1]);else t.Columns.Add(); break; }
                 case "table.autofit": { string m=CapabilityArgs.S(a,"mode","content"); table().AutoFitBehavior(m=="window"?Word.WdAutoFitBehavior.wdAutoFitWindow:m=="fixed"?Word.WdAutoFitBehavior.wdAutoFitFixed:Word.WdAutoFitBehavior.wdAutoFitContent); break; }
@@ -385,6 +385,42 @@ namespace OMNIX.Core.Context
                 case "endnote.add": doc.Endnotes.Add(sel.Range,Type.Missing,CapabilityArgs.S(a,"text","")); break;
                 default: if (OfficeCapabilityExtensions.TryApplyWord(app,id,a)) break; throw new ArgumentException("Unsupported Word capability: "+id);
             }
+        }
+        // Deterministic design system for new Word tables: accent header
+        // fill + white bold text, banded rows, header row repeated on
+        // every page (DesignSystem.Word). Bounded to the inserted table.
+        private static void ApplyWordTableDesign(Word.Table table)
+        {
+            try
+            {
+                int headerFill=Agent.Database.DesignSystem.OleColor(
+                    Agent.Database.DesignSystem.Word.TableHeaderFill);
+                int headerFont=Agent.Database.DesignSystem.OleColor(
+                    Agent.Database.DesignSystem.Word.TableHeaderFont);
+                int bandFill=Agent.Database.DesignSystem.OleColor(
+                    Agent.Database.DesignSystem.Word.TableBandFill);
+                int ink=Agent.Database.DesignSystem.OleColor(
+                    Agent.Database.DesignSystem.Ink);
+                if(table.Rows.Count>=1)
+                {
+                    var header=table.Rows[1];
+                    header.HeadingFormat=Agent.Database.DesignSystem.Word.TableHeaderRepeat?-1:0;
+                    header.Range.Shading.BackgroundPatternColor=(Word.WdColor)headerFill;
+                    header.Range.Font.Color=(Word.WdColor)headerFont;
+                    header.Range.Font.Bold=Agent.Database.DesignSystem.Word.TableHeaderBold?-1:0;
+                    header.Range.Font.Size=Agent.Database.DesignSystem.Word.BodyFontSize;
+                    header.Range.ParagraphFormat.Alignment=Word.WdParagraphAlignment.wdAlignParagraphCenter;
+                }
+                for(int r=2;r<=Math.Min(table.Rows.Count,200);r++)
+                {
+                    var row=table.Rows[r];
+                    row.Range.Font.Color=(Word.WdColor)ink;
+                    row.Range.Font.Size=Agent.Database.DesignSystem.Word.BodyFontSize;
+                    if(r%2==0)
+                        row.Range.Shading.BackgroundPatternColor=(Word.WdColor)bandFill;
+                }
+            }
+            catch { /* design is cosmetic; the table itself already exists */ }
         }
     }
 
@@ -411,15 +447,15 @@ namespace OMNIX.Core.Context
                 case "slide.duplicate": slide().Duplicate(); break;
                 case "slide.move": slide().MoveTo(CapabilityArgs.I(a,"index",1,1,p.Slides.Count)); break;
                 case "slide.background": { var s=slide(); s.FollowMasterBackground=Office.MsoTriState.msoFalse; s.Background.Fill.ForeColor.RGB=CapabilityArgs.ColorOle(CapabilityArgs.S(a,"color","")); s.Background.Fill.Solid(); break; }
-                case "shape.textbox": { var sh=slide().Shapes.AddTextbox(Office.MsoTextOrientation.msoTextOrientationHorizontal,(float)CapabilityArgs.D(a,"left",50,0,5000),(float)CapabilityArgs.D(a,"top",50,0,5000),(float)CapabilityArgs.D(a,"width",300,1,5000),(float)CapabilityArgs.D(a,"height",100,1,5000)); sh.TextFrame.TextRange.Text=CapabilityArgs.S(a,"text",""); sh.Select(); break; }
+                case "shape.textbox": { var sh=slide().Shapes.AddTextbox(Office.MsoTextOrientation.msoTextOrientationHorizontal,(float)CapabilityArgs.D(a,"left",50,0,5000),(float)CapabilityArgs.D(a,"top",50,0,5000),(float)CapabilityArgs.D(a,"width",300,1,5000),(float)CapabilityArgs.D(a,"height",100,1,5000)); string text=CapabilityArgs.S(a,"text",""); sh.TextFrame.TextRange.Text=text; ApplyPptTextDesign(sh,text,false); sh.Select(); break; }
                 case "shape.add": { string t=CapabilityArgs.S(a,"type","rectangle").ToLowerInvariant(); var mt=t=="ellipse"?Office.MsoAutoShapeType.msoShapeOval:t=="roundedrectangle"?Office.MsoAutoShapeType.msoShapeRoundedRectangle:t=="arrow"?Office.MsoAutoShapeType.msoShapeRightArrow:Office.MsoAutoShapeType.msoShapeRectangle; var sh=slide().Shapes.AddShape(mt,(float)CapabilityArgs.D(a,"left",50,0,5000),(float)CapabilityArgs.D(a,"top",50,0,5000),(float)CapabilityArgs.D(a,"width",200,1,5000),(float)CapabilityArgs.D(a,"height",100,1,5000)); sh.Select(); break; }
                 case "shape.delete": shape().Delete(); break;
                 case "shape.text": { var sh=shape(); if(sh.HasTextFrame!=Office.MsoTriState.msoTrue) throw new InvalidOperationException("Shape has no text frame."); sh.TextFrame.TextRange.Text=CapabilityArgs.S(a,"text",""); break; }
                 case "shape.position": { var sh=shape(); if(a["left"]!=null)sh.Left=(float)CapabilityArgs.D(a,"left",sh.Left,-5000,10000);if(a["top"]!=null)sh.Top=(float)CapabilityArgs.D(a,"top",sh.Top,-5000,10000);if(a["width"]!=null)sh.Width=(float)CapabilityArgs.D(a,"width",sh.Width,1,10000);if(a["height"]!=null)sh.Height=(float)CapabilityArgs.D(a,"height",sh.Height,1,10000);break; }
-                case "shape.format": { var sh=shape(); string fc=CapabilityArgs.S(a,"fillColor","");if(fc.Length>0){sh.Fill.ForeColor.RGB=CapabilityArgs.ColorOle(fc);sh.Fill.Solid();}string lc=CapabilityArgs.S(a,"lineColor","");if(lc.Length>0)sh.Line.ForeColor.RGB=CapabilityArgs.ColorOle(lc);if(sh.HasTextFrame==Office.MsoTriState.msoTrue){var ft=sh.TextFrame.TextRange.Font;string tc=CapabilityArgs.S(a,"fontColor","");if(tc.Length>0)ft.Color.RGB=CapabilityArgs.ColorOle(tc);if(a["fontSize"]!=null)ft.Size=(float)CapabilityArgs.D(a,"fontSize",18,6,96);if(a["bold"]!=null)ft.Bold=CapabilityArgs.B(a,"bold")?Office.MsoTriState.msoTrue:Office.MsoTriState.msoFalse;}break; }
+                case "shape.format": { var sh=shape(); string fc=CapabilityArgs.S(a,"fillColor","");if(fc.Length>0){sh.Fill.ForeColor.RGB=CapabilityArgs.ColorOle(fc);sh.Fill.Solid();}string lc=CapabilityArgs.S(a,"lineColor","");if(lc.Length>0)sh.Line.ForeColor.RGB=CapabilityArgs.ColorOle(lc);if(sh.HasTextFrame==Office.MsoTriState.msoTrue){var ft=sh.TextFrame.TextRange.Font;string tc=CapabilityArgs.S(a,"fontColor","");if(tc.Length>0)ft.Color.RGB=CapabilityArgs.ColorOle(tc);if(a["fontSize"]!=null)ft.Size=(float)Agent.Database.DesignSystem.Ppt.ClampFontSize(CapabilityArgs.D(a,"fontSize",18,6,96));if(a["bold"]!=null)ft.Bold=CapabilityArgs.B(a,"bold")?Office.MsoTriState.msoTrue:Office.MsoTriState.msoFalse;}break; }
                 case "shape.zorder": { var sh=shape(); string pos=CapabilityArgs.S(a,"position","front"); sh.ZOrder(pos=="back"?Office.MsoZOrderCmd.msoSendToBack:pos=="forward"?Office.MsoZOrderCmd.msoBringForward:pos=="backward"?Office.MsoZOrderCmd.msoSendBackward:Office.MsoZOrderCmd.msoBringToFront);break; }
                 case "shape.align": { var sh=shape(); sh.Select(); string al=CapabilityArgs.S(a,"alignment","left"); var range=app.ActiveWindow.Selection.ShapeRange; range.Align(al=="center"?Office.MsoAlignCmd.msoAlignCenters:al=="right"?Office.MsoAlignCmd.msoAlignRights:al=="top"?Office.MsoAlignCmd.msoAlignTops:al=="middle"?Office.MsoAlignCmd.msoAlignMiddles:al=="bottom"?Office.MsoAlignCmd.msoAlignBottoms:Office.MsoAlignCmd.msoAlignLefts,Office.MsoTriState.msoTrue);break; }
-                case "table.add": slide().Shapes.AddTable(CapabilityArgs.I(a,"rows",2,1,75),CapabilityArgs.I(a,"columns",2,1,75),(float)CapabilityArgs.D(a,"left",50,0,5000),(float)CapabilityArgs.D(a,"top",50,0,5000),(float)CapabilityArgs.D(a,"width",500,1,5000),(float)CapabilityArgs.D(a,"height",200,1,5000)).Select(); break;
+                case "table.add": { var sh=slide().Shapes.AddTable(CapabilityArgs.I(a,"rows",2,1,75),CapabilityArgs.I(a,"columns",2,1,75),(float)CapabilityArgs.D(a,"left",50,0,5000),(float)CapabilityArgs.D(a,"top",50,0,5000),(float)CapabilityArgs.D(a,"width",500,1,5000),(float)CapabilityArgs.D(a,"height",200,1,5000)); ApplyPptTableDesign(sh); sh.Select(); break; }
                 case "table.cell_text": { var sh=shape(); if(sh.HasTable!=Office.MsoTriState.msoTrue)throw new InvalidOperationException("Shape is not a table."); sh.Table.Cell(CapabilityArgs.I(a,"row",1,1,sh.Table.Rows.Count),CapabilityArgs.I(a,"column",1,1,sh.Table.Columns.Count)).Shape.TextFrame.TextRange.Text=CapabilityArgs.S(a,"text","");break; }
                 case "notes.set": { var s=slide(); foreach(Ppt.Shape sh in s.NotesPage.Shapes) if(sh.PlaceholderFormat.Type==Ppt.PpPlaceholderType.ppPlaceholderBody){sh.TextFrame.TextRange.Text=CapabilityArgs.S(a,"text","");break;}break; }
                 case "hyperlink.add": { var sh=shape(); sh.ActionSettings[Ppt.PpMouseActivation.ppMouseClick].Action=Ppt.PpActionType.ppActionHyperlink; sh.ActionSettings[Ppt.PpMouseActivation.ppMouseClick].Hyperlink.Address=OMNIX.Core.Security.OfficeWriteSafety.ValidateHyperlinkUrl(CapabilityArgs.S(a,"url",""));break; }
@@ -427,6 +463,60 @@ namespace OMNIX.Core.Context
                 case "transition.fade": slide().SlideShowTransition.EntryEffect=Ppt.PpEntryEffect.ppEffectFadeSmoothly; break;
                 default: if (OfficeCapabilityExtensions.TryApplyPowerPoint(app,id,a)) break; throw new ArgumentException("Unsupported PowerPoint capability: "+id);
             }
+        }
+
+        // Deterministic design system for PowerPoint text/tables
+        // (DesignSystem.Ppt): theme colours, type scale with an 18pt
+        // floor, alignment by text script (Persian right / English left).
+        private static void ApplyPptTextDesign(Ppt.Shape shape,string text,bool title)
+        {
+            try
+            {
+                if(shape.HasTextFrame!=Office.MsoTriState.msoTrue) return;
+                bool persian=Agent.Database.DesignSystem.IsPersianText(text);
+                var plan=Agent.Database.DesignSystem.Ppt.PlanFor(persian);
+                var range=shape.TextFrame.TextRange;
+                range.Font.Name=plan.FontName;
+                range.Font.Size=title?plan.TitleFontSizePt:plan.BodyFontSizePt;
+                range.Font.Bold=title?Office.MsoTriState.msoTrue:Office.MsoTriState.msoFalse;
+                range.Font.Color.RGB=Agent.Database.DesignSystem.OleColor(
+                    title?plan.TitleColorHex:plan.BodyColorHex);
+                range.ParagraphFormat.Alignment=plan.Alignment=="right"
+                    ?Ppt.PpParagraphAlignment.ppAlignRight
+                    :Ppt.PpParagraphAlignment.ppAlignLeft;
+            }
+            catch { /* design is cosmetic; text already written */ }
+        }
+
+        private static void ApplyPptTableDesign(Ppt.Shape shape)
+        {
+            try
+            {
+                if(shape.HasTable!=Office.MsoTriState.msoTrue) return;
+                var table=shape.Table;
+                try { table.FirstRow=true; table.HorzBanding=true; } catch { }
+                int headerFill=Agent.Database.DesignSystem.OleColor(
+                    Agent.Database.DesignSystem.Accent);
+                int headerFont=Agent.Database.DesignSystem.OleColor(
+                    Agent.Database.DesignSystem.AccentInk);
+                int bandFill=Agent.Database.DesignSystem.OleColor(
+                    Agent.Database.DesignSystem.BandFill);
+                int ink=Agent.Database.DesignSystem.OleColor(
+                    Agent.Database.DesignSystem.Ink);
+                for(int r=1;r<=Math.Min(table.Rows.Count,75);r++)
+                    for(int c=1;c<=Math.Min(table.Columns.Count,75);c++)
+                    {
+                        var cell=table.Cell(r,c);
+                        cell.Fill.ForeColor.RGB=r==1?headerFill:(r%2==0?bandFill:
+                            Agent.Database.DesignSystem.OleColor(Agent.Database.DesignSystem.Paper));
+                        cell.Fill.Solid();
+                        var range=cell.Shape.TextFrame.TextRange;
+                        range.Font.Size=Agent.Database.DesignSystem.Ppt.MinimumFontSize;
+                        range.Font.Bold=r==1?Office.MsoTriState.msoTrue:Office.MsoTriState.msoFalse;
+                        range.Font.Color.RGB=r==1?headerFont:ink;
+                    }
+            }
+            catch { /* design is cosmetic; the table itself already exists */ }
         }
     }
 }

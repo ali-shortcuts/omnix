@@ -1,4 +1,4 @@
-; ============================================================================
+﻿; ============================================================================
 ; OMNIX — per-user native Office installer
 ;
 ; Microsoft-documented VSTO discovery path used by this installer:
@@ -6,6 +6,9 @@
 ;
 ; IMPORTANT:
 ;   * Do NOT put VSTO registration under Office\16.0\... or Office\15.0\...
+;   * Hard gate (Lite + Offline): Windows 10/11 build >= 10240 and
+;     Office 2013+ with positive version evidence; older Office found
+;     side-by-side only warns and is never registered.
 ;   * Detect actual Excel/Word/PowerPoint executables before registration.
 ;   * Register only OMNIX-owned keys.
 ;   * Never clear Office Resiliency/DisabledItems/CrashingAddinList.
@@ -65,6 +68,15 @@ ArchitecturesInstallIn64BitMode=x64compatible
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+; Compatibility-gate messages. The installer UI language stays English
+; (existing setup), so each message carries a short English line and a
+; short Persian line — whichever the user reads, the requirement is clear.
+[CustomMessages]
+english.CompatWindowsTooOld=OMNIX requires Windows 10 or 11 (build 10240 or newer). Setup will exit.%nOMNIX به Windows 10 یا 11 (بیلد 10240 یا جدیدتر) نیاز دارد. نصب متوقف می‌شود.
+english.CompatOfficeTooOld=OMNIX requires Office 2013 or newer. An older Office was detected, so Setup will exit.%nOMNIX به Office 2013 یا جدیدتر نیاز دارد. نسخه قدیمی Office یافت شد، پس نصب متوقف می‌شود.
+english.CompatOfficeNotFound=OMNIX requires Office 2013 or newer (Excel, Word or PowerPoint).%nOMNIX به Office 2013 یا جدیدتر (Excel، Word یا PowerPoint) نیاز دارد.
+english.CompatOlderOfficeWarning=An older Office (before 2013) was also detected. OMNIX will be registered only for Office 2013 or newer.%nیک نسخه قدیمی Office (پیش از 2013) هم یافت شد. OMNIX فقط برای Office 2013 یا جدیدتر ثبت می‌شود.
+
 [Files]
 Source: "payload\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; Excludes: "vstor_redist.exe"
 #ifdef OfflineBundle
@@ -93,6 +105,10 @@ const
 
 var
   HostList: TStringList;
+  OlderHostList: TStringList;
+  HighestOfficeMajor: Integer;
+  OlderOfficeDetected: Boolean;
+  WindowsBuildDetected: Integer;
   InstallVerificationFailed: Boolean;
   VstoRestartNeeded: Boolean;
   MaintenanceTaskInstalled: Boolean;
@@ -167,51 +183,180 @@ begin
   Result := (ResultCode = 0);
 end;
 
-function RegistryAppPathExists(const Exe: String): Boolean;
+{ --- Compatibility gate: Windows 10/11 + Office 2013+ (hard), older
+      Office side-by-side only warns. Decision logic lives in
+      runtime-policy.iss (CompatGateDecision) and is mirrored in C#
+      (CompatibilityGate). A host counts as supported only with positive
+      version evidence >= 15; an App Paths entry pointing at Office14
+      (or an unknown custom folder) never registers. --- }
+
+function RegistryAppPath(const Exe: String): String;
 var P: String;
 begin
-  Result := False;
+  Result := '';
   if IsWin64 then
     if RegQueryStringValue(HKLM64, 'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\' + Exe, '', P) then
-      if FileExists(RemoveQuotes(P)) then begin Result := True; exit; end;
+      if FileExists(RemoveQuotes(P)) then begin Result := RemoveQuotes(P); exit; end;
   if RegQueryStringValue(HKLM32, 'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\' + Exe, '', P) then
-    if FileExists(RemoveQuotes(P)) then begin Result := True; exit; end;
+    if FileExists(RemoveQuotes(P)) then begin Result := RemoveQuotes(P); exit; end;
   if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\App Paths\' + Exe, '', P) then
-    if FileExists(RemoveQuotes(P)) then Result := True;
+    if FileExists(RemoveQuotes(P)) then Result := RemoveQuotes(P);
 end;
 
-function IsHostInstalled(const Host: String): Boolean;
-var Exe: String;
+procedure NoteOfficeEvidence(const Major: Integer; var SupportedMajor, OlderMajor: Integer);
 begin
+  if Major >= 15 then
+  begin
+    if Major > SupportedMajor then SupportedMajor := Major;
+  end
+  else if Major > 0 then
+  begin
+    if Major > OlderMajor then OlderMajor := Major;
+  end;
+end;
+
+procedure CheckOfficeFolder(const Root, Folder, Exe: String; const Major: Integer;
+  var SupportedMajor, OlderMajor: Integer);
+begin
+  if FileExists(Root + '\Microsoft Office\' + Folder + '\' + Exe) then
+    NoteOfficeEvidence(Major, SupportedMajor, OlderMajor);
+end;
+
+{ Collects version evidence for one host from App Paths, the standard
+  OfficeNN folders (supported and older), MSI InstallRoot keys and, for a
+  host executable in a custom folder, Click-to-Run VersionToReport. }
+procedure DetectHostOffice(const Host: String; var SupportedMajor, OlderMajor: Integer);
+var
+  Exe, AppPath, P, Ver: String;
+  I, Major: Integer;
+begin
+  SupportedMajor := 0;
+  OlderMajor := 0;
   Exe := HostExeName(Host);
-  Result := False;
   if Exe = '' then exit;
 
-  if RegistryAppPathExists(Exe) then
+  AppPath := RegistryAppPath(Exe);
+  if AppPath <> '' then
+    NoteOfficeEvidence(OfficeMajorFromPath(AppPath), SupportedMajor, OlderMajor);
+
+  CheckOfficeFolder(ExpandConstant('{pf32}'), 'root\Office16', Exe, 16, SupportedMajor, OlderMajor);
+  CheckOfficeFolder(ExpandConstant('{pf32}'), 'Office16', Exe, 16, SupportedMajor, OlderMajor);
+  CheckOfficeFolder(ExpandConstant('{pf32}'), 'root\Office15', Exe, 15, SupportedMajor, OlderMajor);
+  CheckOfficeFolder(ExpandConstant('{pf32}'), 'Office15', Exe, 15, SupportedMajor, OlderMajor);
+  CheckOfficeFolder(ExpandConstant('{pf32}'), 'Office14', Exe, 14, SupportedMajor, OlderMajor);
+  CheckOfficeFolder(ExpandConstant('{pf32}'), 'Office12', Exe, 12, SupportedMajor, OlderMajor);
+  if IsWin64 then
   begin
-    Result := True;
-    exit;
+    CheckOfficeFolder(ExpandConstant('{pf64}'), 'root\Office16', Exe, 16, SupportedMajor, OlderMajor);
+    CheckOfficeFolder(ExpandConstant('{pf64}'), 'Office16', Exe, 16, SupportedMajor, OlderMajor);
+    CheckOfficeFolder(ExpandConstant('{pf64}'), 'root\Office15', Exe, 15, SupportedMajor, OlderMajor);
+    CheckOfficeFolder(ExpandConstant('{pf64}'), 'Office15', Exe, 15, SupportedMajor, OlderMajor);
+    CheckOfficeFolder(ExpandConstant('{pf64}'), 'Office14', Exe, 14, SupportedMajor, OlderMajor);
+    CheckOfficeFolder(ExpandConstant('{pf64}'), 'Office12', Exe, 12, SupportedMajor, OlderMajor);
   end;
 
-  Result := FileExists(ExpandConstant('{pf32}\Microsoft Office\root\Office16\' + Exe)) or
-    FileExists(ExpandConstant('{pf32}\Microsoft Office\Office16\' + Exe)) or
-    FileExists(ExpandConstant('{pf32}\Microsoft Office\root\Office15\' + Exe)) or
-    FileExists(ExpandConstant('{pf32}\Microsoft Office\Office15\' + Exe));
-  if (not Result) and IsWin64 then
-    Result := FileExists(ExpandConstant('{pf64}\Microsoft Office\root\Office16\' + Exe)) or
-      FileExists(ExpandConstant('{pf64}\Microsoft Office\Office16\' + Exe)) or
-      FileExists(ExpandConstant('{pf64}\Microsoft Office\root\Office15\' + Exe)) or
-      FileExists(ExpandConstant('{pf64}\Microsoft Office\Office15\' + Exe));
+  { MSI installs in custom folders: versioned InstallRoot + host exe. }
+  for I := 0 to 3 do
+  begin
+    if I = 0 then begin Ver := '16.0'; Major := 16; end
+    else if I = 1 then begin Ver := '15.0'; Major := 15; end
+    else if I = 2 then begin Ver := '14.0'; Major := 14; end
+    else begin Ver := '12.0'; Major := 12; end;
+    if RegQueryStringValue(HKLM32, 'SOFTWARE\Microsoft\Office\' + Ver + '\Common\InstallRoot', 'Path', P) then
+      if FileExists(AddBackslash(P) + Exe) then
+        NoteOfficeEvidence(Major, SupportedMajor, OlderMajor);
+    if IsWin64 then
+      if RegQueryStringValue(HKLM64, 'SOFTWARE\Microsoft\Office\' + Ver + '\Common\InstallRoot', 'Path', P) then
+        if FileExists(AddBackslash(P) + Exe) then
+          NoteOfficeEvidence(Major, SupportedMajor, OlderMajor);
+  end;
+
+  { Click-to-Run: only to version a host exe whose folder gave no evidence. }
+  if (AppPath <> '') and (SupportedMajor = 0) and (OlderMajor = 0) then
+  begin
+    if RegQueryStringValue(HKLM32, 'SOFTWARE\Microsoft\Office\ClickToRun\Configuration', 'VersionToReport', P) then
+      NoteOfficeEvidence(OfficeMajorFromVersion(P), SupportedMajor, OlderMajor);
+    if (SupportedMajor = 0) and (OlderMajor = 0) and IsWin64 then
+      if RegQueryStringValue(HKLM64, 'SOFTWARE\Microsoft\Office\ClickToRun\Configuration', 'VersionToReport', P) then
+        NoteOfficeEvidence(OfficeMajorFromVersion(P), SupportedMajor, OlderMajor);
+  end;
+end;
+
+{ Supported = positive Office 2013+ evidence for this host. }
+function IsHostInstalled(const Host: String): Boolean;
+var SupportedMajor, OlderMajor: Integer;
+begin
+  DetectHostOffice(Host, SupportedMajor, OlderMajor);
+  Result := SupportedMajor >= 15;
+end;
+
+function OlderHostsSummary(): String;
+var I: Integer;
+begin
+  Result := '';
+  if OlderHostList = nil then exit;
+  for I := 0 to OlderHostList.Count - 1 do
+  begin
+    if I > 0 then Result := Result + ', ';
+    Result := Result + OlderHostList[I];
+  end;
+end;
+
+function DetectWindowsBuild(): Integer;
+var
+  Version: TWindowsVersion;
+  P: String;
+begin
+  GetWindowsVersionEx(Version);
+  Result := Version.Build;
+  if Result = 0 then
+    if RegQueryStringValue(HKLM32, 'SOFTWARE\Microsoft\Windows NT\CurrentVersion', 'CurrentBuildNumber', P) then
+      Result := StrToIntDef(P, 0);
 end;
 
 procedure DetectHosts();
+var
+  I, SupportedMajor, OlderMajor: Integer;
+  Host: String;
 begin
   if HostList <> nil then HostList.Free;
   HostList := TStringList.Create;
-  if IsHostInstalled('Excel') then HostList.Add('Excel');
-  if IsHostInstalled('Word') then HostList.Add('Word');
-  if IsHostInstalled('PowerPoint') then HostList.Add('PowerPoint');
+  if OlderHostList <> nil then OlderHostList.Free;
+  OlderHostList := TStringList.Create;
+  HighestOfficeMajor := 0;
+  OlderOfficeDetected := False;
+  WindowsBuildDetected := DetectWindowsBuild();
+  for I := 0 to 2 do
+  begin
+    if I = 0 then Host := 'Excel' else if I = 1 then Host := 'Word' else Host := 'PowerPoint';
+    DetectHostOffice(Host, SupportedMajor, OlderMajor);
+    if SupportedMajor >= 15 then HostList.Add(Host);
+    if OlderMajor > 0 then
+    begin
+      OlderHostList.Add(Host);
+      OlderOfficeDetected := True;
+    end;
+    if SupportedMajor > HighestOfficeMajor then HighestOfficeMajor := SupportedMajor;
+    if OlderMajor > HighestOfficeMajor then HighestOfficeMajor := OlderMajor;
+    InstallLog('Office evidence [' + Host + '] supportedMajor=' + IntToStr(SupportedMajor) +
+      ' olderMajor=' + IntToStr(OlderMajor));
+  end;
   InstallLog('Detected supported Office hosts: ' + HostsSummary());
+  InstallLog('Compatibility gate: windowsBuild=' + IntToStr(WindowsBuildDetected) +
+    ' highestOfficeMajor=' + IntToStr(HighestOfficeMajor) +
+    ' olderOffice=' + B2S(OlderOfficeDetected) + ' olderHosts=[' + OlderHostsSummary() + ']' +
+    ' decision=' + IntToStr(CompatGateDecision(WindowsBuildDetected, HighestOfficeMajor, OlderOfficeDetected)));
+end;
+
+function CompatGateMessage(const Decision: Integer): String;
+begin
+  if Decision = 2 then Result := CustomMessage('CompatWindowsTooOld')
+  else if Decision = 3 then Result := CustomMessage('CompatOfficeTooOld')
+  else if Decision = 4 then
+    { Keep the established first sentence: CI log checks match it. }
+    Result := 'No supported desktop Excel, Word or PowerPoint installation was detected.' +
+      #13#10 + CustomMessage('CompatOfficeNotFound')
+  else Result := '';
 end;
 
 function RuntimeInView(const View: Integer; const KeyName: String): Boolean;
@@ -442,9 +587,11 @@ begin
 end;
 
 function InitializeSetup(): Boolean;
+var GateDecision: Integer; GateMessage: String;
 begin
   Result := True;
   HostList := nil;
+  OlderHostList := nil;
   InstallVerificationFailed := False;
   VstoRestartNeeded := False;
   MaintenanceTaskInstalled := False;
@@ -453,18 +600,48 @@ begin
   InstallLog('=== OMNIX setup initialized ({#MyAppVersion}{#VariantSuffix}) ===');
 
   DetectHosts();
+
+  { Hard compatibility gate, before the wizard and before anything is
+    touched: Windows 10/11 (build >= 10240) + Office 2013+. Applies to
+    both Lite and Offline. Uninstall is never gated. }
+  GateDecision := CompatGateDecision(WindowsBuildDetected, HighestOfficeMajor, OlderOfficeDetected);
+  if GateDecision >= 2 then
+  begin
+    GateMessage := CompatGateMessage(GateDecision);
+    Log(GateMessage);
+    InstallLog('COMPAT_GATE_BLOCK decision=' + IntToStr(GateDecision) + ': ' + GateMessage);
+    SuppressibleMsgBox(GateMessage, mbError, MB_OK, IDOK);
+    Result := False;
+    exit;
+  end;
+  if GateDecision = 1 then
+  begin
+    InstallLog('COMPAT_GATE_WARN older Office hosts=[' + OlderHostsSummary() +
+      ']; registering only for Office 2013+ hosts=[' + HostsSummary() + ']');
+    SuppressibleMsgBox(CustomMessage('CompatOlderOfficeWarning') + #13#10 +
+      '(' + OlderHostsSummary() + ')', mbInformation, MB_OK, IDOK);
+  end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var VstoExe, AcquireError: String; ResultCode, Decision: Integer; RecoveryRequested: Cardinal;
+var VstoExe, AcquireError: String; ResultCode, Decision, GateDecision: Integer; RecoveryRequested: Cardinal;
 begin
   Result := '';
   NeedsRestart := False;
   try
     DetectHosts();
+    { Re-check the hard gate here too (defense in depth): a refusal here
+      still happens before any download or touching an existing install. }
+    GateDecision := CompatGateDecision(WindowsBuildDetected, HighestOfficeMajor, OlderOfficeDetected);
+    if GateDecision >= 2 then
+    begin
+      Result := CompatGateMessage(GateDecision);
+      InstallLog('COMPAT_GATE_BLOCK (PrepareToInstall) decision=' + IntToStr(GateDecision));
+      exit;
+    end;
     if HostList.Count = 0 then
     begin
-      Result := 'No supported desktop Excel, Word or PowerPoint installation was detected.';
+      Result := CompatGateMessage(4);
       exit;
     end;
     if IsProcessRunning('excel.exe') or IsProcessRunning('winword.exe') or IsProcessRunning('powerpnt.exe') then
@@ -546,7 +723,11 @@ begin
   Result := 'Installer: Lite (Microsoft VSTO Runtime, about 39.9 MB, is downloaded from Microsoft only if it is missing)' + NewLine +
 #endif
             'Office hosts detected: ' + HostsSummary() + NewLine +
-            'VSTO registration: HKCU\Software\Microsoft\Office\<Host>\Addins\OMNIX' + NewLine +
+            'VSTO registration: HKCU\Software\Microsoft\Office\<Host>\Addins\OMNIX' + NewLine;
+  if OlderOfficeDetected then
+    Result := Result + CustomMessage('CompatOlderOfficeWarning') +
+      ' (' + OlderHostsSummary() + ')' + NewLine;
+  Result := Result +
             'Install folder: ' + ExpandConstant('{localappdata}') + '\Programs\OMNIX' + NewLine + NewLine +
             'OMNIX modifies only its own add-in registration. Office Trust Center and Resiliency remain unchanged.' + NewLine;
 end;

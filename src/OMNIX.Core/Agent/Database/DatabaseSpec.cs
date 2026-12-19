@@ -102,6 +102,15 @@ namespace OMNIX.Core.Agent.Database
         public const int MaxFields = 16;
         public const int MaxSampleRows = 20;
         public const int MaxSpecChars = 60000;
+        // Robustness caps (fuzz round): every unbounded collection/string a
+        // weak or hostile model can emit is bounded before it is walked, so
+        // validation cost and the repair-hint reply stay small and a spec
+        // that passes here cannot die mid-build on an Excel cell limit.
+        public const int MaxMetrics = 40;
+        public const int MaxChoices = 60;
+        public const int MaxFormulaChars = 500;
+        public const int MaxSampleTextChars = 500; // ExcelTableBuilder cell cap
+        public const int MaxErrors = 50;
 
         private static readonly string[] Types =
             { "id", "text", "number", "money", "date", "jalali-date", "phone", "choice", "lookup", "formula" };
@@ -125,12 +134,27 @@ namespace OMNIX.Core.Agent.Database
                 using (var reader = new JsonTextReader(new System.IO.StringReader(json)))
                 {
                     reader.DateParseHandling = DateParseHandling.None;
-                    root = JObject.Load(reader);
+                    // A spec nests ~6 deep. Cap depth so a hostile payload
+                    // cannot drive the JSON parser (or later walkers) into
+                    // deep recursion, reject duplicate keys instead of
+                    // silently keeping the last one, and reject trailing
+                    // content after the root object (truncated/concatenated
+                    // model output must be a repair hint, not a half-spec).
+                    reader.MaxDepth = 32;
+                    root = JObject.Load(reader, new JsonLoadSettings
+                    {
+                        DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error
+                    });
+                    if (reader.Read())
+                    {
+                        errors.Add("spec has extra content after the JSON object. Fix: return one JSON object only.");
+                        return null;
+                    }
                 }
             }
             catch (Exception ex)
             {
-                errors.Add("spec is not valid JSON (" + ex.Message + "). Fix: return one JSON object only.");
+                errors.Add("spec is not valid JSON (" + Short(ex.Message) + "). Fix: return one JSON object only.");
                 return null;
             }
             return Parse(root, errors);
@@ -139,9 +163,9 @@ namespace OMNIX.Core.Agent.Database
         public static DatabaseSpec Parse(JObject root, List<string> errors)
         {
             var spec = new DatabaseSpec();
-            spec.Kind = Str(root, "kind", "custom");
-            spec.Title = Str(root, "title", "");
-            spec.Language = Str(root, "language", "fa").ToLowerInvariant();
+            spec.Kind = Str(root, "kind", "custom", errors, "kind");
+            spec.Title = Str(root, "title", "", errors, "title");
+            spec.Language = Str(root, "language", "fa", errors, "language").ToLowerInvariant();
             if (spec.Language != "fa" && spec.Language != "en")
             {
                 errors.Add("language must be \"fa\" or \"en\" (got \"" + spec.Language + "\"). Fix: use \"fa\" for Persian.");
@@ -170,29 +194,43 @@ namespace OMNIX.Core.Agent.Database
             {
                 spec.Summary = new DbSummary
                 {
-                    Sheet = Str(summary, "sheet", null),
-                    Title = Str(summary, "title", null)
+                    Sheet = Str(summary, "sheet", null, errors, "summary.sheet"),
+                    Title = Str(summary, "title", null, errors, "summary.title")
                 };
                 var metrics = summary["metrics"] as JArray;
+                if (metrics != null && metrics.Count > MaxMetrics)
+                    errors.Add("summary.metrics has " + metrics.Count + " metrics; at most " +
+                               MaxMetrics + ". Fix: keep the important totals only.");
                 if (metrics != null)
-                    foreach (var token in metrics)
+                    foreach (var token in metrics.Take(MaxMetrics))
                     {
                         var m = token as JObject;
                         if (m == null) { errors.Add("summary.metrics entries must be objects."); continue; }
                         spec.Summary.Metrics.Add(new DbMetric
                         {
-                            Label = Str(m, "label", ""),
-                            Entity = Str(m, "entity", ""),
-                            Field = Str(m, "field", null),
-                            SumField = Str(m, "sumField", null),
-                            Criteria = Str(m, "criteria", null),
-                            Aggregate = Str(m, "aggregate", "count").ToLowerInvariant()
+                            Label = Str(m, "label", "", errors, "summary.metrics.label"),
+                            Entity = Str(m, "entity", "", errors, "summary.metrics.entity"),
+                            Field = Str(m, "field", null, errors, "summary.metrics.field"),
+                            SumField = Str(m, "sumField", null, errors, "summary.metrics.sumField"),
+                            // Criteria may legitimately be a JSON number
+                            // (countif status = 5); scalars are stringified,
+                            // objects/arrays are not.
+                            Criteria = StrScalar(m, "criteria", errors, "summary.metrics.criteria"),
+                            Aggregate = Str(m, "aggregate", "count", errors, "summary.metrics.aggregate").ToLowerInvariant()
                         });
                     }
             }
 
             Normalize(spec);
             Validate(spec, errors);
+            if (errors.Count > MaxErrors)
+            {
+                // Bounded repair reply: a pathological spec must not turn
+                // into a megabyte of hints fed back to the model.
+                errors.RemoveRange(MaxErrors, errors.Count - MaxErrors);
+                errors.Add("...and more spec errors (list truncated at " + MaxErrors +
+                           "). Fix the errors above first, then resend.");
+            }
             return errors.Count == 0 ? spec : null;
         }
 
@@ -201,9 +239,9 @@ namespace OMNIX.Core.Agent.Database
             string at = "entities[" + index + "]";
             var entity = new DbEntity();
             if (obj == null) { errors.Add(at + " must be an object."); return entity; }
-            entity.Key = Str(obj, "key", "");
-            entity.Sheet = Str(obj, "sheet", "");
-            entity.Title = Str(obj, "title", entity.Sheet);
+            entity.Key = Str(obj, "key", "", errors, at + ".key");
+            entity.Sheet = Str(obj, "sheet", "", errors, at + ".sheet");
+            entity.Title = Str(obj, "title", entity.Sheet, errors, at + ".title");
 
             var fields = obj["fields"] as JArray;
             if (fields == null || fields.Count < 1 || fields.Count > MaxFields)
@@ -231,12 +269,12 @@ namespace OMNIX.Core.Agent.Database
         {
             var field = new DbField();
             if (obj == null) { errors.Add(at + " must be an object."); return field; }
-            field.Key = Str(obj, "key", "");
-            field.Label = Str(obj, "label", "");
-            field.Type = Str(obj, "type", "text").ToLowerInvariant();
+            field.Key = Str(obj, "key", "", errors, at + ".key");
+            field.Label = Str(obj, "label", "", errors, at + ".label");
+            field.Type = Str(obj, "type", "text", errors, at + ".type").ToLowerInvariant();
             field.Required = Bool(obj, "required", false, errors, at + ".required");
             field.Total = Bool(obj, "total", false, errors, at + ".total");
-            field.Formula = Str(obj, "formula", null);
+            field.Formula = Str(obj, "formula", null, errors, at + ".formula");
 
             var choices = obj["choices"];
             if (choices != null && choices.Type == JTokenType.String && (string)choices == "provinces")
@@ -250,21 +288,34 @@ namespace OMNIX.Core.Agent.Database
             }
             else if (choices is JArray)
             {
-                field.Choices = ((JArray)choices).Select(t => t.ToString()).ToList();
+                var choiceArray = (JArray)choices;
+                if (choiceArray.Count > MaxChoices)
+                    errors.Add(at + ".choices has " + choiceArray.Count + " entries; at most " +
+                               MaxChoices + ". Fix: shorten the list.");
+                field.Choices = choiceArray.Take(MaxChoices).Select(t =>
+                {
+                    if (t.Type != JTokenType.String)
+                        errors.Add(at + ".choices entries must be text strings.");
+                    return t.Type == JTokenType.String ? (string)t : "";
+                }).ToList();
+            }
+            else if (choices != null && choices.Type != JTokenType.Null)
+            {
+                errors.Add(at + ".choices must be an array of strings or \"provinces\".");
             }
 
             var lookup = obj["lookup"] as JObject;
             if (lookup != null)
             {
-                field.LookupEntity = Str(lookup, "entity", null);
-                field.LookupField = Str(lookup, "field", null);
+                field.LookupEntity = Str(lookup, "entity", null, errors, at + ".lookup.entity");
+                field.LookupField = Str(lookup, "field", null, errors, at + ".lookup.field");
             }
             var autoFrom = obj["autoFrom"] as JObject;
             if (autoFrom != null)
             {
-                field.AutoFromEntity = Str(autoFrom, "entity", null);
-                field.AutoFromMatchField = Str(autoFrom, "matchField", null);
-                field.AutoFromValueField = Str(autoFrom, "valueField", null);
+                field.AutoFromEntity = Str(autoFrom, "entity", null, errors, at + ".autoFrom.entity");
+                field.AutoFromMatchField = Str(autoFrom, "matchField", null, errors, at + ".autoFrom.matchField");
+                field.AutoFromValueField = Str(autoFrom, "valueField", null, errors, at + ".autoFrom.valueField");
             }
             return field;
         }
@@ -319,6 +370,11 @@ namespace OMNIX.Core.Agent.Database
 
         private static void Validate(DatabaseSpec spec, List<string> errors)
         {
+            if ((spec.Kind ?? "").Length > 40 || HasUnsafeText(spec.Kind))
+                errors.Add("kind must be a short plain identifier. Fix: e.g. \"custom\".");
+            if (HasUnsafeText(spec.Title))
+                errors.Add("title contains control or bidi-override characters. Fix: plain text only " +
+                           "(no U+202A-U+202E / U+2066-U+2069 directional controls).");
             string titleReplacement;
             string titleForbidden = AfghanIntent.ForbiddenTermIn(spec.Title, out titleReplacement);
             if (titleForbidden != null)
@@ -337,6 +393,13 @@ namespace OMNIX.Core.Agent.Database
                     errors.Add(at + ": sheet name \"" + entity.Sheet + "\" is invalid (1-31 chars, none of : \\ / ? * [ ]).");
                 else if (!sheetNames.Add(entity.Sheet))
                     errors.Add(at + ": duplicate sheet name \"" + entity.Sheet + "\". Fix: give each table its own sheet.");
+                if (IsReservedSheetName(entity.Sheet))
+                    errors.Add(at + ": sheet name \"" + Short(entity.Sheet) + "\" is reserved by Excel. Fix: rename the sheet.");
+                if (string.Equals(entity.Sheet, ListsSheetName(spec), StringComparison.OrdinalIgnoreCase))
+                    errors.Add(at + ": sheet name \"" + Short(entity.Sheet) + "\" collides with the reference-lists sheet " +
+                               "OMNIX creates for long drop-downs. Fix: rename the entity sheet.");
+                if (HasUnsafeText(entity.Title))
+                    errors.Add(at + ": title contains control or bidi-override characters. Fix: plain text only.");
                 if (string.IsNullOrWhiteSpace(entity.Title) || entity.Title.Length > 120)
                     errors.Add(at + ": title is required, at most 120 characters.");
                 // Afghan skill rules as repair hints (docs/AFGHAN-SKILL.md):
@@ -362,6 +425,8 @@ namespace OMNIX.Core.Agent.Database
                         errors.Add(fat + ": duplicate field key in this entity.");
                     if (string.IsNullOrWhiteSpace(field.Label) || field.Label.Length > 60)
                         errors.Add(fat + ": label is required, at most 60 characters.");
+                    if (HasUnsafeText(field.Label))
+                        errors.Add(fat + ": label contains control or bidi-override characters. Fix: plain heading text only.");
                     else if (!labels.Add(field.Label.Trim()))
                         errors.Add(fat + ": duplicate label \"" + field.Label + "\" in this entity (Excel table headers must be unique).");
                     if (!Types.Contains(field.Type))
@@ -374,6 +439,8 @@ namespace OMNIX.Core.Agent.Database
                     {
                         if (field.Choices.Any(c => string.IsNullOrWhiteSpace(c) || c.Length > 80))
                             errors.Add(fat + ": every choice must be 1-80 characters, none blank.");
+                        if (field.Choices.Any(c => HasUnsafeText(c)))
+                            errors.Add(fat + ": choices must be plain text (no control or bidi-override characters).");
                         if (field.Choices.Select(c => (c ?? "").Trim())
                                 .Distinct(StringComparer.OrdinalIgnoreCase).Count() != field.Choices.Count)
                             errors.Add(fat + ": duplicate choice values. Fix: list each choice once.");
@@ -461,11 +528,23 @@ namespace OMNIX.Core.Agent.Database
             if (spec.Summary != null)
             {
                 if (!IsValidSheetName(spec.Summary.Sheet))
-                    errors.Add("summary.sheet \"" + spec.Summary.Sheet + "\" is invalid.");
+                    errors.Add("summary.sheet \"" + Short(spec.Summary.Sheet) + "\" is invalid.");
                 else if (sheetNames.Contains(spec.Summary.Sheet))
-                    errors.Add("summary.sheet \"" + spec.Summary.Sheet + "\" collides with an entity sheet. Fix: rename one.");
+                    errors.Add("summary.sheet \"" + Short(spec.Summary.Sheet) + "\" collides with an entity sheet. Fix: rename one.");
+                if (IsReservedSheetName(spec.Summary.Sheet) ||
+                    string.Equals(spec.Summary.Sheet, ListsSheetName(spec), StringComparison.OrdinalIgnoreCase))
+                    errors.Add("summary.sheet \"" + Short(spec.Summary.Sheet) + "\" is reserved or collides with the " +
+                               "reference-lists sheet. Fix: rename the summary sheet.");
+                if ((spec.Summary.Title ?? "").Length > 120 || HasUnsafeText(spec.Summary.Title))
+                    errors.Add("summary.title must be plain text of at most 120 characters.");
                 foreach (var metric in spec.Summary.Metrics)
                 {
+                    if (string.IsNullOrWhiteSpace(metric.Label) || metric.Label.Length > 120 ||
+                        HasUnsafeText(metric.Label))
+                        errors.Add("summary metric label must be plain text of 1-120 characters.");
+                    if ((metric.Criteria ?? "").Length > 200 || HasUnsafeText(metric.Criteria))
+                        errors.Add("summary metric \"" + Short(metric.Label) +
+                                   "\": criteria must be plain text of at most 200 characters.");
                     foreach (string text in new[] { metric.Label, metric.Criteria })
                     {
                         string metricReplacement;
@@ -504,6 +583,35 @@ namespace OMNIX.Core.Agent.Database
         private static void ValidateFormula(DbEntity entity, DbField field, string fat, List<string> errors)
         {
             string formula = field.Formula.Trim();
+            if (formula.Length > MaxFormulaChars)
+            {
+                errors.Add(fat + ": formula is " + formula.Length + " characters; at most " +
+                           MaxFormulaChars + ". Fix: split it into chained formula fields.");
+                return;
+            }
+            // Nesting/unary depth drives recursive evaluation of the sample
+            // value; an unbounded "((((...{fee}...))))" would overflow the
+            // stack inside Office instead of returning a repair hint.
+            int depth = 0, maxDepth = 0, unaryRun = 0, maxUnary = 0;
+            foreach (char ch in formula)
+            {
+                if (ch == '(') { depth++; if (depth > maxDepth) maxDepth = depth; }
+                else if (ch == ')') depth--;
+                if (ch == '-' || ch == '+') { unaryRun++; if (unaryRun > maxUnary) maxUnary = unaryRun; }
+                else if (!char.IsWhiteSpace(ch)) unaryRun = 0;
+            }
+            if (maxDepth > 32 || maxUnary > 32)
+            {
+                errors.Add(fat + ": formula nesting is too deep. Fix: split it into chained formula fields.");
+                return;
+            }
+            foreach (Match literal in Regex.Matches(formula, @"[0-9][0-9.]*"))
+                if (literal.Value.Length > 20)
+                {
+                    errors.Add(fat + ": numeric literal \"" + Short(literal.Value) +
+                               "\" is too large. Fix: use realistic amounts (at most 15 significant digits).");
+                    return;
+                }
             var placeholders = PlaceholderRegex.Matches(formula).Cast<Match>()
                 .Select(m => m.Groups[1].Value).Distinct().ToList();
             if (placeholders.Count == 0)
@@ -541,6 +649,12 @@ namespace OMNIX.Core.Agent.Database
             for (int r = 0; r < entity.Rows.Count; r++)
             {
                 var row = entity.Rows[r];
+                if (row.Count > 64)
+                {
+                    errors.Add("entity '" + entity.Key + "' rows[" + r + "] has " + row.Count +
+                               " properties; a row is keyed by field key (at most " + MaxFields + " fields).");
+                    continue;
+                }
                 foreach (var property in row.Properties())
                 {
                     var field = entity.Field(property.Name);
@@ -558,12 +672,45 @@ namespace OMNIX.Core.Agent.Database
                     }
                     var value = property.Value;
                     if (value.Type == JTokenType.Null) continue;
+                    if (value.Type == JTokenType.Object || value.Type == JTokenType.Array)
+                    {
+                        errors.Add(at + ": value must be a scalar (text or number), not an object/array.");
+                        continue;
+                    }
+                    if (value.Type == JTokenType.String)
+                    {
+                        string text = (string)value;
+                        if (text.Length > MaxSampleTextChars)
+                            errors.Add(at + ": sample text is " + text.Length + " characters; at most " +
+                                       MaxSampleTextChars + ". Fix: short example values only.");
+                        if (HasUnsafeText(text))
+                            errors.Add(at + ": sample text contains control or bidi-override characters. Fix: plain text only.");
+                        // Sample data is data, never a formula: a leading '='
+                        // would otherwise fail (or worse, calculate) in Excel.
+                        if (text.TrimStart().StartsWith("=", StringComparison.Ordinal))
+                            errors.Add(at + ": sample text must not start with '=' (it would be read as a formula). " +
+                                       "Fix: write the value without the '='.");
+                    }
                     switch (field.Type)
                     {
                         case "number":
                         case "money":
                             if (value.Type != JTokenType.Integer && value.Type != JTokenType.Float)
                                 errors.Add(at + ": must be a JSON number, not text.");
+                            else
+                            {
+                                double amount;
+                                try { amount = Convert.ToDouble(value, CultureInfo.InvariantCulture); }
+                                catch { amount = double.NaN; }
+                                if (double.IsNaN(amount) || double.IsInfinity(amount) ||
+                                    Math.Abs(amount) > 999999999999999d)
+                                    errors.Add(at + ": number is not finite or exceeds Excel's 15-digit precision. " +
+                                               "Fix: use a realistic amount.");
+                            }
+                            break;
+                        case "text":
+                            if (value.Type != JTokenType.String)
+                                errors.Add(at + ": must be a JSON string.");
                             break;
                         case "jalali-date":
                             int y, m, d;
@@ -577,8 +724,10 @@ namespace OMNIX.Core.Agent.Database
                                 errors.Add(at + ": must be an ISO date string \"yyyy-MM-dd\".");
                             break;
                         case "choice":
-                            if (field.Choices != null && !field.Choices.Contains(value.ToString()))
-                                errors.Add(at + ": \"" + value + "\" is not one of the choices for this field.");
+                            if (value.Type != JTokenType.String)
+                                errors.Add(at + ": must be one of the choice strings.");
+                            else if (field.Choices != null && !field.Choices.Contains((string)value))
+                                errors.Add(at + ": \"" + Short((string)value) + "\" is not one of the choices for this field.");
                             break;
                         case "phone":
                             // Afghan mobile shape only (07xx / +93 7xx); the
@@ -589,6 +738,8 @@ namespace OMNIX.Core.Agent.Database
                                 errors.Add(at + ": must be an Afghan mobile like \"0700 123 456\" or \"+93 700 123 456\".");
                             break;
                         case "lookup":
+                            if (value.Type != JTokenType.String)
+                                errors.Add(at + ": must be a JSON string matching the lookup list.");
                             var target = spec.Entity(field.LookupEntity ?? "");
                             if (target != null && target.Rows.Count > 0)
                             {
@@ -596,7 +747,7 @@ namespace OMNIX.Core.Agent.Database
                                     .Select(tr => tr[field.LookupField] == null ? null : tr[field.LookupField].ToString())
                                     .Where(v => v != null).ToList();
                                 if (known.Count > 0 && !known.Contains(value.ToString()))
-                                    errors.Add(at + ": lookup value \"" + value + "\" does not match any sample " +
+                                    errors.Add(at + ": lookup value \"" + Short(value.ToString()) + "\" does not match any sample " +
                                                field.LookupField + " in entity '" + target.Key + "' (" + string.Join(", ", known.Take(5)) + ").");
                             }
                             break;
@@ -634,15 +785,89 @@ namespace OMNIX.Core.Agent.Database
 
         public static bool IsValidSheetName(string name)
         {
+            // Excel silently trims padded names, which would turn two
+            // distinct spec sheets into one real sheet; bidi-override and
+            // other format characters spoof the visible name. ZWNJ/ZWJ are
+            // legitimate Persian orthography and stay allowed.
             return !string.IsNullOrWhiteSpace(name) && name.Length <= 31 &&
+                   name == name.Trim() &&
                    name.IndexOfAny(new[] { ':', '\\', '/', '?', '*', '[', ']' }) < 0 &&
-                   !name.StartsWith("'") && !name.EndsWith("'") && !name.Any(char.IsControl);
+                   !name.StartsWith("'") && !name.EndsWith("'") && !HasUnsafeText(name);
         }
 
-        private static string Str(JObject obj, string key, string fallback)
+        private static string ListsSheetName(DatabaseSpec spec)
+        {
+            return spec.IsPersian ? "فهرست‌ها" : "Lists";
+        }
+
+        private static bool IsReservedSheetName(string name)
+        {
+            // The one worksheet name Excel itself reserves (change tracking).
+            return string.Equals(name, "History", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Control characters, bidi overrides/isolates/marks, BOM/soft-hyphen
+        /// and lone surrogates: none of these may reach a sheet name, heading
+        /// or sample cell, where they spoof visible text or break COM string
+        /// conversion. ZWNJ (U+200C) and ZWJ (U+200D) are required for
+        /// correct Persian spelling and are deliberately allowed.
+        /// </summary>
+        public static bool HasUnsafeText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (char.IsControl(c)) return true;
+                if (c >= '\u202A' && c <= '\u202E') return true;   // bidi embeddings/overrides
+                if (c >= '\u2066' && c <= '\u2069') return true;   // bidi isolates
+                if (c == '\u200E' || c == '\u200F' || c == '\u061C') return true; // directional marks
+                if (c == '\uFEFF' || c == '\u00AD') return true;   // BOM / soft hyphen
+                if (char.IsHighSurrogate(c))
+                {
+                    if (i + 1 >= text.Length || !char.IsLowSurrogate(text[i + 1])) return true;
+                    i++;
+                }
+                else if (char.IsLowSurrogate(c)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>Bounded echo of model-supplied text inside repair hints.</summary>
+        private static string Short(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            string flat = text.Replace('\r', ' ').Replace('\n', ' ');
+            return flat.Length <= 60 ? flat : flat.Substring(0, 60) + "…";
+        }
+
+        private static string Str(JObject obj, string key, string fallback,
+            List<string> errors, string at)
         {
             var token = obj == null ? null : obj[key];
-            return token == null || token.Type == JTokenType.Null ? fallback : token.ToString();
+            if (token == null || token.Type == JTokenType.Null) return fallback;
+            if (token.Type != JTokenType.String)
+            {
+                // Never stringify an object/array/number into a title, label
+                // or key: that silently builds a sheet the model did not ask
+                // for. Name the mistake so the model can repair it.
+                errors.Add(at + " must be a JSON string.");
+                return fallback;
+            }
+            return (string)token;
+        }
+
+        private static string StrScalar(JObject obj, string key,
+            List<string> errors, string at)
+        {
+            var token = obj == null ? null : obj[key];
+            if (token == null || token.Type == JTokenType.Null) return null;
+            if (token.Type == JTokenType.String) return (string)token;
+            if (token.Type == JTokenType.Integer || token.Type == JTokenType.Float)
+                return token.ToString();
+            errors.Add(at + " must be text or a number.");
+            return null;
         }
 
         private static bool Bool(JObject obj, string key, bool fallback, List<string> errors, string at)
@@ -658,7 +883,15 @@ namespace OMNIX.Core.Agent.Database
             var token = obj[key];
             if (token == null) return fallback;
             if (token.Type != JTokenType.Integer) { errors.Add(at + " must be an integer."); return fallback; }
-            return (int)token;
+            long value;
+            try { value = (long)token; }
+            catch { errors.Add(at + " is out of range."); return fallback; }
+            if (value < int.MinValue || value > int.MaxValue)
+            {
+                errors.Add(at + " is out of range (got " + value + ").");
+                return fallback;
+            }
+            return (int)value;
         }
     }
 

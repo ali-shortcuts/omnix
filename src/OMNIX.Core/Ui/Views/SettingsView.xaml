@@ -182,7 +182,6 @@
             </StackPanel>
             <Expander x:Name="GeneralSettingsExpander" Header="{DynamicResource S.Settings.General}" Foreground="{DynamicResource B.Foreground}" Margin="0,12,0,0"><StackPanel>
             <TextBlock Text="{DynamicResource S.Settings.Execution}" Style="{StaticResource Section}" />
-            <CheckBox x:Name="ConfirmWritesCheck" Content="{DynamicResource S.Settings.ConfirmEveryEdit}" Foreground="{DynamicResource B.Foreground}" />
             <CheckBox x:Name="VisibleStepsCheck" Content="{DynamicResource S.Settings.VisibleSteps}" Foreground="{DynamicResource B.Foreground}" />
             <CheckBox x:Name="TeachingModeCheck" Content="{DynamicResource S.Settings.TeachingMode}" Foreground="{DynamicResource B.Foreground}" ToolTip="{DynamicResource S.Settings.TeachingHint}" />
             <TextBlock Text="{DynamicResource S.Settings.StagePause}" Style="{StaticResource FieldLabel}" />

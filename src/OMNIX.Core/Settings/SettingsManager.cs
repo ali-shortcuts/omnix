@@ -4,6 +4,8 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using OMNIX.Core.Security;
 using OMNIX.Core.Logging;
 
 namespace OMNIX.Core.Settings
@@ -60,6 +62,12 @@ namespace OMNIX.Core.Settings
                 }
 
                 byte[] blob = File.ReadAllBytes(_path);
+                if (blob.Length > 4 * 1024 * 1024)
+                {
+                    BackupCorrupt("oversized");
+                    Settings = OmnixSettings.CreateDefaults();
+                    return;
+                }
                 if (blob.Length < Magic.Length + 4 || !StartsWith(blob, Magic))
                 {
                     BackupCorrupt("bad magic");
@@ -78,6 +86,9 @@ namespace OMNIX.Core.Settings
 
                 Settings = dto.Settings;
                 bool migrated = MigrateSettingsIfNeeded();
+                bool foundPlaintextKeys;
+                var legacyKeys = LegacyKeyMigration.ExtractPlaintextKeys(
+                    JObject.Parse(json), out foundPlaintextKeys);
 
                 lock (_plainKeys)
                 {
@@ -108,7 +119,19 @@ namespace OMNIX.Core.Settings
                     }
                 }
 
-                if (migrated)
+                if (foundPlaintextKeys)
+                {
+                    // Lift legacy plaintext keys into the DPAPI store (protected
+                    // values win) and re-save so no plaintext key remains on disk.
+                    lock (_plainKeys)
+                    {
+                        foreach (var kv in legacyKeys)
+                            if (!_plainKeys.ContainsKey(kv.Key)) _plainKeys[kv.Key] = kv.Value;
+                    }
+                    Save();
+                    Logger.Startup("legacy plaintext API key fields migrated to DPAPI storage and purged from settings.dat");
+                }
+                else if (migrated)
                 {
                     Save();
                     Logger.Startup("settings schema migrated to v" + Settings.SchemaVersion + " without replacing explicit user model choices");
@@ -188,6 +211,13 @@ namespace OMNIX.Core.Settings
                 Settings.SchemaVersion = 4;
                 changed = true;
             }
+
+            // Legacy "confirm every edit" checkbox removed: Ask/Plan/Edit
+            // supersede it. Consume+clear the saved flag once (Plan, the
+            // default, already confirms every write; an explicit Ask/Edit
+            // choice is preserved). Old files load unchanged otherwise.
+            if (OmnixSettings.ConsumeLegacyConfirmEveryWrite(Settings))
+                changed = true;
 
             if (Settings.SavedModels == null)
             {
@@ -332,6 +362,7 @@ namespace OMNIX.Core.Settings
 
         public void SetApiKey(string providerId, string plainKey)
         {
+            if (string.IsNullOrWhiteSpace(providerId)) return;
             lock (_plainKeys)
             {
                 if (string.IsNullOrEmpty(plainKey)) _plainKeys.Remove(providerId);
@@ -347,16 +378,11 @@ namespace OMNIX.Core.Settings
 
         private void BackupCorrupt(string reason)
         {
-            try
-            {
-                if (File.Exists(_path))
-                {
-                    string bak = _path + ".corrupt-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss");
-                    File.Copy(_path, bak, true);
-                    Logger.Startup("settings.dat corrupt (" + reason + ") — backed up to " + bak + " and reset to defaults.");
-                }
-            }
-            catch { }
+            // Deliberately no raw backup copy: a corrupt/legacy settings.dat may
+            // contain plaintext API keys, and retaining it would keep them on
+            // disk indefinitely. The next Save() overwrites it with DPAPI-only
+            // content; the reason is logged for diagnosis.
+            Logger.Startup("settings.dat corrupt (" + reason + ") — reset to defaults; raw file not retained (may contain credentials).");
         }
 
         private static bool StartsWith(byte[] blob, byte[] prefix)

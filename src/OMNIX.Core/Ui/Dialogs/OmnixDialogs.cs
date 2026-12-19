@@ -151,6 +151,17 @@ namespace OMNIX.Core.Ui.Dialogs
             var panel = new StackPanel { Margin = new Thickness(16), MinWidth = 380 };
             panel.Children.Add(new ThemeText(preview.Title, 14, bold: true));
 
+            // Deterministic target chip line (general preview-diff): exact
+            // sheet/range, slide or paragraph this write will touch.
+            string targetLabel = preview.TargetLabel;
+            if (string.IsNullOrEmpty(targetLabel) &&
+                preview.Citations != null && preview.Citations.Count > 0)
+                targetLabel = preview.Citations[0].Format(fa);
+            if (!string.IsNullOrEmpty(targetLabel))
+                panel.Children.Add(new ThemeText(
+                    string.Format(Localization.Strings.T("S.Journal.Target", lang),
+                        Localization.BidiText.ForUi(targetLabel, fa)), 11.5, dim: true));
+
             panel.Children.Add(new ThemeText(fa ? "قبل:" : "Before:", 12, dim: true));
             var before = new TextBox
             {
@@ -186,8 +197,12 @@ namespace OMNIX.Core.Ui.Dialogs
             System.Windows.Automation.AutomationProperties.SetAutomationId(after, "OMNIX.WritePreviewAfter");
             panel.Children.Add(after);
 
+            bool journalled = preview.JournalSnapshot != null &&
+                              !preview.JournalSnapshot.Truncated &&
+                              preview.JournalSnapshot.Kind != Tools.JournalRevertKind.None;
             panel.Children.Add(new ThemeText(Localization.Strings.T(
-                preview.ToolName == Tools.ToolNames.CreateDataTable
+                journalled ? "S.Journal.WillJournal"
+                : preview.ToolName == Tools.ToolNames.CreateDataTable
                     ? "S.Tools.UndoSheet" : "S.Tools.UndoDepends", lang), 10.5, dim: true));
 
             var buttons = new StackPanel

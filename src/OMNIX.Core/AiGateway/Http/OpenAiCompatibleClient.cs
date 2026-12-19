@@ -25,6 +25,11 @@ namespace OMNIX.Core.AiGateway.Http
     public sealed class OpenAiCompatibleClient
     {
         private const int MaxAssistantChars = 2 * 1024 * 1024;
+        // Streamed tool calls: one OMNIX tool per turn is the contract, and
+        // the gateway rejects arguments over 64K, so accumulation beyond
+        // these bounds is a malformed endpoint, not a bigger answer.
+        private const int MaxStreamingToolCalls = 16;
+        private const int MaxToolArgumentChars = 128 * 1024;
         private const int MaxJsonBodyBytes = 8 * 1024 * 1024;
         private const int MaxImageBytes = 20 * 1024 * 1024;
         private const int MaxModelCount = 5000;
@@ -181,6 +186,36 @@ namespace OMNIX.Core.AiGateway.Http
             public string Id;
             public string Name;
             public readonly StringBuilder Arguments = new StringBuilder();
+        }
+
+        private StreamingToolAccumulator AccumulatorFor(
+            Dictionary<int, StreamingToolAccumulator> accumulators, int index)
+        {
+            StreamingToolAccumulator acc;
+            if (accumulators.TryGetValue(index, out acc)) return acc;
+            if (index < 0 || accumulators.Count >= MaxStreamingToolCalls)
+                throw OmnixException.Provider(_providerDisplayName +
+                    " streamed too many tool calls; response rejected.");
+            acc = new StreamingToolAccumulator();
+            accumulators[index] = acc;
+            return acc;
+        }
+
+        private void AppendToolArguments(StreamingToolAccumulator acc, string fragment)
+        {
+            if (string.IsNullOrEmpty(fragment)) return;
+            if (acc.Arguments.Length + fragment.Length > MaxToolArgumentChars)
+                throw OmnixException.Provider(_providerDisplayName +
+                    " streamed over-sized tool arguments; response rejected.");
+            acc.Arguments.Append(fragment);
+        }
+
+        private void AddNativeCall(List<ProviderToolCall> nativeCalls, ProviderToolCall call)
+        {
+            if (nativeCalls.Count >= MaxStreamingToolCalls)
+                throw OmnixException.Provider(_providerDisplayName +
+                    " returned too many tool calls; response rejected.");
+            nativeCalls.Add(call);
         }
 
         private static List<ProviderToolCall> ParseOpenAiNonStreamingToolCalls(JObject root)
@@ -422,7 +457,7 @@ namespace OMNIX.Core.AiGateway.Http
                             {
                                 text = ProviderProtocol.ParseGeminiText(root);
                                 foreach (var call in ProviderProtocol.ParseGeminiFunctionCalls(root))
-                                    nativeCalls.Add(DecodeProviderToolCall("", call.Key, call.Value));
+                                    AddNativeCall(nativeCalls, DecodeProviderToolCall("", call.Key, call.Value));
                             }
                             else if (_anthropic)
                             {
@@ -445,18 +480,20 @@ namespace OMNIX.Core.AiGateway.Http
                         else
                         {
                             var accumulators = new Dictionary<int, StreamingToolAccumulator>();
+                            var tracker = new ProviderStreamTracker();
                             using (var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
                             {
                                 foreach (string data in SseLineReader.ReadDataLines(stream, ct))
                                 {
-                                    if (data == "[DONE]") break;
                                     JObject chunk;
-                                    try { chunk = JObject.Parse(data); }
-                                    catch { continue; }
+                                    var streamEvent = tracker.Observe(data, out chunk);
+                                    if (streamEvent == ProviderStreamEvent.Error ||
+                                        streamEvent == ProviderStreamEvent.Malformed)
+                                        throw OmnixException.Provider(_providerDisplayName + ": " +
+                                            tracker.LastError + ".");
+                                    if (chunk == null) break; // [DONE]
 
                                     model = (string)chunk.SelectToken("model") ?? model;
-                                    if ((string)chunk["type"] == "error")
-                                        throw OmnixException.Provider("Provider streaming error; response body redacted.");
 
                                     if (_mode == CustomApiMode.Gemini)
                                     {
@@ -469,7 +506,7 @@ namespace OMNIX.Core.AiGateway.Http
                                             onDelta(delta);
                                         }
                                         foreach (var call in ProviderProtocol.ParseGeminiFunctionCalls(chunk))
-                                            nativeCalls.Add(DecodeProviderToolCall("", call.Key, call.Value));
+                                            AddNativeCall(nativeCalls, DecodeProviderToolCall("", call.Key, call.Value));
                                     }
                                     else if (_anthropic)
                                     {
@@ -478,29 +515,19 @@ namespace OMNIX.Core.AiGateway.Http
                                         if (type == "content_block_start" &&
                                             string.Equals((string)chunk.SelectToken("content_block.type"), "tool_use", StringComparison.OrdinalIgnoreCase))
                                         {
-                                            StreamingToolAccumulator acc;
-                                            if (!accumulators.TryGetValue(index, out acc))
-                                            {
-                                                acc = new StreamingToolAccumulator();
-                                                accumulators[index] = acc;
-                                            }
+                                            var acc = AccumulatorFor(accumulators, index);
                                             acc.Id = (string)chunk.SelectToken("content_block.id") ?? acc.Id;
                                             acc.Name = (string)chunk.SelectToken("content_block.name") ?? acc.Name;
                                             var input = chunk.SelectToken("content_block.input") as JObject;
                                             if (input != null && input.Count > 0 && acc.Arguments.Length == 0)
-                                                acc.Arguments.Append(input.ToString(Formatting.None));
+                                                AppendToolArguments(acc, input.ToString(Formatting.None));
                                         }
                                         else if (type == "content_block_delta" &&
                                                  string.Equals((string)chunk.SelectToken("delta.type"), "input_json_delta", StringComparison.OrdinalIgnoreCase))
                                         {
-                                            StreamingToolAccumulator acc;
-                                            if (!accumulators.TryGetValue(index, out acc))
-                                            {
-                                                acc = new StreamingToolAccumulator();
-                                                accumulators[index] = acc;
-                                            }
+                                            var acc = AccumulatorFor(accumulators, index);
                                             string partial = (string)chunk.SelectToken("delta.partial_json");
-                                            if (!string.IsNullOrEmpty(partial)) acc.Arguments.Append(partial);
+                                            AppendToolArguments(acc, partial);
                                         }
 
                                         string delta = (string)chunk.SelectToken("delta.text");
@@ -520,18 +547,13 @@ namespace OMNIX.Core.AiGateway.Http
                                             foreach (JObject toolDelta in toolDeltas.OfType<JObject>())
                                             {
                                                 int index = (int?)toolDelta["index"] ?? 0;
-                                                StreamingToolAccumulator acc;
-                                                if (!accumulators.TryGetValue(index, out acc))
-                                                {
-                                                    acc = new StreamingToolAccumulator();
-                                                    accumulators[index] = acc;
-                                                }
+                                                var acc = AccumulatorFor(accumulators, index);
                                                 string id = (string)toolDelta["id"];
                                                 string name = (string)toolDelta.SelectToken("function.name");
                                                 string args = (string)toolDelta.SelectToken("function.arguments");
                                                 if (!string.IsNullOrEmpty(id)) acc.Id = id;
                                                 if (!string.IsNullOrEmpty(name)) acc.Name = name;
-                                                if (!string.IsNullOrEmpty(args)) acc.Arguments.Append(args);
+                                                AppendToolArguments(acc, args);
                                             }
                                         }
                                         else
@@ -539,16 +561,11 @@ namespace OMNIX.Core.AiGateway.Http
                                             var legacy = chunk.SelectToken("choices[0].delta.function_call") as JObject;
                                             if (legacy != null)
                                             {
-                                                StreamingToolAccumulator acc;
-                                                if (!accumulators.TryGetValue(0, out acc))
-                                                {
-                                                    acc = new StreamingToolAccumulator();
-                                                    accumulators[0] = acc;
-                                                }
+                                                var acc = AccumulatorFor(accumulators, 0);
                                                 string name = (string)legacy["name"];
                                                 string args = (string)legacy["arguments"];
                                                 if (!string.IsNullOrEmpty(name)) acc.Name = name;
-                                                if (!string.IsNullOrEmpty(args)) acc.Arguments.Append(args);
+                                                AppendToolArguments(acc, args);
                                             }
                                         }
 
@@ -563,6 +580,10 @@ namespace OMNIX.Core.AiGateway.Http
                                     }
                                 }
                             }
+                            if (!tracker.IsComplete)
+                                throw OmnixException.Provider(_providerDisplayName +
+                                    " stream ended before completion (truncated response). " +
+                                    tracker.IncompleteText(false));
                             nativeCalls.AddRange(MaterializeStreamingCalls(accumulators));
                         }
 
