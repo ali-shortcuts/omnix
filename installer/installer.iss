@@ -128,6 +128,23 @@ begin
   end;
 end;
 
+{ Stage markers: written to install-debug.log like every InstallLog line.
+  The ::warning:: prefix also surfaces them as GitHub Actions annotations
+  when CI prints the debug log, which pinpoints the last stage reached
+  before a hard Setup crash (step logs/artifacts are not always readable). }
+procedure InstallStage(const Stage: String);
+var LogDir: String;
+begin
+  { No timestamp prefix: workflow commands only parse at line start. }
+  try
+    LogDir := ExpandConstant('{localappdata}') + '\OMNIX\logs';
+    ForceDirectories(LogDir);
+    SaveStringToFile(LogDir + '\install-debug.log',
+      '::warning title=OMNIX setup stage::' + Stage + #13#10, True);
+  except
+  end;
+end;
+
 procedure LogHelperOutput(const S: String; const Error, FirstLine: Boolean);
 begin
   InstallLog('HELPER_OUTPUT: ' + S);
@@ -618,6 +635,7 @@ begin
   MaintenanceTaskInstalled := False;
 
   ForceDirectories(ExpandConstant('{localappdata}') + '\OMNIX\logs');
+  InstallStage('InitializeSetup');
   InstallLog('=== OMNIX setup initialized ({#MyAppVersion}{#VariantSuffix}) ===');
 
   DetectHosts();
@@ -649,6 +667,7 @@ var VstoExe, AcquireError: String; ResultCode, Decision, GateDecision: Integer; 
 begin
   Result := '';
   NeedsRestart := False;
+  InstallStage('PrepareToInstall');
   try
     DetectHosts();
     { Re-check the hard gate here too (defense in depth): a refusal here
@@ -723,6 +742,7 @@ begin
         exit;
       end;
     end;
+    InstallStage('PrepareToInstallComplete');
     InstallLog('PrepareToInstall hosts=[' + HostsSummary() + ']');
   except
     Result := 'OMNIX could not detect Microsoft Office: ' + GetExceptionMessage;
@@ -761,6 +781,7 @@ var
 begin
   if CurStep = ssInstall then
   begin
+    InstallStage('ssInstall');
     InstallLog('=== OMNIX install begin ===');
     InstallVerificationFailed := True;
     RemoveMaintenanceTask();
@@ -770,6 +791,7 @@ begin
 
   if CurStep = ssPostInstall then
   begin
+    InstallStage('ssPostInstall');
     AllOk := True;
 
     CertPath := ExpandConstant('{app}') + '\install-vsto-trust.ps1';
@@ -790,9 +812,11 @@ begin
     else if ResultCode <> 0 then AllOk := False;
     { No addstore operation: Microsoft VSTOInstaller owns normal deployment trust. }
 
+    InstallStage('VstoTrustHelperDone allOk=' + B2S(AllOk));
     if AllOk then
       for I := 0 to HostList.Count - 1 do
         if not RegisterHost(HostList[I]) then AllOk := False;
+    InstallStage('RegistrationDone allOk=' + B2S(AllOk));
 
     if AllOk then
       if not RunRegistrationMaintenance() then AllOk := False;
@@ -821,6 +845,7 @@ begin
       end;
     end;
 
+    InstallStage('PostInstallHelpersDone allOk=' + B2S(AllOk));
     InstallVerificationFailed := not AllOk;
     InstallLog('=== OMNIX install end verified=' + B2S(AllOk) + ' restart=' + B2S(VstoRestartNeeded) + ' ===');
 
