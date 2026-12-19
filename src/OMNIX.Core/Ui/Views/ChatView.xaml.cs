@@ -488,16 +488,37 @@ namespace OMNIX.Core.Ui
                     RenderConversationPart(part, part.Text, false);
         }
 
+        // Adopts the single already-rendered paragraph as the streaming
+        // paragraph when its plain text is exactly what was rendered, so a
+        // streaming delta can append in place instead of rebuilding the
+        // block (which would discard selection and scroll anchoring).
+        private bool TryAdoptRenderedParagraph(ConversationPart part)
+        {
+            if (part.Content.Blocks.Count != 1) return false;
+            var paragraph = part.Content.Blocks.FirstBlock as Paragraph;
+            if (paragraph == null) return false;
+            string rendered = new TextRange(paragraph.ContentStart, paragraph.ContentEnd).Text;
+            if (!string.Equals(rendered.TrimEnd('\r', '\n'), part.RenderedText,
+                    StringComparison.Ordinal))
+                return false;
+            part.StreamingParagraph = paragraph;
+            return true;
+        }
+
         private void RenderConversationPart(ConversationPart part, string text, bool streaming)
         {
             var content = part.Content;
             text = text ?? "";
             ConversationBox.Document.Foreground = (TryFindResource("B.Foreground") as Brush ?? Brushes.Black);
             content.FlowDirection = MarkdownRenderer.DetectFlowDirection(text);
-            if (streaming && part.StreamingParagraph != null && part.RenderedText != null
-                && text.StartsWith(part.RenderedText, StringComparison.Ordinal))
+            if (streaming && part.RenderedText != null
+                && text.StartsWith(part.RenderedText, StringComparison.Ordinal)
+                && (part.StreamingParagraph != null || TryAdoptRenderedParagraph(part)))
             {
                 // Keep the existing text/selection and append only this transport batch.
+                // Adoption covers opening the transcript mid-stream: the part was
+                // markdown-rendered on toggle (StreamingParagraph == null), and
+                // rebuilding it on the first delta would drop the user's selection.
                 string added = text.Substring(part.RenderedText.Length);
                 if (added.Length > 0) part.StreamingParagraph.Inlines.Add(new Run(added));
             }
