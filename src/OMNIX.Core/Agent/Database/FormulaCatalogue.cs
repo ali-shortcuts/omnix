@@ -11,12 +11,14 @@ namespace OMNIX.Core.Agent.Database
     /// COUNTIF / SUMIF / AVERAGE ranges and Office-compatibility checks —
     /// those are tested, not duplicated here).
     ///
-    /// What this file adds, because the existing code did not cover it:
-    ///  - division with a zero guard (attendance %, ratios, variance %):
-    ///    FormulaCatalog.GuardedArithmetic only guards *missing* inputs
-    ///    (COUNT), so {present}/{total_days} with total_days = 0 still
-    ///    produces #DIV/0! in Excel;
-    ///  - a guarded AVERAGE (empty range -> blank, not #DIV/0!);
+    /// What this file adds:
+    ///  - division with an explicit zero guard (attendance %, ratios,
+    ///    variance %): spec formulas containing '/' compile through
+    ///    FormulaCatalog.GuardedArithmetic, which wraps them in IFERROR so
+    ///    a zero denominator shows blank, never #DIV/0!; GuardedDivision
+    ///    here is the explicit-denominator shape for named patterns;
+    ///  - a guarded AVERAGE (empty range -> blank, not #DIV/0!), wired into
+    ///    summary "average" metrics in DatabaseCompiler;
     ///  - named domain patterns (fuel meter, gold + اجرت, stock in-out,
     ///    payroll net, tank variance) so templates/skills/tests all quote
     ///    one canonical shape instead of re-deriving it.
@@ -29,10 +31,10 @@ namespace OMNIX.Core.Agent.Database
     /// Blank-until-complete: a row with missing inputs shows "", never a
     /// misleading 0 or an error, matching FormulaCatalog.GuardedArithmetic.
     ///
-    /// Wiring note (coordinator): DatabaseCompiler.FormulaFor should route
-    /// spec formulas containing '/' through GuardedDivision-shaped output
-    /// and summary "average" through AverageGuarded; until then these are
-    /// golden-tested patterns + the documented fix (docs/AFGHAN-EXAMPLES.md).
+    /// Wiring: DatabaseCompiler.FormulaFor routes spec formulas through
+    /// GuardedArithmetic (COUNT guard + IFERROR on division) and summary
+    /// "average" through AverageGuarded; these patterns are golden-tested
+    /// in CorpusTests (docs/AFGHAN-EXAMPLES.md).
     /// </summary>
     public static class FormulaCatalogue
     {
@@ -78,7 +80,8 @@ namespace OMNIX.Core.Agent.Database
 
         /// <summary>
         /// Guarded division: blank when either input is missing OR the
-        /// denominator is 0. This is the piece GuardedArithmetic lacks.
+        /// denominator is 0 (explicit shape; spec formulas get the IFERROR
+        /// equivalent from GuardedArithmetic).
         /// =IF(COUNT($P5,$T5)&lt;2,"",IF($T5=0,"",$P5/$T5))
         /// </summary>
         public static string GuardedDivision(string numeratorCell, string denominatorCell)

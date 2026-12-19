@@ -13,6 +13,15 @@ Bundled packs are embedded into OMNIX.Core at build time (csproj
 request are injected into the prompt, capped in length — the rest cost
 nothing.
 
+Skills run in the **background for the model only**: the model must call
+the read-only `load_skill` tool before a gated build (enforced by the
+skill gate in `ToolExecutor`, with bounded auto-load recovery for weak
+models), and `load_skill` is deliberately not shown in the user-facing
+execution status/history or as UI clutter. Each pack's slice (≤2600
+chars, examples reserved first) carries a strict checklist, worked
+examples and an explicit forbidden list. Diagnostics log only the skill
+id + version, never user data.
+
 ## Bundled skills
 
 | id | host | use |

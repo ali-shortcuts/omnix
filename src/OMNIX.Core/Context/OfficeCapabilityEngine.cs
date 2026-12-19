@@ -106,7 +106,7 @@ namespace OMNIX.Core.Context
             x.Add(C(HostType.Excel,"window.unfreeze_panes","View","Remove frozen panes.","sheet"));
             x.Add(C(HostType.Excel,"name.define","Names","Create/update a workbook-level named range.","name,sheet,address"));
             x.Add(C(HostType.Excel,"name.delete","Names","Delete a workbook-level defined name.","name"));
-            x.Add(C(HostType.Excel,"hyperlink.add","Links","Add a hyperlink to a cell/range.","sheet,address,url,text"));
+            x.Add(C(HostType.Excel,"hyperlink.add","Links","Add a hyperlink (https/http/mailto/#anchor only) to a cell/range.","sheet,address,url,text"));
             x.Add(C(HostType.Excel,"note.add","Notes","Add or replace a legacy cell note/comment.","sheet,address,text"));
             x.Add(C(HostType.Excel,"note.delete","Notes","Delete a legacy cell note/comment.","sheet,address"));
             x.Add(C(HostType.Excel,"table.create","Table","Create an Excel ListObject from an existing range.","sheet,address,name,style=TableStyleMedium2"));
@@ -140,14 +140,14 @@ namespace OMNIX.Core.Context
             x.Add(C(HostType.Word,"bookmark.add","Bookmarks","Create/replace a bookmark at current selection.","name"));
             x.Add(C(HostType.Word,"bookmark.delete","Bookmarks","Delete a bookmark.","name"));
             x.Add(C(HostType.Word,"comment.add","Review","Add a comment to current selection.","text"));
-            x.Add(C(HostType.Word,"hyperlink.add","Links","Add hyperlink to current selection.","url,text"));
+            x.Add(C(HostType.Word,"hyperlink.add","Links","Add hyperlink (https/http/mailto/#anchor only) to current selection.","url,text"));
             x.Add(C(HostType.Word,"review.track_changes","Review","Enable or disable Track Changes.","enabled=true|false"));
             x.Add(C(HostType.Word,"review.accept_all","Review","Accept all revisions in active document.",""));
             x.Add(C(HostType.Word,"review.reject_all","Review","Reject all revisions in active document.",""));
             x.Add(C(HostType.Word,"page.orientation","Page Layout","Set current section orientation.","orientation=portrait|landscape"));
             x.Add(C(HostType.Word,"page.margins","Page Layout","Set current section margins in points.","top,bottom,left,right"));
             x.Add(C(HostType.Word,"page.columns","Page Layout","Set text column count in current section.","count"));
-            x.Add(C(HostType.Word,"field.insert","Fields","Insert a Word field at current selection.","code"));
+            x.Add(C(HostType.Word,"field.insert","Fields","Insert a document-local Word field (PAGE, NUMPAGES, DATE, SEQ name, REF bookmark; no external-file/macro fields) at current selection.","code"));
             x.Add(C(HostType.Word,"footnote.add","References","Add a footnote at current selection.","text"));
             x.Add(C(HostType.Word,"endnote.add","References","Add an endnote at current selection.","text"));
 
@@ -168,7 +168,7 @@ namespace OMNIX.Core.Context
             x.Add(C(HostType.PowerPoint,"table.add","Tables","Add a table to a slide.","slide,rows,columns,left,top,width,height"));
             x.Add(C(HostType.PowerPoint,"table.cell_text","Tables","Set table cell text.","slide,shape,row,column,text"));
             x.Add(C(HostType.PowerPoint,"notes.set","Notes","Set speaker notes body.","slide,text"));
-            x.Add(C(HostType.PowerPoint,"hyperlink.add","Links","Add hyperlink to a shape.","slide,shape,url"));
+            x.Add(C(HostType.PowerPoint,"hyperlink.add","Links","Add hyperlink (https/http/mailto/#anchor only) to a shape.","slide,shape,url"));
             x.Add(C(HostType.PowerPoint,"animation.fade","Animations","Add a fade entrance animation to a shape.","slide,shape"));
             x.Add(C(HostType.PowerPoint,"transition.fade","Transitions","Apply a fade transition to a slide.","slide"));
             x.AddRange(OfficeCapabilityExtensions.Descriptors());
@@ -211,6 +211,32 @@ namespace OMNIX.Core.Context
         }
         public static string Capability(JObject root) { var id=S(root,"capability","").Trim(); if(id.Length==0) throw new ArgumentException("Missing capability."); return id; }
         public static JObject Args(JObject root) { return root["args"] as JObject ?? new JObject(); }
+
+        /// <summary>Pre-confirmation validation + concrete preview for the
+        /// string-carrying capabilities whose target the user must see
+        /// (hyperlink url, field code, validation source, conditional
+        /// formula). Throws before confirmation on unsafe input; Apply
+        /// re-validates. Returns null for other capabilities.</summary>
+        public static string SafetyPreviewDetail(string id, JObject a)
+        {
+            switch (id)
+            {
+                case "hyperlink.add":
+                    return "Add hyperlink to: " +
+                        OMNIX.Core.Security.OfficeWriteSafety.ValidateHyperlinkUrl(CapabilityArgs.S(a, "url", ""));
+                case "field.insert":
+                    return "Insert Word field: " +
+                        OMNIX.Core.Security.OfficeWriteSafety.ValidateWordFieldCode(CapabilityArgs.S(a, "code", ""));
+                case "validation.list":
+                    return "Apply drop-down list validation from: " +
+                        OMNIX.Core.Security.OfficeWriteSafety.ValidateValidationListSource(CapabilityArgs.S(a, "source", ""));
+                case "conditional.formula":
+                    return "Apply conditional formatting with formula: " +
+                        OMNIX.Core.Security.OfficeWriteSafety.ValidateExcelFormula(CapabilityArgs.S(a, "formula", ""));
+                default:
+                    return null;
+            }
+        }
     }
 
     public static class ExcelCapabilityEngine
@@ -221,7 +247,7 @@ namespace OMNIX.Core.Context
             if(!OfficeCapabilityRegistry.Exists(HostType.Excel,id)) throw new ArgumentException("Unsupported Excel capability: "+id);
             var wb=app.ActiveWorkbook; if(wb==null) throw new InvalidOperationException("No active workbook.");
             string target=CapabilityArgs.S(a,"sheet", app.ActiveSheet is Excel.Worksheet ? ((Excel.Worksheet)app.ActiveSheet).Name : "");
-            string detail=OfficeCapabilityMedia.DescribePreview(HostType.Excel,id,a);
+            string detail=CapabilityArgs.SafetyPreviewDetail(id,a) ?? OfficeCapabilityMedia.DescribePreview(HostType.Excel,id,a);
             return new WritePreview{ToolName=ToolNames.ExecuteOfficeCapability,Title="Excel capability — "+id,Before="Current workbook: "+wb.Name+(target.Length>0?"; target sheet: "+target:""),After=detail??"Execute "+id+" with validated Office Object Model arguments.",ArgumentsJson=json};
         }
 
@@ -276,7 +302,7 @@ namespace OMNIX.Core.Context
                 case "range.hide_columns": range().EntireColumn.Hidden=CapabilityArgs.B(a,"hidden",true); break;
                 case "range.find_replace": { var r=range(); r.Replace(CapabilityArgs.S(a,"find",""),CapabilityArgs.S(a,"replace",""),Excel.XlLookAt.xlPart,Excel.XlSearchOrder.xlByRows,CapabilityArgs.B(a,"matchCase",false)); break; }
                 case "range.remove_duplicates": { var ar=a["columns"] as JArray; if(ar==null||ar.Count==0) throw new ArgumentException("columns is required."); object[] cols=ar.Select(t=>(object)(int)t).ToArray(); range().RemoveDuplicates(cols,CapabilityArgs.B(a,"hasHeader",true)?Excel.XlYesNoGuess.xlYes:Excel.XlYesNoGuess.xlNo); break; }
-                case "validation.list": { var r=range(); r.Validation.Delete(); r.Validation.Add(Excel.XlDVType.xlValidateList,Excel.XlDVAlertStyle.xlValidAlertStop,Excel.XlFormatConditionOperator.xlBetween,CapabilityArgs.S(a,"source","")); r.Validation.IgnoreBlank=true; r.Validation.InCellDropdown=true; break; }
+                case "validation.list": { var r=range(); string src=OMNIX.Core.Security.OfficeWriteSafety.ValidateValidationListSource(CapabilityArgs.S(a,"source","")); r.Validation.Delete(); r.Validation.Add(Excel.XlDVType.xlValidateList,Excel.XlDVAlertStyle.xlValidAlertStop,Excel.XlFormatConditionOperator.xlBetween,src); r.Validation.IgnoreBlank=true; r.Validation.InCellDropdown=true; break; }
                 case "validation.clear": range().Validation.Delete(); break;
                 case "filter.apply": range().AutoFilter(CapabilityArgs.I(a,"field",1,1,256),CapabilityArgs.S(a,"criteria","")); break;
                 case "filter.clear": { var s=sheet(); if(s.FilterMode) s.ShowAllData(); break; }
@@ -285,7 +311,7 @@ namespace OMNIX.Core.Context
                 case "window.unfreeze_panes": sheet().Activate(); app.ActiveWindow.FreezePanes=false; app.ActiveWindow.SplitRow=0; app.ActiveWindow.SplitColumn=0; break;
                 case "name.define": { string n=CapabilityArgs.S(a,"name",""); if(n.Length==0) throw new ArgumentException("Missing name."); wb.Names.Add(n,range()); break; }
                 case "name.delete": wb.Names.Item(CapabilityArgs.S(a,"name","")).Delete(); break;
-                case "hyperlink.add": { var r=range(); string text=CapabilityArgs.S(a,"text",""); sheet().Hyperlinks.Add(r,CapabilityArgs.S(a,"url",""),Type.Missing,Type.Missing,text.Length>0?text:r.Text); break; }
+                case "hyperlink.add": { var r=range(); string text=CapabilityArgs.S(a,"text",""); sheet().Hyperlinks.Add(r,OMNIX.Core.Security.OfficeWriteSafety.ValidateHyperlinkUrl(CapabilityArgs.S(a,"url","")),Type.Missing,Type.Missing,text.Length>0?text:r.Text); break; }
                 case "note.add": { var r=range(); if(Convert.ToInt64(r.Cells.CountLarge)!=1) throw new ArgumentException("note.add requires one cell."); try{if(r.Comment!=null)r.Comment.Delete();}catch{} r.AddComment(CapabilityArgs.S(a,"text","")); break; }
                 case "note.delete": { var r=range(); if(Convert.ToInt64(r.Cells.CountLarge)!=1) throw new ArgumentException("note.delete requires one cell."); if(r.Comment!=null)r.Comment.Delete(); break; }
                 case "table.create": { var r=range(); string n=CapabilityArgs.S(a,"name",""); var t=sheet().ListObjects.Add(Excel.XlListObjectSourceType.xlSrcRange,r,Type.Missing,Excel.XlYesNoGuess.xlYes,Type.Missing); if(n.Length>0)t.Name=n; t.TableStyle=CapabilityArgs.S(a,"style","TableStyleMedium2"); break; }
@@ -308,7 +334,7 @@ namespace OMNIX.Core.Context
         {
             var root=CapabilityArgs.Obj(json); string id=CapabilityArgs.Capability(root);
             if(!OfficeCapabilityRegistry.Exists(HostType.Word,id)) throw new ArgumentException("Unsupported Word capability: "+id);
-            string detail=OfficeCapabilityMedia.DescribePreview(HostType.Word,id,CapabilityArgs.Args(root));
+            string detail=CapabilityArgs.SafetyPreviewDetail(id,CapabilityArgs.Args(root)) ?? OfficeCapabilityMedia.DescribePreview(HostType.Word,id,CapabilityArgs.Args(root));
             var doc=app.ActiveDocument; if(doc==null) throw new InvalidOperationException("No active Word document.");
             if(id=="paragraph.write")
             {
@@ -347,14 +373,14 @@ namespace OMNIX.Core.Context
                 case "bookmark.add": { string n=CapabilityArgs.S(a,"name",""); if(doc.Bookmarks.Exists(n))doc.Bookmarks[n].Delete(); doc.Bookmarks.Add(n,sel.Range); break; }
                 case "bookmark.delete": doc.Bookmarks[CapabilityArgs.S(a,"name","")].Delete(); break;
                 case "comment.add": doc.Comments.Add(sel.Range,CapabilityArgs.S(a,"text","")); break;
-                case "hyperlink.add": doc.Hyperlinks.Add(sel.Range,CapabilityArgs.S(a,"url",""),Type.Missing,Type.Missing,CapabilityArgs.S(a,"text",sel.Text)); break;
+                case "hyperlink.add": doc.Hyperlinks.Add(sel.Range,OMNIX.Core.Security.OfficeWriteSafety.ValidateHyperlinkUrl(CapabilityArgs.S(a,"url","")),Type.Missing,Type.Missing,CapabilityArgs.S(a,"text",sel.Text)); break;
                 case "review.track_changes": doc.TrackRevisions=CapabilityArgs.B(a,"enabled",true); break;
                 case "review.accept_all": doc.AcceptAllRevisions(); break;
                 case "review.reject_all": doc.RejectAllRevisions(); break;
                 case "page.orientation": sel.Sections[1].PageSetup.Orientation=CapabilityArgs.S(a,"orientation","portrait")=="landscape"?Word.WdOrientation.wdOrientLandscape:Word.WdOrientation.wdOrientPortrait; break;
                 case "page.margins": { var p=sel.Sections[1].PageSetup; p.TopMargin=(float)CapabilityArgs.D(a,"top",72,0,1000);p.BottomMargin=(float)CapabilityArgs.D(a,"bottom",72,0,1000);p.LeftMargin=(float)CapabilityArgs.D(a,"left",72,0,1000);p.RightMargin=(float)CapabilityArgs.D(a,"right",72,0,1000);break; }
                 case "page.columns": sel.Sections[1].PageSetup.TextColumns.SetCount(CapabilityArgs.I(a,"count",1,1,12)); break;
-                case "field.insert": doc.Fields.Add(sel.Range,Word.WdFieldType.wdFieldEmpty,CapabilityArgs.S(a,"code",""),true); break;
+                case "field.insert": doc.Fields.Add(sel.Range,Word.WdFieldType.wdFieldEmpty,OMNIX.Core.Security.OfficeWriteSafety.ValidateWordFieldCode(CapabilityArgs.S(a,"code","")),true); break;
                 case "footnote.add": doc.Footnotes.Add(sel.Range,Type.Missing,CapabilityArgs.S(a,"text","")); break;
                 case "endnote.add": doc.Endnotes.Add(sel.Range,Type.Missing,CapabilityArgs.S(a,"text","")); break;
                 default: if (OfficeCapabilityExtensions.TryApplyWord(app,id,a)) break; throw new ArgumentException("Unsupported Word capability: "+id);
@@ -369,7 +395,7 @@ namespace OMNIX.Core.Context
             var root=CapabilityArgs.Obj(json); string id=CapabilityArgs.Capability(root);
             if(!OfficeCapabilityRegistry.Exists(HostType.PowerPoint,id)) throw new ArgumentException("Unsupported PowerPoint capability: "+id);
             var p=app.ActivePresentation; if(p==null) throw new InvalidOperationException("No active presentation.");
-            string detail=OfficeCapabilityMedia.DescribePreview(HostType.PowerPoint,id,CapabilityArgs.Args(root));
+            string detail=CapabilityArgs.SafetyPreviewDetail(id,CapabilityArgs.Args(root)) ?? OfficeCapabilityMedia.DescribePreview(HostType.PowerPoint,id,CapabilityArgs.Args(root));
             return new WritePreview{ToolName=ToolNames.ExecuteOfficeCapability,Title="PowerPoint capability — "+id,Before="Presentation: "+p.Name+"; slides="+p.Slides.Count,After=detail??"Execute "+id+" against the specified slide/shape.",ArgumentsJson=json};
         }
         public static void Apply(Ppt.Application app,string json)
@@ -396,7 +422,7 @@ namespace OMNIX.Core.Context
                 case "table.add": slide().Shapes.AddTable(CapabilityArgs.I(a,"rows",2,1,75),CapabilityArgs.I(a,"columns",2,1,75),(float)CapabilityArgs.D(a,"left",50,0,5000),(float)CapabilityArgs.D(a,"top",50,0,5000),(float)CapabilityArgs.D(a,"width",500,1,5000),(float)CapabilityArgs.D(a,"height",200,1,5000)).Select(); break;
                 case "table.cell_text": { var sh=shape(); if(sh.HasTable!=Office.MsoTriState.msoTrue)throw new InvalidOperationException("Shape is not a table."); sh.Table.Cell(CapabilityArgs.I(a,"row",1,1,sh.Table.Rows.Count),CapabilityArgs.I(a,"column",1,1,sh.Table.Columns.Count)).Shape.TextFrame.TextRange.Text=CapabilityArgs.S(a,"text","");break; }
                 case "notes.set": { var s=slide(); foreach(Ppt.Shape sh in s.NotesPage.Shapes) if(sh.PlaceholderFormat.Type==Ppt.PpPlaceholderType.ppPlaceholderBody){sh.TextFrame.TextRange.Text=CapabilityArgs.S(a,"text","");break;}break; }
-                case "hyperlink.add": { var sh=shape(); sh.ActionSettings[Ppt.PpMouseActivation.ppMouseClick].Action=Ppt.PpActionType.ppActionHyperlink; sh.ActionSettings[Ppt.PpMouseActivation.ppMouseClick].Hyperlink.Address=CapabilityArgs.S(a,"url","");break; }
+                case "hyperlink.add": { var sh=shape(); sh.ActionSettings[Ppt.PpMouseActivation.ppMouseClick].Action=Ppt.PpActionType.ppActionHyperlink; sh.ActionSettings[Ppt.PpMouseActivation.ppMouseClick].Hyperlink.Address=OMNIX.Core.Security.OfficeWriteSafety.ValidateHyperlinkUrl(CapabilityArgs.S(a,"url",""));break; }
                 case "animation.fade": slide().TimeLine.MainSequence.AddEffect(shape(),Ppt.MsoAnimEffect.msoAnimEffectFade,Ppt.MsoAnimateByLevel.msoAnimateLevelNone,Ppt.MsoAnimTriggerType.msoAnimTriggerAfterPrevious); break;
                 case "transition.fade": slide().SlideShowTransition.EntryEffect=Ppt.PpEntryEffect.ppEffectFadeSmoothly; break;
                 default: if (OfficeCapabilityExtensions.TryApplyPowerPoint(app,id,a)) break; throw new ArgumentException("Unsupported PowerPoint capability: "+id);

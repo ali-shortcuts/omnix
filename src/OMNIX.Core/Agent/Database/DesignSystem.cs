@@ -13,8 +13,10 @@ namespace OMNIX.Core.Agent.Database
     /// and sources: docs/DESIGN-SYSTEM.md. Pure logic, golden-testable.
     ///
     /// Application model: DatabaseCompiler embeds SheetDesign(...) into each
-    /// create_data_table step as args["design"] (asserted by tests, consumed by
-    /// the table builder hook) AND emits real finishing stages (header/title
+    /// create_data_table step as args["design"] (asserted by tests; consumed by
+    /// ExcelTableBuilder.ApplyDesign for column widths, RTL sheet view, tab
+    /// colour, row heights, body font and print setup) AND emits real
+    /// finishing stages (header/title
     /// style, tab colour, print orientation, totals row, banding/negative
     /// conditional formatting) with the existing whitelisted tools, in priority
     /// tiers inside the 80-stage compiled-plan bound.
@@ -175,12 +177,27 @@ namespace OMNIX.Core.Agent.Database
                     if (HasHint(field, "gram", "weight", "carat", "گرام", "وزن", "عیار"))
                         return DecimalFormat;
                     return IntegerFormat;
-                case "formula": return IntegerFormat;
+                case "formula":
+                    // A formula column's unit lives in its heading, same as
+                    // typed columns: فیصدی shows %, وزن (گرام) keeps decimals
+                    // (5.00 not 5), (افغانی) shows the AFN label. Integer
+                    // format for all three hid real precision.
+                    if (HasHint(field, "percent", "pct", "فیصد", "درصد", "%"))
+                        return PercentFormat;
+                    if (HasHint(field, "gram", "weight", "carat", "گرام", "وزن", "عیار",
+                            "لیتر", "litre", "liter"))
+                        return DecimalFormat;
+                    if (HasHint(field, "افغانی", "afn"))
+                        return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
+                    return IntegerFormat;
                 case "date": return AfghanReference.DateFormat;
                 case "jalali-date": return AfghanReference.TextFormat;
                 case "phone": return AfghanReference.TextFormat;
                 case "id": return IdFormat;
-                default: return field.AutoFromEntity != null ? IntegerFormat : null;
+                default:
+                    // autoFrom text pulls stay text; numeric autoFrom fields
+                    // carry type number/money and are handled above.
+                    return field.AutoFromEntity != null ? AfghanReference.TextFormat : null;
             }
         }
 
@@ -203,8 +220,8 @@ namespace OMNIX.Core.Agent.Database
 
         public static string SubtitleText(DatabaseSpec spec, string sheetTitle)
         {
-            // Date is appended by the builder hook at build time (Jalali for
-            // fa, Gregorian for en); the compiler stays pure/deterministic.
+            // Subtitle/date row is not written yet (title banner spans rows
+            // 1-2); the text travels in the design object for that hook.
             return spec.IsPersian
                 ? "ثبت و پیگیری روزانه — ردیف‌های نمونه با «(نمونه)» مشخص‌اند"
                 : "Daily register — sample rows are marked \"(sample)\"";
@@ -245,9 +262,10 @@ namespace OMNIX.Core.Agent.Database
         // ---------- sheet design object embedded in the compiled plan ----------
         /// <summary>
         /// The complete design contract for one sheet. Golden tests assert it;
-        /// ExcelTableBuilder (Tools/) is the documented hook that consumes the
-        /// parts no existing stage tool can apply (column widths, RTL view,
-        /// subtitle row, print titles/footer, stronger border weights).
+        /// ExcelTableBuilder.ApplyDesign consumes the parts no stage tool can
+        /// apply (column widths, RTL view, print titles/footer/fit, tab colour,
+        /// row heights). Still documented-only: subtitle row split, notes row
+        /// text, medium totals top border.
         /// </summary>
         public static JObject SheetDesign(DatabaseSpec spec, string role, string title,
             List<DbField> fields, int dataEnd)

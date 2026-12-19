@@ -62,6 +62,7 @@ adapters keep their metadata in `ProviderRegistry`.
 | OVHcloud AI Endpoints | Anonymous 2 RPM/IP/model, no key; key needs payment method | Reject for now — too slow for agent loops; revisit as emergency fallback |
 | Scaleway Generative APIs | 1M free tokens one-time, then auto-billing; account/card requirements unclear | Reject — one-time + auto-bill risk; Custom covers it |
 | AgentRouter | Existing custom-mode preset, user-configured endpoint | Keep as-is |
+| OpenCode Console (formerly Zen) | Paid pay-as-you-go only from third-party harnesses; free-tier models locked to OpenCode's own client (403 elsewhere) | No preset yet; Custom Provider covers it. See docs/OPENCODE-FEASIBILITY.md |
 
 ## Afghanistan / geo notes (honest limits)
 
@@ -86,7 +87,9 @@ adapters keep their metadata in `ProviderRegistry`.
 - `429` without `Retry-After`, or with a long one (daily quota), **fails fast**:
   retrying would burn counted free attempts (OpenRouter counts failures) and
   stall Office. The user sees the short fa/en rate-limit message.
-- `402` maps to `payment_required` with a fa/en "credit empty" message — the
+- `402` maps to `payment_required` with a fa/en "credit empty" message
+  (`Err.PaymentRequired`, wired through `HttpStatusMapper`; 429 likewise via
+  `Err.RateLimit`) — the
   expected failure for Mistral Free mode, HF without credits, empty DeepSeek-style
   balances, etc.
 - Provider response bodies are never copied into errors/logs; only the numeric
@@ -99,9 +102,9 @@ adapters keep their metadata in `ProviderRegistry`.
 - Kilo's free router and Gemini's free tier may log/train on prompts; their
   access notes say so in Settings. Do not send confidential documents there.
 - Official setup links are HTTPS and restricted to a hard-coded provider-owned
-  host allowlist in Settings (coordinator: add `kilo.ai`, `z.ai`, `docs.z.ai`,
-  `dashboard.cohere.com`, `docs.cohere.com`, `modelstudio.console.alibabacloud.com`,
-  `www.alibabacloud.com`).
+  host allowlist in Settings (`AllowedOfficialHosts`, incl. `kilo.ai`, `z.ai`,
+  `docs.z.ai`, `dashboard.cohere.com`, `docs.cohere.com`,
+  `modelstudio.console.alibabacloud.com`, `www.alibabacloud.com`).
 - A local Custom endpoint is treated as local only because the URL is loopback;
   OMNIX cannot guarantee that third-party local server software will not itself
   forward data elsewhere.

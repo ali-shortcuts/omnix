@@ -3,298 +3,6 @@
   "generatedUtc": "2026-12-19T00:00:00Z",
   "recipes": [
     {
-      "hash": "011b2f2fc775a27ebe1ba9517c955ef311f982b6826f29fd2321971024a38b95",
-      "kind": "fuel_station",
-      "template": "fuel_station",
-      "language": "fa",
-      "entities": [
-        {
-          "key": "tanks",
-          "fields": [
-            {
-              "key": "id",
-              "type": "id"
-            },
-            {
-              "key": "name",
-              "type": "text"
-            },
-            {
-              "key": "fuel_type",
-              "type": "choice"
-            },
-            {
-              "key": "unit",
-              "type": "choice"
-            },
-            {
-              "key": "capacity",
-              "type": "number"
-            },
-            {
-              "key": "stock",
-              "type": "number"
-            },
-            {
-              "key": "sell_rate",
-              "type": "money"
-            }
-          ]
-        },
-        {
-          "key": "pumps",
-          "fields": [
-            {
-              "key": "id",
-              "type": "id"
-            },
-            {
-              "key": "name",
-              "type": "text"
-            },
-            {
-              "key": "tank",
-              "type": "lookup"
-            },
-            {
-              "key": "fuel_type",
-              "type": "choice"
-            },
-            {
-              "key": "meter_start",
-              "type": "number"
-            },
-            {
-              "key": "meter_current",
-              "type": "number"
-            },
-            {
-              "key": "meter_sold",
-              "type": "formula"
-            }
-          ]
-        },
-        {
-          "key": "daily_sales",
-          "fields": [
-            {
-              "key": "id",
-              "type": "id"
-            },
-            {
-              "key": "date",
-              "type": "jalali-date"
-            },
-            {
-              "key": "fuel_type",
-              "type": "choice"
-            },
-            {
-              "key": "pump",
-              "type": "lookup"
-            },
-            {
-              "key": "qty",
-              "type": "number"
-            },
-            {
-              "key": "rate",
-              "type": "money"
-            },
-            {
-              "key": "total",
-              "type": "formula"
-            },
-            {
-              "key": "cash",
-              "type": "money"
-            },
-            {
-              "key": "credit",
-              "type": "formula"
-            },
-            {
-              "key": "seller",
-              "type": "text"
-            }
-          ]
-        },
-        {
-          "key": "customers",
-          "fields": [
-            {
-              "key": "id",
-              "type": "id"
-            },
-            {
-              "key": "name",
-              "type": "text"
-            },
-            {
-              "key": "phone",
-              "type": "phone"
-            },
-            {
-              "key": "plate",
-              "type": "text"
-            },
-            {
-              "key": "province",
-              "type": "choice"
-            },
-            {
-              "key": "previous_debt",
-              "type": "money"
-            }
-          ]
-        },
-        {
-          "key": "credit_sales",
-          "fields": [
-            {
-              "key": "id",
-              "type": "id"
-            },
-            {
-              "key": "date",
-              "type": "jalali-date"
-            },
-            {
-              "key": "customer",
-              "type": "lookup"
-            },
-            {
-              "key": "fuel_type",
-              "type": "choice"
-            },
-            {
-              "key": "qty",
-              "type": "number"
-            },
-            {
-              "key": "rate",
-              "type": "money"
-            },
-            {
-              "key": "total",
-              "type": "formula"
-            },
-            {
-              "key": "paid",
-              "type": "money"
-            },
-            {
-              "key": "balance",
-              "type": "formula"
-            }
-          ]
-        },
-        {
-          "key": "suppliers",
-          "fields": [
-            {
-              "key": "id",
-              "type": "id"
-            },
-            {
-              "key": "name",
-              "type": "text"
-            },
-            {
-              "key": "phone",
-              "type": "phone"
-            },
-            {
-              "key": "province",
-              "type": "choice"
-            },
-            {
-              "key": "our_debt",
-              "type": "money"
-            }
-          ]
-        },
-        {
-          "key": "purchases",
-          "fields": [
-            {
-              "key": "id",
-              "type": "id"
-            },
-            {
-              "key": "date",
-              "type": "jalali-date"
-            },
-            {
-              "key": "supplier",
-              "type": "lookup"
-            },
-            {
-              "key": "fuel_type",
-              "type": "choice"
-            },
-            {
-              "key": "qty",
-              "type": "number"
-            },
-            {
-              "key": "buy_rate",
-              "type": "money"
-            },
-            {
-              "key": "total",
-              "type": "formula"
-            },
-            {
-              "key": "paid",
-              "type": "money"
-            },
-            {
-              "key": "balance",
-              "type": "formula"
-            }
-          ]
-        },
-        {
-          "key": "expenses",
-          "fields": [
-            {
-              "key": "id",
-              "type": "id"
-            },
-            {
-              "key": "date",
-              "type": "jalali-date"
-            },
-            {
-              "key": "category",
-              "type": "choice"
-            },
-            {
-              "key": "description",
-              "type": "text"
-            },
-            {
-              "key": "amount",
-              "type": "money"
-            },
-            {
-              "key": "paid_to",
-              "type": "text"
-            }
-          ]
-        }
-      ],
-      "stageCount": 0,
-      "verified": true,
-      "corrections": 0,
-      "successCount": 1,
-      "failureCount": 0,
-      "appVersion": "1.0.0",
-      "firstSeenUtc": "2026-12-19T00:00:00Z",
-      "lastSeenUtc": "2026-12-19T00:00:00Z"
-    },
-    {
       "hash": "0e58f4fbcbc4d1a5750cea0b6d7906e5824ade9586e731d7f4a2a28b8fc7d1bf",
       "kind": "pharmacy",
       "template": "pharmacy",
@@ -1165,6 +873,284 @@
       "lastSeenUtc": "2026-12-19T00:00:00Z"
     },
     {
+      "hash": "8d8cef60b22d46e60a79c7bd88f10a68a4c302d5304f42df8a66e479ded9de12",
+      "kind": "gold_shop",
+      "template": "gold_shop",
+      "language": "fa",
+      "entities": [
+        {
+          "key": "items",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "name",
+              "type": "text"
+            },
+            {
+              "key": "item_type",
+              "type": "choice"
+            },
+            {
+              "key": "purity",
+              "type": "choice"
+            },
+            {
+              "key": "gross_weight",
+              "type": "number"
+            },
+            {
+              "key": "stone_weight",
+              "type": "number"
+            },
+            {
+              "key": "net_weight",
+              "type": "formula"
+            },
+            {
+              "key": "making_per_gram",
+              "type": "money"
+            },
+            {
+              "key": "status",
+              "type": "choice"
+            }
+          ]
+        },
+        {
+          "key": "customers",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "name",
+              "type": "text"
+            },
+            {
+              "key": "phone",
+              "type": "phone"
+            },
+            {
+              "key": "tazkira",
+              "type": "text"
+            },
+            {
+              "key": "province",
+              "type": "choice"
+            },
+            {
+              "key": "district",
+              "type": "text"
+            },
+            {
+              "key": "previous_debt",
+              "type": "money"
+            }
+          ]
+        },
+        {
+          "key": "sales",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "date",
+              "type": "jalali-date"
+            },
+            {
+              "key": "customer",
+              "type": "lookup"
+            },
+            {
+              "key": "item",
+              "type": "lookup"
+            },
+            {
+              "key": "purity",
+              "type": "choice"
+            },
+            {
+              "key": "net_weight",
+              "type": "number"
+            },
+            {
+              "key": "rate_per_gram",
+              "type": "money"
+            },
+            {
+              "key": "gold_price",
+              "type": "formula"
+            },
+            {
+              "key": "making_per_gram",
+              "type": "money"
+            },
+            {
+              "key": "making_total",
+              "type": "formula"
+            },
+            {
+              "key": "total",
+              "type": "formula"
+            },
+            {
+              "key": "paid",
+              "type": "money"
+            },
+            {
+              "key": "balance",
+              "type": "formula"
+            }
+          ]
+        },
+        {
+          "key": "purchases",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "date",
+              "type": "jalali-date"
+            },
+            {
+              "key": "seller",
+              "type": "text"
+            },
+            {
+              "key": "buy_type",
+              "type": "choice"
+            },
+            {
+              "key": "purity",
+              "type": "choice"
+            },
+            {
+              "key": "weight",
+              "type": "number"
+            },
+            {
+              "key": "rate_per_gram",
+              "type": "money"
+            },
+            {
+              "key": "total",
+              "type": "formula"
+            },
+            {
+              "key": "paid",
+              "type": "money"
+            },
+            {
+              "key": "balance",
+              "type": "formula"
+            }
+          ]
+        },
+        {
+          "key": "orders",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "order_date",
+              "type": "jalali-date"
+            },
+            {
+              "key": "customer",
+              "type": "lookup"
+            },
+            {
+              "key": "description",
+              "type": "text"
+            },
+            {
+              "key": "purity",
+              "type": "choice"
+            },
+            {
+              "key": "approx_weight",
+              "type": "number"
+            },
+            {
+              "key": "agreed_rate",
+              "type": "money"
+            },
+            {
+              "key": "making_total",
+              "type": "money"
+            },
+            {
+              "key": "approx_total",
+              "type": "formula"
+            },
+            {
+              "key": "advance",
+              "type": "money"
+            },
+            {
+              "key": "balance",
+              "type": "formula"
+            },
+            {
+              "key": "delivery_date",
+              "type": "jalali-date"
+            },
+            {
+              "key": "status",
+              "type": "choice"
+            }
+          ]
+        },
+        {
+          "key": "expenses",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "date",
+              "type": "jalali-date"
+            },
+            {
+              "key": "category",
+              "type": "choice"
+            },
+            {
+              "key": "description",
+              "type": "text"
+            },
+            {
+              "key": "amount",
+              "type": "money"
+            },
+            {
+              "key": "paid_to",
+              "type": "text"
+            }
+          ]
+        }
+      ],
+      "stageCount": 0,
+      "verified": true,
+      "corrections": 0,
+      "successCount": 1,
+      "failureCount": 0,
+      "appVersion": "1.0.0",
+      "firstSeenUtc": "2026-12-19T00:00:00Z",
+      "lastSeenUtc": "2026-12-19T00:00:00Z"
+    },
+    {
       "hash": "9fed314a1c4b04ded98d407d784c1ba5c8cee41da85ba9ae28d376a88878d1a2",
       "kind": "attendance_payroll",
       "template": "attendance_payroll",
@@ -1666,6 +1652,318 @@
       "lastSeenUtc": "2026-12-19T00:00:00Z"
     },
     {
+      "hash": "cb248cd956c0fa4446896ca2158226b3694aab8700ebe87e5736efe40018c548",
+      "kind": "fuel_station",
+      "template": "fuel_station",
+      "language": "fa",
+      "entities": [
+        {
+          "key": "tanks",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "name",
+              "type": "text"
+            },
+            {
+              "key": "fuel_type",
+              "type": "choice"
+            },
+            {
+              "key": "unit",
+              "type": "choice"
+            },
+            {
+              "key": "capacity",
+              "type": "number"
+            },
+            {
+              "key": "opening_stock",
+              "type": "number"
+            },
+            {
+              "key": "received",
+              "type": "number"
+            },
+            {
+              "key": "sold",
+              "type": "number"
+            },
+            {
+              "key": "book_stock",
+              "type": "formula"
+            },
+            {
+              "key": "dip_stock",
+              "type": "number"
+            },
+            {
+              "key": "variance",
+              "type": "formula"
+            },
+            {
+              "key": "sell_rate",
+              "type": "money"
+            }
+          ]
+        },
+        {
+          "key": "pumps",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "name",
+              "type": "text"
+            },
+            {
+              "key": "tank",
+              "type": "lookup"
+            },
+            {
+              "key": "fuel_type",
+              "type": "choice"
+            },
+            {
+              "key": "meter_start",
+              "type": "number"
+            },
+            {
+              "key": "meter_current",
+              "type": "number"
+            },
+            {
+              "key": "meter_sold",
+              "type": "formula"
+            }
+          ]
+        },
+        {
+          "key": "daily_sales",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "date",
+              "type": "jalali-date"
+            },
+            {
+              "key": "fuel_type",
+              "type": "choice"
+            },
+            {
+              "key": "pump",
+              "type": "lookup"
+            },
+            {
+              "key": "qty",
+              "type": "number"
+            },
+            {
+              "key": "rate",
+              "type": "money"
+            },
+            {
+              "key": "total",
+              "type": "formula"
+            },
+            {
+              "key": "cash",
+              "type": "money"
+            },
+            {
+              "key": "credit",
+              "type": "formula"
+            },
+            {
+              "key": "seller",
+              "type": "text"
+            }
+          ]
+        },
+        {
+          "key": "customers",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "name",
+              "type": "text"
+            },
+            {
+              "key": "phone",
+              "type": "phone"
+            },
+            {
+              "key": "plate",
+              "type": "text"
+            },
+            {
+              "key": "province",
+              "type": "choice"
+            },
+            {
+              "key": "previous_debt",
+              "type": "money"
+            }
+          ]
+        },
+        {
+          "key": "credit_sales",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "date",
+              "type": "jalali-date"
+            },
+            {
+              "key": "customer",
+              "type": "lookup"
+            },
+            {
+              "key": "fuel_type",
+              "type": "choice"
+            },
+            {
+              "key": "qty",
+              "type": "number"
+            },
+            {
+              "key": "rate",
+              "type": "money"
+            },
+            {
+              "key": "total",
+              "type": "formula"
+            },
+            {
+              "key": "paid",
+              "type": "money"
+            },
+            {
+              "key": "balance",
+              "type": "formula"
+            }
+          ]
+        },
+        {
+          "key": "suppliers",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "name",
+              "type": "text"
+            },
+            {
+              "key": "phone",
+              "type": "phone"
+            },
+            {
+              "key": "province",
+              "type": "choice"
+            },
+            {
+              "key": "our_debt",
+              "type": "money"
+            }
+          ]
+        },
+        {
+          "key": "purchases",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "date",
+              "type": "jalali-date"
+            },
+            {
+              "key": "supplier",
+              "type": "lookup"
+            },
+            {
+              "key": "fuel_type",
+              "type": "choice"
+            },
+            {
+              "key": "qty",
+              "type": "number"
+            },
+            {
+              "key": "buy_rate",
+              "type": "money"
+            },
+            {
+              "key": "total",
+              "type": "formula"
+            },
+            {
+              "key": "paid",
+              "type": "money"
+            },
+            {
+              "key": "balance",
+              "type": "formula"
+            }
+          ]
+        },
+        {
+          "key": "expenses",
+          "fields": [
+            {
+              "key": "id",
+              "type": "id"
+            },
+            {
+              "key": "date",
+              "type": "jalali-date"
+            },
+            {
+              "key": "category",
+              "type": "choice"
+            },
+            {
+              "key": "description",
+              "type": "text"
+            },
+            {
+              "key": "amount",
+              "type": "money"
+            },
+            {
+              "key": "paid_to",
+              "type": "text"
+            }
+          ]
+        }
+      ],
+      "stageCount": 0,
+      "verified": true,
+      "corrections": 0,
+      "successCount": 1,
+      "failureCount": 0,
+      "appVersion": "1.0.0",
+      "firstSeenUtc": "2026-12-19T00:00:00Z",
+      "lastSeenUtc": "2026-12-19T00:00:00Z"
+    },
+    {
       "hash": "cbabe1e67be09cbee0a6bcd1b9f35f718717829a10e9d317dff676b724103d4e",
       "kind": "grocery",
       "template": "grocery",
@@ -1902,280 +2200,6 @@
       "appVersion": "1.0.0",
       "firstSeenUtc": "2026-12-19T00:00:00Z",
       "lastSeenUtc": "2026-12-19T00:00:00Z"
-    },
-    {
-      "hash": "e0a39a2f87cbc6311c272c198a363caef0fe6069e0bb83b8fd15714e447c084d",
-      "kind": "gold_shop",
-      "template": "gold_shop",
-      "language": "fa",
-      "entities": [
-        {
-          "key": "items",
-          "fields": [
-            {
-              "key": "id",
-              "type": "id"
-            },
-            {
-              "key": "name",
-              "type": "text"
-            },
-            {
-              "key": "item_type",
-              "type": "choice"
-            },
-            {
-              "key": "purity",
-              "type": "choice"
-            },
-            {
-              "key": "gross_weight",
-              "type": "number"
-            },
-            {
-              "key": "stone_weight",
-              "type": "number"
-            },
-            {
-              "key": "net_weight",
-              "type": "formula"
-            },
-            {
-              "key": "making_per_gram",
-              "type": "money"
-            },
-            {
-              "key": "status",
-              "type": "choice"
-            }
-          ]
-        },
-        {
-          "key": "customers",
-          "fields": [
-            {
-              "key": "id",
-              "type": "id"
-            },
-            {
-              "key": "name",
-              "type": "text"
-            },
-            {
-              "key": "phone",
-              "type": "phone"
-            },
-            {
-              "key": "tazkira",
-              "type": "text"
-            },
-            {
-              "key": "province",
-              "type": "choice"
-            },
-            {
-              "key": "district",
-              "type": "text"
-            },
-            {
-              "key": "previous_debt",
-              "type": "money"
-            }
-          ]
-        },
-        {
-          "key": "sales",
-          "fields": [
-            {
-              "key": "id",
-              "type": "id"
-            },
-            {
-              "key": "date",
-              "type": "jalali-date"
-            },
-            {
-              "key": "customer",
-              "type": "lookup"
-            },
-            {
-              "key": "item",
-              "type": "lookup"
-            },
-            {
-              "key": "purity",
-              "type": "choice"
-            },
-            {
-              "key": "net_weight",
-              "type": "number"
-            },
-            {
-              "key": "rate_per_gram",
-              "type": "money"
-            },
-            {
-              "key": "gold_price",
-              "type": "formula"
-            },
-            {
-              "key": "making_total",
-              "type": "money"
-            },
-            {
-              "key": "total",
-              "type": "formula"
-            },
-            {
-              "key": "paid",
-              "type": "money"
-            },
-            {
-              "key": "balance",
-              "type": "formula"
-            }
-          ]
-        },
-        {
-          "key": "purchases",
-          "fields": [
-            {
-              "key": "id",
-              "type": "id"
-            },
-            {
-              "key": "date",
-              "type": "jalali-date"
-            },
-            {
-              "key": "seller",
-              "type": "text"
-            },
-            {
-              "key": "buy_type",
-              "type": "choice"
-            },
-            {
-              "key": "purity",
-              "type": "choice"
-            },
-            {
-              "key": "weight",
-              "type": "number"
-            },
-            {
-              "key": "rate_per_gram",
-              "type": "money"
-            },
-            {
-              "key": "total",
-              "type": "formula"
-            },
-            {
-              "key": "paid",
-              "type": "money"
-            },
-            {
-              "key": "balance",
-              "type": "formula"
-            }
-          ]
-        },
-        {
-          "key": "orders",
-          "fields": [
-            {
-              "key": "id",
-              "type": "id"
-            },
-            {
-              "key": "order_date",
-              "type": "jalali-date"
-            },
-            {
-              "key": "customer",
-              "type": "lookup"
-            },
-            {
-              "key": "description",
-              "type": "text"
-            },
-            {
-              "key": "purity",
-              "type": "choice"
-            },
-            {
-              "key": "approx_weight",
-              "type": "number"
-            },
-            {
-              "key": "agreed_rate",
-              "type": "money"
-            },
-            {
-              "key": "making_total",
-              "type": "money"
-            },
-            {
-              "key": "approx_total",
-              "type": "formula"
-            },
-            {
-              "key": "advance",
-              "type": "money"
-            },
-            {
-              "key": "balance",
-              "type": "formula"
-            },
-            {
-              "key": "delivery_date",
-              "type": "jalali-date"
-            },
-            {
-              "key": "status",
-              "type": "choice"
-            }
-          ]
-        },
-        {
-          "key": "expenses",
-          "fields": [
-            {
-              "key": "id",
-              "type": "id"
-            },
-            {
-              "key": "date",
-              "type": "jalali-date"
-            },
-            {
-              "key": "category",
-              "type": "choice"
-            },
-            {
-              "key": "description",
-              "type": "text"
-            },
-            {
-              "key": "amount",
-              "type": "money"
-            },
-            {
-              "key": "paid_to",
-              "type": "text"
-            }
-          ]
-        }
-      ],
-      "stageCount": 0,
-      "verified": true,
-      "corrections": 0,
-      "successCount": 1,
-      "failureCount": 0,
-      "appVersion": "1.0.0",
-      "firstSeenUtc": "2026-12-19T00:00:00Z",
-      "lastSeenUtc": "2026-12-19T00:00:00Z"
     }
   ],
   "templateDefaults": {
@@ -2202,5 +2226,5 @@
     "shop.capacity": "300",
     "shop.language": "fa"
   },
-  "checksum": "713b637ad759ba4079064bda677468262f1b582bef6acac365e67d2d1f5f2a56"
+  "checksum": "d4e060d55e0d5575df95add13685e53c4b88bc165dd86b629de8903993957726"
 }

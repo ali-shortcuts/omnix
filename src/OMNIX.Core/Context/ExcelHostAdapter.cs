@@ -969,6 +969,12 @@ namespace OMNIX.Core.Context
                 if (string.IsNullOrWhiteSpace(formula) || !formula.TrimStart().StartsWith("=", StringComparison.Ordinal))
                     throw new OmnixException(ErrorCode.CORE_ERROR,
                         "Formula must begin with '='.", toolName, "Provide a valid Excel formula such as =SUM(A1:A10).");
+                try { OMNIX.Core.Security.OfficeWriteSafety.ValidateExcelFormula(formula); }
+                catch (ArgumentException ex)
+                {
+                    throw new OmnixException(ErrorCode.CORE_ERROR, ex.Message, toolName,
+                        "Use only sheets/cells in the active workbook; use hyperlink.add for a link.");
+                }
                 if (formula.Length > ExcelFormulaLengthLimit)
                     throw new OmnixException(ErrorCode.CORE_ERROR,
                         "Formula is too long for a bounded AI write.",

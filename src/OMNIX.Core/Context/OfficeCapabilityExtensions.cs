@@ -205,7 +205,7 @@ namespace OMNIX.Core.Context
                     var fc=(Excel.FormatCondition)r.FormatConditions.Add(Excel.XlFormatConditionType.xlCellValue,xo,CapabilityArgs.S(a,"minOrValue","0"));
                     fc.Interior.Color=CapabilityArgs.ColorOle(CapabilityArgs.S(a,"fillColor","#FFF2CC")); return true; }
                 case "conditional.formula": {
-                    var r=range(); string formula=CapabilityArgs.S(a,"formula",""); if(!formula.StartsWith("=")) throw new ArgumentException("Formula must start with =.");
+                    var r=range(); string formula=OMNIX.Core.Security.OfficeWriteSafety.ValidateExcelFormula(CapabilityArgs.S(a,"formula",""));
                     var fc=(Excel.FormatCondition)r.FormatConditions.Add(Excel.XlFormatConditionType.xlExpression,Type.Missing,formula);
                     fc.Interior.Color=CapabilityArgs.ColorOle(CapabilityArgs.S(a,"fillColor","#FFF2CC")); return true; }
                 case "table.resize": { var t=sheet().ListObjects[CapabilityArgs.S(a,"name","")]; t.Resize(sheet().Range[CapabilityArgs.S(a,"address","")]); return true; }

@@ -94,6 +94,81 @@ namespace OMNIX.Core.Tools
         }
     }
 
+    /// <summary>
+    /// Ask / Plan / Edit permission mode (competitor pattern P6, Copilot
+    /// Chat/Plan/Edit). Plan is 0 so existing settings files (no mode field)
+    /// deserialize to the safe default: preview + user approval before any
+    /// write is applied. Ask is read-only; Edit applies without the
+    /// confirmation dialog (opt-in, for trusted repeat work). The mode
+    /// supersedes the legacy ConfirmEveryWrite setting.
+    /// </summary>
+    public enum AgentMode
+    {
+        Plan = 0,
+        Ask = 1,
+        Edit = 2
+    }
+
+    /// <summary>Pure mode policy, unit-tested without Office. Enforcement:
+    /// ToolExecutor blocks writes in Ask, WorkspaceController's confirmation
+    /// handler asks in Plan and auto-applies in Edit, AiGateway drops
+    /// mutation enforcement in Ask and states the mode in the prompt.</summary>
+    public static class AgentModePolicy
+    {
+        public static AgentMode Parse(string value)
+        {
+            AgentMode mode;
+            return Enum.TryParse((value ?? "").Trim(), true, out mode) &&
+                   Enum.IsDefined(typeof(AgentMode), mode)
+                ? mode : AgentMode.Plan;
+        }
+
+        /// <summary>Ask mode: every write tool is blocked; reads (including
+        /// load_skill) still run.</summary>
+        public static bool IsWriteBlocked(AgentMode mode, string toolName)
+        {
+            return mode == AgentMode.Ask && ToolNames.IsWriteTool(toolName);
+        }
+
+        /// <summary>Plan: confirm every write. Edit: never confirm.
+        /// Ask: writes never reach confirmation (blocked earlier).</summary>
+        public static bool RequiresConfirmation(AgentMode mode, string toolName)
+        {
+            return mode == AgentMode.Plan && ToolNames.IsWriteTool(toolName);
+        }
+
+        public static string BlockedText(string toolName)
+        {
+            return "ASK MODE — nothing was changed. The user selected Ask " +
+                   "(read-only) mode, so " + toolName + " is blocked. Answer " +
+                   "with read tools and citations only, describe the change " +
+                   "you would make, and tell the user to switch to Plan or " +
+                   "Edit mode to apply it. Do not retry the write. " +
+                   "/ حالت پرسش فعال است؛ چیزی تغییر نکرد. برای اعمال تغییر، حالت را به «برنامه» یا «ویرایش» تغییر دهید.";
+        }
+
+        /// <summary>System-prompt rule naming the active mode.</summary>
+        public static string PromptRule(AgentMode mode)
+        {
+            switch (mode)
+            {
+                case AgentMode.Ask:
+                    return "MODE RULE (Ask, read-only): the user selected Ask mode. " +
+                           "Do NOT call any write tool; OMNIX blocks them. Inspect with " +
+                           "read tools, answer with exact citations, and describe the " +
+                           "change you would make in Plan/Edit mode.";
+                case AgentMode.Edit:
+                    return "MODE RULE (Edit): the user selected Edit mode, so writes " +
+                           "apply without a confirmation dialog. Still inspect first, " +
+                           "make the smallest correct change, and verify by reading back.";
+                default:
+                    return "MODE RULE (Plan): the user selected Plan mode. Every write " +
+                           "shows a preview and needs the user's approval before it is " +
+                           "applied; if the user cancels, do not retry without asking why.";
+            }
+        }
+    }
+
     /// <summary>What a gated build tool needs loaded before it may run.</summary>
     public sealed class SkillRequirement
     {

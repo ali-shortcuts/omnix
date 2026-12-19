@@ -277,7 +277,7 @@ namespace OMNIX.Core.Ui.Markdown
             if (rows.Count > 40)
             {
                 var noteRow = new TableRow();
-                var noteCell = new TableCell(new Paragraph(new Run("… " + (rows.Count - 40) + " more rows") { FontStyle = FontStyles.Italic, FontSize = 10 }))
+                var noteCell = new TableCell(new Paragraph(new Run(string.Format(Localization.Strings.T("S.Chat.MoreRows"), rows.Count - 40)) { FontStyle = FontStyles.Italic, FontSize = 10 }))
                 { Padding = new Thickness(4) };
                 noteRow.Cells.Add(noteCell);
                 bodyGroup.Rows.Add(noteRow);

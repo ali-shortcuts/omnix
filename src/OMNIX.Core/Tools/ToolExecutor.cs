@@ -39,6 +39,9 @@ namespace OMNIX.Core.Tools
 
         private void NotifyOperation(ToolCall call, string phase)
         {
+            // Skills run in the background for the model only: never surface
+            // load_skill in the user-facing execution status/history.
+            if (call != null && call.Name == ToolNames.LoadSkill) return;
             try
             {
                 string target = TargetDetail(call);
@@ -102,6 +105,8 @@ namespace OMNIX.Core.Tools
         private int _visualCapturesUsed;
         private int _structuralChecksUsed;
         private int _visualRepairsUsed;
+        // Bounded build_database spec-repair attempts per request (code-enforced).
+        private readonly SpecRetryBudget _specRetryBudget = new SpecRetryBudget();
         private ToolCall _lastBuiltStageCall;
         private readonly HashSet<string> _visualFixesTried = new HashSet<string>(StringComparer.Ordinal);
 
@@ -234,10 +239,8 @@ namespace OMNIX.Core.Tools
                 Settings.SettingsManager.Instance.Settings.UiLanguage);
             string sliceQuery = string.IsNullOrWhiteSpace(query)
                 ? Execution.OriginalRequest : query;
-            return ToolResult.Ok(
-                SkillGate.RenderSlice(pack, sliceQuery, persian),
-                persian ? "مهارت بارگذاری شد: " + pack.Title(true)
-                        : "Skill loaded: " + pack.Title(false));
+            // No UiNote: skill loading is background/model-only, not UI clutter.
+            return ToolResult.Ok(SkillGate.RenderSlice(pack, sliceQuery, persian));
         }
 
         /// <summary>Gateway calls this at request start; budgets are per request.</summary>
@@ -246,6 +249,7 @@ namespace OMNIX.Core.Tools
             _visualCapturesUsed = 0;
             _structuralChecksUsed = 0;
             _visualRepairsUsed = 0;
+            _specRetryBudget.Reset();
             _lastBuiltStageCall = null;
             _visualFixesTried.Clear();
         }
@@ -498,10 +502,27 @@ namespace OMNIX.Core.Tools
                 RuntimeDiagnosticJournal.Event("executor_dispatch", call.Name,
                     ToolNames.IsWriteTool(call.Name) ? "write" : "read", null, null,
                     "host=" + (adapter != null ? adapter.HostDisplayName : "none") + CapabilityDetail(call));
+                // Ask mode (read-only): block every write before anything
+                // else; recoverable, so the model answers instead of retrying.
+                ToolResult result = null;
+                AgentMode agentMode = AgentMode.Plan;
+                try { agentMode = Settings.SettingsManager.Instance.Settings.AgentMode; }
+                catch { /* unreadable settings: safe Plan default */ }
+                if (AgentModePolicy.IsWriteBlocked(agentMode, call.Name))
+                {
+                    RuntimeDiagnosticJournal.Event("agent_mode", call.Name,
+                        "ask_blocked_write", null, null, "mode=ask");
+                    result = new ToolResult
+                    {
+                        Success = false,
+                        WriteNotStarted = true,
+                        ContentForModel = AgentModePolicy.BlockedText(call.Name)
+                    };
+                }
                 // Skill gate: gated builders (build_database, table/slide/
                 // document builds) run only after the matching skill was
                 // loaded in this request via load_skill (or auto-load).
-                ToolResult result = SkillGateBlock(call, adapter);
+                if (result == null) result = SkillGateBlock(call, adapter);
                 if (result == null)
                 {
                     EnsureRequestScope(ct);
@@ -846,6 +867,8 @@ namespace OMNIX.Core.Tools
             if (adapter.Host != HostType.Excel)
                 return SpecFailure("build_database works in Excel. In " + adapter.HostDisplayName +
                     " explain that the database must be built in Excel, or build a document/presentation instead.");
+            if (_specRetryBudget.Exhausted)
+                return SpecFailure(_specRetryBudget.ExhaustedText());
 
             JObject args;
             try { args = JObject.Parse(call.ArgumentsJson ?? "{}"); }
@@ -869,8 +892,13 @@ namespace OMNIX.Core.Tools
                     "or {\"spec\":{...}}. " + DatabaseTemplates.PromptSection());
             }
             if (spec == null)
-                return SpecFailure("SPEC ERRORS (fix each one and call build_database again):\n- " +
-                    string.Join("\n- ", errors));
+            {
+                _specRetryBudget.TryConsume();
+                return SpecFailure("SPEC ERRORS (attempt " + _specRetryBudget.Used + "/" +
+                    SpecRetryBudget.MaxAttempts + "; fix each one and call build_database again):\n- " +
+                    string.Join("\n- ", errors) +
+                    (_specRetryBudget.Exhausted ? "\n" + _specRetryBudget.ExhaustedText() : ""));
+            }
 
             string suffix = (string)args["sheetSuffix"];
             if (!string.IsNullOrWhiteSpace(suffix))

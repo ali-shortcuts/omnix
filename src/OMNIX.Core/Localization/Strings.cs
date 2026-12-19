@@ -34,6 +34,21 @@ namespace OMNIX.Core.Localization
             return Normalize(language) == Persian;
         }
 
+        // The one selected UI language (fa OR en, never both). Set by
+        // WorkspaceController.ApplyLanguage on pane creation and on every
+        // switch, so code that asks for a string without naming a language
+        // (errors, dialogs, status lines) follows the selection instead of
+        // silently staying English in a Persian UI. Defaults to English
+        // before any pane exists; no settings/file access from here.
+        private static volatile string _currentLanguage = English;
+
+        public static string CurrentLanguage { get { return _currentLanguage; } }
+
+        public static void SetCurrentLanguage(string language)
+        {
+            _currentLanguage = Normalize(language);
+        }
+
         private static Dictionary<string, string> LoadValues(string resourceName)
         {
             var result = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -76,7 +91,7 @@ namespace OMNIX.Core.Localization
 
         public static string T(string key)
         {
-            return T(key, English);
+            return T(key, _currentLanguage);
         }
 
         public static string T(string key, string language)

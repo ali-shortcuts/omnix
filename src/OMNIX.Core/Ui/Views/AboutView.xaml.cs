@@ -29,15 +29,14 @@ namespace OMNIX.Core.Ui
                 VersionText.Text = "v" + v.ToString(3);
             }
             catch { }
-            DiagnosticsButton.Content = SettingsManager.Instance.Settings.UiLanguage == "fa" ? "گزارش تشخیص" : "Diagnostic report";
             LoadSystemCard();
+            LoadLearningStatus();
         }
 
         // System card + last errors: detected off the UI thread, short fa/en text.
         private async void LoadSystemCard()
         {
             bool fa = SettingsManager.Instance.Settings.UiLanguage == "fa";
-            SystemTitle.Text = fa ? "سیستم" : "System";
             try
             {
                 var result = await Task.Run(() =>
@@ -64,7 +63,7 @@ namespace OMNIX.Core.Ui
         private async void ExportDiagnostics(object sender, RoutedEventArgs e)
         {
             try { await OfficeUi.RunAsync(Dispatcher, ExportDiagnosticsCore); }
-            catch { DiagnosticsStatus.Text = "Report export failed."; DiagnosticsButton.IsEnabled = true; }
+            catch { DiagnosticsStatus.Text = Localization.Strings.T("S.DiagnosticsFailed"); DiagnosticsButton.IsEnabled = true; }
         }
 
         private async Task ExportDiagnosticsCore()
@@ -119,6 +118,95 @@ namespace OMNIX.Core.Ui
                 DiagnosticsStatus.Text = (fa ? "ذخیرهٔ گزارش ناموفق: " : "Report export failed: ") + ex.GetType().Name;
             }
             finally { DiagnosticsButton.IsEnabled = true; }
+        }
+
+        // --- Learning & memory (docs/LEARNING.md): explicit clicks only.
+        // Fetch is read-only HTTPS; share/export are user-reviewed. Nothing
+        // is ever uploaded silently.
+        private string Lang { get { return SettingsManager.Instance.Settings.UiLanguage; } }
+
+        private async void LoadLearningStatus()
+        {
+            try
+            {
+                string text = await Task.Run(() =>
+                {
+                    var service = OMNIX.Core.Agent.Database.LearningService.OpenDefault();
+                    return string.Format(
+                        OMNIX.Core.Localization.Strings.T("S.Learning.Status", Lang),
+                        service.RecipeCount, service.LoadCurrentPack().Version);
+                });
+                LearningStatus.Text = text;
+            }
+            catch { LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang); }
+        }
+
+        private async void UpdateKnowledge(object sender, RoutedEventArgs e)
+        {
+            LearningUpdateButton.IsEnabled = false;
+            LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Updating", Lang);
+            try
+            {
+                var result = await Task.Run(() =>
+                {
+                    string version;
+                    var status = OMNIX.Core.Agent.Database.LearningService.OpenDefault()
+                        .UpdatePack(null, out version);
+                    return new { Status = status, Version = version };
+                });
+                string key = result.Status == OMNIX.Core.Agent.Database.KnowledgeUpdateStatus.Updated
+                        ? "S.Learning.Updated"
+                    : result.Status == OMNIX.Core.Agent.Database.KnowledgeUpdateStatus.UpToDate
+                        ? "S.Learning.UpToDate"
+                    : result.Status == OMNIX.Core.Agent.Database.KnowledgeUpdateStatus.Offline
+                        ? "S.Learning.Offline" : "S.Learning.Rejected";
+                LearningStatus.Text = string.Format(
+                    OMNIX.Core.Localization.Strings.T(key, Lang), result.Version);
+            }
+            catch { LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang); }
+            finally { LearningUpdateButton.IsEnabled = true; }
+        }
+
+        private async void ShareRecipe(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                string url = await Task.Run(() =>
+                    OMNIX.Core.Agent.Database.LearningService.OpenDefault().ShareLatestRecipeUrl());
+                if (url == null)
+                {
+                    LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.NoRecipe", Lang);
+                    return;
+                }
+                // Opens a prefilled, editable GitHub issue; submitting is the user's click.
+                Open(url);
+                LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.ShareOpened", Lang);
+            }
+            catch { LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang); }
+        }
+
+        private async void ExportRecipes(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                var dialog = new Microsoft.Win32.SaveFileDialog {
+                    Filter = "OMNIX recipes (*.json)|*.json", DefaultExt = ".json", AddExtension = true,
+                    FileName = "omnix-recipes-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json"
+                };
+                if (dialog.ShowDialog() != true) return;
+                string destination = dialog.FileName;
+                int count = await Task.Run(() =>
+                {
+                    var service = OMNIX.Core.Agent.Database.LearningService.OpenDefault();
+                    File.WriteAllText(destination, service.ExportRecipesJson(),
+                        new System.Text.UTF8Encoding(false));
+                    return service.RecipeCount;
+                });
+                LearningStatus.Text = count == 0
+                    ? OMNIX.Core.Localization.Strings.T("S.Learning.NoRecipe", Lang)
+                    : OMNIX.Core.Localization.Strings.T("S.Learning.Exported", Lang);
+            }
+            catch { LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang); }
         }
 
         private static void Open(string url)

@@ -2,7 +2,7 @@
 name: excel-database
 id: excel-database
 description: Build a multi-sheet record system (database) in Excel. Use when the user asks for a database or records system for a school, clinic, shop, payroll or similar.
-version: 1.1.0
+version: 1.2.0
 host: excel
 title_en: Excel database builder
 title_fa: ساخت دیتابیس در اکسل
@@ -23,6 +23,7 @@ priority: 30
 - Drop-down fields (choice/lookup) are present on the data rows.
 - The summary sheet totals match the sample rows.
 - Sample rows are clearly labelled as examples in the reply.
+- FORBIDDEN: hand-building sheets cell by cell, typing over derived/formula columns, inventing sheet names, addresses or totals not in the tool result.
 ## Examples
 - User: «دیتابیس مکتب بساز» -> build_database {template:"school", sampleData:true}, then report sheets + citations in Persian.
 - User: "database for my clinic, name Shifa" -> build_database {template:"clinic", organization:"Shifa", sampleData:true}.

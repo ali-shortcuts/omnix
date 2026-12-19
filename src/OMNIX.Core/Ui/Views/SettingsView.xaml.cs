@@ -118,7 +118,6 @@ namespace OMNIX.Core.Ui
                 ConfirmWritesCheck.IsChecked = settings.ConfirmEveryWrite;
                 VisibleStepsCheck.IsChecked = settings.ExecutionStepDelayMs > 0;
                 TeachingModeCheck.IsChecked = settings.ExecutionTeachingMode;
-                TeachingModeCheck.Content = settings.UiLanguage == "fa" ? "حالت آموزشی" : "Teaching mode";
                 VisionCombo.SelectedIndex = (int)settings.VisionOverride;
                 LanguageCombo.SelectedIndex = settings.UiLanguage == "fa" ? 1 : 0;
                 StepDelaySlider.Value = settings.ExecutionStepDelayMs > 0 ? settings.ExecutionStepDelayMs : 350;
@@ -173,7 +172,9 @@ namespace OMNIX.Core.Ui
             if (registry == null) return;
             string ollama = registry.IsLocalAvailable("ollama") ? Localization.Strings.T("S.Settings.Available") : Localization.Strings.T("S.Settings.NotAvailable");
             string lm = registry.IsLocalAvailable("lmstudio") ? Localization.Strings.T("S.Settings.Available") : Localization.Strings.T("S.Settings.NotAvailable");
-            LocalStatusText.Text = "Ollama (11434): " + ollama + "\nLM Studio (1234): " + lm;
+            LocalStatusText.Text = Localization.BidiText.ForUi(
+                "Ollama (11434): " + ollama + "\nLM Studio (1234): " + lm,
+                Localization.Strings.IsPersian(Localization.Strings.CurrentLanguage));
         }
 
         private void UpdateProviderUi(ProviderInfo info)
@@ -197,8 +198,7 @@ namespace OMNIX.Core.Ui
             ApiKeyBox.Visibility = showKeyBox ? Visibility.Visible : Visibility.Collapsed;
             if (optionalKey)
             {
-                bool fa = SettingsManager.Instance.Settings.UiLanguage == "fa";
-                ApiKeyLabel.Text = fa ? "کلید API (اختیاری)" : "API key (optional)";
+                ApiKeyLabel.SetResourceReference(TextBlock.TextProperty, "S.Settings.ApiKeyOptional");
             }
             else
             {
@@ -359,7 +359,7 @@ namespace OMNIX.Core.Ui
                     !AllowedOfficialHosts.Any(h => string.Equals(uri.Host, h, StringComparison.OrdinalIgnoreCase)))
                 {
                     Logger.Error("ui", "Blocked non-official provider URL: " + url, null);
-                    TestResultText.Text = "Blocked an unverified provider link. No page was opened.";
+                    TestResultText.Text = Localization.Strings.T("S.Settings.BlockedLink");
                     TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.Danger");
                     return;
                 }
@@ -374,7 +374,7 @@ namespace OMNIX.Core.Ui
             catch (Exception ex)
             {
                 Logger.Error("ui", "Failed to open official provider link", ex);
-                TestResultText.Text = "Could not open the provider's official page: " + ex.Message;
+                TestResultText.Text = string.Format(Localization.Strings.T("S.Settings.OpenPageFailed"), ex.Message);
                 TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.Danger");
             }
         }
@@ -393,7 +393,7 @@ namespace OMNIX.Core.Ui
             if (info == null) return;
 
             TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
-            TestResultText.Text = "Loading models…";
+            TestResultText.Text = Localization.Strings.T("S.Settings.LoadingModels");
             SaveProviderFields();
             var operation = BeginProviderOperation(25);
             try
@@ -406,7 +406,7 @@ namespace OMNIX.Core.Ui
                 if (!ReferenceEquals(_providerOperation, operation)) return;
                 if (models == null || models.Count == 0)
                 {
-                    TestResultText.Text = "The server returned no model catalog. You can enter an exact model ID and use Test model.";
+                    TestResultText.Text = Localization.Strings.T("S.Settings.NoCatalog");
                     return;
                 }
                 string current = EffectiveModelId;
@@ -422,23 +422,23 @@ namespace OMNIX.Core.Ui
                 RefreshModelOptions(current);
                 TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.Success");
 
-                TestResultText.Text = models.Count + " models found. Verify before use.";
+                TestResultText.Text = string.Format(Localization.Strings.T("S.Settings.ModelsFound"), models.Count);
             }
             catch (OmnixException ex)
             {
                 if (ReferenceEquals(_providerOperation, operation))
-                    TestResultText.Text = ex.Message + " Enter a model ID manually.";
+                    TestResultText.Text = ex.Message + " " + Localization.Strings.T("S.Settings.EnterModelManually");
             }
             catch (OperationCanceledException)
             {
                 if (ReferenceEquals(_providerOperation, operation))
-                    TestResultText.Text = "Model discovery timed out. Your model ID was kept.";
+                    TestResultText.Text = Localization.Strings.T("S.Settings.DiscoveryTimeout");
             }
             catch (Exception ex)
             {
                 Logger.Error("ui", "LoadModels failed", ex);
                 if (ReferenceEquals(_providerOperation, operation))
-                    TestResultText.Text = "Loading models failed: " + ex.Message;
+                    TestResultText.Text = string.Format(Localization.Strings.T("S.Settings.LoadingModelsFailed"), ex.Message);
             }
             finally
             {
@@ -462,7 +462,7 @@ namespace OMNIX.Core.Ui
             SaveProviderFields();
             var operation = BeginProviderOperation(30);
             TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
-            TestResultText.Text = "Testing provider connection/authentication without a model…";
+            TestResultText.Text = Localization.Strings.T("S.Settings.TestingConnection");
             try
             {
                 var adapter = new ProviderRegistry().Get(info.Id);
@@ -483,7 +483,7 @@ namespace OMNIX.Core.Ui
             {
                 if (ReferenceEquals(_providerOperation, operation))
                 {
-                    TestResultText.Text = "Connection test cancelled or timed out. No model was tested.";
+                    TestResultText.Text = Localization.Strings.T("S.Settings.ConnectionCancelled");
                     TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.Danger");
                 }
             }
@@ -519,14 +519,14 @@ namespace OMNIX.Core.Ui
             string model = EffectiveModelId;
             if (string.IsNullOrWhiteSpace(model))
             {
-                TestResultText.Text = "Select or enter a model ID first. Test connection does not require a model; Test model does.";
+                TestResultText.Text = Localization.Strings.T("S.Settings.SelectModelFirst");
                 TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.Danger");
                 return;
             }
 
             var operation = BeginProviderOperation(35);
             TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
-            TestResultText.Text = "Testing model '" + model + "' with a tiny document-free OMNIX tool-calling probe…";
+            TestResultText.Text = string.Format(Localization.Strings.T("S.Settings.TestingModel"), model);
             try
             {
                 var credentials = gateway.Router.BuildCredentials(info.Id);
@@ -547,7 +547,7 @@ namespace OMNIX.Core.Ui
             {
                 if (ReferenceEquals(_providerOperation, operation))
                 {
-                    TestResultText.Text = "Model test cancelled or timed out.";
+                    TestResultText.Text = Localization.Strings.T("S.Settings.ModelTestCancelled");
                     TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.Danger");
                 }
             }
@@ -572,7 +572,7 @@ namespace OMNIX.Core.Ui
 
             if (_discoveredModels.Count == 0)
             {
-                TestResultText.Text = "Detect models first.";
+                TestResultText.Text = Localization.Strings.T("S.Settings.DetectFirst");
                 TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.Danger");
                 return;
             }
@@ -580,7 +580,7 @@ namespace OMNIX.Core.Ui
             var candidates = _discoveredModels.Where(id => !_modelVerification.ContainsKey(id)).Take(100).ToList();
             if (candidates.Count == 0)
             {
-                TestResultText.Text = "All detected models tested. Select a model or test it again individually.";
+                TestResultText.Text = Localization.Strings.T("S.Settings.AllModelsTested");
                 return;
             }
             SaveProviderFields();
@@ -590,7 +590,7 @@ namespace OMNIX.Core.Ui
             ModelVerificationText.Text = "";
             VerifiedModelsPanel.Children.Clear();
             TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
-            TestResultText.Text = "Testing models…";
+            TestResultText.Text = Localization.Strings.T("S.Settings.TestingModels");
 
             try
             {
@@ -617,8 +617,8 @@ namespace OMNIX.Core.Ui
 
                 int working = results.Count(x => x.Working);
                 int textOnly = results.Count(x => x.State == ModelVerificationState.TextOnly);
-                TestResultText.Text = "Verification complete: " + working + " OMNIX tool-compatible, " +
-                                      textOnly + " text-only, " + results.Count + " tested.";
+                TestResultText.Text = string.Format(Localization.Strings.T("S.Settings.VerificationComplete"),
+                                      working, textOnly, results.Count);
                 TestResultText.SetResourceReference(TextBlock.ForegroundProperty,
                     working > 0 ? "B.Success" : textOnly > 0 ? "B.ForegroundDim" : "B.Danger");
                 RefreshModelOptions(EffectiveModelId);
@@ -627,7 +627,7 @@ namespace OMNIX.Core.Ui
             {
                 if (ReferenceEquals(_providerOperation, operation))
                 {
-                    TestResultText.Text = "Stopped. Results kept.";
+                    TestResultText.Text = Localization.Strings.T("S.Settings.StoppedKept");
                     TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
                     WorkingModelsOnlyCheck.Visibility = _modelVerification.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
                     RenderVerificationSummary(_modelVerification.Count, Math.Min(100, _discoveredModels.Count));
@@ -686,7 +686,7 @@ namespace OMNIX.Core.Ui
 
             int working = ordered.Count(x => x.Working);
             int textOnly = ordered.Count(x => x.State == ModelVerificationState.TextOnly);
-            ModelVerificationText.Text = completed + "/" + total + " · tools " + working + " · text " + textOnly;
+            ModelVerificationText.Text = string.Format(Localization.Strings.T("S.Settings.VerificationSummary"), completed, total, working, textOnly);
             VerifiedModelsPanel.Children.Clear();
             foreach (var result in ordered.Where(x => WorkingModelsOnlyCheck.IsChecked != true || x.Working).Where(x => string.IsNullOrWhiteSpace(VerifiedModelSearch.Text) || x.ModelId.IndexOf(VerifiedModelSearch.Text.Trim(), StringComparison.OrdinalIgnoreCase) >= 0).Take(100))
             {
@@ -694,7 +694,7 @@ namespace OMNIX.Core.Ui
                 bool selectable = result.Working || result.State == ModelVerificationState.TextOnly;
                 var row = new StackPanel { Orientation = Orientation.Horizontal };
                 var keep = new CheckBox { VerticalAlignment = VerticalAlignment.Center, IsEnabled = selectable,
-                    ToolTip = "Keep this model", Margin = new Thickness(0, 0, 6, 0) };
+                    ToolTip = Localization.Strings.T("S.Settings.KeepModel"), Margin = new Thickness(0, 0, 6, 0) };
                 var settings = SettingsManager.Instance.Settings;
                 List<string> saved;
                 keep.IsChecked = settings.SavedModels != null &&
@@ -702,7 +702,7 @@ namespace OMNIX.Core.Ui
                 keep.Checked += (sender, args) => RememberModel(captured.ModelId, true);
                 keep.Unchecked += (sender, args) => RememberModel(captured.ModelId, false);
                 var select = new Button { Content = result.ModelId, IsEnabled = selectable,
-                    ToolTip = result.State + (result.ToolCallingVerified ? " · tools" : " · no verified tools"),
+                    ToolTip = result.State + " · " + (result.ToolCallingVerified ? Localization.Strings.T("S.Settings.OfficeTools") : Localization.Strings.T("S.Settings.NoVerifiedTools")),
                     Margin = new Thickness(0, 2, 0, 2) };
                 select.SetResourceReference(Control.ForegroundProperty, "B.Foreground");
                 select.SetResourceReference(Control.BackgroundProperty, "B.Surface");
@@ -711,7 +711,8 @@ namespace OMNIX.Core.Ui
                     RememberModel(captured.ModelId, true);
                     ModelCombo.Text = captured.ModelId;
                     ManualModelBox.Visibility = Visibility.Collapsed;
-                    TestResultText.Text = "Selected: " + captured.ModelId + (captured.Working ? " · Office tools" : " · text chat only");
+                    TestResultText.Text = string.Format(Localization.Strings.T("S.Settings.SelectedModel"), captured.ModelId)
+                        + " · " + (captured.Working ? Localization.Strings.T("S.Settings.OfficeTools") : Localization.Strings.T("S.Settings.TextChatOnly"));
                 };
                 row.Children.Add(keep);
                 row.Children.Add(select);
@@ -746,7 +747,7 @@ namespace OMNIX.Core.Ui
             var gateway = Gateway;
             if (gateway == null) return;
             ProbeButton.IsEnabled = false;
-            LocalStatusText.Text = "Probing local AI…";
+            LocalStatusText.Text = Localization.Strings.T("S.Settings.ProbingLocal");
             try { await gateway.ProbeLocalAsync(); } catch { }
             UpdateLocalStatusText();
             ProbeButton.IsEnabled = true;
@@ -761,7 +762,6 @@ namespace OMNIX.Core.Ui
             var settings = SettingsManager.Instance.Settings;
             settings.UiLanguage = lang;
             SettingsManager.Instance.Save();
-            TeachingModeCheck.Content = lang == "fa" ? "حالت آموزشی" : "Teaching mode";
             var info = ProviderCombo.SelectedItem as ProviderInfo;
             if (info != null) UpdateProviderUi(info); // optional-key label follows language
             if (_controller != null) _controller.ApplyLanguage(lang);
@@ -786,7 +786,7 @@ namespace OMNIX.Core.Ui
             return d as WorkspaceView;
         }
 
-        private void OnCancelTest(object sender, RoutedEventArgs e) { CancelProviderOperation(); TestResultText.Text = "Cancelled."; }
+        private void OnCancelTest(object sender, RoutedEventArgs e) { CancelProviderOperation(); TestResultText.Text = Localization.Strings.T("S.Settings.Cancelled"); }
 
         private void OnSave(object sender, RoutedEventArgs e)
         {
@@ -795,7 +795,7 @@ namespace OMNIX.Core.Ui
             SettingsManager.Instance.Save();
             if (!SettingsManager.Instance.LastSaveSucceeded)
             {
-                TestResultText.Text = "Could not save settings. Please try again.";
+                TestResultText.Text = Localization.Strings.T("S.Settings.SaveFailed");
                 return;
             }
             if (_controller != null) _controller.SaveSettingsFromUi();

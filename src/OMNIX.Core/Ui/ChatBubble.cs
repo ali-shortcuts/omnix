@@ -36,6 +36,7 @@ namespace OMNIX.Core.Ui
         private readonly Image _image;
         private readonly FlowDocument _doc;
         private string _rawText = "";
+        private readonly DateTime _timestampUtc;
         private DispatcherTimer _copyFeedbackTimer;
 
         public string RawText { get { return _rawText; } }
@@ -51,9 +52,27 @@ namespace OMNIX.Core.Ui
             }
         }
 
+        private string HeaderText(string lang)
+        {
+            return (IsUser ? Localization.Strings.T("S.Chat.You", lang)
+                           : Localization.Strings.T("S.Chat.Assistant", lang))
+                   + "  ·  " + _timestampUtc.ToLocalTime().ToString("HH:mm");
+        }
+
+        /// <summary>Re-label code-set text after an fa/en switch; the message
+        /// body keeps its own content direction.</summary>
+        public void RefreshLanguage()
+        {
+            string lang = UiLanguage;
+            _header.Text = HeaderText(lang);
+            if (_copyButton != null)
+                _copyButton.ToolTip = Localization.Strings.T("S.Chat.Copy", lang);
+        }
+
         public ChatBubble(ChatTurn turn)
         {
             IsUser = turn.Role == ChatRole.User;
+            _timestampUtc = turn.TimestampUtc;
             string lang = UiLanguage;
 
             System.Windows.Automation.AutomationProperties.SetAutomationId(
@@ -80,7 +99,7 @@ namespace OMNIX.Core.Ui
 
             var stack = new StackPanel();
 
-            // Header row: name + small timestamp, copy button on assistant messages.
+            // Header row: name + small timestamp, copy button on every message.
             var headerRow = new Grid { Margin = new Thickness(0, 0, 0, 2) };
             headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -95,36 +114,36 @@ namespace OMNIX.Core.Ui
             };
             System.Windows.Automation.AutomationProperties.SetAutomationId(
                 _header, IsUser ? "OMNIX.UserMessageHeader" : "OMNIX.AssistantMessageHeader");
-            _header.Text = (IsUser ? Localization.Strings.T("S.Chat.You", lang)
-                                   : Localization.Strings.T("S.Chat.Assistant", lang))
-                           + "  ·  " + turn.TimestampUtc.ToLocalTime().ToString("HH:mm");
-            _header.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
+            _header.Text = HeaderText(lang);
+            // On the purple user bubble the dim grey was ~1.3:1 (unreadable);
+            // the bubble foreground is white there (6.4:1).
+            _header.SetResourceReference(TextBlock.ForegroundProperty,
+                IsUser ? "B.BubbleUserForeground" : "B.ForegroundDim");
             Grid.SetColumn(_header, 0);
             headerRow.Children.Add(_header);
 
-            if (!IsUser)
+            _copyButton = new Button
             {
-                _copyButton = new Button
-                {
-                    Content = "⧉",
-                    FontSize = 11,
-                    Padding = new Thickness(5, 0, 5, 1),
-                    Margin = new Thickness(6, 0, 0, 0),
-                    Background = Brushes.Transparent,
-                    BorderThickness = new Thickness(1),
-                    Cursor = Cursors.Hand,
-                    FocusVisualStyle = null,
-                    ToolTip = Localization.Strings.T("S.Chat.Copy", lang),
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                _copyButton.SetResourceReference(Control.ForegroundProperty, "B.ForegroundDim");
-                _copyButton.SetResourceReference(Control.BorderBrushProperty, "B.Border");
-                System.Windows.Automation.AutomationProperties.SetAutomationId(_copyButton, "OMNIX.CopyMessageButton");
-                System.Windows.Automation.AutomationProperties.SetName(_copyButton, "Copy message");
-                _copyButton.Click += OnCopyClicked;
-                Grid.SetColumn(_copyButton, 1);
-                headerRow.Children.Add(_copyButton);
-            }
+                Content = "⧉",
+                FontSize = 11,
+                Padding = new Thickness(5, 0, 5, 1),
+                Margin = new Thickness(6, 0, 0, 0),
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(1),
+                Cursor = Cursors.Hand,
+                FocusVisualStyle = null,
+                ToolTip = Localization.Strings.T("S.Chat.Copy", lang),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _copyButton.SetResourceReference(Control.ForegroundProperty,
+                IsUser ? "B.BubbleUserForeground" : "B.ForegroundDim");
+            _copyButton.SetResourceReference(Control.BorderBrushProperty,
+                IsUser ? "B.BubbleUserForeground" : "B.Border");
+            System.Windows.Automation.AutomationProperties.SetAutomationId(_copyButton, "OMNIX.CopyMessageButton");
+            System.Windows.Automation.AutomationProperties.SetName(_copyButton, "Copy message");
+            _copyButton.Click += OnCopyClicked;
+            Grid.SetColumn(_copyButton, 1);
+            headerRow.Children.Add(_copyButton);
             stack.Children.Add(headerRow);
 
             _doc = new FlowDocument

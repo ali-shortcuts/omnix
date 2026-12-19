@@ -2,7 +2,7 @@
 name: powerpoint-deck
 id: powerpoint-deck
 description: Build or improve a PowerPoint presentation. Use when the user asks for slides, a deck, a briefing or a training presentation.
-version: 1.0.0
+version: 1.1.0
 host: powerpoint
 title_en: PowerPoint decks
 title_fa: ارائه پاورپوینت
@@ -24,6 +24,12 @@ priority: 20
 - Bullet count and length stay scannable (no paragraph walls).
 - Slide order tells the story: title, points in order, closing/next step.
 - No leftover placeholder text on any slide.
+- FORBIDDEN: paragraph walls, invented statistics, overwriting a slide the user did not name, left-to-right layout in a Persian deck.
 ## Examples
 - «ارائه آموزش فروش بساز» -> title slide + 4 point slides + closing, RTL, short bullets.
 - "Improve this slide" -> shorten title to the message, cut bullets to 5, keep the user's numbers.
+## Action / click map
+- Inspect first: go to the named slide and select exactly the shape being changed; after applying, stay on that slide and capture/read it back before reporting done.
+- Write ONLY on the named/new slide and its title/body/notes placeholders or the named shape.
+- NEVER write in: slide master/layouts, other slides, hidden slides, or speaker notes unless asked; never delete/move/duplicate a slide the user did not name.
+- Hyperlinks on shapes are https/http/mailto/#anchor only; animations/transitions only on the named slide/shape.

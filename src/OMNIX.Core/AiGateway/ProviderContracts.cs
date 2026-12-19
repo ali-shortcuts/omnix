@@ -122,12 +122,13 @@ namespace OMNIX.Core.AiGateway
                 case 422:
                     return OmnixException.Provider(Diagnostic(provider, statusCode, "request_rejected"));
                 case 402:
-                    return OmnixException.Provider(Diagnostic(provider, statusCode, "payment_required"));
+                    return OmnixException.PaymentRequired(
+                        Diagnostic(provider, statusCode, "payment_required"), UiLanguage());
                 case 429:
                     string rateLimit = Diagnostic(provider, statusCode, "rate_limit_or_quota");
                     if (retryAfterSeconds.HasValue && retryAfterSeconds.Value >= 0)
                         rateLimit += "; retry_after_seconds=" + retryAfterSeconds.Value;
-                    return OmnixException.Provider(rateLimit);
+                    return OmnixException.RateLimit(rateLimit, UiLanguage());
                 case 500:
                 case 502:
                 case 503:
@@ -136,6 +137,12 @@ namespace OMNIX.Core.AiGateway
                 default:
                     return OmnixException.Provider(Diagnostic(provider, statusCode, "provider_http_error"));
             }
+        }
+
+        private static string UiLanguage()
+        {
+            try { return Settings.SettingsManager.Instance.Settings.UiLanguage; }
+            catch { return "en"; }
         }
 
         private static string Diagnostic(string provider, int statusCode, string category)

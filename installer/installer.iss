@@ -195,10 +195,12 @@ begin
 
   Result := FileExists(ExpandConstant('{pf32}\Microsoft Office\root\Office16\' + Exe)) or
     FileExists(ExpandConstant('{pf32}\Microsoft Office\Office16\' + Exe)) or
+    FileExists(ExpandConstant('{pf32}\Microsoft Office\root\Office15\' + Exe)) or
     FileExists(ExpandConstant('{pf32}\Microsoft Office\Office15\' + Exe));
   if (not Result) and IsWin64 then
     Result := FileExists(ExpandConstant('{pf64}\Microsoft Office\root\Office16\' + Exe)) or
       FileExists(ExpandConstant('{pf64}\Microsoft Office\Office16\' + Exe)) or
+      FileExists(ExpandConstant('{pf64}\Microsoft Office\root\Office15\' + Exe)) or
       FileExists(ExpandConstant('{pf64}\Microsoft Office\Office15\' + Exe));
 end;
 

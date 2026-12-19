@@ -520,14 +520,14 @@ internal static class CorpusTests
         }
     }
 
-    // ---------- documented gaps (asserted as gaps, not as correct) ----------
+    // ---------- division / average guards (fixed; asserted as correct) ----------
 
     private static void GapTests()
     {
-        // GAP 1: spec division has no zero guard in the compiler today.
-        // {present_days}/{total_days} with total_days=0 compiles to a formula
-        // whose COUNT guard passes (both cells filled) and Excel shows
-        // #DIV/0!. FormulaCatalogue.AttendancePercent is the fix shape.
+        // Division: {present_days}/{total_days} with total_days=0 compiles
+        // with COUNT + IFERROR guards, so Excel shows blank, never #DIV/0!.
+        // The evaluator likewise refuses a non-finite expected value, so no
+        // false postcondition is emitted for the blank cell.
         List<string> errors;
         var spec = DatabaseSpecParser.Parse(
             "{\"title\":\"حاضری\",\"language\":\"fa\",\"capacity\":20,\"entities\":[{" +
@@ -543,18 +543,21 @@ internal static class CorpusTests
             var entity = spec.Entity("attendance");
             string compiled = DatabaseCompiler.FormulaFor(spec, entity,
                 entity.Field("pct"), DatabaseCompiler.DataStartRow, 24);
-            Check(!compiled.Contains("=0,"),
-                "gap documented: compiler division lacks zero guard (see docs/AFGHAN-EXAMPLES.md)",
+            Check(compiled.Contains("IFERROR(") && compiled.Contains("COUNT("),
+                "division compiled with COUNT+IFERROR guards (blank, not #DIV/0!)",
                 compiled);
             double value;
             Check(!DatabaseCompiler.TryEvaluateFormula(spec, entity,
                     entity.Field("pct"), entity.Rows[0], out value),
-                "gap documented: evaluator rejects 0/0 instead of blank");
+                "evaluator refuses 0/0 expected value (cell is blank)");
         }
-        // GAP 2: summary AVERAGE is unguarded (empty range -> #DIV/0!).
-        _eq("=AVERAGE('فروش'!$F$5:$F$204)",
+        // Average is guarded everywhere: empty range -> blank, not #DIV/0!.
+        _eq("=IF(COUNT('فروش'!$F$5:$F$204)=0,\"\",AVERAGE('فروش'!$F$5:$F$204))",
             FormulaCatalog.Average("فروش", "F", 5, 204),
-            "gap documented: FormulaCatalog.Average unguarded; use AverageGuarded");
+            "FormulaCatalog.Average is guarded");
+        _eq(FormulaCatalog.Average("فروش", "F", 5, 204),
+            FormulaCatalogue.AverageGuarded("فروش", "F", 5, 204),
+            "catalogue AverageGuarded matches FormulaCatalog.Average");
     }
 
     // ---------- verification core ----------

@@ -27,6 +27,10 @@
     <sys:String x:Key="S.Chat.UploadImage">بارگذاری فایل تصویر…</sys:String>
     <sys:String x:Key="S.Chat.AttachedImage">تصویر پیوست شد</sys:String>
     <sys:String x:Key="S.Chat.ContextSee">هوش مصنوعی می‌بیند:</sys:String>
+    <sys:String x:Key="S.Mode.Ask">پرسش</sys:String>
+    <sys:String x:Key="S.Mode.Plan">برنامه</sys:String>
+    <sys:String x:Key="S.Mode.Edit">ویرایش</sys:String>
+    <sys:String x:Key="S.Mode.Tip">پرسش: فقط پاسخ، بدون تغییر. برنامه: پیش‌نمایش و تأیید هر تغییر. ویرایش: اعمال مستقیم تغییرات.</sys:String>
     <sys:String x:Key="S.Chat.Thinking">در حال فکر کردن…</sys:String>
     <sys:String x:Key="S.Chat.Cancelled">(لغو شد)</sys:String>
     <sys:String x:Key="S.Chat.Copied">در حافظه کپی شد</sys:String>
@@ -109,6 +113,10 @@
     <sys:String x:Key="Err.TechnicalDetails">جزئیات فنی:</sys:String>
     <sys:String x:Key="Err.SuggestedFix">راه‌حل پیشنهادی:</sys:String>
     <sys:String x:Key="Err.VisionNotSupported">این ارائه‌دهنده/مدل از تحلیل تصویر پشتیبانی نمی‌کند. در تنظیمات ارائه‌دهنده‌ای با قابلیت Vision (برای نمونه Gemini) انتخاب کنید.</sys:String>
+    <sys:String x:Key="Err.PaymentRequired">اعتبار پرووایدر تمام شده است (HTTP 402).</sys:String>
+    <sys:String x:Key="Err.PaymentRequiredFix">این پرووایدر را شارژ کنید یا در تنظیمات پرووایدر رایگان دیگری (Kilo، Z.ai، Groq) انتخاب کنید.</sys:String>
+    <sys:String x:Key="Err.RateLimit">سقف استفاده پر شده است (HTTP 429) — سهمیهٔ رایگان فعلی تمام شده.</sys:String>
+    <sys:String x:Key="Err.RateLimitFix">کمی صبر کنید یا در تنظیمات پرووایدر/مدل رایگان دیگری انتخاب کنید.</sys:String>
 
     <!-- === About (exact, fixed content — spec Section 8) === -->
     <sys:String x:Key="S.About.Title">ساختهٔ آقای علی</sys:String>
@@ -118,6 +126,21 @@
     <sys:String x:Key="S.Misc.Version">نسخه</sys:String>
     <sys:String x:Key="S.Misc.Office">میزبان</sys:String>
     <sys:String x:Key="S.System">سیستم</sys:String>
+    <sys:String x:Key="S.Learning.Title">یادگیری و حافظه</sys:String>
+    <sys:String x:Key="S.Learning.Explain">دستورهای ساخت (فقط ساختار جدول‌ها — بدون نام و داده) در همین کامپیوتر ذخیره می‌شوند. هیچ‌چیز آپلود نمی‌شود مگر خودتان اشتراک بگذارید.</sys:String>
+    <sys:String x:Key="S.Learning.Status">دستورهای ذخیره‌شده: {0} · نسخهٔ دانش: {1}</sys:String>
+    <sys:String x:Key="S.Learning.Update">به‌روزرسانی دانش</sys:String>
+    <sys:String x:Key="S.Learning.Share">اشتراک‌گذاری دستور ساخت (فقط ساختار)</sys:String>
+    <sys:String x:Key="S.Learning.Export">خروجی گرفتن از دستورها</sys:String>
+    <sys:String x:Key="S.Learning.Updating">در حال بررسی دانش جدیدتر…</sys:String>
+    <sys:String x:Key="S.Learning.Updated">دانش به نسخهٔ {0} به‌روز شد.</sys:String>
+    <sys:String x:Key="S.Learning.UpToDate">دانش به‌روز است (نسخهٔ {0}).</sys:String>
+    <sys:String x:Key="S.Learning.Offline">آفلاین — از دانش داخلی استفاده می‌شود (نسخهٔ {0}).</sys:String>
+    <sys:String x:Key="S.Learning.Rejected">به‌روزرسانی رد شد (دریافت نامعتبر) — نسخهٔ {0} حفظ شد.</sys:String>
+    <sys:String x:Key="S.Learning.NoRecipe">هنوز دستور ذخیره‌شده‌ای نیست — اول یک دیتابیس بسازید.</sys:String>
+    <sys:String x:Key="S.Learning.ShareOpened">GitHub باز شد: دستور را آنجا بررسی کنید و برای اشتراک Submit بزنید. بستن زبانه یعنی هیچ‌چیز اشتراک نشده.</sys:String>
+    <sys:String x:Key="S.Learning.Exported">دستورها خروجی گرفته شدند (فقط ساختار).</sys:String>
+    <sys:String x:Key="S.Learning.Failed">عملیات یادگیری ناموفق بود.</sys:String>
     <sys:String x:Key="S.Diagnostics">گزارش تشخیص</sys:String>
     <sys:String x:Key="S.Tab.Learn">یادگیری</sys:String>
     <sys:String x:Key="S.Chat.CopyAll">کپی همه</sys:String>
@@ -167,4 +190,48 @@
     <sys:String x:Key="S.Settings.Vision.Yes">بینایی: بله</sys:String>
     <sys:String x:Key="S.Settings.Vision.No">بینایی: نه</sys:String>
     <sys:String x:Key="S.Settings.VisionHint">خودکار از فهرست مدل‌های شناخته‌شده استفاده می‌کند. اگر مدل‌تان تصویر نمی‌بیند «نه» را انتخاب کنید؛ OMNIX چیدمان را ساختاری بررسی می‌کند.</sys:String>
+
+    <!-- === Status / dialog text (selected language only) === -->
+    <sys:String x:Key="S.Settings.ApiKeyOptional">کلید API (اختیاری)</sys:String>
+    <sys:String x:Key="S.Settings.BlockedLink">پیوند تأییدنشدهٔ ارائه‌دهنده مسدود شد؛ صفحه‌ای باز نشد.</sys:String>
+    <sys:String x:Key="S.Settings.OpenPageFailed">صفحهٔ رسمی ارائه‌دهنده باز نشد: {0}</sys:String>
+    <sys:String x:Key="S.Settings.LoadingModels">در حال بارگذاری مدل‌ها…</sys:String>
+    <sys:String x:Key="S.Settings.NoCatalog">سرور فهرست مدل نداد. شناسهٔ دقیق مدل را وارد و «آزمایش مدل» را بزنید.</sys:String>
+    <sys:String x:Key="S.Settings.ModelsFound">{0} مدل یافت شد. پیش از استفاده بررسی کنید.</sys:String>
+    <sys:String x:Key="S.Settings.EnterModelManually">شناسهٔ مدل را دستی وارد کنید.</sys:String>
+    <sys:String x:Key="S.Settings.DiscoveryTimeout">یافتن مدل‌ها زمان‌بر شد؛ شناسهٔ مدل‌تان حفظ شد.</sys:String>
+    <sys:String x:Key="S.Settings.LoadingModelsFailed">بارگذاری مدل‌ها ناموفق: {0}</sys:String>
+    <sys:String x:Key="S.Settings.TestingConnection">در حال آزمایش اتصال/احراز هویت ارائه‌دهنده بدون مدل…</sys:String>
+    <sys:String x:Key="S.Settings.ConnectionCancelled">آزمایش اتصال لغو یا زمان‌بر شد؛ مدلی آزمایش نشد.</sys:String>
+    <sys:String x:Key="S.Settings.SelectModelFirst">نخست مدلی انتخاب یا شناسه‌اش را وارد کنید.</sys:String>
+    <sys:String x:Key="S.Settings.TestingModel">در حال آزمایش مدل «{0}» با یک بررسی کوچک بدون سند…</sys:String>
+    <sys:String x:Key="S.Settings.ModelTestCancelled">آزمایش مدل لغو یا زمان‌بر شد.</sys:String>
+    <sys:String x:Key="S.Settings.DetectFirst">نخست مدل‌ها را شناسایی کنید.</sys:String>
+    <sys:String x:Key="S.Settings.AllModelsTested">همهٔ مدل‌های شناسایی‌شده آزمایش شدند؛ مدلی انتخاب یا دوباره آزمایش کنید.</sys:String>
+    <sys:String x:Key="S.Settings.TestingModels">در حال آزمایش مدل‌ها…</sys:String>
+    <sys:String x:Key="S.Settings.VerificationComplete">بررسی کامل شد: {0} سازگار با ابزار، {1} فقط متن، {2} آزمایش‌شده.</sys:String>
+    <sys:String x:Key="S.Settings.StoppedKept">متوقف شد؛ نتیجه‌ها حفظ شدند.</sys:String>
+    <sys:String x:Key="S.Settings.VerificationSummary">{0}/{1} · ابزار {2} · متن {3}</sys:String>
+    <sys:String x:Key="S.Settings.KeepModel">نگه‌داشتن این مدل</sys:String>
+    <sys:String x:Key="S.Settings.NoVerifiedTools">ابزار تأییدشده ندارد</sys:String>
+    <sys:String x:Key="S.Settings.SelectedModel">انتخاب شد: {0}</sys:String>
+    <sys:String x:Key="S.Settings.OfficeTools">ابزار Office</sys:String>
+    <sys:String x:Key="S.Settings.TextChatOnly">فقط چت متنی</sys:String>
+    <sys:String x:Key="S.Settings.ProbingLocal">در حال بررسی AI محلی…</sys:String>
+    <sys:String x:Key="S.Settings.Cancelled">لغو شد.</sys:String>
+    <sys:String x:Key="S.Settings.SaveFailed">ذخیرهٔ تنظیمات ناموفق بود؛ دوباره کوشش کنید.</sys:String>
+    <sys:String x:Key="S.Chat.ImportTooLarge">فایل متنی خیلی بزرگ است؛ آن را به فایل‌های کوچک‌تر تقسیم کنید.</sys:String>
+    <sys:String x:Key="S.Chat.ImportTooLong">متن ترکیبی از 65,536 نویسه بیشتر است؛ چیزی حذف نشد.</sys:String>
+    <sys:String x:Key="S.Chat.ImportUnreadable">این فایل متنی خوانده نشد؛ از متن UTF-8 استفاده کنید.</sys:String>
+    <sys:String x:Key="S.Chat.MessageTooLong">پیام از 65,536 نویسه بیشتر است؛ پیش‌نویس‌تان حفظ شد، آن را تقسیم کنید.</sys:String>
+    <sys:String x:Key="S.Chat.CopyFailed">کپی گفتگو ناموفق بود؛ دوباره کوشش کنید.</sys:String>
+    <sys:String x:Key="S.Chat.NoCaptureView">نمای قابل‌عکس‌برداری از Office در دسترس نیست.</sys:String>
+    <sys:String x:Key="S.Chat.CaptureFailed">عکس‌برداری ناموفق بود</sys:String>
+    <sys:String x:Key="S.Chat.UploadFailed">بارگذاری ناموفق بود</sys:String>
+    <sys:String x:Key="S.Chat.MoreRows">… {0} ردیف دیگر</sys:String>
+    <sys:String x:Key="S.Privacy.Cancel">لغو</sys:String>
+    <sys:String x:Key="S.Privacy.AllowOnce">فقط این بار اجازه بده</sys:String>
+    <sys:String x:Key="S.Tools.UndoSheet">برای برگرداندن، کاربرگ تازه را حذف کنید؛ Ctrl+Z تضمین‌شده نیست.</sys:String>
+    <sys:String x:Key="S.Tools.UndoDepends">امکان برگرداندن به این عملیات Office بستگی دارد.</sys:String>
+    <sys:String x:Key="S.DiagnosticsFailed">صدور گزارش ناموفق بود.</sys:String>
 </ResourceDictionary>

@@ -99,7 +99,12 @@ namespace OMNIX.Core.AiGateway
             string lastWriteFailure = null;
             int mutationRepairTurns = 0;
             int protocolRepairTurns = 0;
-            bool mutationRequested = MutationIntentDetector.IsLikelyMutation(request.UserTurn != null ? request.UserTurn.Text : null);
+            // Ask mode is read-only: no mutation enforcement, no plan
+            // requirement, no task resume — the model answers with citations
+            // and the executor blocks any write it still attempts.
+            AgentMode agentMode = SettingsManager.Instance.Settings.AgentMode;
+            bool askMode = agentMode == AgentMode.Ask;
+            bool mutationRequested = !askMode && MutationIntentDetector.IsLikelyMutation(request.UserTurn != null ? request.UserTurn.Text : null);
             Agent.Skills.SetLog(Logger.Gateway);
             if (toolExecutor != null)
             {
@@ -107,7 +112,7 @@ namespace OMNIX.Core.AiGateway
                 toolExecutor.ResetSkillGate();
             }
             if (toolExecutor != null)
-                toolExecutor.Execution.Begin(request.UserTurn != null ? request.UserTurn.Text : "", hostAdapter is Agent.IPlanVerificationHost);
+                toolExecutor.Execution.Begin(request.UserTurn != null ? request.UserTurn.Text : "", !askMode && hostAdapter is Agent.IPlanVerificationHost);
             RuntimeDiagnosticJournal.BeginRequest(
                 hostAdapter != null ? hostAdapter.HostDisplayName : "none",
                 mutationRequested,
@@ -1140,6 +1145,7 @@ namespace OMNIX.Core.AiGateway
             sb.AppendLine("{\"tool\":\"<name>\",\"args\":{...}}");
             sb.AppendLine("```");
             sb.AppendLine("SKILL RULE (mandatory): before building a database, table, slide or document, FIRST call load_skill {domain:'<skill id or domain term>'} (e.g. afghan-business, excel-database, تانگ تیل, طلا فروشی, fuel) and follow its checklist and worked examples EXACTLY — copy their headings, formulas, design and Dari terms; do not invent. build_database, create_data_table and insert_slide are blocked until the matching skill is loaded in this request. If OMNIX already auto-loaded a skill in this prompt, follow it and re-call load_skill only if the domain changes. Simple single-cell edits need no skill.");
+            sb.AppendLine(AgentModePolicy.PromptRule(SettingsManager.Instance.Settings.AgentMode));
             sb.AppendLine("Conversation memory: search_conversation {query} searches the saved turns loaded for this document. Recent history is bounded; search earlier decisions when needed. Results are excerpts, not unlimited memory.");
             sb.AppendLine("Reference tool: search_office_reference {host:Excel|Word|PowerPoint,query,offset:0}. Returns educational names/links, not additional execution powers. Use numeric JSON values for numbers when creating tables. Complete requested steps using available tools; do not repeatedly ask for details that can reasonably be inferred. Never claim a write succeeded until its tool result confirms success, and read back changes for verification.");
             sb.AppendLine("Read-only tools: load_skill {domain}, read_selection, read_document, capture_current_view_as_image, list_office_capabilities.");
@@ -1158,7 +1164,7 @@ namespace OMNIX.Core.AiGateway
             sb.AppendLine("After build_database, layout-sensitive writes and a passed verify_execution_plan OMNIX automatically attaches a capture of the finished result when your model supports Vision: judge layout only (overlap/cut-off/misalignment/chart-table look), apply at most 2 safe format_range layout fixes (autofit/wrap/alignment), then stop and report. Without Vision you instead receive a structural layout report; state that in your final report. Structured verification is authoritative over the image.");
             sb.AppendLine("For visual inspection, request capture_current_view_as_image for the current Excel/Word/PowerPoint view/selection, capture_chart_as_image for an Excel chart, or capture_slide_as_image for a PowerPoint slide. OMNIX attaches the captured PNG to the next tool-result turn automatically when the active model supports Vision.");
             sb.AppendLine("A visual capture is bounded: analyze only what is visible in that captured image and do not claim to see other pages, sheets, cells or slides.");
-            sb.AppendLine("Write tools use OMNIX confirmation policy: routine additive table creation and formatting may run automatically; destructive or other edits require the native confirmation when configured. Do not ask for a second chat confirmation for an already requested routine build. execute_office_capability is the scalable capability layer for professional host operations; discover exact IDs/arguments with list_office_capabilities first. Host-specific convenience tools remain available:");
+            sb.AppendLine("Write tools use the Ask/Plan/Edit mode policy above: Plan previews and asks before every write, Edit applies directly, Ask blocks writes. Do not ask for a second chat confirmation beyond the mode's own preview. execute_office_capability is the scalable capability layer for professional host operations; discover exact IDs/arguments with list_office_capabilities first. Host-specific convenience tools remain available:");
             if (hostAdapter != null && hostAdapter.Host == HostType.Excel)
                 sb.AppendLine("Excel: write_to_cell {sheet,address,value} preserves JSON numbers/booleans as real Excel values and strings as literal text; insert_formula {sheet,address,formula}; highlight_range {sheet,address}; format_range {sheet,address,fontName,fontSize,bold,italic,underline,fontColor:'#RRGGBB',fillColor:'#RRGGBB',horizontalAlignment:'general|left|center|right',verticalAlignment:'top|center|bottom',numberFormat,wrapText,border:'none|thin',autofitColumns,autofitRows}. Formatting is a real bounded Object Model operation with preview/confirmation. For multi-cell construction prefer create_data_table {sheet,uniqueName:false,title:optionalText,startRow:optionalHeaderRow,headers:[text],rows:[[cell,...]]}. A title defaults the header to row 4 (first data row 5); without a title the default header is row 1. Compute formula references from startRow; never use a literal string for a formula. It creates ONE NEW styled sheet/table, auto-fits columns, and verifies written cells. Cell values may be text/number/boolean/null, or typed objects {formula:\"=D2*F2\",numberFormat:\"#,##0\"} and {date:\"2026-09-21\",numberFormat:\"yyyy-mm-dd\"}. Primitive strings always remain literal text. With uniqueName=true, an existing requested sheet is preserved and OMNIX resolves a fresh suffix such as ' (2)' before the approval preview. Limits remain 1–24 headers, 0–50 rows, <=512 cells and <=32000 argument characters. Use format_range after creation when professional presentation requires deliberate fonts, alignment, number formats, borders, wrap or AutoFit rather than a raw default. New sheets cannot be assumed undoable with Ctrl+Z; delete the new sheet to reverse. For multi-sheet systems: inspect read_document_map first, create one sheet at a time, format only the ranges that need it, then read_document_section to verify values/formulas before proceeding. This does not implement relational database transactions.");
             if (hostAdapter != null && hostAdapter.Host == HostType.Excel)

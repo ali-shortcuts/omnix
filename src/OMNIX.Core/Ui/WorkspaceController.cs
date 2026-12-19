@@ -117,12 +117,17 @@ namespace OMNIX.Core.Ui
             };
             _toolExecutor.WriteConfirmation = preview =>
             {
-                bool routine = preview.ToolName == ToolNames.CreateDataTable ||
-                    preview.ToolName == ToolNames.FormatRange || preview.ToolName == ToolNames.HighlightRange;
-                if (!SettingsManager.Instance.Settings.ConfirmEveryWrite && routine)
+                // Ask/Plan/Edit mode governs confirmation (supersedes the
+                // legacy ConfirmEveryWrite/routine-auto-apply policy):
+                // Plan previews and asks before every write, Edit applies
+                // directly, Ask never reaches here (executor blocks writes).
+                var mode = SettingsManager.Instance.Settings.AgentMode;
+                if (!AgentModePolicy.RequiresConfirmation(mode, preview.ToolName))
                 {
-                    RuntimeDiagnosticJournal.Event("write_policy", preview.ToolName, "routine_auto_apply", null, null, null);
-                    return Task.FromResult(true);
+                    RuntimeDiagnosticJournal.Event("write_policy", preview.ToolName,
+                        mode == AgentMode.Edit ? "edit_mode_auto_apply" : "ask_mode_blocked",
+                        null, null, "mode=" + mode.ToString().ToLowerInvariant());
+                    return Task.FromResult(mode == AgentMode.Edit);
                 }
                 return RunOnUiThread(() => OmnixDialogs.ConfirmWritePreview(preview));
             };
@@ -151,6 +156,7 @@ namespace OMNIX.Core.Ui
         public void ApplyLanguage(string language)
         {
             string lang = Localization.Strings.Normalize(language);
+            Localization.Strings.SetCurrentLanguage(lang);
             var dictionaries = View.Resources.MergedDictionaries;
             var stringsEn = Localization.Strings.DictionaryFor(Localization.Strings.English);
             var stringsFa = Localization.Strings.DictionaryFor(Localization.Strings.Persian);
@@ -160,7 +166,11 @@ namespace OMNIX.Core.Ui
             View.FlowDirection = Localization.Strings.IsPersian(lang)
                 ? FlowDirection.RightToLeft
                 : FlowDirection.LeftToRight;
-            if (View.Chat != null) View.Chat.RefreshQuickActions(); // chip labels follow language
+            if (View.Chat != null)
+            {
+                View.Chat.RefreshQuickActions(); // chip labels follow language
+                View.Chat.RefreshLanguage();     // code-set labels (bubble headers, pill)
+            }
         }
 
         /// <summary>Feed host/selection into the quick-action chips. Called from
@@ -568,7 +578,7 @@ namespace OMNIX.Core.Ui
             string transcript = ConversationText();
             if (string.IsNullOrEmpty(transcript)) return;
             try { Clipboard.SetText(transcript); View.Chat.SetStatus(Localization.Strings.T("S.Chat.Copied")); }
-            catch { View.Chat.ShowError("Could not copy conversation. Please try again."); }
+            catch { View.Chat.ShowError(Localization.Strings.T("S.Chat.CopyFailed")); }
         }
 
         public void CopyLastAnswer()
@@ -613,7 +623,7 @@ namespace OMNIX.Core.Ui
                 byte[] png = _adapter.CaptureCurrentViewAsImage();
                 if (png == null || png.Length == 0)
                 {
-                    View.Chat.SetStatus("No capturable Office view is available.");
+                    View.Chat.SetStatus(Localization.Strings.T("S.Chat.NoCaptureView"));
                     return;
                 }
                 ImageNormalizer.ValidatePngBytes(png, _adapter.HostDisplayName + " capture");
@@ -631,7 +641,7 @@ namespace OMNIX.Core.Ui
             catch (Exception ex)
             {
                 Logger.Error("ui", "AttachImageFromDocument failed", ex);
-                View.Chat.SetStatus("Capture failed");
+                View.Chat.SetStatus(Localization.Strings.T("S.Chat.CaptureFailed"));
             }
         }
 
@@ -665,7 +675,7 @@ namespace OMNIX.Core.Ui
             catch (Exception ex)
             {
                 Logger.Error("ui", "AttachImageFromDisk failed", ex);
-                View.Chat.SetStatus("Upload failed");
+                View.Chat.SetStatus(Localization.Strings.T("S.Chat.UploadFailed"));
             }
         }
 

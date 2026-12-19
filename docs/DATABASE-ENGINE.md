@@ -14,13 +14,15 @@ New write tool **`build_database`** (Excel only, inside the same
 preview/confirmation boundary as every write):
 
 1. The model sends either a template or a compact spec — nothing else:
-   - `{"template":"school|clinic|attendance_payroll|shop","organization":"…","sampleData":true}`
+   - `{"template":"school|clinic|attendance_payroll|shop|fuel_station|gold_shop|grocery|pharmacy|mobile_shop|restaurant","organization":"…","sampleData":true}` (Dari/transliterated names like تانگ تیل / tang_tel resolve in code)
    - `{"spec":{title, language:"fa"|"en", capacity, entities:[{key, sheet, title,
      fields:[{key,label,type,…}], rows:[{fieldKey:value}]}]}}`
 2. `DatabaseSpecParser` validates deterministically. Every error is a precise
    repair hint (unknown type, duplicate field, bad lookup target, formula
-   placeholders, lookup sample mismatch, cycles…). On error **no write
-   starts**; the model fixes the spec and retries (prompt caps at 3).
+   placeholders, lookup sample mismatch, lookup and formula cycles, bad
+   Afghan phones, forbidden Dari terms…). On error **no write starts**; the
+   model fixes the spec and retries — capped at 3 attempts per request in
+   code (`SpecRetryBudget`), not only in the prompt.
 3. `DatabaseCompiler` turns a valid spec into an ordered staged plan using
    existing tools only (`create_data_table`, `format_range`,
    `execute_office_capability` validation/fill/freeze). All cell addresses,
@@ -57,7 +59,16 @@ Embedded spec JSON in `src/OMNIX.Core/Agent/Playbooks/`:
 `db_school.json` (classes/students/teachers/attendance),
 `db_clinic.json` (patients/doctors/appointments/medicine/prescriptions),
 `db_attendance_payroll.json` (employees/attendance/payroll with Jalali months
-and net-pay formula), `db_shop.json` (products/customers/sales/expenses).
+and net-pay formula), `db_shop.json` (products/customers/sales/expenses);
+plus the code-embedded Afghan pack in `Agent/Database/AfghanTemplates.cs`:
+`fuel_station` تانگ تیل (tanks with book-stock/variance reconciliation,
+pumps, daily/credit sales), `gold_shop` طلا فروشی (عیار as a choice, never
+a formula factor; derived اجرت ساخت), `grocery` خوراکه فروشی, `pharmacy`
+دواخانه, `mobile_shop` موبایل فروشی, `restaurant` رستورانت. Intent
+detection (`AfghanIntent`, 158 Dari/transliteration/English aliases, e.g.
+بنزین فروشی → تانگ تیل) resolves the user's words before the model
+improvises; forbidden terms (بنزین فروشی، داروخانه، رستوران) are rejected
+in generated titles/labels/choices with repair hints.
 Persian labels, Jalali dates, AFN, province drop-downs, clearly marked
 sample rows. UI/content languages are **English + Persian only**.
 Reference data (`AfghanReference`, `JalaliCalendar`) is code, not model
@@ -83,8 +94,9 @@ in `build.yml`.)
 - Proven here: spec validation, compiler output, formulas, templates,
   Jalali/reference data, provider protocols (mocked), learning/anonymization,
   log redaction/rotation, environment/compatibility matrix, bidi isolation
-  (237 assertions, Linux) plus the fa/en localization gate
-  (`build/check-localization.py`, 139 keys).
+  (pure-logic suite in `tests/OMNIX.DatabaseTests`, Linux; see
+  `docs/AFGHAN-EXAMPLES.md` for the corpus counts) plus the fa/en
+  localization gate (`build/check-localization.py`).
 - **Not proven without a Windows + Office machine:** VSTO load, ribbon/pane,
   COM stage execution smoothness, validation/fill behaviour in real Excel,
   installer. See `docs/DATABASE-REAL-MACHINE-TEST.md` for the exact

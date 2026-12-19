@@ -53,6 +53,10 @@ namespace OMNIX.Core.Settings
         public string BusinessLocale { get; set; }
         public string CloudflareAccountId { get; set; }
         public bool ConfirmEveryWrite { get; set; }
+        /// <summary>Ask/Plan/Edit permission mode. Plan (0) is the default,
+        /// including for settings files written before the mode existed.
+        /// Supersedes ConfirmEveryWrite (kept for file compatibility).</summary>
+        public Tools.AgentMode AgentMode { get; set; }
         public CustomProviderConfig CustomProvider { get; set; }
         public CustomProviderConfig AgentRouter { get; set; }
         public CustomProviderConfig EndpointConfig(string id)

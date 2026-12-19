@@ -271,6 +271,20 @@ The market has converged on: sidebar chat over the open file, direct agentic edi
 
 ---
 
+## 11. Implementation status in OMNIX (audited against code, 2026-12-19)
+
+| Pattern | Status | Evidence / honest limits |
+|---|---|---|
+| P1 Preview-diff | **Done for database builds; partial generally** | `BuildPreviewDiff` exact entries rendered into the confirmation dialog (`WritePreview.Diff` + `DatabaseCompiler.PreviewText`); every other write goes through `PrepareWrite` before/after preview + confirmation. No universal structured Change Set UI yet — the dialog renders diff *text*, entries are not individually selectable. |
+| P2 Citations | **Done for database builds (Excel)** | `DatabaseCitations` (code-generated sheet/range + formula explanation) → `ToolResult.Citations` → clickable chips (`ChatBubble.SetCitations`) → `CitationNavigator.TryNavigate` selects the range. Not yet for general chat answers, Word sections, or slides. |
+| P4 Quick actions | **Done** | `Agent/QuickActions.cs` host/selection/language-aware chips wired in `ChatView`/`WorkspaceController.RefreshContextBar`; tap sends the prompt through the normal send path. Context chip = existing context bar. |
+| P5 Formula explainer | **Partial** | Deterministic `FormulaExplainer` explains compiled fields/metrics in preview-diff and citation tooltips (fa/en). Explaining an arbitrary existing cell formula is a quick-action prompt to the model, not a deterministic parser with live precedent values. |
+| P6 Ask/Plan/Edit modes | **Done (2026-12-19)** | `AgentMode`/`AgentModePolicy` (`Tools.cs`), persisted setting (Plan default, incl. old settings files), mode combo in the chat context bar (fa/en). Ask: gateway drops mutation enforcement/plan/resume, executor blocks every write recoverably. Plan: preview + approval before *every* write (supersedes legacy routine auto-apply/`ConfirmEveryWrite`). Edit: applies without the dialog. Mode stated in the system prompt. Real-Office behaviour still unproven. |
+| P3 Accept/reject per change + undo journal | **Backlog** | Needs the universal Change Set (P1) plus before-value snapshots; not cleanly feasible as a small change. Whole-change approve/cancel exists today. |
+| P8 `=OMNIX()` cell functions | **Backlog** | Needs COM automation UDF registration, recalc/caching and cost controls; volatile LLM UDFs are a known footgun (see P8 caution). Not attempted. |
+
+---
+
 ## Sources
 
 - Anthropic, Use Claude for Excel — https://claude.com/docs/office-agents/excel

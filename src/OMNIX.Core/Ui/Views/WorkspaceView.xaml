@@ -12,6 +12,10 @@
              KeyboardNavigation.TabNavigation="Cycle">
 
     <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="pack://application:,,,/OMNIX.Core;component/Ui/Resources/Controls.xaml" />
+            </ResourceDictionary.MergedDictionaries>
         <!-- Flat, narrow-width friendly button style (360px optimized, spec Section 5) -->
         <Style x:Key="OmnixButton" TargetType="Button">
             <Setter Property="Background" Value="{DynamicResource B.Surface}" />
@@ -82,6 +86,7 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        </ResourceDictionary>
     </UserControl.Resources>
 
     <Grid>
@@ -129,10 +134,10 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <ComboBox x:Name="ReferenceHost" Grid.Column="0" SelectedIndex="0" SelectionChanged="ReferenceChanged">
+                        <ComboBox x:Name="ReferenceHost" Style="{StaticResource OmnixCombo}" Grid.Column="0" SelectedIndex="0" SelectionChanged="ReferenceChanged">
                             <ComboBoxItem Content="Excel" /><ComboBoxItem Content="Word" /><ComboBoxItem Content="PowerPoint" />
                         </ComboBox>
-                        <ComboBox x:Name="ReferenceLanguage" Grid.Column="1" SelectedIndex="0"
+                        <ComboBox x:Name="ReferenceLanguage" Style="{StaticResource OmnixCombo}" Grid.Column="1" SelectedIndex="0"
                                   SelectionChanged="ReferenceChanged" Margin="6,0,0,0" MinWidth="82">
                             <ComboBoxItem Content="English" Tag="en" />
                             <ComboBoxItem Content="فارسی" Tag="fa" />

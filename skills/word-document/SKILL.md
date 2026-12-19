@@ -2,7 +2,7 @@
 name: word-document
 id: word-document
 description: Write or restructure a Word document such as a letter, report, contract or meeting notes. Use for document drafting and formatting in Word.
-version: 1.0.0
+version: 1.1.0
 host: word
 title_en: Word documents
 title_fa: اسناد ورد
@@ -24,6 +24,12 @@ priority: 20
 - RTL paragraphs align right and punctuation sits at the correct end.
 - Names, amounts and dates match the user's input exactly.
 - Document reads in order top to bottom with no duplicated or missing section.
+- FORBIDDEN: fake headings (bold enlarged body text), invented names/dates/amounts, left-aligned Persian paragraphs, silently dropping existing content.
 ## Examples
 - «یک نامه رسمی برای مکتب بنویس» -> title, date (Jalali), greeting, 2-3 short paragraphs, closing, signature placeholder.
 - Meeting notes -> heading with date, attendees, decisions list, action items with owners.
+## Action / click map
+- Inspect first: read the document map/selection and select exactly the paragraph/range being changed; reveal it before applying, then read it back after.
+- Write ONLY in the selected/named range, headings and body paragraphs the user asked for; apply real styles (Title/Heading/Normal), not fake formatting.
+- NEVER write in: headers/footers, footnotes/endnotes, comments, or tracked-change revisions unless the user named them; never accept/reject all revisions or replace text document-wide without naming that scope in the preview.
+- Fields are document-local only (PAGE, DATE, SEQ, REF); never INCLUDETEXT/LINK/DDE/macro fields or mail-merge data sources.

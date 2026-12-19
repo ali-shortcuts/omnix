@@ -84,6 +84,7 @@ namespace OMNIX.Core.Ui
         {
             _controller = controller;
             InitSpeedBox();
+            InitModeBox();
             RefreshQuickActions();
         }
 
@@ -107,6 +108,16 @@ namespace OMNIX.Core.Ui
         public void RefreshQuickActions()
         {
             RebuildQuickActions(true);
+        }
+
+        /// <summary>fa/en switch: re-label code-set text (bubble headers/copy
+        /// tooltips, earlier/jump pills). XAML DynamicResource text and the
+        /// pane FlowDirection are swapped by WorkspaceController.ApplyLanguage.</summary>
+        public void RefreshLanguage()
+        {
+            foreach (var bubble in _bubbles) bubble.RefreshLanguage();
+            UpdateEarlierButton();
+            UpdateJumpButton();
         }
 
         private void RebuildQuickActions(bool force)
@@ -177,6 +188,38 @@ namespace OMNIX.Core.Ui
                 _speedInit = false;
             }
             catch { _speedInit = false; }
+        }
+
+        // Ask/Plan/Edit mode: persisted in settings; gateway + executor +
+        // confirmation handler read it per request, so switching takes
+        // effect on the next send (and blocks writes immediately in Ask).
+        private bool _modeInit;
+        private void InitModeBox()
+        {
+            try
+            {
+                var mode = OMNIX.Core.Settings.SettingsManager.Instance.Settings.AgentMode;
+                _modeInit = true;
+                ModeBox.SelectedIndex = mode == OMNIX.Core.Tools.AgentMode.Ask ? 0
+                    : mode == OMNIX.Core.Tools.AgentMode.Edit ? 2 : 1;
+                _modeInit = false;
+            }
+            catch { _modeInit = false; }
+        }
+
+        private void OnModeChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_modeInit) return;
+            try
+            {
+                var item = ModeBox.SelectedItem as ComboBoxItem;
+                if (item == null) return;
+                var settings = OMNIX.Core.Settings.SettingsManager.Instance.Settings;
+                settings.AgentMode = OMNIX.Core.Tools.AgentModePolicy.Parse(
+                    Convert.ToString(item.Tag));
+                OMNIX.Core.Settings.SettingsManager.Instance.Save();
+            }
+            catch { }
         }
 
         private void OnSpeedChanged(object sender, SelectionChangedEventArgs e)
@@ -803,14 +846,14 @@ namespace OMNIX.Core.Ui
             try
             {
                 if (new System.IO.FileInfo(picker.FileName).Length > 262144)
-                { ShowError("Text file is too large. Split it into smaller files."); return; }
+                { ShowError(Localization.Strings.T("S.Chat.ImportTooLarge")); return; }
                 string content = System.IO.File.ReadAllText(picker.FileName, new System.Text.UTF8Encoding(false, true));
                 if (InputBox.Text.Length + content.Length > 65536)
-                { ShowError("Combined text exceeds 65,536 characters. Nothing was removed."); return; }
+                { ShowError(Localization.Strings.T("S.Chat.ImportTooLong")); return; }
                 InputBox.AppendText(content);
                 InputBox.Focus();
             }
-            catch { ShowError("Could not read this text file. Use UTF-8 text."); }
+            catch { ShowError(Localization.Strings.T("S.Chat.ImportUnreadable")); }
         }
 
         private void OnCopy(object sender, RoutedEventArgs e)
@@ -876,7 +919,7 @@ namespace OMNIX.Core.Ui
             if (string.IsNullOrWhiteSpace(text) && _pendingImage == null) return;
             if (text.Length > 64 * 1024)
             {
-                ShowError("Message exceeds 65,536 characters. Your draft has been preserved; split it into smaller messages.");
+                ShowError(Localization.Strings.T("S.Chat.MessageTooLong"));
                 return;
             }
             InputBox.Clear();

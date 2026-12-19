@@ -46,7 +46,8 @@ ID column stays too). Filters come from the native Excel Table.
 
 Wrap only long-text columns (address/note/description): wrapping names or
 amounts clips at the fixed 18pt data-row height. Persian sheets also get the
-RTL sheet view (`design.rtl`, builder hook) so column A starts at the right.
+RTL sheet view (`design.rtl`, applied by `ExcelTableBuilder.ApplyDesign` via
+`Worksheet.DisplayRightToLeft`) so column A starts at the right.
 
 ## Palette — one accent family + semantics, no rainbow
 
@@ -81,9 +82,9 @@ for English. Sizes: title 18, header/body 11, subtitle/notes 10.
 id 8 · phone 16 (`+93 7XX XXX XXX` unclipped) · date/Jalali 13 · choice 16 ·
 lookup 22 · money/formula 18 (`#,##0 افغانی` into tens of millions) ·
 number 14 · text 20, name-like 26, address/note 36. Widths travel in
-`design.columns[]`; applying them is a builder hook (one `range.column_width`
-stage per column would blow the 80-stage bound; the builder already AutoFits
-clamped 10–36 today).
+`design.columns[]` and are applied exactly by `ExcelTableBuilder.ApplyDesign`
+(after its AutoFit clamp, overriding it; one `range.column_width` stage per
+column would blow the 80-stage bound).
 
 ## Number formats
 
@@ -103,11 +104,12 @@ clamped 10–36 today).
 
 Orientation by table width (landscape when >7 columns or >110 width-units),
 fit 1 page wide × as tall as needed, repeat header row `$4:$4` on every page,
-footer `&A — صفحه &P از &N` / `&A — Page &P of &N`, gridlines off. Orientation
-is applied as a stage today; fit/repeat/footer are in `design.print` for the
-builder hook — notably the `page.fit` capability clamps `pagesTall ≥ 1`,
-which would shrink a 200-row register onto one page, so it must not be used
-until it accepts 0 = auto. No fixed print area: it would cap future rows.
+footer `&A — صفحه &P از &N` / `&A — Page &P of &N`, gridlines off, A4.
+Orientation is applied as a stage and again by the builder;
+`ExcelTableBuilder.ApplyDesign` sets fit/repeat/footer/gridlines from
+`design.print` directly (the `page.fit` capability clamps `pagesTall ≥ 1`,
+which would shrink a 200-row register onto one page, so it is not used).
+No fixed print area: it would cap future rows.
 
 ## Summary sheet ("cards")
 
@@ -167,21 +169,28 @@ bullet (`DesignSystem.Ppt.TitleFits/BulletsFit`); alignment right for Persian
 rule: if it doesn't fit, cut words or add a slide — never shrink type or let
 text run off the slide.
 
-## Hooks still needed (documented, not applied)
+## Builder consumption + hooks still needed
 
-Exact points, all outside this change's ownership (`Tools/`, `Context/`):
+`Tools/ExcelTableBuilder.ApplyDesign` now consumes `args["design"]`:
+exact column widths from `design.columns[]`, `Worksheet.DisplayRightToLeft`
+from `design.rtl`, tab colour, header/spacer row heights, body font
+(Tahoma/Calibri whitelist), and print setup (orientation, A4, fit
+1-wide × tall-auto with `FitToPagesTall = 0`, repeated header row, footer,
+gridlines off). All values are re-validated/clamped in the builder because
+`create_data_table` is also model-callable.
 
-1. `Tools/ExcelTableBuilder.Apply` — consume `args["design"]`: set column
-   widths from `design.columns[]`, row heights (title/subtitle/spacer/header/
-   data/totals/notes), split heading into title row 1 + subtitle row 2 with
-   build date appended (Jalali fa / Gregorian en), medium top border on
-   totals, notes row text, print titles/footer/fit (`FitToPagesTall = 0`).
-2. Excel view — `DisplayRightToLeft` per sheet when `design.rtl` (activate
-   sheet, set `ActiveWindow.DisplayRightToLeft`).
-3. `Context` capability `page.fit` — accept `pagesTall = 0` (auto) before
-   the compiler may emit it.
-4. Word adapter — table header shading/repeat, footer page field.
-5. Sheet protection (optional, user opt-in): lock derived + totals cells,
+Still documented, not applied:
+
+1. Split heading into title row 1 + subtitle row 2 with build date appended
+   (Jalali fa / Gregorian en); data/totals/notes row heights; medium top
+   border on totals; notes row text.
+2. `Context` capability `page.fit` — accept `pagesTall = 0` (auto) before
+   the compiler may emit it (builder sets fit directly meanwhile).
+3. Word adapter — table header shading/repeat, footer page field;
+   `DesignSystem.Word`/`Ppt` constants are not yet consumed by the Word/PPT
+   build paths (Word writer uses its own 20/14/12 scale, title centred bold,
+   fa right / en left).
+4. Sheet protection (optional, user opt-in): lock derived + totals cells,
    leave input columns unlocked; never protect with a password by default.
 
 Unproven on Windows/Office: direct header fill over the native TableStyle,

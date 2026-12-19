@@ -163,7 +163,7 @@ namespace OMNIX.Core.Agent.Database
             }
 
             for (int i = 0; i < entities.Count; i++)
-                spec.Entities.Add(ParseEntity(entities[i] as JObject, i, errors));
+                spec.Entities.Add(ParseEntity(entities[i] as JObject, i, errors, spec.IsPersian));
 
             var summary = root["summary"] as JObject;
             if (summary != null)
@@ -196,7 +196,7 @@ namespace OMNIX.Core.Agent.Database
             return errors.Count == 0 ? spec : null;
         }
 
-        private static DbEntity ParseEntity(JObject obj, int index, List<string> errors)
+        private static DbEntity ParseEntity(JObject obj, int index, List<string> errors, bool persian)
         {
             string at = "entities[" + index + "]";
             var entity = new DbEntity();
@@ -210,7 +210,7 @@ namespace OMNIX.Core.Agent.Database
                 errors.Add(at + ".fields must be an array of 1.." + MaxFields + " fields.");
             else
                 for (int i = 0; i < fields.Count; i++)
-                    entity.Fields.Add(ParseField(fields[i] as JObject, at + ".fields[" + i + "]", errors));
+                    entity.Fields.Add(ParseField(fields[i] as JObject, at + ".fields[" + i + "]", errors, persian));
 
             var rows = obj["rows"] as JArray;
             if (rows != null)
@@ -227,7 +227,7 @@ namespace OMNIX.Core.Agent.Database
             return entity;
         }
 
-        private static DbField ParseField(JObject obj, string at, List<string> errors)
+        private static DbField ParseField(JObject obj, string at, List<string> errors, bool persian)
         {
             var field = new DbField();
             if (obj == null) { errors.Add(at + " must be an object."); return field; }
@@ -242,7 +242,11 @@ namespace OMNIX.Core.Agent.Database
             if (choices != null && choices.Type == JTokenType.String && (string)choices == "provinces")
             {
                 field.ChoicesAreProvinces = true;
-                field.Choices = new List<string>(AfghanReference.ProvinceNamesFa);
+                // Province names follow the spec language: an English spec
+                // must not get a Persian drop-down (and vice versa).
+                field.Choices = new List<string>(persian
+                    ? AfghanReference.ProvinceNamesFa
+                    : AfghanReference.ProvinceNamesEn);
             }
             else if (choices is JArray)
             {
@@ -366,6 +370,22 @@ namespace OMNIX.Core.Agent.Database
                         errors.Add(fat + ": only one id field per entity.");
                     if (field.Type == "choice" && (field.Choices == null || field.Choices.Count < 2 || field.Choices.Count > 60))
                         errors.Add(fat + ": choice needs \"choices\":[\"...\",\"...\"] or \"choices\":\"provinces\".");
+                    if (field.Choices != null)
+                    {
+                        if (field.Choices.Any(c => string.IsNullOrWhiteSpace(c) || c.Length > 80))
+                            errors.Add(fat + ": every choice must be 1-80 characters, none blank.");
+                        if (field.Choices.Select(c => (c ?? "").Trim())
+                                .Distinct(StringComparer.OrdinalIgnoreCase).Count() != field.Choices.Count)
+                            errors.Add(fat + ": duplicate choice values. Fix: list each choice once.");
+                        foreach (string choice in field.Choices)
+                        {
+                            string choiceReplacement;
+                            string choiceForbidden = AfghanIntent.ForbiddenTermIn(choice, out choiceReplacement);
+                            if (choiceForbidden != null)
+                                errors.Add(fat + ": choice \"" + choice + "\" uses \"" + choiceForbidden +
+                                           "\", not the Afghan Dari term. Fix: use \"" + choiceReplacement + "\".");
+                        }
+                    }
                     if (field.Type == "lookup" && (string.IsNullOrEmpty(field.LookupEntity) || string.IsNullOrEmpty(field.LookupField)))
                         errors.Add(fat + ": lookup needs {\"lookup\":{\"entity\":\"<entity key>\",\"field\":\"<field key>\"}}.");
                     if (field.Type == "formula" && string.IsNullOrWhiteSpace(field.Formula))
@@ -424,6 +444,17 @@ namespace OMNIX.Core.Agent.Database
                     if (field.Type == "formula" && !string.IsNullOrWhiteSpace(field.Formula))
                         ValidateFormula(entity, field, fat, errors);
                 }
+                // Formula chains are fine ({total} inside {balance}); cycles
+                // are not: a={b}+1, b={a}+1 compiles to circular Excel
+                // references and every postcondition fails on Windows.
+                foreach (var field in entity.Fields.Where(f => f.Type == "formula"))
+                {
+                    var visiting = new HashSet<string>(StringComparer.Ordinal);
+                    if (FormulaCycle(entity, field.Key, visiting))
+                        errors.Add("entity '" + entity.Key + "' field '" + field.Key +
+                                   "': formula references form a cycle (" +
+                                   string.Join(" -> ", visiting) + "). Fix: compute one of them from typed inputs.");
+                }
                 ValidateRows(spec, entity, errors);
             }
 
@@ -435,6 +466,14 @@ namespace OMNIX.Core.Agent.Database
                     errors.Add("summary.sheet \"" + spec.Summary.Sheet + "\" collides with an entity sheet. Fix: rename one.");
                 foreach (var metric in spec.Summary.Metrics)
                 {
+                    foreach (string text in new[] { metric.Label, metric.Criteria })
+                    {
+                        string metricReplacement;
+                        string metricForbidden = AfghanIntent.ForbiddenTermIn(text, out metricReplacement);
+                        if (metricForbidden != null)
+                            errors.Add("summary metric \"" + metric.Label + "\": \"" + metricForbidden +
+                                       "\" is not the Afghan Dari term. Fix: use \"" + metricReplacement + "\".");
+                    }
                     var entity = spec.Entity(metric.Entity ?? "");
                     if (entity == null) { errors.Add("summary metric \"" + metric.Label + "\": unknown entity \"" + metric.Entity + "\"."); continue; }
                     if (!new[] { "count", "sum", "average", "countif", "sumif" }.Contains(metric.Aggregate))
@@ -486,6 +525,17 @@ namespace OMNIX.Core.Agent.Database
                            "Do not write Excel functions or cell addresses; code generates them.");
         }
 
+        private static bool FormulaCycle(DbEntity entity, string key, HashSet<string> visiting)
+        {
+            if (!visiting.Add(key)) return true;
+            var field = entity.Field(key);
+            if (field != null && field.Type == "formula" && !string.IsNullOrWhiteSpace(field.Formula))
+                foreach (Match match in PlaceholderRegex.Matches(field.Formula))
+                    if (FormulaCycle(entity, match.Groups[1].Value, visiting)) return true;
+            visiting.Remove(key);
+            return false;
+        }
+
         private static void ValidateRows(DatabaseSpec spec, DbEntity entity, List<string> errors)
         {
             for (int r = 0; r < entity.Rows.Count; r++)
@@ -529,6 +579,14 @@ namespace OMNIX.Core.Agent.Database
                         case "choice":
                             if (field.Choices != null && !field.Choices.Contains(value.ToString()))
                                 errors.Add(at + ": \"" + value + "\" is not one of the choices for this field.");
+                            break;
+                        case "phone":
+                            // Afghan mobile shape only (07xx / +93 7xx); the
+                            // reference validator existed but was never wired
+                            // into spec validation, so bad sample phones
+                            // reached sheets unchecked.
+                            if (value.Type != JTokenType.String || !AfghanReference.IsPhone((string)value))
+                                errors.Add(at + ": must be an Afghan mobile like \"0700 123 456\" or \"+93 700 123 456\".");
                             break;
                         case "lookup":
                             var target = spec.Entity(field.LookupEntity ?? "");
@@ -601,6 +659,42 @@ namespace OMNIX.Core.Agent.Database
             if (token == null) return fallback;
             if (token.Type != JTokenType.Integer) { errors.Add(at + " must be an integer."); return fallback; }
             return (int)token;
+        }
+    }
+
+    /// <summary>
+    /// Bounded spec-repair budget, enforced in code (not only in the prompt):
+    /// a weak model gets at most MaxAttempts build_database spec submissions
+    /// per request. Each SPEC ERRORS reply names the attempt left; when the
+    /// budget is exhausted the tool tells the model to stop and report
+    /// instead of looping. Reset per request by the tool executor.
+    /// </summary>
+    public sealed class SpecRetryBudget
+    {
+        public const int MaxAttempts = 3;
+        private int _used;
+
+        public int Used { get { return _used; } }
+        public int Remaining { get { return Math.Max(0, MaxAttempts - _used); } }
+        public bool Exhausted { get { return _used >= MaxAttempts; } }
+
+        /// <summary>Records one spec submission; false when over budget.</summary>
+        public bool TryConsume()
+        {
+            if (Exhausted) return false;
+            _used++;
+            return true;
+        }
+
+        public void Reset() { _used = 0; }
+
+        public string ExhaustedText()
+        {
+            return "SPEC RETRY BUDGET EXHAUSTED (" + MaxAttempts +
+                   " build_database attempts this request). Stop: do not call build_database again. " +
+                   "Tell the user the database was not built, quote the last spec errors, and ask them to " +
+                   "simplify the request or pick a template (school, clinic, attendance_payroll, shop, " +
+                   "fuel_station, gold_shop, grocery, pharmacy, mobile_shop, restaurant).";
         }
     }
 }

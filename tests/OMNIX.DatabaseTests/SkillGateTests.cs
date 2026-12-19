@@ -237,5 +237,55 @@ internal static class SkillGateTests
               autoText.Contains("AUTO-LOADED") && autoText.Contains("retry"),
             "skillgate: auto-load text bounded with retry instruction",
             autoText.Length.ToString());
+
+        // Every bundled pack carries an explicit forbidden list in its slice.
+        foreach (var pack in packs)
+        {
+            string rendered = SkillGate.RenderSlice(pack, pack.Id, false);
+            Check(rendered.IndexOf("FORBIDDEN", StringComparison.Ordinal) >= 0 ||
+                  rendered.IndexOf("forbidden", StringComparison.OrdinalIgnoreCase) >= 0,
+                "skillgate: " + pack.Id + " slice has forbidden list");
+            Check(rendered.Length <= SkillGate.MaxSliceChars,
+                "skillgate: " + pack.Id + " slice still within cap",
+                rendered.Length.ToString());
+        }
+
+        // --- Ask/Plan/Edit mode policy (competitor pattern P6) ---
+        Eq(AgentMode.Plan, AgentModePolicy.Parse(null),
+            "mode: missing value defaults to Plan");
+        Eq(AgentMode.Plan, AgentModePolicy.Parse("bogus"),
+            "mode: unknown value defaults to Plan");
+        Eq(AgentMode.Ask, AgentModePolicy.Parse("ask"),
+            "mode: parse ask");
+        Eq(AgentMode.Edit, AgentModePolicy.Parse("Edit"),
+            "mode: parse Edit");
+        Eq(0, (int)AgentMode.Plan,
+            "mode: Plan is 0 so old settings files default to Plan");
+        Check(AgentModePolicy.IsWriteBlocked(AgentMode.Ask, "build_database") &&
+              AgentModePolicy.IsWriteBlocked(AgentMode.Ask, "write_to_cell") &&
+              AgentModePolicy.IsWriteBlocked(AgentMode.Ask, "execute_office_capability"),
+            "mode: Ask blocks every write tool");
+        Check(!AgentModePolicy.IsWriteBlocked(AgentMode.Ask, "load_skill") &&
+              !AgentModePolicy.IsWriteBlocked(AgentMode.Ask, "read_selection"),
+            "mode: Ask still allows read tools incl. load_skill");
+        Check(!AgentModePolicy.IsWriteBlocked(AgentMode.Plan, "build_database") &&
+              !AgentModePolicy.IsWriteBlocked(AgentMode.Edit, "build_database"),
+            "mode: Plan/Edit do not block writes");
+        Check(AgentModePolicy.RequiresConfirmation(AgentMode.Plan, "create_data_table") &&
+              AgentModePolicy.RequiresConfirmation(AgentMode.Plan, "build_database") &&
+              AgentModePolicy.RequiresConfirmation(AgentMode.Plan, "format_range"),
+            "mode: Plan confirms every write incl. routine ones");
+        Check(!AgentModePolicy.RequiresConfirmation(AgentMode.Edit, "build_database") &&
+              !AgentModePolicy.RequiresConfirmation(AgentMode.Ask, "build_database") &&
+              !AgentModePolicy.RequiresConfirmation(AgentMode.Plan, "read_selection"),
+            "mode: Edit auto-applies, Ask never confirms, reads never confirm");
+        string blocked = AgentModePolicy.BlockedText("build_database");
+        Check(blocked.Contains("ASK MODE") && blocked.Contains("nothing was changed") &&
+              blocked.Contains("Do not retry"),
+            "mode: Ask block text is recoverable and explicit", blocked);
+        Check(AgentModePolicy.PromptRule(AgentMode.Ask).Contains("read-only") &&
+              AgentModePolicy.PromptRule(AgentMode.Plan).Contains("approval") &&
+              AgentModePolicy.PromptRule(AgentMode.Edit).Contains("without a confirmation"),
+            "mode: prompt rule names each mode's contract");
     }
 }

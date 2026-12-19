@@ -34,3 +34,8 @@ Follow this checklist in order; do not improvise structure, terms or numbers.
 - «دیتابیس طلا فروشی احمد» -> {"template":"gold_shop","organization":"احمد","sampleData":true}; note sample نرخ فی گرام is a نمونه placeholder to replace.
 - "khoraka shop system" -> {"template":"grocery","sampleData":true} (خوراکه فروشی, units کیلو/سیر/کارتن).
 - «بل فروش طلا: انگشتر ۵ گرام» -> lines جنس/عیار/وزن خالص (گرام)/نرخ فی گرام/اجرت ساخت/مجموع formula/پرداخت‌شده/باقی‌مانده formula; ask for the rate if not given, never invent it.
+## Action / click map
+- Database builds follow the excel-database click map: title/header/first data row at create, exact column range at format/validate/fill, header + first rows at verify.
+- Write ONLY in input (non-derived) data columns from the first data row to the capacity row; sample rows stay labelled نمونه.
+- NEVER write in: title/subtitle/spacer rows (1-3), header row (4), totals/notes rows, pale-yellow derived columns (مجموع/باقی‌مانده formulas — fix the input cell, e.g. پرداخت‌شده, instead), or reference lists (نرخ/عیار) unless the user gave the new value.
+- Never invent a نرخ/price to fill a cell; leave the input blank and ask.

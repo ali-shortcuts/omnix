@@ -43,8 +43,9 @@ Code: `src/OMNIX.Core/Agent/Database/RecipeMemory.cs`
 The app cannot push to GitHub — it has no credentials and must never ask for
 the user's. Sharing therefore works like this:
 
-1. The user explicitly chooses "share this recipe" (or exports recipes to a
-   JSON file with `ExportAnonymized()` and sends the file however they like).
+1. The user explicitly clicks **Share recipe (structure only)** or
+   **Export recipes** in the About page's "Learning & memory" card
+   (`LearningService.ShareLatestRecipeUrl()` / `ExportRecipesJson()`).
 2. OMNIX opens a **prefilled GitHub issue** in the browser
    (`RecipeMemory.GitHubIssueUrl(repo, recipe)`): title + the anonymized
    recipe JSON, fully visible and editable.
@@ -97,11 +98,15 @@ the fetched pack **only** when all of these hold
 - the version is newer than the current pack (never downgrade).
 
 Offline, fetch failure, bad JSON or checksum mismatch all keep the current
-pack untouched and surface a short error. The pack bundled inside the app
-(`KnowledgePack.BundledPack()`: the four tested Afghan templates —
-school, clinic, attendance_payroll, shop — as seed recipes plus defaults,
-version `1.0.0`, identical in content to `knowledge/knowledge-pack.json`)
-is the fallback, so learning works fully offline from first run.
+pack untouched and surface a short fa/en status in the About card. The pack
+bundled inside the app (`KnowledgePack.BundledPack()`: the ten Afghan
+templates as seed recipes plus defaults, version `1.0.0`, identical in
+content to `knowledge/knowledge-pack.json`) is the fallback, so learning
+works fully offline from first run. A successfully fetched pack is persisted
+to `%AppData%\OMNIX\memory\knowledge-pack.json` (next to the recipes) so it
+survives restart/uninstall; a corrupt/tampered saved pack falls back to the
+bundled one. Fetching happens only when the user clicks **Update knowledge**
+in About — never automatically, and nothing is uploaded.
 
 Merging (`KnowledgePack.Merge`) unions recipes by hash with counts summed;
 template defaults from the remote pack win per key only when the remote pack
@@ -109,9 +114,11 @@ is newer. Merge each fetched pack at most once (merging the same pack twice
 would double-count) — `TryUpdate` already guarantees this by only merging
 when the remote version is newer.
 
-Code: `src/OMNIX.Core/Agent/Database/KnowledgePack.cs`.
+Code: `src/OMNIX.Core/Agent/Database/KnowledgePack.cs`, wired by
+`src/OMNIX.Core/Agent/Database/LearningService.cs` + the About card
+(`Ui/Views/AboutView.xaml`).
 
-## Suggested UI text (short, fa/en)
+## UI text (short, fa/en — implemented in About, `S.Learning.*` keys)
 
 | Where | English | Persian |
 |---|---|---|

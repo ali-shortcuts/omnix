@@ -76,7 +76,8 @@ namespace OMNIX.Core.Ui
             ReferenceQuery.ToolTip = persian ? "جستجوی نام تابع یا موضوع" : "Search function name or topic";
             ReferencePreviousButton.Content = persian ? "قبلی" : "Previous";
             ReferenceNextButton.Content = persian ? "بعدی" : "Next";
-            TabLearn.Content = persian ? "راهنما" : "Learn";
+            // Tab label stays on the selected UI language (DynamicResource
+            // S.Tab.Learn); only the reference content follows this picker.
 
             ReferenceText.Text = Reference.OfficeReference.Search(
                 host != null ? host.Content.ToString() : "Excel",

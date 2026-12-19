@@ -86,7 +86,7 @@ namespace OMNIX.Core.Diagnostics
                 using (var key = hive.OpenSubKey(
                     @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + exe))
                 {
-                    if (key != null && key.GetValue(null) is string path && path.Length > 0)
+                    if (key != null && key.GetValue(null) is string path && path.Length > 0 && File.Exists(path.Trim('"')))
                         return true;
                 }
             }
@@ -118,10 +118,13 @@ namespace OMNIX.Core.Diagnostics
                     info.DotNet48OrLater = release >= 528040;
             }
             // VSTO runtime: registry key or the runtime folder.
-            using (var key = Registry.LocalMachine.OpenSubKey(
-                @"SOFTWARE\Microsoft\VSTO Runtime Setup\v4R"))
+            foreach (string vstoKey in new[] { @"SOFTWARE\Microsoft\VSTO Runtime Setup\v4R",
+                                               @"SOFTWARE\Microsoft\VSTO Runtime Setup\v4" })
             {
-                info.VstoRuntimePresent = key != null;
+                using (var key = Registry.LocalMachine.OpenSubKey(vstoKey))
+                {
+                    if (key != null) { info.VstoRuntimePresent = true; break; }
+                }
             }
             if (!info.VstoRuntimePresent)
             {
@@ -147,7 +150,8 @@ namespace OMNIX.Core.Diagnostics
                             using (var addin = addins.OpenSubKey(name))
                             {
                                 object value = addin == null ? null : addin.GetValue("LoadBehavior");
-                                info.AddinLoadBehavior[host] = value is int ? (int)value : -1;
+                                if (!info.AddinLoadBehavior.ContainsKey(host))
+                                    info.AddinLoadBehavior[host] = value is int ? (int)value : -1;
                             }
                         }
                     }

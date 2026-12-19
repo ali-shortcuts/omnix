@@ -23,6 +23,7 @@
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\DatabaseTemplates.cs" Link="Database\DatabaseTemplates.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\RecipeMemory.cs" Link="Database\RecipeMemory.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\KnowledgePack.cs" Link="Database\KnowledgePack.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\LearningService.cs" Link="Database\LearningService.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\LogRedactor.cs" Link="Logging\LogRedactor.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Diagnostics\EnvironmentInfo.cs" Link="Diagnostics\EnvironmentInfo.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Localization\BidiText.cs" Link="Localization\BidiText.cs" />
@@ -41,6 +42,7 @@
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_attendance_payroll.json" LogicalName="OMNIX.Agent.db_attendance_payroll.json" />
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_shop.json" LogicalName="OMNIX.Agent.db_shop.json" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\VisualLoop.cs" Link="Tools\VisualLoop.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Security\OfficeWriteSafety.cs" Link="Security\OfficeWriteSafety.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\Tools.cs" Link="Tools\Tools.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\SkillsPack.cs" Link="Agent\SkillsPack.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\SkillsSelector.cs" Link="Agent\SkillsSelector.cs" />

@@ -29,6 +29,10 @@
     <sys:String x:Key="S.Chat.UploadImage">Upload image file…</sys:String>
     <sys:String x:Key="S.Chat.AttachedImage">Image attached</sys:String>
     <sys:String x:Key="S.Chat.ContextSee">AI sees:</sys:String>
+    <sys:String x:Key="S.Mode.Ask">Ask</sys:String>
+    <sys:String x:Key="S.Mode.Plan">Plan</sys:String>
+    <sys:String x:Key="S.Mode.Edit">Edit</sys:String>
+    <sys:String x:Key="S.Mode.Tip">Ask: answers only, no changes. Plan: preview and approve each change. Edit: apply changes directly.</sys:String>
     <sys:String x:Key="S.Chat.Thinking">Thinking…</sys:String>
     <sys:String x:Key="S.Chat.Cancelled">(cancelled)</sys:String>
     <sys:String x:Key="S.Chat.Copied">Copied to clipboard</sys:String>
@@ -111,6 +115,10 @@
     <sys:String x:Key="Err.TechnicalDetails">Technical details:</sys:String>
     <sys:String x:Key="Err.SuggestedFix">Suggested fix:</sys:String>
     <sys:String x:Key="Err.VisionNotSupported">This provider/model does not support image analysis. Choose a Vision-capable provider (for example Gemini) in Settings.</sys:String>
+    <sys:String x:Key="Err.PaymentRequired">Provider credit is empty (HTTP 402).</sys:String>
+    <sys:String x:Key="Err.PaymentRequiredFix">Top up this provider, or pick a free provider (Kilo, Z.ai, Groq) in Settings.</sys:String>
+    <sys:String x:Key="Err.RateLimit">Rate limit reached (HTTP 429) — the free quota for now is used up.</sys:String>
+    <sys:String x:Key="Err.RateLimitFix">Wait a little, or switch to another free provider/model in Settings.</sys:String>
 
     <!-- === About (exact, fixed content — spec Section 8) === -->
     <sys:String x:Key="S.About.Title">Powered by Mr Ali</sys:String>
@@ -120,6 +128,21 @@
     <sys:String x:Key="S.Misc.Version">Version</sys:String>
     <sys:String x:Key="S.Misc.Office">Host</sys:String>
     <sys:String x:Key="S.System">System</sys:String>
+    <sys:String x:Key="S.Learning.Title">Learning &amp; memory</sys:String>
+    <sys:String x:Key="S.Learning.Explain">Build recipes (table structure only — no names or data) are saved on this PC. Nothing is uploaded unless you share it yourself.</sys:String>
+    <sys:String x:Key="S.Learning.Status">Saved recipes: {0} · Knowledge version: {1}</sys:String>
+    <sys:String x:Key="S.Learning.Update">Update knowledge</sys:String>
+    <sys:String x:Key="S.Learning.Share">Share recipe (structure only)</sys:String>
+    <sys:String x:Key="S.Learning.Export">Export recipes</sys:String>
+    <sys:String x:Key="S.Learning.Updating">Checking for newer knowledge…</sys:String>
+    <sys:String x:Key="S.Learning.Updated">Knowledge updated to version {0}.</sys:String>
+    <sys:String x:Key="S.Learning.UpToDate">Knowledge is up to date (version {0}).</sys:String>
+    <sys:String x:Key="S.Learning.Offline">Offline — using built-in knowledge (version {0}).</sys:String>
+    <sys:String x:Key="S.Learning.Rejected">Update rejected (invalid download) — keeping version {0}.</sys:String>
+    <sys:String x:Key="S.Learning.NoRecipe">No saved recipe yet — build a database first.</sys:String>
+    <sys:String x:Key="S.Learning.ShareOpened">GitHub opened: review the recipe there and press Submit to share. Closing the tab shares nothing.</sys:String>
+    <sys:String x:Key="S.Learning.Exported">Recipes exported (structure only).</sys:String>
+    <sys:String x:Key="S.Learning.Failed">Learning action failed.</sys:String>
     <sys:String x:Key="S.Diagnostics">Diagnostic report</sys:String>
     <sys:String x:Key="S.Chat.CopyAll">Copy all</sys:String>
     <sys:String x:Key="S.Chat.MessageCards">Message cards</sys:String>
@@ -167,4 +190,48 @@
     <sys:String x:Key="S.Settings.Vision.Yes">Vision: yes</sys:String>
     <sys:String x:Key="S.Settings.Vision.No">Vision: no</sys:String>
     <sys:String x:Key="S.Settings.VisionHint">Auto uses the known-model list. Choose No if your model cannot see images; OMNIX then checks layout structurally.</sys:String>
+
+    <!-- === Status / dialog text (selected language only) === -->
+    <sys:String x:Key="S.Settings.ApiKeyOptional">API key (optional)</sys:String>
+    <sys:String x:Key="S.Settings.BlockedLink">Blocked an unverified provider link. No page was opened.</sys:String>
+    <sys:String x:Key="S.Settings.OpenPageFailed">Could not open the provider's official page: {0}</sys:String>
+    <sys:String x:Key="S.Settings.LoadingModels">Loading models…</sys:String>
+    <sys:String x:Key="S.Settings.NoCatalog">The server returned no model catalog. Enter an exact model ID and use Test model.</sys:String>
+    <sys:String x:Key="S.Settings.ModelsFound">{0} models found. Verify before use.</sys:String>
+    <sys:String x:Key="S.Settings.EnterModelManually">Enter a model ID manually.</sys:String>
+    <sys:String x:Key="S.Settings.DiscoveryTimeout">Model discovery timed out. Your model ID was kept.</sys:String>
+    <sys:String x:Key="S.Settings.LoadingModelsFailed">Loading models failed: {0}</sys:String>
+    <sys:String x:Key="S.Settings.TestingConnection">Testing provider connection/authentication without a model…</sys:String>
+    <sys:String x:Key="S.Settings.ConnectionCancelled">Connection test cancelled or timed out. No model was tested.</sys:String>
+    <sys:String x:Key="S.Settings.SelectModelFirst">Select or enter a model ID first.</sys:String>
+    <sys:String x:Key="S.Settings.TestingModel">Testing model '{0}' with a tiny document-free probe…</sys:String>
+    <sys:String x:Key="S.Settings.ModelTestCancelled">Model test cancelled or timed out.</sys:String>
+    <sys:String x:Key="S.Settings.DetectFirst">Detect models first.</sys:String>
+    <sys:String x:Key="S.Settings.AllModelsTested">All detected models tested. Select a model or test it again.</sys:String>
+    <sys:String x:Key="S.Settings.TestingModels">Testing models…</sys:String>
+    <sys:String x:Key="S.Settings.VerificationComplete">Verification complete: {0} tool-compatible, {1} text-only, {2} tested.</sys:String>
+    <sys:String x:Key="S.Settings.StoppedKept">Stopped. Results kept.</sys:String>
+    <sys:String x:Key="S.Settings.VerificationSummary">{0}/{1} · tools {2} · text {3}</sys:String>
+    <sys:String x:Key="S.Settings.KeepModel">Keep this model</sys:String>
+    <sys:String x:Key="S.Settings.NoVerifiedTools">no verified tools</sys:String>
+    <sys:String x:Key="S.Settings.SelectedModel">Selected: {0}</sys:String>
+    <sys:String x:Key="S.Settings.OfficeTools">Office tools</sys:String>
+    <sys:String x:Key="S.Settings.TextChatOnly">text chat only</sys:String>
+    <sys:String x:Key="S.Settings.ProbingLocal">Probing local AI…</sys:String>
+    <sys:String x:Key="S.Settings.Cancelled">Cancelled.</sys:String>
+    <sys:String x:Key="S.Settings.SaveFailed">Could not save settings. Please try again.</sys:String>
+    <sys:String x:Key="S.Chat.ImportTooLarge">Text file is too large. Split it into smaller files.</sys:String>
+    <sys:String x:Key="S.Chat.ImportTooLong">Combined text exceeds 65,536 characters. Nothing was removed.</sys:String>
+    <sys:String x:Key="S.Chat.ImportUnreadable">Could not read this text file. Use UTF-8 text.</sys:String>
+    <sys:String x:Key="S.Chat.MessageTooLong">Message exceeds 65,536 characters. Your draft is preserved; split it.</sys:String>
+    <sys:String x:Key="S.Chat.CopyFailed">Could not copy conversation. Please try again.</sys:String>
+    <sys:String x:Key="S.Chat.NoCaptureView">No capturable Office view is available.</sys:String>
+    <sys:String x:Key="S.Chat.CaptureFailed">Capture failed</sys:String>
+    <sys:String x:Key="S.Chat.UploadFailed">Upload failed</sys:String>
+    <sys:String x:Key="S.Chat.MoreRows">… {0} more rows</sys:String>
+    <sys:String x:Key="S.Privacy.Cancel">Cancel</sys:String>
+    <sys:String x:Key="S.Privacy.AllowOnce">Allow once</sys:String>
+    <sys:String x:Key="S.Tools.UndoSheet">To reverse this, delete the new worksheet. Ctrl+Z is not guaranteed.</sys:String>
+    <sys:String x:Key="S.Tools.UndoDepends">Undo availability depends on this Office operation.</sys:String>
+    <sys:String x:Key="S.DiagnosticsFailed">Report export failed.</sys:String>
 </ResourceDictionary>

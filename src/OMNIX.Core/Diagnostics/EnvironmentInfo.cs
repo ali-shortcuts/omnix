@@ -89,7 +89,7 @@ namespace OMNIX.Core.Diagnostics
 
         public bool IsReady
         {
-            get { return DotNet48OrLater && VstoRuntimePresent && OfficeMajor >= 14 && SelfCheckHints(false).Count == 0; }
+            get { return DotNet48OrLater && VstoRuntimePresent && OfficeMajor >= OfficeCompatibility.MinimumSupportedMajor && SelfCheckHints(false).Count == 0; }
         }
 
         /// <summary>Short fix hints when registration/load looks broken; empty = healthy.</summary>
@@ -110,7 +110,7 @@ namespace OMNIX.Core.Diagnostics
             if (!VstoRuntimePresent)
                 hints.Add(fa ? "VSTO Runtime نصب نیست؛ نصاب OMNIX را دوباره اجرا کنید."
                              : "VSTO Runtime missing; re-run the OMNIX installer.");
-            if (OfficeMajor > 0 && OfficeMajor < 14)
+            if (OfficeMajor > 0 && OfficeMajor < OfficeCompatibility.MinimumSupportedMajor)
                 hints.Add(fa ? "این نسخهٔ Office قدیمی است؛ Office 2013 یا جدیدتر لازم است."
                              : "This Office is too old; Office 2013 or newer is required.");
             return hints;
@@ -134,8 +134,8 @@ namespace OMNIX.Core.Diagnostics
                 { "IF", 12 }, { "IFERROR", 12 }, { "INDEX", 12 }, { "MATCH", 12 },
                 { "VLOOKUP", 12 }, { "MAX", 12 }, { "MIN", 12 }, { "ROUND", 12 },
                 { "TEXT", 12 }, { "TODAY", 12 }, { "ROW", 12 }, { "COLUMN", 12 }, { "IFNA", 15 },
-                { "TEXTJOIN", 16 }, { "IFS", 16 }, { "SWITCH", 16 },
-                { "XLOOKUP", 16 }, { "FILTER", 16 }, { "SORT", 16 }, { "UNIQUE", 16 },
+                { "TEXTJOIN", 17 }, { "IFS", 17 }, { "SWITCH", 17 },
+                { "XLOOKUP", 17 }, { "FILTER", 17 }, { "SORT", 17 }, { "UNIQUE", 17 },
             };
 
         public static bool FunctionAvailable(string functionName, int officeMajor)

@@ -36,6 +36,8 @@ namespace OMNIX.Core.Tools
             }
 
             ValidateSheetName((string)plan["sheet"]);
+            if (plan["design"] != null && !(plan["design"] is JObject))
+                throw new ArgumentException("design must be an object when present.");
             if (plan["title"] != null && (plan["title"].Type != JTokenType.String || ((string)plan["title"]).Length > 200))
                 throw new ArgumentException("title must be text of at most 200 characters.");
             int firstRow = HeaderRow(plan);
@@ -125,6 +127,7 @@ namespace OMNIX.Core.Tools
                     throw new ArgumentException("Formula cells must begin with '='.");
                 if (formula.Length > MaxFormulaChars)
                     throw new ArgumentException("Formula exceeds the Excel formula safety limit.");
+                OMNIX.Core.Security.OfficeWriteSafety.ValidateExcelFormula(formula);
             }
             else
             {
@@ -214,7 +217,10 @@ namespace OMNIX.Core.Tools
                 Before = "All existing worksheets remain unchanged. A new sheet will be added.",
                 After = "Sheet '" + resolved + "'; header row " + HeaderRow(plan) + "; title: " + ((string)plan["title"] ?? "none") + "; " + headers.Count + " columns, " + rows.Count +
                         " data rows, " + formulas + " real Excel formulas, " + dates +
-                        " typed dates. A styled table and fitted columns will be created.",
+                        " typed dates. A styled table and fitted columns will be created." +
+                        (plan["design"] is JObject
+                            ? " The embedded design (column widths, sheet direction, tab colour, print setup) will be applied."
+                            : ""),
                 ArgumentsJson = plan.ToString(Formatting.None)
             };
         }
@@ -292,6 +298,7 @@ namespace OMNIX.Core.Tools
                     else if (Convert.ToDouble(column.ColumnWidth) < 10d) column.ColumnWidth = 10d;
                 }
                 ((Excel.Range)created.Cells[headerRow, 1]).Resize[1, headers.Count].EntireRow.AutoFit();
+                ApplyDesign(created, plan, headerRow, headers.Count, area);
 
                 if(rows.Count>0)
                 {
@@ -362,5 +369,124 @@ namespace OMNIX.Core.Tools
             }
         }
 
+
+        /// <summary>
+        /// Consume the deterministic design object the database compiler embeds
+        /// as plan["design"] (DesignSystem.SheetDesign): exact column widths
+        /// (overriding AutoFit), RTL sheet view for Persian, tab colour, header/
+        /// spacer row heights, body font, and print setup (orientation, A4,
+        /// fit-to-width with tall=auto, repeated header row, footer, gridlines
+        /// off). Every value is re-validated/clamped here because create_data_table
+        /// is also model-callable: a supplied design can only ever produce these
+        /// bounded cosmetic settings on the new sheet. Finishing stages still
+        /// apply/verify header, title, totals, banding and tab colour.
+        /// </summary>
+        private static void ApplyDesign(Excel.Worksheet sheet, JObject plan,
+            int headerRow, int columnCount, Excel.Range area)
+        {
+            var design = plan["design"] as JObject;
+            if (design == null) return;
+
+            var columns = design["columns"] as JArray;
+            if (columns != null)
+            {
+                int count = Math.Min(columns.Count, columnCount);
+                for (int c = 0; c < count; c++)
+                {
+                    var column = columns[c] as JObject;
+                    double width;
+                    if (column == null || !TryNumber(column["width"], out width)) continue;
+                    ((Excel.Range)sheet.Columns[c + 1]).ColumnWidth =
+                        Math.Max(4d, Math.Min(60d, width));
+                }
+            }
+
+            if (design["rtl"] != null && design["rtl"].Type == JTokenType.Boolean)
+                sheet.DisplayRightToLeft = (bool)design["rtl"];
+
+            int tabColor;
+            if (TryOleColor((string)design["tabColor"], out tabColor))
+                sheet.Tab.Color = tabColor;
+
+            string font = (string)design["font"];
+            if (font == "Tahoma" || font == "Calibri")
+                area.Font.Name = font;
+
+            double rowHeight;
+            var header = design["header"] as JObject;
+            if (header != null && TryNumber(header["rowHeight"], out rowHeight))
+                ((Excel.Range)sheet.Rows[headerRow]).RowHeight =
+                    Math.Max(15d, Math.Min(60d, rowHeight));
+            int spacerRow;
+            if (TryInt(design["spacerRow"], out spacerRow) &&
+                spacerRow >= 1 && spacerRow < headerRow &&
+                TryNumber(design["spacerRowHeight"], out rowHeight))
+                ((Excel.Range)sheet.Rows[spacerRow]).RowHeight =
+                    Math.Max(4d, Math.Min(30d, rowHeight));
+
+            var print = design["print"] as JObject;
+            if (print == null) return;
+            var setup = sheet.PageSetup;
+            string orientation = (string)print["orientation"];
+            if (orientation == "landscape" || orientation == "portrait")
+                setup.Orientation = orientation == "landscape"
+                    ? Excel.XlPageOrientation.xlLandscape
+                    : Excel.XlPageOrientation.xlPortrait;
+            setup.PaperSize = Excel.XlPaperSize.xlPaperA4;
+            int fitWide, fitTall;
+            if (TryInt(print["fitToPagesWide"], out fitWide) &&
+                TryInt(print["fitToPagesTall"], out fitTall) &&
+                fitWide >= 0 && fitWide <= 10 && fitTall >= 0 && fitTall <= 100)
+            {
+                // Tall = 0 means "as many pages tall as needed" in Excel; the
+                // page.fit capability clamps tall >= 1, which would shrink a
+                // long register onto one page, so fit is set here directly.
+                setup.FitToPage = true;
+                setup.FitToPagesWide = fitWide;
+                setup.FitToPagesTall = fitTall;
+            }
+            string repeatRows = (string)print["repeatRows"];
+            if (repeatRows != null &&
+                System.Text.RegularExpressions.Regex.IsMatch(repeatRows, @"^\$[1-9][0-9]{0,3}:\$[1-9][0-9]{0,3}$"))
+                setup.PrintTitleRows = repeatRows;
+            string footer = (string)print["footer"];
+            if (!string.IsNullOrEmpty(footer) && footer.Length <= 100 &&
+                !footer.Any(char.IsControl))
+                setup.CenterFooter = footer;
+            if (print["gridlines"] != null && print["gridlines"].Type == JTokenType.Boolean)
+                setup.PrintGridlines = (bool)print["gridlines"];
+        }
+
+        private static bool TryNumber(JToken token, out double value)
+        {
+            value = 0;
+            if (token == null || (token.Type != JTokenType.Integer &&
+                                  token.Type != JTokenType.Float)) return false;
+            value = Convert.ToDouble(token, CultureInfo.InvariantCulture);
+            return !double.IsNaN(value) && !double.IsInfinity(value);
+        }
+
+        private static bool TryInt(JToken token, out int value)
+        {
+            value = 0;
+            if (token == null || token.Type != JTokenType.Integer) return false;
+            long raw = (long)token;
+            if (raw < int.MinValue || raw > int.MaxValue) return false;
+            value = (int)raw;
+            return true;
+        }
+
+        private static bool TryOleColor(string hex, out int ole)
+        {
+            ole = 0;
+            if (hex == null || hex.Length != 7 || hex[0] != '#') return false;
+            int rgb;
+            if (!int.TryParse(hex.Substring(1),
+                    System.Globalization.NumberStyles.HexNumber,
+                    CultureInfo.InvariantCulture, out rgb)) return false;
+            // Excel OLE colour is BGR, not RGB.
+            ole = ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF);
+            return true;
+        }
     }
 }

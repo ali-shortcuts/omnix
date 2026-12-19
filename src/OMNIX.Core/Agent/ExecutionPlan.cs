@@ -120,8 +120,11 @@ namespace OMNIX.Core.Agent
         {
             if (HasStartedOrApplied)
                 throw new ArgumentException("A previous plan already started executing; finish or verify it before a compiled build.");
-            if (steps == null || steps.Count < 1 || steps.Count > 80)
-                throw new ArgumentException("Compiled plan requires 1-80 steps.");
+            // Bound mirrors DatabaseCompiler.MaxCompiledStages. It was 80,
+            // which silently rejected 5 of the 10 shipped Afghan templates
+            // (83-113 base stages) before any write started.
+            if (steps == null || steps.Count < 1 || steps.Count > 160)
+                throw new ArgumentException("Compiled plan requires 1-160 steps.");
             var ids = new HashSet<string>(StringComparer.Ordinal);
             var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var token in steps)

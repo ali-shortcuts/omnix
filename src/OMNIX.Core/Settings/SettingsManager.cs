@@ -220,7 +220,9 @@ namespace OMNIX.Core.Settings
             if (!Settings.Models.ContainsKey("custom")) Settings.Models["custom"] = "gpt-4o-mini";
 
             if (string.IsNullOrWhiteSpace(Settings.PreferredLocalProviderId)) Settings.PreferredLocalProviderId = "ollama";
-            if (string.IsNullOrWhiteSpace(Settings.SelectedProviderId)) Settings.SelectedProviderId = "gemini";
+            // Free-first default matches OmnixSettings.CreateDefaults (Z.ai);
+            // Gemini is not offered in Afghanistan, so it must never be the fallback.
+            if (string.IsNullOrWhiteSpace(Settings.SelectedProviderId)) Settings.SelectedProviderId = "zai";
             if (string.IsNullOrWhiteSpace(Settings.UiLanguage)) Settings.UiLanguage = "en";
 
             if (Settings.CustomProvider == null)

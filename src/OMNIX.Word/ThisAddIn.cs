@@ -30,6 +30,8 @@ namespace OMNIX.Word
         {
             Logger.Startup("ThisAddIn_Startup begin — Word version: " + SafeVersion());
             Logger.HostName = "Word";
+            AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
+            System.Threading.Tasks.TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
             Logger.OfficeVersion = SafeVersion();
             // Environment self-check off the startup path: detect Office/Windows/
             // runtimes/registration and log short fix hints instead of failing silently.
@@ -38,14 +40,12 @@ namespace OMNIX.Word
                 try
                 {
                     var env = OMNIX.Core.Diagnostics.EnvironmentDetector.Detect("Word");
-                    foreach (string hint in env.SelfCheckHints(false))
+                    foreach (string hint in env.SelfCheckHints(OMNIX.Core.Localization.Strings.CurrentLanguage == "fa"))
                         Logger.Startup("Self-check: " + hint);
                 }
                 catch (Exception ex) { Logger.Error("diagnostics", "Environment self-check failed", ex); }
             });
 
-            AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
-            System.Threading.Tasks.TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
 
             if (Application == null)
             {

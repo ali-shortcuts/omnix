@@ -11,6 +11,10 @@
              SizeChanged="OnChatViewSizeChanged">
 
     <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="pack://application:,,,/OMNIX.Core;component/Ui/Resources/Controls.xaml" />
+            </ResourceDictionary.MergedDictionaries>
         <Style x:Key="MiniButton" TargetType="Button">
             <Setter Property="Background" Value="{DynamicResource B.Surface}" />
             <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
@@ -93,6 +97,7 @@
             <MenuItem x:Name="ClearButton" Header="{DynamicResource S.Chat.Clear}" Click="OnClear" AutomationProperties.AutomationId="OMNIX.ClearButton" />
             <MenuItem x:Name="RetryButton" Header="{DynamicResource S.Chat.Retry}" Click="OnRetry" Visibility="Collapsed" />
         </ContextMenu>
+        </ResourceDictionary>
     </UserControl.Resources>
 
     <!--
@@ -137,7 +142,7 @@
                     <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
                         <TextBlock x:Name="SpeedLabel" Text="{DynamicResource S.Speed}" FontSize="11" VerticalAlignment="Center"
                                    Foreground="{DynamicResource B.ForegroundDim}" Margin="0,0,6,0" />
-                        <ComboBox x:Name="SpeedBox" FontSize="11" MinWidth="92" Padding="4,1"
+                        <ComboBox x:Name="SpeedBox" Style="{StaticResource OmnixCombo}" MinHeight="24" FontSize="11" MinWidth="92" Padding="4,1"
                                   AutomationProperties.AutomationId="OMNIX.ExecutionSpeed"
                                   AutomationProperties.Name="Execution speed"
                                   SelectionChanged="OnSpeedChanged">
@@ -287,6 +292,7 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <TextBlock Grid.Column="0" Text="{DynamicResource S.Chat.ContextSee}"
                            FontSize="9.5" Foreground="{DynamicResource B.ForegroundDim}"
@@ -296,6 +302,17 @@
                            AutomationProperties.Name="OMNIX Office context"
                            Foreground="{DynamicResource B.ForegroundDim}" TextTrimming="CharacterEllipsis"
                            VerticalAlignment="Center" />
+                <!-- Ask/Plan/Edit permission mode: always visible, persisted. -->
+                <ComboBox x:Name="ModeBox" Style="{StaticResource OmnixCombo}" MinHeight="24" Grid.Column="2" FontSize="11" MinWidth="76"
+                          Padding="4,1" Margin="6,1,0,1" VerticalAlignment="Center"
+                          ToolTip="{DynamicResource S.Mode.Tip}"
+                          AutomationProperties.AutomationId="OMNIX.AgentMode"
+                          AutomationProperties.Name="Ask Plan Edit mode"
+                          SelectionChanged="OnModeChanged">
+                    <ComboBoxItem Content="{DynamicResource S.Mode.Ask}" Tag="Ask" />
+                    <ComboBoxItem Content="{DynamicResource S.Mode.Plan}" Tag="Plan" />
+                    <ComboBoxItem Content="{DynamicResource S.Mode.Edit}" Tag="Edit" />
+                </ComboBox>
             </Grid>
         </Border>
     </Grid>

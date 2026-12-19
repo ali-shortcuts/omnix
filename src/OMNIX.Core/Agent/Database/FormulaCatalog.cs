@@ -84,9 +84,12 @@ namespace OMNIX.Core.Agent.Database
             return "=SUM(" + Range(sheet, column, dataStartRow, dataEndRow) + ")";
         }
 
+        /// <summary>Guarded average: blank on an empty range, never #DIV/0!
+        /// in a finished database (same shape as FormulaCatalogue.AverageGuarded).</summary>
         public static string Average(string sheet, string column, int dataStartRow, int dataEndRow)
         {
-            return "=AVERAGE(" + Range(sheet, column, dataStartRow, dataEndRow) + ")";
+            string range = Range(sheet, column, dataStartRow, dataEndRow);
+            return "=IF(COUNT(" + range + ")=0,\"\",AVERAGE(" + range + "))";
         }
 
         public static string Count(string sheet, string column, int dataStartRow, int dataEndRow)

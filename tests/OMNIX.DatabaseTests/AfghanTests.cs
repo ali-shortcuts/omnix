@@ -43,6 +43,7 @@ internal static class AfghanTests
         TemplateGoldens();
         LexiconTests();
         WeakModelTests();
+        AuditFixTests();
         SkillPackTests();
     }
 
@@ -57,14 +58,18 @@ internal static class AfghanTests
         Check(fuel.Entity("tanks").Field("fuel_type").Choices
             .SequenceEqual(new[] { "پترول", "دیزل", "گاز مایع", "روغنیات" }),
             "afghan fuel types پترول/دیزل/گاز");
-        _eq("موجودی فعلی (لیتر/کیلو)", fuel.Entity("tanks").Field("stock").Label,
+        _eq("موجودی دفتری (لیتر/کیلو)", fuel.Entity("tanks").Field("book_stock").Label,
             "afghan fuel stock heading has unit");
+        _eq(6500.0, Eval(fuel, "tanks", "book_stock", 0), "afghan fuel book stock opening+received-sold");
+        _eq(-50.0, Eval(fuel, "tanks", "variance", 0), "afghan fuel tank variance dip-book");
+        Check(fuel.Summary.Metrics.Any(m => m.Aggregate == "sumif" && m.Criteria == "پترول"),
+            "afghan fuel summary sumif پترول");
         _eq(24500.0, Eval(fuel, "daily_sales", "total", 0), "afghan fuel daily total");
         _eq("{total}-{cash}", fuel.Entity("daily_sales").Field("credit").Formula, "afghan fuel daily قرضی formula"); // 24500-20000
         _eq(350.0, Eval(fuel, "pumps", "meter_sold", 0), "afghan fuel meter sold");
         _eq("{total}-{paid}", fuel.Entity("credit_sales").Field("balance").Formula, "afghan fuel قرض باقی‌مانده formula");
         _eq(310000.0, Eval(fuel, "purchases", "total", 0), "afghan fuel purchase total");
-        Check(fuel.Summary.Metrics.Count == 8, "afghan fuel summary metrics");
+        Check(fuel.Summary.Metrics.Count == 10, "afghan fuel summary metrics");
 
         // --- طلا فروشی: عیار is a choice, never a formula input ---
         var gold = Load("gold_shop");
@@ -80,6 +85,13 @@ internal static class AfghanTests
         _eq(5.0, Eval(gold, "items", "net_weight", 0), "afghan gold وزن خالص after سنگ");
         _eq(20000.0, Eval(gold, "sales", "gold_price", 0), "afghan gold price = weight x rate once");
         _eq("{gold_price}+{making_total}", gold.Entity("sales").Field("total").Formula, "afghan gold total + اجرت ساخت formula"); // 20000+1500
+        _eq("{net_weight}*{making_per_gram}", gold.Entity("sales").Field("making_total").Formula,
+            "afghan gold اجرت derived, not typed");
+        _eq(1500.0, Eval(gold, "sales", "making_total", 0), "afghan gold اجرت 5g x 300");
+        _eq(21500.0, Eval(gold, "sales", "total", 0), "afghan gold chained total eval");
+        _eq(1500.0, Eval(gold, "sales", "balance", 0), "afghan gold chained balance eval");
+        Check(gold.Summary.Metrics.Any(m => m.Aggregate == "countif" && m.Criteria == "موجود"),
+            "afghan gold summary countif موجود");
         _eq("{total}-{paid}", gold.Entity("sales").Field("balance").Formula, "afghan gold balance formula");
         _eq(26000.0, Eval(gold, "orders", "approx_total", 0), "afghan gold order total");
         _eq("{approx_total}-{advance}", gold.Entity("orders").Field("balance").Formula, "afghan gold order پیش‌پرداخت balance formula"); // 26000-10000
@@ -289,6 +301,126 @@ internal static class AfghanTests
         var spec = Load(detected.Template);
         Check(DatabaseCompiler.Compile(spec).Stages.Count > 20,
             "afghan weak request -> template fallback plan");
+    }
+
+    // Traceability-audit fixes: each check names a gap that shipped before.
+    private static void AuditFixTests()
+    {
+        // Formula cycle a={b}, b={a} must be a repair hint, not circular refs.
+        var errors = SpecErrors(
+            "{\"title\":\"x\",\"language\":\"en\",\"entities\":[{\"key\":\"a\",\"sheet\":\"S\",\"title\":\"S\",\"fields\":[" +
+            "{\"key\":\"x\",\"label\":\"X\",\"type\":\"formula\",\"formula\":\"{y}+1\"}," +
+            "{\"key\":\"y\",\"label\":\"Y\",\"type\":\"formula\",\"formula\":\"{x}+1\"}]}]}");
+        Check(errors.Any(e => e.Contains("cycle")), "audit formula cycle rejected",
+            string.Join("; ", errors));
+
+        // Bad Afghan phone in sample rows rejected; +93 form accepted.
+        errors = SpecErrors(
+            "{\"title\":\"دکان\",\"language\":\"fa\",\"entities\":[{\"key\":\"c\",\"sheet\":\"مشتریان\",\"title\":\"مشتریان\",\"fields\":[" +
+            "{\"key\":\"phone\",\"label\":\"شماره تماس\",\"type\":\"phone\"}],\"rows\":[{\"phone\":\"12345\"}]}]}");
+        Check(errors.Any(e => e.Contains("Afghan mobile")), "audit bad phone rejected",
+            string.Join("; ", errors));
+        List<string> okErrors;
+        Check(DatabaseSpecParser.Parse(
+            "{\"title\":\"دکان\",\"language\":\"fa\",\"entities\":[{\"key\":\"c\",\"sheet\":\"مشتریان\",\"title\":\"مشتریان\",\"fields\":[" +
+            "{\"key\":\"phone\",\"label\":\"شماره تماس\",\"type\":\"phone\"}],\"rows\":[{\"phone\":\"+93 700 123 456\"}]}]}",
+            out okErrors) != null, "audit +93 phone accepted", string.Join("; ", okErrors));
+
+        // English spec gets English province names, Persian gets Persian.
+        var en = DatabaseSpecParser.Parse(
+            "{\"title\":\"Shop\",\"language\":\"en\",\"entities\":[{\"key\":\"c\",\"sheet\":\"Customers\",\"title\":\"Customers\",\"fields\":[" +
+            "{\"key\":\"province\",\"label\":\"Province\",\"type\":\"choice\",\"choices\":\"provinces\"}]}]}",
+            out okErrors);
+        Check(en != null && en.Entity("c").Field("province").Choices.Contains("Kabul") &&
+              en.Entity("c").Field("province").Choices.Count == 34,
+            "audit en provinces are English", string.Join("; ", okErrors));
+
+        // Forbidden term inside a choice / summary label is a repair hint.
+        errors = SpecErrors(
+            "{\"title\":\"دکان\",\"language\":\"fa\",\"entities\":[{\"key\":\"s\",\"sheet\":\"فروش\",\"title\":\"فروش\",\"fields\":[" +
+            "{\"key\":\"kind\",\"label\":\"نوع\",\"type\":\"choice\",\"choices\":[\"بنزین فروشی\",\"سایر\"]}]}]}");
+        Check(errors.Any(e => e.Contains("تانگ تیل")), "audit forbidden choice rejected",
+            string.Join("; ", errors));
+        errors = SpecErrors(
+            "{\"title\":\"دکان\",\"language\":\"fa\",\"entities\":[{\"key\":\"s\",\"sheet\":\"فروش\",\"title\":\"فروش\",\"fields\":[" +
+            "{\"key\":\"qty\",\"label\":\"تعداد\",\"type\":\"number\"}]}]," +
+            "\"summary\":{\"metrics\":[{\"label\":\"مجموع داروخانه\",\"entity\":\"s\",\"aggregate\":\"count\"}]}}");
+        Check(errors.Any(e => e.Contains("دواخانه")), "audit forbidden summary label rejected",
+            string.Join("; ", errors));
+
+        // Duplicate / blank choices rejected.
+        errors = SpecErrors(
+            "{\"title\":\"x\",\"language\":\"en\",\"entities\":[{\"key\":\"s\",\"sheet\":\"S\",\"title\":\"S\",\"fields\":[" +
+            "{\"key\":\"k\",\"label\":\"K\",\"type\":\"choice\",\"choices\":[\"A\",\"A\"]}]}]}");
+        Check(errors.Any(e => e.Contains("duplicate choice")), "audit duplicate choice rejected",
+            string.Join("; ", errors));
+
+        // Choice containing a comma routes to the reference-lists sheet
+        // instead of splitting in the inline validation source.
+        var comma = DatabaseSpecParser.Parse(
+            "{\"title\":\"x\",\"language\":\"en\",\"entities\":[{\"key\":\"s\",\"sheet\":\"S\",\"title\":\"S\",\"fields\":[" +
+            "{\"key\":\"k\",\"label\":\"K\",\"type\":\"choice\",\"choices\":[\"Kabul, Herat\",\"Other\"]}]}]}",
+            out okErrors);
+        Check(comma != null, "audit comma choice parses", string.Join("; ", okErrors));
+        if (comma != null)
+        {
+            var plan = DatabaseCompiler.Compile(comma);
+            Check(plan.Sheets.Contains("Lists"), "audit comma choice uses lists sheet");
+            var validate = plan.Stages.FirstOrDefault(s => s.Id == "db-validate-s-k");
+            Check(validate != null &&
+                  validate.Args.ToString().Contains("Lists"),
+                "audit comma choice validation points at lists");
+        }
+
+        // Bounded spec retries enforced in code.
+        var budget = new SpecRetryBudget();
+        Check(budget.TryConsume() && budget.TryConsume() && budget.TryConsume() &&
+              !budget.TryConsume() && budget.Exhausted && budget.Remaining == 0,
+            "audit spec retry budget caps at 3");
+        budget.Reset();
+        Check(!budget.Exhausted && budget.Remaining == SpecRetryBudget.MaxAttempts,
+            "audit spec retry budget resets per request");
+        Check(budget.ExhaustedText().Contains("do not call build_database again"),
+            "audit exhausted text tells model to stop");
+
+        // Formula-column formats follow the heading unit.
+        var fa = new DatabaseSpec { Language = "fa" };
+        _eq(DesignSystem.PercentFormat, DesignSystem.NumberFormatFor(fa,
+            new DbField { Key = "pct", Label = "فیصدی حاضری", Type = "formula" }),
+            "audit percent formula format");
+        _eq(DesignSystem.DecimalFormat, DesignSystem.NumberFormatFor(fa,
+            new DbField { Key = "net_weight", Label = "وزن خالص (گرام)", Type = "formula" }),
+            "audit gram formula format keeps decimals");
+        _eq(DesignSystem.MoneyFormatFa, DesignSystem.NumberFormatFor(fa,
+            new DbField { Key = "balance", Label = "باقی‌مانده (افغانی)", Type = "formula" }),
+            "audit AFN formula format");
+
+        // Every shipped template must fit the compiled-plan stage bound
+        // ExecutionPlan.SubmitCompiled enforces (was 80: fuel/gold/grocery/
+        // pharmacy/mobile compiled to 83-113 and could never run).
+        foreach (string name in DatabaseTemplates.Names)
+        {
+            var plan = DatabaseCompiler.Compile(Load(name));
+            Check(plan.Stages.Count <= DatabaseCompiler.MaxCompiledStages,
+                "audit template within stage bound: " + name,
+                plan.Stages.Count + " stages");
+            Check(plan.Stages.All(s => s.Checks.Count >= 1 && s.Checks.Count <= 12),
+                "audit template postconditions per stage: " + name);
+        }
+
+        // School/attendance templates ship COUNTIF حاضر/غایب + guarded average.
+        foreach (string name in new[] { "school", "attendance_payroll" })
+        {
+            var spec = Load(name);
+            Check(spec.Summary.Metrics.Any(m => m.Aggregate == "countif" && m.Criteria == "حاضر") &&
+                  spec.Summary.Metrics.Any(m => m.Aggregate == "countif" && m.Criteria == "غایب") &&
+                  spec.Summary.Metrics.Any(m => m.Aggregate == "average"),
+                "audit " + name + " countif/average summary metrics");
+            string summaryArgs = DatabaseCompiler.Compile(spec).Stages
+                .First(s => s.Id == "db-summary").Args.ToString();
+            Check(summaryArgs.Contains("COUNTIF(") && summaryArgs.Contains("AVERAGE("),
+                "audit " + name + " compiled COUNTIF/AVERAGE");
+        }
     }
 
     private static void SkillPackTests()

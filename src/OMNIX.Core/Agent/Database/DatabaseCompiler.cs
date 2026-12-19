@@ -55,6 +55,16 @@ namespace OMNIX.Core.Agent.Database
         public const int HeaderRow = 4;
         public const int DataStartRow = 5;
 
+        /// <summary>
+        /// Hard bound on compiled stages, mirrored by
+        /// ExecutionPlan.SubmitCompiled. The largest shipped template
+        /// (fuel_station) compiles to 113 base stages; design finishing
+        /// tiers additionally degrade inside an 80-stage soft cap. A custom
+        /// spec beyond this bound fails here with a repair hint instead of
+        /// dying later inside plan submission.
+        /// </summary>
+        public const int MaxCompiledStages = 160;
+
         public static CompiledDatabasePlan Compile(DatabaseSpec spec)
         {
             var plan = new CompiledDatabasePlan { Title = spec.Title };
@@ -118,6 +128,11 @@ namespace OMNIX.Core.Agent.Database
                 });
             }
             AppendDesignStages(spec, plan, designSheets);
+            if (plan.Stages.Count > MaxCompiledStages)
+                throw new ArgumentException(
+                    "spec compiles to " + plan.Stages.Count + " stages; at most " +
+                    MaxCompiledStages + " are supported. Fix: fewer entities/fields " +
+                    "(each field adds format/validation/fill stages), or split the system.");
             return plan;
         }
 
@@ -138,7 +153,12 @@ namespace OMNIX.Core.Agent.Database
                 {
                     if (field.Type != "choice" || field.Choices == null) continue;
                     string inline = string.Join(",", field.Choices);
-                    if (!field.ChoicesAreProvinces && inline.Length <= 200) continue;
+                    // Inline validation sources are comma-separated: a choice
+                    // containing a comma/quote would silently split into two
+                    // drop-down entries, so those lists go to the sheet too.
+                    bool needsSheet = field.ChoicesAreProvinces || inline.Length > 200 ||
+                        field.Choices.Any(c => c.IndexOfAny(new[] { ',', '"' }) >= 0);
+                    if (!needsSheet) continue;
                     string key = entity.Key + "." + field.Key;
                     if (columns.Any(c => c.Key == key)) continue;
                     columns.Add(new ListColumn { Header = field.Label, Values = field.Choices, Key = key });
@@ -205,7 +225,10 @@ namespace OMNIX.Core.Agent.Database
                 for (int c = 0; c < entity.Fields.Count && checks.Count < 12; c++)
                 {
                     var field = entity.Fields[c];
-                    if (field.Type != "formula") continue;
+                    // Formula fields and numeric autoFrom pulls both land as
+                    // real Excel formulas; both get exact postconditions.
+                    if (field.Type != "formula" &&
+                        !(field.AutoFromEntity != null && field.IsNumeric)) continue;
                     double expected;
                     if (TryEvaluateFormula(spec, entity, field, entity.Rows[0], out expected))
                         checks.Add(new JObject
@@ -277,25 +300,81 @@ namespace OMNIX.Core.Agent.Database
             return FormulaCatalog.GuardedArithmetic(body, inputs);
         }
 
-        /// <summary>Computes a formula field's expected sample value for postconditions.</summary>
+        /// <summary>
+        /// Computes a formula field's expected sample value for postconditions.
+        /// Resolves chains recursively ({balance}={total}-{paid} where total
+        /// is itself a formula) and autoFrom pulls (matched through the
+        /// entity's lookup field against the target's sample rows), so chained
+        /// money columns get exact formula/value postconditions instead of
+        /// none. Returns false when an input is missing or the result is
+        /// non-finite (Excel shows blank via the COUNT/IFERROR guards).
+        /// </summary>
         public static bool TryEvaluateFormula(DatabaseSpec spec, DbEntity entity, DbField field,
             JObject sample, out double result)
         {
+            return TryEvaluate(spec, entity, field, sample,
+                new HashSet<string>(StringComparer.Ordinal), out result);
+        }
+
+        private static bool TryEvaluate(DatabaseSpec spec, DbEntity entity, DbField field,
+            JObject sample, HashSet<string> visiting, out double result)
+        {
             result = 0;
+            if (field == null || sample == null) return false;
+            string visitKey = entity.Key + "." + field.Key;
+            if (!visiting.Add(visitKey)) return false; // cycle: validator rejects; never loop
             try
             {
+                if (field.AutoFromEntity != null)
+                {
+                    var target = spec.Entity(field.AutoFromEntity);
+                    var lookupField = entity.Fields.FirstOrDefault(
+                        f => f.Type == "lookup" && f.LookupEntity == target.Key);
+                    var keyToken = lookupField == null ? null : sample[lookupField.Key];
+                    if (keyToken == null) return false;
+                    string key = keyToken.ToString();
+                    foreach (var targetRow in target.Rows)
+                    {
+                        var match = targetRow[field.AutoFromMatchField];
+                        if (match == null || match.ToString() != key) continue;
+                        var valueField = target.Field(field.AutoFromValueField);
+                        if (valueField != null && valueField.IsComputed)
+                            return TryEvaluate(spec, target, valueField, targetRow, visiting, out result);
+                        var value = targetRow[field.AutoFromValueField];
+                        if (value == null || (value.Type != JTokenType.Integer &&
+                                               value.Type != JTokenType.Float)) return false;
+                        result = Convert.ToDouble(value, CultureInfo.InvariantCulture);
+                        return !double.IsNaN(result) && !double.IsInfinity(result);
+                    }
+                    return false;
+                }
+                if (field.Type != "formula" || string.IsNullOrWhiteSpace(field.Formula))
+                    return false;
+                bool missing = false;
                 string expression = Regex.Replace(field.Formula, @"\{([a-z][a-z0-9_]*)\}", m =>
                 {
+                    var dependency = entity.Field(m.Groups[1].Value);
+                    double dependencyValue;
+                    if (dependency != null && dependency.IsComputed)
+                    {
+                        if (!TryEvaluate(spec, entity, dependency, sample, visiting,
+                                out dependencyValue))
+                        { missing = true; return "0"; }
+                        return dependencyValue.ToString("R", CultureInfo.InvariantCulture);
+                    }
                     var token = sample[m.Groups[1].Value];
-                    if (token == null || (token.Type != JTokenType.Integer && token.Type != JTokenType.Float))
-                        throw new InvalidOperationException("missing sample value");
+                    if (token == null || (token.Type != JTokenType.Integer &&
+                                           token.Type != JTokenType.Float))
+                    { missing = true; return "0"; }
                     return Convert.ToDouble(token, CultureInfo.InvariantCulture)
                         .ToString("R", CultureInfo.InvariantCulture);
                 });
+                if (missing) return false;
                 result = new ArithmeticParser(expression).Parse();
                 return !double.IsNaN(result) && !double.IsInfinity(result);
             }
-            catch { return false; }
+            catch { result = 0; return false; }
+            finally { visiting.Remove(visitKey); }
         }
 
         // ---------- format / validation / fill / freeze stages ----------
@@ -500,8 +579,9 @@ namespace OMNIX.Core.Agent.Database
                         ColumnLetter(entity.FieldIndex(metric.Field) + 1),
                         ColumnLetter(entity.FieldIndex(metric.SumField) + 1),
                         DataStartRow, dataEnd, metric.Criteria);
-                    if (sumField.Type == "money")
-                        format = spec.IsPersian ? DesignSystem.MoneyFormatFa : DesignSystem.MoneyFormatEn;
+                    // Summary values inherit the source column's format
+                    // (AFN label, grams decimals), not plain integers.
+                    format = NumberFormatFor(spec, sumField) ?? format;
                 }
                 else
                 {
@@ -510,8 +590,7 @@ namespace OMNIX.Core.Agent.Database
                     formula = metric.Aggregate == "average"
                         ? FormulaCatalogue.AverageGuarded(entity.Sheet, column, DataStartRow, dataEnd)
                         : FormulaCatalog.Sum(entity.Sheet, column, DataStartRow, dataEnd);
-                    if (field.Type == "money")
-                        format = spec.IsPersian ? DesignSystem.MoneyFormatFa : DesignSystem.MoneyFormatEn;
+                    format = NumberFormatFor(spec, field) ?? format;
                 }
                 rows.Add(new JArray(metric.Label,
                     new JObject { ["formula"] = formula, ["numberFormat"] = format }));
@@ -770,11 +849,13 @@ namespace OMNIX.Core.Agent.Database
                 double sum = 0;
                 foreach (var row in entity.Rows)
                 {
-                    if (field.Type == "formula")
+                    if (field.IsComputed)
                     {
+                        // A row whose inputs are missing / divide by zero is
+                        // blank in Excel and SUM ignores it; mirror that
+                        // instead of dropping the whole totals row.
                         double v;
-                        if (!TryEvaluateFormula(spec, entity, field, row, out v)) return stages;
-                        sum += v;
+                        if (TryEvaluateFormula(spec, entity, field, row, out v)) sum += v;
                     }
                     else
                     {

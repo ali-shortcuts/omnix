@@ -13,6 +13,15 @@ namespace OMNIX.Core.Ui.Dialogs
     /// </summary>
     public static class OmnixDialogs
     {
+        private static string Lang
+        {
+            get
+            {
+                try { return Settings.SettingsManager.Instance.Settings.UiLanguage; }
+                catch { return Localization.Strings.CurrentLanguage; }
+            }
+        }
+
         private static Window BuildShell(string title)
         {
             var w = new Window
@@ -83,17 +92,21 @@ namespace OMNIX.Core.Ui.Dialogs
             bool allowed = false;
             bool remember = false;
 
-            var window = BuildShell(Localization.Strings.T("S.Privacy.ConfirmTitle"));
+            string lang = Lang;
+            bool fa = Localization.Strings.IsPersian(lang);
+            var window = BuildShell(Localization.Strings.T("S.Privacy.ConfirmTitle", lang));
+            window.FlowDirection = fa ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
             var panel = new StackPanel { Margin = new Thickness(16) };
 
             panel.Children.Add(new ThemeText(
-                string.Format(Localization.Strings.T("S.Privacy.ConfirmText"), providerDisplayName), 13, bold: true));
+                string.Format(Localization.Strings.T("S.Privacy.ConfirmText", lang),
+                    Localization.BidiText.ForUi(providerDisplayName, fa)), 13, bold: true));
             if (!string.IsNullOrEmpty(detailLine))
                 panel.Children.Add(new ThemeText(detailLine, 11, dim: true));
 
             var rememberBox = new CheckBox
             {
-                Content = Localization.Strings.T("S.Privacy.SessionRemember"),
+                Content = Localization.Strings.T("S.Privacy.SessionRemember", lang),
                 FontSize = 12,
                 Margin = new Thickness(0, 8, 0, 4)
             };
@@ -105,8 +118,8 @@ namespace OMNIX.Core.Ui.Dialogs
                 HorizontalAlignment = HorizontalAlignment.Right,
                 Margin = new Thickness(0, 12, 0, 0)
             };
-            var no = MakeButton("Cancel", false);
-            var yes = MakeButton("Allow once", true);
+            var no = MakeButton(Localization.Strings.T("S.Privacy.Cancel", lang), false);
+            var yes = MakeButton(Localization.Strings.T("S.Privacy.AllowOnce", lang), true);
             no.Click += delegate { window.DialogResult = false; window.Close(); };
             yes.Click += delegate { allowed = true; window.DialogResult = true; window.Close(); };
             rememberBox.Checked += delegate { remember = true; };
@@ -125,14 +138,12 @@ namespace OMNIX.Core.Ui.Dialogs
         public static bool ConfirmWritePreview(Tools.WritePreview preview)
         {
             bool confirmed = false;
-            var window = BuildShell(preview.Title ?? Localization.Strings.T("S.Tools.ConfirmTitle"));
+            string lang = Lang;
+            var window = BuildShell(preview.Title ?? Localization.Strings.T("S.Tools.ConfirmTitle", lang));
             // Long diffs scroll inside their text area; the dialog itself also
             // never grows past the work area.
             window.MaxHeight = Math.Max(320, SystemParameters.WorkArea.Height * 0.92);
-            bool fa = false;
-            try { fa = Localization.Strings.IsPersian(
-                Settings.SettingsManager.Instance.Settings.UiLanguage); }
-            catch { }
+            bool fa = Localization.Strings.IsPersian(lang);
             window.FlowDirection = fa ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
             bool hasDiff = preview.Diff != null && preview.Diff.Entries != null
                            && preview.Diff.Entries.Count > 0;
@@ -175,9 +186,9 @@ namespace OMNIX.Core.Ui.Dialogs
             System.Windows.Automation.AutomationProperties.SetAutomationId(after, "OMNIX.WritePreviewAfter");
             panel.Children.Add(after);
 
-            panel.Children.Add(new ThemeText(preview.ToolName == Tools.ToolNames.CreateDataTable
-                ? "To reverse this operation, delete the new worksheet. Ctrl+Z is not guaranteed."
-                : "Undo availability depends on this Office operation.", 10.5, dim: true));
+            panel.Children.Add(new ThemeText(Localization.Strings.T(
+                preview.ToolName == Tools.ToolNames.CreateDataTable
+                    ? "S.Tools.UndoSheet" : "S.Tools.UndoDepends", lang), 10.5, dim: true));
 
             var buttons = new StackPanel
             {
@@ -185,8 +196,8 @@ namespace OMNIX.Core.Ui.Dialogs
                 HorizontalAlignment = HorizontalAlignment.Right,
                 Margin = new Thickness(0, 12, 0, 0)
             };
-            var cancel = MakeButton(Localization.Strings.T("S.Tools.ConfirmCancel"), false);
-            var apply = MakeButton(Localization.Strings.T("S.Tools.ConfirmApply"), true);
+            var cancel = MakeButton(Localization.Strings.T("S.Tools.ConfirmCancel", lang), false);
+            var apply = MakeButton(Localization.Strings.T("S.Tools.ConfirmApply", lang), true);
             cancel.Click += delegate { window.DialogResult = false; window.Close(); };
             apply.Click += delegate { confirmed = true; window.DialogResult = true; window.Close(); };
             buttons.Children.Add(cancel);
