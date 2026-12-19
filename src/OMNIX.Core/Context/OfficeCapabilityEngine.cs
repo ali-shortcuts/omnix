@@ -494,7 +494,7 @@ namespace OMNIX.Core.Context
             {
                 if(shape.HasTable!=Office.MsoTriState.msoTrue) return;
                 var table=shape.Table;
-                try { table.FirstRow=true; table.HorzBanding=true; } catch { }
+                try { table.FirstRow=true; table.HorizBanding=true; } catch { }
                 int headerFill=Agent.Database.DesignSystem.OleColor(
                     Agent.Database.DesignSystem.Accent);
                 int headerFont=Agent.Database.DesignSystem.OleColor(
@@ -507,9 +507,9 @@ namespace OMNIX.Core.Context
                     for(int c=1;c<=Math.Min(table.Columns.Count,75);c++)
                     {
                         var cell=table.Cell(r,c);
-                        cell.Fill.ForeColor.RGB=r==1?headerFill:(r%2==0?bandFill:
+                        cell.Shape.Fill.ForeColor.RGB=r==1?headerFill:(r%2==0?bandFill:
                             Agent.Database.DesignSystem.OleColor(Agent.Database.DesignSystem.Paper));
-                        cell.Fill.Solid();
+                        cell.Shape.Fill.Solid();
                         var range=cell.Shape.TextFrame.TextRange;
                         range.Font.Size=Agent.Database.DesignSystem.Ppt.MinimumFontSize;
                         range.Font.Bold=r==1?Office.MsoTriState.msoTrue:Office.MsoTriState.msoFalse;

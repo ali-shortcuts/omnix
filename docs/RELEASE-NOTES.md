@@ -1,0 +1,86 @@
+# OMNIX v4.0.0 — Release Notes / یادداشت انتشار
+
+> Draft prepared 2026-12-19. Version scheme in repo: preview tags
+> `v4.0.0-preview.N` (latest `v4.0.0-preview.77`); installer version is
+> injected at build time (`MyAppVersion`, default `1.0.0-dev`); assembly
+> versions are `1.0.0.0`. Proposed final release: **v4.0.0**.
+
+## فارسی
+
+OMNIX یک افزونهٔ هوش مصنوعی برای Microsoft Word، Excel و PowerPoint است:
+تب و پنل چت داخل Office، ارائه‌دهنده و مدل دلخواه خودتان، و ساخت
+دیتابیس و سند با دستور فارسی یا انگلیسی.
+
+### تازه‌های این نسخه
+- **موتور دیتابیس قطعی:** مدل فقط مشخصات کوتاه می‌دهد؛ برنامه خودش
+  شیت‌ها، جدول‌ها، فرمول‌ها، مجموع‌ها و قالب‌بندی را دقیق می‌سازد و
+  در پایان خودش بررسی و اصلاح می‌کند. ساخت مرحله‌ای جلوی چشم، با
+  دکمهٔ توقف و سرعت قابل تنظیم.
+- **قالب‌های افغانی:** تانگ تیل، طلا فروشی، خوراکه فروشی، دواخانه،
+  موبایل فروشی، رستورانت، مکتب، کلینیک، حاضری و معاش، دکان و انبار —
+  با سرستون دری، تاریخ شمسی، افغانی و ۳۴ ولایت.
+- **دفاتر دولتی:** حاضری و معاش دولتی (بست و قدم)، وارده و صادره،
+  تحویلخانه، رخصتی، تخصیص بودجه، تدارکات و سفریه.
+- **اسکیل ترکیبی:** ۳۱ قطعهٔ پایه مثل رقم‌های صفر تا نه؛ دیتابیس
+  ناشناخته از ترکیب قطعه‌ها ساخته می‌شود (کرایهٔ موتر، خیاطی، هوتل…).
+- **لغت‌نامهٔ دری:** بیش از ۸۵ سرستون درست افغانی؛ کلمات غلط رد می‌شوند.
+- **۲۱۶ قابلیت Office** (Excel ‏۹۲، Word ‏۶۹، PowerPoint ‏۵۵) با
+  پیش‌نمایش، تأیید، قبول/رد هر تغییر و دفتر برگشت.
+- **حالت‌های پرسش/برنامه/ویرایش**، ارجاع دقیق به خانه‌ها، عکس نهایی و
+  بررسی ساختاری برای مدل‌های بدون بینایی.
+- **ارائه‌دهنده‌های رایگان‌محور** + ارائه‌دهندهٔ سفارشی سازگار با
+  OpenAI، Anthropic و Gemini.
+- **نصب‌کنندهٔ سبک (Lite)** و نسخهٔ آفلاین؛ دروازهٔ نسخهٔ Office و ویندوز.
+- **رابط کامل فارسی راست‌چین / انگلیسی چپ‌چین**، قابل انتخاب، بدون راه‌اندازی مجدد.
+- **یادگیری ناشناس** ساختارها + بستهٔ دانش GitHub؛ اشتراک فقط با اجازهٔ شما.
+- **ثبت خطا و تشخیص محیط** روی کامپیوتر خودتان؛ هیچ داده‌ای خودکار فرستاده نمی‌شود.
+
+### صادقانه بدانید
+- رفتار واقعی داخل Windows/Office هنوز روی کامپیوتر واقعی آزمایش نهایی
+  نشده است؛ تست خودکار (۳٬۲۷۲ تست) و بیلد ویندوز در CI انجام شده، اما
+  آزمایش پنج دستور روی Office واقعی قدم بعدی است.
+- نرخ‌ها و اعداد رسمی دولتی که از منبع مطمئن ثابت نشده، ساخته نشده‌اند؛
+  فیلد قابل تنظیم‌اند.
+- کلید API و هزینهٔ مدل با خودتان است؛ ارائه‌دهنده‌های رایگان ممکن است
+  محدودیت داشته باشند.
+
+## English
+
+OMNIX is an AI add-in for Microsoft Word, Excel and PowerPoint: a ribbon
+tab and chat pane inside Office, your own provider and model, and database
+and document building from Persian or English instructions.
+
+### What's new
+- **Deterministic database engine:** the model supplies a short spec; the
+  program builds sheets, tables, formulas, totals and formatting exactly,
+  then self-verifies and repairs. Staged visible building with Stop and
+  adjustable speed.
+- **Afghan templates:** fuel station (تانگ تیل), gold shop, grocery,
+  pharmacy, mobile shop, restaurant, school, clinic, attendance/payroll,
+  shop/inventory — Dari headings, Jalali dates, AFN, 34 provinces.
+- **Government offices:** government attendance/payroll (بست/قدم),
+  incoming/outgoing correspondence, warehouse, leave, budget allotment,
+  procurement, travel expenses.
+- **Compositional skill:** 31 primitives like digits 0–9; unknown
+  databases are composed from pieces (car rental, tailoring, hotel…).
+- **Dari lexicon:** 85+ canonical Afghan headings; wrong substitutes rejected.
+- **216 Office capabilities** (Excel 92, Word 69, PowerPoint 55) with
+  preview, confirmation, accept/reject per change and an undo journal.
+- **Ask/Plan/Edit modes**, precise cell citations, final screenshot and
+  structural verification for non-vision models.
+- **Free-first providers** plus custom OpenAI-, Anthropic- and
+  Gemini-compatible providers.
+- **Lite installer** and Offline variant; Office/Windows version gate.
+- **Full Persian RTL / English LTR UI**, selectable without restart.
+- **Anonymized structural learning** + GitHub knowledge pack; sharing only
+  with your permission.
+- **On-device error logging and environment diagnostics**; nothing is
+  uploaded automatically.
+
+### Honest notes
+- Real Windows/Office behaviour has not yet had its final real-machine
+  validation; automated tests (3,272) and Windows CI builds pass, and the
+  five-prompt real-Office test is the next step.
+- Official government rates that could not be verified from reliable
+  sources were not invented; they are configurable fields.
+- API keys and model costs are yours; free providers may have limits.

@@ -613,7 +613,7 @@ namespace OMNIX.Core.Context
                         try { shape = slide != null ? slide.Shapes[snapshot.ShapeName] : null; } catch { }
                         if (shape == null)
                         {
-                            error = "Shape "" + snapshot.ShapeName + "" no longer exists on slide " + snapshot.SlideIndex + ".";
+                            error = "Shape \"" + snapshot.ShapeName + "\" no longer exists on slide " + snapshot.SlideIndex + ".";
                             return false;
                         }
                         if (snapshot.TableRow > 0 && snapshot.TableColumn > 0)
@@ -639,7 +639,7 @@ namespace OMNIX.Core.Context
                         if (matches != 1)
                         {
                             error = matches == 0
-                                ? "The inserted slide (title "" + snapshot.AfterText + "") was not found."
+                                ? "The inserted slide (title \"" + snapshot.AfterText + "\") was not found."
                                 : "Several slides share that title; delete the inserted one manually.";
                             return false;
                         }

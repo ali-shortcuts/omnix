@@ -601,7 +601,7 @@ namespace OMNIX.Core.Context
                     {
                         var whole = (Excel.Range)sheet.Columns[firstCol + c];
                         column.WidthChars = Convert.ToDouble(whole.ColumnWidth);
-                        if (whole.Hidden) layout.HiddenColumnCount++;
+                        object hiddenCol = whole.Hidden; if (hiddenCol is bool && (bool)hiddenCol) layout.HiddenColumnCount++;
                     }
                     catch { }
                     try
@@ -647,7 +647,7 @@ namespace OMNIX.Core.Context
                     try
                     {
                         var whole = (Excel.Range)sheet.Rows[firstRow + r];
-                        if (whole.Hidden) layout.HiddenRowCount++;
+                        object hiddenRow = whole.Hidden; if (hiddenRow is bool && (bool)hiddenRow) layout.HiddenRowCount++;
                         else layout.RowHeightsPt.Add(Convert.ToDouble(whole.RowHeight));
                     }
                     catch { }
