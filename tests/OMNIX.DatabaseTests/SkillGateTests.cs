@@ -162,6 +162,27 @@ internal static class SkillGateTests
         Eq(SkillGateDecision.Allow, autoState.Check(fuelReq),
             "skillgate: auto-loaded skill satisfies gate before first build");
 
+        // --- generic table request auto-loads excel-database ---
+        // create_data_table is gated to excel-database, so a plain
+        // "create a table" request must auto-load that skill; without a
+        // table trigger the gate rejected the first build and weak models
+        // (and the WPF harness provider) never recovered.
+        foreach (string tableRequest in new[] { "Create a test table", "یک جدول بساز" })
+        {
+            var tablePrimary = SkillGate.Primary(
+                SkillSelector.Select(packs, SkillHost.Excel, tableRequest),
+                SkillHost.Excel);
+            Check(tablePrimary != null && tablePrimary.Id == "excel-database",
+                "skillgate: auto-load picks excel-database for generic table request",
+                tablePrimary == null ? "none" : tablePrimary.Id);
+            var tableReq = SkillGate.RequirementFor(packs, SkillHost.Excel,
+                "create_data_table", "{}", tableRequest);
+            var tableState = new SkillGateState();
+            if (tablePrimary != null) tableState.MarkLoaded(tablePrimary.Id);
+            Eq(SkillGateDecision.Allow, tableState.Check(tableReq),
+                "skillgate: auto-loaded excel-database satisfies create_data_table gate");
+        }
+
         // --- load_skill resolution: id, Dari term, English domain ---
         Eq("afghan-business",
             SkillGate.Resolve(packs, SkillHost.Excel, "afghan-business", "").Id,

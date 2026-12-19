@@ -744,7 +744,7 @@ class WorkspaceStartupRegression {
             var result=gateway.ChatAsync(new ChatRequest { UserTurn=new ChatTurn { Role=ChatRole.User,Text="Create a test table" } },
                 host,part=>{},executor,CancellationToken.None).GetAwaiter().GetResult();
             Check(provider.Calls==3,"Native tool response did not require read-back before final provider turn");
-            Check(confirmations==1 && host.Writes==1,"Native tool call with empty text was not executed through confirmation");
+            Check(confirmations==1 && host.Writes==1,"Native tool call with empty text was not executed through confirmation: confirmations="+confirmations+" writes="+host.Writes+" calls="+provider.Calls+" result="+(result.Text??""));
             Check(host.Reads>=2,"Latest write was not read back after execution");
             Check(result.Text=="Verified completed","Native tool loop did not return final answer after read-back");
         } finally { settings.SelectedProviderId=oldProvider; settings.Privacy=oldPrivacy; settings.PreferLocalWhenAvailable=oldLocal; }
@@ -781,7 +781,7 @@ class WorkspaceStartupRegression {
                 var host=new FakeHost { AllowWrites=true }; int confirmations=0;
                 var executor=new ToolExecutor { WriteConfirmation=preview=> { confirmations++; return Task.FromResult(!cancel); } };
                 var result=gateway.ChatAsync(new ChatRequest { UserTurn=new ChatTurn { Role=ChatRole.User,Text="Create a test table" } },host,part=>{},executor,CancellationToken.None).GetAwaiter().GetResult();
-                Check(confirmations==1 && host.Writes==(cancel ? 0 : 1),"Recovery bypassed confirmation or failed to execute approved write");
+                Check(confirmations==1 && host.Writes==(cancel ? 0 : 1),"Recovery bypassed confirmation or failed to execute approved write: cancel="+cancel+" confirmations="+confirmations+" writes="+host.Writes+" calls="+provider.Calls+" result="+(result.Text??""));
                 Check(provider.Calls==(cancel ? 2 : 4),"Recovery retried cancelled write or skipped required read-back");
                 if(!cancel) {
                     Check(host.Reads>=2,"Recovery path did not read back the successful write");
