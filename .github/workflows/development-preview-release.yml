@@ -188,10 +188,12 @@ jobs:
           set -euo pipefail
           root='release-input/unpacked'
           manifest="$(find "$root" -type f -path '*/build/artifact/manifest.json' -print -quit)"
-          installer="$(find "$root" -type f -name 'OMNIX-Setup-*.exe' -print -quit)"
+          lite_installer="$(find "$root" -type f -name 'OMNIX-Setup-*-Lite.exe' -print -quit)"
+          offline_installer="$(find "$root" -type f -name 'OMNIX-Setup-*-Offline.exe' -print -quit)"
           checksum="$(find "$root" -type f -path '*/build/artifact/installer.sha256' -print -quit)"
-          if [[ -z "$manifest" || -z "$installer" || -z "$checksum" ]]; then
-            echo "Required release files are missing from the build artifact." >&2
+          size_report="$(find "$root" -type f -path '*/build/artifact/size-report.json' -print -quit)"
+          if [[ -z "$manifest" || -z "$lite_installer" || -z "$offline_installer" || -z "$checksum" || -z "$size_report" ]]; then
+            echo "Required release files (manifest, Lite + Offline installers, checksum, size report) are missing from the build artifact." >&2
             exit 1
           fi
 
@@ -207,20 +209,37 @@ jobs:
           [[ "$(jq -r '.ProductionReleaseApproved' "$manifest")" == 'false' ]] || { echo 'Unexpected production approval state.' >&2; exit 1; }
           [[ "$(jq -r '.RealOfficeRuntimeTested' "$manifest")" == 'false' ]] || { echo 'This workflow only publishes CI development artifacts.' >&2; exit 1; }
 
+          # Lite is the primary installer: installer.sha256 and the manifest's
+          # legacy Sha256/SizeBytes fields describe it. Both variants must
+          # also match their entries in the manifest Installers array and the
+          # size report.
           expected="$(tr -d '\r\n ' < "$checksum" | tr '[:upper:]' '[:lower:]')"
-          actual="$(sha256sum "$installer" | awk '{print $1}')"
+          lite_actual="$(sha256sum "$lite_installer" | awk '{print $1}')"
+          offline_actual="$(sha256sum "$offline_installer" | awk '{print $1}')"
           manifest_hash="$(jq -r '.Sha256' "$manifest" | tr '[:upper:]' '[:lower:]')"
-          if [[ "$actual" != "$expected" || "$actual" != "$manifest_hash" ]]; then
-            echo "Installer SHA256 does not match manifest/checksum evidence." >&2
+          manifest_lite_hash="$(jq -r '.Installers[] | select(.Variant=="Lite") | .Sha256' "$manifest" | tr '[:upper:]' '[:lower:]')"
+          manifest_offline_hash="$(jq -r '.Installers[] | select(.Variant=="Offline") | .Sha256' "$manifest" | tr '[:upper:]' '[:lower:]')"
+          report_lite_hash="$(jq -r '.Lite.Sha256' "$size_report" | tr '[:upper:]' '[:lower:]')"
+          report_offline_hash="$(jq -r '.Offline.Sha256' "$size_report" | tr '[:upper:]' '[:lower:]')"
+          if [[ "$lite_actual" != "$expected" || "$lite_actual" != "$manifest_hash" ||
+                "$lite_actual" != "$manifest_lite_hash" || "$lite_actual" != "$report_lite_hash" ||
+                "$offline_actual" != "$manifest_offline_hash" || "$offline_actual" != "$report_offline_hash" ]]; then
+            echo "Lite/Offline installer SHA256 does not match manifest/checksum/size-report evidence." >&2
             exit 1
           fi
+          [[ "$(jq -r '.Lite.WithinLimit' "$size_report")" == 'true' ]] || { echo 'Lite installer exceeds the 10 MB size limit.' >&2; exit 1; }
 
-          cp "$installer" release-input/OMNIX-AI-OFFICE-Setup-DEV.exe
+          cp "$lite_installer" release-input/OMNIX-AI-OFFICE-Setup-DEV-Lite.exe
+          cp "$offline_installer" release-input/OMNIX-AI-OFFICE-Setup-DEV-Offline.exe
           cp "$manifest" release-input/manifest.json
-          printf '%s  %s\n' "$actual" 'OMNIX-AI-OFFICE-Setup-DEV.exe' > release-input/OMNIX-AI-OFFICE-Setup-DEV.sha256
+          cp "$size_report" release-input/size-report.json
+          printf '%s  %s\n' "$lite_actual" 'OMNIX-AI-OFFICE-Setup-DEV-Lite.exe' > release-input/OMNIX-AI-OFFICE-Setup-DEV-Lite.sha256
+          printf '%s  %s\n' "$offline_actual" 'OMNIX-AI-OFFICE-Setup-DEV-Offline.exe' > release-input/OMNIX-AI-OFFICE-Setup-DEV-Offline.sha256
 
-          echo "installer_sha=$actual" >> "$GITHUB_OUTPUT"
-          echo "installer_size=$(stat -c%s release-input/OMNIX-AI-OFFICE-Setup-DEV.exe)" >> "$GITHUB_OUTPUT"
+          echo "installer_sha=$lite_actual" >> "$GITHUB_OUTPUT"
+          echo "installer_size=$(stat -c%s release-input/OMNIX-AI-OFFICE-Setup-DEV-Lite.exe)" >> "$GITHUB_OUTPUT"
+          echo "offline_installer_sha=$offline_actual" >> "$GITHUB_OUTPUT"
+          echo "offline_installer_size=$(stat -c%s release-input/OMNIX-AI-OFFICE-Setup-DEV-Offline.exe)" >> "$GITHUB_OUTPUT"
 
       - name: Build exact source ZIP for this release
         id: sourcepkg
@@ -291,7 +310,7 @@ jobs:
           cat > release-input/RELEASE-NOTES.md <<'EOF'
           # OMNIX Unified Development Preview — privacy, installer, runtime evidence and source integrity
 
-          This prerelease is tied to one exact source commit. The attached installer, manifest,
+          This prerelease is tied to one exact source commit. The attached Lite and Offline installers, manifest, size report,
           complete-source ZIP, runtime-hardening evidence bundle and CI provenance record are all
           derived from or explicitly bound to that same source commit and include SHA-256 evidence.
 
@@ -300,6 +319,7 @@ jobs:
           - legacy plaintext history JSON is migrated to encrypted storage and removed only after a successful encrypted write
           - raw Office screenshot/image bytes remain request-scoped and are not persisted in chat history
           - corrupt encrypted history fails closed instead of being interpreted as plaintext
+          - two installer variants: Lite (small; downloads the Microsoft VSTO Runtime at install time only if missing, with consent and SHA-256/signature verification) and Offline (VSTO Runtime bundled, no download)
           - prerequisites complete before an existing installation is changed; failures/restarts stop the upgrade
           - installation refuses while Office is open and checks .NET Framework 4.8
           - failed post-install verification returns exit code 10, including in silent mode
@@ -320,7 +340,7 @@ jobs:
           - encrypted-history round-trip / no-plaintext / legacy-migration / corrupt-ciphertext acceptance PASS
           - Office-less installer preflight preserves existing installation data
           - automatic Office registration maintenance audit PASS in read-only mode
-          - installer compiled and checksum-bound to the attached manifest
+          - Lite and Offline installers compiled and checksum-bound to the attached manifest and size report
           - complete source ZIP generated directly from the exact tested commit
           - CI provenance record binds all required workflow Run IDs to the exact source commit
 
@@ -342,8 +362,11 @@ jobs:
           tag='${{ steps.meta.outputs.tag }}'
           source_sha='${{ steps.meta.outputs.source_sha }}'
           gh release create "$tag" \
-            release-input/OMNIX-AI-OFFICE-Setup-DEV.exe \
-            release-input/OMNIX-AI-OFFICE-Setup-DEV.sha256 \
+            release-input/OMNIX-AI-OFFICE-Setup-DEV-Lite.exe \
+            release-input/OMNIX-AI-OFFICE-Setup-DEV-Lite.sha256 \
+            release-input/OMNIX-AI-OFFICE-Setup-DEV-Offline.exe \
+            release-input/OMNIX-AI-OFFICE-Setup-DEV-Offline.sha256 \
+            release-input/size-report.json \
             release-input/OMNIX-complete-source.zip \
             release-input/OMNIX-complete-source.sha256 \
             release-input/OMNIX-runtime-hardening-evidence.zip \
@@ -365,7 +388,7 @@ jobs:
           tag='${{ steps.meta.outputs.tag }}'
           # This is a deliberately scoped user-requested cleanup, not blanket branch/release deletion.
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets,tagName > published-release.json
-          jq -e --arg tag "$tag" '.tagName == $tag and (.assets | any(.name == "OMNIX-AI-OFFICE-Setup-DEV.exe" and .size > 0)) and (.assets | any(.name == "OMNIX-complete-source.zip" and .size > 0)) and (.assets | any(.name == "ci-provenance.json" and .size > 0))' published-release.json >/dev/null
+          jq -e --arg tag "$tag" '.tagName == $tag and (.assets | any(.name == "OMNIX-AI-OFFICE-Setup-DEV-Lite.exe" and .size > 0)) and (.assets | any(.name == "OMNIX-AI-OFFICE-Setup-DEV-Offline.exe" and .size > 0)) and (.assets | any(.name == "OMNIX-complete-source.zip" and .size > 0)) and (.assets | any(.name == "ci-provenance.json" and .size > 0))' published-release.json >/dev/null
           gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isPrerelease > existing-releases.json
           for old_tag in v4.0.0-preview.62 v4.0.0-preview.63 v4.0.0-preview.64 v4.0.0-preview.65 v4.0.0-preview.66 v4.0.0-preview.67 v4.0.0-preview.68 v4.0.0-preview.69 v4.0.0-preview.70 v4.0.0-preview.71 v4.0.0-preview.72 v4.0.0-preview.73 v4.0.0-preview.74 v4.0.0-preview.75 v4.0.0-preview.76; do
             if [[ "$old_tag" != "$tag" ]] && jq -e --arg old "$old_tag" 'any(.tagName == $old and .isPrerelease)' existing-releases.json >/dev/null; then
@@ -378,8 +401,10 @@ jobs:
         run: |
           echo "Published prerelease: ${{ steps.meta.outputs.tag }}"
           echo "Source: ${{ steps.meta.outputs.source_sha }}"
-          echo "Installer SHA256: ${{ steps.artifact.outputs.installer_sha }}"
-          echo "Installer size: ${{ steps.artifact.outputs.installer_size }} bytes"
+          echo "Lite installer SHA256: ${{ steps.artifact.outputs.installer_sha }}"
+          echo "Lite installer size: ${{ steps.artifact.outputs.installer_size }} bytes"
+          echo "Offline installer SHA256: ${{ steps.artifact.outputs.offline_installer_sha }}"
+          echo "Offline installer size: ${{ steps.artifact.outputs.offline_installer_size }} bytes"
           echo "Source ZIP SHA256: ${{ steps.sourcepkg.outputs.source_sha256 }}"
           echo "Source ZIP size: ${{ steps.sourcepkg.outputs.source_size }} bytes"
           echo "Runtime workflow run: ${{ steps.ci.outputs.runtime_run }}"
