@@ -28,14 +28,10 @@
 #     post-install-verify exit 21 in install-debug.log. Any other result
 #     fails this workflow so the change is reviewed deliberately.
 #
-# Known product bug this workflow is designed to surface, not hide:
-#   installer.iss CurUninstallStepChanged(usPostUninstall) calls the
-#   non-suppressible Inno Setup MsgBox() to ask about deleting settings.
-#   /SUPPRESSMSGBOXES cannot suppress [Code] MsgBox, so a silent uninstall
-#   is expected to hang on that dialog until the uninstall step times out
-#   and fails the job with a specific diagnostic. Fix in the installer:
-#   use SuppressibleMsgBox(..., MB_YESNO, IDNO) or skip the prompt when
-#   UninstallSilent. Do not weaken this workflow to mask it.
+# Silent uninstall: installer.iss asks about deleting settings with
+#   SuppressibleMsgBox(..., MB_YESNO, IDNO), so /SUPPRESSMSGBOXES keeps
+#   settings and never hangs. The uninstall step stays time-bounded so
+#   any regression to a non-suppressible prompt fails loudly.
 #
 # windows-2022 is pinned deliberately, matching build.yml: it is the image
 # whose Visual Studio includes the VSTO Office tools. windows-latest has
@@ -381,6 +377,16 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $cer = (Resolve-Path 'build\cert\OMNIX.cer').Path
           $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($cer)
+          # LocalMachine TrustedPublisher+Root (admin runner, no dialog) plus
+          # CurrentUser TrustedPublisher: ClickOnce/VSTO silent trust checks
+          # the publisher store in the deploying user's context, and adding
+          # to CurrentUser TrustedPublisher shows no dialog (unlike
+          # CurrentUser Root, which must never be touched here).
+          $cuStore = New-Object System.Security.Cryptography.X509Certificates.X509Store('TrustedPublisher', 'CurrentUser')
+          try { $cuStore.Open('ReadWrite'); $cuStore.Add($cert) } finally { $cuStore.Close() }
+          $cuPresent = Get-ChildItem 'Cert:\CurrentUser\TrustedPublisher' | Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' }
+          if (-not $cuPresent) { throw 'Development certificate was not imported into CurrentUser\TrustedPublisher.' }
+          Write-Host 'Development publisher certificate pre-trusted in CurrentUser\TrustedPublisher by the smoke harness (ephemeral runner only).'
           foreach ($storeName in @('TrustedPublisher','Root')) {
             $store = New-Object System.Security.Cryptography.X509Certificates.X509Store($storeName, 'LocalMachine')
             try {
@@ -390,6 +396,41 @@ jobs:
             $present = Get-ChildItem "Cert:\LocalMachine\$storeName" | Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' }
             if (-not $present) { throw "Development certificate was not imported into LocalMachine\$storeName." }
             Write-Host "Development publisher certificate pre-trusted in LocalMachine\$storeName by the smoke harness (ephemeral runner only)."
+          }
+
+      # If the runner image has no VSTO Runtime, the Lite installer would
+      # download it in PrepareToInstall and abort for a restart (exit 3010
+      # -> RuntimeDecision restart path) before any lifecycle assertion,
+      # which proves nothing about deployment/registration. Pre-install
+      # the already signature-verified redistributable as a harness
+      # prerequisite (same category as the cert pre-trust above); the
+      # Lite download-on-demand path itself remains unexercised here.
+      - name: 'Phase B prep: ensure Microsoft VSTO Runtime present (test harness only)'
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Test-VstoRuntime {
+            foreach ($view in @('HKLM:\SOFTWARE\Microsoft\VSTO Runtime Setup', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\VSTO Runtime Setup')) {
+              foreach ($keyName in @('v4R','v4')) {
+                $ver = (Get-ItemProperty -LiteralPath (Join-Path $view $keyName) -ErrorAction SilentlyContinue).Version
+                if ($ver -and $ver -match '^10\.') { return $true }
+              }
+            }
+            return $false
+          }
+          if (Test-VstoRuntime) {
+            Write-Host 'VSTO Runtime already present on runner; harness pre-install not needed.'
+          } else {
+            $redist = (Resolve-Path 'installer\payload\vstor_redist.exe').Path
+            Write-Host '::warning::VSTO Runtime absent on runner; harness pre-installing the verified Microsoft redistributable so Phase B exercises deployment/registration, not the restart-abort path.'
+            $proc = Start-Process -FilePath $redist -ArgumentList '/q','/norestart' -PassThru
+            $null = $proc.Handle
+            $proc.WaitForExit()
+            Write-Host "vstor_redist.exe exit code: $($proc.ExitCode) (0 or 3010 acceptable in harness prep)"
+            if ($proc.ExitCode -notin @(0, 3010)) { throw "Harness VSTO Runtime pre-install failed with exit $($proc.ExitCode)." }
+            if (-not (Test-VstoRuntime)) { throw 'VSTO Runtime registry still absent after harness pre-install; Phase B would abort in PrepareToInstall.' }
+            Write-Host 'VSTO Runtime present after harness pre-install.'
           }
 
       # Simulated hosts: detection in installer.iss and
@@ -439,7 +480,8 @@ jobs:
             -PassThru
           if (-not $proc.WaitForExit(600000)) {
             try { $proc.Kill($true) } catch { try { $proc.Kill() } catch {} }
-            throw 'Phase B: silent installer did not exit within 10 minutes and was killed. Inspect install-debug.log / phase-b-install.log in the smoke artifact (possible VSTO prerequisite, trust, or dialog hang).'
+            if (Test-Path $debugLog) { Write-Host (Get-Content $debugLog -Raw) }
+            throw 'Phase B: silent installer did not exit within 10 minutes and was killed. Last OMNIX setup stage annotation above pinpoints the hang (possible VSTO prerequisite, trust, or dialog hang).'
           }
           $exitCode = $proc.ExitCode
           Write-Host "Phase B installer exit code: $exitCode"
@@ -447,13 +489,29 @@ jobs:
           if (Test-Path $debugLog) { Copy-Item -LiteralPath $debugLog -Destination 'build\artifact\smoke\install-debug-phase-b.log' -Force }
           $debug = if (Test-Path $debugLog) { Get-Content $debugLog -Raw } else { '' }
           Write-Host $debug
+          # Exact helper diagnostics as annotations: step logs/artifacts are
+          # not always readable, so the failing helper's own log must reach
+          # the annotation surface, not just the uploaded artifact.
+          foreach ($helperLog in @('vsto-deployment.log','post-install-verify.log','office-maintenance-task.json')) {
+            $helperPath = Join-Path $env:LOCALAPPDATA "OMNIX\logs\$helperLog"
+            if (Test-Path -LiteralPath $helperPath) {
+              $helperRaw = Get-Content -LiteralPath $helperPath -Raw
+              $helperText = if ($null -eq $helperRaw) { '' } else { $helperRaw.Trim() }
+              if ($helperText.Length -gt 1500) { $helperText = $helperText.Substring($helperText.Length - 1500) }
+              Write-Host "::warning title=OMNIX $helperLog::$($helperText -replace '%', '%25' -replace "`r?`n", ' | ')"
+            }
+          }
+          $stages = @([regex]::Matches($debug, 'OMNIX setup stage::([^\r\n]+)') | ForEach-Object { $_.Groups[1].Value })
+          $lastStage = if ($stages.Count -gt 0) { $stages[-1] } else { '(no stage marker; setup died before InitializeSetup logging)' }
+          Write-Host "Phase B last setup stage: $lastStage"
 
           # Expected contract with simulated hosts: files, VSTO deployment,
           # registration and maintenance succeed; post-install COM
           # verification fails because no real Office COM servers exist.
           # installer.iss maps that to setup exit code 10.
           if ($exitCode -ne 10) {
-            throw "Phase B: expected setup exit code 10 (InstallVerificationFailed from simulated-host COM verification), got $exitCode. If the installer contract changed deliberately, update this workflow and docs/LIVE-TEST-PLAN.md together."
+            Write-Host "::error title=OMNIX Phase B failure::setup exit=$exitCode (expected 10); last stage: $lastStage"
+            throw "Phase B: expected setup exit code 10 (InstallVerificationFailed from simulated-host COM verification), got $exitCode; last stage: $lastStage. If the installer contract changed deliberately, update this workflow and docs/LIVE-TEST-PLAN.md together."
           }
           foreach ($pattern in @(
             'Detected supported Office hosts: Excel, Word, PowerPoint',
@@ -465,7 +523,8 @@ jobs:
             'OMNIX install end verified=no'
           )) {
             if ($debug -notmatch $pattern) {
-              throw "Phase B: install-debug.log does not contain expected pattern: $pattern"
+              Write-Host "::error title=OMNIX Phase B failure::missing pattern '$pattern'; last stage: $lastStage"
+              throw "Phase B: install-debug.log does not contain expected pattern: $pattern (last stage: $lastStage)"
             }
           }
           Write-Host 'Phase B install PASS (simulated hosts): deployment + registration + maintenance succeeded; COM verification failed exactly as expected without real Office.'
@@ -527,8 +586,21 @@ jobs:
           $uninstallProps = Get-ItemProperty -LiteralPath $uninstallKey
           Write-Host "Uninstall entry: DisplayName='$($uninstallProps.DisplayName)' InstallLocation='$($uninstallProps.InstallLocation)' UninstallString='$($uninstallProps.UninstallString)'"
 
+          foreach ($hostName in @('Excel','Word','PowerPoint')) {
+            $addinsRoot = "HKCU:\Software\Microsoft\Office\$hostName\Addins"
+            $children = if (Test-Path -LiteralPath $addinsRoot) { @(Get-ChildItem -LiteralPath $addinsRoot -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName }) } else { @() }
+            Write-Host "[$hostName] Addins subkeys present: $($children -join ', ')"
+            $extra = @($children | Where-Object { $_ -like 'OMNIX*' -and $_ -ne 'OMNIX' })
+            if ($extra.Count -gt 0) { Write-Host "::warning title=OMNIX duplicate add-in keys::[$hostName] extra OMNIX Addins subkeys from VSTOInstaller deployment: $($extra -join ', ') (real Office would load these alongside canonical OMNIX)" }
+          }
           $task = Get-ScheduledTask -TaskName 'OMNIX Office Registration Maintenance' -ErrorAction SilentlyContinue
-          if (-not $task) { throw 'OMNIX maintenance scheduled task was not registered.' }
+          if (-not $task) {
+            $taskReport = Join-Path $env:LOCALAPPDATA 'OMNIX\logs\office-maintenance-task.json'
+            $taskRaw = if (Test-Path -LiteralPath $taskReport) { Get-Content -LiteralPath $taskReport -Raw } else { $null }
+            $taskText = if ($null -eq $taskRaw) { '(no office-maintenance-task.json)' } else { $taskRaw.Trim() }
+            Write-Host "::error title=OMNIX maintenance task missing::$($taskText -replace '%', '%25' -replace "`r?`n", ' | ')"
+            throw 'OMNIX maintenance scheduled task was not registered.'
+          }
           Write-Host "Maintenance task present: State=$($task.State) RunLevel=$($task.Principal.RunLevel) UserId=$($task.Principal.UserId)"
 
           $inclusionRoot = 'HKCU:\Software\Microsoft\VSTO\Security\Inclusion'
@@ -577,12 +649,10 @@ jobs:
           }
           Write-Host 'post-install-verify behaved as expected: payload identity PASS, COM host verification FAIL (simulated hosts).'
 
-      # Silent uninstall. See the header: the current installer asks about
-      # deleting settings with non-suppressible MsgBox in
-      # usPostUninstall, so this step is expected to time out until that
-      # is fixed. The timeout converts an invisible-dialog hang into a
-      # bounded, diagnosable failure; clean-removal assertions still run.
-      - name: 'Phase B: silent uninstall (bounded; known MsgBox hang fails loudly)'
+      # Silent uninstall, time-bounded so any regression to a
+      # non-suppressible prompt fails loudly instead of hanging the job;
+      # clean-removal assertions still run afterwards.
+      - name: 'Phase B: silent uninstall (bounded)'
         id: uninstall
         shell: pwsh
         timeout-minutes: 10
@@ -598,9 +668,9 @@ jobs:
           if (-not $exited) {
             try { $proc.Kill($true) } catch { try { $proc.Kill() } catch {} }
             Copy-Item -LiteralPath $log -Destination 'build\artifact\smoke\phase-b-uninstall.log' -Force -ErrorAction SilentlyContinue
-            Write-Host '::error::Silent uninstall did not exit within 180 seconds and was killed. Likely cause: installer.iss CurUninstallStepChanged(usPostUninstall) uses non-suppressible MsgBox() for the delete-settings prompt, which /SUPPRESSMSGBOXES cannot suppress. Fix the installer (SuppressibleMsgBox with IDNO default, or skip when UninstallSilent); do not mask this in CI.'
+            Write-Host '::error::Silent uninstall did not exit within 180 seconds and was killed. Likely cause: a non-suppressible prompt in installer.iss uninstall code (the delete-settings prompt must stay SuppressibleMsgBox with IDNO default); do not mask this in CI.'
             "hung=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
-            throw 'Silent uninstall hung (see error above). Clean-removal assertions run next; the job remains failed until the installer prompt is fixed.'
+            throw 'Silent uninstall hung (see error above). Clean-removal assertions run next.'
           }
           Write-Host "Silent uninstall exit code: $($proc.ExitCode)"
           Copy-Item -LiteralPath $log -Destination 'build\artifact\smoke\phase-b-uninstall.log' -Force -ErrorAction SilentlyContinue
@@ -707,6 +777,9 @@ jobs:
           }
           $thumb = '${{ steps.cert.outputs.thumbprint }}'
           if ($thumb) {
+            Get-ChildItem 'Cert:\CurrentUser\TrustedPublisher' -ErrorAction SilentlyContinue |
+              Where-Object { $_.Thumbprint -eq $thumb } |
+              ForEach-Object { Remove-Item -LiteralPath $_.PSPath -Force -ErrorAction SilentlyContinue }
             foreach ($store in @('TrustedPublisher','Root')) {
               Get-ChildItem "Cert:\LocalMachine\$store" -ErrorAction SilentlyContinue |
                 Where-Object { $_.Thumbprint -eq $thumb } |
