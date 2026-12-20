@@ -159,6 +159,15 @@ namespace OMNIX.Core.Localization
                 ? value : key;
         }
 
+        /// <summary>Copy of one language table for the proactive bug-monitor
+        /// audit (missing/placeholder/truncation checks). Copy, so callers
+        /// can never mutate the live tables.</summary>
+        public static Dictionary<string, string> AllValues(string language)
+        {
+            return new Dictionary<string, string>(
+                IsPersian(language) ? ValuesFa.Value : ValuesEn.Value);
+        }
+
         /// <summary>Keys present in one language but missing/empty in the other (test gate).</summary>
         public static List<string> MissingKeys()
         {
