@@ -777,7 +777,7 @@ namespace OMNIX.Core.Context
                                 || phType == Ppt.PpPlaceholderType.ppPlaceholderCenterTitle))
                                 titleShape = ph;
                             else if (bodyShape == null && (phType == Ppt.PpPlaceholderType.ppPlaceholderBody
-                                || phType == Ppt.PpPlaceholderType.ppPlaceholderText))
+                                || phType == Ppt.PpPlaceholderType.ppPlaceholderVerticalBody))
                                 bodyShape = ph;
                         }
                         catch { }
