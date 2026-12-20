@@ -14,6 +14,20 @@ function Log([string]$msg) {
     $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $msg"
     Add-Content -Path $log -Value $line
     Write-Host $line
+    # Bug monitor: structured install event, merged/redacted by OMNIX export.
+    try {
+        $severity = if ($msg -match 'FATAL') { 'fatal' }
+            elseif ($msg -match 'FAIL|ERROR') { 'error' }
+            elseif ($msg -match 'WARN|HINT|DIAGNOSTIC') { 'warning' } else { 'info' }
+        $safe = $msg.Replace($env:LOCALAPPDATA, '%LOCALAPPDATA%').Replace($env:USERPROFILE, '%USERPROFILE%')
+        $event = [ordered]@{
+            tsUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            severity = $severity; category = 'install'
+            operation = 'post_install_verify'; host = ''; message = $safe
+        }
+        Add-Content -Path (Join-Path $logDir 'install-events.jsonl') `
+            -Value ($event | ConvertTo-Json -Compress)
+    } catch {}
 }
 
 function File-Hash([string]$path) {

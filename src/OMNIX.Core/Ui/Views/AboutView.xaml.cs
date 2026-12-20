@@ -30,6 +30,7 @@ namespace OMNIX.Core.Ui
                 VersionText.Text = "v" + v.ToString(2); // display v0.1; assembly stays 0.1.0.0 internally
             }
             catch { }
+            BugFilePathText.Text = BugMonitor.BugFilePath;
             LoadSystemCard();
             LoadLearningStatus();
         }
@@ -53,6 +54,7 @@ namespace OMNIX.Core.Ui
         /// DynamicResource text is swapped by WorkspaceController.</summary>
         public void RefreshLanguage()
         {
+            BugFilePathText.Text = BugMonitor.BugFilePath;
             LoadSystemCard();
             LoadLearningStatus();
         }
@@ -152,7 +154,7 @@ namespace OMNIX.Core.Ui
             bool fa = SettingsManager.Instance.Settings.UiLanguage == "fa";
             var dialog = new Microsoft.Win32.SaveFileDialog {
                 Filter = "Diagnostic report (*.json)|*.json", DefaultExt = ".json", AddExtension = true,
-                FileName = "OMNIX-diagnostics-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json"
+                FileName = "OMNIX-bug-report-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json"
             };
             bool? picked;
             try { picked = dialog.ShowDialog(); }
@@ -165,35 +167,29 @@ namespace OMNIX.Core.Ui
             {
                 string destination = dialog.FileName;
                 int requests = await Task.Run(() => {
-                    var report = DiagnosticReport.Collect();
+                    // One sendable JSON: bug monitor + installer events +
+                    // runtime traces + environment + self-check.
+                    var report = BugMonitor.BuildSendableReport();
                     try
                     {
                         var env = OMNIX.Core.Diagnostics.EnvironmentDetector.Detect(Logger.HostName);
-                        report["environment"] = new Newtonsoft.Json.Linq.JObject
-                        {
-                            ["host"] = env.CurrentHost, ["office"] = env.OfficeName,
-                            ["officeVersion"] = env.OfficeVersionRaw, ["bitness"] = env.Bitness,
-                            ["windows"] = env.WindowsName, ["windowsBuild"] = env.WindowsBuild,
-                            ["word"] = env.WordInstalled, ["excel"] = env.ExcelInstalled,
-                            ["powerPoint"] = env.PowerPointInstalled,
-                            ["dotNet48"] = env.DotNet48OrLater, ["vsto"] = env.VstoRuntimePresent,
-                            ["ready"] = env.IsReady
-                        };
-                        var recent = new Newtonsoft.Json.Linq.JArray();
-                        foreach (string line in Logger.RecentErrors(20))
-                        {
-                            try { recent.Add(Newtonsoft.Json.Linq.JObject.Parse(line)); } catch { }
-                        }
-                        report["recentErrors"] = recent;
+                        BugMonitor.SetEnvironment(env);
+                        report["environment"] = BugMonitor.EnvironmentSnapshot(env);
+                        report["selfCheck"] = BugMonitor.SelfCheck(env);
+                        report["runtimeDiagnostics"] = DiagnosticReport.Collect();
+                        // Refresh monitor after self-check so its result is included.
+                        report["monitor"] = BugMonitor.BuildSendableReport()["monitor"];
                     }
-                    catch { }
+                    catch (Exception ex) { Logger.Error("diagnostics", "Bug report enrichment failed", ex); }
                     string temp = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
                     try {
                         File.WriteAllText(temp, report.ToString(Formatting.Indented), new System.Text.UTF8Encoding(false));
                         if (File.Exists(destination)) File.Replace(temp, destination, null);
                         else File.Move(temp, destination);
                     } finally { if (File.Exists(temp)) File.Delete(temp); }
-                    return ((Newtonsoft.Json.Linq.JArray)report["requests"]).Count;
+                    var runtime = report["runtimeDiagnostics"] as Newtonsoft.Json.Linq.JObject;
+                    var traces = runtime == null ? null : runtime["requests"] as Newtonsoft.Json.Linq.JArray;
+                    return traces == null ? 0 : traces.Count;
                 });
                 DiagnosticsStatus.Text = fa ? "گزارش ذخیره شد؛ " + requests + " مسیر اجرا." : "Report saved: " + requests + " traces.";
             }
@@ -203,6 +199,30 @@ namespace OMNIX.Core.Ui
                 DiagnosticsStatus.Text = (fa ? "ذخیرهٔ گزارش ناموفق: " : "Report export failed: ") + ex.GetType().Name;
             }
             finally { DiagnosticsButton.IsEnabled = true; }
+        }
+
+        private void CopyBugFilePath(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                Clipboard.SetText(BugMonitor.BugFilePath);
+                DiagnosticsStatus.Text = Localization.Strings.T("S.BugMonitor.Copied");
+            }
+            catch (Exception ex) { Logger.Error("ui", "Copy bug file path failed", ex); }
+        }
+
+        private void OpenBugFileFolder(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                Directory.CreateDirectory(BugMonitor.LogsDir);
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = BugMonitor.LogsDir,
+                    UseShellExecute = true
+                });
+            }
+            catch (Exception ex) { Logger.Error("ui", "Open bug file folder failed", ex); }
         }
 
         // --- Learning & memory (docs/LEARNING.md): explicit clicks only.

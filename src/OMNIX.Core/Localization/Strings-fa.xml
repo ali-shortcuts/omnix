@@ -148,6 +148,12 @@
     <sys:String x:Key="S.Security.EndpointSecret">نشانی سرور سفارشی نباید نام کاربری، رمز، query یا fragment داشته باشد. کلید API را در تنظیمات OMNIX ذخیره کنید.</sys:String>
     <sys:String x:Key="S.Security.ExportPathInvalid">آن مقصد، مسیر معتبری برای فایل خروجی نیست.</sys:String>
     <sys:String x:Key="S.Diagnostics">گزارش تشخیص</sys:String>
+    <sys:String x:Key="S.BugMonitor.Title">مانیتور باگ</sys:String>
+    <sys:String x:Key="S.BugMonitor.Explain">همهٔ خطاهای نصب، بارگذاری و اجرا در یک فایل JSON ثبت می‌شود. همان فایل را کامل برای پشتیبانی بفرستید؛ کلید API و محتوای سند در آن نیست.</sys:String>
+    <sys:String x:Key="S.BugMonitor.CopyPath">کپی مسیر فایل باگ</sys:String>
+    <sys:String x:Key="S.BugMonitor.OpenFolder">باز کردن پوشهٔ فایل باگ</sys:String>
+    <sys:String x:Key="S.BugMonitor.Copied">مسیر فایل باگ کپی شد.</sys:String>
+    <sys:String x:Key="S.BugMonitor.Export">ذخیرهٔ گزارش کامل باگ (JSON)</sys:String>
     <sys:String x:Key="S.Tab.Learn">یادگیری</sys:String>
     <sys:String x:Key="S.Chat.CopyAll">کپی همه</sys:String>
     <sys:String x:Key="S.Chat.MessageCards">کارت‌های پیام</sys:String>

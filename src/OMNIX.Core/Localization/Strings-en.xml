@@ -150,6 +150,12 @@
     <sys:String x:Key="S.Security.EndpointSecret">Custom provider Base URL must not embed a username, password, query or fragment. Store the API key in OMNIX Settings instead.</sys:String>
     <sys:String x:Key="S.Security.ExportPathInvalid">That destination is not a valid export file path.</sys:String>
     <sys:String x:Key="S.Diagnostics">Diagnostic report</sys:String>
+    <sys:String x:Key="S.BugMonitor.Title">Bug monitor</sys:String>
+    <sys:String x:Key="S.BugMonitor.Explain">Every install, load and runtime error is recorded in one JSON file. Send that file complete for support; it has no API keys or document content.</sys:String>
+    <sys:String x:Key="S.BugMonitor.CopyPath">Copy bug file path</sys:String>
+    <sys:String x:Key="S.BugMonitor.OpenFolder">Open bug file folder</sys:String>
+    <sys:String x:Key="S.BugMonitor.Copied">Bug file path copied.</sys:String>
+    <sys:String x:Key="S.BugMonitor.Export">Save complete bug report (JSON)</sys:String>
     <sys:String x:Key="S.Chat.CopyAll">Copy all</sys:String>
     <sys:String x:Key="S.Chat.MessageCards">Message cards</sys:String>
     <sys:String x:Key="S.Chat.ImportTxt">Import TXT</sys:String>

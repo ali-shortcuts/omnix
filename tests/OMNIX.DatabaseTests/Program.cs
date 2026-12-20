@@ -101,6 +101,7 @@ internal static class Program
         Round3UiTests.Run((ok, name) => Check(ok, name));
         Round3CoreTests.Run((ok, name) => Check(ok, name));
         Round3HostTests.Run(Check, Eq);
+        BugMonitorTests.Run((ok, name) => Check(ok, name), Eq);
         Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
         return _failed == 0 ? 0 : 1;
     }

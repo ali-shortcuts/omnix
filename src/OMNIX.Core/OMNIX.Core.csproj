@@ -144,6 +144,7 @@
     <Compile Include="Errors\OmnixErrors.cs" />
     <Compile Include="Localization\Strings.cs" />
     <Compile Include="Localization\BidiText.cs" />
+    <Compile Include="Logging\BugMonitor.cs" />
     <Compile Include="Logging\Logger.cs" />
     <Compile Include="Logging\LogRedactor.cs" />
     <Compile Include="Diagnostics\EnvironmentInfo.cs" />

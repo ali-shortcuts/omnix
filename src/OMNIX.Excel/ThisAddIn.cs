@@ -52,6 +52,8 @@ namespace OMNIX.Excel
                 try
                 {
                     var env = OMNIX.Core.Diagnostics.EnvironmentDetector.Detect("Excel");
+                    BugMonitor.SetEnvironment(env);
+                    BugMonitor.SelfCheck(env);
                     foreach (string hint in env.SelfCheckHints(OMNIX.Core.Localization.Strings.CurrentLanguage == "fa"))
                         Logger.Startup("Self-check: " + hint);
                 }

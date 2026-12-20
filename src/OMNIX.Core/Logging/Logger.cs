@@ -39,7 +39,14 @@ namespace OMNIX.Core.Logging
 
         public static string InstallLogPath { get { return Path.Combine(LogsDir, "install-debug.log"); } }
 
-        public static void Startup(string message) { Write("startup-debug", message); }
+        public static void Startup(string message)
+        {
+            Write("startup-debug", message);
+            // Flight recorder: static-ctor, VSTO startup, ribbon, pane and
+            // shutdown milestones land in omnix-bugs.json even when the
+            // add-in later fails to load far enough to show the pane.
+            BugMonitor.RecordLifecycle("startup", message, HostName, OfficeVersion);
+        }
         public static void Ui(string message) { Write("ui-debug", message); }
         public static void Gateway(string message) { Write("gateway-debug", message); }
         public static void RuntimeJourney(string message) { Write("runtime-journey", message); }
@@ -61,6 +68,9 @@ namespace OMNIX.Core.Logging
                         line + Environment.NewLine);
             }
             catch { }
+            // Canonical sendable bug file (valid JSON, categorized,
+            // fingerprinted, with breadcrumbs + environment snapshot).
+            BugMonitor.RecordError(source, message, ex, HostName, OfficeVersion);
         }
 
         /// <summary>Last structured errors, newest first, for the Diagnostics
