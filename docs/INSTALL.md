@@ -8,7 +8,7 @@
 
 ## Install
 
-1. Download `OMNIX-Setup-1.0.0.exe` — a single file.
+1. Download the installer: **Lite** (default, small; downloads the Microsoft VSTO runtime only if missing, after your consent, with hash + signature verification) or **Offline** (larger, runtime bundled, for USB/no-internet installs).
 2. Run it. If SmartScreen shows **"Windows protected your PC"**: click *More info* → *Run anyway* (see honesty note in README — the temporary self-signed certificate causes this; a real Authenticode certificate removes it).
 3. Close Office if it is running, then finish the installer.
    - If the **VSTO Runtime** is missing, it is downloaded from Microsoft and installed — this is the only step that may show an Administrator prompt.
@@ -21,7 +21,7 @@
 
 ## Uninstall
 
-Start Menu → OMNIX → Uninstall OMNIX. It removes the registry registrations, cleans Office's DisabledItems, untrusts the certificate, and (after your confirmation) deletes settings and history.
+Start Menu → OMNIX → Uninstall OMNIX. It removes the registry registrations and untrusts the certificate, and (after your confirmation) deletes settings and history. Office Resiliency/DisabledItems are left untouched. Anonymized learning recipes in `%AppData%\OMNIX\memory` survive uninstall.
 
 ## Troubleshooting
 

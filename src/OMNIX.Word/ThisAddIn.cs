@@ -25,13 +25,40 @@ namespace OMNIX.Word
 
         internal static AiGateway SharedGateway;
         internal static ChatHistoryStore SharedHistory;
+        private static readonly object SharedServicesGate = new object();
+        // The dispatcher the handler was registered on: Shutdown may run
+        // on a different thread, where CurrentDispatcher is a different
+        // object and the real handler would leak.
+        private static System.Windows.Threading.Dispatcher _dispatcher;
 
         private void ThisAddIn_Startup(object sender, System.EventArgs e)
         {
             Logger.Startup("ThisAddIn_Startup begin — Word version: " + SafeVersion());
-
+            Logger.HostName = "Word";
+            // -= first: an add-in reload in the same process must not
+            // stack duplicate global handlers.
+            AppDomain.CurrentDomain.UnhandledException -= OnUnhandledException;
             AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
+            System.Threading.Tasks.TaskScheduler.UnobservedTaskException -= OnUnobservedTaskException;
             System.Threading.Tasks.TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
+            RegisterDispatcherHandler();
+            Logger.OfficeVersion = SafeVersion();
+            // Environment self-check off the startup path: detect Office/Windows/
+            // runtimes/registration and log short fix hints instead of failing silently.
+            var selfCheck = System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    var env = OMNIX.Core.Diagnostics.EnvironmentDetector.Detect("Word");
+                    foreach (string hint in env.SelfCheckHints(OMNIX.Core.Localization.Strings.CurrentLanguage == "fa"))
+                        Logger.Startup("Self-check: " + hint);
+                }
+                catch (Exception ex) { Logger.Error("diagnostics", "Environment self-check failed", ex); }
+            });
+            var ignoredSelfCheck = OMNIX.Core.Ui.BackgroundTaskObserver.Observe(
+                selfCheck, "environment self-check",
+                (op, ex) => Logger.Error("diagnostics", "Background " + op + " failed", ex));
+
 
             if (Application == null)
             {
@@ -39,42 +66,110 @@ namespace OMNIX.Word
                 return;
             }
 
-            Adapter = new WordHostAdapter(Application,
-                () => SettingsManager.Instance.Settings.ContextMaxChars);
+            try
+            {
+                Adapter = new WordHostAdapter(Application,
+                    () => SettingsManager.Instance.Settings.ContextMaxChars);
 
-            if (Ribbon != null) Ribbon.BindAdapterIfReady();
+                if (Ribbon != null) Ribbon.BindAdapterIfReady();
 
-            EnsureSharedServices();
+                EnsureSharedServices();
 
-            Panes = new WordTaskPaneService(this, Adapter);
-            Panes.AttachEvents();
-            Logger.Startup("ThisAddIn_Startup complete");
+                Panes = new WordTaskPaneService(this, Adapter);
+                Panes.AttachEvents();
+                Logger.Startup("ThisAddIn_Startup complete");
+            }
+            catch (Exception ex)
+            {
+                // Never throw into VSTO startup: Office hard-disables an
+                // add-in that faults here. Stay passive and log instead.
+                Logger.Error("startup-debug", "ThisAddIn_Startup failed; add-in stays passive", ex);
+                try { if (Panes != null) { Panes.DetachEvents(); Panes.DisposeAll(); } } catch { }
+                Panes = null;
+                Adapter = null;
+            }
         }
 
         internal static void EnsureSharedServices()
         {
-            if (SharedGateway == null)
+            // Callable from startup and from pane creation (ribbon can
+            // precede startup): build once, publish both services only
+            // when fully constructed.
+            lock (SharedServicesGate)
             {
-                SharedHistory = new ChatHistoryStore();
-                var registry = new ProviderRegistry();
-                SharedGateway = new AiGateway(registry);
-                System.Threading.Tasks.Task.Run(() => SharedGateway.ProbeLocalAsync()).ContinueWith(
-                    task => Logger.Error("gateway", "Initial local discovery failed", task.Exception.GetBaseException()),
-                    System.Threading.CancellationToken.None,
-                    System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted,
-                    System.Threading.Tasks.TaskScheduler.Default);
+                if (SharedGateway != null) return;
+                var history = new ChatHistoryStore();
+                var gateway = new AiGateway(new ProviderRegistry());
+                SharedHistory = history;
+                SharedGateway = gateway;
+                var probe = System.Threading.Tasks.Task.Run(
+                    () => gateway.ProbeLocalAsync());
+                var ignored = OMNIX.Core.Ui.BackgroundTaskObserver.Observe(
+                    probe, "initial local discovery",
+                    (op, ex) => Logger.Error("gateway",
+                        "Initial local discovery failed", ex));
             }
         }
 
         private static void OnUnhandledException(object sender, UnhandledExceptionEventArgs e)
         {
-            Logger.Error("startup-debug", "AppDomain.UnhandledException", e.ExceptionObject as Exception);
+            Logger.Error("startup-debug",
+                "AppDomain.UnhandledException (terminating=" + e.IsTerminating + ")",
+                e.ExceptionObject as Exception);
         }
 
         private static void OnUnobservedTaskException(object sender, System.Threading.Tasks.UnobservedTaskExceptionEventArgs e)
         {
             Logger.Error("startup-debug", "TaskScheduler.UnobservedTaskException", e.Exception);
             e.SetObserved();
+        }
+
+        // WPF task-pane exceptions surface on the Office UI dispatcher, not
+        // AppDomain: capture them into the structured log. Handled is set
+        // only where DispatcherExceptionPolicy deems it safe (ordinary UI
+        // exceptions, not fatal/load failures or repeat loops), so a pane
+        // bug cannot crash Office but a broken add-in is not hidden either.
+        private static void RegisterDispatcherHandler()
+        {
+            try
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                dispatcher.UnhandledException -= OnDispatcherUnhandledException;
+                dispatcher.UnhandledException += OnDispatcherUnhandledException;
+                _dispatcher = dispatcher;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("ui-dispatcher", "Could not register DispatcherUnhandledException handler", ex);
+            }
+        }
+
+        private static void UnregisterDispatcherHandler()
+        {
+            try
+            {
+                var dispatcher = _dispatcher ??
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                dispatcher.UnhandledException -= OnDispatcherUnhandledException;
+            }
+            catch { }
+            finally { _dispatcher = null; }
+        }
+
+        private static void OnDispatcherUnhandledException(object sender,
+            System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)
+        {
+            try
+            {
+                bool handled = DispatcherExceptionPolicy.ShouldMarkHandled(e.Exception);
+                e.Handled = handled;
+                Logger.Error("ui-dispatcher",
+                    "Dispatcher.UnhandledException (handled=" + handled + ")", e.Exception);
+            }
+            catch
+            {
+                // The handler itself must never throw into Office.
+            }
         }
 
         private string SafeVersion()
@@ -99,6 +194,7 @@ namespace OMNIX.Word
                 Logger.Error("startup-debug", "Word pane shutdown cleanup failed", ex);
             }
 
+            UnregisterDispatcherHandler();
             AppDomain.CurrentDomain.UnhandledException -= OnUnhandledException;
             System.Threading.Tasks.TaskScheduler.UnobservedTaskException -= OnUnobservedTaskException;
             Logger.Startup("ThisAddIn_Shutdown complete");
@@ -107,8 +203,16 @@ namespace OMNIX.Word
         protected override Office.IRibbonExtensibility CreateRibbonExtensibilityObject()
         {
             Logger.Startup("CreateRibbonExtensibilityObject -> OmnixRibbon");
-            Ribbon = new OmnixRibbon(this);
-            return Ribbon;
+            try
+            {
+                Ribbon = new OmnixRibbon(this);
+                return Ribbon;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("startup-debug", "Ribbon creation failed", ex);
+                return null;
+            }
         }
 
         #region VSTO generated code

@@ -92,11 +92,34 @@
     <Compile Include="AiGateway\Adapters\OpenRouterAdapter.cs" />
     <Compile Include="Tools\WordParagraphWriter.cs" />
     <Compile Include="Agent\ExecutionPlan.cs" />
+    <Compile Include="Agent\Database\JalaliCalendar.cs" />
+    <Compile Include="Agent\Database\AfghanReference.cs" />
+    <Compile Include="Agent\Database\DatabaseSpec.cs" />
+    <Compile Include="Agent\Database\CompositionPrimitives.cs" />
+    <Compile Include="Agent\Database\DariLexicon.cs" />
+    <Compile Include="Agent\Database\DatabaseCompiler.cs" />
+    <Compile Include="Agent\Database\StageRunner.cs" />
+    <Compile Include="Agent\Database\DesignSystem.cs" />
+    <Compile Include="Agent\Database\FormulaCatalogue.cs" />
+    <Compile Include="Agent\Database\DatabaseTemplates.cs" />
+    <Compile Include="Agent\Database\RecipeMemory.cs" />
+    <Compile Include="Agent\Database\KnowledgePack.cs" />
+    <Compile Include="Agent\Database\LearningService.cs" />
+    <Compile Include="Agent\Database\FormulaCatalog.cs" />
+    <Compile Include="Agent\Database\CellCitation.cs" />
+    <Compile Include="Agent\Database\FormulaExplainer.cs" />
+    <Compile Include="Agent\Database\BuildPreviewDiff.cs" />
+    <Compile Include="Agent\Database\AfghanIntent.cs" />
+    <Compile Include="Agent\Database\AfghanTemplates.cs" />
+    <Compile Include="Agent\QuickActions.cs" />
     <Compile Include="Agent\RequestCoverage.cs" />
     <Compile Include="Agent\OfficePlaybooks.cs" />
+    <Compile Include="Agent\SkillsPack.cs" />
+    <Compile Include="Agent\SkillsSelector.cs" />
     <Compile Include="Agent\OfficePostconditions.cs" />
     <Compile Include="AiGateway\AiGateway.cs" />
     <Compile Include="AiGateway\Http\OpenAiCompatibleClient.cs" />
+    <Compile Include="AiGateway\Http\ProviderProtocol.cs" />
     <Compile Include="AiGateway\Http\SseLineReader.cs" />
     <Compile Include="AiGateway\Models\Models.cs" />
     <Compile Include="AiGateway\PrivacyGate.cs" />
@@ -104,24 +127,33 @@
     <Compile Include="AiGateway\ProviderDiagnostics.cs" />
     <Compile Include="AiGateway\ModelCapabilityEvidence.cs" />
     <Compile Include="AiGateway\ProviderHealth.cs" />
+    <Compile Include="AiGateway\ProviderPresets.cs" />
     <Compile Include="AiGateway\ProviderRegistry.cs" />
     <Compile Include="AiGateway\Resilience.cs" />
+    <Compile Include="Context\ClipboardGuard.cs" />
     <Compile Include="Context\ContextModels.cs" />
     <Compile Include="Context\ExcelHostAdapter.cs" />
     <Compile Include="Context\IHostAdapter.cs" />
     <Compile Include="Context\OfficeCapabilityEngine.cs" />
     <Compile Include="Context\OfficeCapabilityExtensions.cs" />
+    <Compile Include="Context\OfficeCapabilityMedia.cs" />
     <Compile Include="Context\PowerPointHostAdapter.cs" />
     <Compile Include="Context\VstoHostItemResolver.cs" />
     <Compile Include="Context\WordHostAdapter.cs" />
     <Compile Include="ContextLimiter\ContextLimiter.cs" />
     <Compile Include="Errors\OmnixErrors.cs" />
     <Compile Include="Localization\Strings.cs" />
+    <Compile Include="Localization\BidiText.cs" />
     <Compile Include="Logging\Logger.cs" />
+    <Compile Include="Logging\LogRedactor.cs" />
+    <Compile Include="Diagnostics\EnvironmentInfo.cs" />
+    <Compile Include="Diagnostics\EnvironmentDetector.cs" />
     <Compile Include="Logging\DiagnosticReport.cs" />
     <Compile Include="Logging\RuntimeDiagnosticJournal.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="Security\UntrustedData.cs" />
+    <Compile Include="Security\OfficeWriteSafety.cs" />
+    <Compile Include="Security\SecurityPolicy.cs" />
     <Compile Include="Settings\OmnixSettings.cs" />
     <Compile Include="Settings\SettingsManager.cs" />
     <Compile Include="Storage\ChatStorage.cs" />
@@ -129,11 +161,15 @@
     <Compile Include="Tools\ToolExecutor.cs" />
     <Compile Include="Tools\ExcelTableBuilder.cs" />
     <Compile Include="Tools\ExcelCellBatch.cs" />
+    <Compile Include="Tools\CitationNavigator.cs" />
+    <Compile Include="Tools\ChangeJournal.cs" />
     <Compile Include="Tools\Tools.cs" />
+    <Compile Include="Tools\VisualLoop.cs" />
     <Compile Include="Ui\ChatBubble.cs" />
     <Compile Include="Ui\Dialogs\OmnixDialogs.cs" />
     <Compile Include="Ui\Markdown\MarkdownRenderer.cs" />
     <Compile Include="Ui\TaskPaneHostControl.cs" />
+    <Compile Include="Ui\SystemCardCache.cs" />
     <Compile Include="Ui\Views\AboutView.xaml.cs"><DependentUpon>AboutView.xaml</DependentUpon></Compile>
     <Compile Include="Ui\Views\ChatView.xaml.cs"><DependentUpon>ChatView.xaml</DependentUpon></Compile>
     <Compile Include="Ui\Views\SettingsView.xaml.cs"><DependentUpon>SettingsView.xaml</DependentUpon></Compile>
@@ -155,15 +191,37 @@
     <EmbeddedResource Include="Agent\Playbooks\gold.json"><LogicalName>OMNIX.Agent.gold.json</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="Agent\Playbooks\inventory.json"><LogicalName>OMNIX.Agent.inventory.json</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="Agent\Playbooks\invoice.json"><LogicalName>OMNIX.Agent.invoice.json</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="Agent\Playbooks\db_school.json"><LogicalName>OMNIX.Agent.db_school.json</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="Agent\Playbooks\db_clinic.json"><LogicalName>OMNIX.Agent.db_clinic.json</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="Agent\Playbooks\db_attendance_payroll.json"><LogicalName>OMNIX.Agent.db_attendance_payroll.json</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="Agent\Playbooks\db_shop.json"><LogicalName>OMNIX.Agent.db_shop.json</LogicalName></EmbeddedResource>
+    <!-- Skill packs: canonical files live in repo-root skills/<id>/SKILL.md and are
+         embedded with the same EmbeddedResource+LogicalName pattern as Playbooks. -->
+    <EmbeddedResource Include="..\..\skills\excel-database\SKILL.md"><LogicalName>OMNIX.Skills.excel-database.md</LogicalName><Link>Agent\Skills\excel-database.md</Link></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\excel-formulas\SKILL.md"><LogicalName>OMNIX.Skills.excel-formulas.md</LogicalName><Link>Agent\Skills\excel-formulas.md</Link></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\word-document\SKILL.md"><LogicalName>OMNIX.Skills.word-document.md</LogicalName><Link>Agent\Skills\word-document.md</Link></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\powerpoint-deck\SKILL.md"><LogicalName>OMNIX.Skills.powerpoint-deck.md</LogicalName><Link>Agent\Skills\powerpoint-deck.md</Link></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\afghan-business\SKILL.md"><LogicalName>OMNIX.Skills.afghan-business.md</LogicalName><Link>Agent\Skills\afghan-business.md</Link></EmbeddedResource>
     <EmbeddedResource Include="Reference\ExcelFunctions.json"><LogicalName>OMNIX.ExcelFunctions.json</LogicalName></EmbeddedResource>
-    <EmbeddedResource Include="Localization\Strings.xaml"><LogicalName>OMNIX.Core.Localization.Strings.source.xaml</LogicalName></EmbeddedResource>
-    <Page Include="Localization\Strings.xaml"><SubType>Designer</SubType><Generator>MSBuild:Compile</Generator></Page>
+    <EmbeddedResource Include="Localization\Strings-en.xml"><LogicalName>OMNIX.Core.Localization.Strings-en.xml</LogicalName><WithCulture>false</WithCulture></EmbeddedResource>
+    <EmbeddedResource Include="Localization\Strings-fa.xml"><LogicalName>OMNIX.Core.Localization.Strings-fa.xml</LogicalName><WithCulture>false</WithCulture></EmbeddedResource>
+    <!-- Strings-en.xml is EmbeddedResource only (parsed by Strings.LoadValues).
+         The hyphen matters: "Strings.en.xml"/"Strings.fa.xml" made MSBuild
+         AssignCulture treat en/fa as cultures and embed them into satellite
+         assemblies, so the main assembly had no localization resource at
+         runtime ("Embedded localization source is missing").
+         WithCulture=false is belt-and-braces so AssignCulture can never
+         move these into a satellite assembly even if renamed.
+         Listing it also as Page made MSBuild markup-compile it to BAML and
+         drop the raw embedded copy, so GetManifestResourceStream returned
+         null at runtime ("Embedded localization source is missing."). -->
     <Page Include="Theming\Themes\Dark.xaml"><SubType>Designer</SubType><Generator>MSBuild:Compile</Generator></Page>
     <Page Include="Theming\Themes\Light.xaml"><SubType>Designer</SubType><Generator>MSBuild:Compile</Generator></Page>
     <Page Include="Ui\Views\AboutView.xaml"><SubType>Designer</SubType><Generator>MSBuild:Compile</Generator></Page>
     <Page Include="Ui\Views\ChatView.xaml"><SubType>Designer</SubType><Generator>MSBuild:Compile</Generator></Page>
     <Page Include="Ui\Views\SettingsView.xaml"><SubType>Designer</SubType><Generator>MSBuild:Compile</Generator></Page>
     <Page Include="Ui\Views\WorkspaceView.xaml"><SubType>Designer</SubType><Generator>MSBuild:Compile</Generator></Page>
+    <Page Include="Ui\Resources\Controls.xaml"><SubType>Designer</SubType><Generator>MSBuild:Compile</Generator></Page>
     <Page Include="Ui\Resources\Icons.xaml"><SubType>Designer</SubType><Generator>MSBuild:Compile</Generator></Page>
   </ItemGroup>
   <ItemGroup>

@@ -143,9 +143,30 @@ function Get-RegistrationState([string]$HostName, [string]$ExpectedManifest) {
         return [pscustomobject]@{ Exists=$false; Correct=$false; LoadBehavior=$null; Manifest=$null; Path=$path }
     }
     $item = Get-ItemProperty -LiteralPath $path -ErrorAction SilentlyContinue
-    $load = if ($null -ne $item) { $item.LoadBehavior } else { $null }
-    $manifest = if ($null -ne $item) { [string]$item.Manifest } else { $null }
-    $correct = ($load -eq 3 -and [string]::Equals($manifest, $ExpectedManifest, [StringComparison]::OrdinalIgnoreCase))
+    # StrictMode: reading a missing registry value as a property throws, which
+    # would turn a partially-written key into a permanent audit failure that
+    # the repair path never reaches. Read through PSObject.Properties.
+    $load = $null; $manifest = $null
+    if ($null -ne $item) {
+        if ($null -ne $item.PSObject.Properties['LoadBehavior']) { $load = $item.LoadBehavior }
+        if ($null -ne $item.PSObject.Properties['Manifest']) { $manifest = [string]$item.Manifest }
+    }
+    # The installer percent-encodes only %, space and #; System.Uri (used to
+    # build the expected value) also UTF-8-encodes non-ASCII profile folders.
+    # Compare unescaped equivalence so such an install is recognised as
+    # correct instead of being rewritten on every logon scan (which would
+    # also strand the key at uninstall, whose expected form is the
+    # installer's). A genuinely different path still compares unequal.
+    $manifestMatches = [string]::Equals($manifest, $ExpectedManifest, [StringComparison]::OrdinalIgnoreCase)
+    if (-not $manifestMatches -and -not [string]::IsNullOrEmpty($manifest)) {
+        try {
+            $manifestMatches = [string]::Equals(
+                [Uri]::UnescapeDataString($manifest),
+                [Uri]::UnescapeDataString($ExpectedManifest),
+                [StringComparison]::OrdinalIgnoreCase)
+        } catch { $manifestMatches = $false }
+    }
+    $correct = ($load -eq 3 -and $manifestMatches)
     [pscustomobject]@{ Exists=$true; Correct=$correct; LoadBehavior=$load; Manifest=$manifest; Path=$path }
 }
 

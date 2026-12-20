@@ -43,25 +43,152 @@ namespace OMNIX.Core.Settings
         public string PreferredLocalProviderId { get; set; }
         public Dictionary<string, string> Models { get; set; }
         public Dictionary<string, List<string>> SavedModels { get; set; }
-        public int ExecutionStepDelayMs { get; set; }
+        private int _executionStepDelayMs;
+        public int ExecutionStepDelayMs
+        {
+            get { return _executionStepDelayMs; }
+            set { _executionStepDelayMs = value; }
+        }
         public bool ExecutionTeachingMode { get; set; }
+        /// <summary>Vision override for the final-result screenshot check:
+        /// Auto (known-model table + provider flags), Yes (model sees images),
+        /// No (never send an image; structural layout check instead).
+        /// Default Auto; old settings files deserialize as Auto.</summary>
+        public Tools.VisionOverride VisionOverride { get; set; }
         public string BusinessLocale { get; set; }
         public string CloudflareAccountId { get; set; }
+        /// <summary>LEGACY, read-only for migration: the old "confirm every
+        /// edit" checkbox was removed (Ask/Plan/Edit supersede it). The
+        /// property stays so settings files written by older builds still
+        /// deserialize; SettingsManager consumes and clears it once via
+        /// <see cref="ConsumeLegacyConfirmEveryWrite"/>. Nothing else may
+        /// read it to decide behaviour.</summary>
         public bool ConfirmEveryWrite { get; set; }
+        /// <summary>Ask/Plan/Edit permission mode. Plan (0) is the default,
+        /// including for settings files written before the mode existed.</summary>
+        public Tools.AgentMode AgentMode { get; set; }
+
+        /// <summary>One-time migration of the legacy ConfirmEveryWrite
+        /// flag. Returns true when the settings changed (caller saves).
+        /// Safety rules: legacy true meant "confirm writes", which is
+        /// exactly Plan (already the default), so it never loosens or
+        /// tightens an explicit Ask/Edit choice; legacy false was also
+        /// the old default, so it must NOT be read as consent to Edit
+        /// auto-apply. Either way the flag is cleared so it cannot
+        /// re-fire on later loads.</summary>
+        public static bool ConsumeLegacyConfirmEveryWrite(OmnixSettings settings)
+        {
+            if (settings == null || !settings.ConfirmEveryWrite) return false;
+            settings.ConfirmEveryWrite = false;
+            return true;
+        }
         public CustomProviderConfig CustomProvider { get; set; }
         public CustomProviderConfig AgentRouter { get; set; }
         public CustomProviderConfig EndpointConfig(string id)
         {
-            if (id != "agentrouter") return CustomProvider;
-            if (AgentRouter == null) AgentRouter = new CustomProviderConfig { Name = "Agent Router", BaseUrl = "https://agentrouter.org/v1", ApiType = "Anthropic", Model = "" };
-            return AgentRouter;
+            if (string.Equals(id, "agentrouter", StringComparison.OrdinalIgnoreCase))
+            {
+                if (AgentRouter == null) AgentRouter = new CustomProviderConfig { Name = "Agent Router", BaseUrl = "https://agentrouter.org/v1", ApiType = "Anthropic", Model = "" };
+                return AgentRouter;
+            }
+            // A settings file with "CustomProvider": null must not turn
+            // every endpoint lookup into a NullReferenceException.
+            if (CustomProvider == null)
+                CustomProvider = new CustomProviderConfig { Name = "My Endpoint", BaseUrl = "http://localhost:8080/v1", Model = "" };
+            return CustomProvider;
         }
-        public int HistoryMaxMessages { get; set; }
-        public int HistoryMaxAgeDays { get; set; }
-        public int ContextMaxCells { get; set; }
-        public int ContextMaxChars { get; set; }
-        public int ContextMaxTokens { get; set; }
+        private int _historyMaxMessages;
+        private int _historyMaxAgeDays;
+        private int _contextMaxCells;
+        private int _contextMaxChars;
+        private int _contextMaxTokens;
+        public int HistoryMaxMessages
+        {
+            get { return _historyMaxMessages; }
+            set { _historyMaxMessages = value; }
+        }
+        public int HistoryMaxAgeDays
+        {
+            get { return _historyMaxAgeDays; }
+            set { _historyMaxAgeDays = value; }
+        }
+        public int ContextMaxCells
+        {
+            get { return _contextMaxCells; }
+            set { _contextMaxCells = value; }
+        }
+        public int ContextMaxChars
+        {
+            get { return _contextMaxChars; }
+            set { _contextMaxChars = value; }
+        }
+        public int ContextMaxTokens
+        {
+            get { return _contextMaxTokens; }
+            set { _contextMaxTokens = value; }
+        }
         public bool PreferLocalWhenAvailable { get; set; }
+
+        /// <summary>
+        /// Floors AND ceilings for every numeric limit. Only floors existed,
+        /// and they ran only during old-schema migration: a current-schema
+        /// settings file with HistoryMaxAgeDays=int.MaxValue made
+        /// DateTime.AddDays throw on every history load (history silently
+        /// empty), and ContextMaxChars=int.MaxValue disabled context caps.
+        /// Returns true when anything changed. Safe on null collections.
+        /// </summary>
+        public bool ClampLimits()
+        {
+            bool changed = false;
+            changed |= Clamp(ref _historyMaxMessages, 500, 10, 10000);
+            changed |= Clamp(ref _historyMaxAgeDays, 30, 1, 3650);
+            changed |= Clamp(ref _contextMaxCells, 2000, 10, 50000);
+            changed |= Clamp(ref _contextMaxChars, 6000, 500, 128 * 1024);
+            changed |= Clamp(ref _contextMaxTokens, 3000, 100, 128 * 1024);
+            changed |= Clamp(ref _executionStepDelayMs, 800, 0, 5000);
+            // Out-of-range enum values from a hand-edited/corrupt file
+            // fail SAFE, never open: an unknown AgentMode was neither
+            // Ask (blocked) nor Plan (confirm), so writes auto-applied
+            // like Edit; an unknown Privacy must not read as cloud-ok.
+            if (!Enum.IsDefined(typeof(PrivacyMode), Privacy))
+            { Privacy = PrivacyMode.AskBeforeSending; changed = true; }
+            if (!Enum.IsDefined(typeof(ThemeMode), Theme))
+            { Theme = ThemeMode.System; changed = true; }
+            if (!Enum.IsDefined(typeof(Tools.AgentMode), AgentMode))
+            { AgentMode = Tools.AgentMode.Plan; changed = true; }
+            if (!Enum.IsDefined(typeof(Tools.VisionOverride), VisionOverride))
+            { VisionOverride = Tools.VisionOverride.Auto; changed = true; }
+            if (Models != null && Models.Count > 100)
+            {
+                var excess = new List<string>();
+                foreach (var key in Models.Keys)
+                    if (excess.Count < Models.Count - 100) excess.Add(key);
+                foreach (var key in excess) Models.Remove(key);
+                changed = true;
+            }
+            if (SavedModels != null)
+            {
+                foreach (var kv in SavedModels)
+                {
+                    if (kv.Value != null && kv.Value.Count > 500)
+                    {
+                        kv.Value.RemoveRange(500, kv.Value.Count - 500);
+                        changed = true;
+                    }
+                }
+            }
+            return changed;
+        }
+
+        private static bool Clamp(ref int value, int fallback, int min, int max)
+        {
+            int clamped = value <= 0 && min > 0 ? fallback
+                : value < min ? min
+                : value > max ? max : value;
+            if (clamped == value) return false;
+            value = clamped;
+            return true;
+        }
 
         public static OmnixSettings CreateDefaults()
         {
@@ -73,7 +200,7 @@ namespace OMNIX.Core.Settings
             s.BusinessLocale = "Afghanistan; Dari; currency AFN";
             s.Theme = ThemeMode.System;
             s.UiLanguage = "en";
-            s.SelectedProviderId = "gemini";
+            s.SelectedProviderId = "zai";
             s.PreferredLocalProviderId = "ollama";
             s.Models = new Dictionary<string, string>
             {
@@ -83,6 +210,14 @@ namespace OMNIX.Core.Settings
                 { "mistral", "mistral-small-latest" },
                 { "huggingface", "openai/gpt-oss-120b:fastest" },
                 { "cerebras", "gpt-oss-120b" },
+                { "kilo", "kilo-auto/free" },
+                { "zai", "glm-4.7-flash" },
+                { "cohere", "command-a-plus-05-2026" },
+                { "qwen", "qwen3.8-flash" },
+                { "sambanova", "gpt-oss-120b" },
+                { "nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b" },
+                { "siliconflow", "deepseek-ai/DeepSeek-V4-Flash" },
+                { "cloudflare", "@cf/openai/gpt-oss-120b" },
                 { "ollama", "" },
                 { "lmstudio", "" },
                 { "custom", "" }

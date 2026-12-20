@@ -16,7 +16,8 @@
     <Color x:Key="C.CodeKeyword">#8250DF</Color>
     <Color x:Key="C.CodeString">#0A7D33</Color>
     <Color x:Key="C.CodeComment">#626778</Color>
-    <Color x:Key="C.CodeNumber">#B35900</Color>
+    <!-- #9C4A00 on code bg #F2F3F8 = 5.59:1 (was #B35900 at 4.36:1) -->
+    <Color x:Key="C.CodeNumber">#9C4A00</Color>
     <Color x:Key="C.Link">#5A43D6</Color>
     <Color x:Key="C.Danger">#C62828</Color>
     <Color x:Key="C.Success">#0A7D33</Color>

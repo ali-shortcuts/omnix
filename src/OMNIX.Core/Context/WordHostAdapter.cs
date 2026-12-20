@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text;
 using Word = Microsoft.Office.Interop.Word;
 using Office = Microsoft.Office.Core;
@@ -16,7 +17,7 @@ namespace OMNIX.Core.Context
     /// the Text property is requested. Truncating a giant string after doc.Content.Text has already
     /// been materialized defeats the context limit and can pause Word on very large documents.
     /// </summary>
-    public sealed class WordHostAdapter : IHostAdapter, IRequestScopeIdentityHost, IIndexedHostAdapter, IVisibleOfficeExecutionHost, IOfficeCapabilityHost, IOfficeAccessHost, Agent.IPlanVerificationHost
+    public sealed class WordHostAdapter : IHostAdapter, IChangeReverter, IRequestScopeIdentityHost, IIndexedHostAdapter, IVisibleOfficeExecutionHost, IOfficeCapabilityHost, IOfficeAccessHost, Agent.IPlanVerificationHost, IStructuralLayoutHost
     {
         private const int MaxRewriteSelectionChars = 50000;
         private const int MaxRewriteReplacementChars = 50000;
@@ -25,6 +26,15 @@ namespace OMNIX.Core.Context
         private readonly Word.Application _app;
         private readonly Func<int> _maxChars;
         private Office.IRibbonUI _ribbonUi;
+        // Approved rewrite target captured at preview time. The selection is
+        // an implicit target: if the user clicks elsewhere (or edits) while
+        // the confirmation is open, Apply must refuse rather than overwrite
+        // whatever happens to be selected then.
+        private string _pendingRewriteArgs;
+        private string _pendingRewriteDocument;
+        private int _pendingRewriteStart;
+        private int _pendingRewriteEnd;
+        private string _pendingRewriteBefore;
 
         public WordHostAdapter(Word.Application app, Func<int> maxChars)
         {
@@ -42,7 +52,7 @@ namespace OMNIX.Core.Context
             try
             {
                 if (_app.Documents.Count == 0) return "host=Word; documentPresent=false; reason=No active document.";
-                var doc = _app.ActiveDocument;
+                var doc = CapabilityArgs.ActiveWordDocument(_app);
                 return "host=Word; documentPresent=true; writeToolsExposed=true; readOnly=" + doc.ReadOnly +
                     "; protectionType=" + doc.ProtectionType + "; nativeOfficeValidationStillRequired=true; approvalRequired=true";
             }
@@ -73,9 +83,9 @@ namespace OMNIX.Core.Context
                 {
                     if(capability=="paragraph.write")
                     {
-                        var target=Newtonsoft.Json.Linq.JObject.Parse(args.Get("args","{}"));
+                        var target=OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(args.Get("args","{}"));
                         int paragraph=(int)target["paragraph"];
-                        var doc=_app.ActiveDocument;
+                        var doc=CapabilityArgs.ActiveWordDocument(_app);
                         if(paragraph>=1 && paragraph<=doc.Paragraphs.Count) doc.Paragraphs[paragraph].Range.Select();
                     }
                     if (_app.ActiveWindow != null && _app.Selection != null)
@@ -91,7 +101,7 @@ namespace OMNIX.Core.Context
 
                 if (toolName == ToolNames.ReadDocumentSection)
                 {
-                    var doc = _app.ActiveDocument;
+                    var doc = CapabilityArgs.ActiveWordDocument(_app);
                     if (doc == null) return;
                     string storyName = args.Get("story", "main");
                     Word.Range story = ResolveStoryRange(doc, storyName);
@@ -107,7 +117,8 @@ namespace OMNIX.Core.Context
                     }
                     finally
                     {
-                        try { System.Runtime.InteropServices.Marshal.FinalReleaseComObject(part); } catch { }
+                        // No FinalReleaseComObject: interop identity-unifies RCWs,
+                        // so releasing could disconnect a shared reference.
                     }
                     return;
                 }
@@ -164,7 +175,7 @@ namespace OMNIX.Core.Context
 
         public OfficeContext ReadScopeIdentity()
         {
-            var doc = _app.ActiveDocument;
+            var doc = CapabilityArgs.ActiveWordDocument(_app);
             if (doc == null) throw new InvalidOperationException("No active Office document.");
             return new OfficeContext { Host = HostType.Word, DocumentName = doc.Name, DocumentPath = doc.FullName };
         }
@@ -174,7 +185,7 @@ namespace OMNIX.Core.Context
             var ctx = new OfficeContext { Host = HostType.Word };
             try
             {
-                var doc = _app.ActiveDocument;
+                var doc = CapabilityArgs.ActiveWordDocument(_app);
                 if (doc == null) return ctx;
                 ctx.DocumentName = doc.Name;
                 ctx.DocumentPath = doc.FullName;
@@ -219,7 +230,7 @@ namespace OMNIX.Core.Context
         {
             try
             {
-                var doc = _app.ActiveDocument;
+                var doc = CapabilityArgs.ActiveWordDocument(_app);
                 if (doc == null) return "(no document open)";
 
                 int cap = Math.Max(1, Math.Min(maxChars, _maxChars()));
@@ -247,7 +258,7 @@ namespace OMNIX.Core.Context
 
         public string ReadDocumentMap(int offset)
         {
-            var doc = _app.ActiveDocument;
+            var doc = CapabilityArgs.ActiveWordDocument(_app);
             if (doc == null) throw new InvalidOperationException("No Word document is open.");
 
             var sb = new StringBuilder();
@@ -276,7 +287,7 @@ namespace OMNIX.Core.Context
 
         public string ReadDocumentSection(ToolArguments args)
         {
-            var doc = _app.ActiveDocument;
+            var doc = CapabilityArgs.ActiveWordDocument(_app);
             if (doc == null) throw new InvalidOperationException("No Word document is open.");
 
             string storyName = args.Get("story", "main");
@@ -297,10 +308,7 @@ namespace OMNIX.Core.Context
             }
             finally
             {
-                if (part != null)
-                {
-                    try { System.Runtime.InteropServices.Marshal.FinalReleaseComObject(part); } catch { }
-                }
+                // Duplicate range left to the GC (see RevealOperation note).
             }
         }
 
@@ -376,8 +384,15 @@ namespace OMNIX.Core.Context
             {
                 var sel = _app.Selection;
                 if (sel == null || sel.Range == null) return null;
-                return TempImageCapture.FromExporter(path =>
+                if (sel.End - sel.Start > 20000) return null; // unbounded bitmap otherwise
+                // CopyAsPicture writes to the user's clipboard: snapshot
+                // and restore it, or skip capture (structural fallback)
+                // when restoration cannot be guaranteed.
+                byte[] captured = null;
+                bool ran = ClipboardGuard.TryCapturePreservingClipboard(() =>
                 {
+                    captured = TempImageCapture.FromExporter(path =>
+                    {
                     sel.Range.CopyAsPicture();
                     System.Windows.IDataObject data = System.Windows.Clipboard.GetDataObject();
                     if (data != null && data.GetDataPresent(System.Windows.DataFormats.Bitmap))
@@ -393,7 +408,9 @@ namespace OMNIX.Core.Context
                         }
                     }
                     throw new InvalidOperationException("No bitmap on clipboard after CopyAsPicture.");
-                });
+                    });
+                }, "Word");
+                return ran ? captured : null;
             }
             catch (Exception ex)
             {
@@ -402,9 +419,176 @@ namespace OMNIX.Core.Context
             }
         }
 
+        /// <summary>Real Word layout metrics for the structural check:
+        /// paragraph lengths, table column widths vs cell content, header
+        /// repeat, table width vs page content width. Bounded; only
+        /// lengths/counts leave the adapter.</summary>
+        public VisualLoop.StructuralLayout ReadStructuralLayout()
+        {
+            var layout = new VisualLoop.StructuralLayout();
+            try
+            {
+                if (_app.Documents.Count == 0) return layout;
+                var doc = CapabilityArgs.ActiveWordDocument(_app);
+                if (doc == null) return layout;
+
+                int paragraphs = 0;
+                foreach (Word.Paragraph paragraph in doc.Paragraphs)
+                {
+                    if (paragraphs >= 200) break;
+                    paragraphs++;
+                    try
+                    {
+                        var range = paragraph.Range;
+                        int chars = Math.Max(0, range.End - range.Start - 1);
+                        if (range.Tables.Count == 0 && chars > layout.LongestParagraphChars)
+                            layout.LongestParagraphChars = chars;
+                        if (chars > layout.LongestLineChars)
+                            layout.LongestLineChars = chars;
+                    }
+                    catch { }
+                }
+                layout.ParagraphCount = paragraphs;
+
+                try
+                {
+                    var setup = doc.Sections[1].PageSetup;
+                    layout.PageContentWidthPt =
+                        setup.PageWidth - setup.LeftMargin - setup.RightMargin;
+                }
+                catch { }
+
+                layout.TableCount = doc.Tables.Count;
+                for (int t = 1; t <= Math.Min(doc.Tables.Count, 5); t++)
+                {
+                    try
+                    {
+                        var table = doc.Tables[t];
+                        int cols = Math.Min(table.Columns.Count, 12);
+                        double tableWidth = 0;
+                        var widths = new double[cols];
+                        for (int c = 0; c < cols; c++)
+                        {
+                            try { widths[c] = table.Columns[c + 1].Width; } catch { }
+                            tableWidth += widths[c];
+                            // ~7pt per character at 11pt body size.
+                            layout.TableColumns.Add(new VisualLoop.LayoutColumn
+                            {
+                                WidthChars = widths[c] > 0 ? widths[c] / 7.0 : 0,
+                                WrapText = true // Word cells always wrap
+                            });
+                        }
+                        if (tableWidth > layout.TableWidthPt)
+                            layout.TableWidthPt = tableWidth;
+                        int colOffset = layout.TableColumns.Count - cols;
+                        int rows = Math.Min(table.Rows.Count, 20);
+                        for (int r = 1; r <= rows; r++)
+                            for (int c = 1; c <= cols; c++)
+                            {
+                                try
+                                {
+                                    var cellRange = table.Cell(r, c).Range;
+                                    int chars = Math.Max(0,
+                                        cellRange.End - cellRange.Start - 2);
+                                    var column = layout.TableColumns[colOffset + c - 1];
+                                    // Wrapped cell: flag only text needing
+                                    // very many lines in a narrow column.
+                                    int lines = column.WidthChars > 0
+                                        ? (int)Math.Ceiling(chars / column.WidthChars) : 0;
+                                    if (lines > 12 &&
+                                        chars > column.LongestContentChars)
+                                        column.LongestContentChars = chars;
+                                }
+                                catch { }
+                            }
+                        if (table.Rows.Count > 10)
+                        {
+                            bool repeats = false;
+                            try { repeats = table.Rows[1].HeadingFormat != 0; } catch { }
+                            if (!repeats) layout.TablesMissingHeaderRepeat++;
+                        }
+                    }
+                    catch { }
+                }
+                // Word table cells wrap, so narrow-column scoring would
+                // false-positive; the >12-line cells above are re-scored
+                // as unwrapped overflow signals.
+                foreach (var column in layout.TableColumns)
+                    if (column.LongestContentChars > 0) column.WrapText = false;
+            }
+            catch (Exception ex)
+            {
+                Logging.Logger.Error("startup-debug",
+                    "WordHostAdapter.ReadStructuralLayout failed", ex);
+            }
+            return layout;
+        }
+
         public string ListCapabilities(string query, int offset) { return OfficeCapabilityRegistry.Search(HostType.Word, query, offset); }
-        public WritePreview PrepareCapability(string argumentsJson) { return WordCapabilityEngine.Prepare(_app, argumentsJson); }
-        public void ApplyCapability(string argumentsJson) { WordCapabilityEngine.Apply(_app, argumentsJson); }
+        public WritePreview PrepareCapability(string argumentsJson)
+        {
+            var preview = WordCapabilityEngine.Prepare(_app, argumentsJson);
+            try
+            {
+                var derived = WriteTargeting.Derive("Word", ToolNames.ExecuteOfficeCapability, argumentsJson);
+                if (derived.Citations.Count > 0) preview.Citations = derived.Citations;
+                preview.TargetLabel = derived.Label;
+            }
+            catch { /* targeting is best-effort; preview still valid */ }
+            return preview;
+        }
+
+        /// <summary>Undo journal revert for Word rewrites: restore the before
+        /// text only if the after text is still exactly in place, so a later
+        /// user edit is never silently overwritten.</summary>
+        public bool TryRevertChange(JournalEntry entry, out string error)
+        {
+            error = null;
+            var snapshot = entry != null ? entry.Snapshot : null;
+            if (snapshot == null || snapshot.Truncated ||
+                snapshot.Kind != JournalRevertKind.WordRangeText)
+            {
+                error = "No before-snapshot exists for this change.";
+                return false;
+            }
+            try
+            {
+                var doc = CapabilityArgs.ActiveWordDocument(_app);
+                if (doc == null) { error = "No active Word document."; return false; }
+                string after = snapshot.AfterText ?? "";
+                var range = doc.Range(snapshot.WordStart, snapshot.WordStart + after.Length);
+                string current = (range.Text ?? "").TrimEnd('\r', '\a');
+                if (!string.Equals(current, after.TrimEnd('\r', '\a'), StringComparison.Ordinal))
+                {
+                    error = "The rewritten text has changed since OMNIX applied it; not reverting.";
+                    return false;
+                }
+                Word.UndoRecord undo = null;
+                try
+                {
+                    try { undo = _app.UndoRecord; if (undo != null) undo.StartCustomRecord("OMNIX journal revert"); } catch { undo = null; }
+                    range.Text = snapshot.BeforeText ?? "";
+                }
+                finally { if (undo != null) { try { undo.EndCustomRecord(); } catch { } } }
+                try { range.Select(); } catch { }
+                return true;
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+        public void ApplyCapability(string argumentsJson)
+        {
+            // Group the whole capability into one native Word undo step where supported.
+            Word.UndoRecord undo = null;
+            try
+            {
+                try { undo = _app.UndoRecord; if (undo != null) undo.StartCustomRecord("OMNIX office capability"); } catch { undo = null; }
+                WordCapabilityEngine.Apply(_app, argumentsJson);
+            }
+            finally
+            {
+                if (undo != null) { try { undo.EndCustomRecord(); } catch { } }
+            }
+        }
 
         public WritePreview PrepareWrite(string toolName, string argumentsJson)
         {
@@ -419,6 +603,14 @@ namespace OMNIX.Core.Context
             string after = RequireBoundedReplacement(args, toolName);
             int selectedChars = Math.Max(0, sel.End - sel.Start);
             string before = ReadRangeTextBounded(sel.Range, PreviewChars);
+            string beforeFull = null;
+            try { beforeFull = sel.Range.Text ?? ""; } catch { }
+            var pendingDoc = CapabilityArgs.ActiveWordDocument(_app);
+            _pendingRewriteArgs = argumentsJson;
+            _pendingRewriteDocument = pendingDoc == null ? "" : pendingDoc.FullName;
+            _pendingRewriteStart = sel.Start;
+            _pendingRewriteEnd = sel.End;
+            _pendingRewriteBefore = beforeFull;
 
             return new WritePreview
             {
@@ -429,7 +621,26 @@ namespace OMNIX.Core.Context
                          (selectedChars > PreviewChars ? Environment.NewLine + "…[preview truncated; mutation remains bounded to the selected range]" : ""),
                 After = "Replacement characters: " + after.Length + Environment.NewLine + TextUtil.Truncate(after, PreviewChars) +
                         (after.Length > PreviewChars ? Environment.NewLine + "…[replacement preview truncated]" : ""),
-                ArgumentsJson = argumentsJson
+                ArgumentsJson = argumentsJson,
+                TargetLabel = "Word chars " + sel.Start + "–" + sel.End,
+                Citations = new List<Agent.Database.CellCitation>
+                {
+                    new Agent.Database.CellCitation
+                    {
+                        Sheet = "Word chars " + sel.Start + "–" + sel.End,
+                        Address = null,
+                        Label = toolName,
+                        Kind = Agent.Database.CitationKind.GeneralTarget
+                    }
+                },
+                JournalSnapshot = beforeFull == null ? null : new JournalSnapshot
+                {
+                    Kind = JournalRevertKind.WordRangeText,
+                    WordStart = sel.Start,
+                    BeforeText = beforeFull,
+                    AfterText = after,
+                    Truncated = beforeFull.Length > 20000 || after.Length > 20000
+                }
             };
         }
 
@@ -442,12 +653,33 @@ namespace OMNIX.Core.Context
             var args = ToolArguments.Parse(argumentsJson);
             string newText = RequireBoundedReplacement(args, toolName);
             var sel = RequireBoundedRewriteSelection(toolName);
+            try
+            {
+                var doc = CapabilityArgs.ActiveWordDocument(_app);
+                string currentBefore = null;
+                try { currentBefore = sel.Range.Text ?? ""; } catch { }
+                if (_pendingRewriteBefore == null
+                    || !string.Equals(_pendingRewriteArgs, argumentsJson, StringComparison.Ordinal)
+                    || doc == null
+                    || !string.Equals(_pendingRewriteDocument, doc.FullName, StringComparison.OrdinalIgnoreCase)
+                    || sel.Start != _pendingRewriteStart || sel.End != _pendingRewriteEnd
+                    || !string.Equals(currentBefore, _pendingRewriteBefore, StringComparison.Ordinal))
+                    throw new OmnixException(ErrorCode.CORE_ERROR,
+                        "The Word selection changed after the preview was approved; nothing was rewritten.",
+                        toolName, "Re-select the exact text and approve the rewrite again.");
+            }
+            finally
+            {
+                _pendingRewriteArgs = null;
+                _pendingRewriteBefore = null;
+                _pendingRewriteDocument = null;
+            }
 
             Word.UndoRecord undo = null;
             try
             {
-                undo = _app.UndoRecord;
-                if (undo != null) undo.StartCustomRecord("OMNIX rewrite_selected_text");
+                try { undo = _app.UndoRecord; if (undo != null) undo.StartCustomRecord("OMNIX rewrite_selected_text"); }
+                catch { undo = null; }
                 sel.Text = newText;
             }
             finally
@@ -462,6 +694,8 @@ namespace OMNIX.Core.Context
 
         private Word.Selection RequireBoundedRewriteSelection(string toolName)
         {
+            if (CapabilityArgs.ActiveWordDocument(_app) == null)
+                throw new OmnixException(ErrorCode.CORE_ERROR, "No Word document is open.", toolName, "Open a document and select the text to rewrite.");
             var sel = _app.Selection;
             if (sel == null || sel.Range == null)
                 throw new OmnixException(ErrorCode.CORE_ERROR, "No active selection in Word.", toolName, "Select the text to rewrite first.");
@@ -509,10 +743,7 @@ namespace OMNIX.Core.Context
             }
             finally
             {
-                if (bounded != null)
-                {
-                    try { System.Runtime.InteropServices.Marshal.FinalReleaseComObject(bounded); } catch { }
-                }
+                // Duplicate range left to the GC (see RevealOperation note).
             }
         }
 
@@ -525,14 +756,14 @@ namespace OMNIX.Core.Context
                 foreach (Word.Paragraph p in doc.Paragraphs)
                 {
                     if (count++ >= 200) { sb.AppendLine("…"); break; }
-                    string styleName = null;
-                    try { styleName = p.Range.ParagraphStyle != null ? ((Word.Style)p.Range.ParagraphStyle).NameLocal : null; }
-                    catch { }
-                    if ((!string.IsNullOrEmpty(styleName) && styleName.StartsWith("Heading", StringComparison.OrdinalIgnoreCase)) ||
-                        (styleName != null && styleName.StartsWith("عنوان", StringComparison.Ordinal)))
+                    // OutlineLevel, not the localized style name ("Heading 1"
+                    // is not the name in a non-English Word UI).
+                    int outline = 10;
+                    try { outline = (int)p.OutlineLevel; } catch { }
+                    if (outline >= 1 && outline <= 9)
                     {
                         string text = ReadRangeTextBounded(p.Range, 300).Trim('\r', '\a');
-                        sb.AppendLine(styleName + ": " + text);
+                        sb.AppendLine("Heading " + outline + ": " + text);
                         if (sb.Length >= 2000) { sb.AppendLine("…"); break; }
                     }
                 }

@@ -14,21 +14,28 @@ namespace OMNIX.Core.Reference
             new Lazy<Dictionary<string, string>>(() =>
             {
                 using (var stream = typeof(OfficeReference).Assembly.GetManifestResourceStream("OMNIX.ExcelFunctions.json"))
-                using (var reader = new StreamReader(stream))
-                    return JsonConvert.DeserializeObject<Dictionary<string, string>>(reader.ReadToEnd());
+                {
+                    if (stream == null) return new Dictionary<string, string>();
+                    using (var reader = new StreamReader(stream))
+                        return JsonConvert.DeserializeObject<Dictionary<string, string>>(reader.ReadToEnd())
+                               ?? new Dictionary<string, string>();
+                }
             });
 
         public static string Search(string host, string query, int offset = 0, string language = "en")
         {
             HostType type;
-            if (!Enum.TryParse(host, true, out type) || (type != HostType.Excel && type != HostType.Word && type != HostType.PowerPoint))
+            string hostName = (host ?? "").Trim();
+            if (!Enum.TryParse(hostName, true, out type)
+                || !string.Equals(hostName, type.ToString(), StringComparison.OrdinalIgnoreCase))
                 return "Choose Excel, Word or PowerPoint.";
+            host = type.ToString();
             string catalog = OfficeCapabilityRegistry.Search(type, query, offset);
-            string label = language == "fa" ? "ابزارهای پیاده‌سازی‌شده در OMNIX (با توجه به اجازه و نسخهٔ Office):" : "Implemented OMNIX tools (subject to Office permissions/version):";
+            string label = string.Equals(language, "fa", StringComparison.OrdinalIgnoreCase) ? "ابزارهای پیاده‌سازی‌شده در OMNIX (با توجه به اجازه و نسخهٔ Office):" : "Implemented OMNIX tools (subject to Office permissions/version):";
             string recipes = type == HostType.Excel ? FormulaGuidance(query) : "";
             string templates="";
             if(offset==0 && type!=HostType.Excel)
-                templates="\n"+(language=="fa"?"الگوها: ":"Templates: ")+(type==HostType.Word?"report · letter · meeting":"briefing · training · sales");
+                templates="\n"+(string.Equals(language,"fa",StringComparison.OrdinalIgnoreCase)?"الگوها: ":"Templates: ")+(type==HostType.Word?"report · letter · meeting":"briefing · training · sales");
             return SearchReference(host, query, offset, language) + recipes + templates + "\n\n" + label + "\n" + catalog;
         }
 

@@ -3,6 +3,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using OMNIX.Core.Logging;
 
 namespace OMNIX.Core.Ui.Dialogs
 {
@@ -13,6 +14,15 @@ namespace OMNIX.Core.Ui.Dialogs
     /// </summary>
     public static class OmnixDialogs
     {
+        private static string Lang
+        {
+            get
+            {
+                try { return Settings.SettingsManager.Instance.Settings.UiLanguage; }
+                catch { return Localization.Strings.CurrentLanguage; }
+            }
+        }
+
         private static Window BuildShell(string title)
         {
             var w = new Window
@@ -23,8 +33,11 @@ namespace OMNIX.Core.Ui.Dialogs
                 SizeToContent = SizeToContent.WidthAndHeight,
                 ShowInTaskbar = false,
                 Topmost = true,
-                MinWidth = 380,
-                MaxWidth = 460,
+                // Never larger than the work area (small screens / high
+                // DPI scaling): buttons must stay reachable.
+                MinWidth = Math.Min(380, SystemParameters.WorkArea.Width * 0.95),
+                MaxWidth = Math.Min(460, SystemParameters.WorkArea.Width * 0.95),
+                MaxHeight = Math.Max(320, SystemParameters.WorkArea.Height * 0.92),
                 Background = Safe("B.Background"),
                 UseLayoutRounding = true
             };
@@ -33,14 +46,17 @@ namespace OMNIX.Core.Ui.Dialogs
 
         private static Brush Safe(string key)
         {
-            object v = Application.Current != null ? Application.Current.TryFindResource(key) : null;
-            return v as Brush ?? Brushes.White;
+            return Safe(key, Brushes.White);
         }
 
         private static Brush Safe(string key, Brush fallback)
         {
-            object v = Application.Current != null ? Application.Current.TryFindResource(key) : null;
-            return v as Brush ?? fallback;
+            try
+            {
+                object v = Application.Current != null ? Application.Current.TryFindResource(key) : null;
+                return v as Brush ?? fallback;
+            }
+            catch { return fallback; }
         }
 
         private sealed class ThemeText : TextBlock
@@ -83,17 +99,21 @@ namespace OMNIX.Core.Ui.Dialogs
             bool allowed = false;
             bool remember = false;
 
-            var window = BuildShell(Localization.Strings.T("S.Privacy.ConfirmTitle"));
+            string lang = Lang;
+            bool fa = Localization.Strings.IsPersian(lang);
+            var window = BuildShell(Localization.Strings.T("S.Privacy.ConfirmTitle", lang));
+            window.FlowDirection = fa ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
             var panel = new StackPanel { Margin = new Thickness(16) };
 
             panel.Children.Add(new ThemeText(
-                string.Format(Localization.Strings.T("S.Privacy.ConfirmText"), providerDisplayName), 13, bold: true));
+                string.Format(Localization.Strings.T("S.Privacy.ConfirmText", lang),
+                    Localization.BidiText.ForUi(providerDisplayName, fa)), 13, bold: true));
             if (!string.IsNullOrEmpty(detailLine))
                 panel.Children.Add(new ThemeText(detailLine, 11, dim: true));
 
             var rememberBox = new CheckBox
             {
-                Content = Localization.Strings.T("S.Privacy.SessionRemember"),
+                Content = Localization.Strings.T("S.Privacy.SessionRemember", lang),
                 FontSize = 12,
                 Margin = new Thickness(0, 8, 0, 4)
             };
@@ -105,8 +125,14 @@ namespace OMNIX.Core.Ui.Dialogs
                 HorizontalAlignment = HorizontalAlignment.Right,
                 Margin = new Thickness(0, 12, 0, 0)
             };
-            var no = MakeButton("Cancel", false);
-            var yes = MakeButton("Allow once", true);
+            var no = MakeButton(Localization.Strings.T("S.Privacy.Cancel", lang), false);
+            var yes = MakeButton(Localization.Strings.T("S.Privacy.AllowOnce", lang), true);
+            // Esc and Enter both mean the SAFE choice; allowing a cloud
+            // send must be a deliberate click/tab to Allow.
+            no.IsCancel = true; no.IsDefault = true;
+            System.Windows.Automation.AutomationProperties.SetAutomationId(no, "OMNIX.PrivacyCancel");
+            System.Windows.Automation.AutomationProperties.SetAutomationId(yes, "OMNIX.PrivacyAllow");
+            System.Windows.Automation.AutomationProperties.SetAutomationId(rememberBox, "OMNIX.PrivacyRemember");
             no.Click += delegate { window.DialogResult = false; window.Close(); };
             yes.Click += delegate { allowed = true; window.DialogResult = true; window.Close(); };
             rememberBox.Checked += delegate { remember = true; };
@@ -116,49 +142,92 @@ namespace OMNIX.Core.Ui.Dialogs
             panel.Children.Add(buttons);
 
             window.Content = panel;
-            window.Owner = GetActiveWindow();
-            window.ShowDialog();
+            try
+            {
+                ShowOwned(window);
+            }
+            catch (Exception ex)
+            {
+                // Privacy confirmation fails CLOSED: a dialog that could
+                // not be shown is a "no", never an implicit allow.
+                Logger.Error("ui", "Cloud-send confirmation dialog failed", ex);
+                return Tuple.Create(false, false);
+            }
             return Tuple.Create(allowed, remember);
         }
 
         /// <summary>Write tool preview (before/after) — returns true when user applies.</summary>
         public static bool ConfirmWritePreview(Tools.WritePreview preview)
         {
+            if (preview == null) return false; // fail closed
             bool confirmed = false;
-            var window = BuildShell(preview.Title ?? Localization.Strings.T("S.Tools.ConfirmTitle"));
+            string lang = Lang;
+            var window = BuildShell(preview.Title ?? Localization.Strings.T("S.Tools.ConfirmTitle", lang));
+            // Long diffs scroll inside their text area; BuildShell caps
+            // the dialog itself to the work area.
+            bool fa = Localization.Strings.IsPersian(lang);
+            window.FlowDirection = fa ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+            bool hasDiff = preview.Diff != null && preview.Diff.Entries != null
+                           && preview.Diff.Entries.Count > 0;
 
-            var panel = new StackPanel { Margin = new Thickness(16), MinWidth = 380 };
+            var panel = new StackPanel { Margin = new Thickness(16), MinWidth = Math.Min(380, SystemParameters.WorkArea.Width * 0.9) };
             panel.Children.Add(new ThemeText(preview.Title, 14, bold: true));
 
-            panel.Children.Add(new ThemeText("Before:", 12, dim: true));
+            // Deterministic target chip line (general preview-diff): exact
+            // sheet/range, slide or paragraph this write will touch.
+            string targetLabel = preview.TargetLabel;
+            if (string.IsNullOrEmpty(targetLabel) &&
+                preview.Citations != null && preview.Citations.Count > 0)
+                targetLabel = preview.Citations[0].Format(fa);
+            if (!string.IsNullOrEmpty(targetLabel))
+                panel.Children.Add(new ThemeText(
+                    string.Format(Localization.Strings.T("S.Journal.Target", lang),
+                        Localization.BidiText.ForUi(targetLabel, fa)), 11.5, dim: true));
+
+            panel.Children.Add(new ThemeText(fa ? "قبل:" : "Before:", 12, dim: true));
             var before = new TextBox
             {
+                FlowDirection = Markdown.MarkdownRenderer.DetectFlowDirection(preview.Before),
                 Text = preview.Before ?? "",
                 IsReadOnly = true,
                 FontSize = 11.5,
                 TextWrapping = TextWrapping.Wrap,
-                MaxHeight = 110,
+                MaxHeight = 80,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 Background = Safe("B.Surface")
             };
             panel.Children.Add(before);
 
-            panel.Children.Add(new ThemeText("After:", 12, dim: true));
+            panel.Children.Add(new ThemeText(
+                hasDiff ? (fa ? "بعد — تغییرات دقیق:" : "After — exact changes:")
+                        : (fa ? "بعد:" : "After:"), 12, dim: true));
+            // preview.After already ends with the exact preview-diff text
+            // (DatabaseCompiler.PreviewText); give it a tall, scrollable area
+            // so every change can be read before confirming.
             var after = new TextBox
             {
+                FlowDirection = Markdown.MarkdownRenderer.DetectFlowDirection(preview.After),
                 Text = preview.After ?? "",
                 IsReadOnly = true,
                 FontSize = 11.5,
                 TextWrapping = TextWrapping.Wrap,
-                MaxHeight = 110,
+                MaxHeight = hasDiff ? 300 : 140,
+                MinHeight = hasDiff ? 120 : 0,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 Background = Safe("B.Surface")
             };
+            System.Windows.Automation.AutomationProperties.SetAutomationId(after, "OMNIX.WritePreviewAfter");
             panel.Children.Add(after);
 
-            panel.Children.Add(new ThemeText(preview.ToolName == Tools.ToolNames.CreateDataTable
-                ? "To reverse this operation, delete the new worksheet. Ctrl+Z is not guaranteed."
-                : "Undo availability depends on this Office operation.", 10.5, dim: true));
+            bool journalled = preview.JournalSnapshot != null &&
+                              !preview.JournalSnapshot.Truncated &&
+                              preview.JournalSnapshot.Kind != Tools.JournalRevertKind.None;
+            panel.Children.Add(new ThemeText(Localization.Strings.T(
+                journalled ? "S.Journal.WillJournal"
+                : preview.ToolName == Tools.ToolNames.CreateDataTable
+                    ? "S.Tools.UndoSheet" : "S.Tools.UndoDepends", lang), 10.5, dim: true));
 
             var buttons = new StackPanel
             {
@@ -166,8 +235,12 @@ namespace OMNIX.Core.Ui.Dialogs
                 HorizontalAlignment = HorizontalAlignment.Right,
                 Margin = new Thickness(0, 12, 0, 0)
             };
-            var cancel = MakeButton(Localization.Strings.T("S.Tools.ConfirmCancel"), false);
-            var apply = MakeButton(Localization.Strings.T("S.Tools.ConfirmApply"), true);
+            var cancel = MakeButton(Localization.Strings.T("S.Tools.ConfirmCancel", lang), false);
+            var apply = MakeButton(Localization.Strings.T("S.Tools.ConfirmApply", lang), true);
+            // Esc and Enter both mean the SAFE choice (do not write).
+            cancel.IsCancel = true; cancel.IsDefault = true;
+            System.Windows.Automation.AutomationProperties.SetAutomationId(cancel, "OMNIX.WritePreviewCancel");
+            System.Windows.Automation.AutomationProperties.SetAutomationId(apply, "OMNIX.WritePreviewApply");
             cancel.Click += delegate { window.DialogResult = false; window.Close(); };
             apply.Click += delegate { confirmed = true; window.DialogResult = true; window.Close(); };
             buttons.Children.Add(cancel);
@@ -175,9 +248,29 @@ namespace OMNIX.Core.Ui.Dialogs
             panel.Children.Add(buttons);
 
             window.Content = panel;
-            window.Owner = GetActiveWindow();
-            window.ShowDialog();
+            try
+            {
+                ShowOwned(window);
+            }
+            catch (Exception ex)
+            {
+                // Write confirmation fails CLOSED.
+                Logger.Error("ui", "Write-preview dialog failed", ex);
+                return false;
+            }
             return confirmed;
+        }
+
+        private static void ShowOwned(Window window)
+        {
+            Window owner = GetActiveWindow();
+            if (owner != null && !object.ReferenceEquals(owner, window))
+            {
+                window.Owner = owner;
+                // Centre on the Office window's monitor, not always primary.
+                window.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            }
+            window.ShowDialog();
         }
 
         private static Window GetActiveWindow()

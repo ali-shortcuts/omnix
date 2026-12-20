@@ -4,6 +4,85 @@ $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $logRoot=Join-Path $env:LOCALAPPDATA 'OMNIX\logs'
 New-Item -ItemType Directory -Force $logRoot | Out-Null
+$scriptStart=Get-Date
+
+# Diagnostics only: report whether the publisher certificate shipped beside
+# the manifests (OMNIX.cer) is present in the stores Microsoft documents for
+# promptless ClickOnce/VSTO deployment. This helper never imports, removes,
+# or otherwise changes any certificate store; trust remains owned by
+# Microsoft VSTOInstaller (interactive prompt) or by an administrator who
+# pre-trusts the publisher before a silent deployment.
+function Get-PublisherStoreState {
+    try {
+        $cerPath=Join-Path $InstallDir 'OMNIX.cer'
+        if(-not(Test-Path -LiteralPath $cerPath -PathType Leaf)){return 'publisherCert=absent'}
+        $cert=New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($cerPath)
+        $parts=@("publisherThumbprint=$($cert.Thumbprint)")
+        foreach($location in @('CurrentUser','LocalMachine')) {
+            foreach($storeName in @('TrustedPublisher','Root')) {
+                $present='unknown'
+                $store=New-Object System.Security.Cryptography.X509Certificates.X509Store($storeName,$location)
+                try {
+                    $store.Open('ReadOnly')
+                    $found=$store.Certificates.Find('FindByThumbprint',$cert.Thumbprint,$false)
+                    $present=if($found.Count -gt 0){'yes'}else{'no'}
+                } catch { $present='unknown' } finally { $store.Close() }
+                $parts+=("$location\$storeName=$present")
+            }
+        }
+        return ($parts -join ' ')
+    } catch { return 'publisherCert=unreadable' }
+}
+
+# Microsoft logs the exact deployment exception to the Application event log
+# (source "VSTO 4.0", event ID 4096) when installation fails. Surface the
+# newest such entry from this run so a bare VSTOInstaller exit code (the
+# documented codes are -100..-500; anything else is an unmapped failure)
+# still carries its root cause into vsto-deployment.log / Setup's log.
+function Get-VstoEventDetail {
+    try {
+        $events=@(Get-WinEvent -FilterHashtable @{LogName='Application';ProviderName='VSTO 4.0';Id=4096;StartTime=$scriptStart.AddMinutes(-2)} -MaxEvents 3 -ErrorAction Stop)
+        foreach($event in $events) {
+            $message=([string]$event.Message -replace '\s+',' ').Trim()
+            if($message){
+                if($message.Length -gt 900){$message=$message.Substring(0,900)}
+                return " VSTO event 4096: $message"
+            }
+        }
+    } catch { }
+    return ''
+}
+
+# Diagnostics only: who signed the deployment manifest, and does every file
+# the application manifest lists actually exist beside it? "Cert in all
+# stores" proves nothing if the manifest signer is a different cert or a
+# listed file is missing from the payload (both give a generic -1).
+function Get-ManifestDetail {
+    param([string]$ManifestPath,[string]$OfficeName)
+    try {
+        [xml]$deploy=Get-Content -LiteralPath $ManifestPath -Raw
+        $ns=New-Object System.Xml.XmlNamespaceManager($deploy.NameTable)
+        $ns.AddNamespace('asmv2','urn:schemas-microsoft-com:asm.v2')
+        $ns.AddNamespace('co','urn:schemas-microsoft-com:clickonce.v1')
+        $identity=$deploy.SelectSingleNode('//co:publisherIdentity',$ns)
+        $parts=@()
+        if($identity){$parts+=("manifestPublisher=$($identity.GetAttribute('name')) issuerKeyHash=$($identity.GetAttribute('issuerKeyHash'))")}
+        else{$parts+='manifestPublisher=absent'}
+        $appManifest=Join-Path $InstallDir ("OMNIX.$OfficeName.dll.manifest")
+        if(Test-Path -LiteralPath $appManifest -PathType Leaf){
+            [xml]$app=Get-Content -LiteralPath $appManifest -Raw
+            $missing=@()
+            foreach($node in $app.SelectNodes('//*[local-name()="dependentAssembly" or local-name()="file"]')){
+                $codebase=$node.GetAttribute('codebase')
+                if(-not $codebase){$codebase=$node.GetAttribute('name')}
+                if($codebase -and -not (Test-Path -LiteralPath (Join-Path $InstallDir $codebase) -PathType Leaf)){$missing+=$codebase}
+            }
+            if($missing.Count -gt 0){$parts+=("manifestMissingFiles=" + ($missing -join ','))}else{$parts+='manifestMissingFiles=none'}
+        } else { $parts+='appManifest=absent' }
+        return ' ' + ($parts -join ' ')
+    } catch { return ' manifestDetail=unreadable' }
+}
+
 try {
     if(Get-Process EXCEL,WINWORD,POWERPNT -ErrorAction SilentlyContinue){throw 'Close Office before installing add-ins.'}
     # Microsoft's deployment installer owns its trust prompt. Never import a root certificate.
@@ -28,8 +107,52 @@ try {
         if(-not(Test-Path -LiteralPath $manifest -PathType Leaf)){throw "Missing $officeName manifest."}
         $arguments='/Install "'+$manifest+'"'
         if($Silent){$arguments+=' /Silent'}
-        $process=Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
-        if($process.ExitCode -ne 0){throw "Microsoft VSTO deployment for $officeName returned $($process.ExitCode). Review its deployment/trust error; security policy was not changed."}
+        # Launch via ProcessStartInfo so the argument string reaches
+        # VSTOInstaller.exe exactly as written (Start-Process re-quotes its
+        # -ArgumentList and Windows PowerShell 5.1 can lose the ExitCode of
+        # a fast-exiting child). Capture stdout/stderr asynchronously so a
+        # silent deployment failure carries its exact error instead of a
+        # bare exit code. Bounded wait: an unbounded wait lets a stuck
+        # deployment (e.g. a trust dialog in a session that cannot show it)
+        # hang Setup forever in ssPostInstall with no diagnostic. 180s per
+        # host is far above a healthy local deployment; on expiry kill the
+        # whole tree (a dfsvc grandchild can hold the ClickOnce cache lock)
+        # and fail with a specific message.
+        $startInfo=New-Object System.Diagnostics.ProcessStartInfo
+        $startInfo.FileName=$installer
+        $startInfo.Arguments=$arguments
+        $startInfo.WorkingDirectory=$InstallDir
+        $startInfo.UseShellExecute=$false
+        $startInfo.CreateNoWindow=$true
+        $startInfo.RedirectStandardOutput=$true
+        $startInfo.RedirectStandardError=$true
+        $process=New-Object System.Diagnostics.Process
+        $process.StartInfo=$startInfo
+        [void]$process.Start()
+        $outTask=$process.StandardOutput.ReadToEndAsync()
+        $errTask=$process.StandardError.ReadToEndAsync()
+        if(-not $process.WaitForExit(180000)){
+            try{& "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $process.Id | Out-Null}catch{try{$process.Kill()}catch{}}
+            throw "Microsoft VSTO deployment for $officeName did not exit within 180 seconds and was stopped (installer=$installer manifest=$manifest). Review its deployment/trust error; security policy was not changed."
+        }
+        $exitCode=$process.ExitCode
+        # dfsvc may inherit the redirected handles and keep the pipes open
+        # after VSTOInstaller exits; never block indefinitely on the readers.
+        try{[void][System.Threading.Tasks.Task]::WaitAll(@($outTask,$errTask),5000)}catch{}
+        if($exitCode -ne 0){
+            $detail=''
+            foreach($task in @($errTask,$outTask)){
+                if($task.IsCompleted -and -not $task.IsFaulted){
+                    $text=([string]$task.Result -replace '\s+',' ').Trim()
+                    if($text){$detail+=' '+$text}
+                }
+            }
+            if($detail.Length -gt 600){$detail=$detail.Substring(0,600)}
+            $eventDetail=Get-VstoEventDetail
+            $storeState=Get-PublisherStoreState
+            $manifestDetail=Get-ManifestDetail -ManifestPath $manifest -OfficeName $officeName
+            throw "Microsoft VSTO deployment for $officeName returned $exitCode (0x$($exitCode.ToString('X8'))) installer=$installer manifest=$manifest silent=$([bool]$Silent) $storeState.$manifestDetail$detail$eventDetail Review its deployment/trust error; security policy was not changed."
+        }
     }
     'Microsoft VSTO deployment succeeded.' | Set-Content (Join-Path $logRoot 'vsto-deployment.log')
     exit 0

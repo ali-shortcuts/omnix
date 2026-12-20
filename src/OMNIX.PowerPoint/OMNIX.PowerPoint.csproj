@@ -23,7 +23,7 @@
     </NuGetPackageImportStamp>
     <BootstrapperEnabled>false</BootstrapperEnabled>
     <TargetCulture>en</TargetCulture>
-    <ApplicationVersion>1.0.0.0</ApplicationVersion>
+    <ApplicationVersion>0.1.0.0</ApplicationVersion>
     <AutoIncrementApplicationRevision>false</AutoIncrementApplicationRevision>
     <UpdateEnabled>false</UpdateEnabled>
     <ProductName>OMNIX</ProductName>
@@ -106,7 +106,7 @@
     </Compile>
   </ItemGroup>
   <ItemGroup>
-    <EmbeddedResource Include="OmnixRibbon.xml" />
+    <EmbeddedResource Include="OmnixRibbon.xml"><LogicalName>OMNIX.PowerPoint.OmnixRibbon.xml</LogicalName><WithCulture>false</WithCulture></EmbeddedResource>
     <None Include="ThisAddIn.Designer.xml">
       <DependentUpon>ThisAddIn.cs</DependentUpon>
     </None>

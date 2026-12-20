@@ -6,37 +6,85 @@ using OMNIX.Core.AiGateway.Http;
 
 namespace OMNIX.Core.AiGateway.Adapters
 {
+    /// <summary>
+    /// OpenAI-compatible cloud preset driven by the pure ProviderPresets catalog.
+    /// Known free models are surfaced first in the live catalog; OMNIX never falls
+    /// back to a paid model on its own. Keyless presets (Kilo) work with no key;
+    /// an optional key is still sent when the user saved one.
+    /// </summary>
     public sealed class CompatiblePresetAdapter : IProviderAdapter
     {
+        private readonly ProviderPreset _preset;
         private readonly OpenAiCompatibleClient _client;
         private ProviderCredentials _credentials = new ProviderCredentials();
         public ProviderInfo Info { get; private set; }
-        public CompatiblePresetAdapter(string id, string name, string url, string docs, string keys)
+
+        public CompatiblePresetAdapter(ProviderPreset preset)
         {
-            _client = new OpenAiCompatibleClient(url, name, catalogPath: id == "siliconflow" ? "models?sub_type=chat" : null);
-            Info = new ProviderInfo { Id=id, DisplayName=name, Kind=ProviderKind.Cloud,
-                Vision=VisionSupport.DependsOnModel, RequiresApiKey=true, DefaultModel="",
-                AccessProfile=ProviderAccessProfile.AccountDependent, DocumentationUrl=docs, ApiKeyUrl=keys };
+            if (preset == null) throw new ArgumentNullException("preset");
+            _preset = preset;
+            _client = new OpenAiCompatibleClient(preset.BaseUrl, preset.DisplayName,
+                catalogPath: preset.Id == "siliconflow" ? "models?sub_type=chat" : null);
+            Info = new ProviderInfo
+            {
+                Id = preset.Id,
+                DisplayName = preset.DisplayName,
+                Kind = ProviderKind.Cloud,
+                Vision = VisionSupport.DependsOnModel,
+                RequiresApiKey = preset.RequiresApiKey,
+                DefaultModel = preset.DefaultModel ?? "",
+                AccessProfile = preset.AccessProfile,
+                AccessNotes = preset.AccessNotes,
+                OfficialWebsiteUrl = preset.WebsiteUrl,
+                DocumentationUrl = preset.DocumentationUrl,
+                ApiKeyUrl = preset.ApiKeyUrl,
+                AccessVerificationUrl = preset.AccessVerificationUrl,
+                AccessVerifiedUtc = preset.AccessVerifiedUtc
+            };
         }
-        public void Configure(ProviderCredentials credentials) { _credentials=credentials ?? new ProviderCredentials(); }
-        public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct) { return _client.ListModelsAsync(_credentials.ApiKey,ct); }
+
+        public void Configure(ProviderCredentials credentials)
+        {
+            _credentials = credentials ?? new ProviderCredentials();
+            _client.SetModel(Model);
+        }
+
+        private string Model
+        {
+            get
+            {
+                return string.IsNullOrWhiteSpace(_credentials.Model)
+                    ? Info.DefaultModel : _credentials.Model;
+            }
+        }
+
+        public async Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct)
+        {
+            var live = await _client.ListModelsAsync(_credentials.ApiKey, ct).ConfigureAwait(false);
+            return ProviderPresets.OrderModels(_preset, live);
+        }
+
         public Task<ChatResponse> SendAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
         {
-            if(string.IsNullOrWhiteSpace(_credentials.Model)) throw Errors.OmnixException.Model("Select a model first.");
-            return _client.SendAsync(request,_credentials.ApiKey,_credentials.Model,onDelta,ct);
+            if (string.IsNullOrWhiteSpace(Model))
+                throw Errors.OmnixException.Model("Select a model first.");
+            return _client.SendAsync(request, _credentials.ApiKey, Model, onDelta, ct);
         }
+
         public async Task<bool> TestConnectionAsync(CancellationToken ct)
         {
             try
             {
                 var models = await ListModelsAsync(ct).ConfigureAwait(false);
-                return models != null;
+                return models != null && models.Count > 0;
             }
             catch
             {
                 return false;
             }
         }
-        public bool SupportsVisionNow() { return false; } // Text-tested presets; no unverified vision claim.
+
+        // Known-model table + user override decide; unknown preset models stay text-only.
+        public bool SupportsVisionNow() { return VisionCapability.Effective(Info.Id, Model, false, false); }
     }
 }

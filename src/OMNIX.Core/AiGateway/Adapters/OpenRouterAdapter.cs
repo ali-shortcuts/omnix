@@ -84,20 +84,24 @@ namespace OMNIX.Core.AiGateway.Adapters
                         if (!response.IsSuccessStatusCode)
                         {
                             string err = await SseLineReader.ReadErrorBodyAsync(response, ct).ConfigureAwait(false);
-                            throw HttpStatusMapper.Map((int)response.StatusCode, err, "OpenRouter");
+                            throw HttpStatusMapper.Map((int)response.StatusCode, err, "OpenRouter",
+                                OpenAiCompatibleClient.RetryAfterSeconds(response));
                         }
 
                         string json = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxCatalogBytes, ct).ConfigureAwait(false);
-                        var root = JObject.Parse(json);
+                        var root = ProviderProtocol.ParseObjectBounded(json);
                         var all = new List<string>();
                         var free = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                         var vision = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-                        foreach (var m in root["data"] ?? new JArray())
+                        var data = root["data"] as JArray;
+                        if (data != null)
+                        foreach (var m in data.OfType<JObject>())
                         {
                             if (all.Count >= MaxModels) break;
-                            string id = (string)m["id"];
-                            if (string.IsNullOrEmpty(id)) continue;
+                            string id = ProviderProtocol.SafeString(m["id"]);
+                            if (string.IsNullOrEmpty(id) ||
+                                id.Length > ProviderProtocol.MaxModelIdChars) continue;
                             all.Add(id);
 
                             if (IsFreeModel(m, id)) free.Add(id);
@@ -105,7 +109,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                             try
                             {
                                 var modalities = m.SelectToken("architecture.input_modalities") as JArray;
-                                if (modalities != null && modalities.Any(t => string.Equals((string)t, "image", StringComparison.OrdinalIgnoreCase)))
+                                if (modalities != null && modalities.Any(t => string.Equals(ProviderProtocol.SafeString(t), "image", StringComparison.OrdinalIgnoreCase)))
                                     vision.Add(id);
                             }
                             catch { }
@@ -131,7 +135,12 @@ namespace OMNIX.Core.AiGateway.Adapters
                     }
                 }
             }
-            catch (OperationCanceledException) { throw; }
+            catch (OperationCanceledException)
+            {
+                if (!ct.IsCancellationRequested)
+                    throw OmnixException.Timeout("OpenRouter model discovery timed out.");
+                throw;
+            }
             catch (HttpRequestException ex)
             {
                 throw OmnixException.Network("OpenRouter models: " + ex.Message);
@@ -147,8 +156,8 @@ namespace OMNIX.Core.AiGateway.Adapters
 
             try
             {
-                string prompt = (string)model.SelectToken("pricing.prompt");
-                string completion = (string)model.SelectToken("pricing.completion");
+                string prompt = ProviderProtocol.SafeString(model.SelectToken("pricing.prompt"));
+                string completion = ProviderProtocol.SafeString(model.SelectToken("pricing.completion"));
                 decimal p, c;
                 if (decimal.TryParse(prompt, System.Globalization.NumberStyles.Any,
                         System.Globalization.CultureInfo.InvariantCulture, out p) &&
@@ -176,9 +185,9 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public bool SupportsVisionNow()
         {
-            if (string.Equals(Model, "openrouter/free", StringComparison.OrdinalIgnoreCase)) return true;
-            if (_visionModels == null) return false;
-            return _visionModels.Contains(Model);
+            bool flag = string.Equals(Model, "openrouter/free", StringComparison.OrdinalIgnoreCase) ||
+                (_visionModels != null && _visionModels.Contains(Model));
+            return VisionCapability.Effective(Info.Id, Model, flag, false);
         }
 
         public bool IsCurrentModelFree()

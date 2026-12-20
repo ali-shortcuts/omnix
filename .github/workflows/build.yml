@@ -143,7 +143,11 @@ jobs:
           }
           Write-Host "Office maintenance audit PASS. Installed hosts observed on runner: $($report.InstalledHostCount). No registration writes were requested."
 
-      - name: Bundle official Microsoft VSTO Runtime redistributable
+      # The redistributable is bundled ONLY into the Offline variant. The Lite
+      # variant downloads this same official Microsoft URL at install time,
+      # pinned to the SHA-256 computed here from the signature-verified copy.
+      - name: Fetch official Microsoft VSTO Runtime redistributable (Offline bundle + Lite hash pin)
+        id: vsto
         shell: pwsh
         run: |
           $dest = "installer\payload\vstor_redist.exe"
@@ -159,7 +163,10 @@ jobs:
           if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
             throw 'Microsoft VSTO Runtime signature could not be verified.'
           }
-          Write-Host "Bundled Microsoft VSTO Runtime: $size bytes; verified Microsoft signature"
+          $sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $dest).Hash.ToLowerInvariant()
+          "sha256=$sha256" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "size_bytes=$size" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Microsoft VSTO Runtime: $size bytes; verified Microsoft signature; SHA256 $sha256"
 
       - name: Install Inno Setup
         shell: pwsh
@@ -173,31 +180,128 @@ jobs:
         shell: powershell
         run: ./build/setup-powershell-acceptance.ps1
 
-      - name: Compile development single-exe installer
+      - name: Compile development Lite + Offline installers
         shell: pwsh
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { throw "ISCC.exe not found." }
           New-Item -ItemType Directory -Force build\artifact | Out-Null
           $ver = "0.0.0-dev"
-          $compilerOutput = & $iscc "/DMyAppVersion=$ver" "installer/installer.iss" 2>&1
-          $compileExit = $LASTEXITCODE
-          $compilerOutput | Tee-Object -FilePath build\artifact\inno-compile.log | Write-Host
-          if ($compileExit -ne 0) { exit $compileExit }
+          $vstoSha256 = '${{ steps.vsto.outputs.sha256 }}'
+          if ($vstoSha256 -notmatch '^[0-9a-f]{64}$') { throw "VSTO SHA-256 pin is missing or malformed." }
 
-          $exe = Get-ChildItem installer\Output\OMNIX-Setup-*.exe | Select-Object -First 1
-          if (-not $exe -or $exe.Length -lt 1MB) { throw "Installer output missing or unexpectedly small." }
-          $compileText = Get-Content build\artifact\inno-compile.log -Raw
-          foreach ($requiredFile in @('OMNIX.Excel.dll','OMNIX.Word.dll','OMNIX.PowerPoint.dll','OMNIX.Core.dll','office-registration-maintenance.ps1','install-maintenance-task.ps1')) {
-            if ($compileText -notmatch [Regex]::Escape($requiredFile)) { throw "HOLLOW_INSTALLER_GUARD: Inno compile log does not contain $requiredFile." }
+          # Lite first (default download; VSTO fetched at install time only if
+          # missing, pinned to $vstoSha256), then Offline (VSTO bundled).
+          $variants = @(
+            @{ Name = 'Lite';    Defines = @("/DMyAppVersion=$ver", "/DVstoSha256=$vstoSha256"); Log = 'build\artifact\inno-compile.log' },
+            @{ Name = 'Offline'; Defines = @("/DMyAppVersion=$ver", '/DOfflineBundle');         Log = 'build\artifact\inno-compile-offline.log' }
+          )
+          foreach ($variant in $variants) {
+            $defines = $variant.Defines
+            $compilerOutput = & $iscc @defines "installer/installer.iss" 2>&1
+            $compileExit = $LASTEXITCODE
+            $compilerOutput | Tee-Object -FilePath $variant.Log | Write-Host
+            if ($compileExit -ne 0) { exit $compileExit }
+
+            $exePath = "installer\Output\OMNIX-Setup-$ver-$($variant.Name).exe"
+            if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) { throw "$($variant.Name) installer output missing: $exePath" }
+            $exe = Get-Item -LiteralPath $exePath
+            if ($exe.Length -lt 512KB) { throw "$($variant.Name) installer unexpectedly small ($($exe.Length) bytes)." }
+            $compileText = Get-Content $variant.Log -Raw
+            foreach ($requiredFile in @('OMNIX.Excel.dll','OMNIX.Word.dll','OMNIX.PowerPoint.dll','OMNIX.Core.dll','office-registration-maintenance.ps1','install-maintenance-task.ps1')) {
+              if ($compileText -notmatch [Regex]::Escape($requiredFile)) { throw "HOLLOW_INSTALLER_GUARD: $($variant.Name) Inno compile log does not contain $requiredFile." }
+            }
+            if ($variant.Name -eq 'Lite' -and $compileText -match 'vstor_redist\.exe') {
+              throw "SIZE_GUARD: Lite compile log references vstor_redist.exe; the redistributable leaked into the Lite installer."
+            }
+            if ($variant.Name -eq 'Offline' -and $compileText -notmatch 'vstor_redist\.exe') {
+              throw "HOLLOW_INSTALLER_GUARD: Offline compile log does not contain vstor_redist.exe."
+            }
+            Write-Host "$($variant.Name) installer compiled with Office hosts + maintenance payload: $($exe.Name) ($($exe.Length) bytes)"
           }
-          Write-Host "Development installer compiled with Office hosts + maintenance payload: $($exe.Name) ($($exe.Length) bytes)"
+
+      # Size gates (docs/SIZE-AUDIT.md): Lite is the default download and must
+      # stay <= 10 MB; Offline carries the ~39.9 MB Microsoft redistributable
+      # and only warns above 48 MB. Exact sizes exist only here, on Windows CI.
+      - name: Installer size report and gates
+        shell: pwsh
+        run: |
+          $ver = "0.0.0-dev"
+          $lite = Get-Item "installer\Output\OMNIX-Setup-$ver-Lite.exe"
+          $offline = Get-Item "installer\Output\OMNIX-Setup-$ver-Offline.exe"
+          $vstoSize = [int64]'${{ steps.vsto.outputs.size_bytes }}'
+          $inventory = @(Get-Content build\artifact\payload-inventory.json -Raw | ConvertFrom-Json)
+          $payloadTotal = [int64](($inventory | Measure-Object -Property SizeBytes -Sum).Sum)
+          $liteLimit = 10MB
+          $offlineWarn = 48MB
+
+          $report = [ordered]@{
+            ReportType = 'OMNIX_INSTALLER_SIZE_REPORT'
+            Version = $ver
+            PayloadFileCount = $inventory.Count
+            PayloadTotalBytes = $payloadTotal
+            PayloadFiles = @($inventory | Sort-Object SizeBytes -Descending | ForEach-Object {
+              [ordered]@{ Name = $_.Name; SizeBytes = [int64]$_.SizeBytes }
+            })
+            VstoRedist = [ordered]@{
+              SizeBytes = $vstoSize
+              Sha256 = '${{ steps.vsto.outputs.sha256 }}'
+              SourceUrl = 'https://download.microsoft.com/download/8/6/4/8641e164-7796-4b34-81c7-30d24a5bd533/vstor_redist.exe'
+              BundledIn = 'Offline only; Lite downloads it at install time only if the runtime is missing'
+            }
+            Lite = [ordered]@{
+              FileName = $lite.Name
+              SizeBytes = [int64]$lite.Length
+              Sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $lite.FullName).Hash.ToLowerInvariant()
+              LimitBytes = [int64]$liteLimit
+              WithinLimit = [bool]($lite.Length -le $liteLimit)
+            }
+            Offline = [ordered]@{
+              FileName = $offline.Name
+              SizeBytes = [int64]$offline.Length
+              Sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $offline.FullName).Hash.ToLowerInvariant()
+              WarnAboveBytes = [int64]$offlineWarn
+              AboveWarnThreshold = [bool]($offline.Length -gt $offlineWarn)
+            }
+          }
+          $report | ConvertTo-Json -Depth 6 | Set-Content build\artifact\size-report.json -Encoding UTF8
+
+          $summary = @(
+            '## OMNIX installer sizes'
+            ''
+            '| Item | Size |'
+            '| --- | ---: |'
+            "| Payload (uncompressed, $($inventory.Count) files, no VSTO) | $payloadTotal bytes |"
+            "| vstor_redist.exe (Microsoft) | $vstoSize bytes |"
+            "| **Lite** $($lite.Name) | **$($lite.Length) bytes** (limit $liteLimit) |"
+            "| **Offline** $($offline.Name) | **$($offline.Length) bytes** (warn above $offlineWarn) |"
+            ''
+            'Largest payload files:'
+            ''
+            '| File | Bytes |'
+            '| --- | ---: |'
+          )
+          foreach ($file in @($report.PayloadFiles | Select-Object -First 10)) {
+            $summary += "| $($file.Name) | $($file.SizeBytes) |"
+          }
+          $summary -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding UTF8
+          $summary | Write-Host
+
+          if ($offline.Length -gt $offlineWarn) {
+            Write-Host "::warning::Offline installer is $($offline.Length) bytes, above the $offlineWarn-byte warning threshold."
+          }
+          if ($lite.Length -gt $liteLimit) {
+            throw "SIZE_GUARD: Lite installer is $($lite.Length) bytes, above the $liteLimit-byte (10 MB) limit. See build/artifact/size-report.json."
+          }
+          Write-Host "Size gates PASS: Lite $($lite.Length) bytes <= $liteLimit; Offline $($offline.Length) bytes."
 
       - name: Verify installer handles Office-less CI machine gracefully
         shell: pwsh
         run: |
-          $exe = Get-ChildItem installer\Output\OMNIX-Setup-*.exe | Select-Object -First 1
-          if (-not $exe) { throw "No installer exe found." }
+          # Lite is the default download; on an Office-less runner it must refuse
+          # at the host check, before any VSTO download is attempted.
+          $exe = Get-Item "installer\Output\OMNIX-Setup-0.0.0-dev-Lite.exe"
+          if (-not $exe) { throw "No Lite installer exe found." }
 
           $log = Join-Path $PWD "install_test.log"
           $probeInstallDir = Join-Path $env:RUNNER_TEMP 'omnix-preserved-install'
@@ -252,8 +356,11 @@ jobs:
       - name: Generate development artifact manifest
         shell: pwsh
         run: |
-          $exe = Get-ChildItem installer\Output\OMNIX-Setup-*.exe | Select-Object -First 1
-          if (-not $exe) { throw "Installer missing before artifact manifest generation." }
+          # Lite stays the primary/legacy manifest entry; Offline is listed in
+          # Installers with its own size + hash (see docs/SIZE-AUDIT.md).
+          $exe = Get-Item "installer\Output\OMNIX-Setup-0.0.0-dev-Lite.exe" -ErrorAction SilentlyContinue
+          $offlineExe = Get-Item "installer\Output\OMNIX-Setup-0.0.0-dev-Offline.exe" -ErrorAction SilentlyContinue
+          if (-not $exe -or -not $offlineExe) { throw "Lite and/or Offline installer missing before artifact manifest generation." }
 
           $source = (git rev-parse HEAD).Trim().ToLowerInvariant()
           if ($source -notmatch '^[0-9a-f]{40}$') { throw "Invalid source commit in artifact evidence." }
@@ -281,7 +388,12 @@ jobs:
           }
 
           $hash = (Get-FileHash -Algorithm SHA256 $exe.FullName).Hash.ToLowerInvariant()
+          $offlineHash = (Get-FileHash -Algorithm SHA256 $offlineExe.FullName).Hash.ToLowerInvariant()
           $sig = Get-AuthenticodeSignature $exe.FullName
+          $offlineSig = Get-AuthenticodeSignature $offlineExe.FullName
+          $sizeReportPath = 'build\artifact\size-report.json'
+          if (-not (Test-Path $sizeReportPath)) { throw "Installer size report is missing." }
+          $sizeReportHash = (Get-FileHash -Algorithm SHA256 $sizeReportPath).Hash.ToLowerInvariant()
           $defenderReport = 'build\defender-report.txt'
           $defenderText = if (Test-Path $defenderReport) { Get-Content $defenderReport -Raw } else { '' }
           $rtp = $null
@@ -294,6 +406,27 @@ jobs:
             FileName = $exe.Name
             SizeBytes = [int64]$exe.Length
             Sha256 = $hash
+            Installers = @(
+              [ordered]@{
+                Variant = 'Lite'
+                FileName = $exe.Name
+                SizeBytes = [int64]$exe.Length
+                Sha256 = $hash
+                AuthenticodeStatus = [string]$sig.Status
+                VstoRuntime = 'Downloaded from Microsoft at install time only if missing (SHA-256 pinned)'
+              },
+              [ordered]@{
+                Variant = 'Offline'
+                FileName = $offlineExe.Name
+                SizeBytes = [int64]$offlineExe.Length
+                Sha256 = $offlineHash
+                AuthenticodeStatus = [string]$offlineSig.Status
+                VstoRuntime = 'Bundled; no download at install time'
+              }
+            )
+            VstoRedistSizeBytes = [int64]'${{ steps.vsto.outputs.size_bytes }}'
+            VstoRedistSha256 = '${{ steps.vsto.outputs.sha256 }}'
+            SizeReportSha256 = $sizeReportHash
             PayloadInventorySha256 = $inventoryHash
             RequiredOfficePayloadPresent = $true
             PrivacyGatewayRuntimeTested = $true
@@ -313,7 +446,11 @@ jobs:
             Note = 'CI development artifact only. Deterministic privacy, encrypted-history and maintenance audit logic are tested, but real Office/UI/provider/consumer-machine security verification and trusted production signing remain mandatory.'
           }
           $manifest | ConvertTo-Json -Depth 6 | Set-Content build\artifact\manifest.json -Encoding UTF8
+          # installer.sha256 stays the Lite (primary) hash for compatibility;
+          # installers.sha256 carries both variants in sha256sum format.
           $hash | Set-Content build\artifact\installer.sha256 -Encoding ASCII
+          @("$hash  $($exe.Name)", "$offlineHash  $($offlineExe.Name)") |
+            Set-Content build\artifact\installers.sha256 -Encoding ASCII
           $manifest | ConvertTo-Json -Depth 6
 
       - name: Upload development build artifacts
@@ -324,6 +461,8 @@ jobs:
             installer/Output/*.exe
             build/artifact/manifest.json
             build/artifact/installer.sha256
+            build/artifact/installers.sha256
+            build/artifact/size-report.json
             build/artifact/payload-inventory.json
             build/artifact/privacy-acceptance.json
             build/artifact/history-storage-acceptance.json
@@ -333,6 +472,7 @@ jobs:
             build/artifact/workspace-startup-acceptance.json
             build/artifact/settings-*.png
             build/artifact/inno-compile.log
+            build/artifact/inno-compile-offline.log
             build/defender-report.txt
             build/logs/*.binlog
           if-no-files-found: error

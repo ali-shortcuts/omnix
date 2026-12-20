@@ -24,7 +24,13 @@ namespace OMNIX.Word
             OMNIX.Core.Logging.Logger.Startup("GetCustomUI ribbonID=" + ribbonID);
             if (!string.Equals(ribbonID, "Microsoft.Word.Document", StringComparison.Ordinal))
                 return null;
-            return LoadRibbonXml();
+            try { return LoadRibbonXml(); }
+            catch (Exception ex)
+            {
+                // A ribbon callback must never throw into Office.
+                OMNIX.Core.Logging.Logger.Error("ui", "GetCustomUI failed", ex);
+                return null;
+            }
         }
 
         private static string LoadRibbonXml()
@@ -45,12 +51,16 @@ namespace OMNIX.Word
         public void Ribbon_Load(Office.IRibbonUI ribbonUi)
         {
             _ribbonUi = ribbonUi;
-            BindAdapterIfReady();
+            try { BindAdapterIfReady(); }
+            catch (Exception ex)
+            {
+                OMNIX.Core.Logging.Logger.Error("ui", "Ribbon_Load bind failed", ex);
+            }
         }
 
         internal void BindAdapterIfReady()
         {
-            if (_ribbonUi == null || _addIn.Adapter == null) return;
+            if (_ribbonUi == null || _addIn == null || _addIn.Adapter == null) return;
             var visibleHost = _addIn.Adapter as OMNIX.Core.Context.IVisibleOfficeExecutionHost;
             if (visibleHost != null) visibleHost.BindRibbon(_ribbonUi);
         }
@@ -59,13 +69,29 @@ namespace OMNIX.Word
 
         public void OnOpenWorkspace(Office.IRibbonControl control)
         {
-            try { _addIn.Panes.ToggleActive(); }
+            try
+            {
+                if (_addIn.Panes == null)
+                {
+                    OMNIX.Core.Logging.Logger.Startup("Ribbon: pane service unavailable (startup incomplete)");
+                    return;
+                }
+                _addIn.Panes.ToggleActive();
+            }
             catch (Exception ex) { OMNIX.Core.Logging.Logger.Error("ui", "OnOpenWorkspace failed", ex); }
         }
 
         public void OnOpenSettings(Office.IRibbonControl control)
         {
-            try { _addIn.Panes.ShowSettings(); }
+            try
+            {
+                if (_addIn.Panes == null)
+                {
+                    OMNIX.Core.Logging.Logger.Startup("Ribbon: pane service unavailable (startup incomplete)");
+                    return;
+                }
+                _addIn.Panes.ShowSettings();
+            }
             catch (Exception ex) { OMNIX.Core.Logging.Logger.Error("ui", "OnOpenSettings failed", ex); }
         }
     }

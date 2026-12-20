@@ -68,13 +68,20 @@ namespace OMNIX.Core.Tools
                 range.End=range.End-1; range.Text=text;
                 paragraph=doc.Paragraphs[index]; range=paragraph.Range;
                 range.set_Style((object)StyleId(role));
-                range.Font.Size=role=="title"?20:role=="heading"?14:12;
-                range.Font.Bold=role=="body"?0:-1;
                 bool rtl=(bool?)a["rtl"]??true;
+                // Deterministic design system (DesignSystem.Word): type
+                // scale, theme colours, font, alignment, line spacing.
+                var plan=Agent.Database.DesignSystem.Word.PlanFor(role,rtl);
+                range.Font.Size=plan.FontSize;
+                range.Font.Bold=plan.Bold?-1:0;
+                range.Font.Name=plan.FontName;
+                range.Font.Color=(Word.WdColor)Agent.Database.DesignSystem.OleColor(plan.FontColor);
                 paragraph.Format.ReadingOrder=rtl?Word.WdReadingOrder.wdReadingOrderRtl:Word.WdReadingOrder.wdReadingOrderLtr;
-                paragraph.Format.Alignment=role=="title"?Word.WdParagraphAlignment.wdAlignParagraphCenter:
-                    rtl?Word.WdParagraphAlignment.wdAlignParagraphRight:Word.WdParagraphAlignment.wdAlignParagraphLeft;
-                paragraph.Format.SpaceAfter=role=="title"?12:6;
+                paragraph.Format.Alignment=plan.Alignment=="center"?Word.WdParagraphAlignment.wdAlignParagraphCenter:
+                    plan.Alignment=="right"?Word.WdParagraphAlignment.wdAlignParagraphRight:Word.WdParagraphAlignment.wdAlignParagraphLeft;
+                paragraph.Format.SpaceAfter=(float)plan.SpaceAfterPt;
+                paragraph.Format.LineSpacingRule=Word.WdLineSpacing.wdLineSpaceMultiple;
+                paragraph.Format.LineSpacing=(float)(12*plan.LineSpacing);
                 range.Select();
             }
             finally { if(undo!=null) { try {undo.EndCustomRecord();} catch {} } }

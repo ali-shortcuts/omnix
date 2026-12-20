@@ -17,17 +17,35 @@ namespace OMNIX.Core.AiGateway.Adapters
         }
         public void Configure(ProviderCredentials credentials)
         {
-            _credentials=credentials;
-            _client=new OpenAiCompatibleClient(credentials.BaseUrl, "Cloudflare", catalogPath:
+            // Build first: a failed Configure must not leave new credentials
+            // paired with the previous account's client/endpoint.
+            var creds = credentials ?? new ProviderCredentials();
+            var client = new OpenAiCompatibleClient(creds.BaseUrl, "Cloudflare", catalogPath:
                 "../models/search?format=openrouter&task=Text%20Generation&per_page=100", pagedCatalog:true);
+            _credentials = creds;
+            _client = client;
         }
-        public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct) { return _client.ListModelsAsync(_credentials.ApiKey,ct); }
-        public async Task<bool> TestConnectionAsync(CancellationToken ct) { return await ListModelsAsync(ct).ConfigureAwait(false)!=null; }
+        public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct)
+        {
+            if (_client == null || _credentials == null)
+                throw Errors.OmnixException.Model("Enter your Cloudflare account ID first.");
+            return _client.ListModelsAsync(_credentials.ApiKey,ct);
+        }
+        public async Task<bool> TestConnectionAsync(CancellationToken ct)
+        {
+            try
+            {
+                var models = await ListModelsAsync(ct).ConfigureAwait(false);
+                return models != null && models.Count > 0;
+            }
+            catch { return false; }
+        }
         public Task<ChatResponse> SendAsync(ChatRequest request,Action<string> delta,CancellationToken ct)
         {
-            if(string.IsNullOrWhiteSpace(_credentials.Model)) throw Errors.OmnixException.Model("Select a model first.");
+            if (_client == null || _credentials == null || string.IsNullOrWhiteSpace(_credentials.Model))
+                throw Errors.OmnixException.Model("Select a model first.");
             return _client.SendAsync(request,_credentials.ApiKey,_credentials.Model,delta,ct);
         }
-        public bool SupportsVisionNow() { return false; }
+        public bool SupportsVisionNow() { return VisionCapability.Effective(Info.Id, _credentials != null ? _credentials.Model : null, false, false); }
     }
 }

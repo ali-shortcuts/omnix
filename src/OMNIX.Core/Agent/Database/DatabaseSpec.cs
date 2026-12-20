@@ -1,0 +1,1145 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.RegularExpressions;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+
+namespace OMNIX.Core.Agent.Database
+{
+    /// <summary>
+    /// Compact database specification the model fills in instead of hand-emitting
+    /// huge create_data_table JSON with self-computed formula references.
+    /// Deterministic code validates it (with repair hints the model can act on)
+    /// and DatabaseCompiler turns it into an ordered, verified execution plan.
+    /// Pure logic: no Office dependency, unit-testable on any platform.
+    /// </summary>
+    public sealed class DatabaseSpec
+    {
+        public string Kind = "custom";
+        public string Title = "";
+        public string Language = "fa";          // "fa" | "en" (English + Persian only)
+        public bool Rtl = true;
+        public int Capacity = 200;              // formatted/validated blank rows per sheet
+        public bool SampleData = true;
+        public List<DbEntity> Entities = new List<DbEntity>();
+        public DbSummary Summary;
+
+        public bool IsPersian { get { return Language != "en"; } }
+        public DbEntity Entity(string key)
+        {
+            if (Entities == null) return null;
+            return Entities.FirstOrDefault(e => e != null &&
+                string.Equals(e.Key, key, StringComparison.Ordinal));
+        }
+    }
+
+    public sealed class DbEntity
+    {
+        public string Key = "";
+        public string Sheet = "";
+        public string Title = "";
+        public string Primitive;       // composition digit this entity came from
+        public List<DbField> Fields = new List<DbField>();
+        public List<JObject> Rows = new List<JObject>();
+
+        public DbField Field(string key)
+        {
+            if (Fields == null) return null;
+            return Fields.FirstOrDefault(f => f != null &&
+                string.Equals(f.Key, key, StringComparison.Ordinal));
+        }
+        public int FieldIndex(string key)
+        {
+            if (Fields == null) return -1;
+            for (int i = 0; i < Fields.Count; i++)
+                if (Fields[i] != null && string.Equals(Fields[i].Key, key, StringComparison.Ordinal)) return i;
+            return -1;
+        }
+    }
+
+    public sealed class DbField
+    {
+        public string Key = "";
+        public string Label = "";
+        public string Type = "text";   // id|text|number|money|date|jalali-date|phone|choice|lookup|formula
+        public bool Required;
+        public bool Total;
+        public List<string> Choices;   // null unless choice; "provinces" resolved at parse time
+        public bool ChoicesAreProvinces;
+        public string LookupEntity;    // lookup: target entity key
+        public string LookupPrimitive; // lookup: target primitive id (resolved in Normalize)
+        public string LookupField;     // lookup: target field key whose values are offered
+        public string Formula;         // formula: arithmetic over {fieldKey} placeholders
+        public string AutoFromEntity;  // autoFrom: INDEX/MATCH pull from another entity
+        public string AutoFromMatchField;
+        public string AutoFromValueField;
+
+        public bool IsNumeric
+        {
+            get { return Type == "number" || Type == "money" || Type == "formula" || Type == "id"; }
+        }
+        public bool IsComputed
+        {
+            get { return Type == "id" || Type == "formula" || AutoFromEntity != null; }
+        }
+    }
+
+    public sealed class DbSummary
+    {
+        public string Sheet;
+        public string Title;
+        public List<DbMetric> Metrics = new List<DbMetric>();
+    }
+
+    public sealed class DbMetric
+    {
+        public string Label = "";
+        public string Entity = "";
+        public string Field;           // null for count; criteria field for countif/sumif
+        public string SumField;        // sumif only: field to sum
+        public string Criteria;        // countif/sumif literal, e.g. حاضر
+        public string Aggregate = "count"; // count|sum|average|countif|sumif
+    }
+
+    public static class DatabaseSpecParser
+    {
+        public const int MaxEntities = 8;
+        public const int MaxFields = 16;
+        public const int MaxSampleRows = 20;
+        public const int MaxSpecChars = 60000;
+        // Robustness caps (fuzz round): every unbounded collection/string a
+        // weak or hostile model can emit is bounded before it is walked, so
+        // validation cost and the repair-hint reply stay small and a spec
+        // that passes here cannot die mid-build on an Excel cell limit.
+        public const int MaxMetrics = 40;
+        public const int MaxChoices = 60;
+        public const int MaxFormulaChars = 500;
+        public const int MaxSampleTextChars = 500; // ExcelTableBuilder cell cap
+        public const int MaxErrors = 50;
+
+        private static readonly string[] Types =
+            { "id", "text", "number", "money", "date", "jalali-date", "phone", "choice", "lookup", "formula" };
+        private static readonly Regex KeyRegex = new Regex(@"^[a-z][a-z0-9_]{0,39}$", RegexOptions.Compiled);
+        private static readonly Regex PlaceholderRegex = new Regex(@"\{([a-z][a-z0-9_]*)\}", RegexOptions.Compiled);
+
+        /// <summary>
+        /// Parses and validates. Returns null spec when errors exist; every error is a
+        /// precise repair hint ("entities[1].fields[2]: ... fix: ...") so a weak model
+        /// can correct the spec in one retry instead of guessing.
+        /// </summary>
+        public static DatabaseSpec Parse(string json, out List<string> errors)
+        {
+            errors = new List<string>();
+            if (string.IsNullOrWhiteSpace(json)) { errors.Add("spec is empty. Fix: send {\"spec\":{...}} or {\"template\":\"school\"}."); return null; }
+            if (json.Length > MaxSpecChars) { errors.Add("spec exceeds " + MaxSpecChars + " characters. Fix: fewer sample rows."); return null; }
+
+            JObject root;
+            try
+            {
+                using (var reader = new JsonTextReader(new System.IO.StringReader(json)))
+                {
+                    reader.DateParseHandling = DateParseHandling.None;
+                    // A spec nests ~6 deep. Cap depth so a hostile payload
+                    // cannot drive the JSON parser (or later walkers) into
+                    // deep recursion, reject duplicate keys instead of
+                    // silently keeping the last one, and reject trailing
+                    // content after the root object (truncated/concatenated
+                    // model output must be a repair hint, not a half-spec).
+                    reader.MaxDepth = 32;
+                    root = JObject.Load(reader, new JsonLoadSettings
+                    {
+                        DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error
+                    });
+                    if (reader.Read())
+                    {
+                        errors.Add("spec has extra content after the JSON object. Fix: return one JSON object only.");
+                        return null;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                errors.Add("spec is not valid JSON (" + Short(ex.Message) + "). Fix: return one JSON object only.");
+                return null;
+            }
+            return Parse(root, errors);
+        }
+
+        public static DatabaseSpec Parse(JObject root, List<string> errors)
+        {
+            if (errors == null) errors = new List<string>();
+            if (root == null)
+            {
+                errors.Add("spec is empty. Fix: send {\"spec\":{...}} or {\"template\":\"school\"}.");
+                return null;
+            }
+            var spec = new DatabaseSpec();
+            spec.Kind = Str(root, "kind", "custom", errors, "kind");
+            spec.Title = Str(root, "title", "", errors, "title");
+            spec.Language = Str(root, "language", "fa", errors, "language").ToLowerInvariant();
+            if (spec.Language != "fa" && spec.Language != "en")
+            {
+                errors.Add("language must be \"fa\" or \"en\" (got \"" + spec.Language + "\"). Fix: use \"fa\" for Persian.");
+                spec.Language = "fa";
+            }
+            spec.Rtl = root["rtl"] == null ? spec.IsPersian : Bool(root, "rtl", spec.IsPersian, errors, "rtl");
+            spec.Capacity = Int(root, "capacity", 200, errors, "capacity");
+            if (spec.Capacity < 20 || spec.Capacity > 500)
+                errors.Add("capacity must be 20..500 (got " + spec.Capacity + "). Fix: use 200.");
+            spec.SampleData = Bool(root, "sampleData", true, errors, "sampleData");
+            if (string.IsNullOrWhiteSpace(spec.Title) || spec.Title.Length > 120)
+                errors.Add("title is required, at most 120 characters. Fix: e.g. \"title\":\"دیتابیس مکتب\".");
+
+            // Compositional spec: "compose":["customer","rental","payment"]
+            // lists the digits; code expands each primitive into an entity.
+            // Entries may also be objects {primitive,key,sheet,title,fields,rows}
+            // to rename or extend a digit. summary_metrics adds no sheet
+            // (the گزارش summary is generated from totals automatically).
+            var entities = root["entities"] as JArray;
+            var compose = root["compose"] as JArray;
+            if (root["compose"] != null && root["compose"].Type != JTokenType.Null &&
+                compose == null)
+                errors.Add("compose must be an array of primitive ids. Fix: e.g. \"compose\":[\"customer\",\"sale\"].");
+            if (root["entities"] != null && root["entities"].Type != JTokenType.Null &&
+                entities == null)
+                errors.Add("entities must be an array of tables. Fix: one object per sheet.");
+            if (compose != null)
+            {
+                if (entities == null) entities = new JArray();
+                foreach (var token in compose)
+                {
+                    if (token.Type == JTokenType.String)
+                    {
+                        string id = (string)token;
+                        var primitive = CompositionPrimitives.ById(id);
+                        if (primitive != null && !primitive.IsEntity) continue;
+                        entities.Add(new JObject { ["primitive"] = id });
+                    }
+                    else if (token is JObject) entities.Add(token);
+                    else errors.Add("compose entries must be primitive ids or objects. Known primitives: " +
+                                    CompositionPrimitives.KnownIds + ".");
+                }
+            }
+            if (entities == null || entities.Count < 1 || entities.Count > MaxEntities)
+            {
+                errors.Add("entities must be an array of 1.." + MaxEntities + " tables. Fix: one object per sheet.");
+                return null;
+            }
+
+            for (int i = 0; i < entities.Count; i++)
+                spec.Entities.Add(ParseEntity(entities[i] as JObject, i, errors, spec.IsPersian));
+
+            var summary = root["summary"] as JObject;
+            if (summary != null)
+            {
+                spec.Summary = new DbSummary
+                {
+                    Sheet = Str(summary, "sheet", null, errors, "summary.sheet"),
+                    Title = Str(summary, "title", null, errors, "summary.title")
+                };
+                var metrics = summary["metrics"] as JArray;
+                if (metrics != null && metrics.Count > MaxMetrics)
+                    errors.Add("summary.metrics has " + metrics.Count + " metrics; at most " +
+                               MaxMetrics + ". Fix: keep the important totals only.");
+                if (metrics != null)
+                    foreach (var token in metrics.Take(MaxMetrics))
+                    {
+                        var m = token as JObject;
+                        if (m == null) { errors.Add("summary.metrics entries must be objects."); continue; }
+                        spec.Summary.Metrics.Add(new DbMetric
+                        {
+                            Label = Str(m, "label", "", errors, "summary.metrics.label"),
+                            Entity = Str(m, "entity", "", errors, "summary.metrics.entity"),
+                            Field = Str(m, "field", null, errors, "summary.metrics.field"),
+                            SumField = Str(m, "sumField", null, errors, "summary.metrics.sumField"),
+                            // Criteria may legitimately be a JSON number
+                            // (countif status = 5); scalars are stringified,
+                            // objects/arrays are not.
+                            Criteria = StrScalar(m, "criteria", errors, "summary.metrics.criteria"),
+                            Aggregate = Str(m, "aggregate", "count", errors, "summary.metrics.aggregate").ToLowerInvariant()
+                        });
+                    }
+            }
+
+            Normalize(spec);
+            Validate(spec, errors);
+            if (errors.Count > MaxErrors)
+            {
+                // Bounded repair reply: a pathological spec must not turn
+                // into a megabyte of hints fed back to the model.
+                errors.RemoveRange(MaxErrors, errors.Count - MaxErrors);
+                errors.Add("...and more spec errors (list truncated at " + MaxErrors +
+                           "). Fix the errors above first, then resend.");
+            }
+            return errors.Count == 0 ? spec : null;
+        }
+
+        private static DbEntity ParseEntity(JObject obj, int index, List<string> errors, bool persian)
+        {
+            string at = "entities[" + index + "]";
+            var entity = new DbEntity();
+            if (obj == null) { errors.Add(at + " must be an object."); return entity; }
+            entity.Key = Str(obj, "key", "", errors, at + ".key");
+            entity.Sheet = Str(obj, "sheet", "", errors, at + ".sheet");
+            entity.Title = Str(obj, "title", entity.Sheet, errors, at + ".title");
+
+            // Composition digit: {"primitive":"rental"} expands canonical
+            // Dari/English headings, types, formulas and lookups from the
+            // catalogue; model fields override by key or append.
+            SkillPrimitive primitive = null;
+            string primitiveId = Str(obj, "primitive", null, errors, at + ".primitive");
+            if (!string.IsNullOrWhiteSpace(primitiveId))
+            {
+                primitive = CompositionPrimitives.ById(primitiveId);
+                if (primitive == null)
+                    errors.Add(at + ".primitive \"" + primitiveId + "\" is not a known digit. " +
+                               "Fix: pick from " + CompositionPrimitives.KnownIds + ".");
+                else if (!primitive.IsEntity)
+                    errors.Add(at + ".primitive \"" + primitiveId + "\" is the summary digit; " +
+                               "it adds no sheet. Fix: remove it from entities (گزارش is automatic).");
+                else
+                {
+                    entity.Primitive = primitive.Id;
+                    if (entity.Key.Length == 0) entity.Key = primitive.Id;
+                    if (entity.Sheet.Length == 0)
+                        entity.Sheet = persian ? primitive.SheetFa : primitive.SheetEn;
+                    if (string.IsNullOrWhiteSpace(entity.Title) ||
+                        entity.Title == Str(obj, "sheet", "", errors, at + ".sheet"))
+                        entity.Title = persian ? primitive.TitleFa : primitive.TitleEn;
+                    foreach (var pf in primitive.Fields)
+                        entity.Fields.Add(pf.ToDbField(persian));
+                }
+            }
+
+            var fields = obj["fields"] as JArray;
+            if (fields != null && fields.Count > MaxFields)
+                errors.Add(at + ".fields must be an array of 1.." + MaxFields + " fields.");
+            else if (fields != null)
+                for (int i = 0; i < fields.Count; i++)
+                {
+                    var parsed = ParseField(fields[i] as JObject,
+                        at + ".fields[" + i + "]", errors, persian);
+                    int existing = entity.FieldIndex(parsed.Key);
+                    if (existing >= 0 && primitive != null)
+                        entity.Fields[existing] = parsed; // override the digit's field
+                    else
+                        entity.Fields.Add(parsed);
+                }
+            if (entity.Fields.Count < 1 || entity.Fields.Count > MaxFields)
+                errors.Add(at + ".fields must be an array of 1.." + MaxFields +
+                           " fields (or use \"primitive\":\"<digit>\" / root \"compose\").");
+
+            var rows = obj["rows"] as JArray;
+            if (rows == null && primitive != null && primitive.Sample != null)
+            {
+                var sample = new JObject();
+                foreach (var pair in primitive.Sample)
+                {
+                    object value = pair.Value;
+                    // English composition: sample choice/province values
+                    // must match the English drop-downs, not Dari ones.
+                    if (!persian && value is string)
+                    {
+                        var pf = primitive.Fields.FirstOrDefault(f => f.Key == pair.Key);
+                        if (pf != null && pf.ChoicesFa != null && pf.ChoicesEn != null)
+                        {
+                            int ix = Array.IndexOf(pf.ChoicesFa, (string)value);
+                            if (ix >= 0 && ix < pf.ChoicesEn.Length)
+                                value = pf.ChoicesEn[ix];
+                        }
+                        else if (pair.Key == "province")
+                        {
+                            int ix = AfghanReference.ProvinceNamesFa.ToList().IndexOf((string)value);
+                            if (ix >= 0) value = AfghanReference.ProvinceNamesEn[ix];
+                        }
+                    }
+                    sample[pair.Key] = JToken.FromObject(value);
+                }
+                entity.Rows.Add(sample);
+            }
+            if (rows != null)
+            {
+                if (rows.Count > MaxSampleRows)
+                    errors.Add(at + ".rows has " + rows.Count + " sample rows; at most " + MaxSampleRows + ". Fix: keep 3-5 examples.");
+                foreach (var token in rows.Take(MaxSampleRows))
+                {
+                    var row = token as JObject;
+                    if (row == null) errors.Add(at + ".rows entries must be objects keyed by field key.");
+                    else entity.Rows.Add(row);
+                }
+            }
+            return entity;
+        }
+
+        private static DbField ParseField(JObject obj, string at, List<string> errors, bool persian)
+        {
+            var field = new DbField();
+            if (obj == null) { errors.Add(at + " must be an object."); return field; }
+            field.Key = Str(obj, "key", "", errors, at + ".key");
+            field.Label = Str(obj, "label", "", errors, at + ".label");
+            field.Type = Str(obj, "type", "text", errors, at + ".type").ToLowerInvariant();
+            field.Required = Bool(obj, "required", false, errors, at + ".required");
+            field.Total = Bool(obj, "total", false, errors, at + ".total");
+            field.Formula = Str(obj, "formula", null, errors, at + ".formula");
+
+            var choices = obj["choices"];
+            if (choices != null && choices.Type == JTokenType.String && (string)choices == "provinces")
+            {
+                field.ChoicesAreProvinces = true;
+                // Province names follow the spec language: an English spec
+                // must not get a Persian drop-down (and vice versa).
+                field.Choices = new List<string>(persian
+                    ? AfghanReference.ProvinceNamesFa
+                    : AfghanReference.ProvinceNamesEn);
+            }
+            else if (choices is JArray)
+            {
+                var choiceArray = (JArray)choices;
+                if (choiceArray.Count > MaxChoices)
+                    errors.Add(at + ".choices has " + choiceArray.Count + " entries; at most " +
+                               MaxChoices + ". Fix: shorten the list.");
+                field.Choices = choiceArray.Take(MaxChoices).Select(t =>
+                {
+                    if (t.Type != JTokenType.String)
+                        errors.Add(at + ".choices entries must be text strings.");
+                    return t.Type == JTokenType.String ? (string)t : "";
+                }).ToList();
+            }
+            else if (choices != null && choices.Type != JTokenType.Null)
+            {
+                errors.Add(at + ".choices must be an array of strings or \"provinces\".");
+            }
+
+            var lookup = obj["lookup"] as JObject;
+            if (obj["lookup"] != null && obj["lookup"].Type != JTokenType.Null && lookup == null)
+                errors.Add(at + ".lookup must be an object {\"entity\":\"<entity key>\",\"field\":\"<field key>\"}.");
+            if (lookup != null)
+            {
+                field.LookupEntity = Str(lookup, "entity", null, errors, at + ".lookup.entity");
+                field.LookupField = Str(lookup, "field", null, errors, at + ".lookup.field");
+            }
+            var autoFrom = obj["autoFrom"] as JObject;
+            if (obj["autoFrom"] != null && obj["autoFrom"].Type != JTokenType.Null && autoFrom == null)
+                errors.Add(at + ".autoFrom must be an object {\"entity\":\"...\",\"matchField\":\"...\",\"valueField\":\"...\"}; it was not applied.");
+            if (autoFrom != null)
+            {
+                field.AutoFromEntity = Str(autoFrom, "entity", null, errors, at + ".autoFrom.entity");
+                field.AutoFromMatchField = Str(autoFrom, "matchField", null, errors, at + ".autoFrom.matchField");
+                field.AutoFromValueField = Str(autoFrom, "valueField", null, errors, at + ".autoFrom.valueField");
+            }
+            return field;
+        }
+
+        /// <summary>Deterministic defaults so the model may omit boilerplate.</summary>
+        private static void Normalize(DatabaseSpec spec)
+        {
+            // Resolve primitive lookups (sale.customer -> the customer
+            // entity). If that digit was not composed in, the field stays
+            // a plain text column with the same heading — a partial
+            // composition still builds instead of failing.
+            var byPrimitive = new Dictionary<string, DbEntity>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entity in spec.Entities)
+                if (entity.Primitive != null && !byPrimitive.ContainsKey(entity.Primitive))
+                    byPrimitive[entity.Primitive] = entity;
+            foreach (var entity in spec.Entities)
+                foreach (var field in entity.Fields)
+                {
+                    if (field.LookupPrimitive == null) continue;
+                    DbEntity target;
+                    if (byPrimitive.TryGetValue(field.LookupPrimitive, out target) &&
+                        target.Key != entity.Key &&
+                        target.Field(field.LookupField ?? "") != null)
+                    {
+                        field.Type = "lookup";
+                        field.LookupEntity = target.Key;
+                    }
+                    else if (field.Type == "lookup")
+                    {
+                        field.Type = "text";
+                        field.LookupEntity = null;
+                    }
+                }
+            foreach (var entity in spec.Entities)
+            {
+                if (!entity.Fields.Any(f => f.Type == "id"))
+                {
+                    entity.Fields.Insert(0, new DbField
+                    {
+                        Key = "id",
+                        Label = spec.IsPersian ? "کد" : "ID",
+                        Type = "id"
+                    });
+                }
+                if (!spec.SampleData) entity.Rows.Clear();
+                // Computed values in sample rows are dropped, not an error:
+                // code generates them, and weak models often include them.
+                foreach (var row in entity.Rows)
+                    foreach (var field in entity.Fields.Where(f => f.IsComputed))
+                        row.Remove(field.Key);
+            }
+            if (spec.Summary == null)
+            {
+                spec.Summary = new DbSummary();
+                foreach (var entity in spec.Entities)
+                {
+                    spec.Summary.Metrics.Add(new DbMetric
+                    {
+                        Label = (spec.IsPersian ? "تعداد " : "Count: ") + entity.Sheet,
+                        Entity = entity.Key,
+                        Aggregate = "count"
+                    });
+                    foreach (var field in entity.Fields.Where(f => f.Total && f.IsNumeric))
+                        spec.Summary.Metrics.Add(new DbMetric
+                        {
+                            Label = field.Label + " (" + entity.Sheet + ")",
+                            Entity = entity.Key,
+                            Field = field.Key,
+                            Aggregate = "sum"
+                        });
+                }
+            }
+            if (string.IsNullOrWhiteSpace(spec.Summary.Sheet))
+                spec.Summary.Sheet = spec.IsPersian ? "گزارش" : "Summary";
+            if (string.IsNullOrWhiteSpace(spec.Summary.Title))
+                spec.Summary.Title = spec.IsPersian ? "گزارش کلی" : "Summary";
+        }
+
+        private static void Validate(DatabaseSpec spec, List<string> errors)
+        {
+            if ((spec.Kind ?? "").Length > 40 || HasUnsafeText(spec.Kind))
+                errors.Add("kind must be a short plain identifier. Fix: e.g. \"custom\".");
+            if (HasUnsafeText(spec.Title))
+                errors.Add("title contains control or bidi-override characters. Fix: plain text only " +
+                           "(no U+202A-U+202E / U+2066-U+2069 directional controls).");
+            string titleReplacement;
+            string titleForbidden = AfghanIntent.ForbiddenTermIn(spec.Title, out titleReplacement);
+            if (titleForbidden != null)
+                errors.Add("title: \"" + titleForbidden + "\" is not the Afghan Dari term. Fix: use \"" +
+                           titleReplacement + "\" (afghan-business skill rule).");
+            var entityKeys = new HashSet<string>(StringComparer.Ordinal);
+            var sheetNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entity in spec.Entities)
+            {
+                string at = "entity '" + entity.Key + "'";
+                if (!KeyRegex.IsMatch(entity.Key ?? ""))
+                    errors.Add(at + ": key must be lowercase ASCII snake_case. Fix: e.g. \"students\".");
+                else if (!entityKeys.Add(entity.Key))
+                    errors.Add(at + ": duplicate entity key. Fix: rename one entity.");
+                if (!IsValidSheetName(entity.Sheet))
+                    errors.Add(at + ": sheet name \"" + entity.Sheet + "\" is invalid (1-31 chars, none of : \\ / ? * [ ]).");
+                else if (!sheetNames.Add(entity.Sheet))
+                    errors.Add(at + ": duplicate sheet name \"" + entity.Sheet + "\". Fix: give each table its own sheet.");
+                if (IsReservedSheetName(entity.Sheet))
+                    errors.Add(at + ": sheet name \"" + Short(entity.Sheet) + "\" is reserved by Excel. Fix: rename the sheet.");
+                if (string.Equals(entity.Sheet, ListsSheetName(spec), StringComparison.OrdinalIgnoreCase))
+                    errors.Add(at + ": sheet name \"" + Short(entity.Sheet) + "\" collides with the reference-lists sheet " +
+                               "OMNIX creates for long drop-downs. Fix: rename the entity sheet.");
+                if (HasUnsafeText(entity.Title))
+                    errors.Add(at + ": title contains control or bidi-override characters. Fix: plain text only.");
+                if (string.IsNullOrWhiteSpace(entity.Title) || entity.Title.Length > 120)
+                    errors.Add(at + ": title is required, at most 120 characters.");
+                // Afghan skill rules as repair hints (docs/AFGHAN-SKILL.md):
+                // wrong local terms never reach a sheet; code names the fix.
+                foreach (string text in new[] { entity.Sheet, entity.Title })
+                {
+                    string replacement;
+                    string forbidden = AfghanIntent.ForbiddenTermIn(text, out replacement);
+                    if (forbidden != null)
+                        errors.Add(at + ": \"" + forbidden + "\" is not the Afghan Dari term. Fix: use \"" +
+                                   replacement + "\" (afghan-business skill rule).");
+                }
+
+                var fieldKeys = new HashSet<string>(StringComparer.Ordinal);
+                var labels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                int idCount = 0;
+                foreach (var field in entity.Fields)
+                {
+                    string fat = at + " field '" + field.Key + "'";
+                    if (!KeyRegex.IsMatch(field.Key ?? ""))
+                        errors.Add(fat + ": key must be lowercase ASCII snake_case.");
+                    else if (!fieldKeys.Add(field.Key))
+                        errors.Add(fat + ": duplicate field key in this entity.");
+                    if (string.IsNullOrWhiteSpace(field.Label) || field.Label.Length > 60)
+                        errors.Add(fat + ": label is required, at most 60 characters.");
+                    if (HasUnsafeText(field.Label))
+                        errors.Add(fat + ": label contains control or bidi-override characters. Fix: plain heading text only.");
+                    else if (!labels.Add(field.Label.Trim()))
+                        errors.Add(fat + ": duplicate label \"" + field.Label + "\" in this entity (Excel table headers must be unique).");
+                    if (!Types.Contains(field.Type))
+                        errors.Add(fat + ": unknown type \"" + field.Type + "\". Fix: use one of " + string.Join(", ", Types) + ".");
+                    if (field.Type == "id" && ++idCount > 1)
+                        errors.Add(fat + ": only one id field per entity.");
+                    if (field.Type == "choice" && (field.Choices == null || field.Choices.Count < 2 || field.Choices.Count > 60))
+                        errors.Add(fat + ": choice needs \"choices\":[\"...\",\"...\"] or \"choices\":\"provinces\".");
+                    if (field.Choices != null)
+                    {
+                        if (field.Choices.Any(c => string.IsNullOrWhiteSpace(c) || c.Length > 80))
+                            errors.Add(fat + ": every choice must be 1-80 characters, none blank.");
+                        if (field.Choices.Any(c => HasUnsafeText(c)))
+                            errors.Add(fat + ": choices must be plain text (no control or bidi-override characters).");
+                        if (field.Choices.Select(c => (c ?? "").Trim())
+                                .Distinct(StringComparer.OrdinalIgnoreCase).Count() != field.Choices.Count)
+                            errors.Add(fat + ": duplicate choice values. Fix: list each choice once.");
+                        foreach (string choice in field.Choices)
+                        {
+                            string choiceReplacement;
+                            string choiceForbidden = AfghanIntent.ForbiddenTermIn(choice, out choiceReplacement);
+                            if (choiceForbidden != null)
+                                errors.Add(fat + ": choice \"" + choice + "\" uses \"" + choiceForbidden +
+                                           "\", not the Afghan Dari term. Fix: use \"" + choiceReplacement + "\".");
+                        }
+                    }
+                    if (field.Type == "lookup" && (string.IsNullOrEmpty(field.LookupEntity) || string.IsNullOrEmpty(field.LookupField)))
+                        errors.Add(fat + ": lookup needs {\"lookup\":{\"entity\":\"<entity key>\",\"field\":\"<field key>\"}}.");
+                    if (field.Type == "formula" && string.IsNullOrWhiteSpace(field.Formula))
+                        errors.Add(fat + ": formula needs e.g. \"formula\":\"{fee}-{paid}\".");
+                    if (field.AutoFromEntity != null && field.Type != "number" && field.Type != "money" && field.Type != "text")
+                        errors.Add(fat + ": autoFrom is only for number/money/text fields.");
+                    string labelReplacement;
+                    string labelForbidden = AfghanIntent.ForbiddenTermIn(field.Label, out labelReplacement);
+                    if (labelForbidden != null)
+                        errors.Add(fat + ": label uses \"" + labelForbidden + "\", not the Afghan Dari term. Fix: use \"" +
+                                   labelReplacement + "\" (afghan-business skill rule).");
+                    if (spec.IsPersian && field.Type == "date" &&
+                        !(field.Label ?? "").Contains("میلادی"))
+                        errors.Add(fat + ": Persian specs use Jalali dates. Fix: type \"jalali-date\" " +
+                                   "(1403/07/15), or label the field میلادی if it is a printed Gregorian date.");
+                    if (field.Type == "formula" && !string.IsNullOrWhiteSpace(field.Formula) &&
+                        Regex.IsMatch(field.Formula, @"\{(purity|karat|ayar)[a-z0-9_]*\}"))
+                        errors.Add(fat + ": formula multiplies by purity/karat. Fix: rate is already per gram " +
+                                   "for that عیار; use {net_weight}*{rate_per_gram}+{making_total} and keep عیار a choice field.");
+                }
+            }
+
+            // Cross-entity references, formulas, sample values.
+            foreach (var entity in spec.Entities)
+            {
+                foreach (var field in entity.Fields)
+                {
+                    string fat = "entity '" + entity.Key + "' field '" + field.Key + "'";
+                    if (field.Type == "lookup")
+                    {
+                        var target = spec.Entity(field.LookupEntity ?? "");
+                        if (target == null)
+                            errors.Add(fat + ": lookup entity \"" + field.LookupEntity + "\" does not exist. Known entities: " +
+                                       string.Join(", ", spec.Entities.Select(e => e.Key)) + ".");
+                        else if (target.Key == entity.Key)
+                            errors.Add(fat + ": lookup cannot target its own entity.");
+                        else if (target.Field(field.LookupField ?? "") == null)
+                            errors.Add(fat + ": lookup field \"" + field.LookupField + "\" does not exist in entity '" + target.Key +
+                                       "'. Its fields: " + string.Join(", ", target.Fields.Select(f => f.Key)) + ".");
+                    }
+                    if (field.AutoFromEntity != null)
+                    {
+                        var target = spec.Entity(field.AutoFromEntity);
+                        if (target == null)
+                            errors.Add(fat + ": autoFrom entity \"" + field.AutoFromEntity + "\" does not exist.");
+                        else
+                        {
+                            if (target.Field(field.AutoFromMatchField ?? "") == null)
+                                errors.Add(fat + ": autoFrom matchField \"" + field.AutoFromMatchField + "\" does not exist in '" + target.Key + "'.");
+                            if (target.Field(field.AutoFromValueField ?? "") == null)
+                                errors.Add(fat + ": autoFrom valueField \"" + field.AutoFromValueField + "\" does not exist in '" + target.Key + "'.");
+                            if (!entity.Fields.Any(f => f.Type == "lookup" && f.LookupEntity == target.Key))
+                                errors.Add(fat + ": autoFrom needs a lookup field in this entity pointing to '" + target.Key + "' first.");
+                            else if (!entity.Fields.Any(f => f.Type == "lookup" &&
+                                         f.LookupEntity == target.Key &&
+                                         f.LookupField == field.AutoFromMatchField))
+                                // The compiler matches the lookup cell's value
+                                // against matchField; if the drop-down offers a
+                                // different field (name vs code) every pull
+                                // silently comes back blank in Excel.
+                                errors.Add(fat + ": autoFrom matchField \"" + field.AutoFromMatchField +
+                                           "\" must be the field the lookup to '" + target.Key +
+                                           "' offers. Fix: set matchField to that lookup's field.");
+                        }
+                    }
+                    if (field.Type == "formula" && !string.IsNullOrWhiteSpace(field.Formula))
+                        ValidateFormula(entity, field, fat, errors);
+                }
+                // Formula chains are fine ({total} inside {balance}); cycles
+                // are not: a={b}+1, b={a}+1 compiles to circular Excel
+                // references and every postcondition fails on Windows.
+                var acyclic = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var field in entity.Fields.Where(f => f.Type == "formula"))
+                {
+                    var visiting = new HashSet<string>(StringComparer.Ordinal);
+                    if (FormulaCycle(entity, field.Key, visiting, acyclic))
+                        errors.Add("entity '" + entity.Key + "' field '" + field.Key +
+                                   "': formula references form a cycle (" +
+                                   string.Join(" -> ", visiting) + "). Fix: compute one of them from typed inputs.");
+                }
+                ValidateRows(spec, entity, errors);
+            }
+
+            if (spec.Summary != null)
+            {
+                if (!IsValidSheetName(spec.Summary.Sheet))
+                    errors.Add("summary.sheet \"" + Short(spec.Summary.Sheet) + "\" is invalid.");
+                else if (sheetNames.Contains(spec.Summary.Sheet))
+                    errors.Add("summary.sheet \"" + Short(spec.Summary.Sheet) + "\" collides with an entity sheet. Fix: rename one.");
+                if (IsReservedSheetName(spec.Summary.Sheet) ||
+                    string.Equals(spec.Summary.Sheet, ListsSheetName(spec), StringComparison.OrdinalIgnoreCase))
+                    errors.Add("summary.sheet \"" + Short(spec.Summary.Sheet) + "\" is reserved or collides with the " +
+                               "reference-lists sheet. Fix: rename the summary sheet.");
+                if ((spec.Summary.Title ?? "").Length > 120 || HasUnsafeText(spec.Summary.Title))
+                    errors.Add("summary.title must be plain text of at most 120 characters.");
+                foreach (var metric in spec.Summary.Metrics)
+                {
+                    if (string.IsNullOrWhiteSpace(metric.Label) || metric.Label.Length > 120 ||
+                        HasUnsafeText(metric.Label))
+                        errors.Add("summary metric label must be plain text of 1-120 characters.");
+                    if ((metric.Criteria ?? "").Length > 200 || HasUnsafeText(metric.Criteria))
+                        errors.Add("summary metric \"" + Short(metric.Label) +
+                                   "\": criteria must be plain text of at most 200 characters.");
+                    foreach (string text in new[] { metric.Label, metric.Criteria })
+                    {
+                        string metricReplacement;
+                        string metricForbidden = AfghanIntent.ForbiddenTermIn(text, out metricReplacement);
+                        if (metricForbidden != null)
+                            errors.Add("summary metric \"" + metric.Label + "\": \"" + metricForbidden +
+                                       "\" is not the Afghan Dari term. Fix: use \"" + metricReplacement + "\".");
+                    }
+                    var entity = spec.Entity(metric.Entity ?? "");
+                    if (entity == null) { errors.Add("summary metric \"" + metric.Label + "\": unknown entity \"" + metric.Entity + "\"."); continue; }
+                    if (!new[] { "count", "sum", "average", "countif", "sumif" }.Contains(metric.Aggregate))
+                        errors.Add("summary metric \"" + metric.Label + "\": aggregate must be count|sum|average|countif|sumif.");
+                    if ((metric.Aggregate == "countif" || metric.Aggregate == "sumif") &&
+                        (string.IsNullOrWhiteSpace(metric.Criteria) || entity.Field(metric.Field ?? "") == null))
+                        errors.Add("summary metric \"" + metric.Label + "\": countif/sumif need field (criteria column) and criteria text.");
+                    if (metric.Aggregate == "sumif" &&
+                        (entity.Field(metric.SumField ?? "") == null || !entity.Field(metric.SumField).IsNumeric))
+                        errors.Add("summary metric \"" + metric.Label + "\": sumif needs a numeric sumField.");
+                    if (metric.Aggregate == "sum" || metric.Aggregate == "average")
+                    {
+                        var field = entity.Field(metric.Field ?? "");
+                        if (field == null)
+                            errors.Add("summary metric \"" + metric.Label + "\": field \"" + metric.Field + "\" does not exist in '" + entity.Key + "'.");
+                        else if (!field.IsNumeric)
+                            errors.Add("summary metric \"" + metric.Label + "\": field '" + field.Key + "' is not numeric, cannot " + metric.Aggregate + ".");
+                    }
+                }
+            }
+
+            // Dependency cycles would make sheet creation order impossible.
+            var order = DependencyOrder(spec);
+            if (order == null)
+                errors.Add("lookup/autoFrom references form a cycle. Fix: make one direction a plain text/choice field.");
+        }
+
+        private static void ValidateFormula(DbEntity entity, DbField field, string fat, List<string> errors)
+        {
+            string formula = field.Formula.Trim();
+            if (formula.Length > MaxFormulaChars)
+            {
+                errors.Add(fat + ": formula is " + formula.Length + " characters; at most " +
+                           MaxFormulaChars + ". Fix: split it into chained formula fields.");
+                return;
+            }
+            // Nesting/unary depth drives recursive evaluation of the sample
+            // value; an unbounded "((((...{fee}...))))" would overflow the
+            // stack inside Office instead of returning a repair hint.
+            int depth = 0, maxDepth = 0, unaryRun = 0, maxUnary = 0;
+            foreach (char ch in formula)
+            {
+                if (ch == '(') { depth++; if (depth > maxDepth) maxDepth = depth; }
+                else if (ch == ')') depth--;
+                if (ch == '-' || ch == '+') { unaryRun++; if (unaryRun > maxUnary) maxUnary = unaryRun; }
+                else if (!char.IsWhiteSpace(ch)) unaryRun = 0;
+            }
+            if (maxDepth > 32 || maxUnary > 32)
+            {
+                errors.Add(fat + ": formula nesting is too deep. Fix: split it into chained formula fields.");
+                return;
+            }
+            foreach (Match literal in Regex.Matches(formula, @"[0-9][0-9.]*"))
+                if (literal.Value.Length > 20)
+                {
+                    errors.Add(fat + ": numeric literal \"" + Short(literal.Value) +
+                               "\" is too large. Fix: use realistic amounts (at most 15 significant digits).");
+                    return;
+                }
+            var placeholders = PlaceholderRegex.Matches(formula).Cast<Match>()
+                .Select(m => m.Groups[1].Value).Distinct().ToList();
+            if (placeholders.Count == 0)
+                errors.Add(fat + ": formula must reference fields like {fee}-{paid}; code computes cell addresses.");
+            foreach (string key in placeholders)
+            {
+                var target = entity.Field(key);
+                if (target == null)
+                    errors.Add(fat + ": formula references unknown field {" + key + "}. Fields here: " +
+                               string.Join(", ", entity.Fields.Select(f => f.Key)) + ".");
+                else if (!target.IsNumeric)
+                    errors.Add(fat + ": formula field {" + key + "} is type " + target.Type + ", not numeric.");
+                else if (key == field.Key)
+                    errors.Add(fat + ": formula cannot reference itself.");
+            }
+            string stripped = PlaceholderRegex.Replace(formula, "0");
+            if (!Regex.IsMatch(stripped, @"^[0-9\.\+\-\*/\(\)\s]+$"))
+                errors.Add(fat + ": formula may only use {field} placeholders, numbers and + - * / ( ). " +
+                           "Do not write Excel functions or cell addresses; code generates them.");
+            else if (!IsWellFormedArithmetic(formula))
+                // Character whitelist alone let "{fee}+", "{fee} {paid}",
+                // "({fee}" and "1.2.3*{fee}" compile into invalid Excel
+                // formulas that only failed inside Office.
+                errors.Add(fat + ": formula is not well-formed arithmetic. Fix: e.g. \"{fee}-{paid}\" " +
+                           "or \"{qty}*{rate}\" (balanced parentheses, an operator between values).");
+        }
+
+        /// <summary>Grammar check: operands (placeholder/number) joined by
+        /// binary + - * /, unary +/-, balanced parentheses. No evaluation.</summary>
+        private static bool IsWellFormedArithmetic(string formula)
+        {
+            int i = 0, depth = 0;
+            bool expectOperand = true;
+            while (i < formula.Length)
+            {
+                char c = formula[i];
+                if (char.IsWhiteSpace(c)) { i++; continue; }
+                if (expectOperand)
+                {
+                    if (c == '+' || c == '-') { i++; continue; }
+                    if (c == '(') { depth++; i++; continue; }
+                    if (c == '{')
+                    {
+                        var match = PlaceholderRegex.Match(formula, i);
+                        if (!match.Success || match.Index != i) return false;
+                        i += match.Length;
+                        expectOperand = false;
+                        continue;
+                    }
+                    if (char.IsDigit(c) || c == '.')
+                    {
+                        int dots = 0, digits = 0;
+                        while (i < formula.Length &&
+                               (char.IsDigit(formula[i]) || formula[i] == '.'))
+                        {
+                            if (formula[i] == '.') dots++; else digits++;
+                            i++;
+                        }
+                        if (dots > 1 || digits == 0) return false;
+                        expectOperand = false;
+                        continue;
+                    }
+                    return false;
+                }
+                if (c == '+' || c == '-' || c == '*' || c == '/')
+                { i++; expectOperand = true; continue; }
+                if (c == ')')
+                {
+                    if (--depth < 0) return false;
+                    i++;
+                    continue;
+                }
+                return false;
+            }
+            return !expectOperand && depth == 0;
+        }
+
+        private static bool FormulaCycle(DbEntity entity, string key,
+            HashSet<string> visiting, HashSet<string> acyclic)
+        {
+            if (acyclic.Contains(key)) return false;
+            if (!visiting.Add(key)) return true;
+            var field = entity.Field(key);
+            if (field != null && field.Type == "formula" && !string.IsNullOrWhiteSpace(field.Formula))
+                // Distinct placeholders + memoized acyclic fields: a formula
+                // repeating {b} 80 times chained over 15 fields otherwise
+                // recurses exponentially and hangs validation.
+                foreach (string dep in PlaceholderRegex.Matches(field.Formula)
+                             .Cast<Match>().Select(m => m.Groups[1].Value).Distinct())
+                    if (FormulaCycle(entity, dep, visiting, acyclic)) return true;
+            visiting.Remove(key);
+            acyclic.Add(key);
+            return false;
+        }
+
+        private static void ValidateRows(DatabaseSpec spec, DbEntity entity, List<string> errors)
+        {
+            for (int r = 0; r < entity.Rows.Count; r++)
+            {
+                var row = entity.Rows[r];
+                if (row.Count > 64)
+                {
+                    errors.Add("entity '" + entity.Key + "' rows[" + r + "] has " + row.Count +
+                               " properties; a row is keyed by field key (at most " + MaxFields + " fields).");
+                    continue;
+                }
+                foreach (var property in row.Properties())
+                {
+                    var field = entity.Field(property.Name);
+                    string at = "entity '" + entity.Key + "' rows[" + r + "]." + property.Name;
+                    if (field == null)
+                    {
+                        errors.Add(at + ": unknown field key. Fields here: " +
+                                   string.Join(", ", entity.Fields.Select(f => f.Key)) + ".");
+                        continue;
+                    }
+                    if (field.IsComputed)
+                    {
+                        errors.Add(at + ": computed field (" + field.Type + ") must not appear in sample rows; code generates it.");
+                        continue;
+                    }
+                    var value = property.Value;
+                    if (value.Type == JTokenType.Null) continue;
+                    if (value.Type == JTokenType.Object || value.Type == JTokenType.Array)
+                    {
+                        errors.Add(at + ": value must be a scalar (text or number), not an object/array.");
+                        continue;
+                    }
+                    if (value.Type == JTokenType.String)
+                    {
+                        string text = (string)value;
+                        if (text.Length > MaxSampleTextChars)
+                            errors.Add(at + ": sample text is " + text.Length + " characters; at most " +
+                                       MaxSampleTextChars + ". Fix: short example values only.");
+                        if (HasUnsafeText(text))
+                            errors.Add(at + ": sample text contains control or bidi-override characters. Fix: plain text only.");
+                        // Sample data is data, never a formula: a leading '='
+                        // would otherwise fail (or worse, calculate) in Excel.
+                        if (text.TrimStart().StartsWith("=", StringComparison.Ordinal))
+                            errors.Add(at + ": sample text must not start with '=' (it would be read as a formula). " +
+                                       "Fix: write the value without the '='.");
+                    }
+                    switch (field.Type)
+                    {
+                        case "number":
+                        case "money":
+                            if (value.Type != JTokenType.Integer && value.Type != JTokenType.Float)
+                                errors.Add(at + ": must be a JSON number, not text.");
+                            else
+                            {
+                                double amount;
+                                try { amount = Convert.ToDouble(value, CultureInfo.InvariantCulture); }
+                                catch { amount = double.NaN; }
+                                if (double.IsNaN(amount) || double.IsInfinity(amount) ||
+                                    Math.Abs(amount) > 999999999999999d)
+                                    errors.Add(at + ": number is not finite or exceeds Excel's 15-digit precision. " +
+                                               "Fix: use a realistic amount.");
+                            }
+                            break;
+                        case "text":
+                            if (value.Type != JTokenType.String)
+                                errors.Add(at + ": must be a JSON string.");
+                            break;
+                        case "jalali-date":
+                            int y, m, d;
+                            if (value.Type != JTokenType.String || !JalaliCalendar.TryParse((string)value, out y, out m, out d))
+                                errors.Add(at + ": must be a Jalali date string like \"1403/07/15\".");
+                            break;
+                        case "date":
+                            DateTime parsed;
+                            if (value.Type != JTokenType.String ||
+                                !DateTime.TryParseExact((string)value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out parsed))
+                                errors.Add(at + ": must be an ISO date string \"yyyy-MM-dd\".");
+                            break;
+                        case "choice":
+                            if (value.Type != JTokenType.String)
+                                errors.Add(at + ": must be one of the choice strings.");
+                            else if (field.Choices != null && !field.Choices.Contains((string)value))
+                                errors.Add(at + ": \"" + Short((string)value) + "\" is not one of the choices for this field.");
+                            break;
+                        case "phone":
+                            // Afghan mobile shape only (07xx / +93 7xx); the
+                            // reference validator existed but was never wired
+                            // into spec validation, so bad sample phones
+                            // reached sheets unchecked.
+                            if (value.Type != JTokenType.String || !AfghanReference.IsPhone((string)value))
+                                errors.Add(at + ": must be an Afghan mobile like \"0700 123 456\" or \"+93 700 123 456\".");
+                            break;
+                        case "lookup":
+                            if (value.Type != JTokenType.String)
+                                errors.Add(at + ": must be a JSON string matching the lookup list.");
+                            var target = spec.Entity(field.LookupEntity ?? "");
+                            if (target != null && target.Rows.Count > 0)
+                            {
+                                var known = target.Rows
+                                    .Select(tr => tr[field.LookupField] == null ? null : tr[field.LookupField].ToString())
+                                    .Where(v => v != null).ToList();
+                                if (known.Count > 0 && !known.Contains(value.ToString()))
+                                    errors.Add(at + ": lookup value \"" + Short(value.ToString()) + "\" does not match any sample " +
+                                               field.LookupField + " in entity '" + target.Key + "' (" + string.Join(", ", known.Take(5)) + ").");
+                            }
+                            break;
+                    }
+                }
+            }
+        }
+
+        /// <summary>Entities ordered so lookup/autoFrom targets are created first; null on cycle.</summary>
+        public static List<DbEntity> DependencyOrder(DatabaseSpec spec)
+        {
+            var result = new List<DbEntity>();
+            var state = new Dictionary<string, int>(StringComparer.Ordinal); // 1=visiting 2=done
+            foreach (var entity in spec.Entities)
+                if (!Visit(spec, entity, state, result)) return null;
+            return result;
+        }
+
+        private static bool Visit(DatabaseSpec spec, DbEntity entity, Dictionary<string, int> state, List<DbEntity> result)
+        {
+            int mark;
+            if (state.TryGetValue(entity.Key, out mark)) return mark == 2;
+            state[entity.Key] = 1;
+            foreach (var field in entity.Fields)
+            {
+                string dep = field.Type == "lookup" ? field.LookupEntity : field.AutoFromEntity;
+                if (string.IsNullOrEmpty(dep) || dep == entity.Key) continue;
+                var target = spec.Entity(dep);
+                if (target != null && !Visit(spec, target, state, result)) return false;
+            }
+            state[entity.Key] = 2;
+            result.Add(entity);
+            return true;
+        }
+
+        public static bool IsValidSheetName(string name)
+        {
+            // Excel silently trims padded names, which would turn two
+            // distinct spec sheets into one real sheet; bidi-override and
+            // other format characters spoof the visible name. ZWNJ/ZWJ are
+            // legitimate Persian orthography and stay allowed.
+            return !string.IsNullOrWhiteSpace(name) && name.Length <= 31 &&
+                   name == name.Trim() &&
+                   name.IndexOfAny(new[] { ':', '\\', '/', '?', '*', '[', ']' }) < 0 &&
+                   !name.StartsWith("'") && !name.EndsWith("'") && !HasUnsafeText(name);
+        }
+
+        private static string ListsSheetName(DatabaseSpec spec)
+        {
+            return spec.IsPersian ? "فهرست‌ها" : "Lists";
+        }
+
+        private static bool IsReservedSheetName(string name)
+        {
+            // The one worksheet name Excel itself reserves (change tracking).
+            return string.Equals(name, "History", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Control characters, bidi overrides/isolates/marks, BOM/soft-hyphen
+        /// and lone surrogates: none of these may reach a sheet name, heading
+        /// or sample cell, where they spoof visible text or break COM string
+        /// conversion. ZWNJ (U+200C) and ZWJ (U+200D) are required for
+        /// correct Persian spelling and are deliberately allowed.
+        /// </summary>
+        public static bool HasUnsafeText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (char.IsControl(c)) return true;
+                if (c >= '\u202A' && c <= '\u202E') return true;   // bidi embeddings/overrides
+                if (c >= '\u2066' && c <= '\u2069') return true;   // bidi isolates
+                if (c == '\u200E' || c == '\u200F' || c == '\u061C') return true; // directional marks
+                if (c == '\uFEFF' || c == '\u00AD') return true;   // BOM / soft hyphen
+                if (char.IsHighSurrogate(c))
+                {
+                    if (i + 1 >= text.Length || !char.IsLowSurrogate(text[i + 1])) return true;
+                    i++;
+                }
+                else if (char.IsLowSurrogate(c)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>Bounded echo of model-supplied text inside repair hints.</summary>
+        private static string Short(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            string flat = text.Replace('\r', ' ').Replace('\n', ' ');
+            return flat.Length <= 60 ? flat : flat.Substring(0, 60) + "…";
+        }
+
+        private static string Str(JObject obj, string key, string fallback,
+            List<string> errors, string at)
+        {
+            var token = obj == null ? null : obj[key];
+            if (token == null || token.Type == JTokenType.Null) return fallback;
+            if (token.Type != JTokenType.String)
+            {
+                // Never stringify an object/array/number into a title, label
+                // or key: that silently builds a sheet the model did not ask
+                // for. Name the mistake so the model can repair it.
+                errors.Add(at + " must be a JSON string.");
+                return fallback;
+            }
+            return (string)token;
+        }
+
+        private static string StrScalar(JObject obj, string key,
+            List<string> errors, string at)
+        {
+            var token = obj == null ? null : obj[key];
+            if (token == null || token.Type == JTokenType.Null) return null;
+            if (token.Type == JTokenType.String) return (string)token;
+            if (token.Type == JTokenType.Integer || token.Type == JTokenType.Float)
+                return token.ToString();
+            errors.Add(at + " must be text or a number.");
+            return null;
+        }
+
+        private static bool Bool(JObject obj, string key, bool fallback, List<string> errors, string at)
+        {
+            var token = obj[key];
+            if (token == null) return fallback;
+            if (token.Type != JTokenType.Boolean) { errors.Add(at + " must be true or false."); return fallback; }
+            return (bool)token;
+        }
+
+        private static int Int(JObject obj, string key, int fallback, List<string> errors, string at)
+        {
+            var token = obj[key];
+            if (token == null) return fallback;
+            if (token.Type != JTokenType.Integer) { errors.Add(at + " must be an integer."); return fallback; }
+            long value;
+            try { value = (long)token; }
+            catch { errors.Add(at + " is out of range."); return fallback; }
+            if (value < int.MinValue || value > int.MaxValue)
+            {
+                errors.Add(at + " is out of range (got " + value + ").");
+                return fallback;
+            }
+            return (int)value;
+        }
+    }
+
+    /// <summary>
+    /// Bounded spec-repair budget, enforced in code (not only in the prompt):
+    /// a weak model gets at most MaxAttempts build_database spec submissions
+    /// per request. Each SPEC ERRORS reply names the attempt left; when the
+    /// budget is exhausted the tool tells the model to stop and report
+    /// instead of looping. Reset per request by the tool executor.
+    /// </summary>
+    public sealed class SpecRetryBudget
+    {
+        public const int MaxAttempts = 3;
+        private int _used;
+
+        public int Used { get { return _used; } }
+        public int Remaining { get { return Math.Max(0, MaxAttempts - _used); } }
+        public bool Exhausted { get { return _used >= MaxAttempts; } }
+
+        /// <summary>Records one spec submission; false when over budget.</summary>
+        public bool TryConsume()
+        {
+            if (Exhausted) return false;
+            _used++;
+            return true;
+        }
+
+        public void Reset() { _used = 0; }
+
+        public string ExhaustedText()
+        {
+            return "SPEC RETRY BUDGET EXHAUSTED (" + MaxAttempts +
+                   " build_database attempts this request). Stop: do not call build_database again. " +
+                   "Tell the user the database was not built, quote the last spec errors, and ask them to " +
+                   "simplify the request or pick a template (school, clinic, attendance_payroll, shop, " +
+                   "fuel_station, gold_shop, grocery, pharmacy, mobile_shop, restaurant).";
+        }
+    }
+}

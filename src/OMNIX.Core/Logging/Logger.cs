@@ -9,12 +9,18 @@ namespace OMNIX.Core.Logging
     /// Layer 9 (Diagnostics): local file logger.
     /// Logs live in %LOCALAPPDATA%\OMNIX\logs\*.log and rotate at ~5 MB.
     /// NEVER log API keys or protected document content (Ironclad Rule 6).
+    /// All writes go through LogFileWriter: disk-full, locked files and
+    /// cross-process rotation races drop the line, never throw into Office.
     /// </summary>
     public static class Logger
     {
         private static readonly object Gate = new object();
         private static string _baseDir;
-        private const long MaxLogBytes = 5L * 1024 * 1024;
+
+        /// <summary>Set once by the host add-in (Excel/Word/PowerPoint + Office version)
+        /// so structured error records carry their context.</summary>
+        public static string HostName = "";
+        public static string OfficeVersion = "";
 
         public static string BaseDir
         {
@@ -39,23 +45,89 @@ namespace OMNIX.Core.Logging
         public static void RuntimeJourney(string message) { Write("runtime-journey", message); }
         public static void RuntimeEventJson(string json) { WriteRawJsonLine("runtime-events", json); }
         public static void Install(string message) { Write("install-debug", message); }
-        public static void Error(string source, string message, Exception ex) { Write(source, message + (ex == null ? "" : " | " + ex.GetType().Name + ": " + ex.Message + " | stack: " + ex.StackTrace)); }
+        public static void Error(string source, string message, Exception ex)
+        {
+            Write(source, message + (ex == null ? "" : " | " + ex.GetType().Name + ": " + ex.Message + " | stack: " + ex.StackTrace));
+            // Structured, export-redacted error record for Diagnostics/export.
+            try
+            {
+                string line = LogRedactor.StructuredError(HostName, OfficeVersion, source,
+                    ex == null ? "" : ex.GetType().FullName,
+                    ex == null ? 0 : ex.HResult,
+                    (message ?? "") + (ex == null ? "" : " | " + ex.Message),
+                    ex == null ? "" : ex.StackTrace);
+                lock (Gate)
+                    LogFileWriter.TryAppend(Path.Combine(LogsDir, "errors.jsonl"),
+                        line + Environment.NewLine);
+            }
+            catch { }
+        }
+
+        /// <summary>Last structured errors, newest first, for the Diagnostics
+        /// UI/export. Lines are export-redacted again on read so records
+        /// written by older builds cannot leak a URL host+path.</summary>
+        public static System.Collections.Generic.List<string> RecentErrors(int max)
+        {
+            var result = new System.Collections.Generic.List<string>();
+            try
+            {
+                string path = Path.Combine(LogsDir, "errors.jsonl");
+                if (!File.Exists(path)) return result;
+                string[] lines;
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                           FileShare.ReadWrite | FileShare.Delete))
+                {
+                    // Bounded tail read: rotation normally caps this file,
+                    // but a failed rotation must not make RecentErrors
+                    // allocate an unbounded log inside Office.
+                    const long tailBytes = 1024 * 1024;
+                    bool partialFirstLine = stream.Length > tailBytes;
+                    if (partialFirstLine) stream.Seek(-tailBytes, SeekOrigin.End);
+                    using (var reader = new StreamReader(stream, Encoding.UTF8))
+                    {
+                        var all = new System.Collections.Generic.List<string>();
+                        string line;
+                        bool first = true;
+                        while ((line = reader.ReadLine()) != null)
+                        {
+                            if (first && partialFirstLine) { first = false; continue; }
+                            first = false;
+                            all.Add(line);
+                        }
+                        lines = all.ToArray();
+                    }
+                }
+                for (int i = lines.Length - 1; i >= 0 && result.Count < max; i--)
+                    if (!string.IsNullOrWhiteSpace(lines[i]))
+                        result.Add(LogRedactor.RedactForExport(lines[i]));
+            }
+            catch { }
+            return result;
+        }
+
+        private static string SafeStreamName(string streamName)
+        {
+            var sb = new StringBuilder();
+            foreach (char c in (streamName ?? ""))
+            {
+                if (sb.Length >= 40) break;
+                sb.Append(char.IsLetterOrDigit(c) || c == '-' || c == '_' ? c : '-');
+            }
+            string name = sb.ToString().Trim('-');
+            return name.Length == 0 ? "omnix" : name;
+        }
 
         public static void Write(string streamName, string message)
         {
             try
             {
+                var line = new StringBuilder();
+                line.Append(DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss.fff")).Append("Z [")
+                    .Append(Thread.CurrentThread.ManagedThreadId).Append("] ")
+                    .Append(LogRedactor.Redact(message)).Append(Environment.NewLine);
                 lock (Gate)
-                {
-                    Directory.CreateDirectory(LogsDir);
-                    string path = Path.Combine(LogsDir, streamName + ".log");
-                    RotateIfNeeded(path);
-                    var line = new StringBuilder();
-                    line.Append(DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss.fff")).Append("Z [")
-                        .Append(Thread.CurrentThread.ManagedThreadId).Append("] ").Append(message)
-                        .Append(Environment.NewLine);
-                    File.AppendAllText(path, line.ToString(), Encoding.UTF8);
-                }
+                    LogFileWriter.TryAppend(Path.Combine(LogsDir, SafeStreamName(streamName) + ".log"),
+                        line.ToString());
             }
             catch
             {
@@ -68,37 +140,12 @@ namespace OMNIX.Core.Logging
             try
             {
                 lock (Gate)
-                {
-                    Directory.CreateDirectory(LogsDir);
-                    string path = Path.Combine(LogsDir, streamName + ".jsonl");
-                    RotateIfNeeded(path);
-                    File.AppendAllText(path, (json ?? "{}") + Environment.NewLine, Encoding.UTF8);
-                }
+                    LogFileWriter.TryAppend(Path.Combine(LogsDir, SafeStreamName(streamName) + ".jsonl"),
+                        LogRedactor.Redact(json ?? "{}") + Environment.NewLine);
             }
             catch
             {
                 // Diagnostics must never crash the add-in.
-            }
-        }
-
-        private static void RotateIfNeeded(string path)
-        {
-            try
-            {
-                if (File.Exists(path))
-                {
-                    var fi = new FileInfo(path);
-                    if (fi.Length > MaxLogBytes)
-                    {
-                        string backup = path + ".1";
-                        if (File.Exists(backup)) File.Delete(backup);
-                        File.Move(path, backup);
-                    }
-                }
-            }
-            catch
-            {
-                // best effort
             }
         }
     }

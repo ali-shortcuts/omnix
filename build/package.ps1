@@ -13,6 +13,9 @@
 #   * A successful source build is not enough; a hollow installer is a failure.
 #   * Only the PUBLIC OMNIX.cer may be staged. No PFX/private key may enter the
 #     installer payload or CI artifact.
+#   * No .pdb/document files in the payload, and same-named files from the
+#     three host handoffs must be byte-identical (flat-payload dedup guard).
+#     See docs/SIZE-AUDIT.md.
 # ============================================================================
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -31,6 +34,11 @@ New-Item -ItemType Directory -Force -Path $payload | Out-Null
 $hosts = @('OMNIX.Excel', 'OMNIX.Word', 'OMNIX.PowerPoint')
 $allowedExtensions = @('.dll', '.vsto', '.manifest', '.config')
 $copiedSources = New-Object System.Collections.Generic.HashSet[string]([StringComparer]::OrdinalIgnoreCase)
+# The payload is flat: a shared file (e.g. OMNIX.Core.dll, Newtonsoft.Json.dll)
+# arriving from all three host handoffs is staged once. That dedup is only
+# safe if every copy is byte-identical, so remember the first hash per name
+# and fail closed on any mismatch instead of silently keeping the last copy.
+$stagedHashes = @{}
 
 function Copy-PayloadFile([string]$sourcePath) {
     if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
@@ -39,6 +47,14 @@ function Copy-PayloadFile([string]$sourcePath) {
     $item = Get-Item -LiteralPath $sourcePath
     if ($item.Length -le 0) {
         throw "Required packaging input is empty: $sourcePath"
+    }
+    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $item.FullName).Hash.ToLowerInvariant()
+    if ($stagedHashes.ContainsKey($item.Name)) {
+        if ($stagedHashes[$item.Name].Hash -ne $hash) {
+            throw "PAYLOAD_DEDUP_GUARD: '$($item.Name)' differs between host handoffs ($($stagedHashes[$item.Name].Source) vs $($item.FullName)). Refusing to stage one copy silently."
+        }
+    } else {
+        $stagedHashes[$item.Name] = @{ Hash = $hash; Source = $item.FullName }
     }
     Copy-Item -LiteralPath $item.FullName -Destination $payload -Force
     [void]$copiedSources.Add($item.FullName)
@@ -186,11 +202,28 @@ cloud provider, OMNIX asks you once. "Local Only" keeps data on this PC.
 Logs: %LOCALAPPDATA%\OMNIX\logs\
 '@ | Set-Content -Path $readmeFirst -Encoding UTF8
 
+# Size/secret hygiene gate over the FINAL staged payload (after cert, scripts,
+# build identity and README are added): debug symbols, private keys and
+# documents must never reach the installer. README-first.txt is the one
+# intentional text file and stays allowed. vstor_redist.exe is added later by
+# CI for the Offline variant only and is not present at this point.
+$forbiddenExtensions = @('.pdb', '.pfx', '.snk', '.key', '.pem',
+    '.md', '.doc', '.docx', '.pdf', '.rtf', '.chm', '.odt')
+$forbiddenFiles = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Where-Object {
+    $forbiddenExtensions -contains $_.Extension.ToLowerInvariant()
+})
+if ($forbiddenFiles.Count -gt 0) {
+    throw "PAYLOAD_HYGIENE_GUARD: forbidden file(s) staged in payload: $(($forbiddenFiles | ForEach-Object { $_.Name }) -join ', '). Debug symbols, private keys and documents must not ship."
+}
+
 $payloadFiles = @(Get-ChildItem -LiteralPath $payload -File | Sort-Object Name)
+$payloadTotalBytes = [int64](($payloadFiles | Measure-Object -Property Length -Sum).Sum)
 Write-Host "Staged $($copiedSources.Count) validated runtime files; payload contains $($payloadFiles.Count) files."
 foreach ($file in $payloadFiles) {
     Write-Host ("  {0,-55} {1,12} bytes" -f $file.Name, $file.Length)
 }
+Write-Host ("Payload total: {0} bytes ({1:N2} MB) before Inno compression; VSTO redistributable not included." -f `
+    $payloadTotalBytes, ($payloadTotalBytes / 1MB))
 
 $inventoryDir = Join-Path $root 'build\artifact'
 New-Item -ItemType Directory -Force -Path $inventoryDir | Out-Null

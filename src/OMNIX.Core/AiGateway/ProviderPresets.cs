@@ -1,0 +1,211 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace OMNIX.Core.AiGateway
+{
+    /// <summary>
+    /// Cost/access metadata is informational only. Unknown is deliberately zero/default so a
+    /// provider can never be mislabeled as free merely because metadata was not initialized.
+    /// </summary>
+    public enum ProviderAccessProfile
+    {
+        Unknown = 0,
+        LocalNoCost = 1,
+        FreeTierAvailable = 2,
+        FreeModelsAvailable = 3,
+        AccountDependent = 4,
+        CustomEndpoint = 5,
+        FreeCreditsAvailable = 6
+    }
+
+    /// <summary>
+    /// One OpenAI-compatible cloud preset. Pure data (no HTTP, no Settings) so the
+    /// catalog is unit-tested against mocked provider shapes. Free-tier claims are
+    /// dated: providers change quotas, models and card requirements without notice,
+    /// so every preset carries the official page OMNIX maintainers checked and the
+    /// date they checked it. See docs/PROVIDER_MATRIX.md for the full evidence.
+    /// </summary>
+    public sealed class ProviderPreset
+    {
+        public string Id;
+        public string DisplayName;
+        public string BaseUrl;
+        public string WebsiteUrl;
+        public string DocumentationUrl;
+        public string ApiKeyUrl;
+        public string DefaultModel;
+        /// <summary>Known free model ids, best first. Live catalogs are reordered to surface these first.</summary>
+        public string[] FreeModels;
+        public bool RequiresApiKey = true;
+        public ProviderAccessProfile AccessProfile;
+        public string AccessNotes;
+        public string AccessVerificationUrl;
+        public string AccessVerifiedUtc;
+    }
+
+    public static class ProviderPresets
+    {
+        public const string VerifiedDate = "2026-12-19";
+
+        /// <summary>
+        /// Compatible presets in recommended order for free-first users (including
+        /// Afghanistan, where Gemini is not offered and NVIDIA phone verification
+        /// excludes Afghan numbers): keyless / no-card generous tiers first,
+        /// card-gated trials last. Paid-only relabels (Mistral, Hugging Face,
+        /// Cerebras) keep their dedicated adapters in ProviderRegistry.
+        /// </summary>
+        public static readonly ProviderPreset[] Compatible =
+        {
+            new ProviderPreset
+            {
+                Id = "kilo", DisplayName = "Kilo Gateway",
+                BaseUrl = "https://ai-gateway.kilo.ai/api/v1",
+                WebsiteUrl = "https://kilo.ai/gateway",
+                DocumentationUrl = "https://kilo.ai/docs/gateway",
+                ApiKeyUrl = "https://kilo.ai/gateway",
+                DefaultModel = "kilo-auto/free",
+                FreeModels = new[] { "kilo-auto/free" },
+                RequiresApiKey = false,
+                AccessProfile = ProviderAccessProfile.FreeModelsAvailable,
+                AccessNotes = "Free models work with no account or API key (about 200 requests/hour per IP). " +
+                    "The free router may send prompts to providers that log them, so do not use it for confidential documents. " +
+                    "An optional Kilo key unlocks paid models.",
+                AccessVerificationUrl = "https://kilo.ai/docs/gateway",
+                AccessVerifiedUtc = VerifiedDate
+            },
+            new ProviderPreset
+            {
+                Id = "zai", DisplayName = "Z.ai (GLM)",
+                BaseUrl = "https://api.z.ai/api/paas/v4",
+                WebsiteUrl = "https://z.ai/",
+                DocumentationUrl = "https://docs.z.ai/guides/overview/pricing",
+                ApiKeyUrl = "https://z.ai/manage-apikey/apikey-list",
+                DefaultModel = "glm-4.7-flash",
+                FreeModels = new[] { "glm-4.7-flash", "glm-4.5-flash", "glm-4.6v-flash" },
+                AccessProfile = ProviderAccessProfile.FreeModelsAvailable,
+                AccessNotes = "GLM-4.7-Flash, GLM-4.5-Flash and GLM-4.6V-Flash (vision) are listed at $0 on the " +
+                    "international Z.ai platform; no credit card. Rate/concurrency limits are per account and not published. " +
+                    "Newer GLM models are paid - pick a Flash model above to stay free.",
+                AccessVerificationUrl = "https://docs.z.ai/guides/overview/pricing",
+                AccessVerifiedUtc = VerifiedDate
+            },
+            new ProviderPreset
+            {
+                Id = "cohere", DisplayName = "Cohere",
+                BaseUrl = "https://api.cohere.ai/compatibility/v1",
+                WebsiteUrl = "https://cohere.com/",
+                DocumentationUrl = "https://docs.cohere.com/docs/compatibility-api",
+                ApiKeyUrl = "https://dashboard.cohere.com/api-keys",
+                DefaultModel = "command-a-plus-05-2026",
+                FreeModels = new[] { "command-a-plus-05-2026" },
+                AccessProfile = ProviderAccessProfile.FreeTierAvailable,
+                AccessNotes = "Free trial key, no credit card: 1,000 API calls/month and 20 chat requests/minute. " +
+                    "Cohere restricts trial keys to evaluation, not production/commercial use.",
+                AccessVerificationUrl = "https://docs.cohere.com/docs/rate-limits",
+                AccessVerifiedUtc = VerifiedDate
+            },
+            new ProviderPreset
+            {
+                Id = "qwen", DisplayName = "Qwen (Alibaba)",
+                BaseUrl = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                WebsiteUrl = "https://www.alibabacloud.com/product/modelstudio",
+                DocumentationUrl = "https://www.alibabacloud.com/help/en/model-studio/get-api-key",
+                ApiKeyUrl = "https://modelstudio.console.alibabacloud.com/",
+                DefaultModel = "qwen3.8-flash",
+                FreeModels = new[] { "qwen3.8-flash", "qwen-flash", "qwen-plus" },
+                AccessProfile = ProviderAccessProfile.FreeCreditsAvailable,
+                AccessNotes = "New Alibaba Model Studio accounts get a free quota (typically 1M tokens per eligible model, " +
+                    "90 days) in the Singapore region only - create the key there. After the quota, billing switches to " +
+                    "pay-as-you-go unless you enable Free Quota Only per model in the console.",
+                AccessVerificationUrl = "https://www.alibabacloud.com/help/en/model-studio/get-api-key",
+                AccessVerifiedUtc = VerifiedDate
+            },
+            new ProviderPreset
+            {
+                Id = "sambanova", DisplayName = "SambaNova",
+                BaseUrl = "https://api.sambanova.ai/v1",
+                WebsiteUrl = "https://sambanova.ai/",
+                DocumentationUrl = "https://docs.sambanova.ai/docs/en/get-started/api-keys-urls",
+                ApiKeyUrl = "https://cloud.sambanova.ai/",
+                DefaultModel = "gpt-oss-120b",
+                FreeModels = new[] { "gpt-oss-120b", "gemma-4-31B-it" },
+                AccessProfile = ProviderAccessProfile.FreeTierAvailable,
+                AccessNotes = "Free tier while no payment method is linked: 20 requests/minute, 20 requests/day and " +
+                    "200,000 tokens/day per model. All SambaCloud models are Preview and may be removed at short notice.",
+                AccessVerificationUrl = "https://docs.sambanova.ai/docs/en/models/rate-limits",
+                AccessVerifiedUtc = VerifiedDate
+            },
+            new ProviderPreset
+            {
+                Id = "nvidia", DisplayName = "NVIDIA",
+                BaseUrl = "https://integrate.api.nvidia.com/v1",
+                WebsiteUrl = "https://build.nvidia.com/",
+                DocumentationUrl = "https://docs.api.nvidia.com/nim/reference/llm-apis",
+                ApiKeyUrl = "https://build.nvidia.com/",
+                DefaultModel = "nvidia/nemotron-3.5-lightning-30b-a3b",
+                FreeModels = new string[0],
+                AccessProfile = ProviderAccessProfile.FreeTierAvailable,
+                AccessNotes = "Free prototyping endpoints (about 40 requests/minute, no card, no per-token billing); " +
+                    "NVIDIA terms allow testing/evaluation, not production, and prompts may be recorded. Account phone " +
+                    "verification excludes some countries, including Afghanistan. Load models to copy a current free-endpoint id.",
+                AccessVerificationUrl = "https://build.nvidia.com/",
+                AccessVerifiedUtc = VerifiedDate
+            },
+            new ProviderPreset
+            {
+                Id = "siliconflow", DisplayName = "SiliconFlow",
+                BaseUrl = "https://api.siliconflow.com/v1",
+                WebsiteUrl = "https://www.siliconflow.com/",
+                DocumentationUrl = "https://docs.siliconflow.com/en/userguide/quickstart",
+                ApiKeyUrl = "https://cloud.siliconflow.com/",
+                DefaultModel = "deepseek-ai/DeepSeek-V4-Flash",
+                FreeModels = new[] { "deepseek-ai/DeepSeek-V4-Flash", "Qwen/Qwen3.6-35B-A3B" },
+                AccessProfile = ProviderAccessProfile.FreeModelsAvailable,
+                AccessNotes = "Selected models are free with fixed rate limits and new accounts may receive a small " +
+                    "credit; most of the catalog is paid. Check the model price in the console before use - " +
+                    "unverified accounts have reported payment-required errors on some free models.",
+                AccessVerificationUrl = "https://docs.siliconflow.com/en/userguide/rate-limits/rate-limit-and-upgradation",
+                AccessVerifiedUtc = VerifiedDate
+            }
+        };
+
+        public static ProviderPreset Get(string id)
+        {
+            if (string.IsNullOrWhiteSpace(id)) return null;
+            id = id.Trim();
+            return Compatible.FirstOrDefault(p =>
+                string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>
+        /// Live catalog with known free models first (preset order), then the rest in
+        /// catalog order. Free ids missing from the live catalog are NOT invented here:
+        /// a stale free id must fail visibly, not silently route to a paid model.
+        /// </summary>
+        public static List<string> OrderModels(ProviderPreset preset, IEnumerable<string> liveModels)
+        {
+            var live = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (liveModels != null)
+                foreach (string raw in liveModels)
+                {
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
+                    string id = raw.Trim();
+                    if (seen.Add(id)) live.Add(id);
+                }
+            if (preset == null || preset.FreeModels == null || preset.FreeModels.Length == 0)
+                return live;
+            var free = new List<string>();
+            var freeSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string raw in preset.FreeModels)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                string match = live.FirstOrDefault(x =>
+                    string.Equals(x, raw.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (match != null && freeSet.Add(match)) free.Add(match);
+            }
+            return free.Concat(live.Where(x => !freeSet.Contains(x))).ToList();
+        }
+    }
+}

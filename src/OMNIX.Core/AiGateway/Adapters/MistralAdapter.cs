@@ -22,13 +22,13 @@ namespace OMNIX.Core.AiGateway.Adapters
             Info = new ProviderInfo
             {
                 Id = "mistral",
-                DisplayName = "Mistral AI — Free mode available",
+                DisplayName = "Mistral",
                 Kind = ProviderKind.Cloud,
                 Vision = VisionSupport.DependsOnModel,
                 DefaultModel = "mistral-small-latest",
                 RequiresApiKey = true,
-                AccessProfile = ProviderAccessProfile.FreeTierAvailable,
-                AccessNotes = "Mistral Studio Free mode is available with limited usage and rate limits; no credit card is required for Free mode according to current official docs.",
+                AccessProfile = ProviderAccessProfile.AccountDependent,
+                AccessNotes = "Paid API since Nov 2026: Free mode excludes API access (HTTP 402) until prepaid credits are enabled. See ProviderRegistry for dated evidence.",
                 Notes = "OpenAI-compatible Mistral API. Models are loaded dynamically from the account."
             };
         }
@@ -55,7 +55,7 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public Task<ChatResponse> SendAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
         {
-            if (request.HasImages && !SupportsVisionNow())
+            if (request != null && request.HasImages && !SupportsVisionNow())
                 throw Errors.OmnixException.Model(
                     "Mistral model '" + Model + "' is not known by OMNIX as Vision-capable. Pick a multimodal Mistral model from Load models, or send text-only context.");
 
@@ -83,12 +83,13 @@ namespace OMNIX.Core.AiGateway.Adapters
         public bool SupportsVisionNow()
         {
             string m = (Model ?? string.Empty).ToLowerInvariant();
-            return m.Contains("pixtral") ||
+            bool flag = m.Contains("pixtral") ||
                    m.Contains("ministral-3") ||
                    m.Contains("mistral-small-4") ||
                    m.Contains("mistral-medium-3.5") ||
                    m.Contains("mistral-large-3") ||
                    m.Contains("vision");
+            return VisionCapability.Effective(Info.Id, Model, flag, false);
         }
     }
 }

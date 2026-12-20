@@ -78,6 +78,22 @@ namespace OMNIX.Core.Errors
                 details, Strings.T("Err.ProviderFix"));
         }
 
+        /// <summary>HTTP 402: empty provider credit, in the user's UI language.</summary>
+        public static OmnixException PaymentRequired(string details, string language)
+        {
+            return new OmnixException(ErrorCode.PROVIDER_ERROR,
+                Strings.T("Err.PaymentRequired", language),
+                details, Strings.T("Err.PaymentRequiredFix", language));
+        }
+
+        /// <summary>HTTP 429: rate limit / free quota exhausted, in the user's UI language.</summary>
+        public static OmnixException RateLimit(string details, string language)
+        {
+            return new OmnixException(ErrorCode.PROVIDER_ERROR,
+                Strings.T("Err.RateLimit", language),
+                details, Strings.T("Err.RateLimitFix", language));
+        }
+
         public static OmnixException PrivacyBlocked(string details)
         {
             return new OmnixException(ErrorCode.PRIVACY_BLOCKED, Strings.T("Err.ProviderPrivacy"),
@@ -107,6 +123,7 @@ namespace OMNIX.Core.Errors
     {
         public static string Format(Exception ex)
         {
+            if (ex == null) ex = new Exception("Unknown error.");
             var om = ex as OmnixException;
             if (om == null)
             {

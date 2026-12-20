@@ -38,13 +38,13 @@ namespace OMNIX.Core.AiGateway.Adapters
             Info = new ProviderInfo
             {
                 Id = "huggingface",
-                DisplayName = "Hugging Face — monthly free credits",
+                DisplayName = "Hugging Face",
                 Kind = ProviderKind.Cloud,
                 Vision = VisionSupport.DependsOnModel,
                 DefaultModel = "openai/gpt-oss-120b:fastest",
                 RequiresApiKey = true,
-                AccessProfile = ProviderAccessProfile.FreeCreditsAvailable,
-                AccessNotes = "Free accounts currently receive small monthly Inference Providers credits. Exact live routes marked free by the provider catalog are listed first when available.",
+                AccessProfile = ProviderAccessProfile.AccountDependent,
+                AccessNotes = "Free accounts get no inference credits since Nov 2026; credits must be purchased. See ProviderRegistry for dated evidence.",
                 Notes = "OpenAI-compatible Hugging Face router across many inference providers. Availability, pricing and free promotions are discovered dynamically."
             };
         }
@@ -94,20 +94,24 @@ namespace OMNIX.Core.AiGateway.Adapters
                         if (!response.IsSuccessStatusCode)
                         {
                             string err = await SseLineReader.ReadErrorBodyAsync(response, ct).ConfigureAwait(false);
-                            throw HttpStatusMapper.Map((int)response.StatusCode, err, "Hugging Face");
+                            throw HttpStatusMapper.Map((int)response.StatusCode, err, "Hugging Face",
+                                OpenAiCompatibleClient.RetryAfterSeconds(response));
                         }
 
                         string json = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxCatalogBytes, ct).ConfigureAwait(false);
-                        var root = JObject.Parse(json);
+                        var root = ProviderProtocol.ParseObjectBounded(json);
                         var baseModels = new List<string>();
                         var freeRoutes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                         var vision = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-                        foreach (var m in root["data"] ?? new JArray())
+                        var data = root["data"] as JArray;
+                        if (data != null)
+                        foreach (var m in data.OfType<JObject>())
                         {
                             if (baseModels.Count >= MaxModels) break;
-                            string id = (string)m["id"];
-                            if (string.IsNullOrWhiteSpace(id)) continue;
+                            string id = ProviderProtocol.SafeString(m["id"]);
+                            if (string.IsNullOrWhiteSpace(id) ||
+                                id.Length > ProviderProtocol.MaxModelIdChars) continue;
                             baseModels.Add(id);
 
                             bool visionCapable = false;
@@ -115,7 +119,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                             {
                                 var modalities = m.SelectToken("architecture.input_modalities") as JArray;
                                 visionCapable = modalities != null && modalities.Any(x =>
-                                    string.Equals((string)x, "image", StringComparison.OrdinalIgnoreCase));
+                                    string.Equals(ProviderProtocol.SafeString(x), "image", StringComparison.OrdinalIgnoreCase));
                                 if (visionCapable) vision.Add(id);
                             }
                             catch { }
@@ -124,14 +128,18 @@ namespace OMNIX.Core.AiGateway.Adapters
                             {
                                 var providers = m["providers"] as JArray;
                                 if (providers == null) continue;
-                                foreach (var provider in providers)
+                                // Bound per-model provider scan and total
+                                // routes: MaxModels alone does not stop one
+                                // model carrying a huge providers array.
+                                foreach (var provider in providers.OfType<JObject>().Take(64))
                                 {
-                                    if (!string.Equals((string)provider["status"], "live", StringComparison.OrdinalIgnoreCase) ||
-                                        (bool?)provider["is_free"] != true)
+                                    if (freeRoutes.Count >= MaxModels) break;
+                                    if (!string.Equals(ProviderProtocol.SafeString(provider["status"]), "live", StringComparison.OrdinalIgnoreCase) ||
+                                        ProviderProtocol.SafeBool(provider["is_free"]) != true)
                                         continue;
 
-                                    string providerId = (string)provider["provider"];
-                                    if (string.IsNullOrWhiteSpace(providerId)) continue;
+                                    string providerId = ProviderProtocol.SafeString(provider["provider"]);
+                                    if (string.IsNullOrWhiteSpace(providerId) || providerId.Length > 128) continue;
                                     string route = id + ":" + providerId;
                                     freeRoutes.Add(route);
                                     if (visionCapable) vision.Add(route);
@@ -154,7 +162,12 @@ namespace OMNIX.Core.AiGateway.Adapters
                     }
                 }
             }
-            catch (OperationCanceledException) { throw; }
+            catch (OperationCanceledException)
+            {
+                if (!ct.IsCancellationRequested)
+                    throw OmnixException.Timeout("Hugging Face model discovery timed out.");
+                throw;
+            }
             catch (HttpRequestException ex)
             {
                 throw OmnixException.Network("Hugging Face models: " + ex.Message);
@@ -179,8 +192,9 @@ namespace OMNIX.Core.AiGateway.Adapters
         public bool SupportsVisionNow()
         {
             string baseId = StripRoutingSuffix(Model);
-            if (_visionModels == null) return false;
-            return _visionModels.Contains(Model) || _visionModels.Contains(baseId);
+            bool flag = _visionModels != null &&
+                (_visionModels.Contains(Model) || _visionModels.Contains(baseId));
+            return VisionCapability.Effective(Info.Id, Model, flag, false);
         }
 
         public bool IsCurrentModelCurrentlyFree()

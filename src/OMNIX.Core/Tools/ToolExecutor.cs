@@ -1,5 +1,9 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
+using Newtonsoft.Json.Linq;
+using OMNIX.Core.Agent.Database;
 using System.Threading.Tasks;
 using OMNIX.Core.Context;
 using OMNIX.Core.Errors;
@@ -25,6 +29,9 @@ namespace OMNIX.Core.Tools
 
         public Func<string, string> ConversationSearch { get; set; }
 
+        /// <summary>UI observes every tool result (e.g. cell citations for chips).</summary>
+        public Action<ToolResult> ResultObserver { get; set; }
+
         // Metadata only: never publish document values, credentials or full tool arguments.
         public Action<string, string> OperationProgress { get; set; }
 
@@ -32,18 +39,471 @@ namespace OMNIX.Core.Tools
 
         private void NotifyOperation(ToolCall call, string phase)
         {
-            try { OperationProgress?.Invoke(call.Name + CapabilityDetail(call), phase); }
+            // Skills run in the background for the model only: never surface
+            // load_skill in the user-facing execution status/history.
+            if (call != null && call.Name == ToolNames.LoadSkill) return;
+            try
+            {
+                string target = TargetDetail(call);
+                OperationProgress?.Invoke(
+                    call.Name + CapabilityDetail(call) + (target.Length > 0 ? " · " + target : ""), phase);
+            }
             catch (Exception ex) { Logger.Error("ui", "Operation progress display failed", ex); }
+        }
+
+        // Action indicator: name the concrete target (sheet/range/slide) in the
+        // local status line while the real Office selection follows it. Local
+        // pane only; this label is never sent to a provider.
+        private static string TargetDetail(ToolCall call)
+        {
+            if (call == null) return "";
+            try
+            {
+                var args = ToolArguments.Parse(call.ArgumentsJson);
+                return VisualLoop.TargetLabel(
+                    args.Get("sheet", ""),
+                    args.Get("address", args.Get("range", "")),
+                    args.Get("slide", ""));
+            }
+            catch { return ""; }
         }
 
         private async Task PaceAsync(IHostAdapter adapter, CancellationToken ct)
         {
             if (!(adapter is IVisibleOfficeExecutionHost)) return;
-            int delay = Math.Max(1, Math.Min(2000, Settings.SettingsManager.Instance.Settings.ExecutionStepDelayMs));
-            if (Settings.SettingsManager.Instance.Settings.ExecutionTeachingMode) delay = Math.Max(800, delay);
-            // Even with pacing disabled, yield for selection painting and cancellation.
-            await Task.Delay(delay, ct).ConfigureAwait(true);
+            var settings = Settings.SettingsManager.Instance.Settings;
+            int delay = VisualLoop.EffectivePaceMs(settings.ExecutionStepDelayMs, settings.ExecutionTeachingMode);
+            if (delay <= 0)
+            {
+                // Instant mode: no timer wait at all (Task.Delay(1) still costs
+                // ~15 ms of Windows timer granularity per stage). Yield once so
+                // the selection reveal can paint and Stop can run.
+                ct.ThrowIfCancellationRequested();
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                if (dispatcher != null && dispatcher.CheckAccess())
+                    await System.Windows.Threading.Dispatcher.Yield(
+                        System.Windows.Threading.DispatcherPriority.Render);
+                else
+                    await Task.Yield();
+            }
+            else
+            {
+                await Task.Delay(delay, ct).ConfigureAwait(true);
+            }
             EnsureRequestScope(ct);
+        }
+
+        // ---- Visual verification loop (docs/VISUAL-LOOP.md) ----
+        // Gateway wires these probes per provider round. Both must return true
+        // or nothing is captured: vision must be KNOWN capable (unknown = no
+        // capture, no send) and the privacy gate must allow sending document
+        // content to that provider. Null probes (deterministic callers) fail
+        // closed: no automatic capture.
+        public Func<bool> VisionCapabilityProbe { get; set; }
+        public Func<bool> PrivacyImageSendProbe { get; set; }
+
+        private int _visualCapturesUsed;
+        private int _structuralChecksUsed;
+        private int _visualRepairsUsed;
+        // Bounded build_database spec-repair attempts per request (code-enforced).
+        private readonly SpecRetryBudget _specRetryBudget = new SpecRetryBudget();
+        private ToolCall _lastBuiltStageCall;
+        private readonly HashSet<string> _visualFixesTried = new HashSet<string>(StringComparer.Ordinal);
+
+        // ---- Skill gate (load_skill before gated builds) ----
+        // Per-request state: gateway resets it at request start, load_skill
+        // (model-called) or the gateway auto-load marks skills loaded.
+        private readonly SkillGateState _skillGate = new SkillGateState();
+
+        public void ResetSkillGate() { _skillGate.Reset(); }
+
+        /// <summary>
+        /// Belt-and-braces auto-load for weak models: when the request text
+        /// clearly matches a skill, the gateway calls this before the first
+        /// provider round, marks the skill loaded for the gate and injects
+        /// the returned section into the system prompt. Returns "" when no
+        /// skill matches. Never throws.
+        /// </summary>
+        public string AutoLoadSkillForRequest(string hostName, string requestText, bool persian)
+        {
+            try
+            {
+                var host = Agent.SkillPackParser.ParseHost(hostName);
+                var selected = Agent.SkillSelector.Select(
+                    Agent.Skills.Packs, host, requestText);
+                var pack = SkillGate.Primary(selected, host);
+                // Novel domain (no template): auto-load the composition
+                // slice — primitives the model combines like digits.
+                if (host == Agent.SkillHost.Excel &&
+                    CompositionPrimitives.IsNovelDomain(requestText))
+                {
+                    _skillGate.MarkLoaded("excel-database");
+                    _skillGate.MarkLoaded("afghan-business");
+                    RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,
+                        "auto_loaded_composition", null, null,
+                        "skill=composition; version=1");
+                    return "OMNIX AUTO-LOADED SKILL (already loaded for this request; " +
+                           "follow it exactly and call load_skill again only if the " +
+                           "domain or host changes):\n" +
+                           CompositionPrimitives.RenderSlice(requestText, persian);
+                }
+                if (pack == null) return "";
+                _skillGate.MarkLoaded(pack.Id);
+                RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,
+                    "auto_loaded", null, null,
+                    "skill=" + pack.Id + "; version=" + pack.Version);
+                return "OMNIX AUTO-LOADED SKILL (already loaded for this request; " +
+                       "follow it exactly and call load_skill again only if the " +
+                       "domain or host changes):\n" +
+                       SkillGate.RenderSlice(pack, requestText, persian);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("gateway", "Skill auto-load failed; gate still applies.", ex);
+                return "";
+            }
+        }
+
+        /// <summary>
+        /// Gate check before a gated builder runs. Returns null to proceed,
+        /// or the recoverable block result (nothing built, WriteNotStarted
+        /// so it never counts as a failed write). Never throws: a skill
+        /// system failure must not brick builds.
+        /// </summary>
+        private ToolResult SkillGateBlock(ToolCall call, IHostAdapter adapter)
+        {
+            try
+            {
+                var packs = Agent.Skills.Packs;
+                var host = Agent.SkillPackParser.ParseHost(
+                    adapter != null ? adapter.Host.ToString() : "Excel");
+                var requirement = SkillGate.RequirementFor(
+                    packs, host, call.Name, call.ArgumentsJson, Execution.OriginalRequest);
+                if (requirement == null) return null;
+
+                var decision = _skillGate.Check(requirement);
+                if (decision == SkillGateDecision.Allow)
+                {
+                    string loadedId = _skillGate.LoadedAcceptable(requirement);
+                    var loaded = packs.FirstOrDefault(p => p.Id == loadedId);
+                    RuntimeDiagnosticJournal.Event("skill_gate", call.Name, "pass",
+                        null, null, "skill=" + loadedId +
+                        "; version=" + (loaded != null ? loaded.Version : "?"));
+                    return null;
+                }
+                if (decision == SkillGateDecision.RejectLoadFirst)
+                {
+                    RuntimeDiagnosticJournal.Event("skill_gate", call.Name, "reject",
+                        null, null, "skill=" + requirement.PreferredId +
+                        "; rejections=" + _skillGate.Rejections);
+                    return new ToolResult
+                    {
+                        Success = false,
+                        WriteNotStarted = true,
+                        ContentForModel = SkillGate.RejectionText(requirement)
+                    };
+                }
+                var pack = packs.First(p => p.Id == requirement.PreferredId);
+                RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,
+                    "auto_loaded_after_gate", null, null,
+                    "skill=" + pack.Id + "; version=" + pack.Version +
+                    "; tool=" + call.Name);
+                bool persian = Localization.Strings.IsPersian(
+                    Settings.SettingsManager.Instance.Settings.UiLanguage);
+                return new ToolResult
+                {
+                    Success = false,
+                    WriteNotStarted = true,
+                    ContentForModel = SkillGate.AutoLoadText(requirement,
+                        SkillGate.RenderSlice(pack, Execution.OriginalRequest,
+                            persian, SkillGate.MaxSliceChars - 200))
+                };
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("gateway", "Skill gate failed open for " + call.Name, ex);
+                return null;
+            }
+        }
+
+        private ToolResult ExecuteLoadSkill(ToolCall call, IHostAdapter adapter)
+        {
+            var args = ToolArguments.Parse(call.ArgumentsJson);
+            string query = args.Get("domain", "");
+            if (string.IsNullOrWhiteSpace(query)) query = args.Get("name", "");
+            if (string.IsNullOrWhiteSpace(query)) query = args.Get("skill", "");
+            if (string.IsNullOrWhiteSpace(query)) query = args.Get("query", "");
+            var host = Agent.SkillPackParser.ParseHost(
+                adapter != null ? adapter.Host.ToString() : "Excel");
+            var packs = Agent.Skills.Packs;
+            var pack = SkillGate.Resolve(packs, host, query, Execution.OriginalRequest);
+            // Unknown domain: no template fits, so load_skill returns the
+            // composition slice (primitives + rules + novel examples) and
+            // satisfies the gate for excel-database/afghan-business.
+            string domainText = (query + " " + Execution.OriginalRequest).Trim();
+            if (host == Agent.SkillHost.Excel &&
+                CompositionPrimitives.IsNovelDomain(domainText))
+            {
+                _skillGate.MarkLoaded("excel-database");
+                _skillGate.MarkLoaded("afghan-business");
+                RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,
+                    "loaded_composition", null, null,
+                    "skill=composition; version=1");
+                bool fa = Localization.Strings.IsPersian(
+                    Settings.SettingsManager.Instance.Settings.UiLanguage);
+                return ToolResult.Ok(
+                    CompositionPrimitives.RenderSlice(domainText, fa));
+            }
+            if (pack == null)
+            {
+                RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,
+                    "unresolved", null, null, "host=" + host);
+                return ToolResult.Fail(
+                    "No skill matched. Call load_skill with one exact domain/skill: " +
+                    SkillGate.CatalogText(packs, host) +
+                    " — or a domain term such as تانگ تیل, طلا فروشی, خوراکه فروشی, fuel.");
+            }
+            _skillGate.MarkLoaded(pack.Id);
+            RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,
+                "loaded", null, null,
+                "skill=" + pack.Id + "; version=" + pack.Version);
+            bool persian = Localization.Strings.IsPersian(
+                Settings.SettingsManager.Instance.Settings.UiLanguage);
+            string sliceQuery = string.IsNullOrWhiteSpace(query)
+                ? Execution.OriginalRequest : query;
+            // No UiNote: skill loading is background/model-only, not UI clutter.
+            return ToolResult.Ok(SkillGate.RenderSlice(pack, sliceQuery, persian));
+        }
+
+        /// <summary>Gateway calls this at request start; budgets are per request.</summary>
+        public void ResetVisualLoop()
+        {
+            _visualCapturesUsed = 0;
+            _structuralChecksUsed = 0;
+            _visualRepairsUsed = 0;
+            _specRetryBudget.Reset();
+            _lastBuiltStageCall = null;
+            _visualFixesTried.Clear();
+        }
+
+        private bool Probe(Func<bool> probe)
+        {
+            if (probe == null) return false;
+            try { return probe(); } catch { return false; }
+        }
+
+        /// <summary>
+        /// Final-result visual check. After a database build / layout-sensitive
+        /// write / passed verify_execution_plan / such a failure, either:
+        ///  - vision model: capture the built region (selection is first moved
+        ///    to the built range/summary stage/slide, so Excel captures that
+        ///    range, PowerPoint that slide, Word that view) and attach the
+        ///    bounded PNG with a short layout checklist; or
+        ///  - no-vision/unknown model: NO image is captured or sent; a
+        ///    structural layout report from re-read data is appended instead.
+        /// Advisory only: structured verification already ran and stays
+        /// authoritative. A capture/check failure never fails the tool;
+        /// Stop/scope loss always propagates. Null probes fail closed.
+        /// </summary>
+        private void TryAttachVisualCapture(ToolCall call, ToolResult result, IHostAdapter adapter, CancellationToken ct)
+        {
+            if (call == null || result == null || adapter == null) return;
+            if (result.CapturedPng != null && result.CapturedPng.Length > 0) return;
+            bool vision = Probe(VisionCapabilityProbe);
+            bool privacy = Probe(PrivacyImageSendProbe);
+            string capabilityId = null;
+            try { capabilityId = ToolArguments.Parse(call.ArgumentsJson).Get("capability", null); }
+            catch { }
+            int used = vision ? _visualCapturesUsed : _structuralChecksUsed;
+            // Decide with vision forced on tells us whether this moment is
+            // check-worthy at all; the vision flag then picks the path.
+            var decision = VisualLoop.Decide(
+                call.Name, capabilityId, result.Success, result.WriteNotStarted,
+                used, ct.IsCancellationRequested, true, privacy);
+            if (!decision.Capture) return;
+            try
+            {
+                EnsureRequestScope(ct);
+                NotifyOperation(call, "visual");
+                // Target the finished result before looking at it: database
+                // builds reveal their last (summary/final) stage, other tools
+                // reveal their own sheet/range/slide target.
+                ToolCall target = call.Name == ToolNames.BuildDatabase && _lastBuiltStageCall != null
+                    ? _lastBuiltStageCall : call;
+                Reveal(adapter, target, OfficeExecutionStage.Verify);
+                EnsureRequestScope(ct);
+                bool persian = Localization.Strings.IsPersian(
+                    Settings.SettingsManager.Instance.Settings.UiLanguage);
+                int repairsRemaining =
+                    VisualLoop.MaxVisualRepairsPerRequest - _visualRepairsUsed;
+
+                if (vision)
+                {
+                    byte[] png = adapter.CaptureCurrentViewAsImage();
+                    EnsureRequestScope(ct);
+                    if (png != null && VisualLoop.IsCaptureSizeAcceptable(png.Length))
+                    {
+                        _visualCapturesUsed++;
+                        result.CapturedPng = png;
+                        result.ContentForModel = (result.ContentForModel ?? "") +
+                            VisualLoop.VerdictPrompt(persian, decision.Trigger, repairsRemaining);
+                        AppendUiNote(result, "S.Visual.Checking");
+                        RuntimeDiagnosticJournal.Event("visual_capture", call.Name,
+                            decision.Trigger.ToString(), null, null,
+                            "bytes=" + png.Length + "; used=" + _visualCapturesUsed);
+                        return;
+                    }
+                    RuntimeDiagnosticJournal.Event("visual_capture", call.Name,
+                        png == null || png.Length == 0 ? "empty" : "oversized_dropped",
+                        null, null, "bytes=" + (png != null ? png.Length : 0));
+                    // A failed capture still spends budget: otherwise every
+                    // later write re-captures (and re-checks) unbounded.
+                    _visualCapturesUsed++;
+                    // Fall through to the structural check: seeing failed,
+                    // but the layout can still be checked without an image.
+                }
+
+                var layout = ReadStructuralLayout(call, adapter, ct);
+                var report = VisualLoop.StructuralCheck(layout, persian);
+                _structuralChecksUsed++;
+                result.ContentForModel = (result.ContentForModel ?? "") + "\n" +
+                    report.Summary(persian) +
+                    VisualLoop.StructuralPrompt(persian, repairsRemaining);
+                AppendUiNote(result, "S.Visual.Structural");
+                RuntimeDiagnosticJournal.Event("visual_structural", call.Name,
+                    decision.Trigger.ToString(), null, null,
+                    "score=" + report.Score + "; issues=" + report.Issues.Count +
+                    "; used=" + _structuralChecksUsed);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                // Seeing is advisory; never turn a verified write into a failure.
+                RuntimeDiagnosticJournal.Event("visual_capture", call.Name, "failed",
+                    null, null, "type=" + ex.GetType().Name);
+                Logger.Error("ui", "Visual check failed for " + call.Name, ex);
+            }
+        }
+
+        private static void AppendUiNote(ToolResult result, string key)
+        {
+            string note = Localization.Strings.T(key,
+                Settings.SettingsManager.Instance.Settings.UiLanguage);
+            result.UiNote = string.IsNullOrEmpty(result.UiNote) ? note : result.UiNote + " · " + note;
+        }
+
+        /// <summary>
+        /// Re-read real layout metrics from the host adapter
+        /// (IStructuralLayoutHost: Excel column widths/row heights/merged
+        /// title/print area/chart series, Word paragraph/table metrics,
+        /// PowerPoint shape bounds/text overflow), merged with exact
+        /// create_data_table header/row lengths from the call and
+        /// selection/document-map fallbacks. Values themselves are never
+        /// copied into the report — only lengths/counts/positions.
+        /// </summary>
+        private VisualLoop.StructuralLayout ReadStructuralLayout(
+            ToolCall call, IHostAdapter adapter, CancellationToken ct)
+        {
+            var layout = new VisualLoop.StructuralLayout();
+            var structuralHost = adapter as IStructuralLayoutHost;
+            if (structuralHost != null)
+            {
+                try
+                {
+                    EnsureRequestScope(ct);
+                    layout = VisualLoop.MergeStructural(layout,
+                        structuralHost.ReadStructuralLayout());
+                    EnsureRequestScope(ct);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch { }
+            }
+            // create_data_table: exact headers/rows/title from the call.
+            try
+            {
+                var args = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(call.ArgumentsJson ?? "{}");
+                var headers = args["headers"] as JArray;
+                if (headers != null)
+                {
+                    for (int c = 0; c < headers.Count && c < 24; c++)
+                    {
+                        while (layout.Columns.Count <= c)
+                            layout.Columns.Add(new VisualLoop.LayoutColumn());
+                        int headerLen = ((string)headers[c] ?? "").Length;
+                        if (headerLen > layout.Columns[c].LongestContentChars)
+                            layout.Columns[c].LongestContentChars = headerLen;
+                    }
+                    var rows = args["rows"] as JArray;
+                    if (rows != null)
+                        foreach (var row in rows.OfType<JArray>())
+                            for (int c = 0; c < row.Count && c < layout.Columns.Count; c++)
+                            {
+                                int len = (row[c] != null && row[c].Type == JTokenType.String)
+                                    ? ((string)row[c]).Length : 0;
+                                if (len > layout.Columns[c].LongestContentChars)
+                                    layout.Columns[c].LongestContentChars = len;
+                            }
+                    layout.TitleChars = ((string)args["title"] ?? "").Length;
+                }
+            }
+            catch { }
+
+            EnsureRequestScope(ct);
+            string selection = null;
+            try { selection = adapter.ReadSelection(); } catch { }
+            EnsureRequestScope(ct);
+            if (!string.IsNullOrEmpty(selection) && layout.Columns.Count == 0)
+            {
+                bool inValues = false;
+                foreach (string rawLine in selection.Split('\n'))
+                {
+                    string line = rawLine.TrimEnd('\r');
+                    if (line.StartsWith("Title: "))
+                        layout.TitleChars = Math.Max(layout.TitleChars, line.Length - 7);
+                    if (line == "Values:") { inValues = true; continue; }
+                    if (line.StartsWith("Formulas")) break;
+                    if (!inValues) continue;
+                    string[] cells = line.Split(new[] { " | " }, StringSplitOptions.None);
+                    for (int c = 0; c < cells.Length && c < 24; c++)
+                    {
+                        while (layout.Columns.Count <= c)
+                            layout.Columns.Add(new VisualLoop.LayoutColumn());
+                        int len = cells[c].Trim().Length;
+                        if (len > layout.Columns[c].LongestContentChars)
+                            layout.Columns[c].LongestContentChars = len;
+                    }
+                    if (layout.Columns.Count >= 24) break;
+                }
+            }
+
+            var indexed = adapter as IIndexedHostAdapter;
+            if (indexed != null)
+            {
+                try
+                {
+                    EnsureRequestScope(ct);
+                    string map = indexed.ReadDocumentMap(0) ?? "";
+                    EnsureRequestScope(ct);
+                    layout.HasChart = MaxMapCount(map, "charts=") > 0;
+                }
+                catch (OperationCanceledException) { throw; }
+                catch { }
+            }
+            return layout;
+        }
+
+        private static int MaxMapCount(string map, string key)
+        {
+            int best = 0, at = 0;
+            while ((at = map.IndexOf(key, at, StringComparison.Ordinal)) >= 0)
+            {
+                int i = at + key.Length, value = 0; bool any = false;
+                while (i < map.Length && char.IsDigit(map[i]))
+                { value = value * 10 + (map[i] - '0'); i++; any = true; }
+                if (any && value > best) best = value;
+                at = i;
+            }
+            return best;
         }
 
         public Func<WritePreview, Task<bool>> WriteConfirmation { get; set; }
@@ -94,20 +554,49 @@ namespace OMNIX.Core.Tools
                 RuntimeDiagnosticJournal.Event("executor_dispatch", call.Name,
                     ToolNames.IsWriteTool(call.Name) ? "write" : "read", null, null,
                     "host=" + (adapter != null ? adapter.HostDisplayName : "none") + CapabilityDetail(call));
-                EnsureRequestScope(ct);
-                NotifyOperation(call, "inspect");
-                EnsureRequestScope(ct);
-                Reveal(adapter, call, OfficeExecutionStage.Inspect);
-                await PaceAsync(adapter, ct).ConfigureAwait(true);
-                ToolResult result = ToolNames.IsWriteTool(call.Name)
-                    ? await ExecuteWriteAsync(call, adapter, ct).ConfigureAwait(true)
-                    : call.Name == ToolNames.VerifyExecutionPlan
-                        ? await ExecuteVerificationAsync(call, adapter, ct).ConfigureAwait(true)
-                        : ExecuteRead(call, adapter, ct);
+                // Ask mode (read-only): block every write before anything
+                // else; recoverable, so the model answers instead of retrying.
+                ToolResult result = null;
+                AgentMode agentMode = AgentMode.Plan;
+                try { agentMode = Settings.SettingsManager.Instance.Settings.AgentMode; }
+                catch { /* unreadable settings: safe Plan default */ }
+                if (AgentModePolicy.IsWriteBlocked(agentMode, call.Name))
+                {
+                    RuntimeDiagnosticJournal.Event("agent_mode", call.Name,
+                        "ask_blocked_write", null, null, "mode=ask");
+                    result = new ToolResult
+                    {
+                        Success = false,
+                        WriteNotStarted = true,
+                        ContentForModel = AgentModePolicy.BlockedText(call.Name)
+                    };
+                }
+                // Skill gate: gated builders (build_database, table/slide/
+                // document builds) run only after the matching skill was
+                // loaded in this request via load_skill (or auto-load).
+                if (result == null) result = SkillGateBlock(call, adapter);
+                if (result == null)
+                {
+                    EnsureRequestScope(ct);
+                    NotifyOperation(call, "inspect");
+                    EnsureRequestScope(ct);
+                    Reveal(adapter, call, OfficeExecutionStage.Inspect);
+                    await PaceAsync(adapter, ct).ConfigureAwait(true);
+                    result = call.Name == ToolNames.BuildDatabase
+                        ? await ExecuteDatabaseAsync(call, adapter, ct).ConfigureAwait(true)
+                        : ToolNames.IsWriteTool(call.Name)
+                        ? await ExecuteWriteAsync(call, adapter, ct).ConfigureAwait(true)
+                        : call.Name == ToolNames.VerifyExecutionPlan
+                            ? await ExecuteVerificationAsync(call, adapter, ct).ConfigureAwait(true)
+                            : ExecuteRead(call, adapter, ct);
+                }
+                TryAttachVisualCapture(call, result, adapter, ct);
                 string phase = result != null && result.Success ? "complete" : "failed";
                 if (result != null && result.Success && call.Name == ToolNames.VerifyExecutionPlan)
                     phase = Execution.Complete ? "verified" : "incomplete";
                 NotifyOperation(call, phase);
+                try { ResultObserver?.Invoke(result); }
+                catch (Exception ex) { Logger.Error("ui", "Tool result observer failed", ex); }
                 Logger.Gateway("Tool result: " + call.Name + "; success=" + result.Success);
                 RuntimeDiagnosticJournal.Event("executor_result", call.Name,
                     result != null && result.Success ? "success" : "failed",
@@ -167,8 +656,10 @@ namespace OMNIX.Core.Tools
             EnsureRequestScope(ct);
             switch (call.Name)
             {
+                case ToolNames.LoadSkill:
+                    return ExecuteLoadSkill(call, adapter);
                 case ToolNames.GetOfficeTemplate:
-                    var templateArgs = Newtonsoft.Json.Linq.JObject.Parse(call.ArgumentsJson ?? "{}");
+                    var templateArgs = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(call.ArgumentsJson ?? "{}");
                     return ToolResult.Ok(Agent.OfficePlaybooks.Template(templateArgs, adapter.Host));
                 case ToolNames.SubmitExecutionPlan:
                     var targets=adapter as Agent.IPlanTargetInspectionHost;
@@ -274,6 +765,31 @@ namespace OMNIX.Core.Tools
         {
             EnsureRequestScope(ct);
 
+            // Bounded visual repair: after an automatic capture, safe layout
+            // fixes (format_range autofit/wrap/alignment only) may run at most
+            // MaxVisualRepairsPerRequest times, never the same fix+target twice.
+            string visualFixKey = null;
+            if (_visualCapturesUsed + _structuralChecksUsed > 0)
+            {
+                var keys = ArgumentKeys(call.ArgumentsJson);
+                if (VisualLoop.IsSafeVisualRepair(call.Name, keys))
+                {
+                    visualFixKey = VisualLoop.FixKindOf(keys) + "|" + TargetDetail(call);
+                    if (!VisualLoop.MayRepair(_visualRepairsUsed,
+                            _visualFixesTried.Contains(visualFixKey), ct.IsCancellationRequested))
+                    {
+                        return new ToolResult
+                        {
+                            Success = false,
+                            WriteNotStarted = true,
+                            ContentForModel = "Visual repair budget exhausted (max " +
+                                VisualLoop.MaxVisualRepairsPerRequest +
+                                " safe layout fixes per request, no repeats). Stop repairing layout and report what remains."
+                        };
+                    }
+                }
+            }
+
             string rejection = Execution.BeforeWrite(call);
             if (rejection != null) {
                 RuntimeDiagnosticJournal.Event("execution_plan_reject",call.Name,
@@ -286,6 +802,15 @@ namespace OMNIX.Core.Tools
             try
             {
                 preview = adapter.PrepareWrite(call.Name, call.ArgumentsJson);
+                // General preview-diff floor: every write preview carries a
+                // deterministic target (chips + label) even when the adapter
+                // did not refine it from live COM state.
+                if (preview != null && (preview.Citations == null || preview.Citations.Count == 0))
+                {
+                    var derived = WriteTargeting.Derive(adapter.Host.ToString(), call.Name, call.ArgumentsJson);
+                    if (derived.Citations.Count > 0) preview.Citations = derived.Citations;
+                    if (string.IsNullOrEmpty(preview.TargetLabel)) preview.TargetLabel = derived.Label;
+                }
                 RuntimeDiagnosticJournal.Event("write_preview_end", call.Name, "success",
                     RuntimeDiagnosticJournal.ElapsedMs(previewTimer), null, null);
             }
@@ -293,7 +818,7 @@ namespace OMNIX.Core.Tools
             {
                 RuntimeDiagnosticJournal.Event("write_preview_end", call.Name, "error",
                     RuntimeDiagnosticJournal.ElapsedMs(previewTimer), ex.Code, null);
-                return ToolResult.Fail("PREVIEW ERROR [" + ex.Code + "]: " + ex.Message);
+                return NotStarted("PREVIEW ERROR [" + ex.Code + "]: " + ex.Message);
             }
 
             // The active Office document may have changed while PrepareWrite inspected it.
@@ -304,7 +829,7 @@ namespace OMNIX.Core.Tools
             if (WriteConfirmation == null)
             {
                 RuntimeDiagnosticJournal.Event("write_confirmation", call.Name, "handler_unavailable", null, null, null);
-                return ToolResult.Fail("Write confirmation dialog is unavailable; change was NOT applied.");
+                return NotStarted("Write confirmation dialog is unavailable; change was NOT applied.");
             }
 
             bool confirmed;
@@ -336,7 +861,7 @@ namespace OMNIX.Core.Tools
 
             if (!confirmed)
             {
-                return ToolResult.Fail("The user reviewed the preview and CANCELLED the change. Do not retry the same write without asking why.");
+                return CancelledByUser("The user reviewed the preview and CANCELLED the change. Do not retry the same write without asking why.");
             }
 
             EnsureRequestScope(ct);
@@ -354,6 +879,11 @@ namespace OMNIX.Core.Tools
             {
                 Execution.MarkApplying();
                 adapter.ApplyWrite(call.Name, applyArguments);
+                if (visualFixKey != null)
+                {
+                    _visualRepairsUsed++;
+                    _visualFixesTried.Add(visualFixKey);
+                }
                 RuntimeDiagnosticJournal.Event("write_apply_end", call.Name, "success",
                     RuntimeDiagnosticJournal.ElapsedMs(applyTimer), null, null);
             }
@@ -369,6 +899,11 @@ namespace OMNIX.Core.Tools
                     RuntimeDiagnosticJournal.ElapsedMs(applyTimer), ex);
                 throw;
             }
+            // Undo journal (P3), recorded before verification so Stop/scope loss cannot lose it: every applied write is journalled with its
+            // before/after preview, exact target citations and the
+            // before-snapshot captured at preview time, for per-change
+            // accept/reject in the pane. Journal failure never fails the write.
+            var entry = JournalApplied(adapter, call.Name, applyArguments, preview, null, null);
             NotifyOperation(call, "verify");
             Reveal(adapter, new ToolCall { Name = call.Name, ArgumentsJson = applyArguments }, OfficeExecutionStage.Verify);
             await PaceAsync(adapter, ct).ConfigureAwait(true);
@@ -379,9 +914,363 @@ namespace OMNIX.Core.Tools
                     : Localization.Strings.T("S.Tools.Applied");
             var verifier = adapter as Agent.IPlanVerificationHost;
             string verification = verifier != null ? await Execution.AfterWriteAsync(verifier, ct, () => EnsureRequestScope(ct)).ConfigureAwait(true) : "";
-            return ToolResult.Ok("CHANGE APPLIED. " + hint + "\n" + verification, hint);
+            string citationLine = preview.Citations != null && preview.Citations.Count > 0
+                ? "\nExact target: " + string.Join(", ",
+                    preview.Citations.Select(c => c.Format(false)).ToArray()) +
+                  ". Quote this exact citation; do not invent an address."
+                : "";
+            var applied = ToolResult.Ok(
+                "CHANGE APPLIED. " + hint + citationLine + "\n" + verification, hint);
+            applied.Citations = preview.Citations;
+            applied.JournalEntry = entry;
+            return applied;
         }
 
+
+
+        /// <summary>
+        /// build_database: the model supplies a template name or a compact spec;
+        /// deterministic code validates, compiles and executes the whole database
+        /// in visible stages. One preview/confirmation for the entire build, then
+        /// each compiled stage crosses the same plan/postcondition machinery as a
+        /// model-authored write. Spec errors return precise repair hints and no
+        /// write is started, so the model can fix and retry.
+        /// </summary>
+        private async Task<ToolResult> ExecuteDatabaseAsync(ToolCall call, IHostAdapter adapter, CancellationToken ct)
+        {
+            EnsureRequestScope(ct);
+            if (adapter.Host != HostType.Excel)
+                return SpecFailure("build_database works in Excel. In " + adapter.HostDisplayName +
+                    " explain that the database must be built in Excel, or build a document/presentation instead.");
+            if (_specRetryBudget.Exhausted)
+                return SpecFailure(_specRetryBudget.ExhaustedText());
+
+            JObject args;
+            try { args = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(call.ArgumentsJson ?? "{}"); }
+            catch { return SpecFailure("build_database arguments must be one JSON object: {\"template\":\"school\"} or {\"spec\":{...}}."); }
+
+            List<string> errors;
+            DatabaseSpec spec;
+            string template = (string)args["template"];
+            if (!string.IsNullOrWhiteSpace(template))
+            {
+                spec = DatabaseTemplates.Load(template, args, out errors);
+            }
+            else if (args["spec"] is JObject)
+            {
+                errors = new List<string>();
+                spec = DatabaseSpecParser.Parse((JObject)args["spec"], errors);
+            }
+            else
+            {
+                return SpecFailure("build_database needs either {\"template\":\"school|clinic|attendance_payroll|shop\"} " +
+                    "or {\"spec\":{...}}. " + DatabaseTemplates.PromptSection());
+            }
+            if (spec == null)
+            {
+                _specRetryBudget.TryConsume();
+                return SpecFailure("SPEC ERRORS (attempt " + _specRetryBudget.Used + "/" +
+                    SpecRetryBudget.MaxAttempts + "; fix each one and call build_database again):\n- " +
+                    string.Join("\n- ", errors) +
+                    (_specRetryBudget.Exhausted ? "\n" + _specRetryBudget.ExhaustedText() : ""));
+            }
+
+            string suffix = (string)args["sheetSuffix"];
+            if (!string.IsNullOrWhiteSpace(suffix))
+            {
+                if (suffix.Length > 8 || suffix.Any(char.IsControl))
+                    return SpecFailure("sheetSuffix must be at most 8 characters.");
+                foreach (var entity in spec.Entities) entity.Sheet = TruncateSheet(entity.Sheet + suffix);
+                if (spec.Summary != null) spec.Summary.Sheet = TruncateSheet(spec.Summary.Sheet + suffix);
+            }
+
+            CompiledDatabasePlan plan;
+            try { plan = DatabaseCompiler.Compile(spec); }
+            catch (ArgumentException ex) { return SpecFailure("SPEC ERRORS:\n- " + ex.Message); }
+
+            var inspector = adapter as Agent.IPlanTargetInspectionHost;
+            try
+            {
+                Execution.SubmitCompiled(plan.ToPlanSteps(), adapter.Host,
+                    inspector == null ? (Func<string, bool>)null : inspector.CreationTargetExists);
+            }
+            catch (ArgumentException ex)
+            {
+                return SpecFailure(ex.Message);
+            }
+
+            var preview = new WritePreview
+            {
+                ToolName = ToolNames.BuildDatabase,
+                Title = spec.Title,
+                Before = spec.IsPersian
+                    ? "شیت‌های موجود دست‌نخورده می‌مانند."
+                    : "Existing worksheets remain unchanged.",
+                After = DatabaseCompiler.PreviewText(spec, plan),
+                ArgumentsJson = call.ArgumentsJson,
+                Diff = BuildPreviewDiff.Build(spec, plan)
+            };
+
+            EnsureRequestScope(ct);
+            NotifyOperation(call, "preview");
+            if (WriteConfirmation == null)
+                return NotStarted("Write confirmation dialog is unavailable; database was NOT built.");
+            bool confirmed;
+            try { confirmed = await WriteConfirmation(preview).ConfigureAwait(true); }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Database confirmation handler failed", ex);
+                confirmed = false;
+            }
+            EnsureRequestScope(ct);
+            if (!confirmed)
+                return CancelledByUser("The user reviewed the database preview and CANCELLED. Do not retry without asking why.");
+
+            var verifier = adapter as Agent.IPlanVerificationHost;
+            // Staged loop lives in the pure StageRunner so COM failure,
+            // verification failure and Stop at every stage type are
+            // simulated in tests; the seams below are the native parts.
+            ToolCall currentStageCall = null;
+            var runner = new StageRunner
+            {
+                EnsureScope = () => EnsureRequestScope(ct),
+                BeforeWrite = stage =>
+                {
+                    currentStageCall = new ToolCall
+                    {
+                        Name = stage.Tool,
+                        ArgumentsJson = stage.Args.ToString(Newtonsoft.Json.Formatting.None)
+                    };
+                    return Execution.BeforeWrite(currentStageCall);
+                },
+                OnPhase = (stage, phase) =>
+                {
+                    if (phase == "apply")
+                    {
+                        _lastBuiltStageCall = currentStageCall;
+                        try { OperationProgress?.Invoke(stage.Description + StageTarget(currentStageCall), "apply"); } catch { }
+                        Reveal(adapter, currentStageCall, OfficeExecutionStage.Apply);
+                    }
+                    else if (phase == "verify")
+                    {
+                        Reveal(adapter, currentStageCall, OfficeExecutionStage.Verify);
+                    }
+                    else if (phase == "repair")
+                    {
+                        try { OperationProgress?.Invoke(stage.Description + StageTarget(currentStageCall), "verify"); } catch { }
+                    }
+                },
+                Pace = () => PaceAsync(adapter, ct),
+                MarkApplying = () => Execution.MarkApplying(),
+                Apply = stage => adapter.ApplyWrite(stage.Tool, currentStageCall.ArgumentsJson),
+                Verify = verifier == null
+                    ? (Func<CompiledStage, System.Threading.Tasks.Task<string>>)null
+                    : stage => Execution.AfterWriteAsync(verifier, ct, () => EnsureRequestScope(ct))
+            };
+            var run = await runner.RunAsync(plan.Stages).ConfigureAwait(true);
+            int completed = run.Completed;
+            if (run.Outcome == StageRunOutcome.Stopped)
+            {
+                // Exact partial state (verified stages, created-sheet
+                // citations, journal entry) is recorded and surfaced to the
+                // pane before cancellation aborts the request loop; Stop
+                // must not erase what already landed in the workbook.
+                var partial = PartialDatabase(adapter, spec, plan, completed, template, run.Failure);
+                try { ResultObserver?.Invoke(partial); } catch { }
+                throw new OperationCanceledException(partial.ContentForModel, ct);
+            }
+            if (!run.Success)
+                return PartialDatabase(adapter, spec, plan, completed, template, run.Failure);
+
+            // Final self-verification: re-read every native postcondition once more
+            // (values, formulas, headers, table shapes) before reporting success.
+            string finalCheck;
+            try
+            {
+                finalCheck = verifier != null
+                    ? await Execution.VerifyAllAsync(verifier, ct, () => EnsureRequestScope(ct)).ConfigureAwait(true)
+                    : "native verification unavailable";
+            }
+            catch (OperationCanceledException)
+            {
+                var partial = PartialDatabase(adapter, spec, plan, completed, template,
+                    "stopped during final self-verification");
+                try { ResultObserver?.Invoke(partial); } catch { }
+                throw new OperationCanceledException(partial.ContentForModel, ct);
+            }
+            if (verifier != null && !Execution.Complete)
+                return PartialDatabase(adapter, spec, plan, completed, template,
+                    "final self-verification did not pass: " + finalCheck);
+            RecordRecipe(spec, template, true, plan.Stages.Count);
+            // Deterministic citations + formula explanations from the compiled
+            // plan: the model quotes these exact locations, never invents them.
+            var citations = DatabaseCitations.Build(spec, plan);
+            string done = "DATABASE BUILT AND VERIFIED: " + spec.Title + ". Sheets: " +
+                string.Join(", ", plan.Sheets) + ". Stages verified: " + completed + "/" + plan.Stages.Count +
+                ". Formulas, drop-downs, totals and summary are live; sample rows are marked examples the user can delete. " +
+                Execution.Summary() + "\n" +
+                DatabaseCitations.ReportText(citations, spec.IsPersian) +
+                "\nQuote these exact citations in your reply so the user can find each table, total and formula.";
+            var result = ToolResult.Ok(done, spec.IsPersian ? "دیتابیس ساخته و بررسی شد" : "Database built and verified");
+            result.Citations = citations;
+            result.JournalEntry = JournalApplied(adapter, ToolNames.BuildDatabase,
+                call.ArgumentsJson, preview, citations,
+                new JournalSnapshot
+                {
+                    Kind = JournalRevertKind.ExcelNewSheets,
+                    Sheets = plan.Sheets.ToList()
+                });
+            return result;
+        }
+
+        private static string TruncateSheet(string name)
+        {
+            return name.Length <= 31 ? name : name.Substring(0, 31).TrimEnd();
+        }
+
+        private static ToolResult SpecFailure(string message)
+        {
+            return NotStarted(message);
+        }
+
+        // Nothing was applied (preview error, no confirmation handler, or
+        // user cancel): WriteNotStarted so the visual loop never captures
+        // a "failure" layout — or sends an image — for a cancelled write.
+        private static ToolResult NotStarted(string message)
+        {
+            return new ToolResult { Success = false, ContentForModel = message, WriteNotStarted = true };
+        }
+
+        // User cancellation is terminal, not a recoverable not-started
+        // rejection: WriteCancelledByUser stops the gateway's mutation
+        // repair from pressuring the model to retry the cancelled write
+        // (and re-popping the confirmation dialog).
+        private static ToolResult CancelledByUser(string message)
+        {
+            return new ToolResult { Success = false, ContentForModel = message, WriteNotStarted = true, WriteCancelledByUser = true };
+        }
+
+        // Local learning: anonymized structure + outcome only, off the UI thread,
+        // best-effort. Never document values; see docs/LEARNING.md.
+        private static void RecordRecipe(DatabaseSpec spec, string template, bool verified, int stages)
+        {
+            try
+            {
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    try
+                    {
+                        string version = "";
+                        try { version = typeof(ToolExecutor).Assembly.GetName().Version.ToString(3); } catch { }
+                        RecipeStore.OpenDefault().Record(spec, template ?? "", verified, 0, stages, version);
+                    }
+                    catch { }
+                });
+            }
+            catch { }
+        }
+
+        private ToolResult PartialDatabase(IHostAdapter adapter, DatabaseSpec spec, CompiledDatabasePlan plan, int completed, string template, string failure)
+        {
+            RecordRecipe(spec, template, false, plan.Stages.Count);
+            // Cite only sheets whose create stage completed — never claim a
+            // location that does not exist yet.
+            var citations = DatabaseCitations.Build(spec, plan, completed);
+            var result = ToolResult.Fail("DATABASE BUILD INCOMPLETE: " + completed + "/" + plan.Stages.Count +
+                " stages verified before stopping. " + failure +
+                " Sheets already created remain in the workbook; inspect them and repair the existing sheets, do not rebuild duplicates. " +
+                Execution.Summary() +
+                (citations.Count > 0
+                    ? "\nAlready created (exact citations):\n" +
+                      DatabaseCitations.ReportText(citations, spec.IsPersian)
+                    : ""));
+            result.Citations = citations;
+            // Partial builds are journalled too: Reject deletes exactly the
+            // sheets that were created, nothing else.
+            var createdSheets = citations.Select(c => c.Sheet)
+                .Where(sh => !string.IsNullOrEmpty(sh))
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (createdSheets.Count > 0)
+                result.JournalEntry = JournalApplied(adapter, ToolNames.BuildDatabase,
+                    "{}", new WritePreview
+                    {
+                        ToolName = ToolNames.BuildDatabase,
+                        Title = spec.Title,
+                        Before = "Existing worksheets remain unchanged.",
+                        After = "Partial build: sheets created: " + string.Join(", ", createdSheets),
+                        TargetLabel = string.Join(", ", createdSheets)
+                    }, citations,
+                    new JournalSnapshot
+                    {
+                        Kind = JournalRevertKind.ExcelNewSheets,
+                        Sheets = createdSheets
+                    });
+            return result;
+        }
+
+        /// <summary>Append one applied write to the persistent undo journal.
+        /// Metadata-only diagnostics (tool/host/reversible); before-values
+        /// stay in the DPAPI-protected journal file, never in logs.</summary>
+        private static JournalEntry JournalApplied(IHostAdapter adapter, string toolName,
+            string argumentsJson, WritePreview preview,
+            List<CellCitation> citations, JournalSnapshot snapshot)
+        {
+            try
+            {
+                string capabilityId = null;
+                if (toolName == ToolNames.ExecuteOfficeCapability)
+                {
+                    try { capabilityId = (string)OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(argumentsJson ?? "{}")["capability"]; }
+                    catch { }
+                }
+                var entry = new JournalEntry
+                {
+                    Host = adapter != null ? adapter.Host.ToString() : "",
+                    ToolName = toolName,
+                    CapabilityId = capabilityId,
+                    Title = preview != null ? preview.Title : toolName,
+                    TargetLabel = preview != null ? preview.TargetLabel : null,
+                    Before = preview != null ? preview.Before : null,
+                    After = preview != null ? preview.After : null,
+                    Citations = citations ?? (preview != null ? preview.Citations : null),
+                    Snapshot = snapshot ?? (preview != null ? preview.JournalSnapshot : null),
+                    State = JournalState.PendingReview
+                };
+                if (string.IsNullOrEmpty(entry.TargetLabel) &&
+                    entry.Citations != null && entry.Citations.Count > 0)
+                    entry.TargetLabel = entry.Citations[0].Format(false);
+                ChangeJournalStore.Prepare(entry);
+                bool persisted = ChangeJournalStore.Default.Append(entry);
+                RuntimeDiagnosticJournal.Event("change_journal", toolName,
+                    persisted ? "journalled" : "journal_failed", null, null,
+                    "host=" + entry.Host + ";reversible=" + entry.Reversible);
+                return entry;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("journal", "Change journal append failed", ex);
+                return null;
+            }
+        }
+
+        private static string StageTarget(ToolCall stageCall)
+        {
+            string target = TargetDetail(stageCall);
+            return target.Length > 0 ? " · " + target : "";
+        }
+
+        private static List<string> ArgumentKeys(string argumentsJson)
+        {
+            var keys = new List<string>();
+            try
+            {
+                var obj = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(argumentsJson ?? "{}");
+                foreach (var property in obj.Properties()) keys.Add(property.Name);
+            }
+            catch { }
+            return keys;
+        }
 
         private static string CapabilityDetail(ToolCall call)
         {

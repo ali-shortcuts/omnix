@@ -1,0 +1,32 @@
+# Deterministic database-engine tests (pure logic, no Office required).
+# The Windows build/package remains in build.yml; real Office behaviour
+# still requires the real-machine gates (issue #53).
+name: database-tests
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  database-tests:
+    name: Database engine tests (ubuntu, net8)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout exact source commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Localization gate (fa/en parity, no hard-coded UI strings)
+        run: python3 build/check-localization.py
+      - name: Run database engine tests
+        run: dotnet run --project tests/OMNIX.DatabaseTests/OMNIX.DatabaseTests.csproj -c Release

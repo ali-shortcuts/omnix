@@ -49,7 +49,7 @@ namespace OMNIX.Core.Agent
         public string Submit(string json, HostType host, Func<string,bool> targetExists)
         {
             if (json == null || json.Length > 60000) throw new ArgumentException("Plan exceeds 60,000 characters.");
-            var plan = JObject.Parse(json);
+            var plan = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(json);
             var steps = plan["steps"] as JArray;
             bool append = (bool?)plan["append"] == true;
             if (append)
@@ -107,6 +107,57 @@ namespace OMNIX.Core.Agent
             return "Plan accepted. Execute the next pending step exactly; a native check follows each write. " + Summary();
         }
 
+        public bool HasStartedOrApplied { get { return _started.Count > 0 || _applied.Count > 0; } }
+        public bool HasPlan { get { return _plan != null; } }
+
+        /// <summary>
+        /// Registers a deterministically compiled plan (database engine). Same tool,
+        /// postcondition, destination and collision validation as a model-submitted
+        /// plan; only the step bound differs because code, not the model, authored
+        /// every step. RequestCoverage is not re-applied: the compiler is the coverage.
+        /// </summary>
+        public string SubmitCompiled(JArray steps, HostType host, Func<string,bool> targetExists)
+        {
+            if (HasStartedOrApplied)
+                throw new ArgumentException("A previous plan already started executing; finish or verify it before a compiled build.");
+            // Bound mirrors DatabaseCompiler.MaxCompiledStages. It was 80,
+            // which silently rejected 5 of the 10 shipped Afghan templates
+            // (83-113 base stages) before any write started.
+            if (steps == null || steps.Count < 1 || steps.Count > 160)
+                throw new ArgumentException("Compiled plan requires 1-160 steps.");
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var token in steps)
+            {
+                var step = token as JObject;
+                if (step == null) throw new ArgumentException("Each compiled step must be an object.");
+                string id = (string)step["id"], tool = (string)step["tool"];
+                if (string.IsNullOrWhiteSpace(id) || id.Length > 40 || !ids.Add(id))
+                    throw new ArgumentException("Compiled step IDs must be unique and at most 40 characters.");
+                if (!ToolNames.IsWriteTool(tool) || tool == ToolNames.BuildDatabase || !(step["args"] is JObject))
+                    throw new ArgumentException("Compiled step requires a real write tool and args object.");
+                var checks = step["checks"] as JArray;
+                if (checks == null || checks.Count < 1 || checks.Count > 12)
+                    throw new ArgumentException("Each compiled step requires 1-12 native postconditions.");
+                foreach (var c in checks) ValidateCheck(c as JObject, host);
+                if (tool == ToolNames.CreateDataTable && host == HostType.Excel)
+                {
+                    var table = ExcelTableBuilder.ValidatePlan(step["args"].ToString(Formatting.None));
+                    string destination = (string)table["sheet"];
+                    if (!destinations.Add(destination))
+                        throw new ArgumentException("Two creation steps target the same worksheet: " + destination);
+                    if (targetExists != null && targetExists(destination))
+                        throw new ArgumentException("Creation destination already exists: " + destination +
+                            ". Existing data was not overwritten. Call build_database again with a different title or sheetSuffix.");
+                }
+            }
+            _plan = new JObject { ["steps"] = steps.DeepClone() };
+            _host = host.ToString();
+            _started.Clear(); _applied.Clear(); _passed.Clear(); _attempts.Clear();
+            Checkpoint();
+            return "Compiled plan accepted (" + steps.Count + " stages). " + Summary();
+        }
+
         public static void ValidateCheck(JObject c, HostType host)
         {
             if (c == null) throw new ArgumentException("Postcondition must be an object.");
@@ -145,8 +196,31 @@ namespace OMNIX.Core.Agent
                         throw new ArgumentException("Table keys require a valid keyColumn, exact rows and unique nonempty text IDs in row order.");
                 }
             }
-            if (kind == "format" && !new[]{"bold","italic","wrapText","fontSize","numberFormat","horizontalAlignment"}.Any(k => c[k] != null))
-                throw new ArgumentException("Format checks require at least one explicit formatting property.");
+            if (kind == "format")
+            {
+                if (!new[]{"bold","italic","wrapText","fontSize","numberFormat","horizontalAlignment","verticalAlignment"}.Any(k => c[k] != null))
+                    throw new ArgumentException("Format checks require at least one explicit formatting property.");
+                // Typed values only: a mistyped alignment previously fell
+                // through to "general" in the native check and could pass
+                // against the wrong formatting.
+                foreach (string flag in new[]{"bold","italic","wrapText"})
+                    if (c[flag] != null && c[flag].Type != JTokenType.Boolean)
+                        throw new ArgumentException(flag + " format check must be boolean.");
+                if (c["fontSize"] != null && (c["fontSize"].Type != JTokenType.Integer && c["fontSize"].Type != JTokenType.Float))
+                    throw new ArgumentException("fontSize format check must be a number.");
+                if (c["numberFormat"] != null && (c["numberFormat"].Type != JTokenType.String || ((string)c["numberFormat"]).Length > 80))
+                    throw new ArgumentException("numberFormat format check must be short text.");
+                if (c["horizontalAlignment"] != null &&
+                    !new[]{"general","left","center","right"}.Contains((string)c["horizontalAlignment"]))
+                    throw new ArgumentException("horizontalAlignment must be general, left, center or right.");
+                if (c["verticalAlignment"] != null &&
+                    !new[]{"top","center","bottom"}.Contains((string)c["verticalAlignment"]))
+                    throw new ArgumentException("verticalAlignment must be top, center or bottom.");
+            }
+            if (kind == "shape_bounds" &&
+                (c["slide"] == null || c["slide"].Type != JTokenType.Integer || (int)c["slide"] < 1 ||
+                 c["shape"] == null || c["shape"].Type != JTokenType.Integer || (int)c["shape"] < 1))
+                throw new ArgumentException("Shape bounds require exact positive slide and shape indices.");
             if(kind=="paragraph_style")
             {
                 if(c["styleId"]!=null)
@@ -201,7 +275,7 @@ namespace OMNIX.Core.Agent
             var step = Steps.FirstOrDefault(s => !_passed.Contains((string)s["id"]));
             if (step == null) return "Plan already completed. Do not repeat writes.";
             JObject args;
-            try { args = JObject.Parse(call.ArgumentsJson ?? "{}"); } catch { return "Invalid write arguments."; }
+            try { args = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(call.ArgumentsJson ?? "{}"); } catch { return "Invalid write arguments."; }
             if ((string)step["tool"] != call.Name || !JToken.DeepEquals(step["args"],args))
                 return "Write differs from the next pending plan step. Inspect the current state, then revise the pending operation if needed. " + Summary();
             string id = (string)step["id"];
@@ -210,7 +284,9 @@ namespace OMNIX.Core.Agent
             // Replaying an additive write after successful apply but failed verification duplicates content.
             if ((_applied.Contains(id) || _started.Contains(id)) && IsAdditive(call))
                 return "This additive operation may already have applied. Inspect the existing target; revise the pending step to an idempotent repair while retaining its checks. Do not replay creation.";
-            _attempts[id] = attempts + 1;
+            // Attempts are counted in MarkApplying, not here: BeforeWrite
+            // also runs before preview/confirmation, so counting here let
+            // three user cancels (nothing applied) exhaust the step.
             return null;
         }
 
@@ -222,7 +298,7 @@ namespace OMNIX.Core.Agent
             {
                 try
                 {
-                    string id = (string)JObject.Parse(call.ArgumentsJson ?? "{}")["capability"];
+                    string id = (string)OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(call.ArgumentsJson ?? "{}")["capability"];
                     if (new[]{"sheet.heading","shape.text","shape.format","table.cell_text","table.cell_shading","table.cell_alignment","paragraph.write"}.Contains(id)) return false;
                 }
                 catch { }
@@ -235,7 +311,13 @@ namespace OMNIX.Core.Agent
         {
             if (!Required || _plan == null) return;
             var step = Steps.FirstOrDefault(s => !_passed.Contains((string)s["id"]));
-            if (step != null) { _started.Add((string)step["id"]); Checkpoint(); }
+            if (step != null)
+            {
+                string id = (string)step["id"];
+                int attempts; _attempts.TryGetValue(id, out attempts);
+                _attempts[id] = attempts + 1;
+                _started.Add(id); Checkpoint();
+            }
         }
 
         public bool TryResume(string request, HostType host, IPlanVerificationHost verifier, bool revalidate = true)
@@ -247,7 +329,7 @@ namespace OMNIX.Core.Agent
             try
             {
                 SaveCheckpoint = null;
-                var saved = JObject.Parse(PreviousCheckpoint);
+                var saved = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(PreviousCheckpoint);
                 if ((int?)saved["version"] != 2 || (string)saved["host"] != host.ToString()) return false;
                 string original = (string)saved["request"];
                 var candidate = saved["plan"] as JObject;
@@ -332,8 +414,10 @@ namespace OMNIX.Core.Agent
             var failures = new List<string>();
             foreach (var token in (JArray)step["checks"])
             {
-                // Only wait between native operations; never move Office COM to worker threads.
-                if (host is IVisibleOfficeExecutionHost) await Task.Delay(1, ct).ConfigureAwait(true);
+                // Yield between native operations so UI can paint/Stop; never move
+                // Office COM to worker threads. Task.Yield, not Delay(1): Windows
+                // timer granularity makes Delay(1) cost ~15ms per check.
+                if (host is IVisibleOfficeExecutionHost) await Task.Yield();
                 ct.ThrowIfCancellationRequested();
                 validateScope?.Invoke();
                 ct.ThrowIfCancellationRequested();
@@ -391,7 +475,11 @@ namespace OMNIX.Core.Agent
         {
             return "EXECUTION CONTRACT: " + Summary() + "\nOriginal user request: " + OriginalRequest +
                 (_plan==null ? "" : "\nActive immutable acceptance plan: " + _plan.ToString(Formatting.None)) +
-                (string.IsNullOrEmpty(PreviousCheckpoint)?"":"\nPrevious task checkpoint (context only; re-inspect before resuming): " + PreviousCheckpoint) +
+                // Context only (resume reads PreviousCheckpoint directly):
+                // cap it so a large checkpoint cannot blow the prompt.
+                (string.IsNullOrEmpty(PreviousCheckpoint)?"":"\nPrevious task checkpoint (context only; re-inspect before resuming): " +
+                    (PreviousCheckpoint.Length <= 12000 ? PreviousCheckpoint
+                        : PreviousCheckpoint.Substring(0, 12000) + "…[checkpoint truncated in prompt]")) +
                 "\n" + NextAction();
         }
         public string NextAction()

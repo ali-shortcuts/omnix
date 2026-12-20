@@ -1,0 +1,809 @@
+# OMNIX real-Windows installer smoke test (GitHub-hosted, Office-less).
+#
+# What this proves, when green, for one exact source commit:
+#   * OMNIX.sln builds on real Windows (windows-2022, .NET Framework 4.8,
+#     VSTO/MSBuild) and the Lite + Offline Inno Setup installers compile
+#     with a complete, non-hollow payload.
+#   * Phase A (no Office on the runner): the Lite installer refuses cleanly
+#     at the Office-host check, writes no payload, creates no add-in
+#     registry keys / uninstall entry / scheduled task, and preserves a
+#     pre-existing install marker.
+#   * Phase B (SIMULATED Office hosts): stub EXCEL.EXE / WINWORD.EXE /
+#     POWERPNT.EXE files are planted where the installer and the
+#     registration-maintenance script look for real Office. The silent
+#     install then exercises file copy, Microsoft VSTOInstaller deployment
+#     (with the development publisher certificate pre-trusted by THIS TEST
+#     HARNESS, the documented prerequisite for silent VSTO deployment),
+#     canonical HKCU add-in registration for all three hosts, the
+#     registration-maintenance audit, the per-user maintenance task, and
+#     silent uninstall with clean-removal assertions.
+#
+# What this does NOT prove (see docs/LIVE-TEST-PLAN.md):
+#   * Real Excel/Word/PowerPoint loading OMNIX, Ribbon/task-pane rendering,
+#     COM automation, database building in Office, provider round trips,
+#     SmartScreen/Defender consumer behaviour, or the interactive VSTO
+#     trust-prompt flow. The stubs are never executed and are not Office.
+#   * Because the hosts are simulated, the installer's own post-install
+#     COM verification is EXPECTED to fail: setup exit code 10 with
+#     post-install-verify exit 21 in install-debug.log. Any other result
+#     fails this workflow so the change is reviewed deliberately.
+#
+# Silent uninstall: installer.iss asks about deleting settings with
+#   SuppressibleMsgBox(..., MB_YESNO, IDNO), so /SUPPRESSMSGBOXES keeps
+#   settings and never hangs. The uninstall step stays time-bounded so
+#   any regression to a non-suppressible prompt fails loudly.
+#
+# windows-2022 is pinned deliberately, matching build.yml: it is the image
+# whose Visual Studio includes the VSTO Office tools. windows-latest has
+# moved to a newer Server/VS image where that component is reportedly
+# absent (actions/runner-images issue #13986); ensure-vsto-sdk.ps1 remains
+# as the fallback installer either way.
+name: windows-smoke
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'installer/**'
+      - 'build/**'
+      - 'src/**/*.csproj'
+      - '.github/workflows/windows-smoke.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'installer/**'
+      - 'build/**'
+      - 'src/**/*.csproj'
+      - '.github/workflows/windows-smoke.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SOLUTION: OMNIX.sln
+  CONFIGURATION: Release
+  SMOKE_VERSION: 0.0.0-smoke
+  # AppId from installer/installer.iss; Inno writes <AppId>_is1 uninstall keys.
+  OMNIX_APP_ID: '{D5F28A04-617E-4C29-8F5D-A014E8C6B537}'
+
+jobs:
+  windows-smoke:
+    name: Build + installer lifecycle smoke (windows-2022, no Office)
+    runs-on: windows-2022
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout exact source commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+
+      - name: Resolve exact tested source commit and smoke paths
+        id: source
+        shell: pwsh
+        run: |
+          $source = (git rev-parse HEAD).Trim().ToLowerInvariant()
+          if ($source -notmatch '^[0-9a-f]{40}$') { throw "Could not resolve exact tested source commit." }
+          "sha=$source" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
+          $smokeRoot = Join-Path $env:RUNNER_TEMP 'omnix-smoke'
+          New-Item -ItemType Directory -Force -Path $smokeRoot, 'build\artifact\smoke' | Out-Null
+          "OMNIX_SMOKE_ROOT=$smokeRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          "OMNIX_SMOKE_INSTALL_DIR=$(Join-Path $smokeRoot 'install')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          Write-Host "OMNIX windows-smoke source commit: $source"
+
+      - name: Report runner environment and assert Office-less baseline
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $os = Get-CimInstance Win32_OperatingSystem
+          $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = New-Object System.Security.Principal.WindowsPrincipal($identity)
+          $isAdmin = $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+          $uac = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction SilentlyContinue).EnableLUA
+
+          $hostExes = @('EXCEL.EXE','WINWORD.EXE','POWERPNT.EXE')
+          $foundHosts = @()
+          foreach ($exe in $hostExes) {
+            foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+              if (-not $root) { continue }
+              foreach ($rel in @("Microsoft Office\root\Office16\$exe", "Microsoft Office\Office16\$exe", "Microsoft Office\Office15\$exe")) {
+                $candidate = Join-Path $root $rel
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) { $foundHosts += $candidate }
+              }
+            }
+            foreach ($hive in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths')) {
+              $appPath = (Get-ItemProperty -LiteralPath (Join-Path $hive $exe) -ErrorAction SilentlyContinue).'(default)'
+              if ($appPath -and (Test-Path -LiteralPath $appPath.Trim('"') -PathType Leaf)) { $foundHosts += $appPath }
+            }
+          }
+
+          $vstoVersions = @()
+          foreach ($view in @('HKLM:\SOFTWARE\Microsoft\VSTO Runtime Setup', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\VSTO Runtime Setup')) {
+            foreach ($keyName in @('v4R','v4')) {
+              $ver = (Get-ItemProperty -LiteralPath (Join-Path $view $keyName) -ErrorAction SilentlyContinue).Version
+              if ($ver) { $vstoVersions += "$view\$keyName=$ver" }
+            }
+          }
+          $net48Release = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' -ErrorAction SilentlyContinue).Release
+
+          $report = [ordered]@{
+            ReportType = 'OMNIX_WINDOWS_SMOKE_ENVIRONMENT'
+            SourceCommit = '${{ steps.source.outputs.sha }}'
+            OsCaption = $os.Caption
+            OsVersion = $os.Version
+            OsBuild = $os.BuildNumber
+            User = $identity.Name
+            IsAdministrator = [bool]$isAdmin
+            UacEnableLua = $uac
+            OfficeHostFilesFound = @($foundHosts | Sort-Object -Unique)
+            VstoRuntimeRegistrations = $vstoVersions
+            DotNetFrameworkRelease = $net48Release
+            FreeDiskGB = [math]::Round((Get-PSDrive C).Free / 1GB, 2)
+          }
+          $report | ConvertTo-Json -Depth 5 | Set-Content 'build\artifact\smoke\environment.json' -Encoding UTF8
+          $report | ConvertTo-Json -Depth 5 | Write-Host
+
+          if (@($foundHosts).Count -gt 0) {
+            throw "This smoke workflow assumes an Office-less GitHub-hosted runner, but Office host files were found: $($foundHosts -join '; '). Use real-office-interactive.yml on a licensed interactive Office machine instead, and update docs/LIVE-TEST-PLAN.md."
+          }
+          if (-not $net48Release -or [int]$net48Release -lt 528040) {
+            throw ".NET Framework 4.8+ was not detected on the runner (Release=$net48Release); the installer prerequisite check would refuse for a reason unrelated to Office detection."
+          }
+          Write-Host 'Office-less baseline confirmed. VSTO runtime registrations above decide whether prerequisite acquisition is exercised in Phase B.'
+
+      - name: Temporarily exclude workspace from Defender during VSTO compilation
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE" -ErrorAction Stop
+            Write-Host "Temporary build exclusion added. It is removed before the installer phases."
+          } catch {
+            Write-Host "Could not add temporary Defender exclusion (non-fatal): $_"
+          }
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+        with:
+          vs-prerelease: false
+
+      - name: Ensure VSTO SDK is present
+        shell: pwsh
+        run: ./build/ensure-vsto-sdk.ps1
+
+      - name: Create non-exportable DEVELOPMENT manifest-signing certificate
+        id: cert
+        shell: pwsh
+        run: |
+          ./build/create-signing-cert.ps1
+          if (Test-Path build/cert/OMNIX.pfx) { throw "Private signing key file must never exist in CI payload." }
+          $thumb = (Get-Content build/cert/thumbprint.txt -Raw).Trim()
+          if (-not $thumb) { throw "Development certificate thumbprint is empty." }
+          "thumbprint=$thumb" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
+          Write-Host "Development manifest signer ready. Private key remains in CurrentUser certificate store."
+
+      - name: NuGet restore
+        shell: pwsh
+        run: |
+          if (-not (Test-Path build/nuget.exe)) {
+            $ProgressPreference = 'SilentlyContinue'
+            Invoke-WebRequest 'https://dist.nuget.org/win-x86-commandline/latest/nuget.exe' -OutFile build/nuget.exe
+          }
+          ./build/nuget.exe restore $env:SOLUTION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build solution with signed VSTO manifests
+        shell: pwsh
+        run: ./build/build-with-fallbacks.ps1 ${{ steps.cert.outputs.thumbprint }}
+
+      - name: Stage installer payload and enforce complete Office payload
+        shell: pwsh
+        run: ./build/package.ps1
+
+      - name: Verify staged payload before installer compilation
+        shell: pwsh
+        run: |
+          $required = @(
+            'OMNIX.Excel.dll','OMNIX.Excel.dll.manifest','OMNIX.Excel.vsto',
+            'OMNIX.Word.dll','OMNIX.Word.dll.manifest','OMNIX.Word.vsto',
+            'OMNIX.PowerPoint.dll','OMNIX.PowerPoint.dll.manifest','OMNIX.PowerPoint.vsto',
+            'OMNIX.Core.dll','OMNIX-build-identity.json','OMNIX.cer',
+            'post-install-verify.ps1','install-vsto-trust.ps1',
+            'office-registration-maintenance.ps1','install-maintenance-task.ps1'
+          )
+          foreach ($name in $required) {
+            $path = Join-Path 'installer\payload' $name
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "HOLLOW_INSTALLER_GUARD: $name is missing before Inno Setup compilation." }
+            if ((Get-Item -LiteralPath $path).Length -le 0) { throw "HOLLOW_INSTALLER_GUARD: $name is empty before Inno Setup compilation." }
+          }
+          if (Get-ChildItem 'installer\payload' -Filter '*.pfx' -File -ErrorAction SilentlyContinue) {
+            throw "Private key detected in installer payload."
+          }
+          $identity = Get-Content 'installer\payload\OMNIX-build-identity.json' -Raw | ConvertFrom-Json
+          if ([string]$identity.SourceCommit -ne '${{ steps.source.outputs.sha }}') {
+            throw "Payload build identity source $($identity.SourceCommit) does not match tested commit ${{ steps.source.outputs.sha }}."
+          }
+          Write-Host "Complete OMNIX payload verified for source $($identity.SourceCommit)."
+
+      # Same official Microsoft redistributable handling as build.yml: bundled
+      # only into Offline; Lite downloads it at install time only if the
+      # runtime is missing, pinned to this SHA-256.
+      - name: Fetch official Microsoft VSTO Runtime redistributable (Offline bundle + Lite hash pin)
+        id: vsto
+        shell: pwsh
+        run: |
+          $dest = "installer\payload\vstor_redist.exe"
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest `
+            -Uri "https://download.microsoft.com/download/8/6/4/8641e164-7796-4b34-81c7-30d24a5bd533/vstor_redist.exe" `
+            -OutFile $dest `
+            -UseBasicParsing `
+            -TimeoutSec 180
+          $size = (Get-Item $dest).Length
+          if ($size -lt 10000000) { throw "vstor_redist.exe is unexpectedly small ($size bytes)." }
+          $signature = Get-AuthenticodeSignature -LiteralPath $dest
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+            throw 'Microsoft VSTO Runtime signature could not be verified.'
+          }
+          $sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $dest).Hash.ToLowerInvariant()
+          "sha256=$sha256" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
+          Write-Host "Microsoft VSTO Runtime: $size bytes; verified Microsoft signature; SHA256 $sha256"
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Compile Lite + Offline installers
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found." }
+          $ver = $env:SMOKE_VERSION
+          $vstoSha256 = '${{ steps.vsto.outputs.sha256 }}'
+          if ($vstoSha256 -notmatch '^[0-9a-f]{64}$') { throw "VSTO SHA-256 pin is missing or malformed." }
+
+          $variants = @(
+            @{ Name = 'Lite';    Defines = @("/DMyAppVersion=$ver", "/DVstoSha256=$vstoSha256"); Log = 'build\artifact\smoke\inno-compile-lite.log' },
+            @{ Name = 'Offline'; Defines = @("/DMyAppVersion=$ver", '/DOfflineBundle');         Log = 'build\artifact\smoke\inno-compile-offline.log' }
+          )
+          foreach ($variant in $variants) {
+            $defines = $variant.Defines
+            $compilerOutput = & $iscc @defines "installer/installer.iss" 2>&1
+            $compileExit = $LASTEXITCODE
+            $compilerOutput | Tee-Object -FilePath $variant.Log | Write-Host
+            if ($compileExit -ne 0) { exit $compileExit }
+
+            $exePath = "installer\Output\OMNIX-Setup-$ver-$($variant.Name).exe"
+            if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) { throw "$($variant.Name) installer output missing: $exePath" }
+            $exe = Get-Item -LiteralPath $exePath
+            if ($exe.Length -lt 512KB) { throw "$($variant.Name) installer unexpectedly small ($($exe.Length) bytes)." }
+            $compileText = Get-Content $variant.Log -Raw
+            foreach ($requiredFile in @('OMNIX.Excel.dll','OMNIX.Word.dll','OMNIX.PowerPoint.dll','OMNIX.Core.dll')) {
+              if ($compileText -notmatch [Regex]::Escape($requiredFile)) { throw "HOLLOW_INSTALLER_GUARD: $($variant.Name) Inno compile log does not contain $requiredFile." }
+            }
+            if ($variant.Name -eq 'Lite' -and $compileText -match 'vstor_redist\.exe') {
+              throw "SIZE_GUARD: Lite compile log references vstor_redist.exe; the redistributable leaked into the Lite installer."
+            }
+            if ($variant.Name -eq 'Offline' -and $compileText -notmatch 'vstor_redist\.exe') {
+              throw "HOLLOW_INSTALLER_GUARD: Offline compile log does not contain vstor_redist.exe."
+            }
+            Write-Host "$($variant.Name) installer compiled: $($exe.Name) ($($exe.Length) bytes, SHA256 $((Get-FileHash -Algorithm SHA256 -LiteralPath $exe.FullName).Hash.ToLowerInvariant()))"
+          }
+
+      - name: Remove temporary Defender exclusion before installer phases
+        shell: pwsh
+        run: |
+          try {
+            Remove-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE" -ErrorAction Stop
+            Write-Host "Temporary Defender build exclusion removed; installer phases run without it."
+          } catch {
+            Write-Host "Could not remove exclusion (it may never have been added): $_"
+          }
+
+      # Phase A: real Office-less behaviour. The installer must refuse at
+      # PrepareToInstall, before any VSTO download and before touching an
+      # existing installation.
+      - name: 'Phase A: Lite installer refuses cleanly without Office'
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Get-Item "installer\Output\OMNIX-Setup-$env:SMOKE_VERSION-Lite.exe"
+          $probeDir = Join-Path $env:OMNIX_SMOKE_ROOT 'phase-a-probe'
+          New-Item -ItemType Directory -Force -Path $probeDir | Out-Null
+          $marker = Join-Path $probeDir 'existing-install-marker.txt'
+          $markerText = [Guid]::NewGuid().ToString('N')
+          Set-Content -LiteralPath $marker -Value $markerText -NoNewline
+          $log = Join-Path $env:OMNIX_SMOKE_ROOT 'phase-a-install.log'
+
+          $p = Start-Process -FilePath $exe.FullName `
+            -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',"/LOG=$log","/DIR=$probeDir" `
+            -Wait -PassThru
+          Write-Host "Phase A installer exit code: $($p.ExitCode)"
+          if ($p.ExitCode -eq 0) {
+            throw 'Phase A: installer reported success on an Office-less runner. Either Office appeared on the image or the host check regressed; investigate before trusting this smoke test.'
+          }
+          $text = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
+          if ($text -notmatch 'No supported desktop Excel, Word or PowerPoint installation was detected') {
+            Write-Host $text
+            throw "Phase A: installer failed, but not with the expected Office-host refusal. See phase-a-install.log in the smoke artifact."
+          }
+          if (-not (Test-Path -LiteralPath $marker) -or (Get-Content -LiteralPath $marker -Raw) -ne $markerText) {
+            throw 'Phase A: preflight refusal damaged the existing-install marker.'
+          }
+          if (Test-Path (Join-Path $probeDir 'OMNIX.Core.dll')) {
+            throw 'Phase A: preflight refusal unexpectedly installed Office payload.'
+          }
+          foreach ($hostName in @('Excel','Word','PowerPoint')) {
+            foreach ($key in @(
+              "HKCU:\Software\Microsoft\Office\$hostName\Addins\OMNIX",
+              "HKCU:\Software\Microsoft\Office\16.0\$hostName\Addins\OMNIX",
+              "HKCU:\Software\Microsoft\Office\15.0\$hostName\Addins\OMNIX"
+            )) {
+              if (Test-Path -LiteralPath $key) { throw "Phase A: unexpected add-in registry key created: $key" }
+            }
+          }
+          $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\${env:OMNIX_APP_ID}_is1"
+          if (Test-Path -LiteralPath $uninstallKey) { throw "Phase A: unexpected uninstall entry created: $uninstallKey" }
+          if (Get-ScheduledTask -TaskName 'OMNIX Office Registration Maintenance' -ErrorAction SilentlyContinue) {
+            throw 'Phase A: unexpected OMNIX maintenance scheduled task created.'
+          }
+          Copy-Item -LiteralPath $log -Destination 'build\artifact\smoke\phase-a-install.log' -Force
+          Write-Host 'Phase A PASS: clean Office-less refusal; marker preserved; no payload, registry keys, uninstall entry or scheduled task.'
+
+      # Phase B preparation. Silent VSTO deployment cannot show a trust
+      # prompt: Microsoft documents that if a trust prompt is required, the
+      # customization is not installed. Pre-trusting the DEVELOPMENT
+      # publisher certificate is therefore the documented prerequisite for
+      # exercising the silent path, equivalent to an enterprise pre-trust
+      # or a user who already accepted the prompt. The OMNIX installer
+      # itself must never do this (contract-gates.ps1 forbids addstore);
+      # only this ephemeral test harness does, and cleanup removes it.
+      # This phase does not prove the interactive trust-prompt flow.
+      - name: 'Phase B prep: pre-trust development publisher certificate (test harness only)'
+        # Import-Certificate into CurrentUser\Root raises the interactive
+        # Windows certificate-install security dialog, which hangs a
+        # non-interactive runner until the job timeout (observed: two
+        # runs stuck ~59 minutes in this step). The X509Store API adds
+        # the certificate without any UI. The step timeout bounds any
+        # future hang to minutes instead of the 60-minute job limit.
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cer = (Resolve-Path 'build\cert\OMNIX.cer').Path
+          $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($cer)
+          # LocalMachine TrustedPublisher+Root (admin runner, no dialog) plus
+          # CurrentUser TrustedPublisher: ClickOnce/VSTO silent trust checks
+          # the publisher store in the deploying user's context, and adding
+          # to CurrentUser TrustedPublisher shows no dialog (unlike
+          # CurrentUser Root, which must never be touched here).
+          $cuStore = New-Object System.Security.Cryptography.X509Certificates.X509Store('TrustedPublisher', 'CurrentUser')
+          try { $cuStore.Open('ReadWrite'); $cuStore.Add($cert) } finally { $cuStore.Close() }
+          $cuPresent = Get-ChildItem 'Cert:\CurrentUser\TrustedPublisher' | Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' }
+          if (-not $cuPresent) { throw 'Development certificate was not imported into CurrentUser\TrustedPublisher.' }
+          Write-Host 'Development publisher certificate pre-trusted in CurrentUser\TrustedPublisher by the smoke harness (ephemeral runner only).'
+          foreach ($storeName in @('TrustedPublisher','Root')) {
+            $store = New-Object System.Security.Cryptography.X509Certificates.X509Store($storeName, 'LocalMachine')
+            try {
+              $store.Open('ReadWrite')
+              $store.Add($cert)
+            } finally { $store.Close() }
+            $present = Get-ChildItem "Cert:\LocalMachine\$storeName" | Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' }
+            if (-not $present) { throw "Development certificate was not imported into LocalMachine\$storeName." }
+            Write-Host "Development publisher certificate pre-trusted in LocalMachine\$storeName by the smoke harness (ephemeral runner only)."
+          }
+
+      # If the runner image has no VSTO Runtime, the Lite installer would
+      # download it in PrepareToInstall and abort for a restart (exit 3010
+      # -> RuntimeDecision restart path) before any lifecycle assertion,
+      # which proves nothing about deployment/registration. Pre-install
+      # the already signature-verified redistributable as a harness
+      # prerequisite (same category as the cert pre-trust above); the
+      # Lite download-on-demand path itself remains unexercised here.
+      - name: 'Phase B prep: ensure Microsoft VSTO Runtime present (test harness only)'
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Test-VstoRuntime {
+            foreach ($view in @('HKLM:\SOFTWARE\Microsoft\VSTO Runtime Setup', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\VSTO Runtime Setup')) {
+              foreach ($keyName in @('v4R','v4')) {
+                $ver = (Get-ItemProperty -LiteralPath (Join-Path $view $keyName) -ErrorAction SilentlyContinue).Version
+                if ($ver -and $ver -match '^10\.') { return $true }
+              }
+            }
+            return $false
+          }
+          if (Test-VstoRuntime) {
+            Write-Host 'VSTO Runtime already present on runner; harness pre-install not needed.'
+          } else {
+            $redist = (Resolve-Path 'installer\payload\vstor_redist.exe').Path
+            Write-Host '::warning::VSTO Runtime absent on runner; harness pre-installing the verified Microsoft redistributable so Phase B exercises deployment/registration, not the restart-abort path.'
+            $proc = Start-Process -FilePath $redist -ArgumentList '/q','/norestart' -PassThru
+            $null = $proc.Handle
+            $proc.WaitForExit()
+            Write-Host "vstor_redist.exe exit code: $($proc.ExitCode) (0 or 3010 acceptable in harness prep)"
+            if ($proc.ExitCode -notin @(0, 3010)) { throw "Harness VSTO Runtime pre-install failed with exit $($proc.ExitCode)." }
+            if (-not (Test-VstoRuntime)) { throw 'VSTO Runtime registry still absent after harness pre-install; Phase B would abort in PrepareToInstall.' }
+            Write-Host 'VSTO Runtime present after harness pre-install.'
+          }
+
+      # Simulated hosts: detection in installer.iss and
+      # office-registration-maintenance.ps1 is executable-file based.
+      # Planting stub files exercises that detection/registration logic
+      # without Office. The stubs are copies of a harmless signed Windows
+      # binary, are never executed by this workflow, and prove nothing
+      # about real Office loading OMNIX.
+      - name: 'Phase B prep: plant simulated Office host stubs (NOT real Office)'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $officeDir = Join-Path $env:ProgramFiles 'Microsoft Office\root\Office16'
+          if (Test-Path -LiteralPath $officeDir) {
+            $existing = @(Get-ChildItem -LiteralPath $officeDir -File -ErrorAction SilentlyContinue)
+            if ($existing.Count -gt 0) {
+              throw "Refusing to plant simulated hosts: $officeDir already contains files ($($existing.Name -join ', ')). This runner may have real Office; use real-office-interactive.yml instead."
+            }
+          }
+          New-Item -ItemType Directory -Force -Path $officeDir | Out-Null
+          $stubSource = Join-Path $env:SystemRoot 'System32\whoami.exe'
+          foreach ($exe in @('EXCEL.EXE','WINWORD.EXE','POWERPNT.EXE')) {
+            Copy-Item -LiteralPath $stubSource -Destination (Join-Path $officeDir $exe) -Force
+          }
+          @(
+            'OMNIX WINDOWS-SMOKE SIMULATED OFFICE HOSTS',
+            'These EXCEL.EXE / WINWORD.EXE / POWERPNT.EXE files are stubs planted by',
+            '.github/workflows/windows-smoke.yml on an ephemeral GitHub-hosted runner.',
+            'They are not Microsoft Office and must never be executed as Office.'
+          ) | Set-Content -LiteralPath (Join-Path $officeDir 'OMNIX-SIMULATED-HOSTS.txt') -Encoding ASCII
+          "OMNIX_SIMULATED_OFFICE_DIR=$officeDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          Write-Host "::warning::SIMULATED Office hosts planted at $officeDir for installer detection/registration testing only. This is not real Office and proves nothing about add-in loading."
+
+      - name: 'Phase B: silent Lite install against simulated hosts'
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Get-Item "installer\Output\OMNIX-Setup-$env:SMOKE_VERSION-Lite.exe"
+          $installDir = $env:OMNIX_SMOKE_INSTALL_DIR
+          $log = Join-Path $env:OMNIX_SMOKE_ROOT 'phase-b-install.log'
+          $debugLog = Join-Path $env:LOCALAPPDATA 'OMNIX\logs\install-debug.log'
+          if (Test-Path $debugLog) { Remove-Item -LiteralPath $debugLog -Force }
+
+          $proc = Start-Process -FilePath $exe.FullName `
+            -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',"/LOG=$log","/DIR=$installDir" `
+            -PassThru
+          if (-not $proc.WaitForExit(600000)) {
+            try { $proc.Kill($true) } catch { try { $proc.Kill() } catch {} }
+            if (Test-Path $debugLog) { Write-Host (Get-Content $debugLog -Raw) }
+            throw 'Phase B: silent installer did not exit within 10 minutes and was killed. Last OMNIX setup stage annotation above pinpoints the hang (possible VSTO prerequisite, trust, or dialog hang).'
+          }
+          $exitCode = $proc.ExitCode
+          Write-Host "Phase B installer exit code: $exitCode"
+          Copy-Item -LiteralPath $log -Destination 'build\artifact\smoke\phase-b-install.log' -Force -ErrorAction SilentlyContinue
+          if (Test-Path $debugLog) { Copy-Item -LiteralPath $debugLog -Destination 'build\artifact\smoke\install-debug-phase-b.log' -Force }
+          $debug = if (Test-Path $debugLog) { Get-Content $debugLog -Raw } else { '' }
+          Write-Host $debug
+          # Exact helper diagnostics as annotations: step logs/artifacts are
+          # not always readable, so the failing helper's own log must reach
+          # the annotation surface, not just the uploaded artifact.
+          foreach ($helperLog in @('vsto-deployment.log','post-install-verify.log','office-maintenance-task.json')) {
+            $helperPath = Join-Path $env:LOCALAPPDATA "OMNIX\logs\$helperLog"
+            if (Test-Path -LiteralPath $helperPath) {
+              $helperRaw = Get-Content -LiteralPath $helperPath -Raw
+              $helperText = if ($null -eq $helperRaw) { '' } else { $helperRaw.Trim() }
+              if ($helperText.Length -gt 1500) { $helperText = $helperText.Substring($helperText.Length - 1500) }
+              Write-Host "::warning title=OMNIX $helperLog::$($helperText -replace '%', '%25' -replace "`r?`n", ' | ')"
+            }
+          }
+          $stages = @([regex]::Matches($debug, 'OMNIX setup stage::([^\r\n]+)') | ForEach-Object { $_.Groups[1].Value })
+          $lastStage = if ($stages.Count -gt 0) { $stages[-1] } else { '(no stage marker; setup died before InitializeSetup logging)' }
+          Write-Host "Phase B last setup stage: $lastStage"
+
+          # Expected contract with simulated hosts: files, VSTO deployment,
+          # registration and maintenance succeed; post-install COM
+          # verification fails because no real Office COM servers exist.
+          # installer.iss maps that to setup exit code 10.
+          if ($exitCode -ne 10) {
+            Write-Host "::error title=OMNIX Phase B failure::setup exit=$exitCode (expected 10); last stage: $lastStage"
+            throw "Phase B: expected setup exit code 10 (InstallVerificationFailed from simulated-host COM verification), got $exitCode; last stage: $lastStage. If the installer contract changed deliberately, update this workflow and docs/LIVE-TEST-PLAN.md together."
+          }
+          foreach ($pattern in @(
+            'Detected supported Office hosts: Excel, Word, PowerPoint',
+            'Canonical VSTO registration \[Excel\].*pass=yes',
+            'Canonical VSTO registration \[Word\].*pass=yes',
+            'Canonical VSTO registration \[PowerPoint\].*pass=yes',
+            'Immediate registration maintenance exit=0',
+            'post-install-verify exit=21',
+            'OMNIX install end verified=no'
+          )) {
+            if ($debug -notmatch $pattern) {
+              Write-Host "::error title=OMNIX Phase B failure::missing pattern '$pattern'; last stage: $lastStage"
+              throw "Phase B: install-debug.log does not contain expected pattern: $pattern (last stage: $lastStage)"
+            }
+          }
+          Write-Host 'Phase B install PASS (simulated hosts): deployment + registration + maintenance succeeded; COM verification failed exactly as expected without real Office.'
+
+      - name: 'Phase B: assert installed files, registry, uninstall entry and task'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installDir = $env:OMNIX_SMOKE_INSTALL_DIR
+          if (-not (Test-Path -LiteralPath $installDir -PathType Container)) { throw "Install directory missing: $installDir" }
+
+          $inventory = @(Get-Content 'build\artifact\payload-inventory.json' -Raw | ConvertFrom-Json)
+          if ($inventory.Count -lt 12) { throw "Payload inventory unexpectedly small ($($inventory.Count) entries)." }
+          foreach ($entry in $inventory) {
+            $path = Join-Path $installDir $entry.Name
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Installed file missing: $($entry.Name)" }
+            if ((Get-Item -LiteralPath $path).Length -le 0) { throw "Installed file empty: $($entry.Name)" }
+          }
+          foreach ($name in @('unins000.exe','README-first.txt','OMNIX.cer','post-install-verify.ps1','install-vsto-trust.ps1','office-registration-maintenance.ps1','install-maintenance-task.ps1')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $installDir $name) -PathType Leaf)) { throw "Installed support file missing: $name" }
+          }
+          if (Test-Path -LiteralPath (Join-Path $installDir 'vstor_redist.exe')) {
+            throw 'Lite install must not leave vstor_redist.exe in the install directory.'
+          }
+          if (Get-ChildItem -LiteralPath $installDir -Filter '*.pfx' -File -ErrorAction SilentlyContinue) {
+            throw 'Private key found in installed directory.'
+          }
+
+          $identity = Get-Content (Join-Path $installDir 'OMNIX-build-identity.json') -Raw | ConvertFrom-Json
+          if ([string]$identity.SourceCommit -ne '${{ steps.source.outputs.sha }}') {
+            throw "Installed build identity source $($identity.SourceCommit) does not match tested commit."
+          }
+          $expectedHashes = @{
+            'OMNIX.Core.dll' = [string]$identity.CoreSha256
+            'OMNIX.Excel.dll' = [string]$identity.ExcelSha256
+            'OMNIX.Word.dll' = [string]$identity.WordSha256
+            'OMNIX.PowerPoint.dll' = [string]$identity.PowerPointSha256
+          }
+          foreach ($name in $expectedHashes.Keys) {
+            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $installDir $name)).Hash.ToLowerInvariant()
+            if ($actual -ne $expectedHashes[$name].ToLowerInvariant()) { throw "Installed hash mismatch for $name." }
+          }
+
+          foreach ($hostName in @('Excel','Word','PowerPoint')) {
+            $key = "HKCU:\Software\Microsoft\Office\$hostName\Addins\OMNIX"
+            if (-not (Test-Path -LiteralPath $key)) { throw "Canonical add-in registry key missing: $key" }
+            $props = Get-ItemProperty -LiteralPath $key
+            $expectedManifest = 'file:///' + ((Join-Path $installDir "OMNIX.$hostName.vsto") -replace '\\','/') + '|vstolocal'
+            if ([string]$props.Manifest -ne $expectedManifest) { throw "[$hostName] Manifest mismatch: '$($props.Manifest)' vs '$expectedManifest'." }
+            if ([int]$props.LoadBehavior -ne 3) { throw "[$hostName] LoadBehavior must be 3, got $($props.LoadBehavior)." }
+            if ([string]$props.FriendlyName -ne 'OMNIX') { throw "[$hostName] FriendlyName mismatch: '$($props.FriendlyName)'." }
+            foreach ($legacy in @("HKCU:\Software\Microsoft\Office\16.0\$hostName\Addins\OMNIX", "HKCU:\Software\Microsoft\Office\15.0\$hostName\Addins\OMNIX")) {
+              if (Test-Path -LiteralPath $legacy) { throw "Legacy add-in registry key must not exist: $legacy" }
+            }
+          }
+
+          $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\${env:OMNIX_APP_ID}_is1"
+          if (-not (Test-Path -LiteralPath $uninstallKey)) { throw "Uninstall entry missing: $uninstallKey" }
+          $uninstallProps = Get-ItemProperty -LiteralPath $uninstallKey
+          Write-Host "Uninstall entry: DisplayName='$($uninstallProps.DisplayName)' InstallLocation='$($uninstallProps.InstallLocation)' UninstallString='$($uninstallProps.UninstallString)'"
+
+          foreach ($hostName in @('Excel','Word','PowerPoint')) {
+            $addinsRoot = "HKCU:\Software\Microsoft\Office\$hostName\Addins"
+            $children = if (Test-Path -LiteralPath $addinsRoot) { @(Get-ChildItem -LiteralPath $addinsRoot -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName }) } else { @() }
+            Write-Host "[$hostName] Addins subkeys present: $($children -join ', ')"
+            $extra = @($children | Where-Object { $_ -like 'OMNIX*' -and $_ -ne 'OMNIX' })
+            if ($extra.Count -gt 0) { Write-Host "::warning title=OMNIX duplicate add-in keys::[$hostName] extra OMNIX Addins subkeys from VSTOInstaller deployment: $($extra -join ', ') (real Office would load these alongside canonical OMNIX)" }
+          }
+          $task = Get-ScheduledTask -TaskName 'OMNIX Office Registration Maintenance' -ErrorAction SilentlyContinue
+          if (-not $task) {
+            $taskReport = Join-Path $env:LOCALAPPDATA 'OMNIX\logs\office-maintenance-task.json'
+            $taskRaw = if (Test-Path -LiteralPath $taskReport) { Get-Content -LiteralPath $taskReport -Raw } else { $null }
+            $taskText = if ($null -eq $taskRaw) { '(no office-maintenance-task.json)' } else { $taskRaw.Trim() }
+            Write-Host "::error title=OMNIX maintenance task missing::$($taskText -replace '%', '%25' -replace "`r?`n", ' | ')"
+            throw 'OMNIX maintenance scheduled task was not registered.'
+          }
+          Write-Host "Maintenance task present: State=$($task.State) RunLevel=$($task.Principal.RunLevel) UserId=$($task.Principal.UserId)"
+
+          $inclusionRoot = 'HKCU:\Software\Microsoft\VSTO\Security\Inclusion'
+          if (Test-Path -LiteralPath $inclusionRoot) {
+            $inclusions = @(Get-ChildItem -LiteralPath $inclusionRoot -ErrorAction SilentlyContinue)
+            Write-Host "VSTO inclusion-list entries present: $($inclusions.Count) (reported, not asserted; exact GUIDs are deployment-generated)."
+          } else {
+            Write-Host '::warning::No VSTO inclusion-list registry root found after deployment; inspect vsto-deployment.log.'
+          }
+          Write-Host 'Phase B assertions PASS: installed files/hashes, canonical registry for Excel/Word/PowerPoint, uninstall entry and maintenance task.'
+
+      # Bundled diagnostics that are safe to run unattended. The installed
+      # maintenance script in AuditOnly mode must agree registration is
+      # correct for the three simulated hosts. post-install-verify must
+      # pass payload identity and fail COM verification (exit 21) because
+      # the hosts are simulated. tools/OMNIX-Diagnose.bat is deliberately
+      # not run: it is interactive (pause) and checks legacy registry keys.
+      - name: 'Phase B: run bundled diagnostics (maintenance audit + post-install verify)'
+        shell: powershell
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installDir = $env:OMNIX_SMOKE_INSTALL_DIR
+          $auditPath = Join-Path $PWD 'build\artifact\smoke\office-registration-maintenance-audit.json'
+          # Child powershell.exe processes: the installed scripts call exit,
+          # which would otherwise terminate this step before assertions run.
+          $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          & $ps51 -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File (Join-Path $installDir 'office-registration-maintenance.ps1') -InstallDir $installDir -OutputPath $auditPath -AuditOnly
+          if ($LASTEXITCODE -ne 0) { throw "Installed maintenance audit failed with exit $LASTEXITCODE." }
+          $audit = Get-Content $auditPath -Raw | ConvertFrom-Json
+          if (-not [bool]$audit.OverallPass -or [int]$audit.InstalledHostCount -ne 3 -or [int]$audit.CorrectBeforeCount -ne 3) {
+            throw "Maintenance audit unexpected result: OverallPass=$($audit.OverallPass) InstalledHostCount=$($audit.InstalledHostCount) CorrectBeforeCount=$($audit.CorrectBeforeCount)."
+          }
+          Write-Host 'Maintenance audit PASS: 3 simulated hosts detected, registration correct before audit.'
+
+          & $ps51 -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File (Join-Path $installDir 'post-install-verify.ps1')
+          $verifyExit = $LASTEXITCODE
+          Write-Host "post-install-verify exit code: $verifyExit (21 expected with simulated hosts)"
+          if ($verifyExit -ne 21) {
+            throw "post-install-verify expected exit 21 (registered hosts, COM verification failure without real Office), got $verifyExit."
+          }
+          $verifyLog = Join-Path $env:LOCALAPPDATA 'OMNIX\logs\post-install-verify.log'
+          $verifyText = if (Test-Path $verifyLog) { Get-Content $verifyLog -Raw } else { '' }
+          if ($verifyText -notmatch 'PASS \[PayloadIdentity\]') {
+            throw 'post-install-verify did not report PASS [PayloadIdentity].'
+          }
+          Write-Host 'post-install-verify behaved as expected: payload identity PASS, COM host verification FAIL (simulated hosts).'
+          # Explicit success: $LASTEXITCODE still holds the expected 21 from
+          # post-install-verify, and the runner's powershell wrapper exits
+          # with $LASTEXITCODE, failing the step after all assertions passed.
+          exit 0
+
+      # Silent uninstall, time-bounded so any regression to a
+      # non-suppressible prompt fails loudly instead of hanging the job;
+      # clean-removal assertions still run afterwards.
+      - name: 'Phase B: silent uninstall (bounded)'
+        id: uninstall
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $installDir = $env:OMNIX_SMOKE_INSTALL_DIR
+          $uninstaller = Join-Path $installDir 'unins000.exe'
+          if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) { throw "Uninstaller missing: $uninstaller" }
+          $log = Join-Path $env:OMNIX_SMOKE_ROOT 'phase-b-uninstall.log'
+          $proc = Start-Process -FilePath $uninstaller `
+            -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=$log" `
+            -PassThru
+          $exited = $proc.WaitForExit(180000)
+          if (-not $exited) {
+            try { $proc.Kill($true) } catch { try { $proc.Kill() } catch {} }
+            Copy-Item -LiteralPath $log -Destination 'build\artifact\smoke\phase-b-uninstall.log' -Force -ErrorAction SilentlyContinue
+            Write-Host '::error::Silent uninstall did not exit within 180 seconds and was killed. Likely cause: a non-suppressible prompt in installer.iss uninstall code (the delete-settings prompt must stay SuppressibleMsgBox with IDNO default); do not mask this in CI.'
+            "hung=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
+            throw 'Silent uninstall hung (see error above). Clean-removal assertions run next.'
+          }
+          Write-Host "Silent uninstall exit code: $($proc.ExitCode)"
+          Copy-Item -LiteralPath $log -Destination 'build\artifact\smoke\phase-b-uninstall.log' -Force -ErrorAction SilentlyContinue
+          "hung=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
+          if ($proc.ExitCode -ne 0) { throw "Silent uninstall failed with exit code $($proc.ExitCode)." }
+
+      - name: 'Phase B: assert clean removal after uninstall'
+        if: always() && steps.uninstall.outcome != 'skipped'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installDir = $env:OMNIX_SMOKE_INSTALL_DIR
+          $problems = @()
+          foreach ($name in @('OMNIX.Core.dll','OMNIX.Excel.dll','OMNIX.Word.dll','OMNIX.PowerPoint.dll','OMNIX.Excel.vsto','OMNIX.Word.vsto','OMNIX.PowerPoint.vsto')) {
+            if (Test-Path -LiteralPath (Join-Path $installDir $name)) { $problems += "installed file remains: $name" }
+          }
+          foreach ($hostName in @('Excel','Word','PowerPoint')) {
+            foreach ($key in @(
+              "HKCU:\Software\Microsoft\Office\$hostName\Addins\OMNIX",
+              "HKCU:\Software\Microsoft\Office\16.0\$hostName\Addins\OMNIX",
+              "HKCU:\Software\Microsoft\Office\15.0\$hostName\Addins\OMNIX"
+            )) {
+              if (Test-Path -LiteralPath $key) { $problems += "registry key remains: $key" }
+            }
+          }
+          $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\${env:OMNIX_APP_ID}_is1"
+          if (Test-Path -LiteralPath $uninstallKey) { $problems += "uninstall entry remains: $uninstallKey" }
+          if (Get-ScheduledTask -TaskName 'OMNIX Office Registration Maintenance' -ErrorAction SilentlyContinue) {
+            $problems += 'maintenance scheduled task remains'
+          }
+          # Uninstall must not touch the (simulated) Office installation.
+          foreach ($exe in @('EXCEL.EXE','WINWORD.EXE','POWERPNT.EXE')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $env:OMNIX_SIMULATED_OFFICE_DIR $exe))) {
+              $problems += "simulated Office host file was removed by uninstall: $exe"
+            }
+          }
+          # Reported only: settings/logs under %LOCALAPPDATA%\OMNIX are
+          # removed only if the user answers Yes to the uninstall prompt,
+          # and development-certificate store cleanup depends on
+          # dev-cert-thumbprint.txt being staged in {app}.
+          $settingsDir = Join-Path $env:LOCALAPPDATA 'OMNIX'
+          Write-Host "Settings/logs directory still present after uninstall: $(Test-Path -LiteralPath $settingsDir) ($settingsDir)"
+          foreach ($store in @('TrustedPublisher','Root')) {
+            $certPresent = [bool](Get-ChildItem "Cert:\LocalMachine\$store" -ErrorAction SilentlyContinue | Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' })
+            Write-Host "Development certificate still in LocalMachine\${store} after uninstall: $certPresent (harness cleanup removes it; product removal requires dev-cert-thumbprint.txt in {app})."
+          }
+          if ($problems.Count -gt 0) {
+            throw "Clean-removal assertions failed: $($problems -join '; ')"
+          }
+          Write-Host 'Clean-removal assertions PASS: payload, canonical/legacy registry, uninstall entry and maintenance task removed; simulated Office untouched.'
+
+      - name: Collect smoke logs and write job summary
+        if: always()
+        shell: pwsh
+        run: |
+          $stage = 'build\artifact\smoke'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          $logRoot = Join-Path $env:LOCALAPPDATA 'OMNIX\logs'
+          foreach ($name in @('install-debug.log','post-install-verify.log','vsto-deployment.log','office-registration-maintenance.json','office-maintenance-task.json')) {
+            $sourcePath = Join-Path $logRoot $name
+            if (Test-Path -LiteralPath $sourcePath -PathType Leaf) {
+              Copy-Item -LiteralPath $sourcePath -Destination (Join-Path $stage $name) -Force
+            }
+          }
+          $summary = @(
+            '## OMNIX windows-smoke (Office-less runner, simulated hosts in Phase B)'
+            ''
+            "Source commit: ``${{ steps.source.outputs.sha }}``"
+            ''
+            'Proves (when green): Windows build, Lite/Offline installer compile,'
+            'clean Office-less refusal, silent install file/registry/task lifecycle'
+            'against simulated host stubs, bundled diagnostics behaviour, and'
+            'clean uninstall removal.'
+            ''
+            'Does NOT prove: real Office loading OMNIX, Ribbon/task pane, COM'
+            'automation, database building in Office, provider round trips,'
+            'interactive VSTO trust prompt, SmartScreen/Defender consumer behaviour.'
+            'See docs/LIVE-TEST-PLAN.md for the full ladder to a real Office test.'
+          )
+          $summary -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding UTF8
+          Get-ChildItem -LiteralPath $stage -File -ErrorAction SilentlyContinue | Select-Object Name, Length | Format-Table -AutoSize | Out-String | Write-Host
+
+      - name: Cleanup simulated hosts, test certificates and Defender exclusion
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:OMNIX_SIMULATED_OFFICE_DIR -and (Test-Path -LiteralPath $env:OMNIX_SIMULATED_OFFICE_DIR)) {
+            $marker = Join-Path $env:OMNIX_SIMULATED_OFFICE_DIR 'OMNIX-SIMULATED-HOSTS.txt'
+            if (Test-Path -LiteralPath $marker) {
+              foreach ($exe in @('EXCEL.EXE','WINWORD.EXE','POWERPNT.EXE','OMNIX-SIMULATED-HOSTS.txt')) {
+                Remove-Item -LiteralPath (Join-Path $env:OMNIX_SIMULATED_OFFICE_DIR $exe) -Force -ErrorAction SilentlyContinue
+              }
+              # Remove only directories this workflow created, and only if empty.
+              $dir = $env:OMNIX_SIMULATED_OFFICE_DIR
+              while ($dir -and $dir -ne $env:ProgramFiles) {
+                if (@(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue).Count -gt 0) { break }
+                Remove-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue
+                $dir = Split-Path -Parent $dir
+              }
+              Write-Host 'Simulated Office host stubs removed.'
+            } else {
+              Write-Host "::warning::Simulated-host marker not found in $env:OMNIX_SIMULATED_OFFICE_DIR; leaving directory untouched."
+            }
+          }
+          $thumb = '${{ steps.cert.outputs.thumbprint }}'
+          if ($thumb) {
+            Get-ChildItem 'Cert:\CurrentUser\TrustedPublisher' -ErrorAction SilentlyContinue |
+              Where-Object { $_.Thumbprint -eq $thumb } |
+              ForEach-Object { Remove-Item -LiteralPath $_.PSPath -Force -ErrorAction SilentlyContinue }
+            foreach ($store in @('TrustedPublisher','Root')) {
+              Get-ChildItem "Cert:\LocalMachine\$store" -ErrorAction SilentlyContinue |
+                Where-Object { $_.Thumbprint -eq $thumb } |
+                ForEach-Object { Remove-Item -LiteralPath $_.PSPath -Force -ErrorAction SilentlyContinue }
+            }
+            Get-ChildItem "Cert:\CurrentUser\My" -ErrorAction SilentlyContinue |
+              Where-Object { $_.Thumbprint -eq $thumb } |
+              ForEach-Object { Remove-Item -LiteralPath $_.PSPath -Force -ErrorAction SilentlyContinue }
+            Write-Host 'Development test certificate removed from LocalMachine trust stores and CurrentUser My.'
+          }
+          try { Remove-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE" -ErrorAction Stop } catch {}
+
+      - name: Upload windows-smoke logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: omnix-windows-smoke-${{ github.run_id }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            build/artifact/smoke/*.log
+            build/artifact/smoke/*.json
+            build/artifact/payload-inventory.json

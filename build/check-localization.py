@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Localization gate: fa/en key parity + no hard-coded visible strings
+(XAML or UI code-behind) + every referenced string key exists + the
+embedded-resource wiring that localization depends on cannot regress.
+
+Allowlisted literals: brand/host names, language names in their own language,
+compatibility mode names, and the spec-mandated About page content.
+
+Known debt is reported as warnings (exit 0) so it stays visible without
+blocking: English AutomationProperties.Name literals (screen-reader names
+not yet localized), hard-coded ribbon labels in the host OmnixRibbon.xml
+files (S.Ribbon.* keys exist but are unused), fa/en ternary literals in UI
+code that bypass the dictionaries, and defined-but-unreferenced keys.
+"""
+import pathlib
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+X = "{http://schemas.microsoft.com/winfx/2006/xaml}Key"
+ARABIC = re.compile(r"[\u0600-\u06FF]")
+
+errors = []
+warnings = []
+
+
+def load(name):
+    """Key -> value, failing on duplicate/missing keys (a plain dict would
+    silently overwrite duplicates, which then crash Strings.LoadValues)."""
+    tree = ET.parse(ROOT / "src/OMNIX.Core/Localization" / name)
+    values = {}
+    for el in tree.getroot():
+        if not el.tag.endswith("}String"):
+            errors.append(f"{name}: unexpected element {el.tag!r} (only sys:String entries are read)")
+            continue
+        key = el.get(X)
+        if not key:
+            errors.append(f"{name}: String entry without x:Key: {(el.text or '')!r}")
+        elif key in values:
+            errors.append(f"{name}: duplicate key {key}")
+        else:
+            values[key] = "".join(el.itertext())
+    return values
+
+
+en = load("Strings-en.xml")
+fa = load("Strings-fa.xml")
+
+# Brand names legitimately identical / non-Persian in both languages.
+IDENTICAL_OK = {"S.AppName", "S.Ribbon.TabLabel"}
+for key in sorted(set(en) | set(fa)):
+    if key not in en:
+        errors.append(f"missing en: {key}")
+        continue
+    if key not in fa:
+        errors.append(f"missing fa: {key}")
+        continue
+    if not en[key].strip() or not fa[key].strip():
+        errors.append(f"empty value: {key}")
+    # string.Format placeholders must match, or one language crashes /
+    # drops an argument at runtime.
+    if sorted(re.findall(r"\{\d+[^}]*\}", en[key])) != sorted(re.findall(r"\{\d+[^}]*\}", fa[key])):
+        errors.append(f"placeholder mismatch: {key}: en={en[key]!r} fa={fa[key]!r}")
+    if key not in IDENTICAL_OK:
+        if en[key] == fa[key]:
+            errors.append(f"fa identical to en (untranslated?): {key}: {en[key]!r}")
+        elif not ARABIC.search(fa[key]):
+            errors.append(f"fa value has no Persian text: {key}: {fa[key]!r}")
+    if ARABIC.search(en[key]):
+        warnings.append(f"en value contains Persian text: {key}: {en[key]!r}")
+
+ALLOW = {
+    "OMNIX", "v0.1", "Excel", "Word", "PowerPoint", "English", "فارسی",
+    "OpenAI-compatible", "Anthropic-compatible", "Gemini-compatible",
+    # About page: fixed content mandated by spec Section 8.
+    "Powered by Mr Ali", "Email", "Telegram", "Telegram Channel", "Facebook",
+    "TikTok", "Instagram", "YouTube", "Ali.hekmati2026@gmail.com",
+    "AliShortcuts",
+}
+# All XAML, not just Views: Controls/Icons/Themes could gain literals too.
+for view in sorted((ROOT / "src").rglob("*.xaml")):
+    text = view.read_text(encoding="utf-8")
+    for attr, value in re.findall(r'(Text|Content|ToolTip|Header|Title)="([^"{]{2,})"', text):
+        if value in ALLOW or value.startswith("@") or value.startswith("Created and developed by Mr Ali"):
+            continue
+        errors.append(f"hard-coded {attr} in {view.name}: {value!r}")
+    # Element inner text, e.g. <TextBlock>Hello</TextBlock> (themes hold
+    # colour literals, which are not visible strings).
+    if "Themes" not in view.parts:
+        for value in re.findall(r">([^<>{}]{2,})<", text):
+            value = value.strip()
+            if value and re.search(r"[A-Za-z\u0600-\u06FF]{2,}", value) and value not in ALLOW:
+                errors.append(f"hard-coded inner text in {view.name}: {value!r}")
+    # Screen-reader names: known English literals, warn until localized.
+    for value in re.findall(r'AutomationProperties\.Name="([^"{]{2,})"', text):
+        if value not in ALLOW:
+            warnings.append(f"AutomationProperties.Name not localized in {view.name}: {value!r}")
+
+# Code-behind: visible text must come from Strings.T / DynamicResource in the
+# selected language, never a hard-coded literal (fa/en ternaries and symbols
+# like "⧉"/"✓" are fine; brand names in concatenations are not matched).
+CODE_PATTERNS = [
+    re.compile(r'\.(?:Text|Content|ToolTip|Header|Title)\s*\+?=\s*"([^"]*[A-Za-z]{2,}[^"]*)"'),
+    re.compile(r'\b(?:ShowError|SetStatus|MakeButton)\("([^"]*[A-Za-z]{2,}[^"]*)"'),
+    # Object-initializer form: new Button { Content = "Save" }
+    re.compile(r'(?:^|[{,]\s*)(?:Text|Content|ToolTip|Header|Title)\s*=\s*"([^"]*[A-Za-z]{2,}[^"]*)"'),
+    re.compile(r'MessageBox\.Show\("([^"]*[A-Za-z]{2,}[^"]*)"'),
+]
+for source in sorted((ROOT / "src/OMNIX.Core/Ui").rglob("*.cs")):
+    text = source.read_text(encoding="utf-8")
+    for pattern in CODE_PATTERNS:
+        for value in pattern.findall(text):
+            errors.append(f"hard-coded visible string in {source.name}: {value!r}")
+    for value in re.findall(r'SetName\([^,]+,\s*"([^"]+)"\)', text):
+        warnings.append(f"AutomationProperties.SetName not localized in {source.name}: {value!r}")
+    ternaries = len(re.findall(r'\?\s*"[^"]*[\u0600-\u06FF][^"]*"\s*:\s*"', text))
+    if ternaries:
+        warnings.append(
+            f"{source.name}: {ternaries} fa/en ternary literal(s) bypass the dictionaries")
+
+# Every key referenced from code/XAML must exist in both dictionaries
+# (parity above then guarantees fa+en), so a typo cannot fall back silently.
+# Any "S.…"/"Err.…" literal counts, not just Strings.T(...): key tables,
+# SetResourceReference and Strings.IsStringsDictionary's probe key included.
+referenced = set()
+for source in sorted((ROOT / "src").rglob("*.cs")):
+    referenced |= set(re.findall(r'"((?:S|Err)\.[A-Za-z0-9_.]+)"',
+                                 source.read_text(encoding="utf-8", errors="ignore")))
+for view in sorted((ROOT / "src").rglob("*.xaml")):
+    referenced |= set(re.findall(r"(?:Dynamic|Static)Resource ((?:S|Err)\.[A-Za-z0-9_.]+)",
+                                 view.read_text(encoding="utf-8")))
+for key in sorted(referenced - set(en)):
+    errors.append(f"referenced key missing from dictionaries: {key}")
+for key in sorted(set(en) - referenced):
+    warnings.append(f"defined but never referenced: {key}")
+
+# --- Embedded-resource wiring traps -------------------------------------
+# Strings-*.xml must stay EmbeddedResource (parsed as raw XML by
+# Strings.LoadValues) with the exact LogicalName it looks up and
+# WithCulture=false: as Page it would BAML-compile away, and named
+# Strings.fa.xml MSBuild AssignCulture would move it to a satellite
+# assembly — both made localization vanish at runtime in the past.
+MSBUILD = "{http://schemas.microsoft.com/developer/msbuild/2003}"
+CULTURE_FILE = re.compile(r"\.[a-z]{2}(-[A-Za-z]{2,4})?\.[^.]+$")
+
+
+def project_items(path):
+    """(kind, include, {metadata: text}) for every item in a csproj."""
+    items = []
+    for el in ET.parse(path).getroot().iter():
+        include = el.get("Include")
+        if include:
+            items.append((el.tag.replace(MSBUILD, ""), include,
+                          {c.tag.replace(MSBUILD, ""): (c.text or "") for c in el}))
+    return items
+
+
+core_items = project_items(ROOT / "src/OMNIX.Core/OMNIX.Core.csproj")
+for lang in ("en", "fa"):
+    include = f"Localization\\Strings-{lang}.xml"
+    matches = [(kind, meta) for kind, inc, meta in core_items if inc == include]
+    if len(matches) != 1 or matches[0][0] != "EmbeddedResource":
+        errors.append(f"OMNIX.Core.csproj: {include} must be exactly one EmbeddedResource, got {matches}")
+    else:
+        meta = matches[0][1]
+        if meta.get("LogicalName") != f"OMNIX.Core.Localization.Strings-{lang}.xml":
+            errors.append(f"OMNIX.Core.csproj: {include} LogicalName must be "
+                          f"OMNIX.Core.Localization.Strings-{lang}.xml, got {meta.get('LogicalName')!r}")
+        if meta.get("WithCulture", "").lower() != "false":
+            errors.append(f"OMNIX.Core.csproj: {include} needs <WithCulture>false</WithCulture> "
+                          "so AssignCulture cannot satellite it")
+
+for proj in sorted((ROOT / "src").rglob("*.csproj")) + sorted((ROOT / "tests").rglob("*.csproj")):
+    for kind, include, meta in project_items(proj):
+        if kind in ("EmbeddedResource", "Page", "Resource") and \
+                CULTURE_FILE.search(include.replace("\\", "/").rsplit("/", 1)[-1]) and \
+                meta.get("WithCulture", "").lower() != "false":
+            errors.append(f"{proj.name}: {kind} {include} looks culture-suffixed; "
+                          "AssignCulture would move it to a satellite assembly "
+                          "(rename with a hyphen or add <WithCulture>false</WithCulture>)")
+
+# Ribbon XML manifest names are pinned by LogicalName (the lookup in each
+# host's OmnixRibbon.cs hard-codes them); without it the name derives from
+# RootNamespace and a rename silently drops the ribbon.
+for host in ("Excel", "Word", "PowerPoint"):
+    items = project_items(ROOT / f"src/OMNIX.{host}/OMNIX.{host}.csproj")
+    matches = [meta for kind, inc, meta in items
+               if kind == "EmbeddedResource" and inc == "OmnixRibbon.xml"]
+    if len(matches) != 1 or matches[0].get("LogicalName") != f"OMNIX.{host}.OmnixRibbon.xml":
+        errors.append(f"OMNIX.{host}.csproj: OmnixRibbon.xml needs "
+                      f"<LogicalName>OMNIX.{host}.OmnixRibbon.xml</LogicalName>, got {matches}")
+    # Known debt: ribbon labels/screentips are hard-coded English while
+    # S.Ribbon.* keys exist unused (needs getLabel callbacks + invalidate).
+    ribbon = (ROOT / f"src/OMNIX.{host}/OmnixRibbon.xml").read_text(encoding="utf-8")
+    for label in re.findall(r'label="([^"]+)"', ribbon):
+        if label != "OMNIX":
+            warnings.append(f"OMNIX.{host} ribbon label not localized: {label!r}")
+
+# Every pack://…;component/<path> URI must target a Page item in Core
+# (BAML); a Resource/EmbeddedResource entry would not resolve the same way.
+page_includes = {inc.replace("\\", "/") for kind, inc, _ in core_items if kind == "Page"}
+for source in sorted((ROOT / "src").rglob("*.xaml")) + sorted((ROOT / "src").rglob("*.cs")):
+    for uri in re.findall(r"pack://application:,,,/OMNIX\.Core;component/([A-Za-z0-9_./-]+)",
+                          source.read_text(encoding="utf-8", errors="ignore")):
+        if uri not in page_includes:
+            errors.append(f"{source.name}: pack URI {uri} is not a Page item in OMNIX.Core.csproj")
+
+if warnings:
+    print(f"Localization warnings ({len(warnings)}, known debt, not blocking):")
+    for w in warnings:
+        print(" ~", w)
+if errors:
+    print("LOCALIZATION GATE FAILED")
+    for e in errors:
+        print(" -", e)
+    sys.exit(1)
+print(f"Localization OK: {len(en)} keys fa+en, no hard-coded visible strings.")

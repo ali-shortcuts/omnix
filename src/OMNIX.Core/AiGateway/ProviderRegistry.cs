@@ -16,7 +16,7 @@ namespace OMNIX.Core.AiGateway
     /// </summary>
     public sealed class ProviderRegistry
     {
-        private const string AccessVerifiedDate = "2026-09-09";
+        private const string AccessVerifiedDate = ProviderPresets.VerifiedDate;
 
         private readonly List<IProviderAdapter> _providers;
         private readonly Dictionary<string, bool> _localAvailability;
@@ -24,53 +24,70 @@ namespace OMNIX.Core.AiGateway
 
         public ProviderRegistry()
         {
-            _providers = new List<IProviderAdapter>
-            {
-                new CustomOpenAiCompatibleAdapter(),
-                new CustomOpenAiCompatibleAdapter("agentrouter"),
-                new CompatiblePresetAdapter("sambanova", "SambaNova", "https://api.sambanova.ai/v1", "https://docs.sambanova.ai/docs/en/get-started/api-keys-urls", "https://cloud.sambanova.ai/"),
-                new CompatiblePresetAdapter("nvidia", "NVIDIA", "https://integrate.api.nvidia.com/v1", "https://docs.api.nvidia.com/nim/reference/llm-apis", "https://build.nvidia.com/"),
-                new CompatiblePresetAdapter("siliconflow", "SiliconFlow", "https://api.siliconflow.com/v1", "https://docs.siliconflow.com/en/userguide/quickstart", "https://cloud.siliconflow.com/"),
-                new CloudflareAdapter(),
-                new GeminiAdapter(),
-                new GroqAdapter(),
-                new OpenRouterAdapter(),
-                new MistralAdapter(),
-                new HuggingFaceAdapter(),
-                new CerebrasAdapter(),
-                new OllamaAdapter(),
-                new LmStudioAdapter()
-            };
+            // Free-first order (Settings keeps Custom first and local last): keyless /
+            // no-card generous tiers, then free tiers, then card-gated trials and
+            // paid relabels. Gemini is not offered in Afghanistan and NVIDIA phone
+            // verification excludes Afghan numbers, so neither leads the list.
+            _providers = new List<IProviderAdapter>();
+            _providers.Add(new CompatiblePresetAdapter(ProviderPresets.Get("kilo")));
+            _providers.Add(new CompatiblePresetAdapter(ProviderPresets.Get("zai")));
+            _providers.Add(new GroqAdapter());
+            _providers.Add(new OpenRouterAdapter());
+            _providers.Add(new CloudflareAdapter());
+            _providers.Add(new CompatiblePresetAdapter(ProviderPresets.Get("cohere")));
+            _providers.Add(new CompatiblePresetAdapter(ProviderPresets.Get("qwen")));
+            _providers.Add(new CompatiblePresetAdapter(ProviderPresets.Get("sambanova")));
+            _providers.Add(new GeminiAdapter());
+            _providers.Add(new CompatiblePresetAdapter(ProviderPresets.Get("nvidia")));
+            _providers.Add(new CompatiblePresetAdapter(ProviderPresets.Get("siliconflow")));
+            _providers.Add(new CerebrasAdapter());
+            _providers.Add(new MistralAdapter());
+            _providers.Add(new HuggingFaceAdapter());
+            _providers.Add(new CustomOpenAiCompatibleAdapter());
+            _providers.Add(new CustomOpenAiCompatibleAdapter("agentrouter"));
+            _providers.Add(new OllamaAdapter());
+            _providers.Add(new LmStudioAdapter());
             _localAvailability = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
             ApplyOfficialMetadata();
-            var names = new Dictionary<string, string> {
-                { "cloudflare", "Cloudflare" }, { "siliconflow", "SiliconFlow" }, { "custom", "Custom Provider" }, { "agentrouter", "Agent Router" }, { "sambanova", "SambaNova" }, { "nvidia", "NVIDIA" }, { "gemini", "Gemini" }, { "groq", "Groq" },
-                { "openrouter", "OpenRouter" }, { "mistral", "Mistral" },
-                { "huggingface", "Hugging Face" }, { "cerebras", "Cerebras" },
-                { "ollama", "Ollama" }, { "lmstudio", "LM Studio" }
-            };
-            foreach (var provider in _providers) provider.Info.DisplayName = names[provider.Info.Id];
+            foreach (var provider in _providers)
+            {
+                string name;
+                if (DisplayNames.TryGetValue(provider.Info.Id, out name))
+                    provider.Info.DisplayName = name;
+            }
         }
+
+        private static readonly Dictionary<string, string> DisplayNames = new Dictionary<string, string>
+        {
+            { "kilo", "Kilo Gateway" }, { "zai", "Z.ai (GLM)" }, { "cohere", "Cohere" },
+            { "qwen", "Qwen (Alibaba)" }, { "cloudflare", "Cloudflare" },
+            { "siliconflow", "SiliconFlow" }, { "custom", "Custom Provider" },
+            { "agentrouter", "Agent Router" }, { "sambanova", "SambaNova" },
+            { "nvidia", "NVIDIA" }, { "gemini", "Gemini" }, { "groq", "Groq" },
+            { "openrouter", "OpenRouter" }, { "mistral", "Mistral" },
+            { "huggingface", "Hugging Face" }, { "cerebras", "Cerebras" },
+            { "ollama", "Ollama" }, { "lmstudio", "LM Studio" }
+        };
 
         private void ApplyOfficialMetadata()
         {
+            // Compatible presets (kilo/zai/cohere/qwen/sambanova/nvidia/siliconflow)
+            // carry their metadata in ProviderPresets; the adapters below are the
+            // dedicated ones. All access claims re-checked 2026-12-19; see
+            // docs/PROVIDER_MATRIX.md for limits, card and geo evidence.
             SetMetadata("cloudflare", "https://developers.cloudflare.com/workers-ai/",
-                "https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/", "https://dash.cloudflare.com/", "",
+                "https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/", "https://dash.cloudflare.com/",
+                "@cf/openai/gpt-oss-120b",
                 ProviderAccessProfile.FreeTierAvailable,
-                "Daily free allocation for eligible models; some models require a paid plan. Account ID and API token required.",
-                "https://developers.cloudflare.com/workers-ai/platform/pricing/", "2026-09-23");
-            SetMetadata("siliconflow", "https://www.siliconflow.com/",
-                "https://docs.siliconflow.com/en/userguide/quickstart", "https://cloud.siliconflow.com/", "",
-                ProviderAccessProfile.FreeModelsAvailable,
-                "Selected models are free with rate limits; check current model pricing. Paid models are also listed.",
-                "https://docs.siliconflow.com/en/userguide/rate-limits/rate-limit-and-upgradation", "2026-09-23");
+                "10,000 Neurons/day free on the Workers Free plan (resets 00:00 UTC); requests fail past the cap instead of billing. Some newer models are Workers Paid only. Account ID and API token required, no card for the free plan.",
+                "https://developers.cloudflare.com/workers-ai/platform/pricing/", AccessVerifiedDate);
             SetMetadata("gemini",
                 "https://ai.google.dev/gemini-api/docs",
                 "https://ai.google.dev/gemini-api/docs/get-started",
                 "https://aistudio.google.com/apikey",
-                "",
+                "gemini-3.8-flash",
                 ProviderAccessProfile.FreeTierAvailable,
-                "Gemini model access, regional availability, quotas and billing depend on your Google project. Load the live model catalog and select an available model.",
+                "Free tier, no card, but NOT available in Afghanistan (Google's region list) and free-tier content may be used to improve Google products. Main Flash models allow only about 20 requests/day; Flash-Lite (about 500/day) and Gemma 4 (14,400/day) last far longer for agent work. Exact limits are shown per project in AI Studio.",
                 "https://ai.google.dev/gemini-api/docs/pricing",
                 AccessVerifiedDate);
 
@@ -80,7 +97,7 @@ namespace OMNIX.Core.AiGateway
                 "https://console.groq.com/keys",
                 "openai/gpt-oss-120b",
                 ProviderAccessProfile.FreeTierAvailable,
-                "Groq currently publishes Free Plan rate limits for openai/gpt-oss-120b and other supported models. Quotas are account/model specific.",
+                "Free plan, no payment method. Since Dec 2026 the chat models (gpt-oss-120b/20b, qwen3.8-27b) allow 10 requests/minute, 100/day and 200,000 tokens/day each. Llama models left the free plan.",
                 "https://console.groq.com/docs/rate-limits",
                 AccessVerifiedDate);
 
@@ -90,7 +107,7 @@ namespace OMNIX.Core.AiGateway
                 "https://openrouter.ai/settings/keys",
                 "openrouter/free",
                 ProviderAccessProfile.FreeModelsAvailable,
-                "OpenRouter currently exposes openrouter/free plus individual :free variants. Free capacity, model inventory and provider privacy compatibility can change.",
+                "Free models (openrouter/free and :free variants), no card: 20 requests/minute and 50 requests/day, or 1,000/day after buying $10 of credits once. Failed attempts count toward the daily cap.",
                 "https://openrouter.ai/collections/free-models",
                 AccessVerifiedDate);
 
@@ -99,8 +116,8 @@ namespace OMNIX.Core.AiGateway
                 "https://docs.mistral.ai/getting-started/quickstarts/studio/activate-and-generate-api-key",
                 "https://console.mistral.ai/",
                 "mistral-small-latest",
-                ProviderAccessProfile.FreeTierAvailable,
-                "Mistral currently documents Free mode with API-key access, included usage and rate limits; no credit card is required for Free mode. Availability and included usage can change.",
+                ProviderAccessProfile.AccountDependent,
+                "No free API anymore: since Nov 2026 Mistral Free mode excludes API access and free-mode keys fail with HTTP 402 until prepaid credits / pay-as-you-go are enabled. Kept for users with a paid Mistral account (cheap per-token prices).",
                 "https://docs.mistral.ai/admin/billing-usage/subscriptions",
                 AccessVerifiedDate);
 
@@ -109,8 +126,8 @@ namespace OMNIX.Core.AiGateway
                 "https://huggingface.co/docs/inference-providers/index",
                 "https://huggingface.co/settings/tokens",
                 "openai/gpt-oss-120b:fastest",
-                ProviderAccessProfile.FreeCreditsAvailable,
-                "Hugging Face currently gives free users a small monthly Inference Providers credit allowance; the amount is explicitly subject to change. Live routing/model availability is still checked at runtime.",
+                ProviderAccessProfile.AccountDependent,
+                "No free inference credits anymore: since Nov 2026 free accounts must buy credits before Inference Providers will answer (PRO includes $2/month). Kept for users with Hugging Face credits; use OpenRouter/Kilo for free routing instead.",
                 "https://huggingface.co/docs/inference-providers/pricing",
                 AccessVerifiedDate);
 
@@ -119,8 +136,8 @@ namespace OMNIX.Core.AiGateway
                 "https://inference-docs.cerebras.ai/",
                 "https://cloud.cerebras.ai/",
                 "gpt-oss-120b",
-                ProviderAccessProfile.FreeCreditsAvailable,
-                "Cerebras currently advertises a free trial credit allowance for new accounts and separately publishes Free-tier rate limits. Continued usage beyond trial/free capacity is account/plan dependent.",
+                ProviderAccessProfile.AccountDependent,
+                "No permanent free tier: new accounts get a one-time $5 trial credit (30 days) only after adding a verified payment method. Trial gpt-oss-120b is capped at 5 requests/minute and 1M tokens/day.",
                 "https://www.cerebras.ai/pricing",
                 AccessVerifiedDate);
 
@@ -155,15 +172,15 @@ namespace OMNIX.Core.AiGateway
 
             var gemini = Get("gemini");
             if (gemini != null)
-                gemini.Info.Notes = "Vision-capable Gemini provider. Models are loaded dynamically; free-tier eligibility still depends on the Google account/region and current provider policy.";
+                gemini.Info.Notes = "Vision-capable Gemini provider. Not offered in Afghanistan; free-tier data may train Google models.";
 
             var groq = Get("groq");
             if (groq != null)
-                groq.Info.Notes = "Fast GroqCloud inference. Available models and account limits are loaded/validated at runtime where possible.";
+                groq.Info.Notes = "Very fast GroqCloud inference. Free plan limits are per model; see access notes.";
 
             var openRouter = Get("openrouter");
             if (openRouter != null)
-                openRouter.Info.Notes = "Multi-provider router. openrouter/free and :free variants are prioritized in the model list; account privacy policy can restrict routing.";
+                openRouter.Info.Notes = "Multi-provider router. openrouter/free and :free variants are listed before paid models.";
         }
 
         private void SetMetadata(

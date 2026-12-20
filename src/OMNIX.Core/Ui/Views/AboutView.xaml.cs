@@ -7,6 +7,7 @@ using System.Reflection;
 using System.IO;
 using System.Threading.Tasks;
 using OMNIX.Core.Logging;
+using OMNIX.Core.Security;
 using OMNIX.Core.Settings;
 using Newtonsoft.Json;
 
@@ -26,33 +27,166 @@ namespace OMNIX.Core.Ui
             try
             {
                 Version v = Assembly.GetExecutingAssembly().GetName().Version;
-                VersionText.Text = "v" + v.ToString(3);
+                VersionText.Text = "v" + v.ToString(2); // display v0.1; assembly stays 0.1.0.0 internally
             }
             catch { }
-            DiagnosticsButton.Content = SettingsManager.Instance.Settings.UiLanguage == "fa" ? "گزارش تشخیص" : "Diagnostic report";
+            LoadSystemCard();
+            LoadLearningStatus();
+        }
+
+        // Cached across AboutView instances (pane/window recreation): the
+        // card is painted synchronously from cache, so it never flickers
+        // back to the placeholder or re-runs detection on every load.
+        // The cache key carries language + host, so a fa/en switch or a
+        // different Office host invalidates by construction.
+        private static readonly SystemCardCache CardCache = new SystemCardCache();
+
+        /// <summary>Explicit environment-change signal (e.g. runtime
+        /// installed while Office stayed open): next About load re-detects.</summary>
+        public static void InvalidateSystemCardCache()
+        {
+            CardCache.Invalidate();
+        }
+
+        /// <summary>fa/en switch: code-set text (system card, recent
+        /// errors, learning status) follows the new language. XAML
+        /// DynamicResource text is swapped by WorkspaceController.</summary>
+        public void RefreshLanguage()
+        {
+            LoadSystemCard();
+            LoadLearningStatus();
+        }
+
+        private void ApplySystemCard(string[] result)
+        {
+            // Malformed detection output degrades to the failure text
+            // instead of faulting the async-void load wrapper.
+            if (result == null || result.Length < 2)
+            {
+                bool fa = SettingsManager.Instance.Settings.UiLanguage == "fa";
+                SystemCardText.Text = fa ? "شناسایی سیستم ناموفق بود" : "System detection failed";
+                SystemHintsText.Visibility = Visibility.Collapsed;
+                return;
+            }
+            SystemCardText.Text = result[0] ?? "";
+            SystemHintsText.Text = result[1] ?? "";
+            SystemHintsText.Visibility = string.IsNullOrEmpty(result[1]) ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        // System card: cached detection off the UI thread, short fa/en
+        // text. Recent errors are NOT cached (they change as errors are
+        // logged) and refresh independently without touching the card.
+        // VSTO/harness may have no SynchronizationContext: every async
+        // About operation runs through OfficeUi so continuations resume
+        // on the dispatcher (cross-thread TextBlock crash in CI).
+        private async void LoadSystemCard()
+        {
+            try { await OfficeUi.RunAsync(Dispatcher, LoadSystemCardCore); }
+            catch (Exception ex) { Logger.Error("ui", "About system card failed", ex); }
+        }
+
+        private async Task LoadSystemCardCore()
+        {
+            bool fa = SettingsManager.Instance.Settings.UiLanguage == "fa";
+            string key = SystemCardCache.KeyFor(fa ? "fa" : "en", Logger.HostName);
+            string[] cached;
+            if (CardCache.TryGet(key, out cached)) ApplySystemCard(cached);
+            LoadRecentErrors(fa);
+            if (cached != null) return;
+            try
+            {
+                var result = await CardCache.GetOrLoadAsync(key, () => Task.Run(() =>
+                {
+                    var env = OMNIX.Core.Diagnostics.EnvironmentDetector.Detect(Logger.HostName);
+                    string hints = string.Join("\n", env.SelfCheckHints(fa));
+                    return new[] { env.SystemCard(fa), hints };
+                }));
+                // Language/host may have changed while detecting; only
+                // paint if this load still matches the current settings.
+                bool nowFa = SettingsManager.Instance.Settings.UiLanguage == "fa";
+                if (SystemCardCache.KeyFor(nowFa ? "fa" : "en", Logger.HostName) == key)
+                    ApplySystemCard(result);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "System card detection failed", ex);
+                SystemCardText.Text = fa ? "شناسایی سیستم ناموفق بود" : "System detection failed";
+            }
+        }
+
+        private async void LoadRecentErrors(bool fa)
+        {
+            try { await OfficeUi.RunAsync(Dispatcher, () => LoadRecentErrorsCore(fa)); }
+            catch (Exception ex) { Logger.Error("ui", "About recent errors failed", ex); }
+        }
+
+        private async Task LoadRecentErrorsCore(bool fa)
+        {
+            try
+            {
+                string errorText = await Task.Run(() =>
+                {
+                    var errors = Logger.RecentErrors(3);
+                    return errors.Count == 0
+                        ? (fa ? "خطای تازه‌ای نیست ✅" : "No recent errors ✅")
+                        : (fa ? "آخرین خطاها: " : "Recent errors: ") + errors.Count;
+                });
+                bool nowFa = SettingsManager.Instance.Settings.UiLanguage == "fa";
+                if (nowFa == fa) RecentErrorsText.Text = errorText;
+            }
+            catch (Exception ex) { Logger.Error("ui", "Recent errors load failed", ex); }
         }
 
         private async void ExportDiagnostics(object sender, RoutedEventArgs e)
         {
             try { await OfficeUi.RunAsync(Dispatcher, ExportDiagnosticsCore); }
-            catch { DiagnosticsStatus.Text = "Report export failed."; DiagnosticsButton.IsEnabled = true; }
+            catch (Exception ex) { Logger.Error("ui", "Diagnostics export failed", ex); }
         }
 
         private async Task ExportDiagnosticsCore()
         {
+            if (!DiagnosticsButton.IsEnabled) return; // queued double-click
+            // Disable before the modal dialog: its nested message pump
+            // could otherwise run a queued second click into a 2nd dialog.
+            DiagnosticsButton.IsEnabled = false;
             bool fa = SettingsManager.Instance.Settings.UiLanguage == "fa";
             var dialog = new Microsoft.Win32.SaveFileDialog {
                 Filter = "Diagnostic report (*.json)|*.json", DefaultExt = ".json", AddExtension = true,
                 FileName = "OMNIX-diagnostics-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json"
             };
-            if (dialog.ShowDialog() != true) return;
-            DiagnosticsButton.IsEnabled = false;
+            bool? picked;
+            try { picked = dialog.ShowDialog(); }
+            catch { DiagnosticsButton.IsEnabled = true; throw; }
+            if (picked != true) { DiagnosticsButton.IsEnabled = true; return; }
+            if (PathPolicy.ValidateUserPickedExportPath(dialog.FileName, ".json") != null)
+            { DiagnosticsStatus.Text = Localization.Strings.T("S.Security.ExportPathInvalid"); DiagnosticsButton.IsEnabled = true; return; }
             DiagnosticsStatus.Text = fa ? "در حال ساخت گزارش…" : "Preparing report…";
             try
             {
                 string destination = dialog.FileName;
                 int requests = await Task.Run(() => {
                     var report = DiagnosticReport.Collect();
+                    try
+                    {
+                        var env = OMNIX.Core.Diagnostics.EnvironmentDetector.Detect(Logger.HostName);
+                        report["environment"] = new Newtonsoft.Json.Linq.JObject
+                        {
+                            ["host"] = env.CurrentHost, ["office"] = env.OfficeName,
+                            ["officeVersion"] = env.OfficeVersionRaw, ["bitness"] = env.Bitness,
+                            ["windows"] = env.WindowsName, ["windowsBuild"] = env.WindowsBuild,
+                            ["word"] = env.WordInstalled, ["excel"] = env.ExcelInstalled,
+                            ["powerPoint"] = env.PowerPointInstalled,
+                            ["dotNet48"] = env.DotNet48OrLater, ["vsto"] = env.VstoRuntimePresent,
+                            ["ready"] = env.IsReady
+                        };
+                        var recent = new Newtonsoft.Json.Linq.JArray();
+                        foreach (string line in Logger.RecentErrors(20))
+                        {
+                            try { recent.Add(Newtonsoft.Json.Linq.JObject.Parse(line)); } catch { }
+                        }
+                        report["recentErrors"] = recent;
+                    }
+                    catch { }
                     string temp = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
                     try {
                         File.WriteAllText(temp, report.ToString(Formatting.Indented), new System.Text.UTF8Encoding(false));
@@ -71,9 +205,178 @@ namespace OMNIX.Core.Ui
             finally { DiagnosticsButton.IsEnabled = true; }
         }
 
+        // --- Learning & memory (docs/LEARNING.md): explicit clicks only.
+        // Fetch is read-only HTTPS; share/export are user-reviewed. Nothing
+        // is ever uploaded silently.
+        private string Lang { get { return SettingsManager.Instance.Settings.UiLanguage; } }
+
+        private async void LoadLearningStatus()
+        {
+            try { await OfficeUi.RunAsync(Dispatcher, LoadLearningStatusCore); }
+            catch (Exception ex) { Logger.Error("ui", "About LoadLearningStatus failed", ex); }
+        }
+
+        private async Task LoadLearningStatusCore()
+        {
+            try
+            {
+                string lang = Lang; // capture on UI thread, not in Task.Run
+                string text = await Task.Run(() =>
+                {
+                    var service = OMNIX.Core.Agent.Database.LearningService.OpenDefault();
+                    return string.Format(
+                        OMNIX.Core.Localization.Strings.T("S.Learning.Status", lang),
+                        service.RecipeCount, service.LoadCurrentPack().Version);
+                });
+                LearningStatus.Text = text;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Learning status load failed", ex);
+                LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang);
+            }
+        }
+
+        private async void UpdateKnowledge(object sender, RoutedEventArgs e)
+        {
+            try { await OfficeUi.RunAsync(Dispatcher, () => UpdateKnowledgeCore(sender, e)); }
+            catch (Exception ex) { Logger.Error("ui", "About UpdateKnowledge failed", ex); }
+        }
+
+        private async Task UpdateKnowledgeCore(object sender, RoutedEventArgs e)
+        {
+            if (!LearningUpdateButton.IsEnabled) return; // queued double-click
+            LearningUpdateButton.IsEnabled = false;
+            LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Updating", Lang);
+            try
+            {
+                var result = await Task.Run(() =>
+                {
+                    string version;
+                    var status = OMNIX.Core.Agent.Database.LearningService.OpenDefault()
+                        .UpdatePack(null, out version);
+                    return new { Status = status, Version = version };
+                });
+                string key = result.Status == OMNIX.Core.Agent.Database.KnowledgeUpdateStatus.Updated
+                        ? "S.Learning.Updated"
+                    : result.Status == OMNIX.Core.Agent.Database.KnowledgeUpdateStatus.UpToDate
+                        ? "S.Learning.UpToDate"
+                    : result.Status == OMNIX.Core.Agent.Database.KnowledgeUpdateStatus.Offline
+                        ? "S.Learning.Offline" : "S.Learning.Rejected";
+                LearningStatus.Text = string.Format(
+                    OMNIX.Core.Localization.Strings.T(key, Lang), result.Version);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Knowledge update failed", ex);
+                LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang);
+            }
+            finally { LearningUpdateButton.IsEnabled = true; }
+        }
+
+        private async void ShareRecipe(object sender, RoutedEventArgs e)
+        {
+            try { await OfficeUi.RunAsync(Dispatcher, () => ShareRecipeCore(sender, e)); }
+            catch (Exception ex) { Logger.Error("ui", "About ShareRecipe failed", ex); }
+        }
+
+        private async Task ShareRecipeCore(object sender, RoutedEventArgs e)
+        {
+            if (!LearningShareButton.IsEnabled) return; // queued double-click
+            LearningShareButton.IsEnabled = false;
+            try
+            {
+                string url = await Task.Run(() =>
+                    OMNIX.Core.Agent.Database.LearningService.OpenDefault().ShareLatestRecipeUrl());
+                if (url == null)
+                {
+                    LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.NoRecipe", Lang);
+                    return;
+                }
+                // Opens a prefilled, editable GitHub issue; submitting is the user's click.
+                Open(url);
+                LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.ShareOpened", Lang);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Share recipe failed", ex);
+                LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang);
+            }
+            finally { LearningShareButton.IsEnabled = true; }
+        }
+
+        private async void ExportRecipes(object sender, RoutedEventArgs e)
+        {
+            try { await OfficeUi.RunAsync(Dispatcher, () => ExportRecipesCore(sender, e)); }
+            catch (Exception ex) { Logger.Error("ui", "About ExportRecipes failed", ex); }
+        }
+
+        private async Task ExportRecipesCore(object sender, RoutedEventArgs e)
+        {
+            if (!LearningExportButton.IsEnabled) return; // queued double-click
+            LearningExportButton.IsEnabled = false;
+            try
+            {
+                var dialog = new Microsoft.Win32.SaveFileDialog {
+                    Filter = "OMNIX recipes (*.json)|*.json", DefaultExt = ".json", AddExtension = true,
+                    FileName = "omnix-recipes-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json"
+                };
+                if (dialog.ShowDialog() != true) return;
+                if (PathPolicy.ValidateUserPickedExportPath(dialog.FileName, ".json") != null)
+                { LearningStatus.Text = Localization.Strings.T("S.Security.ExportPathInvalid"); return; }
+                string destination = dialog.FileName;
+                int count = await Task.Run(() =>
+                {
+                    var service = OMNIX.Core.Agent.Database.LearningService.OpenDefault();
+                    // Temp + replace, like diagnostics export: a failed
+                    // write never leaves a truncated recipes file behind.
+                    string temp = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    try
+                    {
+                        File.WriteAllText(temp, service.ExportRecipesJson(),
+                            new System.Text.UTF8Encoding(false));
+                        if (File.Exists(destination)) File.Replace(temp, destination, null);
+                        else File.Move(temp, destination);
+                    }
+                    finally { if (File.Exists(temp)) File.Delete(temp); }
+                    return service.RecipeCount;
+                });
+                LearningStatus.Text = count == 0
+                    ? OMNIX.Core.Localization.Strings.T("S.Learning.NoRecipe", Lang)
+                    : OMNIX.Core.Localization.Strings.T("S.Learning.Exported", Lang);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Export recipes failed", ex);
+                LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang);
+            }
+            finally { LearningExportButton.IsEnabled = true; }
+        }
+
         private static void Open(string url)
         {
             Util.ProcessLauncher.Open(url);
+        }
+
+        // Link cards are focusable; Enter/Space activates the focused card
+        // (same target as the mouse handler named in its Tag).
+        private void LinkCard_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key != Key.Enter && e.Key != Key.Space) return;
+            var card = sender as FrameworkElement;
+            string target = card != null ? card.Tag as string : null;
+            if (target == null) return;
+            e.Handled = true;
+            switch (target)
+            {
+                case "Email": Open_Email(sender, null); break;
+                case "Telegram": Open_Telegram(sender, null); break;
+                case "TelegramChannel": Open_TelegramChannel(sender, null); break;
+                case "Facebook": Open_Facebook(sender, null); break;
+                case "TikTok": Open_TikTok(sender, null); break;
+                case "Instagram": Open_Instagram(sender, null); break;
+                case "YouTube": Open_YouTube(sender, null); break;
+            }
         }
 
         private void Open_Email(object sender, MouseButtonEventArgs e) { Open("mailto:Ali.hekmati2026@gmail.com"); }

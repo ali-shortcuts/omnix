@@ -1,0 +1,135 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+
+namespace OMNIX.Core.Agent.Database
+{
+    /// <summary>
+    /// Afghan database template pack. Templates are DatabaseSpec JSON data files;
+    /// the model only picks a template and fills parameters (organization name,
+    /// title, sample data on/off) — code builds the whole system deterministically.
+    /// </summary>
+    public static class DatabaseTemplates
+    {
+        public static readonly string[] Names =
+        {
+            "school", "clinic", "attendance_payroll", "shop",
+            // Afghan domain pack (AfghanTemplates.cs, code-embedded):
+            "fuel_station", "gold_shop", "grocery", "pharmacy",
+            "mobile_shop", "restaurant",
+            // Government office family (compose-based):
+            "gov_payroll", "correspondence", "warehouse"
+        };
+
+        public static bool IsTemplate(string name)
+        {
+            return name != null && Names.Contains(name.Trim().ToLowerInvariant());
+        }
+
+        /// <summary>
+        /// Loads a template spec and applies model-supplied parameters:
+        /// {organization, title, sampleData, capacity, language}.
+        /// reader is injectable for tests; default reads embedded resources.
+        /// </summary>
+        public static DatabaseSpec Load(string name, JObject parameters, out List<string> errors,
+            Func<string, string> reader = null)
+        {
+            errors = new List<string>();
+            // Weak-model-proof: Dari terms, transliterations and English
+            // synonyms resolve deterministically (تانگ تیل / tang_tel /
+            // "fuel station" -> fuel_station) before any error is returned.
+            string key = AfghanIntent.ResolveTemplateName(name);
+            if (key == null)
+            {
+                var detected = AfghanIntent.Detect(name);
+                string hint = detected.IsKnownDomain
+                    ? " \"" + name + "\" is " + detected.DomainFa +
+                      ", which has no template yet; use template \"" +
+                      (detected.FallbackTemplate ?? "shop") +
+                      "\" or a custom spec with Dari headings."
+                    : "";
+                errors.Add("unknown template \"" + name + "\". Available templates: " +
+                           string.Join(", ", Names) + "." + hint +
+                           " Or send a custom {\"spec\":{...}}.");
+                return null;
+            }
+            string json;
+            if (!AfghanTemplates.TryGet(key, out json))
+            {
+                try { json = (reader ?? ReadEmbedded)("db_" + key + ".json"); }
+                catch (Exception ex)
+                {
+                    errors.Add("template '" + key + "' could not be loaded: " + ex.Message);
+                    return null;
+                }
+            }
+
+            JObject root;
+            try { root = JObject.Parse(json ?? ""); }
+            catch (Exception ex)
+            {
+                errors.Add("template '" + key + "' could not be loaded: " + ex.Message);
+                return null;
+            }
+            parameters = parameters ?? new JObject();
+            if (parameters["organization"] != null &&
+                parameters["organization"].Type != JTokenType.String &&
+                parameters["organization"].Type != JTokenType.Null)
+            {
+                errors.Add("organization must be a JSON string. Fix: e.g. \"organization\":\"مکتب نور\".");
+                return null;
+            }
+            string organization = (string)parameters["organization"];
+            if (!string.IsNullOrWhiteSpace(organization))
+            {
+                if (organization.Length > 80 || organization.Any(char.IsControl))
+                {
+                    errors.Add("organization must be at most 80 characters without control characters.");
+                    return null;
+                }
+                foreach (var value in root.Descendants().OfType<JValue>()
+                             .Where(v => v.Type == JTokenType.String).ToList())
+                    value.Value = ((string)value).Replace("{organization}", organization.Trim());
+            }
+            else
+            {
+                foreach (var value in root.Descendants().OfType<JValue>()
+                             .Where(v => v.Type == JTokenType.String && ((string)v).Contains("{organization}")).ToList())
+                    value.Value = ((string)value).Replace("{organization}", "").Replace("  ", " ").Trim(' ', '—', '-');
+            }
+            if (parameters["title"] != null) root["title"] = parameters["title"].DeepClone();
+            if (parameters["sampleData"] != null) root["sampleData"] = parameters["sampleData"].DeepClone();
+            if (parameters["capacity"] != null) root["capacity"] = parameters["capacity"].DeepClone();
+            if (parameters["language"] != null) root["language"] = parameters["language"].DeepClone();
+
+            return DatabaseSpecParser.Parse(root, errors);
+        }
+
+        private static string ReadEmbedded(string fileName)
+        {
+            using (var stream = typeof(DatabaseTemplates).Assembly
+                       .GetManifestResourceStream("OMNIX.Agent." + fileName))
+            {
+                if (stream == null) throw new InvalidOperationException("Missing template resource: " + fileName);
+                using (var reader = new StreamReader(stream)) return reader.ReadToEnd();
+            }
+        }
+
+        /// <summary>
+        /// Short, strict model-facing contract for build_database. Replaces the
+        /// hand-computed create_data_table instructions for database requests.
+        /// </summary>
+        public static string PromptSection()
+        {
+            return
+"DATABASE BUILDS (Excel): when the user asks to build a database/system (دیتابیس بساز, school/clinic/shop/payroll/attendance records, multi-sheet system), call build_database ONCE. Do NOT submit_execution_plan first and do NOT hand-build sheets with create_data_table; OMNIX validates, compiles and executes the whole build in visible stages after one user confirmation.\n" +
+"Option A, template (preferred): {\"template\":\"<name>\",\"organization\":\"<name if the user gave one>\",\"sampleData\":true}. Templates already contain correct Dari sheets, fields, units, formulas, drop-downs, قرض/باقی‌مانده tracking and a summary. Pick by the user's own words: مکتب/لیسه=school, کلینیک/شفاخانه=clinic, حاضری/معاشات=attendance_payroll, دکان=shop, تانگ تیل (پترول/دیزل/گاز)=fuel_station, طلا فروشی/زرگری=gold_shop, خوراکه فروشی=grocery, دواخانه=pharmacy, موبایل فروشی=mobile_shop, رستورانت/هوتل=restaurant. Dari or transliterated names (تانگ تیل, tang tel) are also accepted and resolved by code.\n" +
+"AFGHAN TERMS (mandatory): fuel station is تانگ تیل, NEVER بنزین فروشی or پمپ بنزین; petrol is پترول, pharmacy is دواخانه (not داروخانه), restaurant is رستورانت (not رستوران). Money is افغانی (AFN), dates Jalali (1403/07/15), phones 07xx, units in headings (لیتر، گرام، کیلو، سیر). Never invent prices/rates: sample amounts are labelled نمونه placeholders the user replaces; if the user gave real prices use exactly those. Gold: price = net weight (گرام, after وزن سنگ) x rate for that عیار + اجرت ساخت; never multiply by purity again.\n" +
+"Option B, custom spec: {\"spec\":{\"title\":\"دیتابیس ...\",\"language\":\"fa\",\"capacity\":200,\"entities\":[{\"key\":\"students\",\"sheet\":\"شاگردان\",\"title\":\"فهرست شاگردان\",\"fields\":[{\"key\":\"name\",\"label\":\"نام\",\"type\":\"text\",\"required\":true},{\"key\":\"fee\",\"label\":\"فیس (افغانی)\",\"type\":\"money\",\"total\":true},{\"key\":\"paid\",\"label\":\"پرداخت‌شده (افغانی)\",\"type\":\"money\",\"total\":true},{\"key\":\"balance\",\"label\":\"باقی‌مانده (افغانی)\",\"type\":\"formula\",\"formula\":\"{fee}-{paid}\",\"total\":true}],\"rows\":[{\"name\":\"احمد (نمونه)\",\"fee\":12000,\"paid\":8000}]}]}}\n" +
+"Field types: id (auto, may omit), text, number, money (AFN), date (yyyy-mm-dd), jalali-date (1403/07/15), phone, choice ({\"choices\":[\"حاضر\",\"غایب\"]} or {\"choices\":\"provinces\"} for the 34 Afghan provinces), lookup ({\"lookup\":{\"entity\":\"classes\",\"field\":\"name\"}} = drop-down from another table), formula (arithmetic over {fieldKey} placeholders ONLY — never Excel functions or cell addresses; code generates references). A number/money/text field may add {\"autoFrom\":{\"entity\":\"products\",\"matchField\":\"name\",\"valueField\":\"sell_price\"}} to auto-pull a value via the entity's lookup field. Keys are lowercase ASCII snake_case; sheet names and labels are Persian (or English when language:\"en\"). Sample rows are objects keyed by field key, 3-5 per entity, clearly examples; omit computed fields from rows. Summary metrics are automatic (counts + total:true sums) unless you send \"summary\":{\"metrics\":[{\"label\":\"...\",\"entity\":\"students\",\"field\":\"fee\",\"aggregate\":\"sum|count|average\"}]}.\n" +
+"If build_database returns SPEC ERRORS, fix exactly what each error says and call it again (at most 3 attempts). Never fall back to hand-built create_data_table sheets for a database request. After success, report the sheets created from the tool result and quote its exact sheet/range citations (e.g. «شاگردان» A4:G5) so the user can find everything; never invent a cell address, and do not claim values you did not read back.";
+        }
+    }
+}

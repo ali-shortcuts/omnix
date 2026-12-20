@@ -11,18 +11,34 @@ namespace OMNIX.Core.Util
         public static void Open(string url)
         {
             if (string.IsNullOrWhiteSpace(url)) return;
+            // Defense in depth at the shell boundary itself: model output
+            // reaches this via markdown links, so only web/mail targets
+            // may ever reach UseShellExecute (no file:, ms-* handlers,
+            // UNC paths or executables), and never with embedded
+            // credentials disguising the real host.
+            Uri uri;
+            string trimmed = url.Trim();
+            if (!Uri.TryCreate(trimmed, UriKind.Absolute, out uri) ||
+                !(string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(uri.Scheme, Uri.UriSchemeMailto, StringComparison.OrdinalIgnoreCase)) ||
+                !string.IsNullOrEmpty(uri.UserInfo))
+            {
+                Logging.Logger.Error("ui", "Refused to open non-web link.", null);
+                return;
+            }
             try
             {
                 var psi = new ProcessStartInfo
                 {
-                    FileName = url,
+                    FileName = trimmed,
                     UseShellExecute = true
                 };
                 Process.Start(psi);
             }
             catch (Exception ex)
             {
-                Logging.Logger.Error("ui", "Could not open link: " + url, ex);
+                Logging.Logger.Error("ui", "Could not open link: " + trimmed, ex);
             }
         }
     }
@@ -42,6 +58,9 @@ namespace OMNIX.Core.Util
             try
             {
                 exportToPath(path);
+                var info = new FileInfo(path);
+                if (!info.Exists || info.Length <= 0 || info.Length > ImageNormalizer.MaxOutputBytes)
+                    throw new InvalidDataException("Office capture exceeded the 20 MB OMNIX safety limit.");
                 byte[] bytes = File.ReadAllBytes(path);
                 ImageNormalizer.ValidatePngBytes(bytes, "Office capture");
                 return bytes;
@@ -79,30 +98,37 @@ namespace OMNIX.Core.Util
 
             try
             {
-                System.Windows.Media.Imaging.BitmapFrame frame;
+                // The input stream must stay open until the PNG is encoded:
+                // with DelayCreation the frame's pixels are not decoded at
+                // Create time, and encoding after the stream closed throws
+                // COMException from WIC (CI image-normalization failure).
                 using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
+                    // DelayCreation: dimensions are checked BEFORE the
+                    // pixels decode, so a small compressed image cannot
+                    // allocate hundreds of MB inside Office first.
                     var decoder = System.Windows.Media.Imaging.BitmapDecoder.Create(
                         input,
-                        System.Windows.Media.Imaging.BitmapCreateOptions.PreservePixelFormat,
+                        System.Windows.Media.Imaging.BitmapCreateOptions.PreservePixelFormat |
+                        System.Windows.Media.Imaging.BitmapCreateOptions.DelayCreation,
                         System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
                     if (decoder.Frames == null || decoder.Frames.Count == 0)
                         throw new InvalidDataException("The selected file contains no decodable image frame.");
-                    frame = decoder.Frames[0];
-                }
+                    var frame = decoder.Frames[0];
 
-                ValidateDimensions(frame.PixelWidth, frame.PixelHeight);
+                    ValidateDimensions(frame.PixelWidth, frame.PixelHeight);
 
-                var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
-                encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(frame));
-                using (var output = new MemoryStream())
-                {
-                    encoder.Save(output);
-                    if (output.Length <= 0 || output.Length > MaxOutputBytes)
-                        throw new InvalidDataException("Normalized PNG exceeds the 20 MB OMNIX safety limit.");
-                    byte[] bytes = output.ToArray();
-                    ValidatePngBytes(bytes, "normalized image");
-                    return bytes;
+                    var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                    encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(frame));
+                    using (var output = new MemoryStream())
+                    {
+                        encoder.Save(output);
+                        if (output.Length <= 0 || output.Length > MaxOutputBytes)
+                            throw new InvalidDataException("Normalized PNG exceeds the 20 MB OMNIX safety limit.");
+                        byte[] bytes = output.ToArray();
+                        ValidatePngBytes(bytes, "normalized image");
+                        return bytes;
+                    }
                 }
             }
             catch (InvalidDataException)
@@ -148,9 +174,11 @@ namespace OMNIX.Core.Util
     {
         public static string Truncate(string s, int maxChars)
         {
-            if (s == null) return string.Empty;
+            if (s == null || maxChars <= 0) return string.Empty;
             if (s.Length <= maxChars) return s;
-            return s.Substring(0, maxChars) + Environment.NewLine + "…[TRUNCATED]";
+            int cut = maxChars;
+            if (cut > 0 && char.IsHighSurrogate(s[cut - 1])) cut--;
+            return s.Substring(0, cut) + Environment.NewLine + "…[TRUNCATED]";
         }
 
         public static string YesNo(bool b) { return b ? "yes" : "no"; }

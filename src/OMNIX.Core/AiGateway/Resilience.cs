@@ -1,13 +1,16 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using OMNIX.Core.AiGateway.Http;
 using OMNIX.Core.Errors;
 
 namespace OMNIX.Core.AiGateway
 {
     /// <summary>
     /// Layer 9 resilience. Retries only failures that are reasonably transient; authentication,
-    /// model/configuration, privacy, quota/rate-limit and other deterministic failures fail fast.
+    /// model/configuration, privacy and other deterministic failures fail fast. A 429 is retried
+    /// only when the provider sent a short Retry-After (per-minute refill), never for a daily
+    /// quota, so counted free-tier attempts are not wasted.
     /// Provider response bodies are never copied into retry diagnostics.
     /// </summary>
     public static class RetryPolicy
@@ -35,6 +38,15 @@ namespace OMNIX.Core.AiGateway
 
         public static async Task<T> ExecuteWithRetryAsync<T>(Func<CancellationToken, Task<T>> action, CancellationToken ct)
         {
+            return await ExecuteWithRetryAsync(action, ct, null).ConfigureAwait(false);
+        }
+
+        // allowRetry lets the caller veto a resend once partial output was
+        // already streamed: retrying then splices/duplicates the answer and
+        // burns another counted free-tier attempt.
+        public static async Task<T> ExecuteWithRetryAsync<T>(Func<CancellationToken, Task<T>> action,
+            CancellationToken ct, Func<bool> allowRetry)
+        {
             if (action == null) throw new ArgumentNullException("action");
 
             int retryCount = 0;
@@ -52,6 +64,11 @@ namespace OMNIX.Core.AiGateway
                 catch (OmnixException ex)
                 {
                     if (!IsRetryable(ex) || retryCount >= 2) throw;
+                    if (allowRetry != null && !allowRetry()) throw;
+                    // A short Retry-After 429 earns exactly one retry, per
+                    // ProviderProtocol: a second 429 is quota, not refill.
+                    if (retryCount >= 1 &&
+                        ProviderProtocol.RateLimitRetryDelayMs(ex.TechnicalDetails) > 0) throw;
                     retryCount++;
                     await Task.Delay(GetDelayMs(ex, retryCount), ct).ConfigureAwait(false);
                 }
@@ -61,7 +78,7 @@ namespace OMNIX.Core.AiGateway
                     // Give an unknown transport failure one defensive retry, then return only the
                     // exception type in technical diagnostics (exception messages can contain URLs,
                     // account data or provider payload fragments).
-                    if (retryCount >= 1)
+                    if (retryCount >= 1 || (allowRetry != null && !allowRetry()))
                         throw OmnixException.Provider("Unexpected transport failure type=" + ex.GetType().Name + "; provider_response_body=REDACTED");
                     retryCount++;
                     await Task.Delay(400, ct).ConfigureAwait(false);
@@ -77,11 +94,15 @@ namespace OMNIX.Core.AiGateway
 
             string details = ex.TechnicalDetails ?? string.Empty;
             return details.IndexOf("category=provider_unavailable", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   details.IndexOf("category=provider_timeout", StringComparison.OrdinalIgnoreCase) >= 0;
+                   details.IndexOf("category=provider_timeout", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   ProviderProtocol.RateLimitRetryDelayMs(details) > 0;
         }
 
         private static int GetDelayMs(OmnixException ex, int retryCount)
         {
+            int rateLimitDelay = ex == null ? 0
+                : ProviderProtocol.RateLimitRetryDelayMs(ex.TechnicalDetails);
+            if (rateLimitDelay > 0) return rateLimitDelay;
             bool providerOutage = ex != null && ex.Code == ErrorCode.PROVIDER_ERROR;
             if (providerOutage)
                 return retryCount <= 1 ? 750 : 1800;
@@ -89,33 +110,4 @@ namespace OMNIX.Core.AiGateway
         }
     }
 
-    /// <summary>
-    /// Compatibility helper retained for older callers. New gateway routing uses
-    /// ProviderHealthTracker so failure streaks are isolated per provider.
-    /// </summary>
-    public sealed class FailoverPolicy
-    {
-        private int _consecutiveFailures;
-        private readonly int _threshold;
-
-        public FailoverPolicy(int threshold = 3)
-        {
-            _threshold = threshold;
-        }
-
-        public void RecordSuccess()
-        {
-            _consecutiveFailures = 0;
-        }
-
-        public void RecordFailure()
-        {
-            _consecutiveFailures++;
-        }
-
-        public bool ShouldSuggestFailover
-        {
-            get { return _consecutiveFailures >= _threshold; }
-        }
-    }
 }

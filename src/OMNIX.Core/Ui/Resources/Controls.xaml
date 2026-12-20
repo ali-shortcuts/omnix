@@ -1,0 +1,102 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- Shared OMNIX controls: themed ComboBox with an RTL-aware chevron
+         (left/end side in Persian, right in English). Merged by every view
+         that hosts a ComboBox so no pane falls back to the unthemed
+         default template. Colours come from the Light/Dark theme brushes. -->
+    <Style x:Key="OmnixComboItem" TargetType="ComboBoxItem">
+        <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
+        <Setter Property="Background" Value="{DynamicResource B.Surface}" />
+        <Setter Property="Padding" Value="8,6" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ComboBoxItem">
+                    <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter Property="Background" Value="{DynamicResource B.Accent}" />
+                            <Setter Property="Foreground" Value="{DynamicResource B.AccentForeground}" />
+                        </Trigger>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter Property="Background" Value="{DynamicResource B.Accent}" />
+                            <Setter Property="Foreground" Value="{DynamicResource B.AccentForeground}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Foreground" Value="{DynamicResource B.ForegroundDim}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="OmnixCombo" TargetType="ComboBox">
+        <Setter Property="Background" Value="{DynamicResource B.Surface}" />
+        <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Padding" Value="6,5" />
+        <Setter Property="MinHeight" Value="30" />
+        <Setter Property="MaxDropDownHeight" Value="260" />
+        <Setter Property="ItemContainerStyle" Value="{StaticResource OmnixComboItem}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ComboBox">
+                    <!-- Layout is pinned LTR so alignment/margins are absolute;
+                         the FlowDirection trigger below moves the chevron to
+                         the left (end side) and reserves its space on the
+                         left in Persian RTL, where text starts at the right.
+                         Without this the chevron stayed right, under the text. -->
+                    <Grid FlowDirection="LeftToRight">
+                        <Border x:Name="ComboBorder" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="4" />
+                        <ToggleButton Focusable="False" ClickMode="Press"
+                                      IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                            <ToggleButton.Template>
+                                <ControlTemplate TargetType="ToggleButton">
+                                    <Border Background="Transparent" />
+                                </ControlTemplate>
+                            </ToggleButton.Template>
+                        </ToggleButton>
+                        <ContentPresenter x:Name="SelectedContent" Margin="6,4,28,4" VerticalAlignment="Center" IsHitTestVisible="False"
+                                          Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" />
+                        <TextBox x:Name="PART_EditableTextBox" Visibility="Collapsed" Margin="6,4,28,4" VerticalContentAlignment="Center"
+                                 Background="{TemplateBinding Background}" Foreground="{TemplateBinding Foreground}" CaretBrush="{TemplateBinding Foreground}"
+                                 BorderThickness="0" IsReadOnly="{TemplateBinding IsReadOnly}" />
+                        <Path x:Name="Chevron" Data="M 0 0 L 4 4 L 8 0" Stroke="{DynamicResource B.Foreground}" StrokeThickness="1.5"
+                              HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0" IsHitTestVisible="False" />
+                        <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False" PopupAnimation="None">
+                            <Border x:Name="DropDownBorder" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
+                                    MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
+                                <ScrollViewer CanContentScroll="True" MaxHeight="250" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Auto">
+                                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
+                                </ScrollViewer>
+                            </Border>
+                        </Popup>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsEditable" Value="True">
+                            <Setter TargetName="SelectedContent" Property="Visibility" Value="Collapsed" />
+                            <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible" />
+                        </Trigger>
+                        <Trigger Property="FlowDirection" Value="RightToLeft">
+                            <Setter TargetName="Chevron" Property="HorizontalAlignment" Value="Left" />
+                            <Setter TargetName="Chevron" Property="Margin" Value="10,0,0,0" />
+                            <Setter TargetName="SelectedContent" Property="Margin" Value="28,4,6,4" />
+                            <Setter TargetName="SelectedContent" Property="FlowDirection" Value="RightToLeft" />
+                            <Setter TargetName="PART_EditableTextBox" Property="Margin" Value="28,4,6,4" />
+                            <Setter TargetName="PART_EditableTextBox" Property="FlowDirection" Value="RightToLeft" />
+                            <Setter TargetName="DropDownBorder" Property="FlowDirection" Value="RightToLeft" />
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="ComboBorder" Property="BorderBrush" Value="{DynamicResource B.Accent}" />
+                            <Setter TargetName="ComboBorder" Property="BorderThickness" Value="2" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.65" /></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+</ResourceDictionary>

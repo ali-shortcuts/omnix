@@ -1,0 +1,1213 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using Newtonsoft.Json.Linq;
+
+namespace OMNIX.Core.Agent.Database
+{
+    /// <summary>One deterministic build stage: an existing whitelisted tool call + native checks.</summary>
+    public sealed class CompiledStage
+    {
+        public string Id;
+        public string Description;   // user-facing, Persian or English per spec language
+        public string Tool;          // create_data_table | format_range | execute_office_capability
+        public JObject Args;
+        public JArray Checks;
+        public string RevealSheet;
+        public string RevealAddress;
+    }
+
+    public sealed class CompiledDatabasePlan
+    {
+        public string Title;
+        public List<string> Sheets = new List<string>();
+        public List<CompiledStage> Stages = new List<CompiledStage>();
+
+        /// <summary>ExecutionPlan step JSON (id/tool/args/checks) for the existing plan machinery.</summary>
+        public JArray ToPlanSteps()
+        {
+            var steps = new JArray();
+            foreach (var stage in Stages)
+                steps.Add(new JObject
+                {
+                    ["id"] = stage.Id,
+                    ["tool"] = stage.Tool,
+                    ["args"] = stage.Args.DeepClone(),
+                    ["checks"] = stage.Checks.DeepClone()
+                });
+            return steps;
+        }
+    }
+
+    /// <summary>
+    /// Turns a validated DatabaseSpec into an ordered staged build. All cell
+    /// addresses, formula references, validation sources, totals and formats are
+    /// computed here in code — the model never computes an Excel reference.
+    /// Layout convention (same as existing templates): title rows 1-2, header
+    /// row 4, data from row 5, capacity blank rows formatted/validated.
+    /// Pure logic: no Office dependency, golden-testable.
+    /// </summary>
+    public static class DatabaseCompiler
+    {
+        public const int HeaderRow = 4;
+        public const int DataStartRow = 5;
+
+        /// <summary>
+        /// Hard bound on compiled stages, mirrored by
+        /// ExecutionPlan.SubmitCompiled. The largest shipped template
+        /// (fuel_station) compiles to 113 base stages; design finishing
+        /// tiers additionally degrade inside an 80-stage soft cap. A custom
+        /// spec beyond this bound fails here with a repair hint instead of
+        /// dying later inside plan submission.
+        /// </summary>
+        public const int MaxCompiledStages = 160;
+
+        public static CompiledDatabasePlan Compile(DatabaseSpec spec)
+        {
+            GuardSpecBounds(spec);
+            var plan = new CompiledDatabasePlan { Title = spec.Title };
+            int dataEnd = DataStartRow + spec.Capacity - 1;
+            var ordered = DatabaseSpecParser.DependencyOrder(spec);
+            if (ordered == null) throw new ArgumentException("lookup/autoFrom references form a cycle.");
+
+            // Design finishing stages are collected in priority tiers and
+            // appended after the build stages, inside the 80-stage bound.
+            var designSheets = new List<DesignSheet>();
+
+            // Long choice lists (provinces) live on a reference sheet; inline
+            // validation sources are capped at 255 characters by Excel.
+            var listColumns = CollectListColumns(spec);
+            string listsSheet = spec.IsPersian ? "فهرست‌ها" : "Lists";
+            if (listColumns.Count > 0)
+            {
+                plan.Sheets.Add(listsSheet);
+                plan.Stages.Add(ListsStage(spec, listsSheet, listColumns, dataEnd));
+                designSheets.Add(new DesignSheet
+                {
+                    Sheet = listsSheet, Title = spec.IsPersian ? "فهرست‌های مرجع" : "Reference lists",
+                    Role = "reference", DataEnd = dataEnd,
+                    Fields = listColumns.Select(c => new DbField
+                        { Key = c.Key, Label = c.Header, Type = "text" }).ToList()
+                });
+            }
+
+            foreach (var entity in ordered)
+            {
+                plan.Sheets.Add(entity.Sheet);
+                plan.Stages.Add(CreateTableStage(spec, entity, dataEnd));
+                plan.Stages.AddRange(FormatStages(spec, entity, dataEnd));
+                plan.Stages.AddRange(ValidationStages(spec, entity, dataEnd, listsSheet, listColumns));
+                plan.Stages.AddRange(FillDownStages(spec, entity, dataEnd));
+                plan.Stages.Add(FreezeStage(spec, entity));
+                designSheets.Add(new DesignSheet
+                {
+                    Sheet = entity.Sheet, Title = entity.Title, Role = "data",
+                    Fields = entity.Fields, DataEnd = dataEnd, Entity = entity
+                });
+            }
+
+            if (spec.Summary != null && spec.Summary.Metrics.Count > 0)
+            {
+                plan.Sheets.Add(spec.Summary.Sheet);
+                plan.Stages.Add(SummaryStage(spec, dataEnd));
+                plan.Stages.Add(FreezeStage(spec, null));
+                designSheets.Add(new DesignSheet
+                {
+                    Sheet = spec.Summary.Sheet, Title = spec.Summary.Title, Role = "summary",
+                    DataEnd = HeaderRow + spec.Summary.Metrics.Count +
+                              (spec.SampleData ? 1 : 0),
+                    Fields = new List<DbField>
+                    {
+                        new DbField { Key = "metric", Type = "text",
+                            Label = spec.IsPersian ? "شاخص" : "Metric" },
+                        new DbField { Key = "value", Type = "formula",
+                            Label = spec.IsPersian ? "مقدار" : "Value" }
+                    }
+                });
+            }
+            AppendDesignStages(spec, plan, designSheets);
+            if (plan.Stages.Count > MaxCompiledStages)
+                throw new ArgumentException(
+                    "spec compiles to " + plan.Stages.Count + " stages; at most " +
+                    MaxCompiledStages + " are supported. Fix: fewer entities/fields " +
+                    "(each field adds format/validation/fill stages), or split the system.");
+            return plan;
+        }
+
+        /// <summary>
+        /// Bounds for specs built in code (templates, composition, tests),
+        /// which bypass DatabaseSpecParser's caps. Without this, a spec with
+        /// Capacity=int.MaxValue overflowed dataEnd negative and a spec with
+        /// a huge entity/field/row count built an unbounded stage list
+        /// before the MaxCompiledStages check ever ran. Bounds are generous
+        /// versus the parser (8 entities/16 fields/20 rows) so shipped
+        /// templates are unaffected.
+        /// </summary>
+        private static void GuardSpecBounds(DatabaseSpec spec)
+        {
+            if (spec == null) throw new ArgumentException("spec is null. Fix: send a database spec.");
+            if (spec.Capacity < 20 || spec.Capacity > 500)
+                throw new ArgumentException("capacity must be 20..500 (got " + spec.Capacity + "). Fix: use 200.");
+            if (spec.Entities == null || spec.Entities.Count < 1 || spec.Entities.Count > 32)
+                throw new ArgumentException("spec must have 1..32 entities. Fix: one object per sheet.");
+            foreach (var entity in spec.Entities)
+            {
+                if (entity == null || entity.Fields == null ||
+                    entity.Fields.Count < 1 || entity.Fields.Count > 64)
+                    throw new ArgumentException("each entity must have 1..64 fields.");
+                if (entity.Rows == null) entity.Rows = new List<JObject>();
+                if (entity.Rows.Count > 1000)
+                    throw new ArgumentException("entity '" + entity.Key + "' has too many sample rows (max 1000).");
+                foreach (var field in entity.Fields)
+                {
+                    if (field == null) throw new ArgumentException("entity '" + entity.Key + "' has a null field.");
+                    if (field.Choices != null && field.Choices.Count > 500)
+                        throw new ArgumentException("field '" + field.Key + "' has too many choices (max 500).");
+                }
+            }
+            if (spec.Summary != null && spec.Summary.Metrics == null)
+                spec.Summary.Metrics = new List<DbMetric>();
+            if (spec.Summary != null && spec.Summary.Metrics.Count > 200)
+                throw new ArgumentException("summary has too many metrics (max 200).");
+        }
+
+        // ---------- reference lists sheet ----------
+
+        private sealed class ListColumn
+        {
+            public string Header;
+            public List<string> Values;
+            public string Key; // field identity: entityKey.fieldKey
+        }
+
+        private static List<ListColumn> CollectListColumns(DatabaseSpec spec)
+        {
+            var columns = new List<ListColumn>();
+            foreach (var entity in spec.Entities)
+                foreach (var field in entity.Fields)
+                {
+                    if (field.Type != "choice" || field.Choices == null) continue;
+                    string inline = string.Join(",", field.Choices);
+                    // Inline validation sources are comma-separated: a choice
+                    // containing a comma/quote would silently split into two
+                    // drop-down entries, so those lists go to the sheet too.
+                    bool needsSheet = field.ChoicesAreProvinces || inline.Length > 200 ||
+                        field.Choices.Any(c => c.IndexOfAny(new[] { ',', '"' }) >= 0);
+                    if (!needsSheet) continue;
+                    string key = entity.Key + "." + field.Key;
+                    if (columns.Any(c => c.Key == key)) continue;
+                    columns.Add(new ListColumn { Header = field.Label, Values = field.Choices, Key = key });
+                }
+            return columns;
+        }
+
+        private static CompiledStage ListsStage(DatabaseSpec spec, string sheet, List<ListColumn> columns, int dataEnd)
+        {
+            int rowCount = columns.Max(c => c.Values.Count);
+            var headers = new JArray(columns.Select(c => (JToken)c.Header));
+            var rows = new JArray();
+            for (int r = 0; r < rowCount; r++)
+            {
+                var row = new JArray();
+                foreach (var column in columns)
+                    row.Add(r < column.Values.Count ? (JToken)column.Values[r] : JValue.CreateNull());
+                rows.Add(row);
+            }
+            string title = spec.IsPersian ? "فهرست‌های مرجع" : "Reference lists";
+            string lastCol = ColumnLetter(columns.Count);
+            return new CompiledStage
+            {
+                Id = "db-lists",
+                Description = spec.IsPersian ? "ساخت شیت فهرست‌های مرجع" : "Create reference lists sheet",
+                Tool = "create_data_table",
+                Args = TableArgs(sheet, title, headers, rows, DesignSystem.SheetDesign(spec,
+                    "reference", title, columns.Select(c => new DbField
+                        { Key = c.Key, Label = c.Header, Type = "text" }).ToList(), dataEnd)),
+                Checks = new JArray(
+                    HeadingCheck(sheet, title, lastCol, rowCount),
+                    TableCheck(sheet, headers, rowCount, lastCol)),
+                RevealSheet = sheet,
+                RevealAddress = "A1:" + lastCol + (HeaderRow + rowCount)
+            };
+        }
+
+        // ---------- entity table ----------
+
+        private static CompiledStage CreateTableStage(DatabaseSpec spec, DbEntity entity, int dataEnd)
+        {
+            var headers = new JArray(entity.Fields.Select(f => (JToken)f.Label));
+            var rows = new JArray();
+            foreach (var sample in entity.Rows)
+            {
+                var row = new JArray();
+                for (int c = 0; c < entity.Fields.Count; c++)
+                    row.Add(CellValue(spec, entity, entity.Fields[c], sample, DataStartRow + rows.Count, dataEnd));
+                rows.Add(row);
+            }
+            int tableRows = Math.Max(1, rows.Count);
+            string lastCol = ColumnLetter(entity.Fields.Count);
+            var checks = new JArray(
+                HeadingCheck(entity.Sheet, entity.Title, lastCol, tableRows),
+                TableCheck(entity.Sheet, headers, tableRows, lastCol),
+                new JObject
+                {
+                    ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
+                    ["address"] = "A" + HeaderRow + ":" + lastCol + (HeaderRow + tableRows)
+                });
+
+            // Exact formula checks for the first sample row where code can compute the value.
+            if (entity.Rows.Count > 0)
+                for (int c = 0; c < entity.Fields.Count && checks.Count < 12; c++)
+                {
+                    var field = entity.Fields[c];
+                    // Formula fields and numeric autoFrom pulls both land as
+                    // real Excel formulas; both get exact postconditions.
+                    if (field.Type != "formula" &&
+                        !(field.AutoFromEntity != null && field.IsNumeric)) continue;
+                    double expected;
+                    if (TryEvaluateFormula(spec, entity, field, entity.Rows[0], out expected))
+                        checks.Add(new JObject
+                        {
+                            ["kind"] = "formula", ["sheet"] = entity.Sheet,
+                            ["address"] = ColumnLetter(c + 1) + DataStartRow,
+                            ["formula"] = FormulaFor(spec, entity, field, DataStartRow, dataEnd),
+                            ["value"] = expected
+                        });
+                }
+
+            return new CompiledStage
+            {
+                Id = "db-create-" + entity.Key,
+                Description = (spec.IsPersian ? "ساخت جدول «" : "Create table \"") + entity.Sheet +
+                              (spec.IsPersian ? "»" : "\""),
+                Tool = "create_data_table",
+                Args = TableArgs(entity.Sheet, entity.Title, headers, rows,
+                    DesignSystem.SheetDesign(spec, "data", entity.Title, entity.Fields, dataEnd)),
+                Checks = checks,
+                RevealSheet = entity.Sheet,
+                RevealAddress = "A1:" + lastCol + (HeaderRow + tableRows)
+            };
+        }
+
+        private static JToken CellValue(DatabaseSpec spec, DbEntity entity, DbField field,
+            JObject sample, int row, int dataEnd)
+        {
+            if (field.IsComputed)
+            {
+                var cell = new JObject { ["formula"] = FormulaFor(spec, entity, field, row, dataEnd) };
+                string format = NumberFormatFor(spec, field);
+                if (format != null) cell["numberFormat"] = format;
+                return cell;
+            }
+            var value = sample[field.Key];
+            if (value == null || value.Type == JTokenType.Null) return JValue.CreateNull();
+            if (field.Type == "date")
+                return new JObject { ["date"] = value.ToString(), ["numberFormat"] = AfghanReference.DateFormat };
+            if (field.Type == "jalali-date")
+            {
+                // Canonical yyyy/mm/dd text: unpadded or Persian-digit
+                // samples ("1403/7/5", "۱۴۰۳/۰۷/۱۵") otherwise sort wrong
+                // and display inconsistently next to typed rows.
+                int y, m, d;
+                if (JalaliCalendar.TryParse(value.ToString(), out y, out m, out d))
+                    return new JValue(JalaliCalendar.Format(y, m, d));
+            }
+            if (field.Type == "money" || field.Type == "number")
+                return value.DeepClone();
+            return new JValue(value.ToString());
+        }
+
+        /// <summary>The one place Excel formulas are generated. Model never writes references.</summary>
+        public static string FormulaFor(DatabaseSpec spec, DbEntity entity, DbField field, int row, int dataEnd)
+        {
+            if (field.Type == "id")
+                return FormulaCatalog.SequenceId(HeaderRow);
+
+            if (field.AutoFromEntity != null)
+            {
+                var target = spec.Entity(field.AutoFromEntity);
+                var lookupField = entity.Fields.First(f => f.Type == "lookup" && f.LookupEntity == target.Key);
+                string matchColumn = ColumnLetter(entity.FieldIndex(lookupField.Key) + 1);
+                string targetMatch = ColumnLetter(target.FieldIndex(field.AutoFromMatchField) + 1);
+                string targetValue = ColumnLetter(target.FieldIndex(field.AutoFromValueField) + 1);
+                return FormulaCatalog.LookupValue("$" + matchColumn + row, target.Sheet,
+                    targetMatch, targetValue, DataStartRow, dataEnd);
+            }
+
+            // formula field: {fee}-{paid} -> guarded arithmetic on this row.
+            var placeholders = Regex.Matches(field.Formula, @"\{([a-z][a-z0-9_]*)\}")
+                .Cast<Match>().Select(m => m.Groups[1].Value).Distinct().ToList();
+            string body = Regex.Replace(field.Formula, @"\{([a-z][a-z0-9_]*)\}",
+                m => "$" + ColumnLetter(entity.FieldIndex(m.Groups[1].Value) + 1) + row);
+            var inputs = placeholders.Select(
+                key => "$" + ColumnLetter(entity.FieldIndex(key) + 1) + row).ToList();
+            return FormulaCatalog.GuardedArithmetic(body, inputs);
+        }
+
+        /// <summary>
+        /// Computes a formula field's expected sample value for postconditions.
+        /// Resolves chains recursively ({balance}={total}-{paid} where total
+        /// is itself a formula) and autoFrom pulls (matched through the
+        /// entity's lookup field against the target's sample rows), so chained
+        /// money columns get exact formula/value postconditions instead of
+        /// none. Returns false when an input is missing or the result is
+        /// non-finite (Excel shows blank via the COUNT/IFERROR guards).
+        /// </summary>
+        public static bool TryEvaluateFormula(DatabaseSpec spec, DbEntity entity, DbField field,
+            JObject sample, out double result)
+        {
+            return TryEvaluate(spec, entity, field, sample,
+                new HashSet<string>(StringComparer.Ordinal), out result);
+        }
+
+        private static bool TryEvaluate(DatabaseSpec spec, DbEntity entity, DbField field,
+            JObject sample, HashSet<string> visiting, out double result)
+        {
+            result = 0;
+            if (field == null || sample == null) return false;
+            string visitKey = entity.Key + "." + field.Key;
+            if (!visiting.Add(visitKey)) return false; // cycle: validator rejects; never loop
+            try
+            {
+                if (field.AutoFromEntity != null)
+                {
+                    var target = spec.Entity(field.AutoFromEntity);
+                    var lookupField = entity.Fields.FirstOrDefault(
+                        f => f.Type == "lookup" && f.LookupEntity == target.Key);
+                    var keyToken = lookupField == null ? null : sample[lookupField.Key];
+                    if (keyToken == null) return false;
+                    string key = keyToken.ToString();
+                    foreach (var targetRow in target.Rows)
+                    {
+                        var match = targetRow[field.AutoFromMatchField];
+                        if (match == null || match.ToString() != key) continue;
+                        var valueField = target.Field(field.AutoFromValueField);
+                        if (valueField != null && valueField.IsComputed)
+                            return TryEvaluate(spec, target, valueField, targetRow, visiting, out result);
+                        var value = targetRow[field.AutoFromValueField];
+                        if (value == null || (value.Type != JTokenType.Integer &&
+                                               value.Type != JTokenType.Float)) return false;
+                        result = Convert.ToDouble(value, CultureInfo.InvariantCulture);
+                        return !double.IsNaN(result) && !double.IsInfinity(result);
+                    }
+                    return false;
+                }
+                if (field.Type != "formula" || string.IsNullOrWhiteSpace(field.Formula))
+                    return false;
+                bool missing = false;
+                // Resolve each distinct placeholder once: a chained formula
+                // repeating {b} many times must not re-evaluate b per
+                // occurrence (exponential over chained fields).
+                var resolved = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (string key in Regex.Matches(field.Formula, @"\{([a-z][a-z0-9_]*)\}")
+                             .Cast<Match>().Select(m => m.Groups[1].Value).Distinct())
+                {
+                    var dependency = entity.Field(key);
+                    double dependencyValue;
+                    if (dependency != null && dependency.IsComputed)
+                    {
+                        if (!TryEvaluate(spec, entity, dependency, sample, visiting,
+                                out dependencyValue))
+                        { missing = true; resolved[key] = "0"; }
+                        else resolved[key] = dependencyValue.ToString(
+                            "R", CultureInfo.InvariantCulture);
+                        continue;
+                    }
+                    var token = sample[key];
+                    if (token == null || (token.Type != JTokenType.Integer &&
+                                           token.Type != JTokenType.Float))
+                    { missing = true; resolved[key] = "0"; }
+                    else resolved[key] = Convert.ToDouble(token, CultureInfo.InvariantCulture)
+                        .ToString("R", CultureInfo.InvariantCulture);
+                }
+                string expression = Regex.Replace(field.Formula, @"\{([a-z][a-z0-9_]*)\}",
+                    m => resolved[m.Groups[1].Value]);
+                if (missing) return false;
+                result = new ArithmeticParser(expression).Parse();
+                return !double.IsNaN(result) && !double.IsInfinity(result);
+            }
+            catch { result = 0; return false; }
+            finally { visiting.Remove(visitKey); }
+        }
+
+        // ---------- format / validation / fill / freeze stages ----------
+
+        private static IEnumerable<CompiledStage> FormatStages(DatabaseSpec spec, DbEntity entity, int dataEnd)
+        {
+            // One stage per column: number format + design-system alignment,
+            // wrap, font and thin grid. Derived columns are marked pale-yellow
+            // italic so nobody types over a formula.
+            for (int c = 0; c < entity.Fields.Count; c++)
+            {
+                var field = entity.Fields[c];
+                string format = NumberFormatFor(spec, field);
+                string column = ColumnLetter(c + 1);
+                string address = column + DataStartRow + ":" + column + dataEnd;
+                string alignment = DesignSystem.AlignmentFor(field, spec.IsPersian);
+                var args = new JObject
+                {
+                    ["sheet"] = entity.Sheet,
+                    ["address"] = address,
+                    ["fontName"] = DesignSystem.FontFor(spec.IsPersian),
+                    ["fontSize"] = DesignSystem.BodyFontSize,
+                    ["fontColor"] = DesignSystem.Ink,
+                    ["horizontalAlignment"] = alignment,
+                    ["verticalAlignment"] = "center",
+                    ["wrapText"] = DesignSystem.WrapFor(field),
+                    ["border"] = "thin"
+                };
+                if (format != null) args["numberFormat"] = format;
+                if (field.IsComputed)
+                {
+                    args["fillColor"] = DesignSystem.DerivedFill;
+                    args["italic"] = true;
+                }
+                var check = new JObject
+                {
+                    ["kind"] = "format", ["sheet"] = entity.Sheet,
+                    ["address"] = column + DataStartRow,
+                    ["horizontalAlignment"] = alignment,
+                    ["fontSize"] = DesignSystem.BodyFontSize
+                };
+                if (format != null) check["numberFormat"] = format;
+                yield return new CompiledStage
+                {
+                    Id = "db-format-" + entity.Key + "-" + field.Key,
+                    Description = (spec.IsPersian ? "قالب‌بندی ستون «" : "Format column \"") + field.Label +
+                                  (spec.IsPersian ? "» در «" : "\" in \"") + entity.Sheet + (spec.IsPersian ? "»" : "\""),
+                    Tool = "format_range",
+                    Args = args,
+                    Checks = new JArray(check),
+                    RevealSheet = entity.Sheet,
+                    RevealAddress = address
+                };
+            }
+        }
+
+        private static IEnumerable<CompiledStage> ValidationStages(DatabaseSpec spec, DbEntity entity,
+            int dataEnd, string listsSheet, List<ListColumn> listColumns)
+        {
+            for (int c = 0; c < entity.Fields.Count; c++)
+            {
+                var field = entity.Fields[c];
+                string source = null;
+                if (field.Type == "choice" && field.Choices != null)
+                {
+                    var listColumn = listColumns.FirstOrDefault(l => l.Key == entity.Key + "." + field.Key);
+                    if (listColumn != null)
+                    {
+                        string column = ColumnLetter(listColumns.IndexOf(listColumn) + 1);
+                        source = "=" + SheetRef(listsSheet) + "!$" + column + "$" + DataStartRow +
+                                 ":$" + column + "$" + (DataStartRow + listColumn.Values.Count - 1);
+                    }
+                    else
+                    {
+                        source = "\"" + string.Join(",", field.Choices.Select(v => v.Replace("\"", "\"\""))) + "\"";
+                    }
+                }
+                else if (field.Type == "lookup")
+                {
+                    var target = spec.Entity(field.LookupEntity);
+                    string column = ColumnLetter(target.FieldIndex(field.LookupField) + 1);
+                    source = "=" + SheetRef(target.Sheet) + "!$" + column + "$" + DataStartRow +
+                             ":$" + column + "$" + dataEnd;
+                }
+                if (source == null) continue;
+
+                string ownColumn = ColumnLetter(c + 1);
+                string address = ownColumn + DataStartRow + ":" + ownColumn + dataEnd;
+                yield return new CompiledStage
+                {
+                    Id = "db-validate-" + entity.Key + "-" + field.Key,
+                    Description = (spec.IsPersian ? "فهرست انتخابی ستون «" : "Drop-down list for \"") + field.Label +
+                                  (spec.IsPersian ? "» در «" : "\" in \"") + entity.Sheet + (spec.IsPersian ? "»" : "\""),
+                    Tool = "execute_office_capability",
+                    Args = new JObject
+                    {
+                        ["capability"] = "validation.list",
+                        ["args"] = new JObject
+                        {
+                            ["sheet"] = entity.Sheet,
+                            ["address"] = address,
+                            ["source"] = source
+                        }
+                    },
+                    Checks = new JArray(new JObject
+                    {
+                        ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
+                        ["address"] = ownColumn + DataStartRow + ":" + ownColumn +
+                                      Math.Min(dataEnd, DataStartRow + Math.Max(1, entity.Rows.Count) - 1)
+                    }),
+                    RevealSheet = entity.Sheet,
+                    RevealAddress = address
+                };
+            }
+        }
+
+        private static IEnumerable<CompiledStage> FillDownStages(DatabaseSpec spec, DbEntity entity, int dataEnd)
+        {
+            for (int c = 0; c < entity.Fields.Count; c++)
+            {
+                var field = entity.Fields[c];
+                if (!field.IsComputed) continue;
+                string column = ColumnLetter(c + 1);
+                string address = column + DataStartRow + ":" + column + dataEnd;
+                yield return new CompiledStage
+                {
+                    Id = "db-fill-" + entity.Key + "-" + field.Key,
+                    Description = (spec.IsPersian ? "فرمول خودکار ستون «" : "Auto formula for \"") + field.Label +
+                                  (spec.IsPersian ? "» در «" : "\" in \"") + entity.Sheet + (spec.IsPersian ? "»" : "\""),
+                    Tool = "execute_office_capability",
+                    Args = new JObject
+                    {
+                        ["capability"] = "range.fill_down",
+                        ["args"] = new JObject { ["sheet"] = entity.Sheet, ["address"] = address }
+                    },
+                    Checks = new JArray(new JObject
+                    {
+                        ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
+                        ["address"] = column + DataStartRow + ":" + column +
+                                      Math.Min(dataEnd, DataStartRow + Math.Max(1, entity.Rows.Count) - 1)
+                    }),
+                    RevealSheet = entity.Sheet,
+                    RevealAddress = address
+                };
+            }
+        }
+
+        private static CompiledStage FreezeStage(DatabaseSpec spec, DbEntity entity)
+        {
+            string sheet = entity != null ? entity.Sheet : spec.Summary.Sheet;
+            string title = entity != null ? entity.Title : spec.Summary.Title;
+            return new CompiledStage
+            {
+                Id = "db-freeze-" + (entity != null ? entity.Key : "summary"),
+                Description = (spec.IsPersian ? "ثابت‌کردن سرستون‌ها در «" : "Freeze headers in \"") + sheet +
+                              (spec.IsPersian ? "»" : "\""),
+                Tool = "execute_office_capability",
+                Args = new JObject
+                {
+                    ["capability"] = "window.freeze_panes",
+                    ["args"] = new JObject { ["sheet"] = sheet, ["address"] = DesignSystem.FreezeAddress(entity != null ? entity.Fields.Count : 2) }
+                },
+                Checks = new JArray(new JObject
+                {
+                    ["kind"] = "heading", ["sheet"] = sheet,
+                    ["address"] = "A1:" + ColumnLetter(entity != null ? entity.Fields.Count : 2) + "1",
+                    ["text"] = title
+                }),
+                RevealSheet = sheet,
+                RevealAddress = DesignSystem.FreezeAddress(entity != null ? entity.Fields.Count : 2)
+            };
+        }
+
+        // ---------- summary ----------
+
+        private static CompiledStage SummaryStage(DatabaseSpec spec, int dataEnd)
+        {
+            var headers = new JArray(
+                spec.IsPersian ? "شاخص" : "Metric",
+                spec.IsPersian ? "مقدار" : "Value");
+            var rows = new JArray();
+            foreach (var metric in spec.Summary.Metrics)
+            {
+                var entity = spec.Entity(metric.Entity);
+                string formula;
+                string format = AfghanReference.NumberFormat;
+                if (metric.Aggregate == "count")
+                {
+                    // Count a typed column, never a computed one: COUNTA over
+                    // the id/formula column counts every capacity row (the
+                    // formula is filled down), reporting e.g. 200 records in
+                    // an empty table with no text field.
+                    var textField = entity.Fields.FirstOrDefault(f => f.Type == "text")
+                        ?? entity.Fields.FirstOrDefault(f => !f.IsComputed)
+                        ?? entity.Fields[0];
+                    string column = ColumnLetter(entity.FieldIndex(textField.Key) + 1);
+                    formula = FormulaCatalog.Count(entity.Sheet, column, DataStartRow, dataEnd);
+                }
+                else if (metric.Aggregate == "countif")
+                {
+                    string column = ColumnLetter(entity.FieldIndex(metric.Field) + 1);
+                    formula = FormulaCatalog.CountIf(entity.Sheet, column, DataStartRow, dataEnd, metric.Criteria);
+                }
+                else if (metric.Aggregate == "sumif")
+                {
+                    var sumField = entity.Field(metric.SumField);
+                    formula = FormulaCatalog.SumIf(entity.Sheet,
+                        ColumnLetter(entity.FieldIndex(metric.Field) + 1),
+                        ColumnLetter(entity.FieldIndex(metric.SumField) + 1),
+                        DataStartRow, dataEnd, metric.Criteria);
+                    // Summary values inherit the source column's format
+                    // (AFN label, grams decimals), not plain integers.
+                    format = NumberFormatFor(spec, sumField) ?? format;
+                }
+                else
+                {
+                    var field = entity.Field(metric.Field);
+                    string column = ColumnLetter(entity.FieldIndex(field.Key) + 1);
+                    formula = metric.Aggregate == "average"
+                        ? FormulaCatalogue.AverageGuarded(entity.Sheet, column, DataStartRow, dataEnd)
+                        : FormulaCatalog.Sum(entity.Sheet, column, DataStartRow, dataEnd);
+                    format = NumberFormatFor(spec, field) ?? format;
+                }
+                rows.Add(new JArray(metric.Label,
+                    new JObject { ["formula"] = formula, ["numberFormat"] = format }));
+            }
+            if (spec.SampleData)
+                rows.Add(new JArray(
+                    spec.IsPersian ? "یادداشت" : "Note",
+                    spec.IsPersian
+                        ? "ردیف‌های نمونه را حذف کنید؛ فرمول‌ها و مجموع‌ها خودکار محاسبه می‌شوند."
+                        : "Delete the sample rows; formulas and totals recalculate automatically."));
+
+            int tableRows = Math.Max(1, rows.Count);
+            return new CompiledStage
+            {
+                Id = "db-summary",
+                Description = spec.IsPersian ? "ساخت شیت گزارش کلی" : "Create summary sheet",
+                Tool = "create_data_table",
+                Args = TableArgs(spec.Summary.Sheet, spec.Summary.Title, headers, rows,
+                    DesignSystem.SheetDesign(spec, "summary", spec.Summary.Title,
+                        new List<DbField>
+                        {
+                            new DbField { Key = "metric", Type = "text", Label = (string)headers[0] },
+                            new DbField { Key = "value", Type = "formula", Label = (string)headers[1] }
+                        }, HeaderRow + tableRows)),
+                Checks = new JArray(
+                    HeadingCheck(spec.Summary.Sheet, spec.Summary.Title, "B", tableRows),
+                    TableCheck(spec.Summary.Sheet, headers, tableRows, "B"),
+                    new JObject
+                    {
+                        ["kind"] = "no_errors", ["sheet"] = spec.Summary.Sheet,
+                        ["address"] = "A" + HeaderRow + ":B" + (HeaderRow + tableRows)
+                    }),
+                RevealSheet = spec.Summary.Sheet,
+                RevealAddress = "A1:B" + (HeaderRow + tableRows)
+            };
+        }
+
+
+        // ---------- design finishing stages (DesignSystem) ----------
+
+        private sealed class DesignSheet
+        {
+            public string Sheet;
+            public string Title;
+            public string Role; // data | summary | reference
+            public List<DbField> Fields;
+            public int DataEnd;
+            public DbEntity Entity; // null for summary/reference
+            public string LastCol { get { return ColumnLetter(Math.Max(1, Fields.Count)); } }
+        }
+
+        /// <summary>
+        /// Applies the design system with existing whitelisted tools, in
+        /// priority tiers. A tier is appended only if the whole tier fits the
+        /// 80-stage compiled-plan bound, so a huge spec degrades to header/tab/
+        /// print design instead of failing; the full contract always travels
+        /// in args["design"]. Tier order: header style, summary values, tab
+        /// colours, print orientation, totals rows, title banner, banding,
+        /// negative-balance highlighting, summary note.
+        /// </summary>
+        private static void AppendDesignStages(DatabaseSpec spec, CompiledDatabasePlan plan,
+            List<DesignSheet> sheets)
+        {
+            var tiers = new List<List<CompiledStage>>
+            {
+                sheets.Select((sh, i) => HeaderDesignStage(spec, sh, i)).ToList(),
+                SummaryValueStages(spec, sheets),
+                sheets.Select((sh, i) => CapabilityStage(spec, sh, "ds-tab-" + i,
+                    "worksheet.tab_color",
+                    new JObject { ["sheet"] = sh.Sheet, ["color"] = DesignSystem.TabColorFor(sh.Role) },
+                    spec.IsPersian ? "رنگ زبانهٔ «" + sh.Sheet + "»" : "Tab colour for \"" + sh.Sheet + "\"",
+                    "A1:" + sh.LastCol + "2")).ToList(),
+                sheets.Select((sh, i) => CapabilityStage(spec, sh, "ds-print-" + i,
+                    "page.orientation",
+                    new JObject { ["sheet"] = sh.Sheet,
+                        ["orientation"] = DesignSystem.OrientationFor(sh.Fields) },
+                    spec.IsPersian ? "جهت چاپ «" + sh.Sheet + "»" : "Print orientation for \"" + sh.Sheet + "\"",
+                    "A1:" + sh.LastCol + HeaderRow)).ToList(),
+                sheets.SelectMany((sh, i) => TotalsStages(spec, sh, i)).ToList(),
+                sheets.Select((sh, i) => TitleDesignStage(spec, sh, i)).ToList(),
+                sheets.Select((sh, i) => BandingStage(spec, sh, i)).ToList(),
+                sheets.SelectMany((sh, i) => NegativeStages(spec, sh, i)).ToList(),
+                SummaryNoteStages(spec, sheets)
+            };
+            foreach (var tier in tiers)
+                if (tier.Count > 0 && plan.Stages.Count + tier.Count <= 80)
+                    plan.Stages.AddRange(tier);
+        }
+
+        private static JObject HeadingCheckFor(DesignSheet sh)
+        {
+            return new JObject
+            {
+                ["kind"] = "heading", ["sheet"] = sh.Sheet,
+                ["address"] = "A1:" + sh.LastCol + "1", ["text"] = sh.Title
+            };
+        }
+
+        private static CompiledStage CapabilityStage(DatabaseSpec spec, DesignSheet sh, string id,
+            string capability, JObject args, string description, string reveal)
+        {
+            return new CompiledStage
+            {
+                Id = id, Description = description, Tool = "execute_office_capability",
+                Args = new JObject { ["capability"] = capability, ["args"] = args },
+                Checks = new JArray(HeadingCheckFor(sh)),
+                RevealSheet = sh.Sheet, RevealAddress = reveal
+            };
+        }
+
+        private static CompiledStage FormatStage(DesignSheet sh, string id, string description,
+            string address, JObject style, JObject check)
+        {
+            style["sheet"] = sh.Sheet;
+            style["address"] = address;
+            return new CompiledStage
+            {
+                Id = id, Description = description, Tool = "format_range", Args = style,
+                Checks = new JArray(check), RevealSheet = sh.Sheet, RevealAddress = address
+            };
+        }
+
+        private static CompiledStage HeaderDesignStage(DatabaseSpec spec, DesignSheet sh, int i)
+        {
+            string address = "A" + HeaderRow + ":" + sh.LastCol + HeaderRow;
+            return FormatStage(sh, "ds-hdr-" + i,
+                spec.IsPersian ? "طراحی سرستون‌های «" + sh.Sheet + "»"
+                               : "Design headers of \"" + sh.Sheet + "\"",
+                address,
+                new JObject
+                {
+                    ["fontName"] = DesignSystem.FontFor(spec.IsPersian),
+                    ["fontSize"] = DesignSystem.HeaderFontSize, ["bold"] = true,
+                    ["fillColor"] = DesignSystem.Accent, ["fontColor"] = DesignSystem.AccentInk,
+                    ["horizontalAlignment"] = "center", ["verticalAlignment"] = "center",
+                    ["wrapText"] = true, ["border"] = "thin"
+                },
+                new JObject
+                {
+                    ["kind"] = "format", ["sheet"] = sh.Sheet, ["address"] = "A" + HeaderRow,
+                    ["bold"] = true, ["fontSize"] = DesignSystem.HeaderFontSize,
+                    ["horizontalAlignment"] = "center", ["wrapText"] = true
+                });
+        }
+
+        private static CompiledStage TitleDesignStage(DatabaseSpec spec, DesignSheet sh, int i)
+        {
+            string address = "A1:" + sh.LastCol + "1";
+            return FormatStage(sh, "ds-title-" + i,
+                spec.IsPersian ? "طراحی عنوان «" + sh.Sheet + "»"
+                               : "Design title of \"" + sh.Sheet + "\"",
+                address,
+                new JObject
+                {
+                    ["fontName"] = DesignSystem.FontFor(spec.IsPersian),
+                    ["fontSize"] = DesignSystem.TitleFontSize, ["bold"] = true,
+                    ["fillColor"] = DesignSystem.AccentTint, ["fontColor"] = DesignSystem.Accent,
+                    ["horizontalAlignment"] = "center", ["verticalAlignment"] = "center",
+                    ["border"] = "thin"
+                },
+                new JObject
+                {
+                    ["kind"] = "format", ["sheet"] = sh.Sheet, ["address"] = "A1",
+                    ["bold"] = true, ["fontSize"] = DesignSystem.TitleFontSize,
+                    ["horizontalAlignment"] = "center"
+                });
+        }
+
+        private static List<CompiledStage> SummaryValueStages(DatabaseSpec spec,
+            List<DesignSheet> sheets)
+        {
+            var stages = new List<CompiledStage>();
+            var sh = sheets.FirstOrDefault(x => x.Role == "summary");
+            if (sh == null || spec.Summary == null) return stages;
+            int lastMetric = HeaderRow + spec.Summary.Metrics.Count;
+            string address = "B" + DataStartRow + ":B" + lastMetric;
+            stages.Add(FormatStage(sh, "ds-summary-value",
+                spec.IsPersian ? "برجسته‌کردن مقدارهای گزارش" : "Highlight summary values",
+                address,
+                new JObject
+                {
+                    ["fontName"] = DesignSystem.FontFor(spec.IsPersian),
+                    ["fontSize"] = DesignSystem.BodyFontSize, ["bold"] = true,
+                    ["fillColor"] = DesignSystem.AccentTint, ["fontColor"] = DesignSystem.Ink,
+                    ["horizontalAlignment"] = "right", ["verticalAlignment"] = "center",
+                    ["border"] = "thin"
+                },
+                new JObject
+                {
+                    ["kind"] = "format", ["sheet"] = sh.Sheet, ["address"] = "B" + DataStartRow,
+                    ["bold"] = true, ["horizontalAlignment"] = "right"
+                }));
+            // Metric labels follow reading direction.
+            string labels = "A" + DataStartRow + ":A" + lastMetric;
+            stages.Add(FormatStage(sh, "ds-summary-label",
+                spec.IsPersian ? "تراز عنوان‌های گزارش" : "Align summary labels",
+                labels,
+                new JObject
+                {
+                    ["fontName"] = DesignSystem.FontFor(spec.IsPersian),
+                    ["fontSize"] = DesignSystem.BodyFontSize, ["fontColor"] = DesignSystem.Ink,
+                    ["horizontalAlignment"] = DesignSystem.StartAlignment(spec.IsPersian),
+                    ["verticalAlignment"] = "center", ["border"] = "thin"
+                },
+                new JObject
+                {
+                    ["kind"] = "format", ["sheet"] = sh.Sheet, ["address"] = "A" + DataStartRow,
+                    ["horizontalAlignment"] = DesignSystem.StartAlignment(spec.IsPersian)
+                }));
+            return stages;
+        }
+
+        private static List<CompiledStage> SummaryNoteStages(DatabaseSpec spec,
+            List<DesignSheet> sheets)
+        {
+            var stages = new List<CompiledStage>();
+            var sh = sheets.FirstOrDefault(x => x.Role == "summary");
+            if (sh == null || spec.Summary == null || !spec.SampleData) return stages;
+            int noteRow = HeaderRow + spec.Summary.Metrics.Count + 1;
+            string address = "A" + noteRow + ":B" + noteRow;
+            stages.Add(FormatStage(sh, "ds-summary-note",
+                spec.IsPersian ? "طراحی یادداشت گزارش" : "Design summary note",
+                address,
+                new JObject
+                {
+                    ["fontName"] = DesignSystem.FontFor(spec.IsPersian),
+                    ["fontSize"] = DesignSystem.SmallFontSize, ["italic"] = true,
+                    ["fontColor"] = DesignSystem.Muted,
+                    ["horizontalAlignment"] = DesignSystem.StartAlignment(spec.IsPersian),
+                    ["verticalAlignment"] = "center", ["wrapText"] = true
+                },
+                new JObject
+                {
+                    ["kind"] = "format", ["sheet"] = sh.Sheet, ["address"] = "A" + noteRow,
+                    ["italic"] = true, ["fontSize"] = DesignSystem.SmallFontSize
+                }));
+            return stages;
+        }
+
+        /// <summary>
+        /// Totals row below the capacity area (separator row, then totals):
+        /// label + live SUM per total field + bold tinted style. Skipped when
+        /// the expected sample total cannot be computed in code (the design
+        /// object still carries the row for the builder hook).
+        /// </summary>
+        private static List<CompiledStage> TotalsStages(DatabaseSpec spec, DesignSheet sh, int i)
+        {
+            var stages = new List<CompiledStage>();
+            if (sh.Entity == null) return stages;
+            var entity = sh.Entity;
+            var totalFields = entity.Fields.Where(f => f.Total && f.IsNumeric).ToList();
+            if (totalFields.Count == 0) return stages;
+            var expected = new Dictionary<string, double>();
+            foreach (var field in totalFields)
+            {
+                double sum = 0;
+                foreach (var row in entity.Rows)
+                {
+                    if (field.IsComputed)
+                    {
+                        // A row whose inputs are missing / divide by zero is
+                        // blank in Excel and SUM ignores it; mirror that
+                        // instead of dropping the whole totals row.
+                        double v;
+                        if (TryEvaluateFormula(spec, entity, field, row, out v)) sum += v;
+                    }
+                    else
+                    {
+                        var token = row[field.Key];
+                        if (token == null || token.Type == JTokenType.Null) continue;
+                        if (token.Type != JTokenType.Integer && token.Type != JTokenType.Float)
+                            return stages;
+                        sum += Convert.ToDouble(token, CultureInfo.InvariantCulture);
+                    }
+                }
+                expected[field.Key] = sum;
+            }
+            int totalsRow = sh.DataEnd + 2;
+            string label = spec.IsPersian ? "مجموع" : "Total";
+            var labelField = entity.Fields.FirstOrDefault(f => !totalFields.Contains(f));
+            if (labelField != null)
+            {
+                string cell = ColumnLetter(entity.FieldIndex(labelField.Key) + 1) + totalsRow;
+                stages.Add(new CompiledStage
+                {
+                    Id = "ds-totals-label-" + i,
+                    Description = spec.IsPersian ? "ردیف مجموع «" + sh.Sheet + "»"
+                                                 : "Totals row of \"" + sh.Sheet + "\"",
+                    Tool = "write_to_cell",
+                    Args = new JObject { ["sheet"] = sh.Sheet, ["address"] = cell, ["value"] = label },
+                    Checks = new JArray(new JObject
+                    {
+                        ["kind"] = "cell_value", ["sheet"] = sh.Sheet,
+                        ["address"] = cell, ["value"] = label
+                    }),
+                    RevealSheet = sh.Sheet, RevealAddress = cell
+                });
+            }
+            foreach (var field in totalFields)
+            {
+                string col = ColumnLetter(entity.FieldIndex(field.Key) + 1);
+                string cell = col + totalsRow;
+                string formula = "=SUM(" + col + DataStartRow + ":" + col + sh.DataEnd + ")";
+                stages.Add(new CompiledStage
+                {
+                    Id = "ds-totals-" + i + "-" + field.Key,
+                    Description = (spec.IsPersian ? "مجموع «" : "Total of \"") + field.Label +
+                                  (spec.IsPersian ? "»" : "\""),
+                    Tool = "insert_formula",
+                    Args = new JObject { ["sheet"] = sh.Sheet, ["address"] = cell, ["formula"] = formula },
+                    Checks = new JArray(new JObject
+                    {
+                        ["kind"] = "formula", ["sheet"] = sh.Sheet, ["address"] = cell,
+                        ["formula"] = formula, ["value"] = expected[field.Key]
+                    }),
+                    RevealSheet = sh.Sheet, RevealAddress = cell
+                });
+            }
+            string address = "A" + totalsRow + ":" + sh.LastCol + totalsRow;
+            var style = new JObject
+            {
+                ["fontName"] = DesignSystem.FontFor(spec.IsPersian),
+                ["fontSize"] = DesignSystem.BodyFontSize, ["bold"] = true,
+                ["fillColor"] = DesignSystem.AccentTint, ["fontColor"] = DesignSystem.Ink,
+                ["horizontalAlignment"] = "right", ["verticalAlignment"] = "center",
+                ["border"] = "thin"
+            };
+            var formats = totalFields.Select(f => NumberFormatFor(spec, f)).Distinct().ToList();
+            if (formats.Count == 1 && formats[0] != null) style["numberFormat"] = formats[0];
+            stages.Add(FormatStage(sh, "ds-totals-style-" + i,
+                spec.IsPersian ? "طراحی ردیف مجموع «" + sh.Sheet + "»"
+                               : "Design totals row of \"" + sh.Sheet + "\"",
+                address, style,
+                new JObject
+                {
+                    ["kind"] = "format", ["sheet"] = sh.Sheet,
+                    ["address"] = ColumnLetter(entity.FieldIndex(totalFields[0].Key) + 1) + totalsRow,
+                    ["bold"] = true, ["horizontalAlignment"] = "right"
+                }));
+            return stages;
+        }
+
+        private static CompiledStage BandingStage(DatabaseSpec spec, DesignSheet sh, int i)
+        {
+            // Conditional banding extends past the native table (capacity rows)
+            // and follows rows when the user inserts/deletes.
+            string address = "A" + DataStartRow + ":" + sh.LastCol + sh.DataEnd;
+            var stage = CapabilityStage(spec, sh, "ds-band-" + i, "conditional.formula",
+                new JObject
+                {
+                    ["sheet"] = sh.Sheet, ["address"] = address,
+                    ["formula"] = "=ROW()/2=ROUND(ROW()/2,0)", ["fillColor"] = DesignSystem.BandFill
+                },
+                spec.IsPersian ? "ردیف‌های یکی‌درمیان «" + sh.Sheet + "»"
+                               : "Banded rows of \"" + sh.Sheet + "\"",
+                address);
+            stage.Checks = new JArray(new JObject
+            {
+                ["kind"] = "no_errors", ["sheet"] = sh.Sheet,
+                ["address"] = "A" + HeaderRow + ":" + sh.LastCol +
+                              Math.Min(sh.DataEnd, DataStartRow + 1)
+            });
+            return stage;
+        }
+
+        private static List<CompiledStage> NegativeStages(DatabaseSpec spec, DesignSheet sh, int i)
+        {
+            // Negative computed balances (overpaid / owing) get the danger tint;
+            // the red-parentheses number format carries the same signal in print.
+            var stages = new List<CompiledStage>();
+            if (sh.Entity == null) return stages;
+            for (int c = 0; c < sh.Fields.Count; c++)
+            {
+                var field = sh.Fields[c];
+                if (field.Type != "formula") continue;
+                string col = ColumnLetter(c + 1);
+                string address = col + DataStartRow + ":" + col + sh.DataEnd;
+                var stage = CapabilityStage(spec, sh, "ds-neg-" + i + "-" + field.Key,
+                    "conditional.cell_value",
+                    new JObject
+                    {
+                        ["sheet"] = sh.Sheet, ["address"] = address,
+                        ["operator"] = "lessThan", ["minOrValue"] = "0",
+                        ["fillColor"] = DesignSystem.DangerFill
+                    },
+                    (spec.IsPersian ? "برجسته‌کردن باقی منفی «" : "Highlight negative \"") +
+                        field.Label + (spec.IsPersian ? "»" : "\""),
+                    address);
+                stage.Checks = new JArray(new JObject
+                {
+                    ["kind"] = "no_errors", ["sheet"] = sh.Sheet,
+                    ["address"] = col + DataStartRow + ":" + col +
+                                  Math.Min(sh.DataEnd, DataStartRow + 1)
+                });
+                stages.Add(stage);
+            }
+            return stages;
+        }
+
+        // ---------- helpers ----------
+
+        private static JObject TableArgs(string sheet, string title, JArray headers, JArray rows,
+            JObject design)
+        {
+            return new JObject
+            {
+                ["sheet"] = sheet,
+                ["uniqueName"] = false,
+                ["title"] = title,
+                ["startRow"] = HeaderRow,
+                ["headers"] = headers,
+                ["rows"] = rows,
+                // Deterministic design contract (DesignSystem): palette,
+                // alignment, widths, RTL, print, action map. The table
+                // builder consumes it; finishing stages apply the rest.
+                ["design"] = design
+            };
+        }
+
+        private static JObject HeadingCheck(string sheet, string title, string lastCol, int tableRows)
+        {
+            return new JObject
+            {
+                ["kind"] = "heading", ["sheet"] = sheet,
+                ["address"] = "A1:" + lastCol + "1",
+                ["text"] = title,
+                ["aboveTable"] = "A" + HeaderRow + ":" + lastCol + (HeaderRow + tableRows)
+            };
+        }
+
+        private static JObject TableCheck(string sheet, JArray headers, int tableRows, string lastCol)
+        {
+            return new JObject
+            {
+                ["kind"] = "table", ["sheet"] = sheet,
+                ["address"] = "A" + HeaderRow + ":" + lastCol + (HeaderRow + tableRows),
+                ["headers"] = headers.DeepClone(),
+                ["rows"] = tableRows
+            };
+        }
+
+        public static string NumberFormatFor(DatabaseSpec spec, DbField field)
+        {
+            return DesignSystem.NumberFormatFor(spec, field);
+        }
+
+        public static string ColumnLetter(int column)
+        {
+            var sb = new StringBuilder();
+            while (column > 0)
+            {
+                int remainder = (column - 1) % 26;
+                sb.Insert(0, (char)('A' + remainder));
+                column = (column - 1) / 26;
+            }
+            return sb.ToString();
+        }
+
+        public static string SheetRef(string sheet)
+        {
+            return "'" + sheet.Replace("'", "''") + "'";
+        }
+
+        /// <summary>Human preview shown once before the whole build is confirmed.</summary>
+        public static string PreviewText(DatabaseSpec spec, CompiledDatabasePlan plan)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine(spec.Title);
+            foreach (var entity in DatabaseSpecParser.DependencyOrder(spec))
+            {
+                sb.AppendLine("• " + entity.Sheet + ": " +
+                              string.Join("، ", entity.Fields.Select(f => f.Label)));
+            }
+            if (spec.Summary != null && spec.Summary.Metrics.Count > 0)
+                sb.AppendLine("• " + spec.Summary.Sheet + ": " +
+                              string.Join("، ", spec.Summary.Metrics.Select(m => m.Label)));
+            sb.AppendLine(spec.IsPersian
+                ? "شیت‌های جدید ساخته می‌شوند؛ داده‌های موجود دست‌نخورده می‌مانند. ردیف‌های نمونه مشخص‌اند و فرمول‌ها خودکارند."
+                : "New sheets only; existing data is untouched. Sample rows are marked and formulas are automatic.");
+            // Exact preview-diff: every sheet/range/formula that will change,
+            // computed from the compiled plan before the user confirms.
+            sb.Append(BuildPreviewDiff.Build(spec, plan).ToText(spec.IsPersian));
+            return sb.ToString();
+        }
+
+        /// <summary>Tiny arithmetic evaluator for expected sample values (no eval of model text beyond + - * / ()).</summary>
+        private sealed class ArithmeticParser
+        {
+            private readonly string _text;
+            private int _pos;
+            private int _depth;
+            public ArithmeticParser(string text) { _text = text; }
+
+            public double Parse()
+            {
+                double value = Expression();
+                Skip();
+                if (_pos != _text.Length) throw new FormatException("trailing characters");
+                return value;
+            }
+
+            private void Skip() { while (_pos < _text.Length && char.IsWhiteSpace(_text[_pos])) _pos++; }
+            private bool Eat(char c) { Skip(); if (_pos < _text.Length && _text[_pos] == c) { _pos++; return true; } return false; }
+
+            private double Expression()
+            {
+                double value = Term();
+                while (true)
+                {
+                    if (Eat('+')) value += Term();
+                    else if (Eat('-')) value -= Term();
+                    else return value;
+                }
+            }
+
+            private double Term()
+            {
+                double value = Factor();
+                while (true)
+                {
+                    if (Eat('*')) value *= Factor();
+                    else if (Eat('/')) value /= Factor();
+                    else return value;
+                }
+            }
+
+            private double Factor()
+            {
+                // Spec validation caps nesting, but never let a programmatic
+                // spec overflow the stack inside Office: depth is bounded
+                // and excess is a FormatException the caller already handles.
+                if (++_depth > 64) throw new FormatException("expression nested too deep");
+                try
+                {
+                    if (Eat('-')) return -Factor();
+                    if (Eat('+')) return Factor();
+                    if (Eat('('))
+                    {
+                        double value = Expression();
+                        if (!Eat(')')) throw new FormatException("missing )");
+                        return value;
+                    }
+                    return Number();
+                }
+                finally { _depth--; }
+            }
+
+            private double Number()
+            {
+                Skip();
+                int start = _pos;
+                while (_pos < _text.Length && (char.IsDigit(_text[_pos]) || _text[_pos] == '.')) _pos++;
+                if (start == _pos) throw new FormatException("number expected");
+                return double.Parse(_text.Substring(start, _pos - start), CultureInfo.InvariantCulture);
+            }
+        }
+    }
+}

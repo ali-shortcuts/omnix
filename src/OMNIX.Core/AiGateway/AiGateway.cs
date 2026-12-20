@@ -99,9 +99,20 @@ namespace OMNIX.Core.AiGateway
             string lastWriteFailure = null;
             int mutationRepairTurns = 0;
             int protocolRepairTurns = 0;
-            bool mutationRequested = MutationIntentDetector.IsLikelyMutation(request.UserTurn != null ? request.UserTurn.Text : null);
+            // Ask mode is read-only: no mutation enforcement, no plan
+            // requirement, no task resume — the model answers with citations
+            // and the executor blocks any write it still attempts.
+            AgentMode agentMode = SettingsManager.Instance.Settings.AgentMode;
+            bool askMode = agentMode == AgentMode.Ask;
+            bool mutationRequested = !askMode && MutationIntentDetector.IsLikelyMutation(request.UserTurn != null ? request.UserTurn.Text : null);
+            Agent.Skills.SetLog(Logger.Gateway);
             if (toolExecutor != null)
-                toolExecutor.Execution.Begin(request.UserTurn != null ? request.UserTurn.Text : "", hostAdapter is Agent.IPlanVerificationHost);
+            {
+                toolExecutor.ResetVisualLoop();
+                toolExecutor.ResetSkillGate();
+            }
+            if (toolExecutor != null)
+                toolExecutor.Execution.Begin(request.UserTurn != null ? request.UserTurn.Text : "", !askMode && hostAdapter is Agent.IPlanVerificationHost);
             RuntimeDiagnosticJournal.BeginRequest(
                 hostAdapter != null ? hostAdapter.HostDisplayName : "none",
                 mutationRequested,
@@ -121,6 +132,23 @@ namespace OMNIX.Core.AiGateway
                     RuntimeDiagnosticJournal.CompleteRequest("checkpoint_verified", 0, 0, true);
                     return new ChatResponse { Text = "Previous task was re-read and its native acceptance checks passed. No duplicate changes were made." };
                 }
+            }
+            // Belt-and-braces skill auto-load: the model must call load_skill
+            // itself before building (system-prompt rule + executor gate),
+            // but when the request clearly matches a skill we also load it
+            // up front and inject the slice, so a weak model that ignores
+            // the rule still builds from the checklist/examples. The gate
+            // accepts this as loaded; load_skill stays the primary path for
+            // domains that emerge mid-request.
+            string autoLoadedSkillSection = "";
+            if ((mutationRequested || resumed) && toolExecutor != null && hostAdapter != null)
+            {
+                string skillRequestText = resumed
+                    ? toolExecutor.Execution.OriginalRequest
+                    : (request.UserTurn != null ? request.UserTurn.Text : "");
+                autoLoadedSkillSection = toolExecutor.AutoLoadSkillForRequest(
+                    hostAdapter.Host.ToString(), skillRequestText,
+                    ContainsPersian(skillRequestText));
             }
             string runtimePreflight = "";
 
@@ -206,6 +234,12 @@ namespace OMNIX.Core.AiGateway
 
                 if (toolExecutor != null && toolExecutor.Execution.Required)
                     liveSystemPrompt += "\n" + Agent.OfficePlaybooks.Load(hostAdapter.Host, toolExecutor.Execution.OriginalRequest) + "\n" + Agent.RequestCoverage.Describe(toolExecutor.Execution.OriginalRequest, hostAdapter.Host) + "\n" + toolExecutor.Execution.Envelope();
+                // Auto-loaded skill slice beside the playbook section. This
+                // deliberately renders via SkillGate.RenderSlice (examples
+                // preserved) instead of the deleted SkillsPromptSection, whose
+                // render drops examples over the cap; load_skill is primary.
+                if (!string.IsNullOrEmpty(autoLoadedSkillSection))
+                    liveSystemPrompt += "\n" + autoLoadedSkillSection;
                 var req = new ChatRequest
                 {
                     SystemPrompt = liveSystemPrompt,
@@ -217,6 +251,20 @@ namespace OMNIX.Core.AiGateway
                 IProviderAdapter provider = _router.Resolve(SettingsManager.Instance.Settings.SelectedProviderId, req.HasImages);
                 ProviderCredentials providerCredentials = _router.BuildCredentials(provider.Info.Id);
                 provider.Configure(providerCredentials);
+                // Visual loop gate for this round: automatic capture happens only
+                // when this provider/model is KNOWN vision-capable (SupportsVisionNow
+                // already applies Settings override > adapter flag > known-model
+                // table > unknown=no; see VisionCapability). No-vision models get
+                // the structural layout check instead of an image. Sending the
+                // image then follows the same privacy approval below as any
+                // document content (per provider identity, before SendAsync);
+                // LocalOnly routing only ever resolves a local provider here.
+                if (toolExecutor != null)
+                {
+                    var roundProvider = provider;
+                    toolExecutor.VisionCapabilityProbe = () => roundProvider.SupportsVisionNow();
+                    toolExecutor.PrivacyImageSendProbe = () => true;
+                }
                 bool toolsBlocked = ModelCapabilityEvidence.BlocksOfficeActions(provider.Info.Id, providerCredentials);
                 if (toolsBlocked && mutationRequested && !writeSucceeded)
                 {
@@ -228,6 +276,18 @@ namespace OMNIX.Core.AiGateway
                 RuntimeDiagnosticJournal.Event("provider_round", null, "resolved", null, null,
                     "round=" + (round + 1) + "; nativeTools=" + req.UseNativeTools + "; images=" + req.HasImages);
 
+                if (req.HasImages && !provider.SupportsVisionNow()
+                    && current != null && current.HasImages
+                    && (current.Text ?? "").StartsWith("OMNIX TOOL RESULT:", StringComparison.Ordinal))
+                {
+                    // A capture attached to a tool result must never break the
+                    // request when the (possibly failed-over) model cannot see
+                    // images: drop the image, keep the structured result, and
+                    // tell the model plainly it did not see anything.
+                    current.Images = null;
+                    current.Text += "\nOMNIX visual check was structural (model has no vision): no image was sent. Do not claim to have seen the layout; rely on the structured result.";
+                    RuntimeDiagnosticJournal.Event("visual_capture", null, "skipped_no_vision", null, null, null);
+                }
                 if (req.HasImages && !provider.SupportsVisionNow())
                 {
                     RuntimeDiagnosticJournal.Event("provider_guard", null, "vision_not_supported", null, ErrorCode.MODEL_ERROR, null);
@@ -251,8 +311,10 @@ namespace OMNIX.Core.AiGateway
                 }
 
                 // This MUST remain before provider.SendAsync. Privacy acceptance locks this ordering.
+                var endpointConfig = (provider.Info.Id == "custom" || provider.Info.Id == "agentrouter")
+                    ? SettingsManager.Instance.Settings.EndpointConfig(provider.Info.Id) : null;
                 string approvalIdentity = provider.Info.Id + "|" + SettingsManager.Instance.Settings.Privacy + "|" +
-                    ((provider.Info.Id == "custom" || provider.Info.Id == "agentrouter") ? SettingsManager.Instance.Settings.EndpointConfig(provider.Info.Id).BaseUrl : "");
+                    (endpointConfig != null ? endpointConfig.BaseUrl : "");
                 if (!approvedProviders.Contains(approvalIdentity))
                 {
                     long privacyTimer = RuntimeDiagnosticJournal.StartTimer();
@@ -290,13 +352,16 @@ namespace OMNIX.Core.AiGateway
                         roundCts.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(1, Math.Min(120000, (TimeSpan.FromMinutes(10) - taskClock.Elapsed).TotalMilliseconds))));
                         var roundToken = roundCts.Token;
                         int deltasOpen = 1;
+                        int sawDelta = 0;
                         try
                         {
                             var pending = Task.Run(() => RetryPolicy.ExecuteWithRetryAsync(
                                 innerCt => provider.SendAsync(req, part => {
+                                    Interlocked.Exchange(ref sawDelta, 1);
                                     if (Volatile.Read(ref deltasOpen) == 1 && !roundToken.IsCancellationRequested)
                                         visibleDelta.OnDelta(part);
-                                }, innerCt), roundToken), roundToken);
+                                }, innerCt), roundToken,
+                                () => Volatile.Read(ref sawDelta) == 0), roundToken);
                             response = await RetryPolicy.WaitWithCancellationAsync(pending, roundToken).ConfigureAwait(true);
                         }
                         catch (OperationCanceledException)
@@ -605,7 +670,16 @@ namespace OMNIX.Core.AiGateway
                     RuntimeDiagnosticJournal.AbandonRequest("cancelled_tool", null);
                     throw;
                 }
-                if (isWrite && (result == null || !result.WriteNotStarted))
+                if (isWrite && result != null && result.WriteCancelledByUser)
+                {
+                    // Terminal: count as an attempted, failed write so the
+                    // model's next final text ends the turn instead of
+                    // triggering mutation repair against the user's cancel.
+                    writeAttempted = true;
+                    failedWrites++;
+                    lastWriteFailure = SafeRuntimeSummary(result.ContentForModel, 900);
+                }
+                else if (isWrite && (result == null || !result.WriteNotStarted))
                 {
                     writeAttempted = true;
                     if (result != null && result.Success)
@@ -702,7 +776,7 @@ namespace OMNIX.Core.AiGateway
             }
             try
             {
-                JObject.Parse(json);
+                OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(json);
                 return true;
             }
             catch
@@ -1084,9 +1158,11 @@ namespace OMNIX.Core.AiGateway
             sb.AppendLine("```omnix_tool");
             sb.AppendLine("{\"tool\":\"<name>\",\"args\":{...}}");
             sb.AppendLine("```");
+            sb.AppendLine("SKILL RULE (mandatory): before building a database, table, slide or document, FIRST call load_skill {domain:'<skill id or domain term>'} (e.g. afghan-business, excel-database, تانگ تیل, طلا فروشی, fuel) and follow its checklist and worked examples EXACTLY — copy their headings, formulas, design and Dari terms; do not invent. build_database, create_data_table and insert_slide are blocked until the matching skill is loaded in this request. If OMNIX already auto-loaded a skill in this prompt, follow it and re-call load_skill only if the domain changes. If no template fits the domain, load_skill returns composition primitives (digits): decompose into actors/things/transactions/money/time/status and build_database with spec.compose listing the primitive ids. Simple single-cell edits need no skill.");
+            sb.AppendLine(AgentModePolicy.PromptRule(SettingsManager.Instance.Settings.AgentMode));
             sb.AppendLine("Conversation memory: search_conversation {query} searches the saved turns loaded for this document. Recent history is bounded; search earlier decisions when needed. Results are excerpts, not unlimited memory.");
             sb.AppendLine("Reference tool: search_office_reference {host:Excel|Word|PowerPoint,query,offset:0}. Returns educational names/links, not additional execution powers. Use numeric JSON values for numbers when creating tables. Complete requested steps using available tools; do not repeatedly ask for details that can reasonably be inferred. Never claim a write succeeded until its tool result confirms success, and read back changes for verification.");
-            sb.AppendLine("Read-only tools: read_selection, read_document, capture_current_view_as_image, list_office_capabilities.");
+            sb.AppendLine("Read-only tools: load_skill {domain}, read_selection, read_document, capture_current_view_as_image, list_office_capabilities.");
             sb.AppendLine("Capability discovery: list_office_capabilities {query:'',offset:0} returns the implemented capability catalog for the ACTIVE host in pages. For advanced Office work, search this catalog before claiming a feature is unavailable. To execute a listed mutation use execute_office_capability {capability:'<exact id>',args:{...}}. This generic executor is NOT unrestricted: only catalogued capabilities exist, every mutation is validated and governed by the configured confirmation policy, and Trust Center/VBA/shell/arbitrary file/system access is not exposed.");
             if (hostAdapter is IIndexedHostAdapter)
             {
@@ -1099,11 +1175,14 @@ namespace OMNIX.Core.AiGateway
                     sb.AppendLine("PowerPoint read_document_map reports text/table/group/picture/chart counts per slide. Use read_document_section {slide:1,shape:1,start:0,count:3000} for shape text/table/group metadata, or {slide:1,part:'notes',start:0,count:3000} for speaker notes. Pixel-level appearance still requires slide capture.");
             }
             sb.AppendLine("For a broader textual/structural question, request read_document (or read_presentation in PowerPoint) instead of guessing from the initial compact context.");
+            sb.AppendLine("After build_database, layout-sensitive writes and a passed verify_execution_plan OMNIX automatically attaches a capture of the finished result when your model supports Vision: judge layout only (overlap/cut-off/misalignment/chart-table look), apply at most 2 safe format_range layout fixes (autofit/wrap/alignment), then stop and report. Without Vision you instead receive a structural layout report; state that in your final report. Structured verification is authoritative over the image.");
             sb.AppendLine("For visual inspection, request capture_current_view_as_image for the current Excel/Word/PowerPoint view/selection, capture_chart_as_image for an Excel chart, or capture_slide_as_image for a PowerPoint slide. OMNIX attaches the captured PNG to the next tool-result turn automatically when the active model supports Vision.");
             sb.AppendLine("A visual capture is bounded: analyze only what is visible in that captured image and do not claim to see other pages, sheets, cells or slides.");
-            sb.AppendLine("Write tools use OMNIX confirmation policy: routine additive table creation and formatting may run automatically; destructive or other edits require the native confirmation when configured. Do not ask for a second chat confirmation for an already requested routine build. execute_office_capability is the scalable capability layer for professional host operations; discover exact IDs/arguments with list_office_capabilities first. Host-specific convenience tools remain available:");
+            sb.AppendLine("Write tools use the Ask/Plan/Edit mode policy above: Plan previews and asks before every write, Edit applies directly, Ask blocks writes. Do not ask for a second chat confirmation beyond the mode's own preview. execute_office_capability is the scalable capability layer for professional host operations; discover exact IDs/arguments with list_office_capabilities first. Host-specific convenience tools remain available:");
             if (hostAdapter != null && hostAdapter.Host == HostType.Excel)
                 sb.AppendLine("Excel: write_to_cell {sheet,address,value} preserves JSON numbers/booleans as real Excel values and strings as literal text; insert_formula {sheet,address,formula}; highlight_range {sheet,address}; format_range {sheet,address,fontName,fontSize,bold,italic,underline,fontColor:'#RRGGBB',fillColor:'#RRGGBB',horizontalAlignment:'general|left|center|right',verticalAlignment:'top|center|bottom',numberFormat,wrapText,border:'none|thin',autofitColumns,autofitRows}. Formatting is a real bounded Object Model operation with preview/confirmation. For multi-cell construction prefer create_data_table {sheet,uniqueName:false,title:optionalText,startRow:optionalHeaderRow,headers:[text],rows:[[cell,...]]}. A title defaults the header to row 4 (first data row 5); without a title the default header is row 1. Compute formula references from startRow; never use a literal string for a formula. It creates ONE NEW styled sheet/table, auto-fits columns, and verifies written cells. Cell values may be text/number/boolean/null, or typed objects {formula:\"=D2*F2\",numberFormat:\"#,##0\"} and {date:\"2026-09-21\",numberFormat:\"yyyy-mm-dd\"}. Primitive strings always remain literal text. With uniqueName=true, an existing requested sheet is preserved and OMNIX resolves a fresh suffix such as ' (2)' before the approval preview. Limits remain 1–24 headers, 0–50 rows, <=512 cells and <=32000 argument characters. Use format_range after creation when professional presentation requires deliberate fonts, alignment, number formats, borders, wrap or AutoFit rather than a raw default. New sheets cannot be assumed undoable with Ctrl+Z; delete the new sheet to reverse. For multi-sheet systems: inspect read_document_map first, create one sheet at a time, format only the ranges that need it, then read_document_section to verify values/formulas before proceeding. This does not implement relational database transactions.");
+            if (hostAdapter != null && hostAdapter.Host == HostType.Excel)
+                sb.AppendLine(Agent.Database.DatabaseTemplates.PromptSection());
             else if (hostAdapter != null && hostAdapter.Host == HostType.Word)
                 sb.AppendLine("Word: rewrite_selected_text {text}.");
             else if (hostAdapter != null)

@@ -32,11 +32,10 @@ namespace OMNIX.Core.AiGateway
         {
             get
             {
-                if (UserTurn != null && UserTurn.HasImages) return true;
-                if (History != null)
-                    foreach (var t in History)
-                        if (t != null && t.HasImages) return true;
-                return false;
+                // Current turn only: ChatRequestBudgeter never replays
+                // historical image bytes (marker text instead), so a past
+                // image must not force Vision routing/block text models.
+                return UserTurn != null && UserTurn.HasImages;
             }
         }
     }
@@ -89,6 +88,13 @@ namespace OMNIX.Core.AiGateway
         private const int MaxCurrentImageBytesTotal = 24 * 1024 * 1024;
         private const int RecentHistoryTurns = 20;
         private const int MaxContinuityTerms = 48;
+        // Continuity scoring is a heuristic over at most this many chars of
+        // each turn and this many older turns. Without the bounds, one
+        // multi-megabyte turn (or a 10k-turn in-session history) made every
+        // provider round rescan the whole conversation.
+        private const int MaxContinuityScanChars = 16 * 1024;
+        private const int MaxContinuityScanTurns = 1000;
+        private const int MaxContinuityTokenChars = 64;
         private const string HistoricalImageMarker = "\n[OMNIX: an earlier image was omitted from provider replay to keep request memory bounded; ask the user to reattach it if visual inspection is required.]";
 
         private static readonly HashSet<string> ContinuityStopWords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -188,7 +194,8 @@ namespace OMNIX.Core.AiGateway
             if (currentTerms.Count > 0 && selected.Count < maxTurns && usedChars < maxChars)
             {
                 var ranked = new List<Tuple<int, int>>();
-                for (int i = 0; i < source.Count; i++)
+                int scanFrom = Math.Max(0, source.Count - MaxContinuityScanTurns);
+                for (int i = scanFrom; i < source.Count; i++)
                 {
                     if (selected.ContainsKey(i) || source[i] == null) continue;
                     if (ContainsInternalToolProtocol(source[i].Text)) continue;
@@ -230,10 +237,21 @@ namespace OMNIX.Core.AiGateway
             {
                 var turn = source[i];
                 if (turn != null && turn.Role == ChatRole.User &&
-                    (!string.IsNullOrWhiteSpace(turn.Text) || turn.HasImages))
+                    (HasMeaningfulText(turn.Text) || turn.HasImages))
                     return i;
             }
             return -1;
+        }
+
+        // IsNullOrWhiteSpace over a huge all-whitespace turn scans it all;
+        // the anchor only needs to know some real text exists near the start.
+        private static bool HasMeaningfulText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            int limit = Math.Min(text.Length, 512);
+            for (int i = 0; i < limit; i++)
+                if (!char.IsWhiteSpace(text[i])) return true;
+            return text.Length > limit;
         }
 
         private static void AddContinuityCandidate(
@@ -259,9 +277,17 @@ namespace OMNIX.Core.AiGateway
         private static ChatTurn CloneHistoricalTurn(ChatTurn turn, int maxChars)
         {
             if (turn == null || maxChars <= 0) return null;
-            string text = turn.Text ?? string.Empty;
-            if (turn.HasImages) text += HistoricalImageMarker;
-            text = TruncatePreservingEnds(text, maxChars);
+            // Truncate BEFORE appending the marker: appending first copied
+            // the entire (possibly multi-megabyte) turn just to cut it down.
+            string text = TruncatePreservingEnds(turn.Text ?? string.Empty, maxChars);
+            if (turn.HasImages)
+            {
+                text = text.Length + HistoricalImageMarker.Length <= maxChars
+                    ? text + HistoricalImageMarker
+                    : TruncatePreservingEnds(text, Math.Max(0, maxChars - HistoricalImageMarker.Length))
+                      + HistoricalImageMarker;
+                if (text.Length > maxChars) text = text.Substring(0, maxChars);
+            }
 
             if (text.Length == 0 && !turn.HasImages) return null;
             return new ChatTurn
@@ -296,20 +322,31 @@ namespace OMNIX.Core.AiGateway
             if (string.IsNullOrWhiteSpace(text)) return result;
 
             var token = new StringBuilder();
+            bool tokenTooLong = false;
             Action flush = delegate
             {
-                if (token.Length >= 2)
+                if (!tokenTooLong && token.Length >= 2)
                 {
                     string value = token.ToString();
                     if (!ContinuityStopWords.Contains(value) && result.Count < MaxContinuityTerms)
                         result.Add(value);
                 }
                 token.Clear();
+                tokenTooLong = false;
             };
 
-            foreach (char c in text)
+            // Bounded scan, bounded token: a base64 blob or a giant pasted
+            // document must not be accumulated token-by-token per round.
+            int limit = Math.Min(text.Length, MaxContinuityScanChars);
+            for (int i = 0; i < limit; i++)
             {
-                if (char.IsLetterOrDigit(c)) token.Append(char.ToLowerInvariant(c));
+                char c = text[i];
+                if (char.IsLetterOrDigit(c))
+                {
+                    if (token.Length < MaxContinuityTokenChars)
+                        token.Append(char.ToLowerInvariant(c));
+                    else tokenTooLong = true;
+                }
                 else flush();
                 if (result.Count >= MaxContinuityTerms) break;
             }
@@ -320,9 +357,10 @@ namespace OMNIX.Core.AiGateway
         private static bool ContainsInternalToolProtocol(string text)
         {
             if (string.IsNullOrEmpty(text)) return false;
-            return text.IndexOf("<tool_call>", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   text.IndexOf("```omnix_tool", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   text.IndexOf("OMNIX TOOL RESULT:", StringComparison.OrdinalIgnoreCase) >= 0;
+            int limit = Math.Min(text.Length, MaxContinuityScanChars);
+            return text.IndexOf("<tool_call>", 0, limit, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   text.IndexOf("```omnix_tool", 0, limit, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   text.IndexOf("OMNIX TOOL RESULT:", 0, limit, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static ChatTurn CloneCurrentTurn(ChatTurn turn)
@@ -333,6 +371,8 @@ namespace OMNIX.Core.AiGateway
                     "This message is too large for one OMNIX request (maximum 64 KB of text). Split it into smaller messages.");
 
             List<ImageAttachment> images = null;
+            if (turn.Images != null && turn.Images.Count > 16)
+                throw OmnixException.Model("Too many images in one OMNIX request (maximum 4).");
             if (turn.Images != null && turn.Images.Count > 0)
             {
                 images = new List<ImageAttachment>();
@@ -377,13 +417,23 @@ namespace OMNIX.Core.AiGateway
             int available = Math.Max(1, maxChars - marker.Length);
             int head = available / 2;
             int tail = available - head;
-            return value.Substring(0, head) + marker + value.Substring(value.Length - tail, tail);
+            // Never split a surrogate pair: a lone surrogate in the JSON
+            // payload is rejected or mangled by strict providers.
+            if (head > 0 && char.IsHighSurrogate(value[head - 1])) head--;
+            int tailStart = value.Length - tail;
+            if (tailStart > 0 && tailStart < value.Length && char.IsLowSurrogate(value[tailStart]))
+                tailStart++;
+            return value.Substring(0, head) + marker +
+                   value.Substring(tailStart, value.Length - tailStart);
         }
 
         private static string SafeLabel(string value, int maxChars)
         {
             value = value ?? string.Empty;
-            return value.Length <= maxChars ? value : value.Substring(0, maxChars);
+            if (value.Length <= maxChars) return value;
+            int cut = maxChars;
+            if (cut > 0 && char.IsHighSurrogate(value[cut - 1])) cut--;
+            return value.Substring(0, cut);
         }
     }
 }

@@ -14,7 +14,7 @@ namespace OMNIX.Core.Logging
     // Export only known structural metadata. Never copy raw logs or arbitrary detail strings.
     public static class DiagnosticReport
     {
-        private static readonly HashSet<string> Events = new HashSet<string>(new[] { "access_claim_repair","execution_plan_reject","executor_dispatch","executor_reject","executor_result","host_context","mutation_repair","office_reveal","postcondition_error","postcondition_failed","preflight_complete","preflight_error","preflight_start","privacy_check","provider_call_end","provider_call_start","provider_guard","provider_response","provider_round","provider_selected","request_abort","request_complete","request_start","runtime_failure","task_resume","task_segment","tool_execute_end","tool_execute_start","tool_parsed","tool_protocol_reject","ui_dispatcher_gap","verification_repair","write_apply_end","write_apply_start","write_confirmation","write_policy","write_preview_end","write_preview_start","write_verification" }, StringComparer.Ordinal);
+        private static readonly HashSet<string> Events = new HashSet<string>(new[] { "access_claim_repair","agent_mode","change_journal","execution_plan_reject","executor_dispatch","executor_reject","executor_result","host_context","mutation_repair","office_reveal","postcondition_error","postcondition_failed","preflight_complete","preflight_error","preflight_start","privacy_check","provider_call_end","provider_call_start","provider_guard","provider_response","provider_round","provider_selected","request_abort","request_complete","request_start","runtime_failure","skill_gate","skill_load","task_resume","task_segment","tool_execute_end","tool_execute_start","tool_parsed","tool_protocol_reject","ui_dispatcher_gap","verification_repair","visual_capture","visual_structural","write_apply_end","write_apply_start","write_confirmation","write_policy","write_preview_end","write_preview_start","write_verification" }, StringComparer.Ordinal);
         private static readonly HashSet<string> Statuses = new HashSet<string>(new[] {
             "plan_required","plan_mismatch","start","end","success","error","exception","omnix_error","failed","cancelled","selected",
             "verified","incomplete","blocked","allowed","shown","accepted","declined","write","read",
@@ -22,7 +22,7 @@ namespace OMNIX.Core.Logging
             "final_text","native_tool_call","multiple_native_calls","malformed_arguments","not_whitelisted",
             "text_without_write","final_before_readback","unverified_access_claim","vision_not_supported",
             "circuit_open","handler_unavailable","cancelled_provider","provider_error","provider_exception",
-            "empty_response","completed","text_only","budget_exhausted"
+            "empty_response","completed","text_only","budget_exhausted","bounded_limit","cancelled_preflight","cancelled_tool","checkpoint_verified","model_tools_not_verified","partial","privacy_blocked","runtime_failure"
         }, StringComparer.Ordinal);
         public static JObject Analyze(IEnumerable<JObject> input)
         {
@@ -73,7 +73,7 @@ namespace OMNIX.Core.Logging
             report["limitations"]="A missing end event may mean an active request, log rotation, interruption or crash; it does not prove a root cause. Timing thresholds are diagnostic heuristics. No document, prompt, endpoint, model ID, raw exception or credential content is exported.";
             var allFindings=requests.OfType<JObject>().SelectMany(r=>((JArray)r["findings"]).OfType<JObject>()).ToList();
             var summary=new JObject();summary["traces"]=requests.Count;
-            foreach(string code in new[]{"recorded_failure","ui_delay_observed","result_not_verified","request_without_terminal_event","stage_without_end_event","long_stage_observed","tool_protocol_rejected"})
+            foreach(string code in new[]{"recorded_failure","ui_delay_observed","result_not_verified","execution_plan_rejected","request_without_terminal_event","stage_without_end_event","long_stage_observed","tool_protocol_rejected"})
                 summary[code]=allFindings.Count(f=>(string)f["code"]==code);
             report["summary"]=summary;
             var guide=new JObject();guide["recorded_failure"]="خطا در این مرحله ثبت شده؛ کد خطا و نخستین شکست را بررسی کنید.";
@@ -83,6 +83,7 @@ namespace OMNIX.Core.Logging
             guide["stage_without_end_event"]="شروع مرحله ثبت شده اما پایان آن در دادهٔ موجود نیست.";
             guide["long_stage_observed"]="مدت مرحله بیش از آستانهٔ تشخیصی بوده؛ الزاماً باگ نیست.";
             guide["tool_protocol_rejected"]="فراخوانی ابزار رد شده؛ مسیر پروتکل و طرح اجرا بررسی شود.";
+            guide["execution_plan_rejected"]="طرح اجرا رد شده؛ دلیل رد و نخستین مرحلهٔ نامعتبر بررسی شود.";
             report["readingGuide"]=guide;report["requests"]=requests; return report;
         }
         private static JObject Finding(string code,JObject e,string evidence)
@@ -98,7 +99,7 @@ namespace OMNIX.Core.Logging
             if(trace!="no-trace" && (trace==null || !Regex.IsMatch(trace,"\\A[0-9a-f]{16}\\z"))) return null;
             var e=new JObject();e["traceId"]=trace;e["event"]=raw["event"].DeepClone();
             if(raw["provider"]!=null && raw["provider"].Type==JTokenType.String &&
-                new[]{"custom","agentrouter","sambanova","nvidia","siliconflow","cloudflare","gemini","groq","openrouter","mistral","huggingface","cerebras","ollama","lmstudio"}.Contains((string)raw["provider"])) e["provider"]=raw["provider"].DeepClone();
+                new[]{"custom","agentrouter","kilo","zai","cohere","qwen","sambanova","nvidia","siliconflow","cloudflare","gemini","groq","openrouter","mistral","huggingface","cerebras","ollama","lmstudio"}.Contains((string)raw["provider"])) e["provider"]=raw["provider"].DeepClone();
             DateTime stamp;
             if(raw["tsUtc"]!=null && raw["tsUtc"].Type==JTokenType.String && DateTime.TryParse((string)raw["tsUtc"],CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind,out stamp)) e["tsUtc"]=stamp.ToUniversalTime().ToString("o");
             foreach(string key in new[]{"elapsedMs","thread","processId"})

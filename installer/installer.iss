@@ -1,4 +1,4 @@
-; ============================================================================
+﻿; ============================================================================
 ; OMNIX — per-user native Office installer
 ;
 ; Microsoft-documented VSTO discovery path used by this installer:
@@ -6,6 +6,9 @@
 ;
 ; IMPORTANT:
 ;   * Do NOT put VSTO registration under Office\16.0\... or Office\15.0\...
+;   * Hard gate (Lite + Offline): Windows 10/11 build >= 10240 and
+;     Office 2013+ with positive version evidence; older Office found
+;     side-by-side only warns and is never registered.
 ;   * Detect actual Excel/Word/PowerPoint executables before registration.
 ;   * Register only OMNIX-owned keys.
 ;   * Never clear Office Resiliency/DisabledItems/CrashingAddinList.
@@ -14,9 +17,31 @@
 
 #define MyAppName "OMNIX"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0-dev"
+  #define MyAppVersion "0.1"
 #endif
 #define MyAppPublisher "Mr Ali"
+
+; Two variants from this one script (see docs/SIZE-AUDIT.md):
+;   Lite    (default)        OMNIX-Setup-<ver>-Lite.exe
+;           No bundled VSTO Runtime. Only if the runtime check fails does
+;           Setup download vstor_redist.exe (~39.9 MB) from Microsoft,
+;           after a consent prompt in non-silent installs.
+;   Offline (/DOfflineBundle) OMNIX-Setup-<ver>-Offline.exe
+;           Bundles payload\vstor_redist.exe; needs no network at install.
+; CI pins the expected SHA-256 of the Microsoft download with
+; /DVstoSha256=<hex> (computed from its signature-verified copy). When the
+; define is empty, the downloaded file is still Authenticode-checked for a
+; valid Microsoft signer before it is launched.
+#ifndef VstoSha256
+  #define VstoSha256 ""
+#endif
+#ifdef OfflineBundle
+  #define VariantSuffix "-Offline"
+#else
+  #define VariantSuffix "-Lite"
+#endif
+; Same official Microsoft URL CI downloads the redistributable from.
+#define VstoDownloadUrl "https://download.microsoft.com/download/8/6/4/8641e164-7796-4b34-81c7-30d24a5bd533/vstor_redist.exe"
 
 [Setup]
 AppId={{D5F28A04-617E-4C29-8F5D-A014E8C6B537}
@@ -29,7 +54,7 @@ DisableDirPage=yes
 DefaultGroupName=OMNIX
 DisableProgramGroupPage=yes
 OutputDir=Output
-OutputBaseFilename=OMNIX-Setup-{#MyAppVersion}
+OutputBaseFilename=OMNIX-Setup-{#MyAppVersion}{#VariantSuffix}
 SetupIconFile=..\build\omni.ico
 Compression=lzma2/max
 SolidCompression=yes
@@ -43,10 +68,24 @@ ArchitecturesInstallIn64BitMode=x64compatible
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+; Compatibility-gate messages. The installer UI language stays English
+; (existing setup), so each message carries a short English line and a
+; short Persian line — whichever the user reads, the requirement is clear.
+[CustomMessages]
+english.CompatWindowsTooOld=OMNIX requires Windows 10 or 11 (build 10240 or newer). Setup will exit.%nOMNIX به Windows 10 یا 11 (بیلد 10240 یا جدیدتر) نیاز دارد. نصب متوقف می‌شود.
+english.CompatOfficeTooOld=OMNIX requires Office 2013 or newer. An older Office was detected, so Setup will exit.%nOMNIX به Office 2013 یا جدیدتر نیاز دارد. نسخه قدیمی Office یافت شد، پس نصب متوقف می‌شود.
+english.CompatOfficeNotFound=OMNIX requires Office 2013 or newer (Excel, Word or PowerPoint).%nOMNIX به Office 2013 یا جدیدتر (Excel، Word یا PowerPoint) نیاز دارد.
+english.CompatOlderOfficeWarning=An older Office (before 2013) was also detected. OMNIX will be registered only for Office 2013 or newer.%nیک نسخه قدیمی Office (پیش از 2013) هم یافت شد. OMNIX فقط برای Office 2013 یا جدیدتر ثبت می‌شود.
+
 [Files]
 Source: "payload\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; Excludes: "vstor_redist.exe"
-#if FileExists(AddBackslash(SourcePath) + "payload\vstor_redist.exe")
-Source: "payload\vstor_redist.exe"; DestDir: "{tmp}"; Flags: dontcopy
+#ifdef OfflineBundle
+  #if !FileExists(AddBackslash(SourcePath) + "payload\vstor_redist.exe")
+    #error OfflineBundle requires payload\vstor_redist.exe (download it from Microsoft first); refusing to build a mislabelled Offline installer.
+  #endif
+; vstor_redist.exe is already a compressed Microsoft package; recompressing it
+; gains ~nothing and only slows compilation, so store it as-is.
+Source: "payload\vstor_redist.exe"; DestDir: "{tmp}"; Flags: dontcopy nocompression
 #endif
 
 [Icons]
@@ -66,6 +105,10 @@ const
 
 var
   HostList: TStringList;
+  OlderHostList: TStringList;
+  HighestOfficeMajor: Integer;
+  OlderOfficeDetected: Boolean;
+  WindowsBuildDetected: Integer;
   InstallVerificationFailed: Boolean;
   VstoRestartNeeded: Boolean;
   MaintenanceTaskInstalled: Boolean;
@@ -81,6 +124,23 @@ begin
     ForceDirectories(LogDir);
     Full := LogDir + '\install-debug.log';
     SaveStringToFile(Full, GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') + '  ' + Line + #13#10, True);
+  except
+  end;
+end;
+
+{ Stage markers: written to install-debug.log like every InstallLog line.
+  The ::warning:: prefix also surfaces them as GitHub Actions annotations
+  when CI prints the debug log, which pinpoints the last stage reached
+  before a hard Setup crash (step logs/artifacts are not always readable). }
+procedure InstallStage(const Stage: String);
+var LogDir: String;
+begin
+  { No timestamp prefix: workflow commands only parse at line start. }
+  try
+    LogDir := ExpandConstant('{localappdata}') + '\OMNIX\logs';
+    ForceDirectories(LogDir);
+    SaveStringToFile(LogDir + '\install-debug.log',
+      '::warning title=OMNIX setup stage::' + Stage + #13#10, True);
   except
   end;
 end;
@@ -140,49 +200,181 @@ begin
   Result := (ResultCode = 0);
 end;
 
-function RegistryAppPathExists(const Exe: String): Boolean;
+{ --- Compatibility gate: Windows 10/11 + Office 2013+ (hard), older
+      Office side-by-side only warns. Decision logic lives in
+      runtime-policy.iss (CompatGateDecision) and is mirrored in C#
+      (CompatibilityGate). A host counts as supported only with positive
+      version evidence >= 15; an App Paths entry pointing at Office14
+      (or an unknown custom folder) never registers. --- }
+
+function RegistryAppPath(const Exe: String): String;
 var P: String;
 begin
-  Result := False;
+  Result := '';
   if IsWin64 then
     if RegQueryStringValue(HKLM64, 'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\' + Exe, '', P) then
-      if FileExists(RemoveQuotes(P)) then begin Result := True; exit; end;
+      if FileExists(RemoveQuotes(P)) then begin Result := RemoveQuotes(P); exit; end;
   if RegQueryStringValue(HKLM32, 'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\' + Exe, '', P) then
-    if FileExists(RemoveQuotes(P)) then begin Result := True; exit; end;
+    if FileExists(RemoveQuotes(P)) then begin Result := RemoveQuotes(P); exit; end;
   if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\App Paths\' + Exe, '', P) then
-    if FileExists(RemoveQuotes(P)) then Result := True;
+    if FileExists(RemoveQuotes(P)) then Result := RemoveQuotes(P);
 end;
 
-function IsHostInstalled(const Host: String): Boolean;
-var Exe: String;
+procedure NoteOfficeEvidence(const Major: Integer; var SupportedMajor, OlderMajor: Integer);
 begin
+  if Major >= 15 then
+  begin
+    if Major > SupportedMajor then SupportedMajor := Major;
+  end
+  else if Major > 0 then
+  begin
+    if Major > OlderMajor then OlderMajor := Major;
+  end;
+end;
+
+procedure CheckOfficeFolder(const Root, Folder, Exe: String; const Major: Integer;
+  var SupportedMajor, OlderMajor: Integer);
+begin
+  if FileExists(Root + '\Microsoft Office\' + Folder + '\' + Exe) then
+    NoteOfficeEvidence(Major, SupportedMajor, OlderMajor);
+end;
+
+{ Collects version evidence for one host from App Paths, the standard
+  OfficeNN folders (supported and older), MSI InstallRoot keys and, for a
+  host executable in a custom folder, Click-to-Run VersionToReport. }
+procedure DetectHostOffice(const Host: String; var SupportedMajor, OlderMajor: Integer);
+var
+  Exe, AppPath, P, Ver: String;
+  I, Major: Integer;
+begin
+  SupportedMajor := 0;
+  OlderMajor := 0;
   Exe := HostExeName(Host);
-  Result := False;
   if Exe = '' then exit;
 
-  if RegistryAppPathExists(Exe) then
+  AppPath := RegistryAppPath(Exe);
+  if AppPath <> '' then
+    NoteOfficeEvidence(OfficeMajorFromPath(AppPath), SupportedMajor, OlderMajor);
+
+  CheckOfficeFolder(ExpandConstant('{pf32}'), 'root\Office16', Exe, 16, SupportedMajor, OlderMajor);
+  CheckOfficeFolder(ExpandConstant('{pf32}'), 'Office16', Exe, 16, SupportedMajor, OlderMajor);
+  CheckOfficeFolder(ExpandConstant('{pf32}'), 'root\Office15', Exe, 15, SupportedMajor, OlderMajor);
+  CheckOfficeFolder(ExpandConstant('{pf32}'), 'Office15', Exe, 15, SupportedMajor, OlderMajor);
+  CheckOfficeFolder(ExpandConstant('{pf32}'), 'Office14', Exe, 14, SupportedMajor, OlderMajor);
+  CheckOfficeFolder(ExpandConstant('{pf32}'), 'Office12', Exe, 12, SupportedMajor, OlderMajor);
+  if IsWin64 then
   begin
-    Result := True;
-    exit;
+    CheckOfficeFolder(ExpandConstant('{pf64}'), 'root\Office16', Exe, 16, SupportedMajor, OlderMajor);
+    CheckOfficeFolder(ExpandConstant('{pf64}'), 'Office16', Exe, 16, SupportedMajor, OlderMajor);
+    CheckOfficeFolder(ExpandConstant('{pf64}'), 'root\Office15', Exe, 15, SupportedMajor, OlderMajor);
+    CheckOfficeFolder(ExpandConstant('{pf64}'), 'Office15', Exe, 15, SupportedMajor, OlderMajor);
+    CheckOfficeFolder(ExpandConstant('{pf64}'), 'Office14', Exe, 14, SupportedMajor, OlderMajor);
+    CheckOfficeFolder(ExpandConstant('{pf64}'), 'Office12', Exe, 12, SupportedMajor, OlderMajor);
   end;
 
-  Result := FileExists(ExpandConstant('{pf32}\Microsoft Office\root\Office16\' + Exe)) or
-    FileExists(ExpandConstant('{pf32}\Microsoft Office\Office16\' + Exe)) or
-    FileExists(ExpandConstant('{pf32}\Microsoft Office\Office15\' + Exe));
-  if (not Result) and IsWin64 then
-    Result := FileExists(ExpandConstant('{pf64}\Microsoft Office\root\Office16\' + Exe)) or
-      FileExists(ExpandConstant('{pf64}\Microsoft Office\Office16\' + Exe)) or
-      FileExists(ExpandConstant('{pf64}\Microsoft Office\Office15\' + Exe));
+  { MSI installs in custom folders: versioned InstallRoot + host exe. }
+  for I := 0 to 3 do
+  begin
+    if I = 0 then begin Ver := '16.0'; Major := 16; end
+    else if I = 1 then begin Ver := '15.0'; Major := 15; end
+    else if I = 2 then begin Ver := '14.0'; Major := 14; end
+    else begin Ver := '12.0'; Major := 12; end;
+    if RegQueryStringValue(HKLM32, 'SOFTWARE\Microsoft\Office\' + Ver + '\Common\InstallRoot', 'Path', P) then
+      if FileExists(AddBackslash(P) + Exe) then
+        NoteOfficeEvidence(Major, SupportedMajor, OlderMajor);
+    if IsWin64 then
+      if RegQueryStringValue(HKLM64, 'SOFTWARE\Microsoft\Office\' + Ver + '\Common\InstallRoot', 'Path', P) then
+        if FileExists(AddBackslash(P) + Exe) then
+          NoteOfficeEvidence(Major, SupportedMajor, OlderMajor);
+  end;
+
+  { Click-to-Run: only to version a host exe whose folder gave no evidence. }
+  if (AppPath <> '') and (SupportedMajor = 0) and (OlderMajor = 0) then
+  begin
+    if RegQueryStringValue(HKLM32, 'SOFTWARE\Microsoft\Office\ClickToRun\Configuration', 'VersionToReport', P) then
+      NoteOfficeEvidence(OfficeMajorFromVersion(P), SupportedMajor, OlderMajor);
+    if (SupportedMajor = 0) and (OlderMajor = 0) and IsWin64 then
+      if RegQueryStringValue(HKLM64, 'SOFTWARE\Microsoft\Office\ClickToRun\Configuration', 'VersionToReport', P) then
+        NoteOfficeEvidence(OfficeMajorFromVersion(P), SupportedMajor, OlderMajor);
+  end;
+end;
+
+{ Supported = positive Office 2013+ evidence for this host. }
+function IsHostInstalled(const Host: String): Boolean;
+var SupportedMajor, OlderMajor: Integer;
+begin
+  DetectHostOffice(Host, SupportedMajor, OlderMajor);
+  Result := SupportedMajor >= 15;
+end;
+
+function OlderHostsSummary(): String;
+var I: Integer;
+begin
+  Result := '';
+  if OlderHostList = nil then exit;
+  for I := 0 to OlderHostList.Count - 1 do
+  begin
+    if I > 0 then Result := Result + ', ';
+    Result := Result + OlderHostList[I];
+  end;
+end;
+
+function DetectWindowsBuild(): Integer;
+var
+  Version: TWindowsVersion;
+  P: String;
+begin
+  GetWindowsVersionEx(Version);
+  Result := Version.Build;
+  if Result = 0 then
+    if RegQueryStringValue(HKLM32, 'SOFTWARE\Microsoft\Windows NT\CurrentVersion', 'CurrentBuildNumber', P) then
+      Result := StrToIntDef(P, 0);
 end;
 
 procedure DetectHosts();
+var
+  I, SupportedMajor, OlderMajor: Integer;
+  Host: String;
 begin
   if HostList <> nil then HostList.Free;
   HostList := TStringList.Create;
-  if IsHostInstalled('Excel') then HostList.Add('Excel');
-  if IsHostInstalled('Word') then HostList.Add('Word');
-  if IsHostInstalled('PowerPoint') then HostList.Add('PowerPoint');
+  if OlderHostList <> nil then OlderHostList.Free;
+  OlderHostList := TStringList.Create;
+  HighestOfficeMajor := 0;
+  OlderOfficeDetected := False;
+  WindowsBuildDetected := DetectWindowsBuild();
+  for I := 0 to 2 do
+  begin
+    if I = 0 then Host := 'Excel' else if I = 1 then Host := 'Word' else Host := 'PowerPoint';
+    DetectHostOffice(Host, SupportedMajor, OlderMajor);
+    if SupportedMajor >= 15 then HostList.Add(Host);
+    if OlderMajor > 0 then
+    begin
+      OlderHostList.Add(Host);
+      OlderOfficeDetected := True;
+    end;
+    if SupportedMajor > HighestOfficeMajor then HighestOfficeMajor := SupportedMajor;
+    if OlderMajor > HighestOfficeMajor then HighestOfficeMajor := OlderMajor;
+    InstallLog('Office evidence [' + Host + '] supportedMajor=' + IntToStr(SupportedMajor) +
+      ' olderMajor=' + IntToStr(OlderMajor));
+  end;
   InstallLog('Detected supported Office hosts: ' + HostsSummary());
+  InstallLog('Compatibility gate: windowsBuild=' + IntToStr(WindowsBuildDetected) +
+    ' highestOfficeMajor=' + IntToStr(HighestOfficeMajor) +
+    ' olderOffice=' + B2S(OlderOfficeDetected) + ' olderHosts=[' + OlderHostsSummary() + ']' +
+    ' decision=' + IntToStr(CompatGateDecision(WindowsBuildDetected, HighestOfficeMajor, OlderOfficeDetected)));
+end;
+
+function CompatGateMessage(const Decision: Integer): String;
+begin
+  if Decision = 2 then Result := CustomMessage('CompatWindowsTooOld')
+  else if Decision = 3 then Result := CustomMessage('CompatOfficeTooOld')
+  else if Decision = 4 then
+    { Keep the established first sentence: CI log checks match it. }
+    { #13#10 must not start a line: Inno Setup preprocessing reads a
+      line-initial # as a preprocessor directive and aborts. }
+    Result := 'No supported desktop Excel, Word or PowerPoint installation was detected.' + #13#10 + CustomMessage('CompatOfficeNotFound')
+  else Result := '';
 end;
 
 function RuntimeInView(const View: Integer; const KeyName: String): Boolean;
@@ -203,6 +395,104 @@ begin
   if IsWin64 then Result := Result or RuntimeInView(HKLM64, 'v4R') or RuntimeInView(HKLM64, 'v4');
   InstallLog('VSTO Runtime present=' + B2S(Result));
   if Result then RegDeleteValue(HKCU, 'Software\OMNIX\Setup', 'RuntimeRecoveryRequested');
+end;
+
+{ --- VSTO Runtime acquisition (bundled for Offline, download for Lite) --- }
+
+function OnVstoDownloadProgress(const Url, FileName: String; const Progress, ProgressMax: Int64): Boolean;
+begin
+  Result := True;
+  { Silent installs have no visible wizard; touching WizardForm controls
+    from the download-progress callback is unnecessary and unsafe there.
+    Progress is still bounded by the download itself and logged on exit. }
+  if WizardSilent then exit;
+  try
+    if ProgressMax > 0 then
+      WizardForm.StatusLabel.Caption :=
+        'Downloading Microsoft VSTO Runtime... ' + IntToStr((Progress * 100) div ProgressMax) + '%';
+  except
+  end;
+end;
+
+{ Authenticode check via PowerShell: valid signature, Microsoft signer.
+  Runs for every downloaded redistributable, pinned hash or not. }
+function VerifyMicrosoftSignature(const FilePath: String): Boolean;
+var
+  EscapedPath, Params: String;
+  ResultCode: Integer;
+begin
+  Result := False;
+  EscapedPath := FilePath;
+  StringChange(EscapedPath, '''', '''''');
+  Params := '-NoProfile -NonInteractive -Command "$s = Get-AuthenticodeSignature -LiteralPath ''' +
+    EscapedPath + '''; if ($s.Status -eq ''Valid'' -and $s.SignerCertificate.Subject -match ' +
+    '''O=Microsoft Corporation'') { exit 0 } else { exit 1 }"';
+  if Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params, '',
+       SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Result := (ResultCode = 0);
+  InstallLog('VSTO download Authenticode Microsoft-signer check pass=' + B2S(Result));
+end;
+
+{ Resolves a local vstor_redist.exe to run, or returns False with a user-facing
+  error. Called from PrepareToInstall, i.e. before any existing OMNIX
+  installation is touched, so every failure here preserves it. }
+function AcquireVstoRedist(var VstoExe, ErrorMessage: String): Boolean;
+var
+  DownloadedBytes: Int64;
+begin
+  Result := False;
+  ErrorMessage := '';
+  VstoExe := ExpandConstant('{tmp}') + '\vstor_redist.exe';
+#ifdef OfflineBundle
+  try ExtractTemporaryFile('vstor_redist.exe'); except end;
+  if not FileExists(VstoExe) then
+  begin
+    ErrorMessage := 'The bundled Microsoft VSTO Runtime is missing. Download a complete OMNIX installer.';
+    exit;
+  end;
+  Result := True;
+#else
+  if not WizardSilent then
+    if MsgBox('Microsoft VSTO Runtime is not installed.' + #13#10#13#10 +
+         'Download it now from Microsoft (about 39.9 MB)?' + #13#10 +
+         'Choose No to cancel and use the Offline installer instead, which needs no download.',
+         mbConfirmation, MB_YESNO) <> IDYES then
+    begin
+      ErrorMessage := 'Microsoft VSTO Runtime is required but the download was declined. ' +
+        'Run OMNIX-Setup-{#MyAppVersion}-Offline.exe instead (no download needed), ' +
+        'or install the runtime from Microsoft, then retry. The existing OMNIX installation was preserved.';
+      exit;
+    end;
+  InstallLog('VSTO Runtime download starting (SHA-256 pinned=' +
+    B2S('{#VstoSha256}' <> '') + '): {#VstoDownloadUrl}');
+  try
+    { Raises on network failure or SHA-256 mismatch (when a hash is pinned). }
+    DownloadedBytes := DownloadTemporaryFile('{#VstoDownloadUrl}', 'vstor_redist.exe',
+      '{#VstoSha256}', @OnVstoDownloadProgress);
+  except
+    InstallLog('VSTO_DOWNLOAD_ERROR: ' + GetExceptionMessage);
+    ErrorMessage := 'Microsoft VSTO Runtime could not be downloaded from Microsoft. ' +
+      'Check the Internet connection and retry, or run OMNIX-Setup-{#MyAppVersion}-Offline.exe ' +
+      'instead (no download needed). The existing OMNIX installation was preserved.';
+    exit;
+  end;
+  InstallLog('VSTO Runtime downloaded: ' + IntToStr(DownloadedBytes) + ' bytes.');
+  if (DownloadedBytes <= 0) or (not FileExists(VstoExe)) then
+  begin
+    ErrorMessage := 'Microsoft VSTO Runtime download did not produce a usable file. ' +
+      'Run OMNIX-Setup-{#MyAppVersion}-Offline.exe instead (no download needed). ' +
+      'The existing OMNIX installation was preserved.';
+    exit;
+  end;
+  if not VerifyMicrosoftSignature(VstoExe) then
+  begin
+    ErrorMessage := 'The downloaded Microsoft VSTO Runtime failed signature verification and was not run. ' +
+      'Run OMNIX-Setup-{#MyAppVersion}-Offline.exe instead (no download needed). ' +
+      'The existing OMNIX installation was preserved.';
+    exit;
+  end;
+  Result := True;
+#endif
 end;
 
 procedure PreserveOfficeResiliencyState();
@@ -226,14 +516,38 @@ begin
   if RegKeyExists(HKCU, Key) then RegDeleteKeyIncludingSubkeys(HKCU, Key);
 end;
 
-procedure RemoveOwnedRegistration(const Key, Host: String);
-var Actual, Expected: String;
+{ Canonical manifest URI. Percent-encode the characters that would
+  otherwise corrupt the URI or disagree with the maintenance script's
+  System.Uri form: a profile folder with a space (common) must produce
+  %20 here, or office-registration-maintenance.ps1 sees a mismatch,
+  rewrites the value, and uninstall then fails to recognise its own
+  registration. '%' is encoded first so existing escapes are not
+  double-processed. Non-ASCII folders stay literal here; the
+  maintenance script compares unescaped equivalence for those. }
+function ManifestUri(const Host: String): String;
+var P: String;
 begin
-  Expected := ExpandConstant('{app}') + '\OMNIX.' + Host + '.vsto';
-  StringChange(Expected, '\', '/');
-  Expected := 'file:///' + Expected + '|vstolocal';
+  P := ExpandConstant('{app}') + '\OMNIX.' + Host + '.vsto';
+  StringChange(P, '\', '/');
+  StringChange(P, '%', '%25');
+  StringChange(P, ' ', '%20');
+  StringChange(P, '#', '%23');
+  Result := 'file:///' + P + '|vstolocal';
+end;
+
+procedure RemoveOwnedRegistration(const Key, Host: String);
+var Actual, Expected, LegacyExpected: String;
+begin
+  Expected := ManifestUri(Host);
+  { Pre-encoding installers (and only they) wrote the raw path, so a
+    profile folder containing a space produced a literal-space URI.
+    Accept that legacy form too, or uninstall would strand the key. }
+  LegacyExpected := ExpandConstant('{app}') + '\OMNIX.' + Host + '.vsto';
+  StringChange(LegacyExpected, '\', '/');
+  LegacyExpected := 'file:///' + LegacyExpected + '|vstolocal';
   if RegQueryStringValue(HKCU, Key, 'Manifest', Actual) then
-    if CompareText(Actual, Expected) = 0 then RegDeleteKeyIncludingSubkeys(HKCU, Key)
+    if (CompareText(Actual, Expected) = 0) or
+       (CompareText(Actual, LegacyExpected) = 0) then RegDeleteKeyIncludingSubkeys(HKCU, Key)
     else InstallLog('UNINSTALL: preserved registration owned by another installation: ' + Key);
 end;
 
@@ -247,14 +561,6 @@ begin
     RemoveOwnedRegistration(Format(LegacyRegAddinsFmt, ['16.0', Host]), Host);
     RemoveOwnedRegistration(Format(LegacyRegAddinsFmt, ['15.0', Host]), Host);
   end;
-end;
-
-function ManifestUri(const Host: String): String;
-var P: String;
-begin
-  P := ExpandConstant('{app}') + '\OMNIX.' + Host + '.vsto';
-  StringChange(P, '\', '/');
-  Result := 'file:///' + P + '|vstolocal';
 end;
 
 function RegisterHost(const Host: String): Boolean;
@@ -319,29 +625,63 @@ begin
 end;
 
 function InitializeSetup(): Boolean;
+var GateDecision: Integer; GateMessage: String;
 begin
   Result := True;
   HostList := nil;
+  OlderHostList := nil;
   InstallVerificationFailed := False;
   VstoRestartNeeded := False;
   MaintenanceTaskInstalled := False;
 
   ForceDirectories(ExpandConstant('{localappdata}') + '\OMNIX\logs');
-  InstallLog('=== OMNIX setup initialized ({#MyAppVersion}) ===');
+  InstallStage('InitializeSetup');
+  InstallLog('=== OMNIX setup initialized ({#MyAppVersion}{#VariantSuffix}) ===');
 
   DetectHosts();
+
+  { Hard compatibility gate, before the wizard and before anything is
+    touched: Windows 10/11 (build >= 10240) + Office 2013+. Applies to
+    both Lite and Offline. Uninstall is never gated. }
+  GateDecision := CompatGateDecision(WindowsBuildDetected, HighestOfficeMajor, OlderOfficeDetected);
+  if GateDecision >= 2 then
+  begin
+    GateMessage := CompatGateMessage(GateDecision);
+    Log(GateMessage);
+    InstallLog('COMPAT_GATE_BLOCK decision=' + IntToStr(GateDecision) + ': ' + GateMessage);
+    SuppressibleMsgBox(GateMessage, mbError, MB_OK, IDOK);
+    Result := False;
+    exit;
+  end;
+  if GateDecision = 1 then
+  begin
+    InstallLog('COMPAT_GATE_WARN older Office hosts=[' + OlderHostsSummary() +
+      ']; registering only for Office 2013+ hosts=[' + HostsSummary() + ']');
+    SuppressibleMsgBox(CustomMessage('CompatOlderOfficeWarning') + #13#10 +
+      '(' + OlderHostsSummary() + ')', mbInformation, MB_OK, IDOK);
+  end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var VstoExe: String; ResultCode, Decision: Integer; RecoveryRequested: Cardinal;
+var VstoExe, AcquireError: String; ResultCode, Decision, GateDecision: Integer; RecoveryRequested: Cardinal;
 begin
   Result := '';
   NeedsRestart := False;
+  InstallStage('PrepareToInstall');
   try
     DetectHosts();
+    { Re-check the hard gate here too (defense in depth): a refusal here
+      still happens before any download or touching an existing install. }
+    GateDecision := CompatGateDecision(WindowsBuildDetected, HighestOfficeMajor, OlderOfficeDetected);
+    if GateDecision >= 2 then
+    begin
+      Result := CompatGateMessage(GateDecision);
+      InstallLog('COMPAT_GATE_BLOCK (PrepareToInstall) decision=' + IntToStr(GateDecision));
+      exit;
+    end;
     if HostList.Count = 0 then
     begin
-      Result := 'No supported desktop Excel, Word or PowerPoint installation was detected.';
+      Result := CompatGateMessage(4);
       exit;
     end;
     if IsProcessRunning('excel.exe') or IsProcessRunning('winword.exe') or IsProcessRunning('powerpnt.exe') then
@@ -362,12 +702,13 @@ begin
     end;
     if not VstoRuntimeInstalled() then
     begin
-      { Complete prerequisites before touching an existing OMNIX installation. }
-      try ExtractTemporaryFile('vstor_redist.exe'); except end;
-      VstoExe := ExpandConstant('{tmp}') + '\vstor_redist.exe';
-      if not FileExists(VstoExe) then
+      { Complete prerequisites before touching an existing OMNIX installation.
+        Offline extracts the bundled redistributable; Lite downloads it from
+        Microsoft (consent + hash/signature verification). Any failure aborts
+        here, preserving the existing installation. }
+      if not AcquireVstoRedist(VstoExe, AcquireError) then
       begin
-        Result := 'The bundled Microsoft VSTO Runtime is missing. Download a complete OMNIX installer.';
+        Result := AcquireError;
         exit;
       end;
       if not ShellExec('runas', VstoExe, '/q /norestart', '', SW_SHOW, ewWaitUntilTerminated, ResultCode) then
@@ -401,6 +742,7 @@ begin
         exit;
       end;
     end;
+    InstallStage('PrepareToInstallComplete');
     InstallLog('PrepareToInstall hosts=[' + HostsSummary() + ']');
   except
     Result := 'OMNIX could not detect Microsoft Office: ' + GetExceptionMessage;
@@ -416,20 +758,31 @@ end;
 function UpdateReadyMemo(const Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
   MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
 begin
-  Result := 'Office hosts detected: ' + HostsSummary() + NewLine +
-            'VSTO registration: HKCU\Software\Microsoft\Office\<Host>\Addins\OMNIX' + NewLine +
+#ifdef OfflineBundle
+  Result := 'Installer: Offline (Microsoft VSTO Runtime bundled; no download)' + NewLine +
+#else
+  Result := 'Installer: Lite (Microsoft VSTO Runtime, about 39.9 MB, is downloaded from Microsoft only if it is missing)' + NewLine +
+#endif
+            'Office hosts detected: ' + HostsSummary() + NewLine +
+            'VSTO registration: HKCU\Software\Microsoft\Office\<Host>\Addins\OMNIX' + NewLine;
+  if OlderOfficeDetected then
+    Result := Result + CustomMessage('CompatOlderOfficeWarning') +
+      ' (' + OlderHostsSummary() + ')' + NewLine;
+  Result := Result +
             'Install folder: ' + ExpandConstant('{localappdata}') + '\Programs\OMNIX' + NewLine + NewLine +
             'OMNIX modifies only its own add-in registration. Office Trust Center and Resiliency remain unchanged.' + NewLine;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  I, ResultCode: Integer;
-  AllOk: Boolean;
-  CertPath, CertClassifier: String;
+  I, ResultCode, TrustResultCode: Integer;
+  AllOk, DeploymentOk: Boolean;
+  CertPath, CertClassifier, DeploymentDetail: String;
+  DeploymentDetailRaw: AnsiString;
 begin
   if CurStep = ssInstall then
   begin
+    InstallStage('ssInstall');
     InstallLog('=== OMNIX install begin ===');
     InstallVerificationFailed := True;
     RemoveMaintenanceTask();
@@ -439,7 +792,10 @@ begin
 
   if CurStep = ssPostInstall then
   begin
+    InstallStage('ssPostInstall');
     AllOk := True;
+    DeploymentOk := True;
+    TrustResultCode := -1;
 
     CertPath := ExpandConstant('{app}') + '\install-vsto-trust.ps1';
     CertClassifier := '-NoProfile -File "' + CertPath + '" -InstallDir "' + ExpandConstant('{app}') + '" -HostNames "';
@@ -450,18 +806,49 @@ begin
     end;
     CertClassifier := CertClassifier + '"';
     if WizardSilent then CertClassifier := CertClassifier + ' -Silent';
+    ResultCode := -1;
     if not FileExists(CertPath) then
     begin
       InstallLog('DEPLOYMENT_ERROR: install-vsto-trust.ps1 is missing.');
-      AllOk := False;
+      DeploymentOk := False;
     end
-    else if not RunSetupPowerShell(CertClassifier, ResultCode) then AllOk := False
-    else if ResultCode <> 0 then AllOk := False;
-    { No addstore operation: Microsoft VSTOInstaller owns normal deployment trust. }
+    else if not RunSetupPowerShell(CertClassifier, ResultCode) then DeploymentOk := False
+    else if ResultCode <> 0 then DeploymentOk := False;
+    TrustResultCode := ResultCode;
+    { No addstore operation: Microsoft VSTOInstaller owns normal deployment trust.
+      Its ClickOnce-cache deployment is NOT the registration mechanism:
+      RegisterHost below writes the canonical HKCU Manifest=...|vstolocal
+      entry (Microsoft's Windows-Installer deployment model), which loads
+      the add-in from the install folder. A silent VSTOInstaller refusal
+      (untrusted self-signed publisher, exit -1 in CI with the cert present
+      in every store) must therefore not suppress registration; Office
+      shows its trust prompt on first load instead. Deployment failure is
+      a loud warning, registration/verification failure stays fatal. }
+    if not DeploymentOk then
+      InstallLog('DEPLOYMENT_WARNING: Microsoft VSTOInstaller deployment did not complete; continuing with canonical |vstolocal registration. Office may ask to trust OMNIX on first load.');
 
-    if AllOk then
-      for I := 0 to HostList.Count - 1 do
-        if not RegisterHost(HostList[I]) then AllOk := False;
+    InstallStage('VstoTrustHelperDone allOk=' + B2S(DeploymentOk) + ' exit=' + IntToStr(TrustResultCode));
+    if not DeploymentOk then
+    begin
+      { Surface the helper's exact deployment diagnostic (VSTOInstaller exit
+        code, publisher store state, VSTO event-log exception) as a stage
+        marker so CI annotations show the root cause, not just exit=10. }
+      DeploymentDetailRaw := '';
+      if LoadStringFromFile(ExpandConstant('{localappdata}') + '\OMNIX\logs\vsto-deployment.log', DeploymentDetailRaw) then
+      begin
+        DeploymentDetail := Trim(DeploymentDetailRaw);
+        StringChange(DeploymentDetail, #13#10, ' | ');
+        StringChange(DeploymentDetail, #10, ' | ');
+        StringChange(DeploymentDetail, '%', '%25');
+        if Length(DeploymentDetail) > 900 then
+          DeploymentDetail := Copy(DeploymentDetail, 1, 900);
+        if DeploymentDetail <> '' then
+          InstallStage('VstoDeploymentDetail ' + DeploymentDetail);
+      end;
+    end;
+    for I := 0 to HostList.Count - 1 do
+      if not RegisterHost(HostList[I]) then AllOk := False;
+    InstallStage('RegistrationDone allOk=' + B2S(AllOk));
 
     if AllOk then
       if not RunRegistrationMaintenance() then AllOk := False;
@@ -473,6 +860,7 @@ begin
         InstallLog('MAINTENANCE_WARNING: optional current-user re-scan task was not installed.');
     end
     else InstallLog('MAINTENANCE_SKIPPED: earlier deployment or registration failed.');
+    InstallStage('MaintenanceDone allOk=' + B2S(AllOk) + ' taskInstalled=' + B2S(MaintenanceTaskInstalled));
 
     if AllOk and (not VstoRestartNeeded) then
     begin
@@ -490,6 +878,7 @@ begin
       end;
     end;
 
+    InstallStage('PostInstallHelpersDone allOk=' + B2S(AllOk));
     InstallVerificationFailed := not AllOk;
     InstallLog('=== OMNIX install end verified=' + B2S(AllOk) + ' restart=' + B2S(VstoRestartNeeded) + ' ===');
 
@@ -498,6 +887,9 @@ begin
              'See ' + ExpandConstant('{localappdata}') + '\OMNIX\logs\install-debug.log', mbError, MB_OK, IDOK)
     else if VstoRestartNeeded then
       SuppressibleMsgBox('OMNIX was installed. Restart Windows before the first Office test because the Microsoft VSTO Runtime requested a restart.', mbInformation, MB_OK, IDOK)
+    else if not DeploymentOk then
+      SuppressibleMsgBox('OMNIX was installed and registered for: ' + HostsSummary() + #13#10#13#10 +
+             'Open Excel, Word or PowerPoint. Office may ask whether to trust/install OMNIX the first time; choose Install. The OMNIX Ribbon tab should then load.', mbInformation, MB_OK, IDOK)
     else
       SuppressibleMsgBox('OMNIX was installed and registered for: ' + HostsSummary() + #13#10#13#10 +
              'Open Excel, Word or PowerPoint. The OMNIX Ribbon tab should load automatically.', mbInformation, MB_OK, IDOK);
@@ -540,8 +932,10 @@ begin
 
   if CurUninstallStep = usPostUninstall then
   begin
-    if MsgBox('Also remove OMNIX settings and chat history (' + ExpandConstant('{localappdata}') + '\OMNIX)?' + #13#10 +
-              'Choose Yes only if you do NOT plan to reinstall.', mbConfirmation, MB_YESNO) = IDYES then
+    { SuppressibleMsgBox: silent uninstall must never hang on this prompt;
+      default IDNO keeps settings/history (learning recipes survive reinstall). }
+    if SuppressibleMsgBox('Also remove OMNIX settings and chat history (' + ExpandConstant('{localappdata}') + '\OMNIX)?' + #13#10 +
+              'Choose Yes only if you do NOT plan to reinstall.', mbConfirmation, MB_YESNO, IDNO) = IDYES then
       DelTree(ExpandConstant('{localappdata}') + '\OMNIX', True, True, True);
   end;
 end;

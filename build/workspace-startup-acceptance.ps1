@@ -62,7 +62,9 @@ class WorkspaceStartupRegression {
             var provider=(ComboBox)settings.FindName("ProviderCombo");
             provider.ItemsSource=new ProviderRegistry().All.Select(p=>p.Info).ToList();
             provider.DisplayMemberPath="DisplayName";
-            provider.SelectedIndex=0;
+            // Registry is free-first (kilo first); this regression exercises the
+            // Custom provider path, so select it by Id, never by position.
+            provider.SelectedItem=((System.Collections.Generic.List<ProviderInfo>)provider.ItemsSource).First(p=>p.Id=="custom");
             Check(provider.SelectedItem.ToString()=="Custom Provider","Provider selected label must display its name");
             var model=(ComboBox)settings.FindName("ModelCombo");
             model.ItemsSource=new[]{"model-one", "model-two-with-a-long-name"};
@@ -153,7 +155,11 @@ class WorkspaceStartupRegression {
             var second=chat.AppendTurn(new ChatTurn {Role=ChatRole.Assistant,Text="Second message",TimestampUtc=DateTime.UtcNow});
             second.AppendStreamingText(" streamed");
             var conversation=(System.Windows.Controls.RichTextBox)chat.FindName("ConversationBox");
-            Check(conversation.Visibility==Visibility.Visible,"Continuous selection view is not the default");
+            var messagesScroll=(FrameworkElement)chat.FindName("MessagesScroll");
+            Check(conversation.Visibility==Visibility.Collapsed && messagesScroll.Visibility==Visibility.Visible,"Message cards are not the default view");
+            if (conversation.Visibility==Visibility.Collapsed)
+                chat.GetType().GetMethod("OnTranscript",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(chat,new object[]{null,null});
+            Check(conversation.Visibility==Visibility.Visible && messagesScroll.Visibility==Visibility.Collapsed,"Continuous selection view did not open");
             string text=new System.Windows.Documents.TextRange(conversation.Document.ContentStart,conversation.Document.ContentEnd).Text;
             Check(text.Contains("First message") && text.Contains("Second message streamed"),"Continuous conversation dropped a turn or streaming update");
             conversation.SelectAll();
@@ -174,12 +180,21 @@ class WorkspaceStartupRegression {
             second.ReplaceText("**Final answer**");
             text=new System.Windows.Documents.TextRange(conversation.Document.ContentStart,conversation.Document.ContentEnd).Text;
             Check(text.Contains("First message") && text.Contains("Final answer") && !text.Contains("Second message"),"Final response replacement duplicated or removed messages");
-            var input=(TextBox)chat.FindName("InputBox");Check(input.Height<=56 && input.VerticalScrollBarVisibility==ScrollBarVisibility.Auto,"Composer is not compact and scrollable");
+            var input=(TextBox)chat.FindName("InputBox");view.UpdateLayout();
+            // Height is NaN (auto-sized between MinHeight/MaxHeight in XAML);
+            // assert the rendered height and the compact bounds instead.
+            Check(input.ActualHeight>0 && input.ActualHeight<=56 && input.MinHeight<=40 && input.MaxHeight<=120 && input.VerticalScrollBarVisibility==ScrollBarVisibility.Auto,"Composer is not compact and scrollable: actual="+input.ActualHeight+" min="+input.MinHeight+" max="+input.MaxHeight);
             Check(((RadioButton)view.FindName("TabSettings")).Visibility==Visibility.Collapsed,"Header still contains the settings tab row");
             Check(chat.ActionsMenu.Items.Count>=6,"Header menu is missing conversation actions");
             chat.SetBusy(true);chat.SetBusy(false);
             Check(((FrameworkElement)chat.FindName("ExecutionBorder")).Visibility==Visibility.Collapsed,"Finished execution panel still occupies chat space");
             view.UpdateLayout();Snapshot(view,"chat-compact-"+mode);
+            // Toggle back to message cards: the next theme cycle reuses this
+            // ChatView, and its first assertion is that cards are the default
+            // view. Leaving the transcript open made the Light cycle fail
+            // that assertion even though the Dark cycle had just opened it.
+            chat.GetType().GetMethod("OnTranscript",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(chat,new object[]{null,null});
+            Check(conversation.Visibility==Visibility.Collapsed && messagesScroll.Visibility==Visibility.Visible,"Continuous selection view did not close back to message cards");
         }
     }
     class FakeHost : IHostAdapter, IIndexedHostAdapter, IOfficeAccessHost {
@@ -742,7 +757,7 @@ class WorkspaceStartupRegression {
             var result=gateway.ChatAsync(new ChatRequest { UserTurn=new ChatTurn { Role=ChatRole.User,Text="Create a test table" } },
                 host,part=>{},executor,CancellationToken.None).GetAwaiter().GetResult();
             Check(provider.Calls==3,"Native tool response did not require read-back before final provider turn");
-            Check(confirmations==1 && host.Writes==1,"Native tool call with empty text was not executed through confirmation");
+            Check(confirmations==1 && host.Writes==1,"Native tool call with empty text was not executed through confirmation: confirmations="+confirmations+" writes="+host.Writes+" calls="+provider.Calls+" result="+(result.Text??""));
             Check(host.Reads>=2,"Latest write was not read back after execution");
             Check(result.Text=="Verified completed","Native tool loop did not return final answer after read-back");
         } finally { settings.SelectedProviderId=oldProvider; settings.Privacy=oldPrivacy; settings.PreferLocalWhenAvailable=oldLocal; }
@@ -779,7 +794,7 @@ class WorkspaceStartupRegression {
                 var host=new FakeHost { AllowWrites=true }; int confirmations=0;
                 var executor=new ToolExecutor { WriteConfirmation=preview=> { confirmations++; return Task.FromResult(!cancel); } };
                 var result=gateway.ChatAsync(new ChatRequest { UserTurn=new ChatTurn { Role=ChatRole.User,Text="Create a test table" } },host,part=>{},executor,CancellationToken.None).GetAwaiter().GetResult();
-                Check(confirmations==1 && host.Writes==(cancel ? 0 : 1),"Recovery bypassed confirmation or failed to execute approved write");
+                Check(confirmations==1 && host.Writes==(cancel ? 0 : 1),"Recovery bypassed confirmation or failed to execute approved write: cancel="+cancel+" confirmations="+confirmations+" writes="+host.Writes+" calls="+provider.Calls+" result="+(result.Text??""));
                 Check(provider.Calls==(cancel ? 2 : 4),"Recovery retried cancelled write or skipped required read-back");
                 if(!cancel) {
                     Check(host.Reads>=2,"Recovery path did not read back the successful write");
@@ -894,6 +909,7 @@ class WorkspaceStartupRegression {
         Check(ToolNames.IsWhitelisted(ToolNames.FormatRange) && ToolNames.IsWriteTool(ToolNames.FormatRange),"format_range must remain inside confirmed write boundary");
         Check(ToolNames.IsWhitelisted(ToolNames.ListOfficeCapabilities) && !ToolNames.IsWriteTool(ToolNames.ListOfficeCapabilities),"capability discovery must be read-only");
         Check(ToolNames.IsWhitelisted(ToolNames.ExecuteOfficeCapability) && ToolNames.IsWriteTool(ToolNames.ExecuteOfficeCapability),"capability execution must remain inside confirmed write boundary");
+        Check(ToolNames.IsWhitelisted(ToolNames.BuildDatabase) && ToolNames.IsWriteTool(ToolNames.BuildDatabase),"build_database must remain inside confirmed write boundary");
         Check(OfficeCapabilityRegistry.ForHost(HostType.Excel).Count >= 85,"Excel capability catalog is unexpectedly narrow");
         Check(OfficeCapabilityRegistry.ForHost(HostType.Word).Count >= 64,"Word capability catalog is unexpectedly narrow");
         Check(OfficeCapabilityRegistry.ForHost(HostType.PowerPoint).Count >= 51,"PowerPoint capability catalog is unexpectedly narrow");
@@ -1259,6 +1275,10 @@ $stdout = Join-Path $bin 'workspace-startup-test.stdout'
 $stderr = Join-Path $bin 'workspace-startup-test.stderr'
 $info = New-Object Diagnostics.ProcessStartInfo
 $info.FileName = $exe
+# The harness writes snapshots to the relative path build/artifact/*.png;
+# pin the working directory so they land in the repo artifact folder (where
+# CI uploads settings-*.png) regardless of the caller's current directory.
+$info.WorkingDirectory = $root
 $info.UseShellExecute = $false
 $info.RedirectStandardOutput = $true
 $info.RedirectStandardError = $true
@@ -1267,13 +1287,25 @@ $p.StartInfo = $info
 [void]$p.Start()
 $outRead = $p.StandardOutput.ReadToEndAsync()
 $errRead = $p.StandardError.ReadToEndAsync()
-if (-not $p.WaitForExit(30000)) { $p.Kill(); throw 'WPF startup/dispatcher exceeded 30 seconds.' }
+# 120s bound: the harness runs ~15 gateway/transport regressions (12 loopback
+# HTTP exchanges, segment loops) plus three compiled-WPF construction cycles
+# with settings/chat snapshots. A 30s total budget is fragile on a shared
+# windows-2022 runner and turns a slow-but-healthy run into a false failure;
+# 120s still bounds a genuine dispatcher hang to minutes.
+if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'WPF startup/dispatcher exceeded 120 seconds.' }
 $p.WaitForExit()
 $outRead.Result | Set-Content $stdout
 $errRead.Result | Set-Content $stderr
 Get-Content $stdout | Write-Host
 Get-Content $stderr | Write-Host
-if ($p.ExitCode -ne 0) { throw "WPF startup regression failed ($($p.ExitCode))." }
+if ($p.ExitCode -ne 0) {
+    # Surface the harness exception as a GitHub annotation: step logs are
+    # not always readable (public log download can 403), annotations are.
+    $detail = ($errRead.Result -replace '%','%25' -replace "`r",'%0D' -replace "`n",'%0A')
+    if ($detail.Length -gt 1500) { $detail = $detail.Substring(0,1500) }
+    Write-Host "::error title=WPF workspace startup regression::$detail"
+    throw "WPF startup regression failed ($($p.ExitCode))."
+}
 New-Item -ItemType Directory -Force (Join-Path $root 'build\artifact') | Out-Null
 @{TestId='WORKSPACE-STARTUP-WPF-001';OverallPass=$true;Cycles=3;ColdBackgroundLocalization=$true;CredentialConstructionBounded=$true;DarkAndLightDropdownContrastPass=$true;EditableModelBindingPass=$true;OfficePaneDispatcherPass=$true;AsyncContinuationWithoutSynchronizationContextPass=$true;AnthropicPayloadPass=$true;OpenAIAndAnthropicHttpAndStreamingPass=$true;NavigationScopeIsolationPass=$true;TablePlanValidationPass=$true;RealOfficeTested=$false} | ConvertTo-Json | Set-Content (Join-Path $root 'build\artifact\workspace-startup-acceptance.json')
 

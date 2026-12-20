@@ -26,7 +26,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                 DisplayName = "Groq",
                 Kind = ProviderKind.Cloud,
                 Vision = VisionSupport.DependsOnModel,
-                DefaultModel = "llama-3.3-70b-versatile",
+                DefaultModel = "openai/gpt-oss-120b",
                 RequiresApiKey = true,
                 Notes = "Very fast text models. Vision only with vision-capable models."
             };
@@ -36,17 +36,17 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public void Configure(ProviderCredentials credentials)
         {
-            _creds = credentials;
-            _client.SetModel(credentials.Model);
+            _creds = credentials ?? new ProviderCredentials();
+            _client.SetModel(_creds.Model);
         }
 
-        private string Model { get { return string.IsNullOrEmpty(_creds.Model) ? Info.DefaultModel : _creds.Model; } }
+        private string Model { get { return _creds == null || string.IsNullOrWhiteSpace(_creds.Model) ? Info.DefaultModel : _creds.Model.Trim(); } }
 
         private string ApiKey { get { return _creds != null ? _creds.ApiKey : null; } }
 
         public Task<ChatResponse> SendAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
         {
-            if (request.HasImages && !SupportsVisionNow())
+            if (request != null && request.HasImages && !SupportsVisionNow())
                 throw Errors.OmnixException.Model(
                     "Groq model '" + Model + "' does not accept images (Vision). " +
                     "Pick a vision-capable model or send text only.");
@@ -74,7 +74,8 @@ namespace OMNIX.Core.AiGateway.Adapters
         public bool SupportsVisionNow()
         {
             string m = (Model ?? "").ToLowerInvariant();
-            return m.Contains("vision") || m.Contains("llama-4") || m.Contains("scout") || m.Contains("maverick");
+            bool flag = m.Contains("vision") || m.Contains("llama-4") || m.Contains("scout") || m.Contains("maverick");
+            return VisionCapability.Effective(Info.Id, Model, flag, false);
         }
     }
 }

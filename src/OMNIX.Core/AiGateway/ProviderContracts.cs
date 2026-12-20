@@ -19,21 +19,6 @@ namespace OMNIX.Core.AiGateway
         DependsOnModel
     }
 
-    /// <summary>
-    /// Cost/access metadata is informational only. Unknown is deliberately zero/default so a
-    /// provider can never be mislabeled as free merely because metadata was not initialized.
-    /// </summary>
-    public enum ProviderAccessProfile
-    {
-        Unknown = 0,
-        LocalNoCost = 1,
-        FreeTierAvailable = 2,
-        FreeModelsAvailable = 3,
-        AccountDependent = 4,
-        CustomEndpoint = 5,
-        FreeCreditsAvailable = 6
-    }
-
     public sealed class ProviderInfo
     {
         public override string ToString() { return DisplayName ?? Id ?? ""; }
@@ -61,6 +46,28 @@ namespace OMNIX.Core.AiGateway
         public string AccessVerificationUrl { get; set; }
     }
 
+    /// <summary>
+    /// Single vision-routing entry point for every adapter: user Settings
+    /// override &gt; adapter/catalog flag &gt; known-model table
+    /// (Tools.VisualLoop, dated) &gt; unknown = no vision. Adapters pass
+    /// their own evidence as flags; routing logic stays pure and tested.
+    /// </summary>
+    public static class VisionCapability
+    {
+        public static bool Effective(string providerId, string model,
+            bool providerFlagVision, bool providerFlagNoVision)
+        {
+            try
+            {
+                return Tools.VisualLoop.RouteVision(
+                    Settings.SettingsManager.Instance.Settings.VisionOverride,
+                    providerId, model, providerFlagVision, providerFlagNoVision)
+                    .SupportsVision;
+            }
+            catch { return providerFlagVision; }
+        }
+    }
+
     public interface IProviderAdapter
     {
         ProviderInfo Info { get; }
@@ -81,7 +88,7 @@ namespace OMNIX.Core.AiGateway
     {
         private const int MaxDetectionBodyChars = 16 * 1024;
 
-        public static OmnixException Map(int statusCode, string body, string providerName)
+        public static OmnixException Map(int statusCode, string body, string providerName, int? retryAfterSeconds = null)
         {
             string detectionBody = body ?? string.Empty;
             if (detectionBody.Length > MaxDetectionBodyChars)
@@ -114,8 +121,14 @@ namespace OMNIX.Core.AiGateway
                     return OmnixException.Provider(Diagnostic(provider, statusCode, "request_too_large"));
                 case 422:
                     return OmnixException.Provider(Diagnostic(provider, statusCode, "request_rejected"));
+                case 402:
+                    return OmnixException.PaymentRequired(
+                        Diagnostic(provider, statusCode, "payment_required"), UiLanguage());
                 case 429:
-                    return OmnixException.Provider(Diagnostic(provider, statusCode, "rate_limit_or_quota"));
+                    string rateLimit = Diagnostic(provider, statusCode, "rate_limit_or_quota");
+                    if (retryAfterSeconds.HasValue && retryAfterSeconds.Value >= 0)
+                        rateLimit += "; retry_after_seconds=" + retryAfterSeconds.Value;
+                    return OmnixException.RateLimit(rateLimit, UiLanguage());
                 case 500:
                 case 502:
                 case 503:
@@ -124,6 +137,12 @@ namespace OMNIX.Core.AiGateway
                 default:
                     return OmnixException.Provider(Diagnostic(provider, statusCode, "provider_http_error"));
             }
+        }
+
+        private static string UiLanguage()
+        {
+            try { return Settings.SettingsManager.Instance.Settings.UiLanguage; }
+            catch { return "en"; }
         }
 
         private static string Diagnostic(string provider, int statusCode, string category)

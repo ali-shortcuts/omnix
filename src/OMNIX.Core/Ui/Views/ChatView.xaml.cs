@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Documents;
+using System.Windows.Threading;
 using OMNIX.Core.Ui.Markdown;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -15,40 +16,259 @@ namespace OMNIX.Core.Ui
     /// <summary>
     /// Chat page (spec Section 5): bubbles, real streaming, real Stop (CancellationToken),
     /// New Chat / Copy / Retry / Stop / Clear, attach-image buttons and the context bar.
-    /// Designed for 360px width.
+    ///
+    /// Round 2 layout/scrolling contract:
+    ///  - The message list is the only star-sized row: it takes ALL remaining pane
+    ///    height at any dock size; header/input/status/context are compact Auto rows.
+    ///  - Auto-scroll follows new/streaming content ONLY while the user is pinned
+    ///    near the bottom. Scrolled up to read = never yanked down; a small
+    ///    jump-to-bottom pill appears instead (with an unseen-message count).
+    ///  - Long chats render a capped window (last 100 messages, "earlier" loads 50
+    ///    more, oldest trimmed past 140 while pinned) so Office never hangs.
+    ///  - Streaming updates only the streaming bubble (and, when visible, its
+    ///    transcript section); the hidden alternate view renders lazily on toggle.
     /// </summary>
     public partial class ChatView : UserControl
     {
+        private const int RenderWindow = 100;   // messages rendered on load
+        private const int EarlierPage = 50;     // messages added per "earlier" click
+        private const int TrimThreshold = 140;  // trim oldest beyond this (while pinned)
+        private const int TrimCount = 40;
+        private const double PinThreshold = 48; // px from bottom that still counts as pinned
+
         private WorkspaceController _controller;
         private ImageAttachment _pendingImage;
-        private readonly List<Action> _refreshConversation = new List<Action>();
-        private sealed class ConversationPart
-        {
-            public Section Content;
-            public string Text = "";
-            public Paragraph StreamingParagraph;
-        }
         private bool _reloading;
         private bool _busy;
         private string _lastOperationPhase;
         private readonly Queue<string> _operationHistory = new Queue<string>();
 
+        // Rendered-window model: _allTurns is the full history; _bubbles/_parts are
+        // the rendered slice starting at _windowStart, kept index-parallel.
+        private List<ChatTurn> _allTurns = new List<ChatTurn>();
+        private int _windowStart;
+        private readonly List<ChatBubble> _bubbles = new List<ChatBubble>();
+        private readonly List<ConversationPart> _parts = new List<ConversationPart>();
+
+        private sealed class ConversationPart
+        {
+            public Paragraph Header;
+            public Section Content;
+            public BlockUIContainer ImageBlock;
+            public string Text = "";         // latest raw text
+            public string RenderedText;      // what the section currently shows (null = never)
+            public Paragraph StreamingParagraph;
+            public bool Dirty = true;        // transcript section needs (re)render
+        }
+
+        private bool _pinned = true;         // user is at/near the bottom: follow content
+        private int _unseenCount;            // messages arrived while scrolled up
+        private bool _scrollQueued;          // a deferred scroll-to-bottom is pending
+        private DispatcherTimer _jumpTimer;  // smooth jump-to-bottom animation
+        private bool _executionDetailsUserToggled;
+
         public ChatView()
         {
             InitializeComponent();
-            Loaded += (sender,args)=>Theming.ThemeManager.Instance.ThemeChanged+=RefreshConversationTheme;
-            Unloaded += (sender,args)=>Theming.ThemeManager.Instance.ThemeChanged-=RefreshConversationTheme;
+            Loaded += (sender,args)=>{
+                // Loaded can re-fire on reparenting; never stack duplicates.
+                Theming.ThemeManager.Instance.ThemeChanged-=RefreshConversationTheme;
+                Theming.ThemeManager.Instance.ThemeChanged+=RefreshConversationTheme;
+            };
+            Unloaded += (sender,args)=>{
+                Theming.ThemeManager.Instance.ThemeChanged-=RefreshConversationTheme;
+                if (_jumpTimer != null) { _jumpTimer.Stop(); _jumpTimer = null; }
+            };
+            // RichTextBox has no ScrollChanged of its own; its inner ScrollViewer's
+            // routed event bubbles up to here.
+            ConversationBox.AddHandler(ScrollViewer.ScrollChangedEvent,
+                new ScrollChangedEventHandler(OnTranscriptScrollChanged));
+            UpdateEarlierButton();
+            UpdateJumpButton();
         }
 
         public void Initialize(WorkspaceController controller)
         {
             _controller = controller;
+            InitSpeedBox();
+            InitModeBox();
+            RefreshQuickActions();
         }
 
-        private void RefreshConversationTheme() {
-            Dispatcher.BeginInvoke(new Action(()=> {if(IsLoaded) foreach(var refresh in _refreshConversation.ToArray()) refresh();}));
+        // ------------------------------------------------------- quick actions
+
+        private string _quickHost;
+        private bool _quickHasSelection;
+        private string _quickSignature;
+
+        /// <summary>Host/selection changed (WorkspaceController.RefreshContextBar,
+        /// which Office selection events already drive). Rebuilds only on change.</summary>
+        public void RefreshQuickActions(string hostName, bool hasSelection)
+        {
+            _quickHost = hostName;
+            _quickHasSelection = hasSelection;
+            RebuildQuickActions(false);
         }
-        public ContextMenu ActionsMenu { get { return (ContextMenu)FindResource("WorkspaceActions"); } }
+
+        /// <summary>Force rebuild with the last known host/selection (language
+        /// change, view load, after a response).</summary>
+        public void RefreshQuickActions()
+        {
+            RebuildQuickActions(true);
+        }
+
+        /// <summary>fa/en switch: re-label code-set text (bubble headers/copy
+        /// tooltips, earlier/jump pills). XAML DynamicResource text and the
+        /// pane FlowDirection are swapped by WorkspaceController.ApplyLanguage.</summary>
+        public void RefreshLanguage()
+        {
+            foreach (var bubble in _bubbles) bubble.RefreshLanguage();
+            UpdateEarlierButton();
+            UpdateJumpButton();
+        }
+
+        private void RebuildQuickActions(bool force)
+        {
+            bool persian = Localization.Strings.IsPersian(UiLanguage);
+            string signature = (_quickHost ?? "") + "|" + _quickHasSelection + "|" + persian;
+            if (!force && signature == _quickSignature) return;
+            _quickSignature = signature;
+            QuickChipsPanel.Children.Clear();
+            var chips = Agent.QuickActions.For(
+                Agent.QuickActions.ParseHost(_quickHost), _quickHasSelection, persian);
+            foreach (var chip in chips)
+            {
+                var captured = chip;
+                var button = new Button
+                {
+                    Style = TryFindResource("ChipButtonStyle") as Style,
+                    Content = captured.Label,
+                    ToolTip = captured.Prompt,
+                    IsEnabled = !_busy
+                };
+                System.Windows.Automation.AutomationProperties.SetAutomationId(
+                    button, "OMNIX.QuickChip." + captured.Id);
+                System.Windows.Automation.AutomationProperties.SetName(button, captured.Label);
+                button.Click += (sender, args) =>
+                {
+                    // Same send path as typing the prompt; the current draft and
+                    // any pending image are left untouched for a manual send.
+                    if (_controller == null || _busy) return;
+                    _controller.SendMessage(captured.Prompt, null);
+                };
+                QuickChipsPanel.Children.Add(button);
+            }
+            QuickChipsBorder.Visibility = chips.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        // S.Chat.JumpToBottom / S.Chat.ShowEarlier live in Localization/; the
+        // short fa/en fallback stays as a safety net in the selected language.
+        private static string UiLanguage
+        {
+            get
+            {
+                try { return OMNIX.Core.Settings.SettingsManager.Instance.Settings.UiLanguage; }
+                catch { return "en"; }
+            }
+        }
+
+        private static string Local(string key, string fa, string en)
+        {
+            string lang = UiLanguage;
+            string value = Localization.Strings.T(key, lang);
+            if (!string.IsNullOrEmpty(value) && value != key) return value;
+            return Localization.Strings.IsPersian(lang) ? fa : en;
+        }
+
+        // In-pane execution speed: writes the same setting the Settings page edits,
+        // so staged builds can be slowed down or sped up while they run.
+        private bool _speedInit;
+        private void InitSpeedBox()
+        {
+            try
+            {
+                // Labels come from the fa/en string dictionaries (DynamicResource).
+                int delay = OMNIX.Core.Settings.SettingsManager.Instance.Settings.ExecutionStepDelayMs;
+                int index = delay >= 1200 ? 0 : delay >= 550 ? 1 : delay >= 100 ? 2 : 3;
+                _speedInit = true;
+                SpeedBox.SelectedIndex = index;
+                _speedInit = false;
+            }
+            catch { _speedInit = false; }
+        }
+
+        // Ask/Plan/Edit mode: persisted in settings; gateway + executor +
+        // confirmation handler read it per request, so switching takes
+        // effect on the next send (and blocks writes immediately in Ask).
+        private bool _modeInit;
+        private void InitModeBox()
+        {
+            try
+            {
+                var mode = OMNIX.Core.Settings.SettingsManager.Instance.Settings.AgentMode;
+                _modeInit = true;
+                ModeBox.SelectedIndex = mode == OMNIX.Core.Tools.AgentMode.Ask ? 0
+                    : mode == OMNIX.Core.Tools.AgentMode.Edit ? 2 : 1;
+                _modeInit = false;
+            }
+            catch { _modeInit = false; }
+        }
+
+        private void OnModeChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_modeInit) return;
+            try
+            {
+                var item = ModeBox.SelectedItem as ComboBoxItem;
+                if (item == null) return;
+                var settings = OMNIX.Core.Settings.SettingsManager.Instance.Settings;
+                settings.AgentMode = OMNIX.Core.Tools.AgentModePolicy.Parse(
+                    Convert.ToString(item.Tag));
+                OMNIX.Core.Settings.SettingsManager.Instance.Save();
+            }
+            catch { }
+        }
+
+        private void OnSpeedChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_speedInit) return;
+            try
+            {
+                var item = SpeedBox.SelectedItem as ComboBoxItem;
+                int delay;
+                if (item == null || !int.TryParse(Convert.ToString(item.Tag), out delay)) return;
+                var settings = OMNIX.Core.Settings.SettingsManager.Instance.Settings;
+                settings.ExecutionStepDelayMs = delay;
+                OMNIX.Core.Settings.SettingsManager.Instance.Save();
+            }
+            catch { }
+        }
+
+        private void RefreshConversationTheme()
+        {
+            if (Dispatcher.HasShutdownStarted) return;
+            try
+            {
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (!IsLoaded) return;
+                    if (TranscriptVisible) RenderAllTranscriptParts();
+                    else foreach (var part in _parts) part.Dirty = true;
+                }));
+            }
+            catch (InvalidOperationException) { /* shutdown race */ }
+        }
+
+        public ContextMenu ActionsMenu
+        {
+            get
+            {
+                // SetBusy touches this on every request; a missing resource
+                // must degrade to an empty menu, not fault the chat flow.
+                return TryFindResource("WorkspaceActions") as ContextMenu
+                    ?? new ContextMenu();
+            }
+        }
         private WorkspaceView Workspace() {
             DependencyObject node=this;
             while(node!=null && !(node is WorkspaceView)) node=VisualTreeHelper.GetParent(node);
@@ -58,84 +278,436 @@ namespace OMNIX.Core.Ui
         private void OnMenuAbout(object sender,RoutedEventArgs e) { var view=Workspace();if(view!=null) view.ShowAboutTab(); }
         private void OnMenuLearn(object sender,RoutedEventArgs e) { var view=Workspace();if(view!=null) view.ShowLearnTab(); }
 
+        private bool TranscriptVisible { get { return ConversationBox.Visibility == Visibility.Visible; } }
+
         // ------------------------------------------------------------- message list
 
         public ChatBubble AppendTurn(ChatTurn turn)
         {
-            var bubble = new ChatBubble(turn);
-            MessagesPanel.Children.Add(bubble);
-            var header=new Paragraph(new Run((turn.Role==ChatRole.User?Localization.Strings.T("S.Chat.You"):Localization.Strings.T("S.Chat.Assistant"))+" · "+turn.TimestampUtc.ToLocalTime().ToString("HH:mm"))) {FontSize=11,FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,10,0,3)};
-            header.SetResourceReference(TextElement.ForegroundProperty,"B.ForegroundDim");
-            var content=new Section {Margin=new Thickness(0,0,0,10)};
-            ConversationBox.Document.Blocks.Add(header);ConversationBox.Document.Blocks.Add(content);
-            var part = new ConversationPart { Content = content };
-            Action<string,bool> render=(text,streaming)=>RenderConversationPart(part,text,streaming);
-            bubble.TextUpdated+=render;render(turn.Text??"",false);
-            _refreshConversation.Add(()=>render(bubble.RawText,false));
-            if(turn.HasImages && turn.Images[0].PngBytes!=null) {
-                try {
-                    var bitmap=new BitmapImage();
-                    using(var source=new System.IO.MemoryStream(turn.Images[0].PngBytes)) {
-                        bitmap.BeginInit();bitmap.CacheOption=BitmapCacheOption.OnLoad;bitmap.StreamSource=source;bitmap.EndInit();bitmap.Freeze();
-                    }
-                    ConversationBox.Document.Blocks.Add(new BlockUIContainer(new Image {Source=bitmap,MaxHeight=120,Stretch=Stretch.Uniform}));
-                } catch {}
+            if (turn == null) return null;
+            _allTurns.Add(turn);
+            var bubble = CreateRendered(turn, -1);
+            if (!_reloading)
+            {
+                // Sending your own message always jumps to the bottom; an assistant
+                // turn only follows when the user is already pinned there.
+                if (turn.Role == ChatRole.User || _pinned)
+                {
+                    _pinned = true;
+                    _unseenCount = 0;
+                    QueueScrollToBottom();
+                }
+                else
+                {
+                    _unseenCount++;
+                    UpdateJumpButton();
+                }
+                TrimOldestIfNeeded();
             }
-            if(!_reloading) ScrollToBottom();
             return bubble;
         }
 
         public void ReloadMessages(IEnumerable<ChatTurn> turns)
         {
+            _allTurns = turns != null
+                ? turns.Where(t => t != null).ToList()
+                : new List<ChatTurn>();
             MessagesPanel.Children.Clear();
-            _refreshConversation.Clear();
+            _bubbles.Clear();
+            _parts.Clear();
             ConversationBox.Document.Blocks.Clear();
-            _reloading=true;
-            try {foreach(var turn in turns) AppendTurn(turn);} finally {_reloading=false;}
-            ScrollToBottom();
+            _windowStart = Math.Max(0, _allTurns.Count - RenderWindow);
+            _reloading = true;
+            try
+            {
+                for (int i = _windowStart; i < _allTurns.Count; i++)
+                    CreateRendered(_allTurns[i], -1);
+            }
+            finally { _reloading = false; }
+            _pinned = true;
+            _unseenCount = 0;
+            UpdateEarlierButton();
+            UpdateJumpButton();
+            QueueScrollToBottom();
         }
 
-        private void RenderConversationPart(ConversationPart part,string text,bool streaming)
+        /// <summary>Creates bubble + transcript section for one turn and inserts them
+        /// at the given rendered index (-1 = append).</summary>
+        private ChatBubble CreateRendered(ChatTurn turn, int insertIndex)
+        {
+            var bubble = new ChatBubble(turn);
+            ApplyBubbleWidth(bubble);
+
+            string lang = UiLanguage;
+            var header = new Paragraph(new Run(
+                (turn.Role == ChatRole.User
+                    ? Localization.Strings.T("S.Chat.You", lang)
+                    : Localization.Strings.T("S.Chat.Assistant", lang))
+                + " · " + turn.TimestampUtc.ToLocalTime().ToString("HH:mm")))
+            {
+                FontSize = 10.5,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 8, 0, 2)
+            };
+            header.SetResourceReference(TextElement.ForegroundProperty, "B.ForegroundDim");
+            var content = new Section
+            {
+                Margin = new Thickness(0, 0, 0, 8),
+                LineHeight = ChatBubble.BodyLineHeight
+            };
+            var part = new ConversationPart
+            {
+                Header = header,
+                Content = content,
+                Text = turn.Text ?? ""
+            };
+            var firstImage = turn.HasImages
+                ? turn.Images.FirstOrDefault(i => i != null && i.PngBytes != null && i.PngBytes.Length > 0)
+                : null;
+            if (firstImage != null)
+            {
+                try
+                {
+                    var bitmap = new BitmapImage();
+                    using (var source = new System.IO.MemoryStream(firstImage.PngBytes))
+                    {
+                        bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                        bitmap.StreamSource = source; bitmap.EndInit(); bitmap.Freeze();
+                    }
+                    part.ImageBlock = new BlockUIContainer(
+                        new Image { Source = bitmap, MaxHeight = 120, Stretch = Stretch.Uniform });
+                }
+                catch { }
+            }
+
+            bubble.TextUpdated += (text, streaming) => OnBubbleText(part, text, streaming);
+
+            if (insertIndex < 0 || insertIndex >= _bubbles.Count)
+            {
+                _bubbles.Add(bubble);
+                _parts.Add(part);
+                MessagesPanel.Children.Add(bubble);
+                ConversationBox.Document.Blocks.Add(header);
+                ConversationBox.Document.Blocks.Add(content);
+                if (part.ImageBlock != null) ConversationBox.Document.Blocks.Add(part.ImageBlock);
+            }
+            else
+            {
+                _bubbles.Insert(insertIndex, bubble);
+                _parts.Insert(insertIndex, part);
+                MessagesPanel.Children.Insert(insertIndex, bubble);
+                InsertTranscriptBlocks(insertIndex, part);
+            }
+
+            // The visible surface renders now; the hidden one renders lazily on toggle.
+            if (TranscriptVisible) RenderConversationPart(part, part.Text, false);
+            return bubble;
+        }
+
+        private void InsertTranscriptBlocks(int partIndex, ConversationPart part)
+        {
+            int blockIndex = 0;
+            for (int i = 0; i < partIndex; i++)
+                blockIndex += 2 + (_parts[i].ImageBlock != null ? 1 : 0);
+            var blocks = ConversationBox.Document.Blocks.ToList();
+            var mine = new List<Block> { part.Header, part.Content };
+            if (part.ImageBlock != null) mine.Add(part.ImageBlock);
+            if (blockIndex >= blocks.Count)
+            {
+                foreach (var block in mine) ConversationBox.Document.Blocks.Add(block);
+            }
+            else
+            {
+                foreach (var block in mine)
+                    ConversationBox.Document.Blocks.InsertBefore(blocks[blockIndex], block);
+            }
+        }
+
+        private void TrimOldestIfNeeded()
+        {
+            // Only while pinned at the bottom: trimming shifts content, and a user
+            // reading history must never lose their place (or the messages).
+            if (!_pinned || _bubbles.Count <= TrimThreshold) return;
+            int remove = Math.Min(TrimCount, _bubbles.Count - RenderWindow);
+            if (remove <= 0) return;
+            for (int i = 0; i < remove; i++)
+            {
+                MessagesPanel.Children.Remove(_bubbles[i]);
+                ConversationBox.Document.Blocks.Remove(_parts[i].Header);
+                ConversationBox.Document.Blocks.Remove(_parts[i].Content);
+                if (_parts[i].ImageBlock != null)
+                    ConversationBox.Document.Blocks.Remove(_parts[i].ImageBlock);
+            }
+            _bubbles.RemoveRange(0, remove);
+            _parts.RemoveRange(0, remove);
+            _windowStart += remove;
+            UpdateEarlierButton();
+            QueueScrollToBottom();
+        }
+
+        private void OnShowEarlier(object sender, RoutedEventArgs e)
+        {
+            if (_windowStart > _allTurns.Count) _windowStart = _allTurns.Count;
+            if (_windowStart <= 0) return;
+            int from = Math.Max(0, _windowStart - EarlierPage);
+            // Preserve the reading position: remember offset/extent, prepend, then
+            // shift the offset by exactly the height that was added above.
+            double offsetBefore = TranscriptVisible ? ConversationBox.VerticalOffset : MessagesScroll.VerticalOffset;
+            double extentBefore = TranscriptVisible ? ConversationBox.ExtentHeight : MessagesScroll.ExtentHeight;
+            for (int i = from; i < _windowStart; i++)
+                CreateRendered(_allTurns[i], i - from);
+            _windowStart = from;
+            UpdateEarlierButton();
+            UpdateLayout();
+            double extentAfter = TranscriptVisible ? ConversationBox.ExtentHeight : MessagesScroll.ExtentHeight;
+            double target = offsetBefore + Math.Max(0, extentAfter - extentBefore);
+            if (TranscriptVisible) ConversationBox.ScrollToVerticalOffset(target);
+            else MessagesScroll.ScrollToVerticalOffset(target);
+        }
+
+        private void UpdateEarlierButton()
+        {
+            ShowEarlierBorder.Visibility = _windowStart > 0 ? Visibility.Visible : Visibility.Collapsed;
+            ShowEarlierButton.Content =
+                "↑ " + Local("S.Chat.ShowEarlier", "پیام‌های قبلی", "Earlier messages")
+                + " (" + _windowStart + ")";
+        }
+
+        // ------------------------------------------------------------- rendering
+
+        private void OnBubbleText(ConversationPart part, string text, bool streaming)
+        {
+            part.Text = text ?? "";
+            if (TranscriptVisible) RenderConversationPart(part, part.Text, streaming);
+            else part.Dirty = true;
+            // Follow streaming only while pinned; otherwise just offer the pill.
+            if (_pinned) QueueScrollToBottom();
+            else UpdateJumpButton();
+        }
+
+        private void RenderAllTranscriptParts()
+        {
+            foreach (var part in _parts)
+                if (part.Dirty || part.RenderedText != part.Text)
+                    RenderConversationPart(part, part.Text, false);
+        }
+
+        // Adopts the single already-rendered paragraph as the streaming
+        // paragraph when its plain text is exactly what was rendered, so a
+        // streaming delta can append in place instead of rebuilding the
+        // block (which would discard selection and scroll anchoring).
+        private bool TryAdoptRenderedParagraph(ConversationPart part)
+        {
+            if (part.Content.Blocks.Count != 1) return false;
+            var paragraph = part.Content.Blocks.FirstBlock as Paragraph;
+            if (paragraph == null) return false;
+            string rendered = new TextRange(paragraph.ContentStart, paragraph.ContentEnd).Text;
+            if (!string.Equals(rendered.TrimEnd('\r', '\n'), part.RenderedText,
+                    StringComparison.Ordinal))
+                return false;
+            part.StreamingParagraph = paragraph;
+            return true;
+        }
+
+        private void RenderConversationPart(ConversationPart part, string text, bool streaming)
         {
             var content = part.Content;
             text = text ?? "";
-            ConversationBox.Document.Foreground=(Brush)FindResource("B.Foreground");
-            bool follow=!_reloading && ConversationBox.Selection.IsEmpty && ConversationBox.VerticalOffset+ConversationBox.ViewportHeight>=ConversationBox.ExtentHeight-36;
-            content.FlowDirection=System.Text.RegularExpressions.Regex.IsMatch(text??"",@"^[^A-Za-z\u0600-\u06ff]*[\u0600-\u06ff]")?FlowDirection.RightToLeft:FlowDirection.LeftToRight;
-            if(streaming) {
-                if(part.StreamingParagraph != null && text.StartsWith(part.Text, StringComparison.Ordinal))
-                {
-                    // Keep the existing text/selection and append only this transport batch.
-                    string added = text.Substring(part.Text.Length);
-                    if(added.Length > 0) part.StreamingParagraph.Inlines.Add(new Run(added));
-                }
-                else {
-                    content.Blocks.Clear();
-                    part.StreamingParagraph = new Paragraph(new Run(text)) {Margin=new Thickness(0)};
-                    content.Blocks.Add(part.StreamingParagraph);
-                }
+            ConversationBox.Document.Foreground = (TryFindResource("B.Foreground") as Brush ?? Brushes.Black);
+            content.FlowDirection = MarkdownRenderer.DetectFlowDirection(text);
+            if (streaming && part.RenderedText != null
+                && text.StartsWith(part.RenderedText, StringComparison.Ordinal)
+                && (part.StreamingParagraph != null || TryAdoptRenderedParagraph(part)))
+            {
+                // Keep the existing text/selection and append only this transport batch.
+                // Adoption covers opening the transcript mid-stream: the part was
+                // markdown-rendered on toggle (StreamingParagraph == null), and
+                // rebuilding it on the first delta would drop the user's selection.
+                string added = text.Substring(part.RenderedText.Length);
+                if (added.Length > 0) part.StreamingParagraph.Inlines.Add(new Run(added));
             }
-            else {
+            else if (streaming)
+            {
+                content.Blocks.Clear();
+                part.StreamingParagraph = new Paragraph(new Run(text))
+                {
+                    Margin = new Thickness(0),
+                    LineHeight = ChatBubble.BodyLineHeight
+                };
+                content.Blocks.Add(part.StreamingParagraph);
+            }
+            else
+            {
                 content.Blocks.Clear();
                 part.StreamingParagraph = null;
-                var doc=new FlowDocument();doc.SetResourceReference(TextElement.ForegroundProperty,"B.Foreground");
+                var doc = new FlowDocument();
+                doc.SetResourceReference(TextElement.ForegroundProperty, "B.Foreground");
                 // Resolve the pane brush explicitly for Markdown tables/code in VSTO.
-                doc.Foreground=(Brush)FindResource("B.Foreground");
-                foreach(string key in new[]{"B.Foreground","B.ForegroundDim","B.Border","B.Accent","B.Link","B.CodeBackground","B.CodeKeyword","B.CodeString","B.CodeComment","B.CodeNumber"}) {
-                    var brush=TryFindResource(key) as Brush;if(brush!=null) doc.Resources[key]=brush;
+                doc.Foreground = (TryFindResource("B.Foreground") as Brush ?? Brushes.Black);
+                doc.LineHeight = ChatBubble.BodyLineHeight;
+                foreach (string key in new[]{"B.Foreground","B.ForegroundDim","B.Border","B.Accent","B.Link","B.CodeBackground","B.CodeKeyword","B.CodeString","B.CodeComment","B.CodeNumber"})
+                {
+                    var brush = TryFindResource(key) as Brush;
+                    if (brush != null) doc.Resources[key] = brush;
                 }
-                MarkdownRenderer.Render(doc,text);
-                while(doc.Blocks.FirstBlock!=null) {var block=doc.Blocks.FirstBlock;doc.Blocks.Remove(block);content.Blocks.Add(block);}
+                MarkdownRenderer.Render(doc, text);
+                while (doc.Blocks.FirstBlock != null)
+                {
+                    var block = doc.Blocks.FirstBlock;
+                    doc.Blocks.Remove(block);
+                    content.Blocks.Add(block);
+                }
             }
-            part.Text = text;
-            if(follow) ConversationBox.ScrollToEnd();
+            part.RenderedText = text;
+            part.Dirty = false;
         }
 
-        private void ScrollToBottom()
+        // ------------------------------------------------------------- scrolling
+
+        private void OnMessagesScrollChanged(object sender, ScrollChangedEventArgs e)
         {
-            if(ConversationBox.Selection.IsEmpty) ConversationBox.ScrollToEnd();
-            MessagesScroll.UpdateLayout();
-            MessagesScroll.ScrollToEnd();
+            if (TranscriptVisible) return;
+            UpdatePinned(e.VerticalOffset, e.ViewportHeight, e.ExtentHeight);
+        }
+
+        private void OnTranscriptScrollChanged(object sender, ScrollChangedEventArgs e)
+        {
+            if (!TranscriptVisible) return;
+            UpdatePinned(e.VerticalOffset, e.ViewportHeight, e.ExtentHeight);
+        }
+
+        private void UpdatePinned(double offset, double viewport, double extent)
+        {
+            bool nearBottom = extent <= viewport + 1 || offset + viewport >= extent - PinThreshold;
+            if (nearBottom)
+            {
+                _pinned = true;
+                _unseenCount = 0;
+            }
+            else if (!_scrollQueued && _jumpTimer == null)
+            {
+                // Content growing under a pending programmatic scroll must not
+                // unpin us; only a real scroll away from the bottom does.
+                _pinned = false;
+            }
+            UpdateJumpButton();
+        }
+
+        private bool ActiveScrollable()
+        {
+            if (TranscriptVisible)
+                return ConversationBox.ExtentHeight > ConversationBox.ViewportHeight + 4;
+            return MessagesScroll.ExtentHeight > MessagesScroll.ViewportHeight + 4;
+        }
+
+        private void UpdateJumpButton()
+        {
+            bool show = !_pinned && ActiveScrollable();
+            JumpToBottomButton.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            if (show)
+            {
+                JumpToBottomButton.Content = "↓ " + Local("S.Chat.JumpToBottom", "پایین", "Bottom")
+                    + (_unseenCount > 0 ? " · " + _unseenCount : "");
+            }
+        }
+
+        private void QueueScrollToBottom()
+        {
+            if (_scrollQueued) return;
+            if (Dispatcher.HasShutdownStarted) return;
+            _scrollQueued = true;
+            // Background priority runs after layout, so the new content height is
+            // known; coalescing keeps streaming tokens from queueing a scroll each.
+            try
+            {
+                Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+                {
+                    _scrollQueued = false;
+                    if (_pinned) ScrollActiveToBottom();
+                }));
+            }
+            catch (InvalidOperationException)
+            {
+                _scrollQueued = false; // shutdown race: never wedge the flag
+            }
+        }
+
+        private void ScrollActiveToBottom()
+        {
+            if (TranscriptVisible)
+            {
+                if (ConversationBox.Selection.IsEmpty) ConversationBox.ScrollToEnd();
+            }
+            else MessagesScroll.ScrollToEnd();
+            _pinned = true;
+            _unseenCount = 0;
+            UpdateJumpButton();
+        }
+
+        private void OnJumpToBottom(object sender, RoutedEventArgs e)
+        {
+            // Short eased glide instead of a jarring teleport; retargets each tick
+            // so streaming growth during the glide is still landed on.
+            if (_jumpTimer != null) { _jumpTimer.Stop(); _jumpTimer = null; }
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+            _jumpTimer = timer;
+            timer.Tick += (s, args) =>
+            {
+                if (!object.ReferenceEquals(_jumpTimer, timer)) return;
+                double offset = TranscriptVisible ? ConversationBox.VerticalOffset : MessagesScroll.VerticalOffset;
+                double viewport = TranscriptVisible ? ConversationBox.ViewportHeight : MessagesScroll.ViewportHeight;
+                double extent = TranscriptVisible ? ConversationBox.ExtentHeight : MessagesScroll.ExtentHeight;
+                double target = Math.Max(0, extent - viewport);
+                double next = offset + (target - offset) * 0.4;
+                if (target - offset < 2 || next <= offset)
+                {
+                    timer.Stop();
+                    if (object.ReferenceEquals(_jumpTimer, timer)) _jumpTimer = null;
+                    ScrollActiveToBottom();
+                    return;
+                }
+                if (TranscriptVisible) ConversationBox.ScrollToVerticalOffset(next);
+                else MessagesScroll.ScrollToVerticalOffset(next);
+            };
+            timer.Start();
+        }
+
+        // ------------------------------------------------------------- layout
+
+        private void OnChatViewSizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            ApplyBubbleWidths();
+            // On a short pane the execution details collapse by themselves so the
+            // chat keeps its height — unless the user toggled them manually.
+            if (!_executionDetailsUserToggled)
+                ApplyExecutionDetails(ActualHeight >= 520);
+        }
+
+        private void ApplyBubbleWidth(ChatBubble bubble)
+        {
+            double width = MessagesScroll.ViewportWidth;
+            if (width < 50) width = ActualWidth;
+            if (width < 50) return;
+            double max = Math.Max(220, Math.Min(560, width * 0.94));
+            if (Math.Abs(bubble.MaxWidth - max) > 2) bubble.MaxWidth = max;
+        }
+
+        private void ApplyBubbleWidths()
+        {
+            foreach (var bubble in _bubbles) ApplyBubbleWidth(bubble);
+        }
+
+        private void ApplyExecutionDetails(bool expanded)
+        {
+            ExecutionDetails.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+            ExecutionToggle.Content = expanded ? "▾" : "▸";
+        }
+
+        private void OnExecutionToggle(object sender, RoutedEventArgs e)
+        {
+            _executionDetailsUserToggled = true;
+            ApplyExecutionDetails(ExecutionDetails.Visibility != Visibility.Visible);
+            if (_pinned) QueueScrollToBottom();
         }
 
         // ------------------------------------------------------------- state
@@ -149,31 +721,48 @@ namespace OMNIX.Core.Ui
                 _lastOperationPhase = "preparing";
                 _operationHistory.Clear();
                 ExecutionHistory.Clear();
-                ExecutionText.Text = OMNIX.Core.Settings.SettingsManager.Instance.Settings.UiLanguage == "fa" ? "در حال آماده‌سازی" : "Preparing";
+                ExecutionText.Text = UiLanguage == "fa" ? "در حال آماده‌سازی" : "Preparing";
+                ExecutionText.ToolTip = ExecutionText.Text;
                 ExecutionText.SetResourceReference(TextBlock.ForegroundProperty, "B.Foreground");
                 ExecutionBorder.Visibility = Visibility.Visible;
+                if (!_executionDetailsUserToggled)
+                    ApplyExecutionDetails(ActualHeight >= 520);
             }
             else if (_operationHistory.Count == 0 || _lastOperationPhase == "preparing" || _lastOperationPhase == "waiting" || _lastOperationPhase == "processing")
             {
-                ExecutionText.Text = OMNIX.Core.Settings.SettingsManager.Instance.Settings.UiLanguage == "fa" ? "درخواست پایان یافت" : "Request ended";
+                ExecutionText.Text = UiLanguage == "fa" ? "درخواست پایان یافت" : "Request ended";
+                ExecutionText.ToolTip = ExecutionText.Text;
             }
-            if(!busy) ExecutionBorder.Visibility=Visibility.Collapsed;
+            if (!busy) ExecutionBorder.Visibility = Visibility.Collapsed;
             SendButton.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
             StopButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
-            foreach(var item in ActionsMenu.Items.OfType<MenuItem>())
-                if(new[]{"NewChatButton","ClearButton","RetryButton"}.Contains(item.Name)) item.IsEnabled=!busy;
+            if (busy)
+            {
+                foreach (var chip in QuickChipsPanel.Children.OfType<Button>())
+                    chip.IsEnabled = false;
+            }
+            else RefreshQuickActions(); // after each response: fresh, re-enabled chips
+            foreach (var item in ActionsMenu.Items.OfType<MenuItem>())
+                if (new[]{"NewChatButton","ClearButton","RetryButton"}.Contains(item.Name)) item.IsEnabled = !busy;
+            if (_pinned) QueueScrollToBottom();
         }
 
         public void ShowOperation(string operation, string phase)
         {
             if (!Dispatcher.CheckAccess())
             {
-                Dispatcher.BeginInvoke(new Action(() => ShowOperation(operation, phase)));
+                if (!Dispatcher.HasShutdownStarted)
+                {
+                    // A shutdown race here must not fault the tool thread
+                    // that reported progress.
+                    try { Dispatcher.BeginInvoke(new Action(() => ShowOperation(operation, phase))); }
+                    catch (InvalidOperationException) { }
+                }
                 return;
             }
             if (!_busy) return;
             _lastOperationPhase = phase;
-            bool fa = OMNIX.Core.Settings.SettingsManager.Instance.Settings.UiLanguage == "fa";
+            bool fa = UiLanguage == "fa";
             string label;
             switch (phase)
             {
@@ -184,6 +773,7 @@ namespace OMNIX.Core.Ui
                 case "preview": label = fa ? "پیش‌نمایش" : "Preview"; break;
                 case "apply": label = fa ? "اجرا" : "Applying"; break;
                 case "verify": label = fa ? "بررسی نتیجه" : "Verifying"; break;
+                case "visual": label = Localization.Strings.T("S.Visual.Checking", UiLanguage); break;
                 case "verified": label = fa ? "طرح تأیید شد" : "Plan verified"; break;
                 case "incomplete": label = fa ? "طرح هنوز کامل نیست" : "Plan incomplete"; break;
                 case "complete": label = fa ? "ابزار اجرا شد" : "Tool completed"; break;
@@ -192,7 +782,8 @@ namespace OMNIX.Core.Ui
             }
             string line = label + " · " + operation;
             ExecutionText.Text = line;
-            string lesson = TeachingLesson(phase,fa);
+            ExecutionText.ToolTip = line; // full text when the one-line status ellipsizes
+            string lesson = TeachingLesson(phase, fa);
             bool teaching = OMNIX.Core.Settings.SettingsManager.Instance.Settings.ExecutionTeachingMode && !string.IsNullOrEmpty(lesson);
             ExecutionLesson.Text = teaching ? lesson : "";
             ExecutionLesson.Visibility = teaching ? Visibility.Visible : Visibility.Collapsed;
@@ -225,12 +816,12 @@ namespace OMNIX.Core.Ui
             ContextText.Text = text ?? "—";
         }
 
-
         public void SetStatus(string message)
         {
             StatusText.Text = message ?? "";
             StatusText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
             StatusBorder.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
+            if (_pinned) QueueScrollToBottom();
         }
 
         public void ShowError(string message)
@@ -238,6 +829,7 @@ namespace OMNIX.Core.Ui
             StatusText.Text = message ?? "";
             StatusText.SetResourceReference(TextBlock.ForegroundProperty, "B.Danger");
             StatusBorder.Visibility = Visibility.Visible;
+            if (_pinned) QueueScrollToBottom();
         }
 
         private void OnStatusClose(object sender, RoutedEventArgs e)
@@ -252,22 +844,31 @@ namespace OMNIX.Core.Ui
             _pendingImage = image;
             if (image != null && image.PngBytes != null)
             {
-                var bmp = new BitmapImage();
-                using (var ms = new System.IO.MemoryStream(image.PngBytes))
+                try
                 {
-                    bmp.BeginInit();
-                    bmp.CacheOption = BitmapCacheOption.OnLoad;
-                    bmp.StreamSource = ms;
-                    bmp.EndInit();
+                    var bmp = new BitmapImage();
+                    using (var ms = new System.IO.MemoryStream(image.PngBytes))
+                    {
+                        bmp.BeginInit();
+                        bmp.CacheOption = BitmapCacheOption.OnLoad;
+                        bmp.StreamSource = ms;
+                        bmp.EndInit();
+                    }
+                    bmp.Freeze();
+                    PendingImage.Source = bmp;
+                    PendingImageBorder.Visibility = Visibility.Visible;
                 }
-                bmp.Freeze();
-                PendingImage.Source = bmp;
-                PendingImageBorder.Visibility = Visibility.Visible;
+                catch
+                {
+                    // Undecodable preview: keep the attachment, hide preview.
+                    PendingImageBorder.Visibility = Visibility.Collapsed;
+                }
             }
             else
             {
                 PendingImageBorder.Visibility = Visibility.Collapsed;
             }
+            if (_pinned) QueueScrollToBottom();
         }
 
         private void OnRemovePendingImage(object sender, RoutedEventArgs e)
@@ -299,10 +900,16 @@ namespace OMNIX.Core.Ui
 
         private void OnTranscript(object sender, RoutedEventArgs e)
         {
-            bool cards=MessagesScroll.Visibility!=Visibility.Visible;
-            MessagesScroll.Visibility=cards?Visibility.Visible:Visibility.Collapsed;
-            ConversationBox.Visibility=cards?Visibility.Collapsed:Visibility.Visible;
-            if(!cards) ConversationBox.Focus();
+            bool toTranscript = !TranscriptVisible;
+            ConversationBox.Visibility = toTranscript ? Visibility.Visible : Visibility.Collapsed;
+            MessagesScroll.Visibility = toTranscript ? Visibility.Collapsed : Visibility.Visible;
+            if (toTranscript)
+            {
+                RenderAllTranscriptParts(); // lazy catch-up for the hidden period
+                ConversationBox.Focus();
+            }
+            if (_pinned) QueueScrollToBottom();
+            UpdateJumpButton();
         }
 
         private void OnImportText(object sender, RoutedEventArgs e)
@@ -312,14 +919,14 @@ namespace OMNIX.Core.Ui
             try
             {
                 if (new System.IO.FileInfo(picker.FileName).Length > 262144)
-                { ShowError("Text file is too large. Split it into smaller files."); return; }
+                { ShowError(Localization.Strings.T("S.Chat.ImportTooLarge")); return; }
                 string content = System.IO.File.ReadAllText(picker.FileName, new System.Text.UTF8Encoding(false, true));
                 if (InputBox.Text.Length + content.Length > 65536)
-                { ShowError("Combined text exceeds 65,536 characters. Nothing was removed."); return; }
+                { ShowError(Localization.Strings.T("S.Chat.ImportTooLong")); return; }
                 InputBox.AppendText(content);
                 InputBox.Focus();
             }
-            catch { ShowError("Could not read this text file. Use UTF-8 text."); }
+            catch { ShowError(Localization.Strings.T("S.Chat.ImportUnreadable")); }
         }
 
         private void OnCopy(object sender, RoutedEventArgs e)
@@ -356,6 +963,28 @@ namespace OMNIX.Core.Ui
             }
         }
 
+        private void OnInputTextChanged(object sender, TextChangedEventArgs e)
+        {
+            // Draft direction follows its first strong character, so typing English
+            // in a Persian UI (or Persian in an English UI) aligns naturally.
+            string text = InputBox.Text;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (c >= '\u0600' && c <= '\u06FF')
+                {
+                    InputBox.FlowDirection = FlowDirection.RightToLeft;
+                    return;
+                }
+                if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))
+                {
+                    InputBox.FlowDirection = FlowDirection.LeftToRight;
+                    return;
+                }
+            }
+            InputBox.ClearValue(FlowDirectionProperty); // empty: inherit UI language
+        }
+
         private void Send()
         {
             if (_controller == null || _busy) return;
@@ -363,13 +992,15 @@ namespace OMNIX.Core.Ui
             if (string.IsNullOrWhiteSpace(text) && _pendingImage == null) return;
             if (text.Length > 64 * 1024)
             {
-                ShowError("Message exceeds 65,536 characters. Your draft has been preserved; split it into smaller messages.");
+                ShowError(Localization.Strings.T("S.Chat.MessageTooLong"));
                 return;
             }
-            InputBox.Clear();
             var image = _pendingImage;
+            // Only clear the draft once the send is actually accepted; a
+            // queued/running request must not silently eat the message.
+            if (!_controller.SendMessage(text, image)) return;
+            InputBox.Clear();
             SetPendingImage(null);
-            _controller.SendMessage(text, image);
         }
     }
 }

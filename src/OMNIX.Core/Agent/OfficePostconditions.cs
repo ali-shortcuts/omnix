@@ -60,6 +60,12 @@ namespace OMNIX.Core.Agent
                     int expected=alignment=="center"?(int)Excel.XlHAlign.xlHAlignCenter:alignment=="right"?(int)Excel.XlHAlign.xlHAlignRight:alignment=="left"?(int)Excel.XlHAlign.xlHAlignLeft:(int)Excel.XlHAlign.xlHAlignGeneral;
                     if(!ValuesEqual(range.HorizontalAlignment,new JValue(expected))) return "Horizontal alignment differs from the plan.";
                 }
+                if(c["verticalAlignment"]!=null)
+                {
+                    string alignment=(string)c["verticalAlignment"];
+                    int expected=alignment=="center"?(int)Excel.XlVAlign.xlVAlignCenter:alignment=="bottom"?(int)Excel.XlVAlign.xlVAlignBottom:(int)Excel.XlVAlign.xlVAlignTop;
+                    if(!ValuesEqual(range.VerticalAlignment,new JValue(expected))) return "Vertical alignment differs from the plan.";
+                }
                 return null;
             }
             if(kind=="heading")

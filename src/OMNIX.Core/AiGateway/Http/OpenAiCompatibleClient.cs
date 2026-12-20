@@ -25,6 +25,11 @@ namespace OMNIX.Core.AiGateway.Http
     public sealed class OpenAiCompatibleClient
     {
         private const int MaxAssistantChars = 2 * 1024 * 1024;
+        // Streamed tool calls: one OMNIX tool per turn is the contract, and
+        // the gateway rejects arguments over 64K, so accumulation beyond
+        // these bounds is a malformed endpoint, not a bigger answer.
+        private const int MaxStreamingToolCalls = 16;
+        private const int MaxToolArgumentChars = 128 * 1024;
         private const int MaxJsonBodyBytes = 8 * 1024 * 1024;
         private const int MaxImageBytes = 20 * 1024 * 1024;
         private const int MaxModelCount = 5000;
@@ -33,10 +38,11 @@ namespace OMNIX.Core.AiGateway.Http
         private readonly string _catalogPath;
         private readonly bool _pagedCatalog;
         private readonly bool _anthropic;
+        private readonly CustomApiMode _mode;
         private readonly string _providerDisplayName;
         private readonly Dictionary<string, string> _extraHeaders;
 
-        public OpenAiCompatibleClient(string baseUrl, string providerDisplayName, Dictionary<string, string> extraHeaders = null, bool anthropic = false, string catalogPath = null, bool pagedCatalog = false)
+        public OpenAiCompatibleClient(string baseUrl, string providerDisplayName, Dictionary<string, string> extraHeaders = null, bool anthropic = false, string catalogPath = null, bool pagedCatalog = false, CustomApiMode mode = CustomApiMode.OpenAi)
         {
             if (string.IsNullOrWhiteSpace(baseUrl)) throw new ArgumentException("baseUrl is required", "baseUrl");
             _baseUrl = baseUrl.TrimEnd('/');
@@ -44,7 +50,8 @@ namespace OMNIX.Core.AiGateway.Http
             _pagedCatalog = pagedCatalog;
             _providerDisplayName = providerDisplayName;
             _extraHeaders = extraHeaders;
-            _anthropic = anthropic;
+            _mode = anthropic ? CustomApiMode.Anthropic : mode;
+            _anthropic = _mode == CustomApiMode.Anthropic;
         }
 
         private static JObject BuildMessage(ChatTurn turn)
@@ -149,8 +156,11 @@ namespace OMNIX.Core.AiGateway.Http
             {
                 try
                 {
-                    var root = string.IsNullOrWhiteSpace(argumentsJson) ? new JObject() : JObject.Parse(argumentsJson);
-                    string tool = ToolNames.Normalize((string)root["tool"] ?? "");
+                    if (argumentsJson != null && argumentsJson.Length > MaxToolArgumentChars)
+                        return new ProviderToolCall { Id = id ?? "", Name = "", ArgumentsJson = "__MALFORMED_NATIVE_TOOL_ARGUMENTS__" };
+                    var root = string.IsNullOrWhiteSpace(argumentsJson) ? new JObject()
+                        : ProviderProtocol.ParseObjectBounded(argumentsJson);
+                    string tool = ToolNames.Normalize(ProviderProtocol.SafeString(root["tool"]) ?? "");
                     JToken args = root["args"];
                     string argsJson = args == null ? "{}" :
                         args.Type == JTokenType.String ? (string)args : args.ToString(Formatting.None);
@@ -170,7 +180,9 @@ namespace OMNIX.Core.AiGateway.Http
             {
                 Id = id ?? "",
                 Name = normalized,
-                ArgumentsJson = string.IsNullOrWhiteSpace(argumentsJson) ? "{}" : argumentsJson
+                ArgumentsJson = string.IsNullOrWhiteSpace(argumentsJson) ? "{}"
+                    : argumentsJson.Length > MaxToolArgumentChars
+                        ? "__MALFORMED_NATIVE_TOOL_ARGUMENTS__" : argumentsJson
             };
         }
 
@@ -181,6 +193,43 @@ namespace OMNIX.Core.AiGateway.Http
             public readonly StringBuilder Arguments = new StringBuilder();
         }
 
+        private StreamingToolAccumulator AccumulatorFor(
+            Dictionary<int, StreamingToolAccumulator> accumulators, int index)
+        {
+            StreamingToolAccumulator acc;
+            if (accumulators.TryGetValue(index, out acc)) return acc;
+            if (index < 0 || accumulators.Count >= MaxStreamingToolCalls)
+                throw OmnixException.Provider(_providerDisplayName +
+                    " streamed too many tool calls; response rejected.");
+            acc = new StreamingToolAccumulator();
+            accumulators[index] = acc;
+            return acc;
+        }
+
+        // Streamed ids/names are labels, not payloads: an over-long one is
+        // dropped (name then fails the whitelist) instead of being retained.
+        private static string BoundedLabel(string value)
+        {
+            return value != null && value.Length <= 512 ? value : null;
+        }
+
+        private void AppendToolArguments(StreamingToolAccumulator acc, string fragment)
+        {
+            if (string.IsNullOrEmpty(fragment)) return;
+            if (acc.Arguments.Length + fragment.Length > MaxToolArgumentChars)
+                throw OmnixException.Provider(_providerDisplayName +
+                    " streamed over-sized tool arguments; response rejected.");
+            acc.Arguments.Append(fragment);
+        }
+
+        private void AddNativeCall(List<ProviderToolCall> nativeCalls, ProviderToolCall call)
+        {
+            if (nativeCalls.Count >= MaxStreamingToolCalls)
+                throw OmnixException.Provider(_providerDisplayName +
+                    " returned too many tool calls; response rejected.");
+            nativeCalls.Add(call);
+        }
+
         private static List<ProviderToolCall> ParseOpenAiNonStreamingToolCalls(JObject root)
         {
             var result = new List<ProviderToolCall>();
@@ -189,9 +238,13 @@ namespace OMNIX.Core.AiGateway.Http
             {
                 foreach (JObject call in calls.OfType<JObject>())
                 {
-                    string id = (string)call["id"] ?? "";
-                    string name = (string)call.SelectToken("function.name") ?? "";
-                    string args = (string)call.SelectToken("function.arguments") ?? "{}";
+                    // Same cap as streaming: a non-streaming body must not
+                    // smuggle unbounded tool calls past AddNativeCall.
+                    if (result.Count >= MaxStreamingToolCalls)
+                        throw OmnixException.Provider("Provider returned too many tool calls; response rejected.");
+                    string id = ProviderProtocol.SafeString(call["id"]) ?? "";
+                    string name = ProviderProtocol.SafeString(call.SelectToken("function.name")) ?? "";
+                    string args = ProviderProtocol.SafeString(call.SelectToken("function.arguments")) ?? "{}";
                     result.Add(DecodeProviderToolCall(id, name, args));
                 }
             }
@@ -199,7 +252,9 @@ namespace OMNIX.Core.AiGateway.Http
             {
                 var legacy = root.SelectToken("choices[0].message.function_call") as JObject;
                 if (legacy != null)
-                    result.Add(DecodeProviderToolCall("", (string)legacy["name"] ?? "", (string)legacy["arguments"] ?? "{}"));
+                    result.Add(DecodeProviderToolCall("",
+                        ProviderProtocol.SafeString(legacy["name"]) ?? "",
+                        ProviderProtocol.SafeString(legacy["arguments"]) ?? "{}"));
             }
             return result;
         }
@@ -209,9 +264,11 @@ namespace OMNIX.Core.AiGateway.Http
             var result = new List<ProviderToolCall>();
             foreach (JObject part in (root["content"] as JArray ?? new JArray()).OfType<JObject>())
             {
-                if (!string.Equals((string)part["type"], "tool_use", StringComparison.OrdinalIgnoreCase)) continue;
-                string id = (string)part["id"] ?? "";
-                string name = (string)part["name"] ?? "";
+                if (!string.Equals(ProviderProtocol.SafeString(part["type"]), "tool_use", StringComparison.OrdinalIgnoreCase)) continue;
+                if (result.Count >= MaxStreamingToolCalls)
+                    throw OmnixException.Provider("Provider returned too many tool calls; response rejected.");
+                string id = ProviderProtocol.SafeString(part["id"]) ?? "";
+                string name = ProviderProtocol.SafeString(part["name"]) ?? "";
                 string args = part["input"] != null ? part["input"].ToString(Formatting.None) : "{}";
                 result.Add(DecodeProviderToolCall(id, name, args));
             }
@@ -237,6 +294,7 @@ namespace OMNIX.Core.AiGateway.Http
         public string BuildPayload(ChatRequest request, bool stream)
         {
             request = ChatRequestBudgeter.Apply(request);
+            if (_mode == CustomApiMode.Gemini) return BuildGeminiPayload(request);
 
             var messages = new JArray();
             if (!string.IsNullOrEmpty(request.SystemPrompt))
@@ -286,10 +344,106 @@ namespace OMNIX.Core.AiGateway.Http
                                 part["type"] = "image";
                                 part["source"] = new JObject { { "type", "base64" }, { "media_type", "image/png" }, { "data", url.Substring(url.IndexOf(',') + 1) } };
                             }
-                    converted.Add(message);
+                    AddMergedAnthropic(converted, message);
                 }
+                // Anthropic requires the first message to be user; a bounded
+                // history tail can legitimately start with an assistant turn.
+                if (converted.Count == 0 ||
+                    (string)((JObject)converted[0])["role"] != "user")
+                    converted.Insert(0, new JObject
+                    {
+                        { "role", "user" },
+                        { "content", "(conversation continues)" }
+                    });
                 payload["messages"] = converted;
             }
+            return payload.ToString(Formatting.None);
+        }
+
+        // Anthropic also requires alternating roles; consecutive same-role
+        // turns (e.g. a retained failed user turn plus the new one) merge.
+        private static void AddMergedAnthropic(JArray converted, JObject message)
+        {
+            if (converted.Count > 0)
+            {
+                var last = (JObject)converted[converted.Count - 1];
+                if ((string)last["role"] == (string)message["role"])
+                {
+                    var lastParts = last["content"] as JArray;
+                    var parts = message["content"] as JArray;
+                    if (lastParts == null && parts == null)
+                    {
+                        last["content"] = ((string)last["content"] ?? "") + "\n" +
+                                          ((string)message["content"] ?? "");
+                        return;
+                    }
+                    var merged = new JArray();
+                    if (lastParts != null) foreach (var part in lastParts) merged.Add(part.DeepClone());
+                    else if (!string.IsNullOrEmpty((string)last["content"]))
+                        merged.Add(new JObject { { "type", "text" }, { "text", (string)last["content"] } });
+                    if (parts != null) foreach (var part in parts) merged.Add(part.DeepClone());
+                    else if (!string.IsNullOrEmpty((string)message["content"]))
+                        merged.Add(new JObject { { "type", "text" }, { "text", (string)message["content"] } });
+                    if (merged.Count == 0)
+                        merged.Add(new JObject { { "type", "text" }, { "text", "" } });
+                    last["content"] = merged;
+                    return;
+                }
+            }
+            converted.Add(message);
+        }
+
+        private string BuildGeminiPayload(ChatRequest request)
+        {
+            var contents = new JArray();
+            var turns = new List<ChatTurn>();
+            if (request.History != null) turns.AddRange(request.History);
+            if (request.UserTurn != null) turns.Add(request.UserTurn);
+            foreach (var turn in turns)
+            {
+                if (turn.Role == ChatRole.System) continue;
+                var parts = new JArray();
+                if (!string.IsNullOrEmpty(turn.Text))
+                    parts.Add(new JObject { { "text", turn.Text } });
+                if (turn.HasImages)
+                    foreach (var img in turn.Images.Where(i => i != null && i.PngBytes != null && i.PngBytes.Length > 0))
+                    {
+                        if (img.PngBytes.Length > MaxImageBytes)
+                            throw OmnixException.Model("Image attachment exceeds the 20 MB OMNIX safety limit.");
+                        parts.Add(new JObject { { "inlineData", new JObject
+                            { { "mimeType", "image/png" }, { "data", Convert.ToBase64String(img.PngBytes) } } } });
+                    }
+                if (parts.Count == 0) parts.Add(new JObject { { "text", "" } });
+                string role = turn.Role == ChatRole.Assistant ? "model" : "user";
+                // Gemini contents must alternate and start with user.
+                if (contents.Count > 0 &&
+                    (string)((JObject)contents[contents.Count - 1])["role"] == role)
+                {
+                    var lastParts = (JArray)((JObject)contents[contents.Count - 1])["parts"];
+                    foreach (var part in parts) lastParts.Add(part.DeepClone());
+                }
+                else
+                {
+                    contents.Add(new JObject
+                    {
+                        { "role", role },
+                        { "parts", parts }
+                    });
+                }
+            }
+            if (contents.Count == 0 ||
+                (string)((JObject)contents[0])["role"] != "user")
+                contents.Insert(0, new JObject
+                {
+                    { "role", "user" },
+                    { "parts", new JArray(new JObject { { "text", "(conversation continues)" } }) }
+                });
+            var payload = new JObject { { "contents", contents } };
+            if (!string.IsNullOrEmpty(request.SystemPrompt))
+                payload["systemInstruction"] = new JObject
+                    { { "parts", new JArray(new JObject { { "text", request.SystemPrompt } }) } };
+            if (request.UseNativeTools)
+                payload["tools"] = new JArray(ProviderProtocol.BuildGeminiToolDeclaration(ToolNames.AllWhitelisted));
             return payload.ToString(Formatting.None);
         }
 
@@ -298,14 +452,19 @@ namespace OMNIX.Core.AiGateway.Http
         {
             _configuredModel = model;
             bool stream = onDelta != null;
+            bool sawDelta = false;
+            Action<string> tracked = onDelta == null ? (Action<string>)null
+                : part => { sawDelta = true; onDelta(part); };
             try
             {
                 string body = BuildPayload(request, stream);
-                return await SendRawAsync(body, apiKey, onDelta, ct).ConfigureAwait(false);
+                return await SendRawAsync(body, apiKey, tracked, ct).ConfigureAwait(false);
             }
             catch (OmnixException ex)
             {
-                if (request != null && request.UseNativeTools && IsNativeToolSchemaRejection(ex))
+                // Never resend after partial output: the retry would splice
+                // a second answer onto the deltas already shown/billed.
+                if (!sawDelta && request != null && request.UseNativeTools && IsNativeToolSchemaRejection(ex))
                 {
                     Logger.Gateway("Provider rejected native tool schema; retrying this provider turn with OMNIX text-protocol fallback. provider=" +
                                    _providerDisplayName + "; category=native_tools_unsupported");
@@ -317,7 +476,7 @@ namespace OMNIX.Core.AiGateway.Http
                         UseNativeTools = false
                     };
                     string body = BuildPayload(fallback, stream);
-                    return await SendRawAsync(body, apiKey, onDelta, ct).ConfigureAwait(false);
+                    return await SendRawAsync(body, apiKey, tracked, ct).ConfigureAwait(false);
                 }
                 throw;
             }
@@ -337,12 +496,16 @@ namespace OMNIX.Core.AiGateway.Http
             try
             {
                 using (var client = HttpClientFactory.Create())
-                using (var req = new HttpRequestMessage(HttpMethod.Post, _baseUrl + (_anthropic ? "/messages" : "/chat/completions")))
+                using (var req = new HttpRequestMessage(HttpMethod.Post, ProviderProtocol.ChatEndpoint(_mode, _baseUrl, _configuredModel, onDelta != null)))
                 {
                     if (_anthropic)
                     {
                         req.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
                         if (!string.IsNullOrEmpty(apiKey)) req.Headers.TryAddWithoutValidation("x-api-key", apiKey);
+                    }
+                    else if (_mode == CustomApiMode.Gemini)
+                    {
+                        if (!string.IsNullOrEmpty(apiKey)) req.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
                     }
                     else if (!string.IsNullOrEmpty(apiKey))
                         req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
@@ -356,7 +519,8 @@ namespace OMNIX.Core.AiGateway.Http
                         if (!response.IsSuccessStatusCode)
                         {
                             string err = await SseLineReader.ReadErrorBodyAsync(response, ct).ConfigureAwait(false);
-                            throw HttpStatusMapper.Map((int)response.StatusCode, err, _providerDisplayName);
+                            throw HttpStatusMapper.Map((int)response.StatusCode, err, _providerDisplayName,
+                                RetryAfterSeconds(response));
                         }
 
                         var sb = new StringBuilder();
@@ -370,20 +534,28 @@ namespace OMNIX.Core.AiGateway.Http
                             (mediaType != null && mediaType.EndsWith("+json", StringComparison.OrdinalIgnoreCase));
                         if (onDelta == null || jsonResponse)
                         {
-                            string full = await ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
-                            var root = JObject.Parse(full);
-                            model = (string)root.SelectToken("model") ?? model;
+                            string full = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
+                            var root = ProviderProtocol.ParseObjectBounded(full);
+                            model = ProviderProtocol.SafeString(root.SelectToken("model")) ?? model;
                             string text;
-                            if (_anthropic)
+                            if (_mode == CustomApiMode.Gemini)
+                            {
+                                text = ProviderProtocol.ParseGeminiText(root);
+                                foreach (var call in ProviderProtocol.ParseGeminiFunctionCalls(root))
+                                    AddNativeCall(nativeCalls, DecodeProviderToolCall("", call.Key, call.Value));
+                            }
+                            else if (_anthropic)
                             {
                                 text = string.Concat((root["content"] as JArray ?? new JArray())
-                                    .Where(x => (string)x["type"] == "text")
-                                    .Select(x => (string)x["text"]));
+                                    .OfType<JObject>()
+                                    .Where(x => ProviderProtocol.SafeString(x["type"]) == "text")
+                                    .Select(x => ProviderProtocol.SafeString(x["text"]) ?? ""));
                                 nativeCalls.AddRange(ParseAnthropicNonStreamingToolCalls(root));
                             }
                             else
                             {
-                                text = (string)root.SelectToken("choices[0].message.content") ?? "";
+                                text = ProviderProtocol.ExtractOpenAiContent(
+                                    root.SelectToken("choices[0].message.content")) ?? "";
                                 nativeCalls.AddRange(ParseOpenAiNonStreamingToolCalls(root));
                             }
 
@@ -395,52 +567,57 @@ namespace OMNIX.Core.AiGateway.Http
                         else
                         {
                             var accumulators = new Dictionary<int, StreamingToolAccumulator>();
+                            var tracker = new ProviderStreamTracker();
                             using (var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
                             {
                                 foreach (string data in SseLineReader.ReadDataLines(stream, ct))
                                 {
-                                    if (data == "[DONE]") break;
                                     JObject chunk;
-                                    try { chunk = JObject.Parse(data); }
-                                    catch { continue; }
+                                    var streamEvent = tracker.Observe(data, out chunk);
+                                    if (streamEvent == ProviderStreamEvent.Error ||
+                                        streamEvent == ProviderStreamEvent.Malformed)
+                                        throw OmnixException.Provider(_providerDisplayName + ": " +
+                                            tracker.LastError + ".");
+                                    if (chunk == null) break; // [DONE]
 
-                                    model = (string)chunk.SelectToken("model") ?? model;
-                                    if ((string)chunk["type"] == "error")
-                                        throw OmnixException.Provider("Provider streaming error; response body redacted.");
+                                    model = ProviderProtocol.SafeString(chunk.SelectToken("model")) ?? model;
 
-                                    if (_anthropic)
+                                    if (_mode == CustomApiMode.Gemini)
                                     {
-                                        string type = (string)chunk["type"] ?? "";
-                                        int index = (int?)chunk["index"] ?? 0;
-                                        if (type == "content_block_start" &&
-                                            string.Equals((string)chunk.SelectToken("content_block.type"), "tool_use", StringComparison.OrdinalIgnoreCase))
+                                        string delta = ProviderProtocol.ParseGeminiText(chunk);
+                                        if (!string.IsNullOrEmpty(delta))
                                         {
-                                            StreamingToolAccumulator acc;
-                                            if (!accumulators.TryGetValue(index, out acc))
-                                            {
-                                                acc = new StreamingToolAccumulator();
-                                                accumulators[index] = acc;
-                                            }
-                                            acc.Id = (string)chunk.SelectToken("content_block.id") ?? acc.Id;
-                                            acc.Name = (string)chunk.SelectToken("content_block.name") ?? acc.Name;
+                                            if (sb.Length + delta.Length > MaxAssistantChars)
+                                                throw OmnixException.Provider(_providerDisplayName + " streamed an over-sized assistant response.");
+                                            sb.Append(delta);
+                                            onDelta(delta);
+                                        }
+                                        foreach (var call in ProviderProtocol.ParseGeminiFunctionCalls(chunk))
+                                            AddNativeCall(nativeCalls, DecodeProviderToolCall("", call.Key, call.Value));
+                                    }
+                                    else if (_anthropic)
+                                    {
+                                        string type = ProviderProtocol.SafeString(chunk["type"]) ?? "";
+                                        int index = ProviderProtocol.SafeInt(chunk["index"]) ?? 0;
+                                        if (type == "content_block_start" &&
+                                            string.Equals(ProviderProtocol.SafeString(chunk.SelectToken("content_block.type")), "tool_use", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            var acc = AccumulatorFor(accumulators, index);
+                                            acc.Id = BoundedLabel(ProviderProtocol.SafeString(chunk.SelectToken("content_block.id"))) ?? acc.Id;
+                                            acc.Name = BoundedLabel(ProviderProtocol.SafeString(chunk.SelectToken("content_block.name"))) ?? acc.Name;
                                             var input = chunk.SelectToken("content_block.input") as JObject;
                                             if (input != null && input.Count > 0 && acc.Arguments.Length == 0)
-                                                acc.Arguments.Append(input.ToString(Formatting.None));
+                                                AppendToolArguments(acc, input.ToString(Formatting.None));
                                         }
                                         else if (type == "content_block_delta" &&
-                                                 string.Equals((string)chunk.SelectToken("delta.type"), "input_json_delta", StringComparison.OrdinalIgnoreCase))
+                                                 string.Equals(ProviderProtocol.SafeString(chunk.SelectToken("delta.type")), "input_json_delta", StringComparison.OrdinalIgnoreCase))
                                         {
-                                            StreamingToolAccumulator acc;
-                                            if (!accumulators.TryGetValue(index, out acc))
-                                            {
-                                                acc = new StreamingToolAccumulator();
-                                                accumulators[index] = acc;
-                                            }
-                                            string partial = (string)chunk.SelectToken("delta.partial_json");
-                                            if (!string.IsNullOrEmpty(partial)) acc.Arguments.Append(partial);
+                                            var acc = AccumulatorFor(accumulators, index);
+                                            string partial = ProviderProtocol.SafeString(chunk.SelectToken("delta.partial_json"));
+                                            AppendToolArguments(acc, partial);
                                         }
 
-                                        string delta = (string)chunk.SelectToken("delta.text");
+                                        string delta = ProviderProtocol.SafeString(chunk.SelectToken("delta.text"));
                                         if (!string.IsNullOrEmpty(delta))
                                         {
                                             if (sb.Length + delta.Length > MaxAssistantChars)
@@ -456,19 +633,14 @@ namespace OMNIX.Core.AiGateway.Http
                                         {
                                             foreach (JObject toolDelta in toolDeltas.OfType<JObject>())
                                             {
-                                                int index = (int?)toolDelta["index"] ?? 0;
-                                                StreamingToolAccumulator acc;
-                                                if (!accumulators.TryGetValue(index, out acc))
-                                                {
-                                                    acc = new StreamingToolAccumulator();
-                                                    accumulators[index] = acc;
-                                                }
-                                                string id = (string)toolDelta["id"];
-                                                string name = (string)toolDelta.SelectToken("function.name");
-                                                string args = (string)toolDelta.SelectToken("function.arguments");
+                                                int index = ProviderProtocol.SafeInt(toolDelta["index"]) ?? 0;
+                                                var acc = AccumulatorFor(accumulators, index);
+                                                string id = BoundedLabel(ProviderProtocol.SafeString(toolDelta["id"]));
+                                                string name = BoundedLabel(ProviderProtocol.SafeString(toolDelta.SelectToken("function.name")));
+                                                string args = ProviderProtocol.SafeString(toolDelta.SelectToken("function.arguments"));
                                                 if (!string.IsNullOrEmpty(id)) acc.Id = id;
                                                 if (!string.IsNullOrEmpty(name)) acc.Name = name;
-                                                if (!string.IsNullOrEmpty(args)) acc.Arguments.Append(args);
+                                                AppendToolArguments(acc, args);
                                             }
                                         }
                                         else
@@ -476,20 +648,16 @@ namespace OMNIX.Core.AiGateway.Http
                                             var legacy = chunk.SelectToken("choices[0].delta.function_call") as JObject;
                                             if (legacy != null)
                                             {
-                                                StreamingToolAccumulator acc;
-                                                if (!accumulators.TryGetValue(0, out acc))
-                                                {
-                                                    acc = new StreamingToolAccumulator();
-                                                    accumulators[0] = acc;
-                                                }
-                                                string name = (string)legacy["name"];
-                                                string args = (string)legacy["arguments"];
+                                                var acc = AccumulatorFor(accumulators, 0);
+                                                string name = BoundedLabel(ProviderProtocol.SafeString(legacy["name"]));
+                                                string args = ProviderProtocol.SafeString(legacy["arguments"]);
                                                 if (!string.IsNullOrEmpty(name)) acc.Name = name;
-                                                if (!string.IsNullOrEmpty(args)) acc.Arguments.Append(args);
+                                                AppendToolArguments(acc, args);
                                             }
                                         }
 
-                                        string delta = (string)chunk.SelectToken("choices[0].delta.content");
+                                        string delta = ProviderProtocol.ExtractOpenAiContent(
+                                            chunk.SelectToken("choices[0].delta.content"));
                                         if (!string.IsNullOrEmpty(delta))
                                         {
                                             if (sb.Length + delta.Length > MaxAssistantChars)
@@ -500,6 +668,10 @@ namespace OMNIX.Core.AiGateway.Http
                                     }
                                 }
                             }
+                            if (!tracker.IsComplete)
+                                throw OmnixException.Provider(_providerDisplayName +
+                                    " stream ended before completion (truncated response). " +
+                                    tracker.IncompleteText(false));
                             nativeCalls.AddRange(MaterializeStreamingCalls(accumulators));
                         }
 
@@ -521,6 +693,10 @@ namespace OMNIX.Core.AiGateway.Http
             }
             catch (OperationCanceledException)
             {
+                // HttpClient.Timeout surfaces as cancellation with the
+                // caller's token untouched; that is a timeout, not a cancel.
+                if (!ct.IsCancellationRequested)
+                    throw OmnixException.Timeout(_providerDisplayName + " request timed out.");
                 throw;
             }
             catch (HttpRequestException ex)
@@ -542,6 +718,7 @@ namespace OMNIX.Core.AiGateway.Http
             try
             {
                 var list = new List<string>();
+                var seenModels = new HashSet<string>(StringComparer.Ordinal);
                 var cursors = new HashSet<string>(StringComparer.Ordinal);
                 string cursor = null;
                 using (var client = HttpClientFactory.Create(TimeSpan.FromSeconds(20)))
@@ -558,6 +735,10 @@ namespace OMNIX.Core.AiGateway.Http
                             req.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
                             if (!string.IsNullOrEmpty(apiKey)) req.Headers.TryAddWithoutValidation("x-api-key", apiKey);
                         }
+                        else if (_mode == CustomApiMode.Gemini)
+                        {
+                            if (!string.IsNullOrEmpty(apiKey)) req.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
+                        }
                         else if (!string.IsNullOrEmpty(apiKey))
                             req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
                         if (_extraHeaders != null)
@@ -567,14 +748,28 @@ namespace OMNIX.Core.AiGateway.Http
                             if (!response.IsSuccessStatusCode)
                             {
                                 string err = await SseLineReader.ReadErrorBodyAsync(response, ct).ConfigureAwait(false);
-                                throw HttpStatusMapper.Map((int)response.StatusCode, err, _providerDisplayName);
+                                throw HttpStatusMapper.Map((int)response.StatusCode, err, _providerDisplayName,
+                                    RetryAfterSeconds(response));
                             }
-                            string json = await ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
-                            var root = JObject.Parse(json);
-                            foreach (var m in root["data"] ?? new JArray())
+                            string json = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
+                            var root = ProviderProtocol.ParseObjectBounded(json);
+                            if (_mode == CustomApiMode.Gemini)
                             {
-                                string id = (string)m["id"];
-                                if (!string.IsNullOrWhiteSpace(id) && !list.Contains(id)) list.Add(id);
+                                foreach (string id in ProviderProtocol.ParseGeminiModels(root))
+                                {
+                                    if (list.Count >= MaxModelCount) break;
+                                    if (seenModels.Add(id)) list.Add(id);
+                                }
+                                return list;
+                            }
+                            var dataArray = root["data"] as JArray;
+                            if (dataArray != null)
+                            foreach (var m in dataArray.OfType<JObject>())
+                            {
+                                string id = ProviderProtocol.SafeString(m["id"]);
+                                if (!string.IsNullOrWhiteSpace(id) &&
+                                    id.Length <= ProviderProtocol.MaxModelIdChars && seenModels.Add(id))
+                                    list.Add(id);
                                 if (list.Count >= MaxModelCount) return list;
                             }
                             if (_pagedCatalog)
@@ -584,8 +779,9 @@ namespace OMNIX.Core.AiGateway.Http
                                 if (data.Count < 100) return list;
                                 continue;
                             }
-                            if (!_anthropic || (bool?)root["has_more"] != true) return list;
-                            cursor = (string)root["last_id"];
+                            if (!_anthropic || ProviderProtocol.SafeBool(root["has_more"]) != true) return list;
+                            cursor = ProviderProtocol.SafeString(root["last_id"]);
+                            if (cursor != null && cursor.Length > 512) cursor = null;
                             if (string.IsNullOrEmpty(cursor) || !cursors.Add(cursor))
                                 throw OmnixException.Provider("Model catalog returned an invalid pagination cursor. Enter a model ID manually.");
                         }
@@ -593,31 +789,35 @@ namespace OMNIX.Core.AiGateway.Http
                 }
                 return list;
             }
-            catch (OperationCanceledException) { throw; }
+            catch (OperationCanceledException)
+            {
+                if (!ct.IsCancellationRequested)
+                    throw OmnixException.Timeout(_providerDisplayName + " model discovery timed out.");
+                throw;
+            }
             catch (OmnixException) { throw; }
             catch (HttpRequestException) { throw OmnixException.Network(_providerDisplayName + " model discovery could not reach the endpoint."); }
             catch (Exception) { throw OmnixException.Provider(_providerDisplayName + " returned an invalid model catalog. Enter a model ID manually."); }
         }
 
-        private static async Task<string> ReadBodyBoundedAsync(HttpContent content, int maxBytes, CancellationToken ct)
+        /// <summary>Retry-After as whole seconds (delta or HTTP-date), capped; null when absent/invalid.</summary>
+        internal static int? RetryAfterSeconds(System.Net.Http.HttpResponseMessage response)
         {
-            if (content == null) return string.Empty;
-            using (var stream = await content.ReadAsStreamAsync().ConfigureAwait(false))
-            using (var ms = new MemoryStream())
+            try
             {
-                var buffer = new byte[8192];
-                while (true)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    int remaining = maxBytes + 1 - (int)ms.Length;
-                    if (remaining <= 0) throw new InvalidDataException("HTTP response body exceeded OMNIX safety limit.");
-                    int read = await stream.ReadAsync(buffer, 0, Math.Min(buffer.Length, remaining), ct).ConfigureAwait(false);
-                    if (read <= 0) break;
-                    ms.Write(buffer, 0, read);
-                    if (ms.Length > maxBytes) throw new InvalidDataException("HTTP response body exceeded OMNIX safety limit.");
-                }
-                return Encoding.UTF8.GetString(ms.ToArray());
+                var retryAfter = response.Headers.RetryAfter;
+                if (retryAfter == null) return null;
+                double seconds;
+                if (retryAfter.Delta.HasValue) seconds = retryAfter.Delta.Value.TotalSeconds;
+                else if (retryAfter.Date.HasValue)
+                    seconds = (retryAfter.Date.Value - DateTimeOffset.UtcNow).TotalSeconds;
+                else return null;
+                if (seconds < 0) seconds = 0;
+                if (seconds > 3600) seconds = 3600;
+                return (int)Math.Ceiling(seconds);
             }
+            catch { return null; }
         }
+
     }
 }

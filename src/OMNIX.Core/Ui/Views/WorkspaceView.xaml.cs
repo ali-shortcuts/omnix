@@ -17,6 +17,11 @@ namespace OMNIX.Core.Ui
 
         public WorkspaceView(WorkspaceController controller)
         {
+            // Null controller is supported: the compiled-WPF startup harness
+            // (build/workspace-startup-acceptance.ps1) constructs the view
+            // without a controller to prove BAML/navigation/theme behaviour,
+            // and Chat/Settings Initialize(null) tolerate it. Real Office
+            // hosts always pass their WorkspaceController.
             InitializeComponent();
             _controller = controller;
             ChatPage.Initialize(controller);
@@ -27,6 +32,7 @@ namespace OMNIX.Core.Ui
 
         public ChatView Chat { get { return ChatPage; } }
         public SettingsView Settings { get { return SettingsPage; } }
+        public AboutView About { get { return AboutPage; } }
 
         private void OpenWorkspaceMenu(object sender, RoutedEventArgs e)
         {
@@ -47,7 +53,7 @@ namespace OMNIX.Core.Ui
 
         public void OnPaneClosing()
         {
-            ChatPage.CancelPending();
+            if (ChatPage != null) ChatPage.CancelPending();
         }
 
         private int _referenceOffset;
@@ -76,10 +82,11 @@ namespace OMNIX.Core.Ui
             ReferenceQuery.ToolTip = persian ? "جستجوی نام تابع یا موضوع" : "Search function name or topic";
             ReferencePreviousButton.Content = persian ? "قبلی" : "Previous";
             ReferenceNextButton.Content = persian ? "بعدی" : "Next";
-            TabLearn.Content = persian ? "راهنما" : "Learn";
+            // Tab label stays on the selected UI language (DynamicResource
+            // S.Tab.Learn); only the reference content follows this picker.
 
             ReferenceText.Text = Reference.OfficeReference.Search(
-                host != null ? host.Content.ToString() : "Excel",
+                host != null && host.Content != null ? host.Content.ToString() : "Excel",
                 ReferenceQuery.Text,
                 _referenceOffset,
                 language);

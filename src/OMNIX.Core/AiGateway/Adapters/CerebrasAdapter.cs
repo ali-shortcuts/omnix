@@ -23,13 +23,13 @@ namespace OMNIX.Core.AiGateway.Adapters
             Info = new ProviderInfo
             {
                 Id = "cerebras",
-                DisplayName = "Cerebras — free trial available",
+                DisplayName = "Cerebras",
                 Kind = ProviderKind.Cloud,
                 Vision = VisionSupport.No,
                 DefaultModel = "gpt-oss-120b",
                 RequiresApiKey = true,
                 AccessProfile = ProviderAccessProfile.AccountDependent,
-                AccessNotes = "Cerebras currently advertises free trial credits for new accounts; continued API usage and limits depend on the account/plan.",
+                AccessNotes = "One-time $5 trial credit (30 days) after adding a verified payment method; no permanent free tier. See ProviderRegistry for dated evidence.",
                 Notes = "Very fast OpenAI-compatible inference. Current OMNIX integration is text-only."
             };
         }
@@ -56,7 +56,7 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public Task<ChatResponse> SendAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
         {
-            if (request.HasImages)
+            if (request != null && request.HasImages)
                 throw Errors.OmnixException.Model(
                     "Cerebras is configured as text-only in this OMNIX build. Use a Vision-capable provider for image analysis.");
 
@@ -81,6 +81,8 @@ namespace OMNIX.Core.AiGateway.Adapters
             }
         }
 
+        // SendAsync rejects images unconditionally in this build, so the
+        // gateway must never be told vision works (override/table included).
         public bool SupportsVisionNow() { return false; }
     }
 }

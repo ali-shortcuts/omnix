@@ -20,7 +20,7 @@ namespace OMNIX.Core.Context
     /// it afterward can allocate millions of cells and freeze Office, so all bulk reads first resize
     /// to the configured context budget.
     /// </summary>
-    public sealed class ExcelHostAdapter : IHostAdapter, IRequestScopeIdentityHost, IIndexedHostAdapter, IVisibleOfficeExecutionHost, IOfficeCapabilityHost, IOfficeAccessHost, Agent.IPlanVerificationHost, Agent.IPlanTargetInspectionHost
+    public sealed class ExcelHostAdapter : IHostAdapter, IChangeReverter, IRequestScopeIdentityHost, IIndexedHostAdapter, IVisibleOfficeExecutionHost, IOfficeCapabilityHost, IOfficeAccessHost, Agent.IPlanVerificationHost, Agent.IPlanTargetInspectionHost, IStructuralLayoutHost
     {
         private const int DisplayMaxColumns = 8;
         private const int FormulaCellCap = 60;
@@ -49,7 +49,9 @@ namespace OMNIX.Core.Context
                 throw new InvalidOperationException("An editable workbook with unprotected structure is required for new sheets.");
             foreach(object item in book.Sheets)
             {
-                string existing=item is Excel.Worksheet?((Excel.Worksheet)item).Name:((Excel.Chart)item).Name;
+                var wsItem=item as Excel.Worksheet; var chartItem=item as Excel.Chart;
+                string existing=wsItem!=null?wsItem.Name:(chartItem!=null?chartItem.Name:null);
+                if(existing==null) continue;
                 if(string.Equals(existing,name,StringComparison.OrdinalIgnoreCase)) return true;
             }
             return false;
@@ -96,14 +98,14 @@ namespace OMNIX.Core.Context
                     string sheetName = nested != null && nested["sheet"] != null ? nested["sheet"].ToString() : "";
                     string address = nested != null && nested["address"] != null ? nested["address"].ToString() : "";
                     ActivateCapabilityRibbonTab(capability);
-                    var capabilityWorkbook = _app.ActiveWorkbook;
+                    Excel.Workbook capabilityWorkbook=null; try{capabilityWorkbook=_app.ActiveWorkbook;}catch{}
                     if (capabilityWorkbook != null && !string.IsNullOrWhiteSpace(sheetName))
                     {
                         var ws = capabilityWorkbook.Worksheets[sheetName] as Excel.Worksheet;
                         if (ws != null)
                         {
                             ws.Activate();
-                            if (!string.IsNullOrWhiteSpace(address)) ShowRange(ws.Range[address]);
+                            if (HostGuards.IsUnqualifiedRangeAddress(address)) ShowRange(ws.Range[address]);
                         }
                     }
                 }
@@ -137,12 +139,12 @@ namespace OMNIX.Core.Context
                         ? _app.ActiveSheet as Excel.Worksheet
                         : wb.Worksheets[sheetName] as Excel.Worksheet;
                     string address = args.Get("address", args.Get("range", ""));
-                    if (ws != null && !string.IsNullOrWhiteSpace(address))
+                    if (ws != null && HostGuards.IsUnqualifiedRangeAddress(address))
                         ShowRange(ws.Range[address]);
                     return;
                 }
 
-                if (toolName == ToolNames.CreateDataTable && stage == OfficeExecutionStage.Verify)
+                if (toolName == ToolNames.CreateDataTable && stage != OfficeExecutionStage.Inspect)
                 {
                     string sheetName = args.Get("sheet", "");
                     if (string.IsNullOrWhiteSpace(sheetName)) return;
@@ -327,6 +329,7 @@ namespace OMNIX.Core.Context
         {
             var wb = _app.ActiveWorkbook;
             if (wb == null) throw new InvalidOperationException("No workbook is open.");
+            offset = Math.Max(0, offset);
             int total = wb.Worksheets.Count;
             var sb = new StringBuilder();
             int workbookNames = 0;
@@ -458,7 +461,7 @@ namespace OMNIX.Core.Context
                         }
                     }
                 }
-                if (chart == null)
+                if (chart == null && string.IsNullOrEmpty(chartName))
                 {
                     try { chart = _app.ActiveChart; } catch { }
                 }
@@ -509,8 +512,15 @@ namespace OMNIX.Core.Context
                     captureRange, CaptureCellCap, 80,
                     out totalRows, out totalCols, out shownRows, out shownCols, out areaCount);
 
-                return TempImageCapture.FromExporter(path =>
+                // CopyPicture writes to the user's clipboard: snapshot and
+                // restore it, or skip capture (structural fallback) when
+                // restoration cannot be guaranteed. Chart.Export above
+                // never touches the clipboard.
+                byte[] captured = null;
+                bool ran = ClipboardGuard.TryCapturePreservingClipboard(() =>
                 {
+                    captured = TempImageCapture.FromExporter(path =>
+                    {
                     captureRange.CopyPicture(Excel.XlPictureAppearance.xlScreen, Excel.XlCopyPictureFormat.xlPicture);
                     var wb = _app.ActiveWorkbook;
                     var originalSheet = _app.ActiveSheet;
@@ -544,7 +554,12 @@ namespace OMNIX.Core.Context
                             finally { _app.DisplayAlerts = alerts; _app.EnableEvents = events; }
                         }
                     }
-                });
+                    // End copy mode (marching ants) before the guard
+                    // restores the user's clipboard contents.
+                    try { _app.CutCopyMode = (Excel.XlCutCopyMode)0; } catch { }
+                    });
+                }, "Excel");
+                return ran ? captured : null;
             }
             catch (Exception ex)
             {
@@ -553,8 +568,202 @@ namespace OMNIX.Core.Context
             }
         }
 
+        /// <summary>Real Excel layout metrics for the structural check:
+        /// column widths/wrap/hidden, row heights/hidden, merged title
+        /// width, print-area span vs content, chart series. Bounded
+        /// (24 cols x 60 rows); only lengths/counts leave the adapter.</summary>
+        public VisualLoop.StructuralLayout ReadStructuralLayout()
+        {
+            var layout = new VisualLoop.StructuralLayout();
+            try
+            {
+                var sheet = _app.ActiveSheet as Excel.Worksheet;
+                if (sheet == null) return layout;
+                Excel.Range range = null;
+                try { range = FirstArea(_app.Selection as Excel.Range); } catch { }
+                Excel.Range used = null;
+                try { used = sheet.UsedRange; } catch { }
+                if (used != null)
+                    layout.ContentColumnCount = Math.Max(0, used.Columns.Count);
+                // A single-cell selection says nothing about the table;
+                // measure the used range (bounded) instead.
+                if (range == null || (range.Columns.Count < 2 && range.Rows.Count < 2))
+                    range = used;
+                if (range == null) return layout;
+
+                int totalRows, totalCols, shownRows, shownCols, areaCount;
+                var bounded = CreateBoundedReadRange(range, 24 * 60, 24,
+                    out totalRows, out totalCols, out shownRows, out shownCols, out areaCount);
+                int firstCol = bounded.Column;
+                int firstRow = bounded.Row;
+
+                for (int c = 0; c < shownCols; c++)
+                {
+                    var column = new VisualLoop.LayoutColumn();
+                    try
+                    {
+                        var whole = (Excel.Range)sheet.Columns[firstCol + c];
+                        column.WidthChars = Convert.ToDouble(whole.ColumnWidth);
+                        object hiddenCol = whole.Hidden; if (hiddenCol is bool && (bool)hiddenCol) layout.HiddenColumnCount++;
+                    }
+                    catch { }
+                    try
+                    {
+                        object wrap = ((Excel.Range)bounded.Cells[1, c + 1]).WrapText;
+                        column.WrapText = wrap is bool && (bool)wrap;
+                    }
+                    catch { }
+                    layout.Columns.Add(column);
+                }
+                try
+                {
+                    object values = bounded.Value2;
+                    var matrix = values as object[,];
+                    if (matrix != null)
+                    {
+                        int rows = Math.Min(shownRows, matrix.GetLength(0));
+                        int cols = Math.Min(shownCols, matrix.GetLength(1));
+                        for (int r = 0; r < rows; r++)
+                            for (int c = 0; c < cols; c++)
+                            {
+                                object cell = matrix[r + 1, c + 1];
+                                if (cell == null) continue;
+                                int len = (Convert.ToString(cell,
+                                    System.Globalization.CultureInfo.InvariantCulture) ?? "").Length;
+                                if (len > layout.Columns[c].LongestContentChars)
+                                    layout.Columns[c].LongestContentChars = len;
+                                if (len > layout.LongestLineChars)
+                                    layout.LongestLineChars = len;
+                            }
+                    }
+                    else if (values != null && layout.Columns.Count > 0)
+                    {
+                        layout.Columns[0].LongestContentChars =
+                            (Convert.ToString(values,
+                                System.Globalization.CultureInfo.InvariantCulture) ?? "").Length;
+                    }
+                }
+                catch { }
+
+                for (int r = 0; r < Math.Min(shownRows, 30); r++)
+                {
+                    try
+                    {
+                        var whole = (Excel.Range)sheet.Rows[firstRow + r];
+                        object hiddenRow = whole.Hidden; if (hiddenRow is bool && (bool)hiddenRow) layout.HiddenRowCount++;
+                        else layout.RowHeightsPt.Add(Convert.ToDouble(whole.RowHeight));
+                    }
+                    catch { }
+                }
+
+                // Merged title (A1 across the table): text length vs the
+                // summed widths it has to fit in.
+                try
+                {
+                    var titleCell = (Excel.Range)sheet.Cells[1, 1];
+                    if (Convert.ToBoolean(titleCell.MergeCells))
+                    {
+                        var merge = titleCell.MergeArea;
+                        layout.TitleChars = (Convert.ToString(titleCell.Value2) ?? "").Length;
+                        double width = 0;
+                        for (int c = 0; c < Math.Min(merge.Columns.Count, 24); c++)
+                            width += Convert.ToDouble(
+                                ((Excel.Range)sheet.Columns[merge.Column + c]).ColumnWidth);
+                        layout.TitleMergedWidthChars = width;
+                    }
+                }
+                catch { }
+
+                try
+                {
+                    layout.PrintAreaColumnCount =
+                        VisualLoop.PrintAreaColumnCount(sheet.PageSetup.PrintArea);
+                }
+                catch { }
+
+                try
+                {
+                    var charts = (Excel.ChartObjects)sheet.ChartObjects();
+                    if (charts.Count > 0)
+                    {
+                        layout.HasChart = true;
+                        layout.ChartSeriesCount =
+                            ((Excel.SeriesCollection)((Excel.ChartObject)charts.Item(1)).Chart.SeriesCollection()).Count;
+                    }
+                }
+                catch { }
+            }
+            catch (Exception ex)
+            {
+                Logging.Logger.Error("startup-debug",
+                    "ExcelHostAdapter.ReadStructuralLayout failed", ex);
+            }
+            return layout;
+        }
+
         public string ListCapabilities(string query, int offset) { return OfficeCapabilityRegistry.Search(HostType.Excel, query, offset); }
-        public WritePreview PrepareCapability(string argumentsJson) { return ExcelCapabilityEngine.Prepare(_app, argumentsJson); }
+        public WritePreview PrepareCapability(string argumentsJson)
+        {
+            var preview = ExcelCapabilityEngine.Prepare(_app, argumentsJson);
+            // General citations + journal snapshot for capability writes that
+            // name a sheet/range: exact target chip, and a before-snapshot so
+            // Reject can restore that range (values/formulas/styles).
+            try
+            {
+                var derived = WriteTargeting.Derive("Excel", ToolNames.ExecuteOfficeCapability, argumentsJson);
+                if (derived.Citations.Count > 0) preview.Citations = derived.Citations;
+                preview.TargetLabel = derived.Label;
+                var root = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(argumentsJson ?? "{}");
+                var args = root["args"] as JObject ?? root;
+                string address = (string)args["address"] ?? (string)args["range"];
+                string sheetName = (string)args["sheet"];
+                var wb = _app.ActiveWorkbook;
+                if (wb != null && !string.IsNullOrEmpty(address))
+                {
+                    var ws = string.IsNullOrWhiteSpace(sheetName)
+                        ? _app.ActiveSheet as Excel.Worksheet
+                        : wb.Worksheets[sheetName] as Excel.Worksheet;
+                    if (ws != null && HostGuards.IsUnqualifiedRangeAddress(address))
+                    {
+                        var snapshotRange = ws.Range[address];
+                        if (snapshotRange.Areas.Count == 1 &&
+                            Convert.ToInt64(snapshotRange.Cells.CountLarge) <= 10000)
+                            preview.JournalSnapshot = ExcelChangeSnapshot.Capture(snapshotRange, ws.Name);
+                        if (preview.Citations == null || preview.Citations.Count == 0)
+                            preview.Citations = new List<Agent.Database.CellCitation>
+                            {
+                                new Agent.Database.CellCitation
+                                {
+                                    Sheet = ws.Name, Address = address,
+                                    Label = (string)root["capability"],
+                                    Kind = Agent.Database.CitationKind.GeneralTarget
+                                }
+                            };
+                        preview.TargetLabel = Agent.Database.CellCitation.FormatSheetRange(ws.Name, address, false);
+                    }
+                }
+                else if (wb != null && (string)root["capability"] == "worksheet.add")
+                {
+                    string name = (string)args["name"];
+                    if (!string.IsNullOrWhiteSpace(name))
+                        preview.JournalSnapshot = new JournalSnapshot
+                        {
+                            Kind = JournalRevertKind.ExcelNewSheets,
+                            Sheets = new List<string> { name.Trim() }
+                        };
+                }
+            }
+            catch { /* targeting/snapshot is best-effort; preview still valid */ }
+            return preview;
+        }
+
+        /// <summary>Undo journal revert for Excel: restore a captured range,
+        /// or delete sheets the change created. Fails honestly when the
+        /// sheet/range no longer exists.</summary>
+        public bool TryRevertChange(JournalEntry entry, out string error)
+        {
+            return ExcelChangeSnapshot.TryRevert(_app, entry, out error);
+        }
         public void ApplyCapability(string argumentsJson) { ExcelCapabilityEngine.Apply(_app, argumentsJson); }
 
         public WritePreview PrepareWrite(string toolName, string argumentsJson)
@@ -832,7 +1041,20 @@ namespace OMNIX.Core.Context
                 Title = "Excel — " + ws.Name + " — " + toolName,
                 Before = before,
                 After = after,
-                ArgumentsJson = argumentsJson
+                ArgumentsJson = argumentsJson,
+                TargetLabel = Agent.Database.CellCitation.FormatSheetRange(
+                    ws.Name, target.Address[false, false], false),
+                Citations = new List<Agent.Database.CellCitation>
+                {
+                    new Agent.Database.CellCitation
+                    {
+                        Sheet = ws.Name,
+                        Address = target.Address[false, false],
+                        Label = toolName,
+                        Kind = Agent.Database.CitationKind.GeneralTarget
+                    }
+                },
+                JournalSnapshot = ExcelChangeSnapshot.Capture(target, ws.Name)
             };
         }
 
@@ -889,6 +1111,10 @@ namespace OMNIX.Core.Context
             if (address.Length > MaxAddressChars)
                 throw new OmnixException(ErrorCode.CORE_ERROR, "Target address is too long.",
                     "Excel write address exceeded " + MaxAddressChars + " characters.", "Use a bounded A1-style range on the active sheet.");
+            if (!HostGuards.IsUnqualifiedRangeAddress(address))
+                throw new OmnixException(ErrorCode.CORE_ERROR, "Target address must be unqualified A1-style.",
+                    "Excel write address='" + address + "'.",
+                    "Use an address like A1 or A1:C5 on the named sheet; sheet/workbook qualifiers and defined names are not accepted.");
             return address;
         }
 
@@ -969,6 +1195,12 @@ namespace OMNIX.Core.Context
                 if (string.IsNullOrWhiteSpace(formula) || !formula.TrimStart().StartsWith("=", StringComparison.Ordinal))
                     throw new OmnixException(ErrorCode.CORE_ERROR,
                         "Formula must begin with '='.", toolName, "Provide a valid Excel formula such as =SUM(A1:A10).");
+                try { OMNIX.Core.Security.OfficeWriteSafety.ValidateExcelFormula(formula); }
+                catch (ArgumentException ex)
+                {
+                    throw new OmnixException(ErrorCode.CORE_ERROR, ex.Message, toolName,
+                        "Use only sheets/cells in the active workbook; use hyperlink.add for a link.");
+                }
                 if (formula.Length > ExcelFormulaLengthLimit)
                     throw new OmnixException(ErrorCode.CORE_ERROR,
                         "Formula is too long for a bounded AI write.",
@@ -1163,6 +1395,230 @@ namespace OMNIX.Core.Context
         {
             try { return Convert.ToInt64(target.Cells.CountLarge); }
             catch { return Convert.ToInt64(target.Cells.Count); }
+        }
+    }
+
+    /// <summary>
+    /// Undo-journal snapshot capture/restore for Excel ranges. Captures cell
+    /// values/formulas plus the style subset OMNIX writes can change (number
+    /// format, font name/size/bold/italic/color, fill). Borders, merges,
+    /// validation, conditional formatting, notes and objects are not
+    /// captured — a revert restores exactly the stored subset. Ranges over
+    /// the journal cell cap are marked truncated and offer no revert.
+    /// </summary>
+    internal static class ExcelChangeSnapshot
+    {
+        public static JournalSnapshot Capture(Excel.Range target, string sheetName)
+        {
+            var snapshot = new JournalSnapshot
+            {
+                Kind = JournalRevertKind.ExcelRange,
+                Sheet = sheetName,
+                Address = target.Address[false, false],
+                Cells = new List<JournalCellSnapshot>()
+            };
+            long count;
+            try { count = Convert.ToInt64(target.Cells.CountLarge); }
+            catch { count = Convert.ToInt64(target.Cells.Count); }
+            if (count > ChangeJournalStore.MaxSnapshotCells)
+            {
+                snapshot.Truncated = true;
+                return snapshot;
+            }
+            foreach (Excel.Range cell in target.Cells)
+            {
+                var item = new JournalCellSnapshot
+                {
+                    Row = cell.Row,
+                    Col = cell.Column,
+                    Bold = -1,
+                    Italic = -1
+                };
+                try
+                {
+                    if (Convert.ToBoolean(cell.HasFormula))
+                    {
+                        item.Kind = "formula";
+                        item.Value = Convert.ToString(cell.Formula);
+                    }
+                    else
+                    {
+                        object value = cell.Value2;
+                        if (value == null) { item.Kind = "empty"; }
+                        else if (value is bool)
+                        {
+                            item.Kind = "bool";
+                            item.Value = ((bool)value) ? "true" : "false";
+                        }
+                        else if (value is double || value is int || value is long ||
+                                 value is float || value is decimal)
+                        {
+                            item.Kind = "number";
+                            item.Value = Convert.ToDouble(value,
+                                System.Globalization.CultureInfo.InvariantCulture)
+                                .ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+                        }
+                        else if (value is DateTime)
+                        {
+                            item.Kind = "number";
+                            item.Value = ((DateTime)value).ToOADate().ToString("R",
+                                System.Globalization.CultureInfo.InvariantCulture);
+                        }
+                        else if (value is string)
+                        {
+                            item.Kind = "text";
+                            item.Value = (string)value;
+                        }
+                        else { item.Kind = "error"; item.Value = Convert.ToString(value); }
+                    }
+                }
+                catch { item.Kind = "error"; }
+                try { item.NumberFormat = Convert.ToString(cell.NumberFormat); } catch { }
+                try { item.FontName = Convert.ToString(cell.Font.Name); } catch { }
+                try { item.FontSize = Convert.ToDouble(cell.Font.Size); } catch { }
+                try { item.Bold = Convert.ToBoolean(cell.Font.Bold) ? 1 : 0; } catch { }
+                try { item.Italic = Convert.ToBoolean(cell.Font.Italic) ? 1 : 0; } catch { }
+                try { item.FontColorOle = Convert.ToString(cell.Font.Color); } catch { }
+                try
+                {
+                    if ((Excel.XlPattern)cell.Interior.Pattern != Excel.XlPattern.xlPatternNone)
+                        item.FillColorOle = Convert.ToString(cell.Interior.Color);
+                }
+                catch { }
+                snapshot.Cells.Add(item);
+            }
+            return snapshot;
+        }
+
+        public static bool TryRevert(Excel.Application app, JournalEntry entry, out string error)
+        {
+            error = null;
+            var snapshot = entry != null ? entry.Snapshot : null;
+            if (snapshot == null || snapshot.Truncated ||
+                snapshot.Kind == JournalRevertKind.None)
+            {
+                error = "No before-snapshot exists for this change.";
+                return false;
+            }
+            try
+            {
+                var wb = app.ActiveWorkbook;
+                if (wb == null) { error = "No workbook is active."; return false; }
+                if (snapshot.Kind == JournalRevertKind.ExcelNewSheets)
+                    return DeleteSheets(app, wb, snapshot.Sheets, out error);
+                if (snapshot.Kind != JournalRevertKind.ExcelRange)
+                {
+                    error = "This change cannot be reverted from Excel.";
+                    return false;
+                }
+                Excel.Worksheet ws = null;
+                foreach (Excel.Worksheet sheet in wb.Worksheets)
+                    if (string.Equals(sheet.Name, snapshot.Sheet, StringComparison.OrdinalIgnoreCase))
+                        ws = sheet;
+                if (ws == null)
+                {
+                    error = "Sheet \"" + snapshot.Sheet + "\" no longer exists.";
+                    return false;
+                }
+                foreach (var item in snapshot.Cells ?? new List<JournalCellSnapshot>())
+                    RestoreCell((Excel.Range)ws.Cells[item.Row, item.Col], item);
+                try { ws.Activate(); ws.Range[snapshot.Address].Select(); } catch { }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        private static bool DeleteSheets(Excel.Application app, Excel.Workbook wb,
+            List<string> names, out string error)
+        {
+            error = null;
+            var targets = new List<Excel.Worksheet>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string name in names ?? new List<string>())
+            {
+                if (name == null || !seen.Add(name)) continue;
+                foreach (Excel.Worksheet sheet in wb.Worksheets)
+                    if (string.Equals(sheet.Name, name, StringComparison.OrdinalIgnoreCase))
+                        targets.Add(sheet);
+            }
+            if (targets.Count == 0)
+            {
+                error = "The created sheet(s) no longer exist.";
+                return false;
+            }
+            if (wb.Sheets.Count - targets.Count < 1)
+            {
+                error = "Excel requires at least one sheet; delete manually after adding another sheet.";
+                return false;
+            }
+            bool alerts = app.DisplayAlerts;
+            try
+            {
+                app.DisplayAlerts = false;
+                foreach (var sheet in targets) sheet.Delete();
+                return true;
+            }
+            finally { try { app.DisplayAlerts = alerts; } catch { } }
+        }
+
+        private static void RestoreCell(Excel.Range cell, JournalCellSnapshot item)
+        {
+            switch (item.Kind)
+            {
+                case "formula":
+                    // A tampered journal must not smuggle external/DDE formulas
+                    // back in; pre-existing external formulas fail honestly.
+                    OMNIX.Core.Security.OfficeWriteSafety.ValidateExcelFormula(item.Value ?? "");
+                    cell.Formula = item.Value;
+                    break;
+                case "text":
+                    cell.NumberFormat = "@";
+                    cell.Value2 = item.Value ?? "";
+                    break;
+                case "number":
+                    double number;
+                    if (double.TryParse(item.Value,
+                            System.Globalization.NumberStyles.Float,
+                            System.Globalization.CultureInfo.InvariantCulture, out number))
+                        cell.Value2 = number;
+                    else cell.ClearContents();
+                    break;
+                case "bool":
+                    cell.Value2 = item.Value == "true";
+                    break;
+                default: // empty / error: no faithful value to restore
+                    cell.ClearContents();
+                    break;
+            }
+            // Style subset, best-effort per property.
+            try { if (!string.IsNullOrEmpty(item.NumberFormat)) cell.NumberFormat = item.NumberFormat; } catch { }
+            try { if (!string.IsNullOrEmpty(item.FontName)) cell.Font.Name = item.FontName; } catch { }
+            try { if (item.FontSize > 0) cell.Font.Size = item.FontSize; } catch { }
+            try { if (item.Bold >= 0) cell.Font.Bold = item.Bold == 1; } catch { }
+            try { if (item.Italic >= 0) cell.Font.Italic = item.Italic == 1; } catch { }
+            int ole;
+            try
+            {
+                if (!string.IsNullOrEmpty(item.FontColorOle) &&
+                    int.TryParse(item.FontColorOle, out ole))
+                    cell.Font.Color = ole;
+            }
+            catch { }
+            try
+            {
+                if (string.IsNullOrEmpty(item.FillColorOle))
+                    cell.Interior.Pattern = Excel.XlPattern.xlPatternNone;
+                else if (int.TryParse(item.FillColorOle, out ole))
+                {
+                    cell.Interior.Pattern = Excel.XlPattern.xlPatternSolid;
+                    cell.Interior.Color = ole;
+                }
+            }
+            catch { }
         }
     }
 }

@@ -4,6 +4,8 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using OMNIX.Core.Security;
 using OMNIX.Core.Logging;
 
 namespace OMNIX.Core.Settings
@@ -59,6 +61,14 @@ namespace OMNIX.Core.Settings
                     return;
                 }
 
+                // Size gate BEFORE reading: ReadAllBytes on a huge/corrupt
+                // settings.dat would allocate it whole inside Office.
+                if (new FileInfo(_path).Length > 4 * 1024 * 1024)
+                {
+                    BackupCorrupt("oversized");
+                    Settings = OmnixSettings.CreateDefaults();
+                    return;
+                }
                 byte[] blob = File.ReadAllBytes(_path);
                 if (blob.Length < Magic.Length + 4 || !StartsWith(blob, Magic))
                 {
@@ -68,7 +78,8 @@ namespace OMNIX.Core.Settings
                 }
 
                 string json = Encoding.UTF8.GetString(blob, Magic.Length, blob.Length - Magic.Length);
-                var dto = JsonConvert.DeserializeObject<SettingsDto>(json);
+                var dto = JsonConvert.DeserializeObject<SettingsDto>(json,
+                    new JsonSerializerSettings { MaxDepth = 32 });
                 if (dto == null || dto.Settings == null)
                 {
                     BackupCorrupt("null payload");
@@ -78,14 +89,27 @@ namespace OMNIX.Core.Settings
 
                 Settings = dto.Settings;
                 bool migrated = MigrateSettingsIfNeeded();
+                bool foundPlaintextKeys;
+                JObject settingsRoot;
+                using (var reader = new JsonTextReader(new StringReader(json)))
+                {
+                    reader.MaxDepth = 32;
+                    settingsRoot = JObject.Load(reader);
+                }
+                var legacyKeys = LegacyKeyMigration.ExtractPlaintextKeys(
+                    settingsRoot, out foundPlaintextKeys);
 
                 lock (_plainKeys)
                 {
                     _plainKeys.Clear();
                     if (dto.ProtectedKeys != null)
                     {
+                        int keyBudget = 100;
                         foreach (var kv in dto.ProtectedKeys)
                         {
+                            if (--keyBudget < 0 || kv.Key == null || kv.Key.Length > 64 ||
+                                kv.Value == null || kv.Value.Length > 16384)
+                                continue;
                             try
                             {
                                 byte[] prot = Convert.FromBase64String(kv.Value);
@@ -108,7 +132,19 @@ namespace OMNIX.Core.Settings
                     }
                 }
 
-                if (migrated)
+                if (foundPlaintextKeys)
+                {
+                    // Lift legacy plaintext keys into the DPAPI store (protected
+                    // values win) and re-save so no plaintext key remains on disk.
+                    lock (_plainKeys)
+                    {
+                        foreach (var kv in legacyKeys)
+                            if (!_plainKeys.ContainsKey(kv.Key)) _plainKeys[kv.Key] = kv.Value;
+                    }
+                    Save();
+                    Logger.Startup("legacy plaintext API key fields migrated to DPAPI storage and purged from settings.dat");
+                }
+                else if (migrated)
                 {
                     Save();
                     Logger.Startup("settings schema migrated to v" + Settings.SchemaVersion + " without replacing explicit user model choices");
@@ -189,13 +225,43 @@ namespace OMNIX.Core.Settings
                 changed = true;
             }
 
+            // Legacy "confirm every edit" checkbox removed: Ask/Plan/Edit
+            // supersede it. Consume+clear the saved flag once (Plan, the
+            // default, already confirms every write; an explicit Ask/Edit
+            // choice is preserved). Old files load unchanged otherwise.
+            if (OmnixSettings.ConsumeLegacyConfirmEveryWrite(Settings))
+                changed = true;
+
             if (Settings.SavedModels == null)
             {
                 Settings.SavedModels = new Dictionary<string, List<string>>();
-                Settings.ExecutionStepDelayMs = 350;
-                Settings.BusinessLocale = "Afghanistan; Dari; currency AFN";
+                // Only fill gaps: overwriting a user's explicit delay/locale
+                // just because SavedModels was absent loses their choice.
+                if (Settings.ExecutionStepDelayMs == 0) Settings.ExecutionStepDelayMs = 350;
+                if (string.IsNullOrWhiteSpace(Settings.BusinessLocale))
+                    Settings.BusinessLocale = "Afghanistan; Dari; currency AFN";
                 changed = true;
             }
+            // Current-schema files can still carry null/empty essentials
+            // (hand-edited or partially written); heal them every load.
+            if (Settings.CustomProvider == null)
+            {
+                Settings.CustomProvider = new CustomProviderConfig
+                {
+                    Name = "My Endpoint",
+                    BaseUrl = "http://localhost:8080/v1",
+                    Model = ""
+                };
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(Settings.SelectedProviderId))
+            { Settings.SelectedProviderId = "zai"; changed = true; }
+            if (string.IsNullOrWhiteSpace(Settings.PreferredLocalProviderId))
+            { Settings.PreferredLocalProviderId = "ollama"; changed = true; }
+            if (string.IsNullOrWhiteSpace(Settings.UiLanguage))
+            { Settings.UiLanguage = "en"; changed = true; }
+            // Every load, every schema: numeric ceilings (see ClampLimits).
+            if (Settings.ClampLimits()) changed = true;
             return changed;
         }
 
@@ -207,12 +273,22 @@ namespace OMNIX.Core.Settings
             if (!Settings.Models.ContainsKey("mistral")) Settings.Models["mistral"] = "mistral-small-latest";
             if (!Settings.Models.ContainsKey("huggingface")) Settings.Models["huggingface"] = "openai/gpt-oss-120b:fastest";
             if (!Settings.Models.ContainsKey("cerebras")) Settings.Models["cerebras"] = "gpt-oss-120b";
+            if (!Settings.Models.ContainsKey("kilo")) Settings.Models["kilo"] = "kilo-auto/free";
+            if (!Settings.Models.ContainsKey("zai")) Settings.Models["zai"] = "glm-4.7-flash";
+            if (!Settings.Models.ContainsKey("cohere")) Settings.Models["cohere"] = "command-a-plus-05-2026";
+            if (!Settings.Models.ContainsKey("qwen")) Settings.Models["qwen"] = "qwen3.8-flash";
+            if (!Settings.Models.ContainsKey("sambanova")) Settings.Models["sambanova"] = "gpt-oss-120b";
+            if (!Settings.Models.ContainsKey("nvidia")) Settings.Models["nvidia"] = "nvidia/nemotron-3.5-lightning-30b-a3b";
+            if (!Settings.Models.ContainsKey("siliconflow")) Settings.Models["siliconflow"] = "deepseek-ai/DeepSeek-V4-Flash";
+            if (!Settings.Models.ContainsKey("cloudflare")) Settings.Models["cloudflare"] = "@cf/openai/gpt-oss-120b";
             if (!Settings.Models.ContainsKey("ollama")) Settings.Models["ollama"] = "";
             if (!Settings.Models.ContainsKey("lmstudio")) Settings.Models["lmstudio"] = "";
             if (!Settings.Models.ContainsKey("custom")) Settings.Models["custom"] = "gpt-4o-mini";
 
             if (string.IsNullOrWhiteSpace(Settings.PreferredLocalProviderId)) Settings.PreferredLocalProviderId = "ollama";
-            if (string.IsNullOrWhiteSpace(Settings.SelectedProviderId)) Settings.SelectedProviderId = "gemini";
+            // Free-first default matches OmnixSettings.CreateDefaults (Z.ai);
+            // Gemini is not offered in Afghanistan, so it must never be the fallback.
+            if (string.IsNullOrWhiteSpace(Settings.SelectedProviderId)) Settings.SelectedProviderId = "zai";
             if (string.IsNullOrWhiteSpace(Settings.UiLanguage)) Settings.UiLanguage = "en";
 
             if (Settings.CustomProvider == null)
@@ -225,16 +301,22 @@ namespace OMNIX.Core.Settings
                 };
             }
 
-            if (Settings.HistoryMaxMessages <= 0) Settings.HistoryMaxMessages = 500;
-            if (Settings.HistoryMaxAgeDays <= 0) Settings.HistoryMaxAgeDays = 30;
-            if (Settings.ContextMaxCells <= 0) Settings.ContextMaxCells = 2000;
-            if (Settings.ContextMaxChars <= 0) Settings.ContextMaxChars = 6000;
-            if (Settings.ContextMaxTokens <= 0) Settings.ContextMaxTokens = 3000;
+            Settings.ClampLimits();
         }
 
         public bool LastSaveSucceeded { get; private set; }
 
+        private static readonly object SaveGate = new object();
+
         public void Save()
+        {
+            // Serialize saves in-process: concurrent Save() calls shared one
+            // fixed ".tmp" name and could replace each other's half-written
+            // settings (losing API keys).
+            lock (SaveGate) SaveLocked();
+        }
+
+        private void SaveLocked()
         {
             LastSaveSucceeded = false;
             string tmp = null;
@@ -265,7 +347,7 @@ namespace OMNIX.Core.Settings
 
                 string json = JsonConvert.SerializeObject(dto, Formatting.Indented);
                 Directory.CreateDirectory(Path.GetDirectoryName(_path));
-                tmp = _path + ".tmp";
+                tmp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 byte[] fileBytes = Concat(Magic, Encoding.UTF8.GetBytes(json));
                 try
                 {
@@ -322,6 +404,7 @@ namespace OMNIX.Core.Settings
 
         public void SetApiKey(string providerId, string plainKey)
         {
+            if (string.IsNullOrWhiteSpace(providerId)) return;
             lock (_plainKeys)
             {
                 if (string.IsNullOrEmpty(plainKey)) _plainKeys.Remove(providerId);
@@ -337,16 +420,11 @@ namespace OMNIX.Core.Settings
 
         private void BackupCorrupt(string reason)
         {
-            try
-            {
-                if (File.Exists(_path))
-                {
-                    string bak = _path + ".corrupt-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss");
-                    File.Copy(_path, bak, true);
-                    Logger.Startup("settings.dat corrupt (" + reason + ") — backed up to " + bak + " and reset to defaults.");
-                }
-            }
-            catch { }
+            // Deliberately no raw backup copy: a corrupt/legacy settings.dat may
+            // contain plaintext API keys, and retaining it would keep them on
+            // disk indefinitely. The next Save() overwrites it with DPAPI-only
+            // content; the reason is logged for diagnosis.
+            Logger.Startup("settings.dat corrupt (" + reason + ") — reset to defaults; raw file not retained (may contain credentials).");
         }
 
         private static bool StartsWith(byte[] blob, byte[] prefix)

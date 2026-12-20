@@ -53,7 +53,7 @@ namespace OMNIX.Core.Agent
                            !nativeChecks.Any(c => (string)c["kind"]=="paragraph_style" && (int?)c["paragraph"]==paragraph &&
                             (int?)c["styleId"]==Tools.WordParagraphWriter.StyleId(role)) ||
                            !nativeChecks.Any(c => (string)c["kind"]=="paragraph_format" && (int?)c["paragraph"]==paragraph &&
-                            (int?)c["fontSize"]==(role=="title"?20:role=="heading"?14:12) && (bool?)c["bold"]==(role!="body") &&
+                            (int?)c["fontSize"]==(Database.DesignSystem.Word.PlanFor(role,rtl).FontSize) && (bool?)c["bold"]==(role!="body") &&
                             (bool?)c["rtl"]==rtl && (string)c["alignment"]==(role=="title"?"center":rtl?"right":"left")))
                             return "REQUEST COVERAGE: paragraph.write requires its exact target text, native role style and complete expected paragraph formatting checks.";
                     }
@@ -83,14 +83,19 @@ namespace OMNIX.Core.Agent
             if (host != HostType.Excel) return null;
             string q = (request ?? "").ToLowerInvariant();
             var checks = steps.OfType<JObject>().SelectMany(s => ((JArray)s["checks"]).OfType<JObject>()).ToList();
-            bool heading = (q.Contains("نام دکان") || q.Contains("اسم دکان") || q.Contains("نام فروشنده") || q.Contains("اسم فروشنده") || q.Contains("shop name") || q.Contains("seller name")) &&
+            bool heading = !q.Contains("ننویس") && !q.Contains("اضافه نکن") &&
+                !q.Contains("do not") && !q.Contains("don't") && !q.Contains("without") &&
+                (q.Contains("نام دکان") || q.Contains("اسم دکان") || q.Contains("نام فروشنده") || q.Contains("اسم فروشنده") || q.Contains("shop name") || q.Contains("seller name")) &&
                 (q.Contains("بالا") || q.Contains("above") || q.Contains("top"));
             string title = ExplicitTitle(request);
             if (heading && !checks.Any(c => (string)c["kind"] == "heading" &&
                 c["aboveTable"] != null && (title == null || (string)c["text"] == title) &&
                 checks.Any(t => (string)t["kind"] == "table" && (string)t["sheet"] == (string)c["sheet"] && (string)t["address"] == (string)c["aboveTable"])))
                 return "REQUEST COVERAGE: a separate shop/seller heading above the table requires a native heading check with aboveTable matching a checked table on the same sheet and the explicit title text when given; a data column is insufficient.";
-            bool formula = !q.Contains("بدون فرمول") && !q.Contains("بدون فورمول") && !q.Contains("no formula") && (Regex.IsMatch(q, @"(?:فرمول|فورمول|formula).{0,35}(?:بساز|اضافه|بنویس|add|insert|create)") ||
+            bool formula = !q.Contains("بدون فرمول") && !q.Contains("بدون فورمول") && !q.Contains("فرمول نساز") && !q.Contains("فورمول نساز") &&
+                !q.Contains("فرمول اضافه نکن") && !q.Contains("no formula") && !q.Contains("without formula") &&
+                !q.Contains("do not add") && !q.Contains("don't add") && !q.Contains("not add a formula") &&
+                (Regex.IsMatch(q, @"(?:فرمول|فورمول|formula).{0,35}(?:بساز|اضافه|بنویس|add|insert|create)") ||
                 Regex.IsMatch(q, @"(?:add|insert|create).{0,35}formula"));
             if (formula && !checks.Any(c => (string)c["kind"] == "formula"))
                 return "REQUEST COVERAGE: the explicitly requested formula requires an exact formula and computed-result check.";
