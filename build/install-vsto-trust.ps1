@@ -53,6 +53,36 @@ function Get-VstoEventDetail {
     return ''
 }
 
+# Diagnostics only: who signed the deployment manifest, and does every file
+# the application manifest lists actually exist beside it? "Cert in all
+# stores" proves nothing if the manifest signer is a different cert or a
+# listed file is missing from the payload (both give a generic -1).
+function Get-ManifestDetail {
+    param([string]$ManifestPath,[string]$OfficeName)
+    try {
+        [xml]$deploy=Get-Content -LiteralPath $ManifestPath -Raw
+        $ns=New-Object System.Xml.XmlNamespaceManager($deploy.NameTable)
+        $ns.AddNamespace('asmv2','urn:schemas-microsoft-com:asm.v2')
+        $ns.AddNamespace('co','urn:schemas-microsoft-com:clickonce.v1')
+        $identity=$deploy.SelectSingleNode('//co:publisherIdentity',$ns)
+        $parts=@()
+        if($identity){$parts+=("manifestPublisher=$($identity.GetAttribute('name')) issuerKeyHash=$($identity.GetAttribute('issuerKeyHash'))")}
+        else{$parts+='manifestPublisher=absent'}
+        $appManifest=Join-Path $InstallDir ("OMNIX.$OfficeName.dll.manifest")
+        if(Test-Path -LiteralPath $appManifest -PathType Leaf){
+            [xml]$app=Get-Content -LiteralPath $appManifest -Raw
+            $missing=@()
+            foreach($node in $app.SelectNodes('//*[local-name()="dependentAssembly" or local-name()="file"]')){
+                $codebase=$node.GetAttribute('codebase')
+                if(-not $codebase){$codebase=$node.GetAttribute('name')}
+                if($codebase -and -not (Test-Path -LiteralPath (Join-Path $InstallDir $codebase) -PathType Leaf)){$missing+=$codebase}
+            }
+            if($missing.Count -gt 0){$parts+=("manifestMissingFiles=" + ($missing -join ','))}else{$parts+='manifestMissingFiles=none'}
+        } else { $parts+='appManifest=absent' }
+        return ' ' + ($parts -join ' ')
+    } catch { return ' manifestDetail=unreadable' }
+}
+
 try {
     if(Get-Process EXCEL,WINWORD,POWERPNT -ErrorAction SilentlyContinue){throw 'Close Office before installing add-ins.'}
     # Microsoft's deployment installer owns its trust prompt. Never import a root certificate.
@@ -120,7 +150,8 @@ try {
             if($detail.Length -gt 600){$detail=$detail.Substring(0,600)}
             $eventDetail=Get-VstoEventDetail
             $storeState=Get-PublisherStoreState
-            throw "Microsoft VSTO deployment for $officeName returned $exitCode (0x$($exitCode.ToString('X8'))) installer=$installer manifest=$manifest silent=$([bool]$Silent) $storeState.$detail$eventDetail Review its deployment/trust error; security policy was not changed."
+            $manifestDetail=Get-ManifestDetail -ManifestPath $manifest -OfficeName $officeName
+            throw "Microsoft VSTO deployment for $officeName returned $exitCode (0x$($exitCode.ToString('X8'))) installer=$installer manifest=$manifest silent=$([bool]$Silent) $storeState.$manifestDetail$detail$eventDetail Review its deployment/trust error; security policy was not changed."
         }
     }
     'Microsoft VSTO deployment succeeded.' | Set-Content (Join-Path $logRoot 'vsto-deployment.log')

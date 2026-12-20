@@ -861,7 +861,7 @@ namespace OMNIX.Core.Tools
 
             if (!confirmed)
             {
-                return NotStarted("The user reviewed the preview and CANCELLED the change. Do not retry the same write without asking why.");
+                return CancelledByUser("The user reviewed the preview and CANCELLED the change. Do not retry the same write without asking why.");
             }
 
             EnsureRequestScope(ct);
@@ -1025,7 +1025,7 @@ namespace OMNIX.Core.Tools
             }
             EnsureRequestScope(ct);
             if (!confirmed)
-                return NotStarted("The user reviewed the database preview and CANCELLED. Do not retry without asking why.");
+                return CancelledByUser("The user reviewed the database preview and CANCELLED. Do not retry without asking why.");
 
             var verifier = adapter as Agent.IPlanVerificationHost;
             // Staged loop lives in the pure StageRunner so COM failure,
@@ -1140,6 +1140,15 @@ namespace OMNIX.Core.Tools
         private static ToolResult NotStarted(string message)
         {
             return new ToolResult { Success = false, ContentForModel = message, WriteNotStarted = true };
+        }
+
+        // User cancellation is terminal, not a recoverable not-started
+        // rejection: WriteCancelledByUser stops the gateway's mutation
+        // repair from pressuring the model to retry the cancelled write
+        // (and re-popping the confirmation dialog).
+        private static ToolResult CancelledByUser(string message)
+        {
+            return new ToolResult { Success = false, ContentForModel = message, WriteNotStarted = true, WriteCancelledByUser = true };
         }
 
         // Local learning: anonymized structure + outcome only, off the UI thread,

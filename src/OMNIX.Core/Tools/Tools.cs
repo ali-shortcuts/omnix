@@ -695,6 +695,10 @@ namespace OMNIX.Core.Tools
         public byte[] CapturedPng { get; set; }
         // A contract rejection occurred before preview/apply. It is not a native write failure.
         public bool WriteNotStarted { get; set; }
+        // The user explicitly cancelled at confirmation. Unlike recoverable
+        // WriteNotStarted rejections (skill gate, plan rejection), this is
+        // terminal: the gateway must never pressure the model to retry.
+        public bool WriteCancelledByUser { get; set; }
         // Code-generated sheet/range citations for what was built (build_database).
         // UI may render these as clickable chips via CitationNavigator; null otherwise.
         public List<Agent.Database.CellCitation> Citations { get; set; }

@@ -670,7 +670,16 @@ namespace OMNIX.Core.AiGateway
                     RuntimeDiagnosticJournal.AbandonRequest("cancelled_tool", null);
                     throw;
                 }
-                if (isWrite && (result == null || !result.WriteNotStarted))
+                if (isWrite && result != null && result.WriteCancelledByUser)
+                {
+                    // Terminal: count as an attempted, failed write so the
+                    // model's next final text ends the turn instead of
+                    // triggering mutation repair against the user's cancel.
+                    writeAttempted = true;
+                    failedWrites++;
+                    lastWriteFailure = SafeRuntimeSummary(result.ContentForModel, 900);
+                }
+                else if (isWrite && (result == null || !result.WriteNotStarted))
                 {
                     writeAttempted = true;
                     if (result != null && result.Success)

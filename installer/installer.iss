@@ -776,7 +776,7 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   I, ResultCode, TrustResultCode: Integer;
-  AllOk: Boolean;
+  AllOk, DeploymentOk: Boolean;
   CertPath, CertClassifier, DeploymentDetail: String;
   DeploymentDetailRaw: AnsiString;
 begin
@@ -794,6 +794,7 @@ begin
   begin
     InstallStage('ssPostInstall');
     AllOk := True;
+    DeploymentOk := True;
     TrustResultCode := -1;
 
     CertPath := ExpandConstant('{app}') + '\install-vsto-trust.ps1';
@@ -809,15 +810,25 @@ begin
     if not FileExists(CertPath) then
     begin
       InstallLog('DEPLOYMENT_ERROR: install-vsto-trust.ps1 is missing.');
-      AllOk := False;
+      DeploymentOk := False;
     end
-    else if not RunSetupPowerShell(CertClassifier, ResultCode) then AllOk := False
-    else if ResultCode <> 0 then AllOk := False;
+    else if not RunSetupPowerShell(CertClassifier, ResultCode) then DeploymentOk := False
+    else if ResultCode <> 0 then DeploymentOk := False;
     TrustResultCode := ResultCode;
-    { No addstore operation: Microsoft VSTOInstaller owns normal deployment trust. }
+    { No addstore operation: Microsoft VSTOInstaller owns normal deployment trust.
+      Its ClickOnce-cache deployment is NOT the registration mechanism:
+      RegisterHost below writes the canonical HKCU Manifest=...|vstolocal
+      entry (Microsoft's Windows-Installer deployment model), which loads
+      the add-in from the install folder. A silent VSTOInstaller refusal
+      (untrusted self-signed publisher, exit -1 in CI with the cert present
+      in every store) must therefore not suppress registration; Office
+      shows its trust prompt on first load instead. Deployment failure is
+      a loud warning, registration/verification failure stays fatal. }
+    if not DeploymentOk then
+      InstallLog('DEPLOYMENT_WARNING: Microsoft VSTOInstaller deployment did not complete; continuing with canonical |vstolocal registration. Office may ask to trust OMNIX on first load.');
 
-    InstallStage('VstoTrustHelperDone allOk=' + B2S(AllOk) + ' exit=' + IntToStr(TrustResultCode));
-    if not AllOk then
+    InstallStage('VstoTrustHelperDone allOk=' + B2S(DeploymentOk) + ' exit=' + IntToStr(TrustResultCode));
+    if not DeploymentOk then
     begin
       { Surface the helper's exact deployment diagnostic (VSTOInstaller exit
         code, publisher store state, VSTO event-log exception) as a stage
@@ -835,9 +846,8 @@ begin
           InstallStage('VstoDeploymentDetail ' + DeploymentDetail);
       end;
     end;
-    if AllOk then
-      for I := 0 to HostList.Count - 1 do
-        if not RegisterHost(HostList[I]) then AllOk := False;
+    for I := 0 to HostList.Count - 1 do
+      if not RegisterHost(HostList[I]) then AllOk := False;
     InstallStage('RegistrationDone allOk=' + B2S(AllOk));
 
     if AllOk then
@@ -877,6 +887,9 @@ begin
              'See ' + ExpandConstant('{localappdata}') + '\OMNIX\logs\install-debug.log', mbError, MB_OK, IDOK)
     else if VstoRestartNeeded then
       SuppressibleMsgBox('OMNIX was installed. Restart Windows before the first Office test because the Microsoft VSTO Runtime requested a restart.', mbInformation, MB_OK, IDOK)
+    else if not DeploymentOk then
+      SuppressibleMsgBox('OMNIX was installed and registered for: ' + HostsSummary() + #13#10#13#10 +
+             'Open Excel, Word or PowerPoint. Office may ask whether to trust/install OMNIX the first time; choose Install. The OMNIX Ribbon tab should then load.', mbInformation, MB_OK, IDOK)
     else
       SuppressibleMsgBox('OMNIX was installed and registered for: ' + HostsSummary() + #13#10#13#10 +
              'Open Excel, Word or PowerPoint. The OMNIX Ribbon tab should load automatically.', mbInformation, MB_OK, IDOK);

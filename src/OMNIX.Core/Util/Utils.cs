@@ -98,7 +98,10 @@ namespace OMNIX.Core.Util
 
             try
             {
-                System.Windows.Media.Imaging.BitmapFrame frame;
+                // The input stream must stay open until the PNG is encoded:
+                // with DelayCreation the frame's pixels are not decoded at
+                // Create time, and encoding after the stream closed throws
+                // COMException from WIC (CI image-normalization failure).
                 using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
                     // DelayCreation: dimensions are checked BEFORE the
@@ -111,21 +114,21 @@ namespace OMNIX.Core.Util
                         System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
                     if (decoder.Frames == null || decoder.Frames.Count == 0)
                         throw new InvalidDataException("The selected file contains no decodable image frame.");
-                    frame = decoder.Frames[0];
-                }
+                    var frame = decoder.Frames[0];
 
-                ValidateDimensions(frame.PixelWidth, frame.PixelHeight);
+                    ValidateDimensions(frame.PixelWidth, frame.PixelHeight);
 
-                var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
-                encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(frame));
-                using (var output = new MemoryStream())
-                {
-                    encoder.Save(output);
-                    if (output.Length <= 0 || output.Length > MaxOutputBytes)
-                        throw new InvalidDataException("Normalized PNG exceeds the 20 MB OMNIX safety limit.");
-                    byte[] bytes = output.ToArray();
-                    ValidatePngBytes(bytes, "normalized image");
-                    return bytes;
+                    var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                    encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(frame));
+                    using (var output = new MemoryStream())
+                    {
+                        encoder.Save(output);
+                        if (output.Length <= 0 || output.Length > MaxOutputBytes)
+                            throw new InvalidDataException("Normalized PNG exceeds the 20 MB OMNIX safety limit.");
+                        byte[] bytes = output.ToArray();
+                        ValidatePngBytes(bytes, "normalized image");
+                        return bytes;
+                    }
                 }
             }
             catch (InvalidDataException)
