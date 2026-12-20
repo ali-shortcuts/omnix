@@ -218,6 +218,25 @@ internal static class AfghanTests
         _eq(null, AfghanIntent.ResolveTemplateName("hospital"), "afghan resolve hospital ambiguous");
         _eq(null, AfghanIntent.ResolveTemplateName("nonsense"), "afghan resolve nonsense null");
 
+        // Intent cross-check: wrong-but-valid template is rejected with
+        // both names; correct, fallback and undetected requests pass.
+        string mismatch = AfghanIntent.TemplateMismatch(
+            "برای تانگ تیلم یک دیتابیس بساز", "shop");
+        Check(mismatch != null && mismatch.Contains("fuel_station") &&
+              mismatch.Contains("shop"), "afghan intent mismatch fuel vs shop",
+            mismatch ?? "null");
+        Check(AfghanIntent.TemplateMismatch(
+            "برای تانگ تیلم یک دیتابیس بساز", "fuel_station") == null,
+            "afghan intent match passes");
+        Check(AfghanIntent.TemplateMismatch("لباس فروشی بساز", "shop") == null,
+            "afghan intent fallback passes");
+        Check(AfghanIntent.TemplateMismatch("لباس فروشی بساز", "school") != null,
+            "afghan intent fallback mismatch blocked");
+        Check(AfghanIntent.TemplateMismatch("یک دیتابیس بساز", "school") == null,
+            "afghan intent undetected never blocks");
+        Check(AfghanIntent.TemplateMismatch("", "shop") == null,
+            "afghan intent empty request never blocks");
+
         // Load accepts aliases; unknown known-domain gets a precise hint.
         Check(Load("تانگ تیل").Title.Contains("تانگ تیل"), "afghan load by Dari name");
         Check(Load("tang_tel") != null, "afghan load by transliteration");

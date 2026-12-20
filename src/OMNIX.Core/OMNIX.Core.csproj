@@ -138,7 +138,6 @@
     <Compile Include="Context\OfficeCapabilityExtensions.cs" />
     <Compile Include="Context\OfficeCapabilityMedia.cs" />
     <Compile Include="Context\PowerPointHostAdapter.cs" />
-    <Compile Include="Context\VstoHostItemResolver.cs" />
     <Compile Include="Context\WordHostAdapter.cs" />
     <Compile Include="ContextLimiter\ContextLimiter.cs" />
     <Compile Include="Errors\OmnixErrors.cs" />

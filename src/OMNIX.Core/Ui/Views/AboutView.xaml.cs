@@ -264,7 +264,7 @@ namespace OMNIX.Core.Ui
                     var service = OMNIX.Core.Agent.Database.LearningService.OpenDefault();
                     return string.Format(
                         OMNIX.Core.Localization.Strings.T("S.Learning.Status", lang),
-                        service.RecipeCount, service.LoadCurrentPack().Version);
+                        service.RecipeCount, service.LoadCurrentPack().DisplayVersion);
                 });
                 LearningStatus.Text = text;
             }

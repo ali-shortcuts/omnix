@@ -4,7 +4,7 @@
 
 - Windows 10/11
 - Microsoft Office (Click-to-Run or MSI, 2013 or newer, x86 or x64 — detected automatically)
-- An API key for at least one cloud provider (e.g. Gemini — free daily tier), **or** a local AI server (Ollama / LM Studio)
+- A free-first provider (Kilo keyless, Z.ai, Groq, OpenRouter…) or your own API key, **or** a local AI server (Ollama / LM Studio)
 
 ## Install
 
@@ -21,13 +21,13 @@
 
 ## Uninstall
 
-Start Menu → OMNIX → Uninstall OMNIX. It removes the registry registrations and untrusts the certificate, and (after your confirmation) deletes settings and history. Office Resiliency/DisabledItems are left untouched. Anonymized learning recipes in `%AppData%\OMNIX\memory` survive uninstall.
+Start Menu → OMNIX → Uninstall OMNIX. It removes the registry registrations and, after your confirmation, deletes settings and history. It does not change certificate trust or Office Resiliency/DisabledItems. Office Resiliency/DisabledItems are left untouched. Anonymized learning recipes in `%AppData%\OMNIX\memory` survive uninstall.
 
 ## Troubleshooting
 
 | Symptom | Likely cause / fix |
 | --- | --- |
-| OMNIX tab does not appear | 1) Check `%LOCALAPPDATA%\OMNIX\logs\startup-debug.log` and `install-debug.log`. 2) Office may have silently disabled a previously broken add-in: File → Options → Add-ins → Manage: Disabled Items → enable OMNIX (the installer cleans this automatically for *its own* previous versions). 3) VSTO Runtime missing — rerun the installer. |
+| OMNIX tab does not appear | 1) Check `%LOCALAPPDATA%\OMNIX\logs\startup-debug.log` and `install-debug.log`. 2) Office may have silently disabled a previously broken add-in: File → Options → Add-ins → Manage: Disabled Items → enable OMNIX (the installer does not clean Disabled Items automatically). 3) VSTO Runtime missing — rerun the installer. |
 | "This mode only works with local AI" | Privacy Mode is *Local Only* but a cloud provider is selected. Switch to Ollama/LM Studio or change Privacy Mode. |
 | "The provider rejected the API key" | AUTH_ERROR — re-enter the key in Settings and Test connection. |
 | "Model is not available" | MODEL_ERROR — press *Load models* and pick a model the provider offers. |
@@ -41,13 +41,13 @@ Start Menu → OMNIX → Uninstall OMNIX. It removes the registry registrations 
 | What | Where |
 | --- | --- |
 | Settings + encrypted keys | `%LOCALAPPDATA%\OMNIX\settings.dat` |
-| Logs | `%LOCALAPPDATA%\OMNIX\logs\*.log` |
+| Logs + bug monitor | `%LOCALAPPDATA%\OMNIX\logs\` — send `omnix-bugs.json` complete when reporting a problem |
 | Chat history | `%LOCALAPPDATA%\OMNIX\history\*.json` |
 | Program files | `%LOCALAPPDATA%\Programs\OMNIX` |
 
 ## راهنمای سریع فارسی
 
-۱. فایل `OMNIX-Setup-1.0.0.exe` را دانلود و اجرا کنید (فقط همین یک فایل).
+۱. نصب‌کنندهٔ **Lite** (`OMNIX-Setup-0.1-Lite.exe`، پیش‌فرض و سبک) یا **Offline** (`OMNIX-Setup-0.1-Offline.exe`، برای بدون اینترنت) را دانلود و اجرا کنید.
 ۲. اگر ویندوز هشدار SmartScreen داد: More info → Run anyway.
 ۳. برنامه‌های Office را ببندید و نصب را تمام کنید. در صورت نبود VSTO Runtime، فقط همان مرحله ممکن است اجازهٔ Administrator بخواهد.
 ۴. Excel/Word/PowerPoint را باز کنید — تب **OMNIX** بعد از تب Home است.

@@ -227,6 +227,35 @@ namespace OMNIX.Core.Agent.Database
         }
 
         /// <summary>
+        /// Intent cross-check: code guarantees a well-formed database, but a
+        /// weak model can still pick the wrong (valid) template — e.g. shop
+        /// for a تانگ تیل request. When the user's own words strongly detect
+        /// a different template than the model chose, return a repair error
+        /// naming both; otherwise null. Known domains without a template
+        /// accept their documented fallback. Generic/undetected requests
+        /// never block (the model may know context code cannot see).
+        /// </summary>
+        public static string TemplateMismatch(string requestText, string chosenTemplate)
+        {
+            if (string.IsNullOrWhiteSpace(requestText) ||
+                string.IsNullOrWhiteSpace(chosenTemplate)) return null;
+            string chosen = ResolveTemplateName(chosenTemplate) ??
+                            chosenTemplate.Trim().ToLowerInvariant();
+            var detected = Detect(requestText);
+            string expected = detected.Template ?? detected.FallbackTemplate;
+            if (expected == null || expected == chosen) return null;
+            // Only block on a specific match, not a lone generic word:
+            // «دکان» alone must not veto a gold_shop the user described.
+            string alias = Normalize(detected.MatchedAlias ?? "");
+            if (alias.Replace(" ", "").Length < 4) return null;
+            return "template '" + chosen + "' does not match the user's request, " +
+                   "which is about " + (detected.DomainFa ?? expected) +
+                   " — Fix: call build_database with {\"template\":\"" + expected +
+                   "\"} instead, or explain to the user why a different database " +
+                   "was requested.";
+        }
+
+        /// <summary>
         /// Wrong-but-common terms that must never appear in generated Afghan
         /// output, with the correct Dari replacement. The spec validator
         /// turns these into repair hints; user input containing them still
