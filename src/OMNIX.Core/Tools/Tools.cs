@@ -150,7 +150,35 @@ namespace OMNIX.Core.Tools
         /// Ask: writes never reach confirmation (blocked earlier).</summary>
         public static bool RequiresConfirmation(AgentMode mode, string toolName)
         {
-            return mode == AgentMode.Plan && ToolNames.IsWriteTool(toolName);
+            return RequiresConfirmation(mode, toolName, null);
+        }
+
+        // Risk tiers: destructive / irreversible / password-setting /
+        // external-file / document-wide operations confirm in EVERY mode
+        // except Ask (blocked). Edit auto-applies only routine writes.
+        private static readonly string[] HighRiskMarkers =
+        {
+            "protect", "password", "delete", "remove_all", "accept_all",
+            "reject_all", "find_replace", "header.set", "footer.set",
+            "picture.insert", "image.insert", "slide.delete",
+            "worksheet.delete", "clear_all", "unprotect"
+        };
+
+        public static bool IsHighRisk(string toolName, string argumentsJson)
+        {
+            string hay = ((toolName ?? "") + " " + (argumentsJson ?? ""))
+                .ToLowerInvariant();
+            return HighRiskMarkers.Any(m => hay.Contains(m));
+        }
+
+        public static bool RequiresConfirmation(
+            AgentMode mode, string toolName, string argumentsJson)
+        {
+            if (!ToolNames.IsWriteTool(toolName)) return false;
+            if (mode == AgentMode.Plan) return true;
+            if (mode == AgentMode.Edit)
+                return IsHighRisk(toolName, argumentsJson);
+            return false;
         }
 
         public static string BlockedText(string toolName)
@@ -548,10 +576,32 @@ namespace OMNIX.Core.Tools
             string footer = "Next: call the build tool once, copying the matching " +
                             "example's structure, formulas and design.";
 
-            var examples = pack.Examples
+            var examples = (pack.Examples ?? new string[0])
                 .OrderByDescending(e => KeywordHits(e, keywords))
                 .ToList();
-            var checks = pack.Checks.ToList();
+            if (keywords.Count > 0 && examples.Count > 1 &&
+                examples.Any(e => KeywordHits(e, keywords) > 0))
+                examples = examples.Where(e => KeywordHits(e, keywords) > 0)
+                    .Take(2).ToList();
+            // Forbidden checks are never dropped for the cap; other checks
+            // yield first. This guarantees the ممنوعه rules survive slicing.
+            var allChecks = (pack.Checks ?? new string[0]).ToList();
+            var checks = allChecks
+                .OrderByDescending(c => IsForbiddenCheck(c) ? 1 : 0).ToList();
+            // Deep reference lines (references/*.md, text only) compete by
+            // domain relevance for leftover budget after instructions.
+            var refLines = new List<string>();
+            if (pack.References != null)
+                foreach (var kv in pack.References.OrderBy(k => k.Key, StringComparer.Ordinal))
+                    foreach (string raw in (kv.Value ?? "").Split('\n'))
+                    {
+                        string line = raw.Trim();
+                        if (line.Length >= 12 && KeywordHits(line, keywords) > 0)
+                            refLines.Add(line);
+                    }
+            refLines = refLines
+                .OrderByDescending(l => KeywordHits(l, keywords))
+                .Take(6).ToList();
 
             // Reserve header + checks + examples + footer; instructions get
             // whatever budget remains, domain-relevant lines first.
@@ -563,6 +613,12 @@ namespace OMNIX.Core.Tools
                 // Drop the least domain-relevant example only as last resort.
                 reserved -= examples[examples.Count - 1].Length + 3;
                 examples.RemoveAt(examples.Count - 1);
+            }
+            while (reserved > maxChars - 300 && checks.Count > 1 &&
+                   !IsForbiddenCheck(checks[checks.Count - 1]))
+            {
+                reserved -= checks[checks.Count - 1].Length + 3;
+                checks.RemoveAt(checks.Count - 1);
             }
             int instructionBudget = Math.Max(0, maxChars - reserved);
 
@@ -613,6 +669,11 @@ namespace OMNIX.Core.Tools
                 sb.AppendLine("Examples — copy this pattern:");
                 foreach (string example in examples) sb.AppendLine("- " + example);
             }
+            foreach (string refLine in refLines)
+            {
+                if (sb.Length + refLine.Length + footer.Length + 16 > maxChars) break;
+                sb.AppendLine("Ref: " + refLine);
+            }
             sb.Append(footer);
 
             string result = sb.ToString();
@@ -622,6 +683,15 @@ namespace OMNIX.Core.Tools
                 result = result.Substring(0, cut > 200 ? cut : maxChars - 1).TrimEnd() + "…";
             }
             return result;
+        }
+
+        private static bool IsForbiddenCheck(string check)
+        {
+            return check != null &&
+                (check.IndexOf("FORBIDDEN", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 check.IndexOf("No forbidden", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 check.IndexOf("ممنوع", StringComparison.Ordinal) >= 0 ||
+                 check.IndexOf("NEVER", StringComparison.Ordinal) >= 0);
         }
 
         private static int LineScore(string line, int index, List<string> keywords)
@@ -644,8 +714,10 @@ namespace OMNIX.Core.Tools
         private static int KeywordHits(string text, List<string> keywords)
         {
             if (string.IsNullOrEmpty(text) || keywords.Count == 0) return 0;
-            string lowered = text.ToLowerInvariant();
-            return keywords.Count(k => lowered.Contains(k));
+            string lowered = Agent.SkillSelector.NormalizeText(text);
+            string joined = lowered.Replace(" ", "");
+            return keywords.Count(k => lowered.Contains(k) ||
+                joined.Contains(k.Replace(" ", "")));
         }
 
         private static List<string> DomainKeywords(string query)
@@ -670,7 +742,16 @@ namespace OMNIX.Core.Tools
                 new[] { "موبایل", "mobile" },
                 new[] { "رستورانت", "restaurant", "هوتل" },
                 new[] { "مکتب", "school" },
-                new[] { "کلینیک", "clinic" },
+                new[] { "کلینیک", "clinic", "مریض", "patient" },
+                new[] { "دولتی", "معاش", "بست", "قدم", "شعبه", "ریاست",
+                        "وزارت", "حاضری", "gov", "payroll", "قابل تادیه" },
+                new[] { "وارده", "صادره", "مکتوب", "دوسیه", "correspondence" },
+                new[] { "تحویلخانه", "گدام", "warehouse", "موجودی" },
+                new[] { "دکان", "shop", "فروش", "قرض", "مشتری", "انبار" },
+                new[] { "مکتب", "school", "متعلم", "صنف" },
+                new[] { "نامه", "رسمی", "عریضه", "letter", "امضا", "مهر" },
+                new[] { "صورت", "جلسه", "minutes", "فیصله" },
+                new[] { "آموزش", "درس", "تدریس", "training", "lesson" },
             };
             foreach (string[] domain in domains)
                 if (domain.Any(k => q.Contains(k)))

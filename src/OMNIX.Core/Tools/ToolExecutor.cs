@@ -241,7 +241,10 @@ namespace OMNIX.Core.Tools
             // composition slice (primitives + rules + novel examples) and
             // satisfies the gate for excel-database/afghan-business.
             string domainText = (query + " " + Execution.OriginalRequest).Trim();
-            if (host == Agent.SkillHost.Excel &&
+            bool explicitId = packs.Any(pk =>
+                string.Equals(pk.Id, query.Trim().ToLowerInvariant().Replace('_','-').Replace(' ','-'),
+                    StringComparison.OrdinalIgnoreCase));
+            if (!explicitId && host == Agent.SkillHost.Excel &&
                 CompositionPrimitives.IsNovelDomain(domainText))
             {
                 _skillGate.MarkLoaded("excel-database");
@@ -269,8 +272,9 @@ namespace OMNIX.Core.Tools
                 "skill=" + pack.Id + "; version=" + pack.Version);
             bool persian = Localization.Strings.IsPersian(
                 Settings.SettingsManager.Instance.Settings.UiLanguage);
-            string sliceQuery = string.IsNullOrWhiteSpace(query)
-                ? Execution.OriginalRequest : query;
+            // Always slice with the original request: id-only query
+            // ("afghan-business") otherwise drops domain rules.
+            string sliceQuery = (query + " " + Execution.OriginalRequest).Trim();
             // No UiNote: skill loading is background/model-only, not UI clutter.
             return ToolResult.Ok(SkillGate.RenderSlice(pack, sliceQuery, persian));
         }

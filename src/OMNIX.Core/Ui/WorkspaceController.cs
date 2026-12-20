@@ -217,7 +217,7 @@ namespace OMNIX.Core.Ui
                 // Plan previews and asks before every write, Edit applies
                 // directly, Ask never reaches here (executor blocks writes).
                 var mode = SettingsManager.Instance.Settings.AgentMode;
-                if (!AgentModePolicy.RequiresConfirmation(mode, preview.ToolName))
+                if (!AgentModePolicy.RequiresConfirmation(mode, preview.ToolName, preview.ArgumentsJson))
                 {
                     RuntimeDiagnosticJournal.Event("write_policy", preview.ToolName,
                         mode == AgentMode.Edit ? "edit_mode_auto_apply" : "ask_mode_blocked",

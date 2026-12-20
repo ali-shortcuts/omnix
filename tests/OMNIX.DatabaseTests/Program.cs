@@ -83,6 +83,7 @@ internal static class Program
         DesignTests.Run(Check, Eq);
         AfghanTests.Run(Check, Eq);
         SkillGateTests.Run(Check, Eq);
+        SkillEvalTests.Run(Check, Eq);
         SafetyTests.Run(Check, Eq);
         HardeningTests.Run(Check, Eq);
         JournalTests.Run(Check, Eq);

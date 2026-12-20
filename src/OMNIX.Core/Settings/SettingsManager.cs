@@ -66,14 +66,14 @@ namespace OMNIX.Core.Settings
                 if (new FileInfo(_path).Length > 4 * 1024 * 1024)
                 {
                     BackupCorrupt("oversized");
-                    Settings = OmnixSettings.CreateDefaults();
+                    Settings = CorruptDefaults();
                     return;
                 }
                 byte[] blob = File.ReadAllBytes(_path);
                 if (blob.Length < Magic.Length + 4 || !StartsWith(blob, Magic))
                 {
                     BackupCorrupt("bad magic");
-                    Settings = OmnixSettings.CreateDefaults();
+                    Settings = CorruptDefaults();
                     return;
                 }
 
@@ -83,7 +83,7 @@ namespace OMNIX.Core.Settings
                 if (dto == null || dto.Settings == null)
                 {
                     BackupCorrupt("null payload");
-                    Settings = OmnixSettings.CreateDefaults();
+                    Settings = CorruptDefaults();
                     return;
                 }
 
@@ -154,9 +154,18 @@ namespace OMNIX.Core.Settings
             }
             catch (Exception ex)
             {
-                Logger.Error("settings", "Failed to load settings — defaults used.", ex);
-                Settings = OmnixSettings.CreateDefaults();
+                Logger.Error("settings", "Failed to load settings — fail-safe defaults used.", ex);
+                Settings = CorruptDefaults();
             }
+        }
+
+        // Corruption must never fail open to cloud sending: a corrupt file
+        // may have erased LocalOnly/AskBeforeSending, so default to asking.
+        private static OmnixSettings CorruptDefaults()
+        {
+            var s = OmnixSettings.CreateDefaults();
+            s.Privacy = PrivacyMode.AskBeforeSending;
+            return s;
         }
 
         private bool MigrateSettingsIfNeeded()
