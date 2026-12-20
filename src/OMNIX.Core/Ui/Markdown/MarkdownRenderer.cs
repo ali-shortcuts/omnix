@@ -57,7 +57,17 @@ namespace OMNIX.Core.Ui.Markdown
         public static void Render(FlowDocument doc, string markdown)
         {
             if (doc == null) return;
+            // Restore the previous document afterwards: leaving this one in
+            // the [ThreadStatic] slot would root the last bubble/document
+            // (and its text) for the life of the Office UI thread.
+            FlowDocument previous = _renderDocument;
             _renderDocument = doc;
+            try { RenderCore(doc, markdown); }
+            finally { _renderDocument = previous; }
+        }
+
+        private static void RenderCore(FlowDocument doc, string markdown)
+        {
             doc.Blocks.Clear();
             if (string.IsNullOrEmpty(markdown)) return;
             if (markdown.Length > MaxMarkdownChars)
@@ -116,15 +126,23 @@ namespace OMNIX.Core.Ui.Markdown
                 {
                     int level = 0;
                     while (level < trimmed.Length && trimmed[level] == '#') level++;
-                    var p = new Paragraph();
-                    p.FontSize = level <= 1 ? 15.5 : (level == 2 ? 14.5 : 13.5);
-                    p.FontWeight = FontWeights.Bold;
-                    p.LineHeight = p.FontSize * 1.3;
-                    p.Margin = new Thickness(0, 7, 0, 3);
-                    AddInlineRuns(p, trimmed.Substring(level).Trim());
-                    doc.Blocks.Add(p);
-                    i++;
-                    continue;
+                    // "#hashtag" and "####### x" are text, not headings.
+                    if (level > 6 || (level < trimmed.Length && trimmed[level] != ' ' && trimmed[level] != '\t'))
+                    {
+                        // fall through to paragraph handling below
+                    }
+                    else
+                    {
+                        var p = new Paragraph();
+                        p.FontSize = level <= 1 ? 15.5 : (level == 2 ? 14.5 : 13.5);
+                        p.FontWeight = FontWeights.Bold;
+                        p.LineHeight = p.FontSize * 1.3;
+                        p.Margin = new Thickness(0, 7, 0, 3);
+                        AddInlineRuns(p, trimmed.Substring(level).Trim());
+                        doc.Blocks.Add(p);
+                        i++;
+                        continue;
+                    }
                 }
 
                 if (trimmed.StartsWith("---") || trimmed.StartsWith("***"))
@@ -241,11 +259,13 @@ namespace OMNIX.Core.Ui.Markdown
         private static Table BuildTable(string[] header, List<string[]> rows)
         {
             var table = new Table { CellSpacing = 0, Margin = new Thickness(0, 4, 0, 6) };
-            int cols = header.Length;
+            // Cap columns like rows: one hostile/model line with thousands
+            // of pipes must not build thousands of table columns in Office.
+            int cols = Math.Min(header.Length, 32);
             AddColumns(table, cols);
 
             var headerRow = new TableRow { Background = TryFindBrush("B.Surface") };
-            foreach (string h in header)
+            foreach (string h in header.Take(cols))
             {
                 var hp = new Paragraph { Margin = new Thickness(0), LineHeight = 15, FontWeight = FontWeights.Bold, FontSize = 11.5 };
                 AddInlineRuns(hp, h.Trim());
@@ -279,7 +299,7 @@ namespace OMNIX.Core.Ui.Markdown
             {
                 var noteRow = new TableRow();
                 var noteCell = new TableCell(new Paragraph(new Run(string.Format(Localization.Strings.T("S.Chat.MoreRows"), rows.Count - 40)) { FontStyle = FontStyles.Italic, FontSize = 10 }))
-                { Padding = new Thickness(4) };
+                { Padding = new Thickness(4), ColumnSpan = cols };
                 noteRow.Cells.Add(noteCell);
                 bodyGroup.Rows.Add(noteRow);
             }
@@ -406,23 +426,39 @@ namespace OMNIX.Core.Ui.Markdown
                         break;
                     case InlineMatchType.Link:
                         var lm = Link.Match(inner);
+                        string url = lm.Groups[2].Value.Trim();
+                        Uri uri;
+                        // Model output is untrusted: only web/mail links may
+                        // become clickable. file:, UNC paths, ms-* handlers
+                        // etc. would otherwise reach Process.Start with
+                        // UseShellExecute on a single deceptive click.
+                        if (!Uri.TryCreate(url, UriKind.Absolute, out uri) ||
+                            !(string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(uri.Scheme, Uri.UriSchemeMailto, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            p.Inlines.Add(new Run(lm.Groups[1].Value));
+                            break;
+                        }
                         var run = new Run(lm.Groups[1].Value)
                         {
                             Foreground = TryFindBrush("B.Link"),
                             TextDecorations = TextDecorations.Underline
                         };
-                        string url = lm.Groups[2].Value;
-                        run.ToolTip = url;
+                        run.ToolTip = uri.AbsoluteUri;
                         var href = new System.Windows.Documents.Hyperlink(run)
                         {
-                            NavigateUri = new Uri(url, UriKind.RelativeOrAbsolute)
+                            NavigateUri = uri
                         };
                         href.RequestNavigate += delegate(object sender, System.Windows.Navigation.RequestNavigateEventArgs e)
                         {
                             try
                             {
-                                if (e.Uri != null)
-                                    Util.ProcessLauncher.Open(e.Uri.OriginalString);
+                                if (e.Uri != null &&
+                                    (string.Equals(e.Uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
+                                     string.Equals(e.Uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+                                     string.Equals(e.Uri.Scheme, Uri.UriSchemeMailto, StringComparison.OrdinalIgnoreCase)))
+                                    Util.ProcessLauncher.Open(e.Uri.AbsoluteUri);
                             }
                             catch { /* navigation is UX only */ }
                             e.Handled = true;

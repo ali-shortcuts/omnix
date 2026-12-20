@@ -40,10 +40,12 @@ namespace OMNIX.Core.Agent
 
         public static QuickActionHost ParseHost(string hostName)
         {
-            if (string.Equals(hostName, "Word", StringComparison.OrdinalIgnoreCase))
+            // Trim first: "Word " must not fall through to the Excel chips.
+            string name = (hostName ?? "").Trim();
+            if (string.Equals(name, "Word", StringComparison.OrdinalIgnoreCase))
                 return QuickActionHost.Word;
-            if (string.Equals(hostName, "PowerPoint", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(hostName, "Power Point", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(name, "PowerPoint", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "Power Point", StringComparison.OrdinalIgnoreCase))
                 return QuickActionHost.PowerPoint;
             return QuickActionHost.Excel;
         }

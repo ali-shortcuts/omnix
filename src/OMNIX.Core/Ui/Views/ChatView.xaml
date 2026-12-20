@@ -95,7 +95,7 @@
             <MenuItem Header="{DynamicResource S.Chat.MessageCards}" Click="OnTranscript" />
             <MenuItem Header="{DynamicResource S.Chat.ImportTxt}" Click="OnImportText" />
             <MenuItem x:Name="ClearButton" Header="{DynamicResource S.Chat.Clear}" Click="OnClear" AutomationProperties.AutomationId="OMNIX.ClearButton" />
-            <MenuItem x:Name="RetryButton" Header="{DynamicResource S.Chat.Retry}" Click="OnRetry" Visibility="Collapsed" />
+            <MenuItem x:Name="RetryButton" Header="{DynamicResource S.Chat.Retry}" Click="OnRetry" AutomationProperties.AutomationId="OMNIX.RetryButton" />
         </ContextMenu>
         </ResourceDictionary>
     </UserControl.Resources>
@@ -212,6 +212,7 @@
                            Foreground="{DynamicResource B.Danger}" />
                 <Button x:Name="StatusClose" Grid.Column="1" Style="{StaticResource MiniButton}"
                         AutomationProperties.AutomationId="OMNIX.StatusCloseButton"
+                        AutomationProperties.Name="Dismiss status"
                         Content="✕" Click="OnStatusClose" VerticalAlignment="Top" />
             </Grid>
         </Border>
@@ -228,6 +229,7 @@
                            Foreground="{DynamicResource B.ForegroundDim}" />
                 <Button x:Name="RemovePendingImage" Style="{StaticResource MiniButton}"
                         AutomationProperties.AutomationId="OMNIX.RemovePendingImageButton"
+                        AutomationProperties.Name="Remove attached image"
                         Content="✕" Click="OnRemovePendingImage" VerticalAlignment="Center" />
             </StackPanel>
         </Border>
@@ -255,10 +257,12 @@
                 <StackPanel Grid.Column="0" Orientation="Vertical" VerticalAlignment="Bottom" Margin="0,0,4,0">
                     <Button x:Name="AttachDocButton" Style="{StaticResource MiniButton}"
                             AutomationProperties.AutomationId="OMNIX.AttachDocumentButton"
+                            AutomationProperties.Name="Attach document image"
                             Content="📎" ToolTip="{DynamicResource S.Chat.AttachImage}"
                             Click="OnAttachFromDocument" Padding="5,1" />
                     <Button x:Name="UploadButton" Style="{StaticResource MiniButton}"
                             AutomationProperties.AutomationId="OMNIX.UploadImageButton"
+                            AutomationProperties.Name="Upload image"
                             Content="＋" ToolTip="{DynamicResource S.Chat.UploadImage}"
                             Click="OnUploadImage" Margin="0,2,0,0" Padding="5,1" />
                 </StackPanel>

@@ -76,12 +76,26 @@ namespace OMNIX.Core.Logging
                 string[] lines;
                 using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
                            FileShare.ReadWrite | FileShare.Delete))
-                using (var reader = new StreamReader(stream, Encoding.UTF8))
                 {
-                    var all = new System.Collections.Generic.List<string>();
-                    string line;
-                    while ((line = reader.ReadLine()) != null) all.Add(line);
-                    lines = all.ToArray();
+                    // Bounded tail read: rotation normally caps this file,
+                    // but a failed rotation must not make RecentErrors
+                    // allocate an unbounded log inside Office.
+                    const long tailBytes = 1024 * 1024;
+                    bool partialFirstLine = stream.Length > tailBytes;
+                    if (partialFirstLine) stream.Seek(-tailBytes, SeekOrigin.End);
+                    using (var reader = new StreamReader(stream, Encoding.UTF8))
+                    {
+                        var all = new System.Collections.Generic.List<string>();
+                        string line;
+                        bool first = true;
+                        while ((line = reader.ReadLine()) != null)
+                        {
+                            if (first && partialFirstLine) { first = false; continue; }
+                            first = false;
+                            all.Add(line);
+                        }
+                        lines = all.ToArray();
+                    }
                 }
                 for (int i = lines.Length - 1; i >= 0 && result.Count < max; i--)
                     if (!string.IsNullOrWhiteSpace(lines[i]))
@@ -89,6 +103,18 @@ namespace OMNIX.Core.Logging
             }
             catch { }
             return result;
+        }
+
+        private static string SafeStreamName(string streamName)
+        {
+            var sb = new StringBuilder();
+            foreach (char c in (streamName ?? ""))
+            {
+                if (sb.Length >= 40) break;
+                sb.Append(char.IsLetterOrDigit(c) || c == '-' || c == '_' ? c : '-');
+            }
+            string name = sb.ToString().Trim('-');
+            return name.Length == 0 ? "omnix" : name;
         }
 
         public static void Write(string streamName, string message)
@@ -100,7 +126,7 @@ namespace OMNIX.Core.Logging
                     .Append(Thread.CurrentThread.ManagedThreadId).Append("] ")
                     .Append(LogRedactor.Redact(message)).Append(Environment.NewLine);
                 lock (Gate)
-                    LogFileWriter.TryAppend(Path.Combine(LogsDir, streamName + ".log"),
+                    LogFileWriter.TryAppend(Path.Combine(LogsDir, SafeStreamName(streamName) + ".log"),
                         line.ToString());
             }
             catch
@@ -114,7 +140,7 @@ namespace OMNIX.Core.Logging
             try
             {
                 lock (Gate)
-                    LogFileWriter.TryAppend(Path.Combine(LogsDir, streamName + ".jsonl"),
+                    LogFileWriter.TryAppend(Path.Combine(LogsDir, SafeStreamName(streamName) + ".jsonl"),
                         LogRedactor.Redact(json ?? "{}") + Environment.NewLine);
             }
             catch

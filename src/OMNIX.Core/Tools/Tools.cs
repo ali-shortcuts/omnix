@@ -76,7 +76,8 @@ namespace OMNIX.Core.Tools
         {
             if (string.IsNullOrWhiteSpace(name)) return "";
             string value = name.Trim();
-            if (Whitelist.Contains(value)) return value;
+            string canonical = Canonical(value);
+            if (canonical != null) return canonical;
 
             foreach (char separator in new[] { '.', '/', ':' })
             {
@@ -84,13 +85,23 @@ namespace OMNIX.Core.Tools
                 if (ix >= 0 && ix + 1 < value.Length)
                 {
                     string tail = value.Substring(ix + 1).Trim();
-                    if (Whitelist.Contains(tail)) return tail;
+                    canonical = Canonical(tail) ?? Canonical(tail.Replace('-', '_'));
+                    if (canonical != null) return canonical;
                 }
             }
 
-            string underscored = value.Replace('-', '_');
-            if (Whitelist.Contains(underscored)) return underscored;
-            return value;
+            canonical = Canonical(value.Replace('-', '_'));
+            return canonical ?? value;
+        }
+
+        // Case-insensitive match returning the exact whitelisted spelling;
+        // providers that emit "Write_To_Cell" still land on the same tool.
+        private static string Canonical(string value)
+        {
+            foreach (string known in Whitelist)
+                if (string.Equals(known, value, StringComparison.OrdinalIgnoreCase))
+                    return known;
+            return null;
         }
     }
 
@@ -117,10 +128,15 @@ namespace OMNIX.Core.Tools
     {
         public static AgentMode Parse(string value)
         {
-            AgentMode mode;
-            return Enum.TryParse((value ?? "").Trim(), true, out mode) &&
-                   Enum.IsDefined(typeof(AgentMode), mode)
-                ? mode : AgentMode.Plan;
+            // Exact names only: Enum.TryParse also accepts "2", which would
+            // silently turn a corrupt/legacy numeric tag into Edit
+            // (writes without confirmation).
+            string name = (value ?? "").Trim();
+            if (string.Equals(name, "Ask", StringComparison.OrdinalIgnoreCase))
+                return AgentMode.Ask;
+            if (string.Equals(name, "Edit", StringComparison.OrdinalIgnoreCase))
+                return AgentMode.Edit;
+            return AgentMode.Plan;
         }
 
         /// <summary>Ask mode: every write tool is blocked; reads (including
@@ -211,15 +227,16 @@ namespace OMNIX.Core.Tools
         public bool IsSatisfied(SkillRequirement requirement)
         {
             return requirement == null ||
-                   requirement.AcceptableIds.Any(id => _loaded.Contains(id));
+                   (requirement.AcceptableIds != null &&
+                    requirement.AcceptableIds.Any(id => id != null && _loaded.Contains(id)));
         }
 
         /// <summary>First acceptable skill actually loaded (for diagnostics;
         /// skill id/version only, never user data).</summary>
         public string LoadedAcceptable(SkillRequirement requirement)
         {
-            if (requirement == null) return null;
-            return requirement.AcceptableIds.FirstOrDefault(id => _loaded.Contains(id));
+            if (requirement == null || requirement.AcceptableIds == null) return null;
+            return requirement.AcceptableIds.FirstOrDefault(id => id != null && _loaded.Contains(id));
         }
 
         public SkillGateDecision Check(SkillRequirement requirement)
@@ -274,7 +291,8 @@ namespace OMNIX.Core.Tools
         private static readonly HashSet<string> AfghanTemplates =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             { "fuel_station", "gold_shop", "grocery", "pharmacy",
-              "mobile_shop", "restaurant", "shop" };
+              "mobile_shop", "restaurant", "shop",
+              "gov_payroll", "correspondence", "warehouse" };
 
         // Domain/alias -> skill id, ordered: specific domains before generic
         // host words so "gold shop database" resolves to afghan-business.
@@ -327,7 +345,7 @@ namespace OMNIX.Core.Tools
             if (packs == null || packs.Count == 0) return null;
             if (!RequiresSkill(toolName, argumentsJson)) return null;
 
-            string capability = ToolArguments.Parse(argumentsJson).Get("capability", "").Trim();
+            string capability = ToolArguments.Parse(argumentsJson).Get("capability", "").Trim().ToLowerInvariant();
             bool afghan = IsAfghanDomain(packs, host, requestText) ||
                           AfghanTemplates.Contains(ToolArguments.Parse(argumentsJson).Get("template", "").Trim());
 
@@ -982,6 +1000,21 @@ namespace OMNIX.Core.Tools
                     case '\\': sb.Append('\\'); break;
                     case '\'': sb.Append('\''); break;
                     case '"': sb.Append('"'); break;
+                    case 'u':
+                        // Providers escaping non-ASCII (e.g. Dari) as
+                        // \uXXXX must not land in the document literally.
+                        int code;
+                        if (i + 4 < inner.Length && int.TryParse(
+                                inner.Substring(i + 1, 4),
+                                System.Globalization.NumberStyles.HexNumber,
+                                System.Globalization.CultureInfo.InvariantCulture,
+                                out code))
+                        {
+                            sb.Append((char)code);
+                            i += 4;
+                        }
+                        else sb.Append(ch);
+                        break;
                     default: sb.Append(ch); break;
                 }
                 escape = false;

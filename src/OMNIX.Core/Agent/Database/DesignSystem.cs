@@ -173,7 +173,9 @@ namespace OMNIX.Core.Agent.Database
             {
                 case "money": return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
                 case "number":
-                    if (HasHint(field, "percent", "rate", "فیصد", "درصد")) return PercentFormat;
+                    // "rate" alone is a price/نرخ, not a fraction: a number
+                    // field keyed exchange_rate displayed 70 as 7000.0%.
+                    if (HasHint(field, "percent", "pct", "فیصد", "درصد", "%")) return PercentFormat;
                     if (HasHint(field, "gram", "weight", "carat", "گرام", "وزن", "عیار"))
                         return DecimalFormat;
                     return IntegerFormat;
@@ -512,9 +514,14 @@ namespace OMNIX.Core.Agent.Database
 
         private static int IntOr(JToken token, int fallback)
         {
-            return token != null && token.Type == JTokenType.Integer &&
-                   (long)token >= int.MinValue && (long)token <= int.MaxValue
-                ? (int)token : fallback;
+            if (token == null || token.Type != JTokenType.Integer) return fallback;
+            try
+            {
+                long value = (long)token;
+                return value >= int.MinValue && value <= int.MaxValue
+                    ? (int)value : fallback;
+            }
+            catch { return fallback; } // integer beyond Int64 in hostile JSON
         }
 
         /// <summary>
@@ -532,6 +539,7 @@ namespace OMNIX.Core.Agent.Database
             var plan = new ExcelRowPlan();
             if (design == null) return plan;
             bool persian = design["language"] == null ||
+                           design["language"].Type != JTokenType.String ||
                            (string)design["language"] != "en";
 
             var subtitle = design["subtitle"] as JObject;

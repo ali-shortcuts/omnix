@@ -61,13 +61,15 @@ namespace OMNIX.Core.Settings
                     return;
                 }
 
-                byte[] blob = File.ReadAllBytes(_path);
-                if (blob.Length > 4 * 1024 * 1024)
+                // Size gate BEFORE reading: ReadAllBytes on a huge/corrupt
+                // settings.dat would allocate it whole inside Office.
+                if (new FileInfo(_path).Length > 4 * 1024 * 1024)
                 {
                     BackupCorrupt("oversized");
                     Settings = OmnixSettings.CreateDefaults();
                     return;
                 }
+                byte[] blob = File.ReadAllBytes(_path);
                 if (blob.Length < Magic.Length + 4 || !StartsWith(blob, Magic))
                 {
                     BackupCorrupt("bad magic");
@@ -102,8 +104,12 @@ namespace OMNIX.Core.Settings
                     _plainKeys.Clear();
                     if (dto.ProtectedKeys != null)
                     {
+                        int keyBudget = 100;
                         foreach (var kv in dto.ProtectedKeys)
                         {
+                            if (--keyBudget < 0 || kv.Key == null || kv.Key.Length > 64 ||
+                                kv.Value == null || kv.Value.Length > 16384)
+                                continue;
                             try
                             {
                                 byte[] prot = Convert.FromBase64String(kv.Value);
@@ -229,10 +235,31 @@ namespace OMNIX.Core.Settings
             if (Settings.SavedModels == null)
             {
                 Settings.SavedModels = new Dictionary<string, List<string>>();
-                Settings.ExecutionStepDelayMs = 350;
-                Settings.BusinessLocale = "Afghanistan; Dari; currency AFN";
+                // Only fill gaps: overwriting a user's explicit delay/locale
+                // just because SavedModels was absent loses their choice.
+                if (Settings.ExecutionStepDelayMs == 0) Settings.ExecutionStepDelayMs = 350;
+                if (string.IsNullOrWhiteSpace(Settings.BusinessLocale))
+                    Settings.BusinessLocale = "Afghanistan; Dari; currency AFN";
                 changed = true;
             }
+            // Current-schema files can still carry null/empty essentials
+            // (hand-edited or partially written); heal them every load.
+            if (Settings.CustomProvider == null)
+            {
+                Settings.CustomProvider = new CustomProviderConfig
+                {
+                    Name = "My Endpoint",
+                    BaseUrl = "http://localhost:8080/v1",
+                    Model = ""
+                };
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(Settings.SelectedProviderId))
+            { Settings.SelectedProviderId = "zai"; changed = true; }
+            if (string.IsNullOrWhiteSpace(Settings.PreferredLocalProviderId))
+            { Settings.PreferredLocalProviderId = "ollama"; changed = true; }
+            if (string.IsNullOrWhiteSpace(Settings.UiLanguage))
+            { Settings.UiLanguage = "en"; changed = true; }
             // Every load, every schema: numeric ceilings (see ClampLimits).
             if (Settings.ClampLimits()) changed = true;
             return changed;
@@ -279,7 +306,17 @@ namespace OMNIX.Core.Settings
 
         public bool LastSaveSucceeded { get; private set; }
 
+        private static readonly object SaveGate = new object();
+
         public void Save()
+        {
+            // Serialize saves in-process: concurrent Save() calls shared one
+            // fixed ".tmp" name and could replace each other's half-written
+            // settings (losing API keys).
+            lock (SaveGate) SaveLocked();
+        }
+
+        private void SaveLocked()
         {
             LastSaveSucceeded = false;
             string tmp = null;
@@ -310,7 +347,7 @@ namespace OMNIX.Core.Settings
 
                 string json = JsonConvert.SerializeObject(dto, Formatting.Indented);
                 Directory.CreateDirectory(Path.GetDirectoryName(_path));
-                tmp = _path + ".tmp";
+                tmp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 byte[] fileBytes = Concat(Magic, Encoding.UTF8.GetBytes(json));
                 try
                 {

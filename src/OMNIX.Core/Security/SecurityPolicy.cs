@@ -143,6 +143,23 @@ namespace OMNIX.Core.Security
             }
             if (ip.Equals(IPAddress.IPv6Any)) return true;
             byte[] b6 = ip.GetAddressBytes();
+            // Transition mechanisms embedding an IPv4 target: NAT64
+            // 64:ff9b::/96, 6to4 2002::/16, Teredo 2001:0000::/32
+            // (server IPv4 in bytes 4-7). The embedded address gets the
+            // same metadata/link-local verdict as a plain IPv4 literal.
+            byte[] embedded = null;
+            if (b6[0] == 0x00 && b6[1] == 0x64 && b6[2] == 0xff && b6[3] == 0x9b &&
+                b6[4] == 0 && b6[5] == 0 && b6[6] == 0 && b6[7] == 0 &&
+                b6[8] == 0 && b6[9] == 0 && b6[10] == 0 && b6[11] == 0)
+                embedded = new[] { b6[12], b6[13], b6[14], b6[15] };
+            else if (b6[0] == 0x20 && b6[1] == 0x02)
+                embedded = new[] { b6[2], b6[3], b6[4], b6[5] };
+            else if (b6[0] == 0x20 && b6[1] == 0x01 && b6[2] == 0 && b6[3] == 0)
+                embedded = new[] { b6[4], b6[5], b6[6], b6[7] };
+            if (embedded != null &&
+                ((embedded[0] == 169 && embedded[1] == 254) || embedded[0] == 0 ||
+                 (embedded[0] == 100 && embedded[1] == 100 && embedded[2] == 100 && embedded[3] == 200)))
+                return true;
             if (b6[0] == 0xfe && (b6[1] & 0xc0) == 0x80) return true; // fe80::/10 link-local
             // fd00:ec2::254 (AWS IMDS over IPv6)
             bool ec2 = b6[0] == 0xfd && b6[1] == 0x00 && b6[2] == 0x0e && b6[3] == 0xc2 &&
@@ -255,7 +272,7 @@ namespace OMNIX.Core.Security
                 return "path must be a local file path, not a URL.";
             if (p.StartsWith("\\\\", StringComparison.Ordinal) || p.StartsWith("//", StringComparison.Ordinal))
                 return "Network (UNC) and device paths are not allowed; use a local file.";
-            bool driveRooted = p.Length >= 3 && char.IsLetter(p[0]) && p[1] == ':' &&
+            bool driveRooted = p.Length >= 3 && IsDriveLetter(p[0]) && p[1] == ':' &&
                                (p[2] == '\\' || p[2] == '/');
             if (!driveRooted)
                 return "path must be an absolute local path (for example C:\\Pictures\\chart.png).";
@@ -281,7 +298,7 @@ namespace OMNIX.Core.Security
                 return "device paths are not valid export destinations.";
             bool unc = p.StartsWith("\\\\", StringComparison.Ordinal) ||
                        p.StartsWith("//", StringComparison.Ordinal);
-            bool driveRooted = p.Length >= 3 && char.IsLetter(p[0]) && p[1] == ':' &&
+            bool driveRooted = p.Length >= 3 && IsDriveLetter(p[0]) && p[1] == ':' &&
                                (p[2] == '\\' || p[2] == '/');
             if (!unc && !driveRooted)
                 return "destination must be an absolute path.";
@@ -338,6 +355,11 @@ namespace OMNIX.Core.Security
             return string.Join("\\", segments.ToArray());
         }
 
+        private static bool IsDriveLetter(char c)
+        {
+            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        }
+
         private static string ValidateSegments(string p, int colonAllowedUpTo)
         {
             foreach (char c in p)
@@ -360,6 +382,7 @@ namespace OMNIX.Core.Security
                 string stem = segment;
                 int dot = stem.IndexOf('.');
                 if (dot > 0) stem = stem.Substring(0, dot);
+                stem = stem.TrimEnd(' ', '.');
                 if (ReservedNames.Contains(stem))
                     return "path uses a reserved Windows device name.";
             }
@@ -394,9 +417,14 @@ namespace OMNIX.Core.Security
             foundPlaintextField = false;
             if (root == null) return result;
             ScanContainer(root, result, ref foundPlaintextField);
+            // A bare apiKey at the root/settings level is plaintext too:
+            // flag it for purge even when its provider is unknown, and
+            // attribute it to the selected provider when one is named.
+            ScanBareKey(root, result, ref foundPlaintextField);
             JObject settings = ChildObject(root, "settings");
             if (settings != null)
             {
+                ScanBareKey(settings, result, ref foundPlaintextField);
                 ScanContainer(settings, result, ref foundPlaintextField);
                 // A bare key inside a custom-endpoint config belongs to that provider.
                 ScanEndpoint(ChildObject(settings, "CustomProvider"), "custom", result, ref foundPlaintextField);
@@ -421,7 +449,8 @@ namespace OMNIX.Core.Security
                 {
                     string value = entry.Value != null && entry.Value.Type == JTokenType.String
                         ? ((string)entry.Value).Trim() : "";
-                    if (value.Length > 0 && entry.Name.Length > 0 && entry.Name.Length <= 64)
+                    if (value.Length > 0 && value.Length <= 8192 &&
+                        entry.Name.Length > 0 && entry.Name.Length <= 64)
                         result[entry.Name] = value;
                 }
             }
@@ -438,7 +467,35 @@ namespace OMNIX.Core.Security
                 found = true;
                 string value = prop.Value != null && prop.Value.Type == JTokenType.String
                     ? ((string)prop.Value).Trim() : "";
-                if (value.Length > 0) result[providerId] = value;
+                if (value.Length > 0 && value.Length <= 8192) result[providerId] = value;
+            }
+        }
+
+        private static void ScanBareKey(JObject obj, Dictionary<string, string> result,
+            ref bool found)
+        {
+            string providerId = null;
+            foreach (string nameField in new[] { "selectedProviderId", "SelectedProviderId", "providerId" })
+            {
+                JProperty nameProp = FindProperty(obj, nameField);
+                if (nameProp != null && nameProp.Value != null &&
+                    nameProp.Value.Type == JTokenType.String)
+                {
+                    string candidate = ((string)nameProp.Value).Trim();
+                    if (candidate.Length > 0 && candidate.Length <= 64) providerId = candidate;
+                    break;
+                }
+            }
+            foreach (string field in SingleKeyFields)
+            {
+                JProperty prop = FindProperty(obj, field);
+                if (prop == null) continue;
+                found = true;
+                string value = prop.Value != null && prop.Value.Type == JTokenType.String
+                    ? ((string)prop.Value).Trim() : "";
+                if (providerId != null && value.Length > 0 && value.Length <= 8192 &&
+                    !result.ContainsKey(providerId))
+                    result[providerId] = value;
             }
         }
 

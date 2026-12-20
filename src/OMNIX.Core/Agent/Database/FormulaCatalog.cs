@@ -29,7 +29,8 @@ namespace OMNIX.Core.Agent.Database
         {
             var found = new List<string>();
             if (string.IsNullOrEmpty(formula)) return found;
-            foreach (Match match in FunctionName.Matches(formula.ToUpperInvariant()))
+            foreach (Match match in FunctionName.Matches(
+                         StripLiterals(formula).ToUpperInvariant()))
             {
                 string name = match.Groups[1].Value;
                 if (!found.Contains(name)) found.Add(name);
@@ -117,9 +118,39 @@ namespace OMNIX.Core.Agent.Database
                    ":$" + column + "$" + dataEndRow;
         }
 
+        // Removes "..." string literals and '...' sheet names (with doubled
+        // quote escapes) so SUM( inside a criteria/sheet name is not read
+        // as a function call.
+        private static string StripLiterals(string formula)
+        {
+            var chars = formula.ToCharArray();
+            for (int i = 0; i < chars.Length; i++)
+            {
+                if (chars[i] != '"' && chars[i] != '\'') continue;
+                char quote = chars[i];
+                chars[i] = ' ';
+                for (i++; i < chars.Length; i++)
+                {
+                    if (chars[i] == quote)
+                    {
+                        chars[i] = ' ';
+                        if (i + 1 < chars.Length && chars[i + 1] == quote)
+                        { chars[i + 1] = ' '; i++; continue; }
+                        break;
+                    }
+                    chars[i] = ' ';
+                }
+            }
+            return new string(chars);
+        }
+
         private static string Quote(string criteria)
         {
-            return "\"" + (criteria ?? "").Replace("\"", "\"\"") + "\"";
+            // COUNTIF/SUMIF criteria are patterns: a literal choice value
+            // containing * ? ~ must be escaped or it matches other rows.
+            string literal = (criteria ?? "")
+                .Replace("~", "~~").Replace("*", "~*").Replace("?", "~?");
+            return "\"" + literal.Replace("\"", "\"\"") + "\"";
         }
     }
 }

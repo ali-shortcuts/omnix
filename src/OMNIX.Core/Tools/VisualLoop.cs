@@ -382,12 +382,14 @@ namespace OMNIX.Core.Tools
             if (oversized)
                 return new ClipboardCaptureDecision { MayCapture = false,
                     Restore = ClipboardRestoreAction.None, Reason = "clipboard_snapshot_oversized" };
-            if (wasEmpty)
-                return new ClipboardCaptureDecision { MayCapture = true,
-                    Restore = ClipboardRestoreAction.Clear, Reason = "clipboard_was_empty" };
+            // Unrestorable wins over wasEmpty: contradictory inputs must
+            // fail closed, never clear data that could not be snapshotted.
             if (unrestorableFormats > 0)
                 return new ClipboardCaptureDecision { MayCapture = false,
                     Restore = ClipboardRestoreAction.None, Reason = "clipboard_format_not_restorable" };
+            if (wasEmpty)
+                return new ClipboardCaptureDecision { MayCapture = true,
+                    Restore = ClipboardRestoreAction.Clear, Reason = "clipboard_was_empty" };
             if (restorableFormats <= 0)
                 return new ClipboardCaptureDecision { MayCapture = false,
                     Restore = ClipboardRestoreAction.None, Reason = "clipboard_nothing_restorable" };
@@ -592,6 +594,9 @@ namespace OMNIX.Core.Tools
         {
             var report = new StructuralReport { Score = 100 };
             if (layout == null) return report;
+            // Adapters may leave lists null for "unknown"; never throw.
+            if (layout.RowHeightsPt == null) layout.RowHeightsPt = new List<double>();
+            if (layout.Shapes == null) layout.Shapes = new List<LayoutShape>();
             CheckColumns(layout.Columns, persian, false, report);
             CheckColumns(layout.TableColumns, persian, true, report);
 
@@ -803,11 +808,13 @@ namespace OMNIX.Core.Tools
                 TableWidthPt = Math.Max(a.TableWidthPt, b.TableWidthPt),
                 PageContentWidthPt = Math.Max(a.PageContentWidthPt, b.PageContentWidthPt)
             };
-            int cols = Math.Max(a.Columns.Count, b.Columns.Count);
+            var aColumns = a.Columns ?? new List<LayoutColumn>();
+            var bColumns = b.Columns ?? new List<LayoutColumn>();
+            int cols = Math.Min(256, Math.Max(aColumns.Count, bColumns.Count));
             for (int i = 0; i < cols; i++)
             {
-                var x = i < a.Columns.Count ? a.Columns[i] : null;
-                var y = i < b.Columns.Count ? b.Columns[i] : null;
+                var x = i < aColumns.Count ? aColumns[i] : null;
+                var y = i < bColumns.Count ? bColumns[i] : null;
                 merged.Columns.Add(new LayoutColumn
                 {
                     WidthChars = Math.Max(x != null ? x.WidthChars : 0, y != null ? y.WidthChars : 0),
@@ -816,13 +823,25 @@ namespace OMNIX.Core.Tools
                     WrapText = (x != null && x.WrapText) || (y != null && y.WrapText)
                 });
             }
-            merged.RowHeightsPt.AddRange(a.RowHeightsPt);
-            if (merged.RowHeightsPt.Count == 0) merged.RowHeightsPt.AddRange(b.RowHeightsPt);
-            merged.Shapes.AddRange(a.Shapes);
-            merged.Shapes.AddRange(b.Shapes);
-            merged.TableColumns.AddRange(a.TableColumns);
-            if (merged.TableColumns.Count == 0) merged.TableColumns.AddRange(b.TableColumns);
+            // Bounded as documented: StructuralCheck's overlap scan is
+            // quadratic in shapes, so an unbounded adapter list could hang
+            // the Office UI thread. Null lists mean "unknown".
+            AddBounded(merged.RowHeightsPt, a.RowHeightsPt, 512);
+            if (merged.RowHeightsPt.Count == 0)
+                AddBounded(merged.RowHeightsPt, b.RowHeightsPt, 512);
+            AddBounded(merged.Shapes, a.Shapes, 200);
+            AddBounded(merged.Shapes, b.Shapes, 200);
+            AddBounded(merged.TableColumns, a.TableColumns, 256);
+            if (merged.TableColumns.Count == 0)
+                AddBounded(merged.TableColumns, b.TableColumns, 256);
             return merged;
+        }
+
+        private static void AddBounded<T>(List<T> target, List<T> source, int max)
+        {
+            if (source == null) return;
+            for (int i = 0; i < source.Count && target.Count < max; i++)
+                if (source[i] != null) target.Add(source[i]);
         }
 
         /// <summary>Column span of an Excel print area such as
@@ -857,6 +876,9 @@ namespace OMNIX.Core.Tools
                 if (ch >= 'A' && ch <= 'Z') { value = value * 26 + (ch - 'A' + 1); any = true; }
                 else if (ch >= 'a' && ch <= 'z') { value = value * 26 + (ch - 'a' + 1); any = true; }
                 else break;
+                // Excel's last column is XFD (16384); beyond that the ref
+                // is unparseable and must not overflow into a bogus span.
+                if (value > 16384) return 0;
             }
             return any ? value : 0;
         }

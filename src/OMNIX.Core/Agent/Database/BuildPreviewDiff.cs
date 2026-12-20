@@ -148,7 +148,7 @@ namespace OMNIX.Core.Agent.Database
                     }
                 }
 
-                diff.Entries.Add(FreezeEntry(entity.Sheet));
+                diff.Entries.Add(FreezeEntry(entity.Sheet, entity.Fields.Count));
             }
 
             if (spec.Summary != null && spec.Summary.Metrics.Count > 0)
@@ -168,7 +168,7 @@ namespace OMNIX.Core.Agent.Database
                                  "; " + FormulaExplainer.ForMetric(Twin(spec, "en"), metric)
                     });
                 }
-                diff.Entries.Add(FreezeEntry(spec.Summary.Sheet));
+                diff.Entries.Add(FreezeEntry(spec.Summary.Sheet, 2));
             }
 
             diff.Entries.Add(new PreviewDiffEntry
@@ -180,13 +180,15 @@ namespace OMNIX.Core.Agent.Database
             return diff;
         }
 
-        private static PreviewDiffEntry FreezeEntry(string sheet)
+        private static PreviewDiffEntry FreezeEntry(string sheet, int columnCount)
         {
             return new PreviewDiffEntry
             {
                 Kind = PreviewDiffKind.FreezePanes,
                 Sheet = sheet,
-                Address = "A" + DatabaseCompiler.DataStartRow,
+                // Same address the compiler freezes (wide tables also
+                // freeze the first column: B5, not A5).
+                Address = DesignSystem.FreezeAddress(columnCount),
                 TextFa = "سرستون‌های «" + sheet + "» ثابت می‌مانند.",
                 TextEn = "Headers in \"" + sheet + "\" will stay frozen."
             };

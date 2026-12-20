@@ -344,11 +344,53 @@ namespace OMNIX.Core.AiGateway.Http
                                 part["type"] = "image";
                                 part["source"] = new JObject { { "type", "base64" }, { "media_type", "image/png" }, { "data", url.Substring(url.IndexOf(',') + 1) } };
                             }
-                    converted.Add(message);
+                    AddMergedAnthropic(converted, message);
                 }
+                // Anthropic requires the first message to be user; a bounded
+                // history tail can legitimately start with an assistant turn.
+                if (converted.Count == 0 ||
+                    (string)((JObject)converted[0])["role"] != "user")
+                    converted.Insert(0, new JObject
+                    {
+                        { "role", "user" },
+                        { "content", "(conversation continues)" }
+                    });
                 payload["messages"] = converted;
             }
             return payload.ToString(Formatting.None);
+        }
+
+        // Anthropic also requires alternating roles; consecutive same-role
+        // turns (e.g. a retained failed user turn plus the new one) merge.
+        private static void AddMergedAnthropic(JArray converted, JObject message)
+        {
+            if (converted.Count > 0)
+            {
+                var last = (JObject)converted[converted.Count - 1];
+                if ((string)last["role"] == (string)message["role"])
+                {
+                    var lastParts = last["content"] as JArray;
+                    var parts = message["content"] as JArray;
+                    if (lastParts == null && parts == null)
+                    {
+                        last["content"] = ((string)last["content"] ?? "") + "\n" +
+                                          ((string)message["content"] ?? "");
+                        return;
+                    }
+                    var merged = new JArray();
+                    if (lastParts != null) foreach (var part in lastParts) merged.Add(part.DeepClone());
+                    else if (!string.IsNullOrEmpty((string)last["content"]))
+                        merged.Add(new JObject { { "type", "text" }, { "text", (string)last["content"] } });
+                    if (parts != null) foreach (var part in parts) merged.Add(part.DeepClone());
+                    else if (!string.IsNullOrEmpty((string)message["content"]))
+                        merged.Add(new JObject { { "type", "text" }, { "text", (string)message["content"] } });
+                    if (merged.Count == 0)
+                        merged.Add(new JObject { { "type", "text" }, { "text", "" } });
+                    last["content"] = merged;
+                    return;
+                }
+            }
+            converted.Add(message);
         }
 
         private string BuildGeminiPayload(ChatRequest request)
@@ -372,12 +414,30 @@ namespace OMNIX.Core.AiGateway.Http
                             { { "mimeType", "image/png" }, { "data", Convert.ToBase64String(img.PngBytes) } } } });
                     }
                 if (parts.Count == 0) parts.Add(new JObject { { "text", "" } });
-                contents.Add(new JObject
+                string role = turn.Role == ChatRole.Assistant ? "model" : "user";
+                // Gemini contents must alternate and start with user.
+                if (contents.Count > 0 &&
+                    (string)((JObject)contents[contents.Count - 1])["role"] == role)
                 {
-                    { "role", turn.Role == ChatRole.Assistant ? "model" : "user" },
-                    { "parts", parts }
-                });
+                    var lastParts = (JArray)((JObject)contents[contents.Count - 1])["parts"];
+                    foreach (var part in parts) lastParts.Add(part.DeepClone());
+                }
+                else
+                {
+                    contents.Add(new JObject
+                    {
+                        { "role", role },
+                        { "parts", parts }
+                    });
+                }
             }
+            if (contents.Count == 0 ||
+                (string)((JObject)contents[0])["role"] != "user")
+                contents.Insert(0, new JObject
+                {
+                    { "role", "user" },
+                    { "parts", new JArray(new JObject { { "text", "(conversation continues)" } }) }
+                });
             var payload = new JObject { { "contents", contents } };
             if (!string.IsNullOrEmpty(request.SystemPrompt))
                 payload["systemInstruction"] = new JObject
@@ -392,14 +452,19 @@ namespace OMNIX.Core.AiGateway.Http
         {
             _configuredModel = model;
             bool stream = onDelta != null;
+            bool sawDelta = false;
+            Action<string> tracked = onDelta == null ? (Action<string>)null
+                : part => { sawDelta = true; onDelta(part); };
             try
             {
                 string body = BuildPayload(request, stream);
-                return await SendRawAsync(body, apiKey, onDelta, ct).ConfigureAwait(false);
+                return await SendRawAsync(body, apiKey, tracked, ct).ConfigureAwait(false);
             }
             catch (OmnixException ex)
             {
-                if (request != null && request.UseNativeTools && IsNativeToolSchemaRejection(ex))
+                // Never resend after partial output: the retry would splice
+                // a second answer onto the deltas already shown/billed.
+                if (!sawDelta && request != null && request.UseNativeTools && IsNativeToolSchemaRejection(ex))
                 {
                     Logger.Gateway("Provider rejected native tool schema; retrying this provider turn with OMNIX text-protocol fallback. provider=" +
                                    _providerDisplayName + "; category=native_tools_unsupported");
@@ -411,7 +476,7 @@ namespace OMNIX.Core.AiGateway.Http
                         UseNativeTools = false
                     };
                     string body = BuildPayload(fallback, stream);
-                    return await SendRawAsync(body, apiKey, onDelta, ct).ConfigureAwait(false);
+                    return await SendRawAsync(body, apiKey, tracked, ct).ConfigureAwait(false);
                 }
                 throw;
             }
@@ -628,6 +693,10 @@ namespace OMNIX.Core.AiGateway.Http
             }
             catch (OperationCanceledException)
             {
+                // HttpClient.Timeout surfaces as cancellation with the
+                // caller's token untouched; that is a timeout, not a cancel.
+                if (!ct.IsCancellationRequested)
+                    throw OmnixException.Timeout(_providerDisplayName + " request timed out.");
                 throw;
             }
             catch (HttpRequestException ex)
@@ -720,14 +789,19 @@ namespace OMNIX.Core.AiGateway.Http
                 }
                 return list;
             }
-            catch (OperationCanceledException) { throw; }
+            catch (OperationCanceledException)
+            {
+                if (!ct.IsCancellationRequested)
+                    throw OmnixException.Timeout(_providerDisplayName + " model discovery timed out.");
+                throw;
+            }
             catch (OmnixException) { throw; }
             catch (HttpRequestException) { throw OmnixException.Network(_providerDisplayName + " model discovery could not reach the endpoint."); }
             catch (Exception) { throw OmnixException.Provider(_providerDisplayName + " returned an invalid model catalog. Enter a model ID manually."); }
         }
 
         /// <summary>Retry-After as whole seconds (delta or HTTP-date), capped; null when absent/invalid.</summary>
-        private static int? RetryAfterSeconds(System.Net.Http.HttpResponseMessage response)
+        internal static int? RetryAfterSeconds(System.Net.Http.HttpResponseMessage response)
         {
             try
             {

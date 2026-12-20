@@ -11,18 +11,34 @@ namespace OMNIX.Core.Util
         public static void Open(string url)
         {
             if (string.IsNullOrWhiteSpace(url)) return;
+            // Defense in depth at the shell boundary itself: model output
+            // reaches this via markdown links, so only web/mail targets
+            // may ever reach UseShellExecute (no file:, ms-* handlers,
+            // UNC paths or executables), and never with embedded
+            // credentials disguising the real host.
+            Uri uri;
+            string trimmed = url.Trim();
+            if (!Uri.TryCreate(trimmed, UriKind.Absolute, out uri) ||
+                !(string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(uri.Scheme, Uri.UriSchemeMailto, StringComparison.OrdinalIgnoreCase)) ||
+                !string.IsNullOrEmpty(uri.UserInfo))
+            {
+                Logging.Logger.Error("ui", "Refused to open non-web link.", null);
+                return;
+            }
             try
             {
                 var psi = new ProcessStartInfo
                 {
-                    FileName = url,
+                    FileName = trimmed,
                     UseShellExecute = true
                 };
                 Process.Start(psi);
             }
             catch (Exception ex)
             {
-                Logging.Logger.Error("ui", "Could not open link: " + url, ex);
+                Logging.Logger.Error("ui", "Could not open link: " + trimmed, ex);
             }
         }
     }
@@ -85,9 +101,13 @@ namespace OMNIX.Core.Util
                 System.Windows.Media.Imaging.BitmapFrame frame;
                 using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
+                    // DelayCreation: dimensions are checked BEFORE the
+                    // pixels decode, so a small compressed image cannot
+                    // allocate hundreds of MB inside Office first.
                     var decoder = System.Windows.Media.Imaging.BitmapDecoder.Create(
                         input,
-                        System.Windows.Media.Imaging.BitmapCreateOptions.PreservePixelFormat,
+                        System.Windows.Media.Imaging.BitmapCreateOptions.PreservePixelFormat |
+                        System.Windows.Media.Imaging.BitmapCreateOptions.DelayCreation,
                         System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
                     if (decoder.Frames == null || decoder.Frames.Count == 0)
                         throw new InvalidDataException("The selected file contains no decodable image frame.");

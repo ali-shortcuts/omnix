@@ -311,8 +311,10 @@ namespace OMNIX.Core.AiGateway
                 }
 
                 // This MUST remain before provider.SendAsync. Privacy acceptance locks this ordering.
+                var endpointConfig = (provider.Info.Id == "custom" || provider.Info.Id == "agentrouter")
+                    ? SettingsManager.Instance.Settings.EndpointConfig(provider.Info.Id) : null;
                 string approvalIdentity = provider.Info.Id + "|" + SettingsManager.Instance.Settings.Privacy + "|" +
-                    ((provider.Info.Id == "custom" || provider.Info.Id == "agentrouter") ? SettingsManager.Instance.Settings.EndpointConfig(provider.Info.Id).BaseUrl : "");
+                    (endpointConfig != null ? endpointConfig.BaseUrl : "");
                 if (!approvedProviders.Contains(approvalIdentity))
                 {
                     long privacyTimer = RuntimeDiagnosticJournal.StartTimer();
@@ -350,13 +352,16 @@ namespace OMNIX.Core.AiGateway
                         roundCts.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(1, Math.Min(120000, (TimeSpan.FromMinutes(10) - taskClock.Elapsed).TotalMilliseconds))));
                         var roundToken = roundCts.Token;
                         int deltasOpen = 1;
+                        int sawDelta = 0;
                         try
                         {
                             var pending = Task.Run(() => RetryPolicy.ExecuteWithRetryAsync(
                                 innerCt => provider.SendAsync(req, part => {
+                                    Interlocked.Exchange(ref sawDelta, 1);
                                     if (Volatile.Read(ref deltasOpen) == 1 && !roundToken.IsCancellationRequested)
                                         visibleDelta.OnDelta(part);
-                                }, innerCt), roundToken), roundToken);
+                                }, innerCt), roundToken,
+                                () => Volatile.Read(ref sawDelta) == 0), roundToken);
                             response = await RetryPolicy.WaitWithCancellationAsync(pending, roundToken).ConfigureAwait(true);
                         }
                         catch (OperationCanceledException)

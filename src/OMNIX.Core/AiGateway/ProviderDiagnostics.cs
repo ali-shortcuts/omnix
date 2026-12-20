@@ -106,17 +106,35 @@ namespace OMNIX.Core.AiGateway
                 var models = await adapter.ListModelsAsync(ct).ConfigureAwait(false);
                 sw.Stop();
                 int count = models != null ? models.Count : 0;
+                // A catalog response does not prove authentication: several
+                // providers serve /models publicly or keyless, and an empty
+                // catalog (wrong Base URL, no local model loaded) is not a
+                // working connection. Claim only what was measured.
+                if (count == 0)
+                    return new ConnectionDiagnosticResult
+                    {
+                        State = ConnectionDiagnosticState.ReachableCatalogUnavailable,
+                        EndpointReachable = true,
+                        AuthenticationProven = false,
+                        ModelCatalogAvailable = true,
+                        ModelCount = 0,
+                        ErrorCode = ErrorCode.None,
+                        LatencyMs = sw.ElapsedMilliseconds,
+                        Summary = "Endpoint responded but its model catalog is empty. " +
+                                  "Check the Base URL/account, load a local model, or enter an exact model ID and use Test model."
+                    };
                 return new ConnectionDiagnosticResult
                 {
                     State = ConnectionDiagnosticState.Connected,
                     EndpointReachable = true,
-                    AuthenticationProven = true,
+                    AuthenticationProven = false,
                     ModelCatalogAvailable = true,
                     ModelCount = count,
                     ErrorCode = ErrorCode.None,
                     LatencyMs = sw.ElapsedMilliseconds,
-                    Summary = "Connection OK. Endpoint and authentication worked; model catalog returned " +
-                              count + " model" + (count == 1 ? "" : "s") + ". No model was tested."
+                    Summary = "Connection OK. Model catalog returned " +
+                              count + " model" + (count == 1 ? "" : "s") +
+                              ". Authentication and inference are proven only by Test model."
                 };
             }
             catch (OperationCanceledException) { throw; }
@@ -147,7 +165,7 @@ namespace OMNIX.Core.AiGateway
 
                 if (ex.Code == ErrorCode.PROVIDER_ERROR &&
                     technical.IndexOf("rate_limit_or_quota", StringComparison.OrdinalIgnoreCase) >= 0)
-                    return Result(ConnectionDiagnosticState.RateLimited, true, true, false,
+                    return Result(ConnectionDiagnosticState.RateLimited, true, false, false,
                         ex.Code, sw.ElapsedMilliseconds, "Provider endpoint responded but rate/quota limits prevented the catalog check. No model was tested.");
 
                 return Result(ConnectionDiagnosticState.ProviderRejected, httpReached, false, false,

@@ -146,14 +146,16 @@ namespace OMNIX.Core.Agent.Database
         {
             if (string.IsNullOrWhiteSpace(typed)) return null;
             string n = AfghanIntent.Normalize(typed);
+            // Canonical headings win over variants: منظوری is a canonical
+            // heading and also listed as a variant of منظور, and must
+            // normalize to itself, not to the earlier entry.
             foreach (var entry in Entries)
-            {
                 if (AfghanIntent.Normalize(entry.Canonical) == n)
                     return entry.Canonical;
+            foreach (var entry in Entries)
                 foreach (string v in entry.Variants)
                     if (AfghanIntent.Normalize(v) == n)
                         return entry.Canonical;
-            }
             return null;
         }
 

@@ -247,12 +247,16 @@ namespace OMNIX.Core.Ui
         private void RefreshConversationTheme()
         {
             if (Dispatcher.HasShutdownStarted) return;
-            Dispatcher.BeginInvoke(new Action(() =>
+            try
             {
-                if (!IsLoaded) return;
-                if (TranscriptVisible) RenderAllTranscriptParts();
-                else foreach (var part in _parts) part.Dirty = true;
-            }));
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (!IsLoaded) return;
+                    if (TranscriptVisible) RenderAllTranscriptParts();
+                    else foreach (var part in _parts) part.Dirty = true;
+                }));
+            }
+            catch (InvalidOperationException) { /* shutdown race */ }
         }
 
         public ContextMenu ActionsMenu
@@ -614,11 +618,18 @@ namespace OMNIX.Core.Ui
             _scrollQueued = true;
             // Background priority runs after layout, so the new content height is
             // known; coalescing keeps streaming tokens from queueing a scroll each.
-            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            try
             {
-                _scrollQueued = false;
-                if (_pinned) ScrollActiveToBottom();
-            }));
+                Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+                {
+                    _scrollQueued = false;
+                    if (_pinned) ScrollActiveToBottom();
+                }));
+            }
+            catch (InvalidOperationException)
+            {
+                _scrollQueued = false; // shutdown race: never wedge the flag
+            }
         }
 
         private void ScrollActiveToBottom()
@@ -741,7 +752,12 @@ namespace OMNIX.Core.Ui
             if (!Dispatcher.CheckAccess())
             {
                 if (!Dispatcher.HasShutdownStarted)
-                    Dispatcher.BeginInvoke(new Action(() => ShowOperation(operation, phase)));
+                {
+                    // A shutdown race here must not fault the tool thread
+                    // that reported progress.
+                    try { Dispatcher.BeginInvoke(new Action(() => ShowOperation(operation, phase))); }
+                    catch (InvalidOperationException) { }
+                }
                 return;
             }
             if (!_busy) return;
@@ -979,10 +995,12 @@ namespace OMNIX.Core.Ui
                 ShowError(Localization.Strings.T("S.Chat.MessageTooLong"));
                 return;
             }
-            InputBox.Clear();
             var image = _pendingImage;
+            // Only clear the draft once the send is actually accepted; a
+            // queued/running request must not silently eat the message.
+            if (!_controller.SendMessage(text, image)) return;
+            InputBox.Clear();
             SetPendingImage(null);
-            _controller.SendMessage(text, image);
         }
     }
 }

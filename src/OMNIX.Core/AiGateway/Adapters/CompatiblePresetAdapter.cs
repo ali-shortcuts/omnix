@@ -76,7 +76,7 @@ namespace OMNIX.Core.AiGateway.Adapters
             try
             {
                 var models = await ListModelsAsync(ct).ConfigureAwait(false);
-                return models != null;
+                return models != null && models.Count > 0;
             }
             catch
             {

@@ -775,9 +775,10 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  I, ResultCode: Integer;
+  I, ResultCode, TrustResultCode: Integer;
   AllOk: Boolean;
-  CertPath, CertClassifier: String;
+  CertPath, CertClassifier, DeploymentDetail: String;
+  DeploymentDetailRaw: AnsiString;
 begin
   if CurStep = ssInstall then
   begin
@@ -793,6 +794,7 @@ begin
   begin
     InstallStage('ssPostInstall');
     AllOk := True;
+    TrustResultCode := -1;
 
     CertPath := ExpandConstant('{app}') + '\install-vsto-trust.ps1';
     CertClassifier := '-NoProfile -File "' + CertPath + '" -InstallDir "' + ExpandConstant('{app}') + '" -HostNames "';
@@ -803,6 +805,7 @@ begin
     end;
     CertClassifier := CertClassifier + '"';
     if WizardSilent then CertClassifier := CertClassifier + ' -Silent';
+    ResultCode := -1;
     if not FileExists(CertPath) then
     begin
       InstallLog('DEPLOYMENT_ERROR: install-vsto-trust.ps1 is missing.');
@@ -810,9 +813,28 @@ begin
     end
     else if not RunSetupPowerShell(CertClassifier, ResultCode) then AllOk := False
     else if ResultCode <> 0 then AllOk := False;
+    TrustResultCode := ResultCode;
     { No addstore operation: Microsoft VSTOInstaller owns normal deployment trust. }
 
-    InstallStage('VstoTrustHelperDone allOk=' + B2S(AllOk));
+    InstallStage('VstoTrustHelperDone allOk=' + B2S(AllOk) + ' exit=' + IntToStr(TrustResultCode));
+    if not AllOk then
+    begin
+      { Surface the helper's exact deployment diagnostic (VSTOInstaller exit
+        code, publisher store state, VSTO event-log exception) as a stage
+        marker so CI annotations show the root cause, not just exit=10. }
+      DeploymentDetailRaw := '';
+      if LoadStringFromFile(ExpandConstant('{localappdata}') + '\OMNIX\logs\vsto-deployment.log', DeploymentDetailRaw) then
+      begin
+        DeploymentDetail := Trim(DeploymentDetailRaw);
+        StringChange(DeploymentDetail, #13#10, ' | ');
+        StringChange(DeploymentDetail, #10, ' | ');
+        StringChange(DeploymentDetail, '%', '%25');
+        if Length(DeploymentDetail) > 900 then
+          DeploymentDetail := Copy(DeploymentDetail, 1, 900);
+        if DeploymentDetail <> '' then
+          InstallStage('VstoDeploymentDetail ' + DeploymentDetail);
+      end;
+    end;
     if AllOk then
       for I := 0 to HostList.Count - 1 do
         if not RegisterHost(HostList[I]) then AllOk := False;
@@ -828,6 +850,7 @@ begin
         InstallLog('MAINTENANCE_WARNING: optional current-user re-scan task was not installed.');
     end
     else InstallLog('MAINTENANCE_SKIPPED: earlier deployment or registration failed.');
+    InstallStage('MaintenanceDone allOk=' + B2S(AllOk) + ' taskInstalled=' + B2S(MaintenanceTaskInstalled));
 
     if AllOk and (not VstoRestartNeeded) then
     begin

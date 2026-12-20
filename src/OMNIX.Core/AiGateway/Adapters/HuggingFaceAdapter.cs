@@ -94,7 +94,8 @@ namespace OMNIX.Core.AiGateway.Adapters
                         if (!response.IsSuccessStatusCode)
                         {
                             string err = await SseLineReader.ReadErrorBodyAsync(response, ct).ConfigureAwait(false);
-                            throw HttpStatusMapper.Map((int)response.StatusCode, err, "Hugging Face");
+                            throw HttpStatusMapper.Map((int)response.StatusCode, err, "Hugging Face",
+                                OpenAiCompatibleClient.RetryAfterSeconds(response));
                         }
 
                         string json = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxCatalogBytes, ct).ConfigureAwait(false);
@@ -161,7 +162,12 @@ namespace OMNIX.Core.AiGateway.Adapters
                     }
                 }
             }
-            catch (OperationCanceledException) { throw; }
+            catch (OperationCanceledException)
+            {
+                if (!ct.IsCancellationRequested)
+                    throw OmnixException.Timeout("Hugging Face model discovery timed out.");
+                throw;
+            }
             catch (HttpRequestException ex)
             {
                 throw OmnixException.Network("Hugging Face models: " + ex.Message);

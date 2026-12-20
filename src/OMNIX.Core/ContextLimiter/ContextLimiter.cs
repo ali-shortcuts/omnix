@@ -69,6 +69,13 @@ namespace OMNIX.Core.ContextLimiter
         {
             if (string.IsNullOrEmpty(text) || maxChars <= 0) return string.Empty;
             if (text.Length <= maxChars) return text;
+            // The marker alone is ~70 chars; a smaller cap must still hold.
+            if (maxChars < 80)
+            {
+                int cut = maxChars;
+                if (cut > 0 && char.IsHighSurrogate(text[cut - 1])) cut--;
+                return text.Substring(0, cut);
+            }
             // Index-scan lines instead of Split('\n'): splitting a huge
             // selection allocated one string per line before any budget
             // was applied. Only candidate lines are materialized, scanning
@@ -168,20 +175,36 @@ namespace OMNIX.Core.ContextLimiter
             }
             else if (ctx.Host == HostType.Word)
             {
-                sb.AppendLine("Headings: " + TextUtil.Truncate(ctx.HeadingsPreview ?? "(none)", 4000));
+                // Headings/notes are document content: wrap as untrusted
+                // exactly like the selection, never as bare prompt text.
+                sb.AppendLine(UntrustedData.Wrap("DOCUMENT HEADINGS",
+                    TextUtil.Truncate(ctx.HeadingsPreview ?? "(none)", 4000)));
                 sb.AppendLine("Track Changes: " + TextUtil.YesNo(ctx.HasTrackChanges) +
                               " | Comments: " + ctx.CommentCount);
             }
             else if (ctx.Host == HostType.PowerPoint)
             {
                 if (!string.IsNullOrEmpty(ctx.NotesPreview))
-                    sb.AppendLine("Speaker notes: " + TextUtil.Truncate(ctx.NotesPreview, 400));
+                    sb.AppendLine(UntrustedData.Wrap("SPEAKER NOTES",
+                        TextUtil.Truncate(ctx.NotesPreview, 400)));
             }
 
             string whole = sb.ToString();
-            if (EstimateTokensBounded(whole, contextMaxTokens) > contextMaxTokens ||
-                whole.Length > contextMaxChars)
-                whole = Summarizer.Summarize(whole, contextMaxChars);
+            int estimated = EstimateTokensBounded(whole, contextMaxTokens);
+            if (estimated > contextMaxTokens || whole.Length > contextMaxChars)
+            {
+                // Summarizing to the char cap alone does not enforce the
+                // token cap when the payload is already under it (dense
+                // scripts: ~1 token/char). Scale the char target by the
+                // observed density, then hard-cap at one char per token.
+                int target = contextMaxChars;
+                if (estimated > contextMaxTokens && whole.Length > 0)
+                    target = Math.Min(target, Math.Max(500,
+                        (int)((long)whole.Length * contextMaxTokens / estimated)));
+                whole = Summarizer.Summarize(whole, target);
+                if (EstimateTokensBounded(whole, contextMaxTokens) > contextMaxTokens)
+                    whole = Summarizer.Summarize(whole, contextMaxTokens);
+            }
             return whole;
         }
     }

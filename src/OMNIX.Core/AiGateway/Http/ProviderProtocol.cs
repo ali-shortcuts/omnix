@@ -40,6 +40,9 @@ namespace OMNIX.Core.AiGateway.Http
         {
             if (string.IsNullOrWhiteSpace(json))
                 throw new JsonReaderException("provider returned an empty JSON body");
+            // Some gateways prefix JSON with a UTF-8 BOM; the streaming
+            // reader strips it, the whole-body path must too.
+            if (json[0] == '\uFEFF') json = json.Substring(1);
             using (var reader = new JsonTextReader(new StringReader(json)))
             {
                 reader.DateParseHandling = DateParseHandling.None;
@@ -63,8 +66,14 @@ namespace OMNIX.Core.AiGateway.Http
         public static int? SafeInt(JToken token)
         {
             if (token == null || token.Type != JTokenType.Integer) return null;
-            long value = (long)token;
-            return value < int.MinValue || value > int.MaxValue ? (int?)null : (int)value;
+            // A hostile index beyond Int64 is stored as BigInteger and a
+            // bare (long) cast throws OverflowException, breaking "Safe".
+            try
+            {
+                long value = (long)token;
+                return value < int.MinValue || value > int.MaxValue ? (int?)null : (int)value;
+            }
+            catch { return null; }
         }
 
         public static bool? SafeBool(JToken token)
@@ -88,6 +97,13 @@ namespace OMNIX.Core.AiGateway.Http
             var sb = new StringBuilder();
             foreach (var part in parts.OfType<JObject>())
             {
+                // Reasoning/thinking parts also carry a "text" field on some
+                // gateways; only genuine text parts are assistant output.
+                string partType = SafeString(part["type"]);
+                if (partType != null &&
+                    !string.Equals(partType, "text", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(partType, "output_text", StringComparison.OrdinalIgnoreCase))
+                    continue;
                 string partText = SafeString(part["text"]);
                 if (partText != null) sb.Append(partText);
             }
@@ -96,6 +112,7 @@ namespace OMNIX.Core.AiGateway.Http
 
         public static CustomApiMode ParseMode(string apiType)
         {
+            apiType = (apiType ?? "").Trim();
             if (string.Equals(apiType, "Anthropic", StringComparison.OrdinalIgnoreCase))
                 return CustomApiMode.Anthropic;
             if (string.Equals(apiType, "Gemini", StringComparison.OrdinalIgnoreCase))
@@ -112,7 +129,7 @@ namespace OMNIX.Core.AiGateway.Http
         /// <summary>Chat endpoint for a mode. Gemini embeds the model in the path.</summary>
         public static string ChatEndpoint(CustomApiMode mode, string baseUrl, string model, bool stream)
         {
-            string base_ = (baseUrl ?? "").TrimEnd('/');
+            string base_ = (baseUrl ?? "").Trim().TrimEnd('/');
             switch (mode)
             {
                 case CustomApiMode.Anthropic:
@@ -130,7 +147,7 @@ namespace OMNIX.Core.AiGateway.Http
 
         public static string ModelsEndpoint(CustomApiMode mode, string baseUrl)
         {
-            return (baseUrl ?? "").TrimEnd('/') + "/models";
+            return (baseUrl ?? "").Trim().TrimEnd('/') + "/models";
         }
 
         /// <summary>
@@ -181,6 +198,8 @@ namespace OMNIX.Core.AiGateway.Http
             var sb = new StringBuilder();
             foreach (var part in parts.OfType<JObject>())
             {
+                // Thought parts are model reasoning, never assistant text.
+                if (SafeBool(part["thought"]) == true) continue;
                 string text = SafeString(part["text"]);
                 if (text != null) sb.Append(text);
             }
@@ -223,14 +242,16 @@ namespace OMNIX.Core.AiGateway.Http
             {
                 if (list.Count >= MaxModelIds) break;
                 string name = SafeString(model["name"]);
-                if (string.IsNullOrWhiteSpace(name) || name.Length > MaxModelIdChars) continue;
+                if (string.IsNullOrWhiteSpace(name)) continue;
+                name = name.Trim();
+                if (name.Length > MaxModelIdChars) continue;
                 var methods = model["supportedGenerationMethods"] as JArray;
                 if (methods != null && !methods.Any(m =>
                         string.Equals(SafeString(m), "generateContent", StringComparison.OrdinalIgnoreCase)))
                     continue;
                 string id = name.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
-                    ? name.Substring("models/".Length) : name;
-                if (seen.Add(id)) list.Add(id);
+                    ? name.Substring("models/".Length).Trim() : name;
+                if (id.Length > 0 && seen.Add(id)) list.Add(id);
             }
             return list;
         }
@@ -246,7 +267,9 @@ namespace OMNIX.Core.AiGateway.Http
             {
                 if (list.Count >= MaxModelIds) break;
                 string id = SafeString(model["id"]);
-                if (!string.IsNullOrWhiteSpace(id) && id.Length <= MaxModelIdChars && seen.Add(id))
+                if (string.IsNullOrWhiteSpace(id)) continue;
+                id = id.Trim();
+                if (id.Length <= MaxModelIdChars && seen.Add(id))
                     list.Add(id);
             }
             return list;
@@ -360,14 +383,6 @@ namespace OMNIX.Core.AiGateway.Http
                 SawTerminal = true;
                 return ProviderStreamEvent.Terminal;
             }
-            if (SawTerminal)
-            {
-                // Content after finish_reason/message_stop/done:true is a
-                // protocol violation (only a trailing [DONE] may follow a
-                // terminal chunk); appending it would splice two answers.
-                LastError = "provider sent data after the stream had finished";
-                return ProviderStreamEvent.Malformed;
-            }
             try { chunk = ProviderProtocol.ParseObjectBounded(data); }
             catch
             {
@@ -383,6 +398,22 @@ namespace OMNIX.Core.AiGateway.Http
             {
                 LastError = "provider streaming error; response body redacted";
                 return ProviderStreamEvent.Error;
+            }
+            bool postTerminalPayload = false;
+            if (SawTerminal)
+            {
+                try { postTerminalPayload = HasPayload(chunk); }
+                catch { postTerminalPayload = true; }
+            }
+            if (postTerminalPayload)
+            {
+                // Content after finish_reason/message_stop/done:true is a
+                // protocol violation; appending it would splice two answers.
+                // Metadata-only trailers (a usage chunk with empty choices
+                // after finish_reason, pings) carry no payload and are
+                // accepted, or gateways that emit them lose whole replies.
+                LastError = "provider sent data after the stream had finished";
+                return ProviderStreamEvent.Malformed;
             }
             if (IsTerminalChunk(chunk))
             {
@@ -405,6 +436,24 @@ namespace OMNIX.Core.AiGateway.Http
             // Gemini safety block with no candidate is a refusal, not text.
             string block = ProviderProtocol.SafeString(chunk.SelectToken("promptFeedback.blockReason"));
             return !string.IsNullOrWhiteSpace(block);
+        }
+
+        private static bool HasPayload(JObject chunk)
+        {
+            if (!string.IsNullOrEmpty(ProviderProtocol.ExtractOpenAiContent(
+                    chunk.SelectToken("choices[0].delta.content")))) return true;
+            if (!string.IsNullOrEmpty(ProviderProtocol.ExtractOpenAiContent(
+                    chunk.SelectToken("choices[0].message.content")))) return true;
+            if (chunk.SelectToken("choices[0].delta.tool_calls") != null) return true;
+            if (chunk.SelectToken("choices[0].delta.function_call") != null) return true;
+            if (!string.IsNullOrEmpty(ProviderProtocol.SafeString(chunk.SelectToken("delta.text")))) return true;
+            if (!string.IsNullOrEmpty(ProviderProtocol.SafeString(chunk.SelectToken("delta.partial_json")))) return true;
+            if (string.Equals(ProviderProtocol.SafeString(chunk.SelectToken("content_block.type")),
+                    "tool_use", StringComparison.OrdinalIgnoreCase)) return true;
+            if (!string.IsNullOrEmpty(ProviderProtocol.SafeString(chunk.SelectToken("message.content")))) return true;
+            if (chunk.SelectToken("message.tool_calls") != null) return true;
+            if (ProviderProtocol.ParseGeminiText(chunk).Length > 0) return true;
+            return ProviderProtocol.ParseGeminiFunctionCalls(chunk).Count > 0;
         }
 
         private static bool IsTerminalChunk(JObject chunk)

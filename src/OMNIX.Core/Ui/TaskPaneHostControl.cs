@@ -47,7 +47,7 @@ namespace OMNIX.Core.Ui
                 // WinForms child-dispose cascade alone can leave the
                 // ElementHost holding the view (and its subscriptions)
                 // alive past Office window teardown.
-                try { if (_host != null) _host.Dispose(); }
+                try { if (_host != null) { _host.Child = null; _host.Dispose(); } }
                 catch (Exception ex)
                 {
                     Logger.Error("ui", "ElementHost dispose failed", ex);

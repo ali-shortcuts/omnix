@@ -119,7 +119,13 @@ namespace OMNIX.Core.Agent.Database
                 {
                     reader.DateParseHandling = DateParseHandling.None;
                     reader.MaxDepth = 32;
-                    root = JObject.Load(reader);
+                    root = JObject.Load(reader, new JsonLoadSettings
+                    {
+                        DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error
+                    });
+                    // Trailing content after the pack object is not a pack.
+                    if (reader.Read())
+                        throw new JsonException("trailing content after knowledge pack");
                 }
             }
             catch (Exception ex)
@@ -168,7 +174,8 @@ namespace OMNIX.Core.Agent.Database
                 foreach (var prop in defaults.Properties())
                 {
                     if (prop.Name.Length == 0 || prop.Name.Length > MaxDefaultKeyChars ||
-                        prop.Name.Any(c => c < 0x20 || c == 0x7f))
+                        prop.Name.Any(c => !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                                            (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')))
                     { error = "knowledge pack default key is invalid"; return false; }
                     // String values only: keeps canonical form identical across tools.
                     if (prop.Value.Type != JTokenType.String)
@@ -176,8 +183,10 @@ namespace OMNIX.Core.Agent.Database
                         error = "knowledge pack default '" + prop.Name + "' must be a string";
                         return false;
                     }
-                    if (((string)prop.Value).Length > MaxDefaultValueChars)
-                    { error = "knowledge pack default '" + prop.Name + "' is too long"; return false; }
+                    if (((string)prop.Value).Length > MaxDefaultValueChars ||
+                        ((string)prop.Value).Any(c => c < 0x20 || c == 0x7f ||
+                            (c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069')))
+                    { error = "knowledge pack default '" + prop.Name + "' is too long or contains control characters"; return false; }
                     result.TemplateDefaults[prop.Name] = (string)prop.Value;
                 }
             pack = result;
@@ -250,8 +259,8 @@ namespace OMNIX.Core.Agent.Database
                     byHash[recipe.Hash] = recipe.Clone();
                     continue;
                 }
-                existing.SuccessCount += recipe.SuccessCount;
-                existing.FailureCount += recipe.FailureCount;
+                existing.SuccessCount = Math.Min(1000000, existing.SuccessCount + recipe.SuccessCount);
+                existing.FailureCount = Math.Min(1000000, existing.FailureCount + recipe.FailureCount);
                 existing.Verified = existing.Verified || recipe.Verified;
                 existing.Corrections = Math.Min(existing.Corrections, recipe.Corrections);
                 existing.StageCount = Math.Max(existing.StageCount, recipe.StageCount);
@@ -267,12 +276,30 @@ namespace OMNIX.Core.Agent.Database
                     if (recipe.AppVersion.Length > 0) existing.AppVersion = recipe.AppVersion;
                 }
             }
-            merged.Recipes = byHash.Values.OrderBy(r => r.Hash, StringComparer.Ordinal).ToList();
+            // The merged pack must still satisfy the parser caps, or the
+            // persisted update would be rejected on next launch. Keep the
+            // most-proven, most-recent recipes when over the cap.
+            merged.Recipes = byHash.Values
+                .OrderByDescending(r => r.SuccessCount - r.FailureCount)
+                .ThenByDescending(r => r.LastSeenUtc, StringComparer.Ordinal)
+                .ThenBy(r => r.Hash, StringComparer.Ordinal)
+                .Take(MaxRecipes)
+                .OrderBy(r => r.Hash, StringComparer.Ordinal).ToList();
 
             foreach (var pair in local.TemplateDefaults) merged.TemplateDefaults[pair.Key] = pair.Value;
             foreach (var pair in remote.TemplateDefaults)
                 if (remoteNewer || !merged.TemplateDefaults.ContainsKey(pair.Key))
                     merged.TemplateDefaults[pair.Key] = pair.Value;
+            if (merged.TemplateDefaults.Count > MaxTemplateDefaults)
+            {
+                // Deterministic trim: sorted keys, remote-newer values were
+                // already applied above for the keys that survive.
+                var keep = new HashSet<string>(merged.TemplateDefaults.Keys
+                    .OrderBy(k => k, StringComparer.Ordinal).Take(MaxTemplateDefaults),
+                    StringComparer.Ordinal);
+                foreach (string key in merged.TemplateDefaults.Keys.ToList())
+                    if (!keep.Contains(key)) merged.TemplateDefaults.Remove(key);
+            }
 
             return merged.StampChecksum();
         }
@@ -326,9 +353,11 @@ namespace OMNIX.Core.Agent.Database
                 error = "knowledge pack checksum mismatch; keeping current pack";
                 return false;
             }
-            if (currentPack != null && !remote.IsNewerThan(currentPack.Version))
+            // No current pack still means "never downgrade below bundled".
+            var baseline = currentPack ?? BundledPack();
+            if (!remote.IsNewerThan(baseline.Version))
                 return false; // already up to date; not an error
-            merged = Merge(currentPack, remote);
+            merged = Merge(baseline, remote);
             return true;
         }
 

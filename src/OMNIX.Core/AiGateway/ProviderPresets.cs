@@ -172,7 +172,8 @@ namespace OMNIX.Core.AiGateway
 
         public static ProviderPreset Get(string id)
         {
-            if (string.IsNullOrEmpty(id)) return null;
+            if (string.IsNullOrWhiteSpace(id)) return null;
+            id = id.Trim();
             return Compatible.FirstOrDefault(p =>
                 string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase));
         }
@@ -185,19 +186,26 @@ namespace OMNIX.Core.AiGateway
         public static List<string> OrderModels(ProviderPreset preset, IEnumerable<string> liveModels)
         {
             var live = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (liveModels != null)
-                foreach (string id in liveModels)
-                    if (!string.IsNullOrWhiteSpace(id) && !live.Contains(id)) live.Add(id);
+                foreach (string raw in liveModels)
+                {
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
+                    string id = raw.Trim();
+                    if (seen.Add(id)) live.Add(id);
+                }
             if (preset == null || preset.FreeModels == null || preset.FreeModels.Length == 0)
                 return live;
             var free = new List<string>();
-            foreach (string id in preset.FreeModels)
+            var freeSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string raw in preset.FreeModels)
             {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
                 string match = live.FirstOrDefault(x =>
-                    string.Equals(x, id, StringComparison.OrdinalIgnoreCase));
-                if (match != null && !free.Contains(match)) free.Add(match);
+                    string.Equals(x, raw.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (match != null && freeSet.Add(match)) free.Add(match);
             }
-            return free.Concat(live.Where(x => !free.Contains(x))).ToList();
+            return free.Concat(live.Where(x => !freeSet.Contains(x))).ToList();
         }
     }
 }

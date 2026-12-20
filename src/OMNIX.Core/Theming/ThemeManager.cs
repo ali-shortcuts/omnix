@@ -19,6 +19,7 @@ namespace OMNIX.Core.Theming
         public static ThemeManager Instance { get { return _instance; } }
 
         private System.Windows.Threading.DispatcherTimer _pollTimer;
+        private bool? _lastEffectiveDark;
 
         public event Action ThemeChanged;
 
@@ -81,6 +82,7 @@ namespace OMNIX.Core.Theming
 
         public void NotifySettingsChanged()
         {
+            _lastEffectiveDark = IsDarkEffective;
             var handler = ThemeChanged;
             if (handler != null) handler();
         }
@@ -90,9 +92,16 @@ namespace OMNIX.Core.Theming
             if (_pollTimer != null) return;
             _pollTimer = new System.Windows.Threading.DispatcherTimer();
             _pollTimer.Interval = TimeSpan.FromSeconds(5);
+            _lastEffectiveDark = IsDarkEffective;
             _pollTimer.Tick += delegate
             {
                 if (SettingsManager.Instance.Settings.Theme != ThemeMode.System) return;
+                // Fire only on an actual flip: subscribers reload theme
+                // dictionaries, so an unconditional 5s event flickered
+                // every pane and churned the dispatcher forever.
+                bool dark = IsDarkEffective;
+                if (_lastEffectiveDark.HasValue && _lastEffectiveDark.Value == dark) return;
+                _lastEffectiveDark = dark;
                 var handler = ThemeChanged;
                 if (handler != null) handler();
             };

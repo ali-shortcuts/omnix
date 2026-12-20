@@ -56,7 +56,7 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public Task<ChatResponse> SendAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
         {
-            if (request.HasImages)
+            if (request != null && request.HasImages)
                 throw Errors.OmnixException.Model(
                     "Cerebras is configured as text-only in this OMNIX build. Use a Vision-capable provider for image analysis.");
 
@@ -81,6 +81,8 @@ namespace OMNIX.Core.AiGateway.Adapters
             }
         }
 
-        public bool SupportsVisionNow() { return VisionCapability.Effective(Info.Id, Model, false, true); }
+        // SendAsync rejects images unconditionally in this build, so the
+        // gateway must never be told vision works (override/table included).
+        public bool SupportsVisionNow() { return false; }
     }
 }

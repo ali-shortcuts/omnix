@@ -123,6 +123,7 @@ namespace OMNIX.Core.Errors
     {
         public static string Format(Exception ex)
         {
+            if (ex == null) ex = new Exception("Unknown error.");
             var om = ex as OmnixException;
             if (om == null)
             {

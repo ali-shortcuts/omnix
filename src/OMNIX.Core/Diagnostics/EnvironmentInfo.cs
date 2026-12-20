@@ -31,7 +31,7 @@ namespace OMNIX.Core.Diagnostics
                 string raw = OfficeVersionRaw ?? "";
                 int dot = raw.IndexOf('.');
                 string head = dot > 0 ? raw.Substring(0, dot) : raw;
-                return int.TryParse(head, out major) ? major : 0;
+                return int.TryParse(head, out major) && major > 0 ? major : 0;
             }
         }
 
@@ -98,8 +98,10 @@ namespace OMNIX.Core.Diagnostics
             var hints = new List<string>();
             foreach (var pair in AddinLoadBehavior)
             {
-                // LoadBehavior 3 = load at startup. 0/2 = disabled by Office after a crash.
-                if (pair.Value == 0 || pair.Value == 2)
+                // LoadBehavior 3 = load at startup. 0/2 = disabled by Office
+                // after a crash; 1/8/16 load only on demand, so the pane
+                // silently never appears. -1 = value unreadable, no hint.
+                if (pair.Value >= 0 && pair.Value != 3)
                     hints.Add(fa
                         ? "افزونه در " + pair.Key + " غیرفعال شده: File → Options → Add-ins → COM Add-ins → OMNIX را فعال کنید."
                         : "Add-in disabled in " + pair.Key + ": File → Options → Add-ins → COM Add-ins → enable OMNIX.");
@@ -247,7 +249,7 @@ namespace OMNIX.Core.Diagnostics
                 if (s.Length <= 6 || !s.StartsWith("Office", StringComparison.OrdinalIgnoreCase))
                     continue;
                 int major;
-                if (int.TryParse(s.Substring(6), out major) && major > 0) return major;
+                if (int.TryParse(s.Substring(6), out major) && major > 0 && major <= 30) return major;
             }
             return 0;
         }

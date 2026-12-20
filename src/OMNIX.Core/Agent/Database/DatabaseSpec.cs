@@ -169,6 +169,12 @@ namespace OMNIX.Core.Agent.Database
 
         public static DatabaseSpec Parse(JObject root, List<string> errors)
         {
+            if (errors == null) errors = new List<string>();
+            if (root == null)
+            {
+                errors.Add("spec is empty. Fix: send {\"spec\":{...}} or {\"template\":\"school\"}.");
+                return null;
+            }
             var spec = new DatabaseSpec();
             spec.Kind = Str(root, "kind", "custom", errors, "kind");
             spec.Title = Str(root, "title", "", errors, "title");
@@ -193,6 +199,12 @@ namespace OMNIX.Core.Agent.Database
             // (the گزارش summary is generated from totals automatically).
             var entities = root["entities"] as JArray;
             var compose = root["compose"] as JArray;
+            if (root["compose"] != null && root["compose"].Type != JTokenType.Null &&
+                compose == null)
+                errors.Add("compose must be an array of primitive ids. Fix: e.g. \"compose\":[\"customer\",\"sale\"].");
+            if (root["entities"] != null && root["entities"].Type != JTokenType.Null &&
+                entities == null)
+                errors.Add("entities must be an array of tables. Fix: one object per sheet.");
             if (compose != null)
             {
                 if (entities == null) entities = new JArray();
@@ -401,12 +413,16 @@ namespace OMNIX.Core.Agent.Database
             }
 
             var lookup = obj["lookup"] as JObject;
+            if (obj["lookup"] != null && obj["lookup"].Type != JTokenType.Null && lookup == null)
+                errors.Add(at + ".lookup must be an object {\"entity\":\"<entity key>\",\"field\":\"<field key>\"}.");
             if (lookup != null)
             {
                 field.LookupEntity = Str(lookup, "entity", null, errors, at + ".lookup.entity");
                 field.LookupField = Str(lookup, "field", null, errors, at + ".lookup.field");
             }
             var autoFrom = obj["autoFrom"] as JObject;
+            if (obj["autoFrom"] != null && obj["autoFrom"].Type != JTokenType.Null && autoFrom == null)
+                errors.Add(at + ".autoFrom must be an object {\"entity\":\"...\",\"matchField\":\"...\",\"valueField\":\"...\"}; it was not applied.");
             if (autoFrom != null)
             {
                 field.AutoFromEntity = Str(autoFrom, "entity", null, errors, at + ".autoFrom.entity");
@@ -628,6 +644,16 @@ namespace OMNIX.Core.Agent.Database
                                 errors.Add(fat + ": autoFrom valueField \"" + field.AutoFromValueField + "\" does not exist in '" + target.Key + "'.");
                             if (!entity.Fields.Any(f => f.Type == "lookup" && f.LookupEntity == target.Key))
                                 errors.Add(fat + ": autoFrom needs a lookup field in this entity pointing to '" + target.Key + "' first.");
+                            else if (!entity.Fields.Any(f => f.Type == "lookup" &&
+                                         f.LookupEntity == target.Key &&
+                                         f.LookupField == field.AutoFromMatchField))
+                                // The compiler matches the lookup cell's value
+                                // against matchField; if the drop-down offers a
+                                // different field (name vs code) every pull
+                                // silently comes back blank in Excel.
+                                errors.Add(fat + ": autoFrom matchField \"" + field.AutoFromMatchField +
+                                           "\" must be the field the lookup to '" + target.Key +
+                                           "' offers. Fix: set matchField to that lookup's field.");
                         }
                     }
                     if (field.Type == "formula" && !string.IsNullOrWhiteSpace(field.Formula))
@@ -636,10 +662,11 @@ namespace OMNIX.Core.Agent.Database
                 // Formula chains are fine ({total} inside {balance}); cycles
                 // are not: a={b}+1, b={a}+1 compiles to circular Excel
                 // references and every postcondition fails on Windows.
+                var acyclic = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var field in entity.Fields.Where(f => f.Type == "formula"))
                 {
                     var visiting = new HashSet<string>(StringComparer.Ordinal);
-                    if (FormulaCycle(entity, field.Key, visiting))
+                    if (FormulaCycle(entity, field.Key, visiting, acyclic))
                         errors.Add("entity '" + entity.Key + "' field '" + field.Key +
                                    "': formula references form a cycle (" +
                                    string.Join(" -> ", visiting) + "). Fix: compute one of them from typed inputs.");
@@ -753,16 +780,79 @@ namespace OMNIX.Core.Agent.Database
             if (!Regex.IsMatch(stripped, @"^[0-9\.\+\-\*/\(\)\s]+$"))
                 errors.Add(fat + ": formula may only use {field} placeholders, numbers and + - * / ( ). " +
                            "Do not write Excel functions or cell addresses; code generates them.");
+            else if (!IsWellFormedArithmetic(formula))
+                // Character whitelist alone let "{fee}+", "{fee} {paid}",
+                // "({fee}" and "1.2.3*{fee}" compile into invalid Excel
+                // formulas that only failed inside Office.
+                errors.Add(fat + ": formula is not well-formed arithmetic. Fix: e.g. \"{fee}-{paid}\" " +
+                           "or \"{qty}*{rate}\" (balanced parentheses, an operator between values).");
         }
 
-        private static bool FormulaCycle(DbEntity entity, string key, HashSet<string> visiting)
+        /// <summary>Grammar check: operands (placeholder/number) joined by
+        /// binary + - * /, unary +/-, balanced parentheses. No evaluation.</summary>
+        private static bool IsWellFormedArithmetic(string formula)
         {
+            int i = 0, depth = 0;
+            bool expectOperand = true;
+            while (i < formula.Length)
+            {
+                char c = formula[i];
+                if (char.IsWhiteSpace(c)) { i++; continue; }
+                if (expectOperand)
+                {
+                    if (c == '+' || c == '-') { i++; continue; }
+                    if (c == '(') { depth++; i++; continue; }
+                    if (c == '{')
+                    {
+                        var match = PlaceholderRegex.Match(formula, i);
+                        if (!match.Success || match.Index != i) return false;
+                        i += match.Length;
+                        expectOperand = false;
+                        continue;
+                    }
+                    if (char.IsDigit(c) || c == '.')
+                    {
+                        int dots = 0, digits = 0;
+                        while (i < formula.Length &&
+                               (char.IsDigit(formula[i]) || formula[i] == '.'))
+                        {
+                            if (formula[i] == '.') dots++; else digits++;
+                            i++;
+                        }
+                        if (dots > 1 || digits == 0) return false;
+                        expectOperand = false;
+                        continue;
+                    }
+                    return false;
+                }
+                if (c == '+' || c == '-' || c == '*' || c == '/')
+                { i++; expectOperand = true; continue; }
+                if (c == ')')
+                {
+                    if (--depth < 0) return false;
+                    i++;
+                    continue;
+                }
+                return false;
+            }
+            return !expectOperand && depth == 0;
+        }
+
+        private static bool FormulaCycle(DbEntity entity, string key,
+            HashSet<string> visiting, HashSet<string> acyclic)
+        {
+            if (acyclic.Contains(key)) return false;
             if (!visiting.Add(key)) return true;
             var field = entity.Field(key);
             if (field != null && field.Type == "formula" && !string.IsNullOrWhiteSpace(field.Formula))
-                foreach (Match match in PlaceholderRegex.Matches(field.Formula))
-                    if (FormulaCycle(entity, match.Groups[1].Value, visiting)) return true;
+                // Distinct placeholders + memoized acyclic fields: a formula
+                // repeating {b} 80 times chained over 15 fields otherwise
+                // recurses exponentially and hangs validation.
+                foreach (string dep in PlaceholderRegex.Matches(field.Formula)
+                             .Cast<Match>().Select(m => m.Groups[1].Value).Distinct())
+                    if (FormulaCycle(entity, dep, visiting, acyclic)) return true;
             visiting.Remove(key);
+            acyclic.Add(key);
             return false;
         }
 

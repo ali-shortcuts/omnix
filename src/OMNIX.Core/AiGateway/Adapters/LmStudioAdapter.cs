@@ -35,8 +35,8 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public void Configure(ProviderCredentials credentials)
         {
-            _creds = credentials;
-            _client.SetModel(credentials.Model);
+            _creds = credentials ?? new ProviderCredentials();
+            _client.SetModel(_creds.Model);
         }
 
         private string Model { get { return _creds != null ? _creds.Model : Info.DefaultModel; } }

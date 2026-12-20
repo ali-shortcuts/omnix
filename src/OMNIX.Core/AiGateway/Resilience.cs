@@ -38,6 +38,15 @@ namespace OMNIX.Core.AiGateway
 
         public static async Task<T> ExecuteWithRetryAsync<T>(Func<CancellationToken, Task<T>> action, CancellationToken ct)
         {
+            return await ExecuteWithRetryAsync(action, ct, null).ConfigureAwait(false);
+        }
+
+        // allowRetry lets the caller veto a resend once partial output was
+        // already streamed: retrying then splices/duplicates the answer and
+        // burns another counted free-tier attempt.
+        public static async Task<T> ExecuteWithRetryAsync<T>(Func<CancellationToken, Task<T>> action,
+            CancellationToken ct, Func<bool> allowRetry)
+        {
             if (action == null) throw new ArgumentNullException("action");
 
             int retryCount = 0;
@@ -55,6 +64,11 @@ namespace OMNIX.Core.AiGateway
                 catch (OmnixException ex)
                 {
                     if (!IsRetryable(ex) || retryCount >= 2) throw;
+                    if (allowRetry != null && !allowRetry()) throw;
+                    // A short Retry-After 429 earns exactly one retry, per
+                    // ProviderProtocol: a second 429 is quota, not refill.
+                    if (retryCount >= 1 &&
+                        ProviderProtocol.RateLimitRetryDelayMs(ex.TechnicalDetails) > 0) throw;
                     retryCount++;
                     await Task.Delay(GetDelayMs(ex, retryCount), ct).ConfigureAwait(false);
                 }
@@ -64,7 +78,7 @@ namespace OMNIX.Core.AiGateway
                     // Give an unknown transport failure one defensive retry, then return only the
                     // exception type in technical diagnostics (exception messages can contain URLs,
                     // account data or provider payload fragments).
-                    if (retryCount >= 1)
+                    if (retryCount >= 1 || (allowRetry != null && !allowRetry()))
                         throw OmnixException.Provider("Unexpected transport failure type=" + ex.GetType().Name + "; provider_response_body=REDACTED");
                     retryCount++;
                     await Task.Delay(400, ct).ConfigureAwait(false);

@@ -32,11 +32,10 @@ namespace OMNIX.Core.AiGateway
         {
             get
             {
-                if (UserTurn != null && UserTurn.HasImages) return true;
-                if (History != null)
-                    foreach (var t in History)
-                        if (t != null && t.HasImages) return true;
-                return false;
+                // Current turn only: ChatRequestBudgeter never replays
+                // historical image bytes (marker text instead), so a past
+                // image must not force Vision routing/block text models.
+                return UserTurn != null && UserTurn.HasImages;
             }
         }
     }

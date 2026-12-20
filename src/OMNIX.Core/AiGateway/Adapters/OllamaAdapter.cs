@@ -65,15 +65,18 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         private string Model
         {
-            get { return _creds != null && !string.IsNullOrEmpty(_creds.Model) ? _creds.Model : FirstModelOr("llava"); }
+            // Never invent a model: an unselected Ollama must fail with a
+            // clear "select a model" instead of 404ing on a guessed llava
+            // (and claiming vision for it in SupportsVisionNow).
+            get
+            {
+                if (_creds != null && !string.IsNullOrWhiteSpace(_creds.Model))
+                    return _creds.Model.Trim();
+                return string.IsNullOrWhiteSpace(_firstModel) ? "" : _firstModel;
+            }
         }
 
         private string _firstModel;
-
-        private string FirstModelOr(string fallback)
-        {
-            return string.IsNullOrEmpty(_firstModel) ? fallback : _firstModel;
-        }
 
         private static JObject BuildMessage(ChatTurn turn)
         {
@@ -185,13 +188,18 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public async Task<ChatResponse> SendAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
         {
+            if (string.IsNullOrWhiteSpace(Model))
+                throw OmnixException.Model("Select an Ollama model from Load Models first (no model is selected).");
+            bool sawDelta = false;
+            Action<string> tracked = onDelta == null ? (Action<string>)null
+                : part => { sawDelta = true; onDelta(part); };
             try
             {
-                return await SendOnceAsync(request, onDelta, ct).ConfigureAwait(false);
+                return await SendOnceAsync(request, tracked, ct).ConfigureAwait(false);
             }
             catch (OmnixException ex)
             {
-                if (request != null && request.UseNativeTools && IsNativeToolSchemaRejection(ex))
+                if (!sawDelta && request != null && request.UseNativeTools && IsNativeToolSchemaRejection(ex))
                 {
                     Logger.Gateway("Ollama rejected native tool schema; retrying this turn with OMNIX text-protocol fallback.");
                     var fallback = new ChatRequest
@@ -201,7 +209,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                         UserTurn = request.UserTurn,
                         UseNativeTools = false
                     };
-                    return await SendOnceAsync(fallback, onDelta, ct).ConfigureAwait(false);
+                    return await SendOnceAsync(fallback, tracked, ct).ConfigureAwait(false);
                 }
                 throw;
             }
@@ -228,7 +236,8 @@ namespace OMNIX.Core.AiGateway.Adapters
                         if (!response.IsSuccessStatusCode)
                         {
                             string err = await SseLineReader.ReadErrorBodyAsync(response, ct).ConfigureAwait(false);
-                            throw HttpStatusMapper.Map((int)response.StatusCode, err, "Ollama");
+                            throw HttpStatusMapper.Map((int)response.StatusCode, err, "Ollama",
+                                OpenAiCompatibleClient.RetryAfterSeconds(response));
                         }
 
                         var sb = new StringBuilder();
@@ -277,6 +286,8 @@ namespace OMNIX.Core.AiGateway.Adapters
 
                         if (!tracker.IsComplete)
                             throw OmnixException.Provider("Ollama stream ended before completion (truncated response).");
+                        if (sb.Length == 0 && nativeCalls.Count == 0)
+                            throw OmnixException.Provider("Ollama returned no assistant text or tool calls. Check the selected model.");
                         if (nativeCalls.Count > 0)
                             Logger.Gateway("Ollama response contains native tool call(s): count=" + nativeCalls.Count);
 
@@ -289,7 +300,12 @@ namespace OMNIX.Core.AiGateway.Adapters
                     }
                 }
             }
-            catch (OperationCanceledException) { throw; }
+            catch (OperationCanceledException)
+            {
+                if (!ct.IsCancellationRequested)
+                    throw OmnixException.Timeout("Ollama request timed out.");
+                throw;
+            }
             catch (HttpRequestException ex) { throw OmnixException.Network("Ollama: " + ex.Message); }
             catch (OmnixException) { throw; }
             catch (Exception ex) { throw OmnixException.Provider("Ollama transport failure: " + ex.Message); }
@@ -306,7 +322,8 @@ namespace OMNIX.Core.AiGateway.Adapters
                     if (!response.IsSuccessStatusCode)
                     {
                         string err = await SseLineReader.ReadErrorBodyAsync(response, ct).ConfigureAwait(false);
-                        throw HttpStatusMapper.Map((int)response.StatusCode, err, "Ollama");
+                        throw HttpStatusMapper.Map((int)response.StatusCode, err, "Ollama",
+                                        OpenAiCompatibleClient.RetryAfterSeconds(response));
                     }
 
                     string json = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
@@ -327,7 +344,12 @@ namespace OMNIX.Core.AiGateway.Adapters
                     return list;
                 }
             }
-            catch (OperationCanceledException) { throw; }
+            catch (OperationCanceledException)
+            {
+                if (!ct.IsCancellationRequested)
+                    throw OmnixException.Timeout("Ollama model discovery timed out.");
+                throw;
+            }
             catch (HttpRequestException ex)
             {
                 throw OmnixException.Network("Ollama is not reachable at " + BaseUrl + ": " + ex.Message);

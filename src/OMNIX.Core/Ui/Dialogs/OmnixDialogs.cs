@@ -33,8 +33,11 @@ namespace OMNIX.Core.Ui.Dialogs
                 SizeToContent = SizeToContent.WidthAndHeight,
                 ShowInTaskbar = false,
                 Topmost = true,
-                MinWidth = 380,
-                MaxWidth = 460,
+                // Never larger than the work area (small screens / high
+                // DPI scaling): buttons must stay reachable.
+                MinWidth = Math.Min(380, SystemParameters.WorkArea.Width * 0.95),
+                MaxWidth = Math.Min(460, SystemParameters.WorkArea.Width * 0.95),
+                MaxHeight = Math.Max(320, SystemParameters.WorkArea.Height * 0.92),
                 Background = Safe("B.Background"),
                 UseLayoutRounding = true
             };
@@ -124,6 +127,12 @@ namespace OMNIX.Core.Ui.Dialogs
             };
             var no = MakeButton(Localization.Strings.T("S.Privacy.Cancel", lang), false);
             var yes = MakeButton(Localization.Strings.T("S.Privacy.AllowOnce", lang), true);
+            // Esc and Enter both mean the SAFE choice; allowing a cloud
+            // send must be a deliberate click/tab to Allow.
+            no.IsCancel = true; no.IsDefault = true;
+            System.Windows.Automation.AutomationProperties.SetAutomationId(no, "OMNIX.PrivacyCancel");
+            System.Windows.Automation.AutomationProperties.SetAutomationId(yes, "OMNIX.PrivacyAllow");
+            System.Windows.Automation.AutomationProperties.SetAutomationId(rememberBox, "OMNIX.PrivacyRemember");
             no.Click += delegate { window.DialogResult = false; window.Close(); };
             yes.Click += delegate { allowed = true; window.DialogResult = true; window.Close(); };
             rememberBox.Checked += delegate { remember = true; };
@@ -135,8 +144,7 @@ namespace OMNIX.Core.Ui.Dialogs
             window.Content = panel;
             try
             {
-                window.Owner = GetActiveWindow();
-                window.ShowDialog();
+                ShowOwned(window);
             }
             catch (Exception ex)
             {
@@ -155,15 +163,14 @@ namespace OMNIX.Core.Ui.Dialogs
             bool confirmed = false;
             string lang = Lang;
             var window = BuildShell(preview.Title ?? Localization.Strings.T("S.Tools.ConfirmTitle", lang));
-            // Long diffs scroll inside their text area; the dialog itself also
-            // never grows past the work area.
-            window.MaxHeight = Math.Max(320, SystemParameters.WorkArea.Height * 0.92);
+            // Long diffs scroll inside their text area; BuildShell caps
+            // the dialog itself to the work area.
             bool fa = Localization.Strings.IsPersian(lang);
             window.FlowDirection = fa ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
             bool hasDiff = preview.Diff != null && preview.Diff.Entries != null
                            && preview.Diff.Entries.Count > 0;
 
-            var panel = new StackPanel { Margin = new Thickness(16), MinWidth = 380 };
+            var panel = new StackPanel { Margin = new Thickness(16), MinWidth = Math.Min(380, SystemParameters.WorkArea.Width * 0.9) };
             panel.Children.Add(new ThemeText(preview.Title, 14, bold: true));
 
             // Deterministic target chip line (general preview-diff): exact
@@ -180,6 +187,7 @@ namespace OMNIX.Core.Ui.Dialogs
             panel.Children.Add(new ThemeText(fa ? "قبل:" : "Before:", 12, dim: true));
             var before = new TextBox
             {
+                FlowDirection = Markdown.MarkdownRenderer.DetectFlowDirection(preview.Before),
                 Text = preview.Before ?? "",
                 IsReadOnly = true,
                 FontSize = 11.5,
@@ -199,6 +207,7 @@ namespace OMNIX.Core.Ui.Dialogs
             // so every change can be read before confirming.
             var after = new TextBox
             {
+                FlowDirection = Markdown.MarkdownRenderer.DetectFlowDirection(preview.After),
                 Text = preview.After ?? "",
                 IsReadOnly = true,
                 FontSize = 11.5,
@@ -228,6 +237,10 @@ namespace OMNIX.Core.Ui.Dialogs
             };
             var cancel = MakeButton(Localization.Strings.T("S.Tools.ConfirmCancel", lang), false);
             var apply = MakeButton(Localization.Strings.T("S.Tools.ConfirmApply", lang), true);
+            // Esc and Enter both mean the SAFE choice (do not write).
+            cancel.IsCancel = true; cancel.IsDefault = true;
+            System.Windows.Automation.AutomationProperties.SetAutomationId(cancel, "OMNIX.WritePreviewCancel");
+            System.Windows.Automation.AutomationProperties.SetAutomationId(apply, "OMNIX.WritePreviewApply");
             cancel.Click += delegate { window.DialogResult = false; window.Close(); };
             apply.Click += delegate { confirmed = true; window.DialogResult = true; window.Close(); };
             buttons.Children.Add(cancel);
@@ -237,8 +250,7 @@ namespace OMNIX.Core.Ui.Dialogs
             window.Content = panel;
             try
             {
-                window.Owner = GetActiveWindow();
-                window.ShowDialog();
+                ShowOwned(window);
             }
             catch (Exception ex)
             {
@@ -247,6 +259,18 @@ namespace OMNIX.Core.Ui.Dialogs
                 return false;
             }
             return confirmed;
+        }
+
+        private static void ShowOwned(Window window)
+        {
+            Window owner = GetActiveWindow();
+            if (owner != null && !object.ReferenceEquals(owner, window))
+            {
+                window.Owner = owner;
+                // Centre on the Office window's monitor, not always primary.
+                window.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            }
+            window.ShowDialog();
         }
 
         private static Window GetActiveWindow()

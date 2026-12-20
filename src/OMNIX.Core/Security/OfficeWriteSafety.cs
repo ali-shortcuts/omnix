@@ -21,6 +21,7 @@ namespace OMNIX.Core.Security
     {
         public const int MaxHyperlinkChars = 2048;
         public const int MaxFieldCodeChars = 500;
+        public const int MaxFormulaChars = 8192; // Excel's own formula limit
 
         // ---- Hyperlinks -------------------------------------------------
         // Allowed: http/https/mailto and in-document anchors (#Sheet!A1,
@@ -41,6 +42,13 @@ namespace OMNIX.Core.Security
             {
                 if (u.Length < 2)
                     throw new ArgumentException("Hyperlink anchor is empty.");
+                // Anchor = bookmark / sheet!cell only. A free-form fragment
+                // ("#'C:\\[Book.xlsx]Sheet'!A1", "#file:///…") can smuggle an
+                // external-workbook/file reference past the scheme check.
+                foreach (char ch in u.Substring(1))
+                    if (!char.IsLetterOrDigit(ch) && ch != '_' && ch != '-' && ch != '.' &&
+                        ch != '!' && ch != '$' && ch != ':' && ch != '\'')
+                        throw new ArgumentException("Hyperlink anchor may contain only a bookmark or sheet!cell reference.");
                 return u;
             }
             int colon = u.IndexOf(':');
@@ -51,14 +59,20 @@ namespace OMNIX.Core.Security
                 throw new ArgumentException("Hyperlink scheme '" + scheme + ":' is not allowed; use https://, http://, mailto: or a #anchor. Local files and program links are refused.");
             if (scheme == "mailto")
             {
-                if (u.Length <= colon + 1 || u.IndexOf('@', colon) < 0)
-                    throw new ArgumentException("mailto: hyperlink needs an email address.");
+                // One plain address only: no ?subject=/&cc= header prefill,
+                // no extra recipients, no encoded line breaks.
+                string address = u.Substring(colon + 1);
+                if (!Regex.IsMatch(address,
+                        @"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$"))
+                    throw new ArgumentException("mailto: hyperlink needs one plain email address (no headers or extra recipients).");
             }
             else
             {
                 Uri uri;
                 if (!Uri.TryCreate(u, UriKind.Absolute, out uri) || uri.Host.Length == 0)
                     throw new ArgumentException("Hyperlink url is not a valid absolute " + scheme + " URL with a host.");
+                if (!string.IsNullOrEmpty(uri.UserInfo))
+                    throw new ArgumentException("Hyperlink url must not embed credentials (user:password@host).");
             }
             return u;
         }
@@ -92,32 +106,58 @@ namespace OMNIX.Core.Security
             foreach (string simple in SimpleFields)
             {
                 if (head != simple) continue;
-                // Simple fields take only formatting switches (\@, \*, \#).
-                for (int i = 1; i < parts.Length; i++)
-                    if (!parts[i].StartsWith("\\", StringComparison.Ordinal) &&
-                        !parts[i].StartsWith("\"", StringComparison.Ordinal))
-                        throw new ArgumentException("Field " + head + " takes only formatting switches (\\@, \\*, \\#).");
+                // Simple fields take only formatting switches (\@, \*, \#)
+                // plus their quoted format argument.
+                ValidateSwitches(parts, 1, head);
                 return c;
             }
             if (head == "SEQ" || head == "REF" || head == "PAGEREF" || head == "NOTEREF")
             {
                 if (parts.Length < 2 || !Regex.IsMatch(parts[1], "^[A-Za-z_][A-Za-z0-9_]*$"))
                     throw new ArgumentException("Field " + head + " needs one identifier/bookmark name (letters, digits, underscore).");
-                for (int i = 2; i < parts.Length; i++)
-                    if (!parts[i].StartsWith("\\", StringComparison.Ordinal))
-                        throw new ArgumentException("Field " + head + " takes one identifier plus switches only.");
+                ValidateSwitches(parts, 2, head);
                 return c;
             }
             if (head == "STYLEREF")
             {
-                if (parts.Length < 2)
-                    throw new ArgumentException("STYLEREF needs a style name, e.g. STYLEREF \"Heading 1\".");
+                // One style name (quoted or bare) plus switches only; extra
+                // bare tokens could smuggle a second field instruction.
+                if (!Regex.IsMatch(c,
+                        "^STYLEREF\\s+(\"[^\"]+\"|[A-Za-z0-9_]+)(\\s+\\\\[@*#A-Za-z!](\\s+\"[^\"]*\")?)*$",
+                        RegexOptions.IgnoreCase))
+                    throw new ArgumentException("STYLEREF needs one style name plus switches only, e.g. STYLEREF \"Heading 1\".");
                 return c;
             }
             throw new ArgumentException(
                 "Field code '" + head + "' is not allowed. OMNIX inserts only document-local fields " +
                 "(PAGE, NUMPAGES, DATE, TIME, TITLE, AUTHOR, SEQ <name>, REF <bookmark>, PAGEREF <bookmark>, STYLEREF \"Heading 1\"). " +
                 "Fields that read external files/connections or run macros (INCLUDETEXT, LINK, DDE, MACROBUTTON, formula fields) are refused; use hyperlink.add for links and toc.insert for a table of contents.");
+        }
+
+        private static void ValidateSwitches(string[] parts, int start, string head)
+        {
+            bool inQuote = false;
+            for (int i = start; i < parts.Length; i++)
+            {
+                if (inQuote)
+                {
+                    if (parts[i].EndsWith("\"", StringComparison.Ordinal)) inQuote = false;
+                    continue;
+                }
+                if (Regex.IsMatch(parts[i], "^\\\\[@*#A-Za-z!]$")) continue;
+                // Quoted format argument (may contain spaces), only right
+                // after a formatting switch.
+                if (i > start && parts[i].StartsWith("\"", StringComparison.Ordinal) &&
+                    Regex.IsMatch(parts[i - 1], "^\\\\[@*#]$"))
+                {
+                    inQuote = !(parts[i].Length >= 2 &&
+                        parts[i].EndsWith("\"", StringComparison.Ordinal));
+                    continue;
+                }
+                throw new ArgumentException("Field " + head + " takes only formatting switches (\\@, \\*, \\#) and their quoted format.");
+            }
+            if (inQuote)
+                throw new ArgumentException("Field " + head + " has an unterminated quoted format.");
         }
 
         // ---- Excel formulas ---------------------------------------------
@@ -131,7 +171,13 @@ namespace OMNIX.Core.Security
         private static readonly string[] BlockedFunctions =
         {
             "WEBSERVICE", "RTD", "IMAGE", "STOCKHISTORY", "HYPERLINK",
-            "CALL", "REGISTER.ID", "SQL.REQUEST"
+            "CALL", "REGISTER", "REGISTER.ID", "SQL.REQUEST",
+            // INDIRECT builds its reference dynamically (from a cell or by
+            // concatenation), so no literal check can prove it stays in
+            // this workbook; CUBE* queries external OLAP connections.
+            "INDIRECT",
+            "CUBEMEMBER", "CUBEVALUE", "CUBEMEMBERPROPERTY",
+            "CUBERANKEDMEMBER", "CUBESET", "CUBESETCOUNT", "CUBEKPIMEMBER"
         };
 
         public static string ValidateExcelFormula(string formula)
@@ -139,20 +185,20 @@ namespace OMNIX.Core.Security
             string f = (formula ?? "").Trim();
             if (f.Length == 0 || f[0] != '=')
                 throw new ArgumentException("Formula must begin with '='.");
+            if (f.Length > MaxFormulaChars)
+                throw new ArgumentException("Formula exceeds " + MaxFormulaChars + " characters.");
+            foreach (char ch in f)
+                if (char.IsControl(ch) && ch != '\t')
+                    throw new ArgumentException("Formula contains control characters.");
             string code = StripStringLiterals(f);
             string upper = code.ToUpperInvariant();
-            // INDIRECT builds its reference from a string literal, so the
-            // literal itself must pass the external-reference checks.
-            if (Regex.IsMatch(upper, "(^|[^A-Z0-9_.])INDIRECT\\s*\\(") &&
-                (Regex.IsMatch(f, "\\[[^\\]]*\\.(xlsx|xlsm|xlsb|xls|csv)\\]", RegexOptions.IgnoreCase) ||
-                 f.IndexOf('|') >= 0 ||
-                 Regex.IsMatch(f, "'[^']*(\\\\|/|:)[^']*'\\s*!")))
-                throw new ArgumentException(
-                    "INDIRECT reference points outside the active workbook. OMNIX formulas may reference only sheets in the active workbook.");
 
             foreach (string fn in BlockedFunctions)
             {
-                if (Regex.IsMatch(upper, "(^|[^A-Z0-9_.])" + Regex.Escape(fn) + "\\s*\\("))
+                // Also catch the stored future-function spelling
+                // _xlfn.WEBSERVICE( / _xlfn._xlws.IMAGE( that Excel writes
+                // for newer functions in older file formats.
+                if (Regex.IsMatch(upper, "(^|[^A-Z0-9_])(_XLFN\\.(_XLWS\\.)?)?" + Regex.Escape(fn) + "\\s*\\("))
                     throw new ArgumentException(
                         "Formula function " + fn + " is not allowed: OMNIX formulas stay inside the active workbook " +
                         "(no web/external data, no planted hyperlinks). Use hyperlink.add for a link.");
@@ -161,7 +207,11 @@ namespace OMNIX.Core.Security
             // A structured ref's [Column] is never followed by Sheet! and
             // never contains a workbook extension.
             if (Regex.IsMatch(code, "\\[[^\\]]*\\.(xlsx|xlsm|xlsb|xls|csv)\\]", RegexOptions.IgnoreCase) ||
-                Regex.IsMatch(code, "\\[[^\\]]+\\]\\s*'?[A-Za-z0-9_ .]+'?\\s*!"))
+                // [Book]Sheet!A1 with any (incl. Persian) sheet name, and
+                // [Book]DefinedName: a bracket group that is not a
+                // structured-ref column (those follow a table name).
+                Regex.IsMatch(code, "(^|[^A-Za-z0-9_\\]])\\[[^\\]]+\\]\\s*('[^']*'|[^\\s!\\(\\),;]+)?\\s*!") ||
+                Regex.IsMatch(code, "(^|[^A-Za-z0-9_\\]])\\[[^\\]]+\\][A-Za-z_\\u0080-\\uFFFF]"))
                 throw new ArgumentException(
                     "Formula references another workbook ([Book]Sheet!…). OMNIX formulas may reference only sheets in the active workbook; copy the data in first.");
             // Quoted sheet name carrying a path / DDE topic: 'C:\dir\[b]S'!A1, 'prog|topic'!item.
@@ -188,14 +238,24 @@ namespace OMNIX.Core.Security
                 throw new ArgumentException("validation.list requires a source: a literal list like \"a,b,c\" or an in-workbook range like =Lists!$A$2:$A$9.");
             if (s.Length > 1000)
                 throw new ArgumentException("validation.list source exceeds 1000 characters.");
-            if (s[0] != '=') return s; // literal list, stored as text
+            foreach (char ch in s)
+                if (char.IsControl(ch))
+                    throw new ArgumentException("validation.list source contains control characters.");
+            if (s[0] != '=')
+            {
+                // Literal list, stored as text. A leading +/@ or a DDE pipe
+                // can be re-interpreted as a formula by Excel.
+                if (s[0] == '+' || s[0] == '@' || s.IndexOf('|') >= 0)
+                    throw new ArgumentException("validation.list literal list must not start with +/@ or contain '|'.");
+                return s;
+            }
             string code = StripStringLiterals(s);
             if (code.IndexOf('(') >= 0)
                 throw new ArgumentException("validation.list source must be a plain in-workbook range or named range, not a function call.");
             // Reuse the external-reference checks (formula must start with =).
             ValidateExcelFormula(s);
-            if (!Regex.IsMatch(code, "^=([A-Za-z0-9_ .']+!)?\\$?[A-Za-z]{1,3}\\$?[0-9]+(:\\$?[A-Za-z]{1,3}\\$?[0-9]+)?$") &&
-                !Regex.IsMatch(code, "^=[A-Za-z_][A-Za-z0-9_.]*$"))
+            if (!Regex.IsMatch(code, "^=(('[^']+'|[\\p{L}0-9_ .]+)!)?\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*(:\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*)?$") &&
+                !Regex.IsMatch(code, "^=[\\p{L}_][\\p{L}0-9_.]*$"))
                 throw new ArgumentException("validation.list source must be a literal list, an in-workbook range (=Sheet!$A$2:$A$9) or a named range.");
             return s;
         }

@@ -25,7 +25,7 @@ namespace OMNIX.Core.AiGateway
             lock(Gate)
             {
                 if(result.State!=ModelVerificationState.TextOnly && result.State!=ModelVerificationState.Incompatible && !result.Working)
-                { Entries.Remove(key); return; } // Transient/auth/quota failures do not prove tool incompatibility.
+                    return; // Transient/auth/quota failures prove nothing either way; keep prior evidence until expiry.
                 if(Entries.Count>=1000) Entries.Clear();
                 Entries[key]=new Entry { State=result.State,Expires=DateTime.UtcNow.AddHours(2),TextProtocol=result.Working && result.ToolTransport=="text-fallback" };
             }

@@ -51,8 +51,16 @@ namespace OMNIX.Core.Agent.Database
             year = month = day = 0;
             if (string.IsNullOrWhiteSpace(text)) return false;
             string normalized = NormalizeDigits(text.Trim());
-            string[] parts = normalized.Split(new[] { '/', '-', '.' }, StringSplitOptions.RemoveEmptyEntries);
+            string[] parts = normalized.Split(new[] { '/', '-', '.' }, StringSplitOptions.None);
             if (parts.Length != 3) return false;
+            // Digits only: "-1403-07-15" / "+1403/07/15" / padded parts are
+            // not Jalali dates, however int.TryParse would read them.
+            foreach (string part in parts)
+            {
+                if (part.Length == 0) return false;
+                foreach (char c in part)
+                    if (c < '0' || c > '9') return false;
+            }
             if (!int.TryParse(parts[0], out year) || !int.TryParse(parts[1], out month) ||
                 !int.TryParse(parts[2], out day)) return false;
             return IsValid(year, month, day);

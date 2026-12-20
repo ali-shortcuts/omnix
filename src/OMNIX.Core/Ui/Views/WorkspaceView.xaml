@@ -66,10 +66,14 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="bd" Background="Transparent" CornerRadius="8" Padding="10,3">
+                        <Border x:Name="bd" Background="Transparent" BorderBrush="Transparent" BorderThickness="2" CornerRadius="8" Padding="10,3">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource B.Accent}" />
+                                <Setter TargetName="bd" Property="BorderThickness" Value="2" />
+                            </Trigger>
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource B.Accent}" />
                                 <Setter Property="Foreground" Value="{DynamicResource B.AccentForeground}" />
@@ -134,22 +138,22 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <ComboBox x:Name="ReferenceHost" Style="{StaticResource OmnixCombo}" Grid.Column="0" SelectedIndex="0" SelectionChanged="ReferenceChanged">
+                        <ComboBox x:Name="ReferenceHost" AutomationProperties.Name="Reference host" Style="{StaticResource OmnixCombo}" Grid.Column="0" SelectedIndex="0" SelectionChanged="ReferenceChanged">
                             <ComboBoxItem Content="Excel" /><ComboBoxItem Content="Word" /><ComboBoxItem Content="PowerPoint" />
                         </ComboBox>
-                        <ComboBox x:Name="ReferenceLanguage" Style="{StaticResource OmnixCombo}" Grid.Column="1" SelectedIndex="0"
+                        <ComboBox x:Name="ReferenceLanguage" AutomationProperties.Name="Reference language" Style="{StaticResource OmnixCombo}" Grid.Column="1" SelectedIndex="0"
                                   SelectionChanged="ReferenceChanged" Margin="6,0,0,0" MinWidth="82">
                             <ComboBoxItem Content="English" Tag="en" />
                             <ComboBoxItem Content="فارسی" Tag="fa" />
                         </ComboBox>
                     </Grid>
-                    <TextBox x:Name="ReferenceQuery" TextChanged="ReferenceChanged" ToolTip="{DynamicResource S.Reference.SearchFunction}" Margin="0,6" />
+                    <TextBox x:Name="ReferenceQuery" AutomationProperties.Name="Reference search" TextChanged="ReferenceChanged" ToolTip="{DynamicResource S.Reference.SearchFunction}" Margin="0,6" />
                     <WrapPanel>
                         <Button x:Name="ReferencePreviousButton" Content="{DynamicResource S.Previous}" Click="ReferencePrevious" />
                         <Button x:Name="ReferenceNextButton" Content="{DynamicResource S.Next}" Click="ReferenceNext" Margin="6,0" />
                     </WrapPanel>
                 </StackPanel>
-                <TextBox x:Name="ReferenceText" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                <TextBox x:Name="ReferenceText" AutomationProperties.Name="Reference results" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
                          Background="{DynamicResource B.Background}" Foreground="{DynamicResource B.Foreground}" BorderThickness="0" />
             </DockPanel>
             <local:AboutView x:Name="AboutPage" Visibility="Collapsed" />

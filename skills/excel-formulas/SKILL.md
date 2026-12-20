@@ -2,11 +2,11 @@
 name: excel-formulas
 id: excel-formulas
 description: Write, fix or explain Excel formulas and totals. Use when the user asks for a formula, sum, average, percentage, lookup or calculation in a sheet.
-version: 1.2.0
+version: 1.2.1
 host: excel
 title_en: Excel formulas
 title_fa: فرمول‌های اکسل
-triggers: formula, فرمول, sum, مجموع, average, اوسط, percentage, فیصد, lookup, محاسبه, حساب, calculate, total, جمع
+triggers: formula, فرمول, sum, مجموع, average, اوسط, percentage, فیصد, lookup, محاسبه, حساب, calculate, total, جمع کن
 task_types: formula, calculate, explain-formula
 language: fa,en
 priority: 20

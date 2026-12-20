@@ -239,20 +239,34 @@ namespace OMNIX.Core.AiGateway.Http
             if (response == null || response.Content == null) return "(no body)";
             try
             {
-                string text = await ReadBodyBoundedAsync(response.Content, MaxErrorBodyChars, ct).ConfigureAwait(false);
-                return text.Length >= MaxErrorBodyChars ? text + "…[truncated]" : text;
+                // Keep the first bytes of an over-sized error body instead
+                // of discarding it: routing signatures HttpStatusMapper
+                // detects (e.g. OpenRouter data-policy) sit at the start.
+                using (var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                using (var ms = new MemoryStream())
+                {
+                    var buffer = new byte[BufferBytes];
+                    bool truncated = false;
+                    while (ms.Length <= MaxErrorBodyChars)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        int want = (int)Math.Min(buffer.Length, (long)MaxErrorBodyChars + 1L - ms.Length);
+                        int read = await stream.ReadAsync(buffer, 0, want, ct).ConfigureAwait(false);
+                        if (read <= 0) break;
+                        ms.Write(buffer, 0, read);
+                        if (ms.Length > MaxErrorBodyChars) truncated = true;
+                    }
+                    byte[] bytes = ms.ToArray();
+                    int count = truncated ? MaxErrorBodyChars : bytes.Length;
+                    // Replacement fallback: a truncated multi-byte tail in
+                    // an error body must not lose the ASCII signature.
+                    string text = new UTF8Encoding(false, false).GetString(bytes, 0, count);
+                    return truncated ? text + "…[truncated]" : text;
+                }
             }
             catch (OperationCanceledException)
             {
                 throw;
-            }
-            catch (InvalidDataException)
-            {
-                return "(provider error body exceeded OMNIX safety limit)";
-            }
-            catch (DecoderFallbackException)
-            {
-                return "(provider error body was not valid UTF-8)";
             }
             catch
             {

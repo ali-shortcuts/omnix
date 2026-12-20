@@ -356,6 +356,9 @@ namespace OMNIX.Core.Tools
                     RuntimeDiagnosticJournal.Event("visual_capture", call.Name,
                         png == null || png.Length == 0 ? "empty" : "oversized_dropped",
                         null, null, "bytes=" + (png != null ? png.Length : 0));
+                    // A failed capture still spends budget: otherwise every
+                    // later write re-captures (and re-checks) unbounded.
+                    _visualCapturesUsed++;
                     // Fall through to the structural check: seeing failed,
                     // but the layout can still be checked without an image.
                 }
@@ -815,7 +818,7 @@ namespace OMNIX.Core.Tools
             {
                 RuntimeDiagnosticJournal.Event("write_preview_end", call.Name, "error",
                     RuntimeDiagnosticJournal.ElapsedMs(previewTimer), ex.Code, null);
-                return ToolResult.Fail("PREVIEW ERROR [" + ex.Code + "]: " + ex.Message);
+                return NotStarted("PREVIEW ERROR [" + ex.Code + "]: " + ex.Message);
             }
 
             // The active Office document may have changed while PrepareWrite inspected it.
@@ -826,7 +829,7 @@ namespace OMNIX.Core.Tools
             if (WriteConfirmation == null)
             {
                 RuntimeDiagnosticJournal.Event("write_confirmation", call.Name, "handler_unavailable", null, null, null);
-                return ToolResult.Fail("Write confirmation dialog is unavailable; change was NOT applied.");
+                return NotStarted("Write confirmation dialog is unavailable; change was NOT applied.");
             }
 
             bool confirmed;
@@ -858,7 +861,7 @@ namespace OMNIX.Core.Tools
 
             if (!confirmed)
             {
-                return ToolResult.Fail("The user reviewed the preview and CANCELLED the change. Do not retry the same write without asking why.");
+                return NotStarted("The user reviewed the preview and CANCELLED the change. Do not retry the same write without asking why.");
             }
 
             EnsureRequestScope(ct);
@@ -896,6 +899,11 @@ namespace OMNIX.Core.Tools
                     RuntimeDiagnosticJournal.ElapsedMs(applyTimer), ex);
                 throw;
             }
+            // Undo journal (P3), recorded before verification so Stop/scope loss cannot lose it: every applied write is journalled with its
+            // before/after preview, exact target citations and the
+            // before-snapshot captured at preview time, for per-change
+            // accept/reject in the pane. Journal failure never fails the write.
+            var entry = JournalApplied(adapter, call.Name, applyArguments, preview, null, null);
             NotifyOperation(call, "verify");
             Reveal(adapter, new ToolCall { Name = call.Name, ArgumentsJson = applyArguments }, OfficeExecutionStage.Verify);
             await PaceAsync(adapter, ct).ConfigureAwait(true);
@@ -906,11 +914,6 @@ namespace OMNIX.Core.Tools
                     : Localization.Strings.T("S.Tools.Applied");
             var verifier = adapter as Agent.IPlanVerificationHost;
             string verification = verifier != null ? await Execution.AfterWriteAsync(verifier, ct, () => EnsureRequestScope(ct)).ConfigureAwait(true) : "";
-            // Undo journal (P3): every applied write is journalled with its
-            // before/after preview, exact target citations and the
-            // before-snapshot captured at preview time, for per-change
-            // accept/reject in the pane. Journal failure never fails the write.
-            var entry = JournalApplied(adapter, call.Name, applyArguments, preview, null, null);
             string citationLine = preview.Citations != null && preview.Citations.Count > 0
                 ? "\nExact target: " + string.Join(", ",
                     preview.Citations.Select(c => c.Format(false)).ToArray()) +
@@ -1011,7 +1014,7 @@ namespace OMNIX.Core.Tools
             EnsureRequestScope(ct);
             NotifyOperation(call, "preview");
             if (WriteConfirmation == null)
-                return ToolResult.Fail("Write confirmation dialog is unavailable; database was NOT built.");
+                return NotStarted("Write confirmation dialog is unavailable; database was NOT built.");
             bool confirmed;
             try { confirmed = await WriteConfirmation(preview).ConfigureAwait(true); }
             catch (OperationCanceledException) { throw; }
@@ -1022,7 +1025,7 @@ namespace OMNIX.Core.Tools
             }
             EnsureRequestScope(ct);
             if (!confirmed)
-                return ToolResult.Fail("The user reviewed the database preview and CANCELLED. Do not retry without asking why.");
+                return NotStarted("The user reviewed the database preview and CANCELLED. Do not retry without asking why.");
 
             var verifier = adapter as Agent.IPlanVerificationHost;
             // Staged loop lives in the pure StageRunner so COM failure,
@@ -1127,6 +1130,14 @@ namespace OMNIX.Core.Tools
         }
 
         private static ToolResult SpecFailure(string message)
+        {
+            return NotStarted(message);
+        }
+
+        // Nothing was applied (preview error, no confirmation handler, or
+        // user cancel): WriteNotStarted so the visual loop never captures
+        // a "failure" layout — or sends an image — for a cancelled write.
+        private static ToolResult NotStarted(string message)
         {
             return new ToolResult { Success = false, ContentForModel = message, WriteNotStarted = true };
         }

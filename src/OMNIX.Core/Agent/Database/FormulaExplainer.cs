@@ -165,8 +165,10 @@ namespace OMNIX.Core.Agent.Database
                 case "sumif":
                     return Explain(FormulaKind.SumIf, fa, LabelOf(metric.Field),
                         RangeOf(metric.Field), metric.Criteria, LabelOf(metric.SumField));
-                default: // count: compiler counts the first text field (or first field)
+                default: // count: compiler counts the first text field,
+                         // else the first typed (non-computed) field
                     var textField = entity.Fields.FirstOrDefault(f => f.Type == "text")
+                                    ?? entity.Fields.FirstOrDefault(f => !f.IsComputed)
                                     ?? entity.Fields.FirstOrDefault();
                     return Explain(FormulaKind.Count, fa, null,
                         textField != null ? RangeOf(textField.Key)

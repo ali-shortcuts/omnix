@@ -61,12 +61,94 @@ namespace OMNIX.Core.Context
                         return "Word: " + DocumentName
                              + (string.IsNullOrEmpty(SelectionAddress) ? "" : " / " + SelectionAddress);
                     case HostType.PowerPoint:
-                        return "PowerPoint: " + DocumentName + " / Slide " + CurrentSlideIndex
+                        return "PowerPoint: " + DocumentName
+                             + (CurrentSlideIndex > 0 ? " / Slide " + CurrentSlideIndex : "")
                              + (string.IsNullOrEmpty(SelectionAddress) ? "" : " / " + SelectionAddress);
                     default:
                         return DocumentName;
                 }
             }
+        }
+    }
+
+    /// <summary>Pure host-input guards (no COM) shared by the adapters and
+    /// capability engines, kept here so they are unit-testable off Windows.</summary>
+    public static class HostGuards
+    {
+        /// <summary>Excel worksheet name rules: 1-31 chars, none of : \ / ? * [ ],
+        /// not blank, not the reserved name "History".</summary>
+        public static bool IsValidWorksheetName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return false;
+            string n = name.Trim();
+            if (n.Length < 1 || n.Length > 31) return false;
+            if (n.IndexOfAny(new[] { ':', '\\', '/', '?', '*', '[', ']' }) >= 0) return false;
+            if (string.Equals(n, "History", StringComparison.OrdinalIgnoreCase)) return false;
+            return true;
+        }
+
+        /// <summary>True for an A1-style address/range with no sheet or workbook
+        /// qualifier. A qualified address ("Other!A1", "[Book]Sheet!A1") passed to
+        /// Worksheet.Range can silently retarget a write to a sheet other than
+        /// the one named in the preview, so capability writes reject it; the
+        /// target sheet travels in its own argument. Defined names are also
+        /// rejected (they can point anywhere): letters/digits/$/:/. only, and
+        /// the address must contain a digit or a whole-column/row colon form.</summary>
+        public static bool IsUnqualifiedRangeAddress(string address)
+        {
+            if (string.IsNullOrWhiteSpace(address)) return false;
+            string a = address.Trim();
+            if (a.Length > 128) return false;
+            string[] parts = a.Split(':');
+            if (parts.Length < 1 || parts.Length > 2) return false;
+            foreach (string part in parts)
+                if (!IsAddressPart(part)) return false;
+            // A whole-column/row form needs both sides (A:A, 1:1); a lone
+            // column or row letter/number is not a range Excel accepts here.
+            if (parts.Length == 1 && !HasLetterAndDigit(parts[0])) return false;
+            return true;
+        }
+
+        private static bool HasLetterAndDigit(string part)
+        {
+            bool letter = false, digit = false;
+            foreach (char c in part)
+            {
+                if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) letter = true;
+                if (c >= '0' && c <= '9') digit = true;
+            }
+            return letter && digit;
+        }
+
+        // [$]letters[$]digits | [$]letters | [$]digits, letters before digits.
+        private static bool IsAddressPart(string part)
+        {
+            if (part.Length == 0) return false;
+            int i = 0;
+            if (part[i] == '$') i++;
+            int letters = 0;
+            while (i < part.Length && ((part[i] >= 'A' && part[i] <= 'Z') || (part[i] >= 'a' && part[i] <= 'z'))) { i++; letters++; }
+            if (letters > 3) return false;
+            if (i < part.Length && part[i] == '$') i++;
+            int digits = 0;
+            while (i < part.Length && part[i] >= '0' && part[i] <= '9') { i++; digits++; }
+            if (digits > 7) return false;
+            return i == part.Length && (letters > 0 || digits > 0);
+        }
+
+        /// <summary>For worksheet.move: given the sheet's current one-based index,
+        /// the desired one-based final position and the sheet count, returns the
+        /// one-based index to pass as Worksheet.Move(Before:), or 0 when the
+        /// sheet must move After the last sheet, or -1 when already in place.
+        /// (Move(Before: Sheets[target]) alone lands one position short when
+        /// moving right and can never reach the last position.)</summary>
+        public static int WorksheetMoveBeforeIndex(int currentIndex, int targetIndex, int sheetCount)
+        {
+            if (sheetCount < 1 || currentIndex < 1 || currentIndex > sheetCount) return -1;
+            int target = Math.Max(1, Math.Min(sheetCount, targetIndex));
+            if (target == currentIndex) return -1;
+            if (target == sheetCount) return 0;
+            return currentIndex < target ? target + 1 : target;
         }
     }
 }

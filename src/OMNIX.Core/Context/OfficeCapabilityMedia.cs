@@ -459,8 +459,7 @@ namespace OMNIX.Core.Context
             string path = ExistingPicture(a);
             string alt = OfficeCapabilityInputValidation.ValidateAltText(a);
             string name = OfficeCapabilityInputValidation.ValidateShapeName(CapabilityArgs.S(a, "name", ""), false);
-            string address = CapabilityArgs.S(a, "address", "");
-            if (address.Length == 0) throw new ArgumentException("address (anchor cell) is required.");
+            string address = CapabilityArgs.RangeAddress(a);
             var ws = sheet();
             if (name.Length > 0)
                 foreach (Excel.Shape existing in ws.Shapes)
@@ -487,7 +486,7 @@ namespace OMNIX.Core.Context
                 shape.Placement = Excel.XlPlacement.xlMoveAndSize;
                 if (name.Length > 0) shape.Name = name;
                 if (alt.Length > 0) shape.AlternativeText = alt;
-                shape.Select();
+                try { shape.Select(); } catch { /* sheet may not be active; picture is inserted */ }
                 if (ws.Shapes.Count != before + 1 || shape.Type != Office.MsoShapeType.msoPicture)
                     throw new InvalidOperationException("Picture insert read-back verification failed.");
             }
@@ -529,6 +528,8 @@ namespace OMNIX.Core.Context
                 }
                 else
                 {
+                    if (!HostGuards.IsUnqualifiedRangeAddress(address))
+                        throw new ArgumentException("address must be an unqualified A1-style address.");
                     source = ws.Range[address];
                 }
                 if (source.Areas.Count != 1)
@@ -558,14 +559,22 @@ namespace OMNIX.Core.Context
                         throw new ArgumentException("Field '" + field + "' is not a header in the pivot source. Headers: " +
                                                     string.Join(", ", headers.OrderBy(h => h)));
 
+                if (!HostGuards.IsUnqualifiedRangeAddress(destAddress))
+                    throw new ArgumentException("destinationAddress must be an unqualified A1-style address.");
                 destination = destSheet.Range[destAddress];
                 if (Convert.ToInt64(destination.Cells.CountLarge) != 1)
                     throw new ArgumentException("destinationAddress must be a single cell.");
                 if (destination.Value2 != null)
                     throw new InvalidOperationException("Destination cell " + destAddress + " is not empty; choose an empty area so nothing is overwritten.");
-                foreach (Excel.PivotTable existing in (Excel.PivotTables)destSheet.PivotTables())
-                    if (string.Equals(existing.Name, spec.Name, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidOperationException("A pivot table named '" + spec.Name + "' already exists on the destination sheet.");
+                if (string.Equals(destSheet.Name, ws.Name, StringComparison.OrdinalIgnoreCase)
+                    && destination.Row >= source.Row && destination.Row < source.Row + source.Rows.Count
+                    && destination.Column >= source.Column && destination.Column < source.Column + source.Columns.Count)
+                    throw new InvalidOperationException("Destination cell is inside the pivot source range; choose an empty area outside the source data.");
+                // PivotTable names are workbook-unique, not per-sheet.
+                foreach (Excel.Worksheet anySheet in wb.Worksheets)
+                    foreach (Excel.PivotTable existing in (Excel.PivotTables)anySheet.PivotTables())
+                        if (string.Equals(existing.Name, spec.Name, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidOperationException("A pivot table named '" + spec.Name + "' already exists in this workbook.");
 
                 cache = wb.PivotCaches().Create(Excel.XlPivotTableSourceType.xlDatabase, source);
                 pivot = cache.CreatePivotTable(destination, spec.Name);
@@ -669,10 +678,8 @@ namespace OMNIX.Core.Context
         private static void AddSparkline(Excel.Workbook wb, Func<Excel.Worksheet> sheet, JObject a)
         {
             var ws = sheet();
-            string address = CapabilityArgs.S(a, "address", "").Trim();
-            string sourceAddress = CapabilityArgs.S(a, "sourceAddress", "").Trim();
-            if (address.Length == 0 || sourceAddress.Length == 0)
-                throw new ArgumentException("address (destination) and sourceAddress are required.");
+            string address = CapabilityArgs.RangeAddress(a);
+            string sourceAddress = CapabilityArgs.RangeAddress(a, "sourceAddress");
             string type = CapabilityArgs.S(a, "type", "line").Trim().ToLowerInvariant();
             Excel.XlSparkType sparkType;
             if (type == "line") sparkType = Excel.XlSparkType.xlSparkLine;
@@ -689,6 +696,10 @@ namespace OMNIX.Core.Context
             {
                 destination = ws.Range[address];
                 source = sourceSheet.Range[sourceAddress];
+                if (destination.Areas.Count != 1 || source.Areas.Count != 1)
+                    throw new ArgumentException("Sparkline source and destination must each be one contiguous range.");
+                if (Convert.ToInt64(source.Cells.CountLarge) > 100000)
+                    throw new ArgumentException("Sparkline source exceeds the 100,000-cell capability limit.");
                 long destCells = Convert.ToInt64(destination.Cells.CountLarge);
                 if (destCells < 1 || destCells > 1000)
                     throw new ArgumentException("Sparkline destination must be 1..1000 cells.");
@@ -697,7 +708,10 @@ namespace OMNIX.Core.Context
                 if (!vertical && !horizontal)
                     throw new ArgumentException("Sparkline destination must be a single column with one cell per source row, or a single row with one cell per source column.");
                 int before = destination.SparklineGroups.Count;
-                group = destination.SparklineGroups.Add(sparkType, source.Address);
+                // External address: a bare $A$1:$E$10 would resolve on the
+                // destination sheet when sourceSheet differs.
+                group = destination.SparklineGroups.Add(sparkType,
+                    source.Address[true, true, Excel.XlReferenceStyle.xlA1, true]);
                 if (group == null || destination.SparklineGroups.Count < before + 1)
                     throw new InvalidOperationException("Sparkline read-back verification failed.");
             }
@@ -707,7 +721,7 @@ namespace OMNIX.Core.Context
         // ------------------------------------------------------------------ Word
         public static bool TryApplyWord(Word.Application app, string id, JObject a)
         {
-            var doc = app.ActiveDocument;
+            var doc = CapabilityArgs.ActiveWordDocument(app);
             if (doc == null) throw new InvalidOperationException("No active Word document.");
             var sel = app.Selection;
             switch (id)
@@ -768,6 +782,12 @@ namespace OMNIX.Core.Context
                     foreach (Word.Style existing in doc.Styles)
                         if (string.Equals(existing.NameLocal, name, StringComparison.OrdinalIgnoreCase))
                             throw new InvalidOperationException("A style named '" + name + "' already exists; refusing to overwrite it.");
+                    // Validate everything before creating the style, so a bad
+                    // argument cannot leave an orphan style behind.
+                    string colorCheck = CapabilityArgs.S(a, "color", "");
+                    if (colorCheck.Length > 0) CapabilityArgs.ColorOle(colorCheck);
+                    if (a["fontSize"] != null) CapabilityArgs.D(a, "fontSize", 11, 6, 96);
+                    if (a["spaceAfter"] != null) CapabilityArgs.D(a, "spaceAfter", 6, 0, 500);
                     Word.Style style = null;
                     try
                     {
@@ -798,8 +818,11 @@ namespace OMNIX.Core.Context
                         var applied = table.get_Style() as Word.Style;
                         string appliedName = applied == null ? "" : applied.NameLocal;
                         Release(applied);
-                        if (!string.Equals(appliedName, styleName, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidOperationException("Table style read-back verification failed (applied: " + appliedName + ").");
+                        // NameLocal is localized: a built-in style applied by its
+                        // English name reads back in the UI language, so only a
+                        // missing style is a verification failure.
+                        if (appliedName.Length == 0)
+                            throw new InvalidOperationException("Table style read-back verification failed.");
                     }
                     catch (COMException)
                     {
@@ -815,7 +838,7 @@ namespace OMNIX.Core.Context
         // ------------------------------------------------------------------ PowerPoint
         public static bool TryApplyPowerPoint(Ppt.Application app, string id, JObject a)
         {
-            var pres = app.ActivePresentation;
+            var pres = CapabilityArgs.ActivePresentation(app);
             if (pres == null) throw new InvalidOperationException("No active presentation.");
             Func<Ppt.Slide> slide = () => pres.Slides[CapabilityArgs.I(a, "slide", 1, 1, pres.Slides.Count)];
             switch (id)
@@ -843,7 +866,7 @@ namespace OMNIX.Core.Context
                         if (a["height"] != null) shape.Height = (float)CapabilityArgs.D(a, "height", shape.Height, 1, 3000);
                         if (name.Length > 0) shape.Name = name;
                         if (alt.Length > 0) shape.AlternativeText = alt;
-                        shape.Select();
+                        try { shape.Select(); } catch { /* slide may not be active; picture is inserted */ }
                         if (target.Shapes.Count != before + 1
                             || shape.Type != Office.MsoShapeType.msoPicture)
                             throw new InvalidOperationException("Picture insert read-back verification failed.");
@@ -871,7 +894,7 @@ namespace OMNIX.Core.Context
                         shape = target.Shapes.AddChart2(-1, OfficeChartType(spec.Type), left, top, width, height,
                             false);
                         FillChartData(shape.Chart, spec);
-                        shape.Select();
+                        try { shape.Select(); } catch { /* slide may not be active; chart is inserted */ }
                         if (target.Shapes.Count != before + 1
                             || shape.HasChart != Office.MsoTriState.msoTrue)
                             throw new InvalidOperationException("Chart insert read-back verification failed.");
@@ -1042,7 +1065,9 @@ namespace OMNIX.Core.Context
             {
                 if (workbook != null)
                 {
-                    try { workbook.Close(false); } catch { }
+                    // SaveChanges=true: closing the embedded data workbook
+                    // without saving discards the categories/series just written.
+                    try { workbook.Close(true); } catch { }
                 }
                 Release(sheet);
                 Release(workbook);
@@ -1053,7 +1078,13 @@ namespace OMNIX.Core.Context
         private static void SetCell(Excel.Worksheet sheet, int row, int column, object value)
         {
             var cell = (Excel.Range)sheet.Cells[row, column];
-            try { cell.Value2 = value; }
+            try
+            {
+                // A category/series label starting with "=" (or +/@) must stay
+                // text, not become a formula in the embedded workbook.
+                if (value is string) cell.NumberFormat = "@";
+                cell.Value2 = value;
+            }
             finally { Release(cell); }
         }
 

@@ -40,7 +40,7 @@ namespace OMNIX.Core.Context
             try
             {
                 if (_app.Presentations.Count == 0) return "host=PowerPoint; documentPresent=false; reason=No active presentation.";
-                var presentation = _app.ActivePresentation;
+                var presentation = CapabilityArgs.ActivePresentation(_app);
                 return "host=PowerPoint; documentPresent=true; writeToolsExposed=true; readOnly=" + presentation.ReadOnly +
                     "; nativeOfficeValidationStillRequired=true; approvalRequired=true";
             }
@@ -72,8 +72,8 @@ namespace OMNIX.Core.Context
                     int slideIndex = 0;
                     if (nested != null && nested["slide"] != null) int.TryParse(nested["slide"].ToString(), out slideIndex);
                     ActivateCapabilityRibbonTab(capability);
-                    if (slideIndex > 0 && _app.ActiveWindow != null && _app.ActivePresentation != null &&
-                        slideIndex <= _app.ActivePresentation.Slides.Count)
+                    if (slideIndex > 0 && _app.ActiveWindow != null && CapabilityArgs.ActivePresentation(_app) != null &&
+                        slideIndex <= CapabilityArgs.ActivePresentation(_app).Slides.Count)
                         _app.ActiveWindow.View.GotoSlide(slideIndex);
                 }
                 catch { }
@@ -81,7 +81,7 @@ namespace OMNIX.Core.Context
             ActivateRelevantRibbonTab(toolName);
             try
             {
-                var pres = _app.ActivePresentation;
+                var pres = CapabilityArgs.ActivePresentation(_app);
                 var win = _app.ActiveWindow;
                 if (pres == null || win == null) return;
 
@@ -154,7 +154,7 @@ namespace OMNIX.Core.Context
 
         public OfficeContext ReadScopeIdentity()
         {
-            var pres = _app.ActivePresentation;
+            var pres = CapabilityArgs.ActivePresentation(_app);
             if (pres == null) throw new InvalidOperationException("No active Office document.");
             return new OfficeContext { Host = HostType.PowerPoint, DocumentName = pres.Name, DocumentPath = pres.FullName };
         }
@@ -164,7 +164,7 @@ namespace OMNIX.Core.Context
             var ctx = new OfficeContext { Host = HostType.PowerPoint };
             try
             {
-                var pres = _app.ActivePresentation;
+                var pres = CapabilityArgs.ActivePresentation(_app);
                 if (pres == null) return ctx;
                 ctx.DocumentName = pres.Name;
                 ctx.DocumentPath = pres.FullName;
@@ -194,7 +194,7 @@ namespace OMNIX.Core.Context
         {
             try
             {
-                var pres = _app.ActivePresentation;
+                var pres = CapabilityArgs.ActivePresentation(_app);
                 if (pres == null) return "(no presentation open)";
                 Ppt.Slide slide = ResolveActiveSlide();
                 if (slide == null) return "(no active slide)";
@@ -223,7 +223,7 @@ namespace OMNIX.Core.Context
         {
             try
             {
-                var pres = _app.ActivePresentation;
+                var pres = CapabilityArgs.ActivePresentation(_app);
                 if (pres == null) return "(no presentation open)";
 
                 int cap = Math.Max(1, Math.Min(maxChars, _maxChars()));
@@ -249,8 +249,9 @@ namespace OMNIX.Core.Context
 
         public string ReadDocumentMap(int offset)
         {
-            var pres = _app.ActivePresentation;
+            var pres = CapabilityArgs.ActivePresentation(_app);
             if (pres == null) throw new InvalidOperationException("No PowerPoint presentation is open.");
+            offset = Math.Max(0, offset);
             int total = pres.Slides.Count, end = Math.Min(total, offset + 20);
             var sb = new StringBuilder();
             sb.AppendLine("Slides=" + total + "; offset=" + offset);
@@ -286,7 +287,7 @@ namespace OMNIX.Core.Context
 
         public string ReadDocumentSection(ToolArguments args)
         {
-            var pres = _app.ActivePresentation;
+            var pres = CapabilityArgs.ActivePresentation(_app);
             if (pres == null) throw new InvalidOperationException("No PowerPoint presentation is open.");
             int slideIndex = args.Integer("slide", 1, 1, pres.Slides.Count);
             var slide = pres.Slides[slideIndex];
@@ -306,6 +307,7 @@ namespace OMNIX.Core.Context
                     + "\n" + noteText;
             }
 
+            if (slide.Shapes.Count == 0) return "Slide=" + slideIndex + " has no shapes.";
             int shapeIndex = args.Integer("shape", 1, 1, slide.Shapes.Count);
             var shape = slide.Shapes[shapeIndex];
 
@@ -383,12 +385,14 @@ namespace OMNIX.Core.Context
         {
             try
             {
-                var pres = _app.ActivePresentation;
+                var pres = CapabilityArgs.ActivePresentation(_app);
                 if (pres == null) return null;
 
                 Ppt.Slide slide = null;
                 if (slideIndexOneBased >= 1 && slideIndexOneBased <= pres.Slides.Count)
                     slide = pres.Slides[slideIndexOneBased];
+                else if (slideIndexOneBased > pres.Slides.Count)
+                    return null; // explicit index out of range: never substitute another slide
                 if (slide == null) slide = ResolveActiveSlide();
                 if (slide == null) return null;
 
@@ -415,7 +419,7 @@ namespace OMNIX.Core.Context
             var layout = new VisualLoop.StructuralLayout();
             try
             {
-                var pres = _app.ActivePresentation;
+                var pres = CapabilityArgs.ActivePresentation(_app);
                 if (pres == null) return layout;
                 try
                 {
@@ -460,8 +464,9 @@ namespace OMNIX.Core.Context
                             catch { }
                             if (item.TextChars > layout.LongestLineChars)
                                 layout.LongestLineChars = item.TextChars;
-                            if (item.TextChars > layout.TitleChars &&
-                                shape == slide.Shapes.Title)
+                            int titleId = -1;
+                            try { if (slide.Shapes.Title != null) titleId = slide.Shapes.Title.Id; } catch { }
+                            if (item.TextChars > layout.TitleChars && shape.Id == titleId)
                                 layout.TitleChars = item.TextChars;
                         }
                         if (shape.HasTable == Office.MsoTriState.msoTrue)
@@ -589,7 +594,7 @@ namespace OMNIX.Core.Context
             }
             try
             {
-                var pres = _app.ActivePresentation;
+                var pres = CapabilityArgs.ActivePresentation(_app);
                 if (pres == null) { error = "No presentation open."; return false; }
                 try { _app.StartNewUndoEntry(); } catch { }
                 switch (snapshot.Kind)
@@ -744,7 +749,7 @@ namespace OMNIX.Core.Context
         {
             if (toolName == ToolNames.ExecuteOfficeCapability) { ApplyCapability(argumentsJson); return; }
             var args = ToolArguments.Parse(argumentsJson);
-            var pres = _app.ActivePresentation;
+            var pres = CapabilityArgs.ActivePresentation(_app);
             if (pres == null)
                 throw new OmnixException(ErrorCode.CORE_ERROR, "No presentation open.", toolName, "Open a presentation.");
 
@@ -759,15 +764,33 @@ namespace OMNIX.Core.Context
                     int requested = ParseInt(args.Get("index", "0"), 0);
                     int index = NormalizeInsertIndex(requested);
                     var slide = pres.Slides.Add(index, Ppt.PpSlideLayout.ppLayoutText);
-                    if (!string.IsNullOrEmpty(title) && slide.Shapes.Placeholders.Count >= 1)
+                    // Placeholders by type, not position: a custom master can
+                    // order them differently and title/body would swap.
+                    Ppt.Shape titleShape = null, bodyShape = null;
+                    try { titleShape = slide.Shapes.Title; } catch { }
+                    foreach (Ppt.Shape ph in slide.Shapes.Placeholders)
                     {
-                        slide.Shapes.Placeholders[1].TextFrame.TextRange.Text = title;
-                        ApplySlideTextDesign(slide.Shapes.Placeholders[1], title, true);
+                        try
+                        {
+                            var phType = ph.PlaceholderFormat.Type;
+                            if (titleShape == null && (phType == Ppt.PpPlaceholderType.ppPlaceholderTitle
+                                || phType == Ppt.PpPlaceholderType.ppPlaceholderCenterTitle))
+                                titleShape = ph;
+                            else if (bodyShape == null && (phType == Ppt.PpPlaceholderType.ppPlaceholderBody
+                                || phType == Ppt.PpPlaceholderType.ppPlaceholderText))
+                                bodyShape = ph;
+                        }
+                        catch { }
                     }
-                    if (!string.IsNullOrEmpty(body) && slide.Shapes.Placeholders.Count >= 2)
+                    if (!string.IsNullOrEmpty(title) && titleShape != null)
                     {
-                        slide.Shapes.Placeholders[2].TextFrame.TextRange.Text = body;
-                        ApplySlideTextDesign(slide.Shapes.Placeholders[2], body, false);
+                        titleShape.TextFrame.TextRange.Text = title;
+                        ApplySlideTextDesign(titleShape, title, true);
+                    }
+                    if (!string.IsNullOrEmpty(body) && bodyShape != null)
+                    {
+                        bodyShape.TextFrame.TextRange.Text = body;
+                        ApplySlideTextDesign(bodyShape, body, false);
                     }
                     // Design accent bar along the top edge (one accent,
                     // white background: docs/DESIGN-SYSTEM.md).
@@ -837,18 +860,24 @@ namespace OMNIX.Core.Context
 
         private Ppt.Slide ResolveActiveSlide()
         {
-            var win = _app.ActiveWindow;
-            if (win == null) return null;
-            try { return win.View.Slide as Ppt.Slide; }
+            try
+            {
+                var win = _app.ActiveWindow;
+                if (win == null) return null;
+                return win.View.Slide as Ppt.Slide;
+            }
             catch { return null; }
         }
 
         private Ppt.Slide GetSlide(int indexOneBased)
         {
-            var pres = _app.ActivePresentation;
+            var pres = CapabilityArgs.ActivePresentation(_app);
             if (pres == null) return null;
             if (indexOneBased >= 1 && indexOneBased <= pres.Slides.Count) return pres.Slides[indexOneBased];
-            return ResolveActiveSlide();
+            // Only an unspecified index (<=0) means "current slide". An explicit
+            // out-of-range index must fail, not silently target the active slide
+            // (add_speaker_notes would write notes onto the wrong slide).
+            return indexOneBased <= 0 ? ResolveActiveSlide() : null;
         }
 
         private int NormalizeInsertIndex(int requested)
@@ -861,7 +890,7 @@ namespace OMNIX.Core.Context
 
         private int ActiveSlideCount()
         {
-            var pres = _app.ActivePresentation;
+            var pres = CapabilityArgs.ActivePresentation(_app);
             return pres != null ? pres.Slides.Count : 0;
         }
 
@@ -902,24 +931,9 @@ namespace OMNIX.Core.Context
 
         private static Ppt.Shape GetNotesBodyShape(Ppt.Slide slide)
         {
-            if (slide == null) return null;
-            try
-            {
-                var placeholders = slide.NotesPage.Shapes.Placeholders;
-                for (int i = 1; i <= placeholders.Count; i++)
-                {
-                    var shape = placeholders[i];
-                    try
-                    {
-                        if (shape.PlaceholderFormat.Type == Ppt.PpPlaceholderType.ppPlaceholderBody)
-                            return shape;
-                    }
-                    catch { }
-                }
-                if (placeholders.Count >= 2) return placeholders[2];
-            }
-            catch { }
-            return null;
+            // No positional fallback: placeholders[2] can be a date/footer
+            // placeholder, and notes must never be written there.
+            return CapabilityArgs.NotesBodyShape(slide);
         }
 
         private static string GetNotes(Ppt.Slide slide, int maxChars)

@@ -196,8 +196,31 @@ namespace OMNIX.Core.Agent
                         throw new ArgumentException("Table keys require a valid keyColumn, exact rows and unique nonempty text IDs in row order.");
                 }
             }
-            if (kind == "format" && !new[]{"bold","italic","wrapText","fontSize","numberFormat","horizontalAlignment"}.Any(k => c[k] != null))
-                throw new ArgumentException("Format checks require at least one explicit formatting property.");
+            if (kind == "format")
+            {
+                if (!new[]{"bold","italic","wrapText","fontSize","numberFormat","horizontalAlignment","verticalAlignment"}.Any(k => c[k] != null))
+                    throw new ArgumentException("Format checks require at least one explicit formatting property.");
+                // Typed values only: a mistyped alignment previously fell
+                // through to "general" in the native check and could pass
+                // against the wrong formatting.
+                foreach (string flag in new[]{"bold","italic","wrapText"})
+                    if (c[flag] != null && c[flag].Type != JTokenType.Boolean)
+                        throw new ArgumentException(flag + " format check must be boolean.");
+                if (c["fontSize"] != null && (c["fontSize"].Type != JTokenType.Integer && c["fontSize"].Type != JTokenType.Float))
+                    throw new ArgumentException("fontSize format check must be a number.");
+                if (c["numberFormat"] != null && (c["numberFormat"].Type != JTokenType.String || ((string)c["numberFormat"]).Length > 80))
+                    throw new ArgumentException("numberFormat format check must be short text.");
+                if (c["horizontalAlignment"] != null &&
+                    !new[]{"general","left","center","right"}.Contains((string)c["horizontalAlignment"]))
+                    throw new ArgumentException("horizontalAlignment must be general, left, center or right.");
+                if (c["verticalAlignment"] != null &&
+                    !new[]{"top","center","bottom"}.Contains((string)c["verticalAlignment"]))
+                    throw new ArgumentException("verticalAlignment must be top, center or bottom.");
+            }
+            if (kind == "shape_bounds" &&
+                (c["slide"] == null || c["slide"].Type != JTokenType.Integer || (int)c["slide"] < 1 ||
+                 c["shape"] == null || c["shape"].Type != JTokenType.Integer || (int)c["shape"] < 1))
+                throw new ArgumentException("Shape bounds require exact positive slide and shape indices.");
             if(kind=="paragraph_style")
             {
                 if(c["styleId"]!=null)
@@ -261,7 +284,9 @@ namespace OMNIX.Core.Agent
             // Replaying an additive write after successful apply but failed verification duplicates content.
             if ((_applied.Contains(id) || _started.Contains(id)) && IsAdditive(call))
                 return "This additive operation may already have applied. Inspect the existing target; revise the pending step to an idempotent repair while retaining its checks. Do not replay creation.";
-            _attempts[id] = attempts + 1;
+            // Attempts are counted in MarkApplying, not here: BeforeWrite
+            // also runs before preview/confirmation, so counting here let
+            // three user cancels (nothing applied) exhaust the step.
             return null;
         }
 
@@ -286,7 +311,13 @@ namespace OMNIX.Core.Agent
         {
             if (!Required || _plan == null) return;
             var step = Steps.FirstOrDefault(s => !_passed.Contains((string)s["id"]));
-            if (step != null) { _started.Add((string)step["id"]); Checkpoint(); }
+            if (step != null)
+            {
+                string id = (string)step["id"];
+                int attempts; _attempts.TryGetValue(id, out attempts);
+                _attempts[id] = attempts + 1;
+                _started.Add(id); Checkpoint();
+            }
         }
 
         public bool TryResume(string request, HostType host, IPlanVerificationHost verifier, bool revalidate = true)
@@ -444,7 +475,11 @@ namespace OMNIX.Core.Agent
         {
             return "EXECUTION CONTRACT: " + Summary() + "\nOriginal user request: " + OriginalRequest +
                 (_plan==null ? "" : "\nActive immutable acceptance plan: " + _plan.ToString(Formatting.None)) +
-                (string.IsNullOrEmpty(PreviousCheckpoint)?"":"\nPrevious task checkpoint (context only; re-inspect before resuming): " + PreviousCheckpoint) +
+                // Context only (resume reads PreviousCheckpoint directly):
+                // cap it so a large checkpoint cannot blow the prompt.
+                (string.IsNullOrEmpty(PreviousCheckpoint)?"":"\nPrevious task checkpoint (context only; re-inspect before resuming): " +
+                    (PreviousCheckpoint.Length <= 12000 ? PreviousCheckpoint
+                        : PreviousCheckpoint.Substring(0, 12000) + "…[checkpoint truncated in prompt]")) +
                 "\n" + NextAction();
         }
         public string NextAction()

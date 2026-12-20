@@ -130,7 +130,9 @@ namespace OMNIX.Core.Tools
         /// accept); a successful one is terminal.</summary>
         public void MarkRejected(bool reverted, string error)
         {
-            if (State == JournalState.Rejected) return;
+            // Accepted/Rejected are both terminal review decisions (Accept
+            // already refuses after Rejected; keep the guard symmetric).
+            if (State == JournalState.Rejected || State == JournalState.Accepted) return;
             if (reverted)
             {
                 State = JournalState.Rejected;
@@ -170,7 +172,10 @@ namespace OMNIX.Core.Tools
             string capability = null;
             if (toolName == ToolNames.ExecuteOfficeCapability)
             {
-                capability = (string)root["capability"];
+                // A non-string capability must not throw here: Derive runs
+                // inside the write-preview path and a cast failure would
+                // fail an otherwise valid previewed write.
+                capability = Text(root, "capability");
                 args = root["args"] as JObject ?? root;
             }
             string sheet = Text(args, "sheet");
@@ -221,8 +226,11 @@ namespace OMNIX.Core.Tools
             }
             string slide = Text(args, "slide");
             if (toolName == ToolNames.InsertSlide) slide = Text(args, "index");
-            if (!string.IsNullOrEmpty(slide) && slide != "0")
+            int slideNumber;
+            if (!string.IsNullOrEmpty(slide) &&
+                int.TryParse(slide, out slideNumber) && slideNumber > 0)
             {
+                slide = slideNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 string shape = Text(args, "shape");
                 target.Label = "Slide " + slide +
                     (string.IsNullOrEmpty(shape) ? "" : " / " + shape);
@@ -235,8 +243,11 @@ namespace OMNIX.Core.Tools
                 return target;
             }
             string paragraph = Text(args, "paragraph");
-            if (!string.IsNullOrEmpty(paragraph))
+            int paragraphNumber;
+            if (!string.IsNullOrEmpty(paragraph) &&
+                int.TryParse(paragraph, out paragraphNumber) && paragraphNumber > 0)
             {
+                paragraph = paragraphNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 target.Label = "¶" + paragraph;
                 target.Citations.Add(new CellCitation
                 {
@@ -255,6 +266,11 @@ namespace OMNIX.Core.Tools
             if (obj == null) return null;
             var token = obj[key];
             if (token == null || token.Type == JTokenType.Null) return null;
+            // Only scalar values can name a target; an object/array here is
+            // malformed model output, not a sheet/slide name.
+            if (token.Type != JTokenType.String &&
+                token.Type != JTokenType.Integer &&
+                token.Type != JTokenType.Float) return null;
             string value = token.ToString().Trim();
             return value.Length == 0 ? null : value;
         }
@@ -308,7 +324,12 @@ namespace OMNIX.Core.Tools
         public static string Cap(string text, int max)
         {
             if (string.IsNullOrEmpty(text)) return text;
-            return text.Length <= max ? text : text.Substring(0, max) + "…";
+            if (max <= 0) return "…";
+            if (text.Length <= max) return text;
+            int cut = max;
+            // Never leave a lone high surrogate at the cut (broken JSON/UI).
+            if (cut > 0 && char.IsHighSurrogate(text[cut - 1])) cut--;
+            return text.Substring(0, cut) + "…";
         }
 
         /// <summary>Normalize an entry for storage: ids, timestamps, caps.
@@ -338,8 +359,20 @@ namespace OMNIX.Core.Tools
                         snapshot.Cells = snapshot.Cells.Take(MaxSnapshotCells).ToList();
                     }
                     foreach (var cell in snapshot.Cells)
-                        if (cell != null) cell.Value = Cap(cell.Value, MaxCellValueChars);
+                        if (cell != null)
+                        {
+                            // A capped cell value is a partial snapshot:
+                            // reverting it would restore truncated text/a
+                            // broken formula, so it must disable Reject
+                            // exactly like the cell-count cap does.
+                            if (cell.Value != null && cell.Value.Length > MaxCellValueChars)
+                                snapshot.Truncated = true;
+                            cell.Value = Cap(cell.Value, MaxCellValueChars);
+                        }
                 }
+                if ((snapshot.BeforeText != null && snapshot.BeforeText.Length > 20000) ||
+                    (snapshot.AfterText != null && snapshot.AfterText.Length > 20000))
+                    snapshot.Truncated = true;
                 snapshot.BeforeText = Cap(snapshot.BeforeText, 20000);
                 snapshot.AfterText = Cap(snapshot.AfterText, 20000);
                 if (snapshot.Sheets != null && snapshot.Sheets.Count > 40)
@@ -419,6 +452,11 @@ namespace OMNIX.Core.Tools
         private List<JournalEntry> LoadLocked()
         {
             if (!File.Exists(_path)) return new List<JournalEntry>();
+            // Bounded read: a corrupt/foreign huge file must not OOM the
+            // add-in on every append. Saves cap at MaxFileBytes, so
+            // anything far beyond that is not a journal we wrote.
+            if (new FileInfo(_path).Length > MaxFileBytes * 4)
+                return new List<JournalEntry>();
             byte[] raw = File.ReadAllBytes(_path);
             if (raw.Length == 0) return new List<JournalEntry>();
             string json;
@@ -449,6 +487,11 @@ namespace OMNIX.Core.Tools
             byte[] protectedBytes = Dpapi.Protect(plain);
             if (protectedBytes != null)
                 payload = Magic.Concat(protectedBytes).ToArray();
+            else if (Dpapi.IsWindows)
+                // DPAPI failed on Windows: the journal holds before-values
+                // from user documents and must never silently fall back
+                // to plaintext. Append/UpdateState report the failure.
+                throw new IOException("DPAPI protection unavailable; journal not written in plaintext.");
 
             string dir = Path.GetDirectoryName(_path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
@@ -497,7 +540,7 @@ namespace OMNIX.Core.Tools
 
             private const int CryptProtectUiForbidden = 0x1;
 
-            private static bool IsWindows
+            internal static bool IsWindows
             {
                 get
                 {

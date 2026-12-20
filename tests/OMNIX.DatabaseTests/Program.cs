@@ -93,6 +93,13 @@ internal static class Program
         FuzzTests.Run(Check, Eq);
         PerformanceTests.Run(Check, Eq);
         CorpusTests.Run(Check, Eq);
+        Round3DatabaseTests.Run((ok, name) => Check(ok, name));
+        Round3ProviderTests.Run((ok, name) => Check(ok, name));
+        Round3AgentTests.Run((ok, name) => Check(ok, name));
+        Round3SkillTests.Run((ok, name) => Check(ok, name));
+        Round3UiTests.Run((ok, name) => Check(ok, name));
+        Round3CoreTests.Run((ok, name) => Check(ok, name));
+        Round3HostTests.Run(Check, Eq);
         Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
         return _failed == 0 ? 0 : 1;
     }

@@ -41,8 +41,11 @@ namespace OMNIX.Core.Ui
         /// (Word/Excel/PowerPoint panes in one process).</summary>
         public static string KeyFor(string language, string hostName)
         {
-            string lang = string.Equals((language ?? "").Trim(), "fa",
-                StringComparison.OrdinalIgnoreCase) ? "fa" : "en";
+            string raw = (language ?? "").Trim();
+            string lang = string.Equals(raw, "fa", StringComparison.OrdinalIgnoreCase) ||
+                          raw.StartsWith("fa-", StringComparison.OrdinalIgnoreCase) ||
+                          raw.StartsWith("fa_", StringComparison.OrdinalIgnoreCase)
+                ? "fa" : "en";
             return lang + "|" + (hostName ?? "").Trim().ToLowerInvariant();
         }
 
@@ -81,7 +84,8 @@ namespace OMNIX.Core.Ui
                 // Publish the placeholder before invoking the loader so
                 // concurrent (and re-entrant) same-key callers share this
                 // load instead of recursing or starting a second detection.
-                placeholder = new TaskCompletionSource<string[]>();
+                placeholder = new TaskCompletionSource<string[]>(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
                 _pendingKey = key;
                 _pending = placeholder.Task;
                 // If no second waiter ever joins, a faulted placeholder

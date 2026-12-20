@@ -48,9 +48,9 @@ try {
         # Do not override a user's/domain's PowerShell execution policy. If policy blocks scripts,
         # setup reports that the optional automatic maintenance task could not be enabled and leaves
         # current Office registration intact; the installer never weakens policy to force it.
-        $args = '-NoProfile -NonInteractive -WindowStyle Hidden -File "' +
+        $taskArgs = '-NoProfile -NonInteractive -WindowStyle Hidden -File "' +
                 $scriptPath + '" -InstallDir "' + $InstallDir + '" -Quiet'
-        $action = New-ScheduledTaskAction -Execute $exe -Argument $args
+        $action = New-ScheduledTaskAction -Execute $exe -Argument $taskArgs
 
         $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
         $trigger = New-ScheduledTaskTrigger -AtLogOn -User $currentUser

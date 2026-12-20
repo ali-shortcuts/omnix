@@ -56,6 +56,13 @@ namespace OMNIX.Core.Ui
         }
         private string _docKey = "unnamed";
         private bool _busy;
+        // Set synchronously in SendMessage before queueing onto the
+        // dispatcher: _busy only flips inside the queued core, so without
+        // this a second send (or New/Clear/Retry) in the queue window was
+        // silently dropped / resurrected after a clear, losing user text
+        // ChatView had already cleared from the input box.
+        private int _sendPending;
+        private int _cancelQueuedSend;
         private bool _disposed;
         private bool _pendingContextRefresh;
         private int _documentScopeVersion;
@@ -260,8 +267,9 @@ namespace OMNIX.Core.Ui
             {
                 View.Chat.RefreshQuickActions(); // chip labels follow language
                 View.Chat.RefreshLanguage();     // code-set labels (bubble headers, pill)
-                if (View.About != null) View.About.RefreshLanguage(); // cached card re-keys by language
             }
+            if (View.About != null) View.About.RefreshLanguage(); // cached card re-keys by language
+            if (View.Settings != null) View.Settings.RefreshLanguage(); // code-set status text
         }
 
         /// <summary>Feed host/selection into the quick-action chips. Called from
@@ -357,12 +365,27 @@ namespace OMNIX.Core.Ui
 
             _gateway.Privacy.ResetSession();
             _gateway.Privacy.CloudConfirmationCallback = null;
+            // Detach executor callbacks capturing this controller/View so a
+            // retained gateway/executor cannot call into a disposed pane.
+            _toolExecutor.ResultObserver = null;
+            _toolExecutor.OperationProgress = null;
+            _toolExecutor.ConversationSearch = null;
+            _toolExecutor.WriteConfirmation = null;
             Theming.ThemeManager.Instance.ThemeChanged -= OnThemeChanged;
         }
 
         private void OnThemeChanged()
         {
-            if (_disposed) return;
+            if (_disposed || View == null) return;
+            // ThemeManager may raise off the UI thread (system theme watch);
+            // ApplyTo touches View resources, so marshal like the bubbles do.
+            if (!View.Dispatcher.CheckAccess())
+            {
+                if (View.Dispatcher.HasShutdownStarted) return;
+                try { View.Dispatcher.BeginInvoke(new Action(OnThemeChanged)); }
+                catch (InvalidOperationException) { /* shutdown race */ }
+                return;
+            }
             try { Theming.ThemeManager.Instance.ApplyTo(View); }
             catch (Exception ex) { Logger.Error("ui", "Theme apply failed", ex); }
         }
@@ -410,10 +433,33 @@ namespace OMNIX.Core.Ui
 
         // ------------------------------------------------------------------ chat actions
 
-        public async void SendMessage(string text, ImageAttachment image)
+        /// <summary>Queues a send. Returns false (nothing queued) when a
+        /// send is already queued/running or the pane is disposed, so the
+        /// caller can keep the user's draft instead of losing it.</summary>
+        public bool SendMessage(string text, ImageAttachment image)
         {
-            try { await OfficeUi.RunAsync(View.Dispatcher, () => SendMessageCore(text, image)); }
+            if (_disposed || _busy) return false;
+            if (string.IsNullOrWhiteSpace(text) && image == null) return false;
+            if (Interlocked.Exchange(ref _sendPending, 1) != 0) return false;
+            Interlocked.Exchange(ref _cancelQueuedSend, 0);
+            SendMessageQueued(text, image);
+            return true;
+        }
+
+        private async void SendMessageQueued(string text, ImageAttachment image)
+        {
+            try
+            {
+                // Stop/pane-close pressed while this send was still queued:
+                // _cts did not exist yet, so honour the queued cancellation.
+                if (Volatile.Read(ref _cancelQueuedSend) != 0) return;
+                await OfficeUi.RunAsync(View.Dispatcher, () =>
+                    Volatile.Read(ref _cancelQueuedSend) != 0
+                        ? Task.FromResult(0)
+                        : SendMessageCore(text, image));
+            }
             catch (Exception ex) { Logger.Error("ui", "Chat dispatcher failed", ex); }
+            finally { Interlocked.Exchange(ref _sendPending, 0); }
         }
 
         private async Task SendMessageCore(string text, ImageAttachment image)
@@ -451,7 +497,11 @@ namespace OMNIX.Core.Ui
             try
             {
                 _busy = true;
-                lock (_citationGate) _pendingCitations.Clear();
+                // Both queues: journal entries left by a request that ended
+                // via disposal/document-switch must not attach (accept/
+                // reject!) to the next request's bubble, possibly in
+                // another document.
+                lock (_citationGate) { _pendingCitations.Clear(); _pendingJournal.Clear(); }
                 View.Chat.SetBusy(true);
 
                 userTurn = new ChatTurn
@@ -630,7 +680,10 @@ namespace OMNIX.Core.Ui
                 lock (deltaGate) { acceptDeltas = false; }
                 streamTimer.Stop();
                 flushDeltas();
-                assistantTurn.Text = sb.ToString() + Environment.NewLine + "[Interrupted — check applied changes before retrying.]";
+                assistantTurn.Text = sb.ToString() + Environment.NewLine +
+                    (Localization.Strings.IsPersian(SettingsManager.Instance.Settings.UiLanguage)
+                        ? "[قطع شد — پیش از کوشش دوباره، تغییرات اعمال‌شده را بررسی کنید.]"
+                        : "[Interrupted — check applied changes before retrying.]");
                 bubble.ReplaceText(assistantTurn.Text);
                 AttachPendingCitations(bubble);
                 AddTurn(assistantTurn);
@@ -644,7 +697,10 @@ namespace OMNIX.Core.Ui
                 lock (deltaGate) { acceptDeltas = false; }
                 streamTimer.Stop();
                 flushDeltas();
-                assistantTurn.Text = sb.ToString() + Environment.NewLine + "[Interrupted — check applied changes before retrying.]";
+                assistantTurn.Text = sb.ToString() + Environment.NewLine +
+                    (Localization.Strings.IsPersian(SettingsManager.Instance.Settings.UiLanguage)
+                        ? "[قطع شد — پیش از کوشش دوباره، تغییرات اعمال‌شده را بررسی کنید.]"
+                        : "[Interrupted — check applied changes before retrying.]");
                 bubble.ReplaceText(assistantTurn.Text);
                 AttachPendingCitations(bubble);
                 AddTurn(assistantTurn);
@@ -682,6 +738,8 @@ namespace OMNIX.Core.Ui
 
         public void StopStreaming()
         {
+            if (!_busy && Volatile.Read(ref _sendPending) != 0)
+                Interlocked.Exchange(ref _cancelQueuedSend, 1);
             CancelActiveRequest();
         }
 
@@ -692,7 +750,7 @@ namespace OMNIX.Core.Ui
 
         public void NewChat()
         {
-            if (_disposed || _busy) return;
+            if (_disposed || _busy || Volatile.Read(ref _sendPending) != 0) return;
             ReplaceTurns(new List<ChatTurn>());
             _gateway.Privacy.ResetSession();
             View.Chat.ReloadMessages(TurnsSnapshot());
@@ -701,7 +759,7 @@ namespace OMNIX.Core.Ui
 
         public void ClearChat()
         {
-            if (_disposed || _busy) return;
+            if (_disposed || _busy || Volatile.Read(ref _sendPending) != 0) return;
             ReplaceTurns(new List<ChatTurn>());
             _historyStore.Delete(_docKey);
             _historyStore.Delete(_docKey + "|execution-plan");
@@ -744,7 +802,7 @@ namespace OMNIX.Core.Ui
 
         public void RetryLast()
         {
-            if (_disposed || _busy) return;
+            if (_disposed || _busy || Volatile.Read(ref _sendPending) != 0) return;
             var snapshot = TurnsSnapshot();
             int idx = snapshot.FindLastIndex(t => t != null && t.Role == ChatRole.User);
             if (idx < 0)
@@ -754,9 +812,10 @@ namespace OMNIX.Core.Ui
             }
 
             var resend = snapshot[idx];
+            ImageAttachment img = resend.HasImages ? resend.Images.FirstOrDefault(i => i != null && i.PngBytes != null && i.PngBytes.Length > 0) : null;
+            if (string.IsNullOrWhiteSpace(resend.Text) && img == null) return;
             ReplaceTurns(snapshot.Take(idx).ToList());
             View.Chat.ReloadMessages(TurnsSnapshot());
-            ImageAttachment img = resend.HasImages ? resend.Images.FirstOrDefault(i => i != null && i.PngBytes != null && i.PngBytes.Length > 0) : null;
             SendMessage(resend.Text, img);
         }
 

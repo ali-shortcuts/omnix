@@ -86,9 +86,16 @@ namespace OMNIX.Core.Settings
         public CustomProviderConfig AgentRouter { get; set; }
         public CustomProviderConfig EndpointConfig(string id)
         {
-            if (id != "agentrouter") return CustomProvider;
-            if (AgentRouter == null) AgentRouter = new CustomProviderConfig { Name = "Agent Router", BaseUrl = "https://agentrouter.org/v1", ApiType = "Anthropic", Model = "" };
-            return AgentRouter;
+            if (string.Equals(id, "agentrouter", StringComparison.OrdinalIgnoreCase))
+            {
+                if (AgentRouter == null) AgentRouter = new CustomProviderConfig { Name = "Agent Router", BaseUrl = "https://agentrouter.org/v1", ApiType = "Anthropic", Model = "" };
+                return AgentRouter;
+            }
+            // A settings file with "CustomProvider": null must not turn
+            // every endpoint lookup into a NullReferenceException.
+            if (CustomProvider == null)
+                CustomProvider = new CustomProviderConfig { Name = "My Endpoint", BaseUrl = "http://localhost:8080/v1", Model = "" };
+            return CustomProvider;
         }
         private int _historyMaxMessages;
         private int _historyMaxAgeDays;
@@ -139,6 +146,26 @@ namespace OMNIX.Core.Settings
             changed |= Clamp(ref _contextMaxChars, 6000, 500, 128 * 1024);
             changed |= Clamp(ref _contextMaxTokens, 3000, 100, 128 * 1024);
             changed |= Clamp(ref _executionStepDelayMs, 800, 0, 5000);
+            // Out-of-range enum values from a hand-edited/corrupt file
+            // fail SAFE, never open: an unknown AgentMode was neither
+            // Ask (blocked) nor Plan (confirm), so writes auto-applied
+            // like Edit; an unknown Privacy must not read as cloud-ok.
+            if (!Enum.IsDefined(typeof(PrivacyMode), Privacy))
+            { Privacy = PrivacyMode.AskBeforeSending; changed = true; }
+            if (!Enum.IsDefined(typeof(ThemeMode), Theme))
+            { Theme = ThemeMode.System; changed = true; }
+            if (!Enum.IsDefined(typeof(Tools.AgentMode), AgentMode))
+            { AgentMode = Tools.AgentMode.Plan; changed = true; }
+            if (!Enum.IsDefined(typeof(Tools.VisionOverride), VisionOverride))
+            { VisionOverride = Tools.VisionOverride.Auto; changed = true; }
+            if (Models != null && Models.Count > 100)
+            {
+                var excess = new List<string>();
+                foreach (var key in Models.Keys)
+                    if (excess.Count < Models.Count - 100) excess.Add(key);
+                foreach (var key in excess) Models.Remove(key);
+                changed = true;
+            }
             if (SavedModels != null)
             {
                 foreach (var kv in SavedModels)

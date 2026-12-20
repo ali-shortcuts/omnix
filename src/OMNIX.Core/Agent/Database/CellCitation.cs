@@ -102,17 +102,25 @@ namespace OMNIX.Core.Agent.Database
                     Label = entity.Title,
                     Kind = CitationKind.Table
                 });
-                citations.Add(new CellCitation
-                {
-                    Sheet = entity.Sheet,
-                    Address = "A" + DatabaseCompiler.DataStartRow + ":" + lastCol + dataEnd,
-                    Label = fa ? "محدوده آماده ورود داده" : "Ready data range",
-                    Kind = CitationKind.ReadyRange
-                });
+                // Ready range / formula columns are only true once the
+                // freeze / fill stages ran; a build that stopped right
+                // after creating the table must not cite them as ready.
+                bool freezePlanned = plan.Stages.Any(s => s.Id == "db-freeze-" + entity.Key);
+                if (!freezePlanned || Created("db-freeze-" + entity.Key))
+                    citations.Add(new CellCitation
+                    {
+                        Sheet = entity.Sheet,
+                        Address = "A" + DatabaseCompiler.DataStartRow + ":" + lastCol + dataEnd,
+                        Label = fa ? "محدوده آماده ورود داده" : "Ready data range",
+                        Kind = CitationKind.ReadyRange
+                    });
                 for (int c = 0; c < entity.Fields.Count; c++)
                 {
                     var field = entity.Fields[c];
                     if (!field.IsComputed) continue;
+                    string fillId = "db-fill-" + entity.Key + "-" + field.Key;
+                    if (plan.Stages.Any(s => s.Id == fillId) && !Created(fillId))
+                        continue;
                     string column = DatabaseCompiler.ColumnLetter(c + 1);
                     citations.Add(new CellCitation
                     {

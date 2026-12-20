@@ -306,6 +306,15 @@ namespace OMNIX.Core.Agent.Database
             if (value == null || value.Type == JTokenType.Null) return JValue.CreateNull();
             if (field.Type == "date")
                 return new JObject { ["date"] = value.ToString(), ["numberFormat"] = AfghanReference.DateFormat };
+            if (field.Type == "jalali-date")
+            {
+                // Canonical yyyy/mm/dd text: unpadded or Persian-digit
+                // samples ("1403/7/5", "۱۴۰۳/۰۷/۱۵") otherwise sort wrong
+                // and display inconsistently next to typed rows.
+                int y, m, d;
+                if (JalaliCalendar.TryParse(value.ToString(), out y, out m, out d))
+                    return new JValue(JalaliCalendar.Format(y, m, d));
+            }
             if (field.Type == "money" || field.Type == "number")
                 return value.DeepClone();
             return new JValue(value.ToString());
@@ -389,24 +398,33 @@ namespace OMNIX.Core.Agent.Database
                 if (field.Type != "formula" || string.IsNullOrWhiteSpace(field.Formula))
                     return false;
                 bool missing = false;
-                string expression = Regex.Replace(field.Formula, @"\{([a-z][a-z0-9_]*)\}", m =>
+                // Resolve each distinct placeholder once: a chained formula
+                // repeating {b} many times must not re-evaluate b per
+                // occurrence (exponential over chained fields).
+                var resolved = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (string key in Regex.Matches(field.Formula, @"\{([a-z][a-z0-9_]*)\}")
+                             .Cast<Match>().Select(m => m.Groups[1].Value).Distinct())
                 {
-                    var dependency = entity.Field(m.Groups[1].Value);
+                    var dependency = entity.Field(key);
                     double dependencyValue;
                     if (dependency != null && dependency.IsComputed)
                     {
                         if (!TryEvaluate(spec, entity, dependency, sample, visiting,
                                 out dependencyValue))
-                        { missing = true; return "0"; }
-                        return dependencyValue.ToString("R", CultureInfo.InvariantCulture);
+                        { missing = true; resolved[key] = "0"; }
+                        else resolved[key] = dependencyValue.ToString(
+                            "R", CultureInfo.InvariantCulture);
+                        continue;
                     }
-                    var token = sample[m.Groups[1].Value];
+                    var token = sample[key];
                     if (token == null || (token.Type != JTokenType.Integer &&
                                            token.Type != JTokenType.Float))
-                    { missing = true; return "0"; }
-                    return Convert.ToDouble(token, CultureInfo.InvariantCulture)
+                    { missing = true; resolved[key] = "0"; }
+                    else resolved[key] = Convert.ToDouble(token, CultureInfo.InvariantCulture)
                         .ToString("R", CultureInfo.InvariantCulture);
-                });
+                }
+                string expression = Regex.Replace(field.Formula, @"\{([a-z][a-z0-9_]*)\}",
+                    m => resolved[m.Groups[1].Value]);
                 if (missing) return false;
                 result = new ArithmeticParser(expression).Parse();
                 return !double.IsNaN(result) && !double.IsInfinity(result);
@@ -601,7 +619,13 @@ namespace OMNIX.Core.Agent.Database
                 string format = AfghanReference.NumberFormat;
                 if (metric.Aggregate == "count")
                 {
-                    var textField = entity.Fields.FirstOrDefault(f => f.Type == "text") ?? entity.Fields[0];
+                    // Count a typed column, never a computed one: COUNTA over
+                    // the id/formula column counts every capacity row (the
+                    // formula is filled down), reporting e.g. 200 records in
+                    // an empty table with no text field.
+                    var textField = entity.Fields.FirstOrDefault(f => f.Type == "text")
+                        ?? entity.Fields.FirstOrDefault(f => !f.IsComputed)
+                        ?? entity.Fields[0];
                     string column = ColumnLetter(entity.FieldIndex(textField.Key) + 1);
                     formula = FormulaCatalog.Count(entity.Sheet, column, DataStartRow, dataEnd);
                 }

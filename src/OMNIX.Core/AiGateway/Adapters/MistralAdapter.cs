@@ -55,7 +55,7 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public Task<ChatResponse> SendAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
         {
-            if (request.HasImages && !SupportsVisionNow())
+            if (request != null && request.HasImages && !SupportsVisionNow())
                 throw Errors.OmnixException.Model(
                     "Mistral model '" + Model + "' is not known by OMNIX as Vision-capable. Pick a multimodal Mistral model from Load models, or send text-only context.");
 

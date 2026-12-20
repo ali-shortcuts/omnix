@@ -38,6 +38,7 @@ namespace OMNIX.Core.Ui
         private readonly Image _image;
         private readonly FlowDocument _doc;
         private string _rawText = "";
+        private bool _markdownDirty = true; // text changed while hidden/unloaded
         private readonly DateTime _timestampUtc;
         private DispatcherTimer _copyFeedbackTimer;
 
@@ -54,6 +55,15 @@ namespace OMNIX.Core.Ui
             }
         }
 
+        // Marshal to the UI thread without ever throwing into the caller
+        // (streaming/tool threads) when the dispatcher is shutting down.
+        private void PostToUi(Action action)
+        {
+            if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+            try { Dispatcher.BeginInvoke(action); }
+            catch (InvalidOperationException) { /* shutdown race */ }
+        }
+
         private string HeaderText(string lang)
         {
             return (IsUser ? Localization.Strings.T("S.Chat.You", lang)
@@ -67,13 +77,17 @@ namespace OMNIX.Core.Ui
         {
             if (!Dispatcher.CheckAccess())
             {
-                Dispatcher.BeginInvoke(new Action(RefreshLanguage));
+                PostToUi(RefreshLanguage);
                 return;
             }
             string lang = UiLanguage;
             _header.Text = HeaderText(lang);
             if (_copyButton != null)
+            {
                 _copyButton.ToolTip = Localization.Strings.T("S.Chat.Copy", lang);
+                System.Windows.Automation.AutomationProperties.SetName(
+                    _copyButton, Localization.Strings.T("S.Chat.Copy", lang));
+            }
         }
 
         public ChatBubble(ChatTurn turn)
@@ -139,7 +153,6 @@ namespace OMNIX.Core.Ui
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(1),
                 Cursor = Cursors.Hand,
-                FocusVisualStyle = null,
                 ToolTip = Localization.Strings.T("S.Chat.Copy", lang),
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -148,7 +161,7 @@ namespace OMNIX.Core.Ui
             _copyButton.SetResourceReference(Control.BorderBrushProperty,
                 IsUser ? "B.BubbleUserForeground" : "B.Border");
             System.Windows.Automation.AutomationProperties.SetAutomationId(_copyButton, "OMNIX.CopyMessageButton");
-            System.Windows.Automation.AutomationProperties.SetName(_copyButton, "Copy message");
+            System.Windows.Automation.AutomationProperties.SetName(_copyButton, Localization.Strings.T("S.Chat.Copy", lang));
             _copyButton.Click += OnCopyClicked;
             Grid.SetColumn(_copyButton, 1);
             headerRow.Children.Add(_copyButton);
@@ -247,11 +260,18 @@ namespace OMNIX.Core.Ui
                 Theming.ThemeManager.Instance.ThemeChanged -= RefreshTheme;
                 Theming.ThemeManager.Instance.ThemeChanged += RefreshTheme;
             };
-            IsVisibleChanged += (sender,args)=> {if(IsVisible && IsLoaded) AppendMarkdown(_rawText);};
+            // Only re-render on becoming visible when text changed while
+            // hidden: unconditional re-render on every tab switch rebuilt
+            // up to 100 bubbles and destroyed text selection.
+            IsVisibleChanged += (sender,args)=> {if(IsVisible && IsLoaded && _markdownDirty) AppendMarkdown(_rawText);};
             Unloaded += (sender, args) =>
             {
                 Theming.ThemeManager.Instance.ThemeChanged -= RefreshTheme;
                 if (_copyFeedbackTimer != null) { _copyFeedbackTimer.Stop(); _copyFeedbackTimer = null; }
+                // Unload inside the feedback window must not leave the
+                // button stuck on the checkmark/"Copied" tooltip.
+                _copyButton.Content = "⧉";
+                _copyButton.ToolTip = Localization.Strings.T("S.Chat.Copy", UiLanguage);
             };
         }
 
@@ -266,8 +286,7 @@ namespace OMNIX.Core.Ui
         {
             if (!Dispatcher.CheckAccess())
             {
-                Dispatcher.BeginInvoke(new Action(
-                    () => SetCitations(citations, persian, onNavigate)));
+                PostToUi(() => SetCitations(citations, persian, onNavigate));
                 return;
             }
             _citationsPanel.Children.Clear();
@@ -292,7 +311,6 @@ namespace OMNIX.Core.Ui
                     Margin = new Thickness(2, 0, 2, 4),
                     BorderThickness = new Thickness(1),
                     Cursor = Cursors.Hand,
-                    FocusVisualStyle = null,
                     ToolTip = string.IsNullOrEmpty(citation.Explanation)
                         ? Localization.BidiText.ForUi(citation.Format(persian), persian)
                         : Localization.BidiText.ForUi(citation.Explanation, persian)
@@ -340,8 +358,7 @@ namespace OMNIX.Core.Ui
         {
             if (!Dispatcher.CheckAccess())
             {
-                Dispatcher.BeginInvoke(new Action(
-                    () => SetJournalEntries(entries, persian, onAccept, onReject, onNavigate)));
+                PostToUi(() => SetJournalEntries(entries, persian, onAccept, onReject, onNavigate));
                 return;
             }
             _journalPanel.Children.Clear();
@@ -454,7 +471,6 @@ namespace OMNIX.Core.Ui
                 Margin = new Thickness(0, 0, 6, 0),
                 BorderThickness = new Thickness(1),
                 Cursor = Cursors.Hand,
-                FocusVisualStyle = null
             };
             button.SetResourceReference(Control.BackgroundProperty, "B.Surface");
             button.SetResourceReference(Control.ForegroundProperty, "B.Foreground");
@@ -489,13 +505,13 @@ namespace OMNIX.Core.Ui
 
         private void RefreshTheme()
         {
-            if (Dispatcher.HasShutdownStarted) return;
-            Dispatcher.BeginInvoke(new Action(() =>
+            PostToUi(() =>
             {
-                if (!IsLoaded || !IsVisible) return;
+                if (!IsLoaded) return;
+                if (!IsVisible) { _markdownDirty = true; return; }
                 ApplyResolvedThemeResources();
                 AppendMarkdown(_rawText);
-            }));
+            });
         }
 
         public void SetImage(byte[] png)
@@ -503,7 +519,7 @@ namespace OMNIX.Core.Ui
             if (png == null) return;
             if (!Dispatcher.CheckAccess())
             {
-                Dispatcher.BeginInvoke(new Action(() => SetImage(png)));
+                PostToUi(() => SetImage(png));
                 return;
             }
             try
@@ -536,12 +552,12 @@ namespace OMNIX.Core.Ui
         {
             if (!Dispatcher.CheckAccess())
             {
-                Dispatcher.BeginInvoke(new Action(() => AppendText(chunk)));
+                PostToUi(() => AppendText(chunk));
                 return;
             }
             _rawText += chunk ?? "";
             RaiseTextUpdated(false);
-            if (!IsLoaded || !IsVisible) return;
+            if (!IsLoaded || !IsVisible) { _markdownDirty = true; return; }
             AppendMarkdown(_rawText);
         }
 
@@ -553,13 +569,14 @@ namespace OMNIX.Core.Ui
             if (!Dispatcher.CheckAccess())
             {
                 // BeginInvoke preserves order, so queued chunks stay sequenced.
-                Dispatcher.BeginInvoke(new Action(() => AppendStreamingText(chunk)));
+                PostToUi(() => AppendStreamingText(chunk));
                 return;
             }
             bool firstChunk = _rawText.Length == 0;
             _rawText += chunk;
             RaiseTextUpdated(true);
-            if (!IsLoaded || !IsVisible) return;
+            if (!IsLoaded || !IsVisible) { _markdownDirty = true; return; }
+            _markdownDirty = false;
             var paragraph = _doc.Blocks.LastBlock as Paragraph;
             if (paragraph == null)
             {
@@ -577,17 +594,18 @@ namespace OMNIX.Core.Ui
         {
             if (!Dispatcher.CheckAccess())
             {
-                Dispatcher.BeginInvoke(new Action(() => ReplaceText(fullText)));
+                PostToUi(() => ReplaceText(fullText));
                 return;
             }
             _rawText = fullText ?? "";
             RaiseTextUpdated(false);
-            if (!IsLoaded || !IsVisible) return;
+            if (!IsLoaded || !IsVisible) { _markdownDirty = true; return; }
             AppendMarkdown(_rawText);
         }
 
         private void AppendMarkdown(string text)
         {
+            _markdownDirty = false;
             try
             {
                 ApplyResolvedThemeResources();

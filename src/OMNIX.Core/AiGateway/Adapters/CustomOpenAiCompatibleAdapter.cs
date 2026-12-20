@@ -46,29 +46,40 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public void Configure(ProviderCredentials credentials)
         {
-            _creds = credentials ?? new ProviderCredentials();
-            string url = _creds.BaseUrl;
+            // Validate into locals first: a rejected endpoint must not leave
+            // new credentials/mode paired with the previous endpoint, or a
+            // later SendAsync would ship key+document to the stale URL.
+            var creds = credentials ?? new ProviderCredentials();
+            string url = creds.BaseUrl;
             var cp = SettingsManager.Instance.Settings.EndpointConfig(Info.Id);
             if (string.IsNullOrWhiteSpace(url) && cp != null) url = cp.BaseUrl;
 
-            _mode = ProviderProtocol.ParseMode(_creds.ApiType ?? (cp != null ? cp.ApiType : null));
+            var mode = ProviderProtocol.ParseMode(creds.ApiType ?? (cp != null ? cp.ApiType : null));
             Uri parsed = new Uri(NormalizeBaseUrl(url));
-            _baseUrl = parsed.AbsoluteUri.TrimEnd('/');
-            Info.Kind = IsLoopbackEndpoint(parsed) ? ProviderKind.Local : ProviderKind.Cloud;
-            Info.AccessNotes = Info.Kind == ProviderKind.Local
+            string baseUrl = parsed.AbsoluteUri.TrimEnd('/');
+            var kind = IsLoopbackEndpoint(parsed) ? ProviderKind.Local : ProviderKind.Cloud;
+            string notes = kind == ProviderKind.Local
                 ? "Loopback custom endpoint: treated as Local AI; request data stays on this PC unless that local server forwards it elsewhere."
                 : EndpointPolicy.Classify(parsed.Host) == EndpointClass.PrivateLan
                     ? "Private-LAN custom endpoint: data goes to that LAN server (clear-text HTTP allowed only because you configured it); OMNIX cloud privacy rules apply."
                     : "Remote HTTPS custom endpoint: treated as Cloud; OMNIX cloud privacy rules apply. Cost, retention and limits are defined by the endpoint owner.";
 
-            if (string.IsNullOrWhiteSpace(_creds.Model) && cp != null) _creds.Model = cp.Model;
-            if (string.IsNullOrWhiteSpace(_creds.Model)) _creds.Model = Info.DefaultModel;
+            if (string.IsNullOrWhiteSpace(creds.Model) && cp != null) creds.Model = cp.Model;
+            if (string.IsNullOrWhiteSpace(creds.Model)) creds.Model = Info.DefaultModel;
+
+            _creds = creds;
+            _mode = mode;
+            _baseUrl = baseUrl;
+            Info.Kind = kind;
+            Info.AccessNotes = notes;
         }
 
         public Task<ChatResponse> SendAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
         {
-            return ActiveClient().SendAsync(request, _creds != null ? _creds.ApiKey : null,
-                _creds != null ? _creds.Model : Info.DefaultModel, onDelta, ct);
+            string model = _creds != null ? _creds.Model : null;
+            if (string.IsNullOrWhiteSpace(model))
+                throw OmnixException.Model("Select or enter a model ID for the custom provider first.");
+            return ActiveClient().SendAsync(request, _creds.ApiKey, model.Trim(), onDelta, ct);
         }
 
         public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct)
@@ -81,7 +92,7 @@ namespace OMNIX.Core.AiGateway.Adapters
             try
             {
                 var models = await ListModelsAsync(ct).ConfigureAwait(false);
-                return models != null;
+                return models != null && models.Count > 0;
             }
             catch
             {
@@ -139,7 +150,19 @@ namespace OMNIX.Core.AiGateway.Adapters
         {
             var parsed = ValidateEndpoint(raw);
             string value = parsed.GetLeftPart(UriPartial.Path).TrimEnd('/');
-            foreach (string suffix in new[] { "/chat/completions", "/messages", "/models", ":generateContent", ":streamGenerateContent" })
+            // A pasted Gemini generate URL (.../v1beta/models/<id>:generateContent)
+            // must reduce to .../v1beta, or ChatEndpoint re-adds /models/<id>
+            // and the request 404s on a doubled path.
+            foreach (string verb in new[] { ":streamGenerateContent", ":generateContent" })
+            {
+                if (value.EndsWith(verb, StringComparison.OrdinalIgnoreCase))
+                {
+                    int modelsAt = value.LastIndexOf("/models/", StringComparison.OrdinalIgnoreCase);
+                    if (modelsAt > 0) return value.Substring(0, modelsAt);
+                    return value.Substring(0, value.Length - verb.Length);
+                }
+            }
+            foreach (string suffix in new[] { "/chat/completions", "/messages", "/models" })
             {
                 if (value.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
                     return value.Substring(0, value.Length - suffix.Length);

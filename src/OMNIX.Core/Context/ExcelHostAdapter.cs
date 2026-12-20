@@ -49,7 +49,9 @@ namespace OMNIX.Core.Context
                 throw new InvalidOperationException("An editable workbook with unprotected structure is required for new sheets.");
             foreach(object item in book.Sheets)
             {
-                string existing=item is Excel.Worksheet?((Excel.Worksheet)item).Name:((Excel.Chart)item).Name;
+                var wsItem=item as Excel.Worksheet; var chartItem=item as Excel.Chart;
+                string existing=wsItem!=null?wsItem.Name:(chartItem!=null?chartItem.Name:null);
+                if(existing==null) continue;
                 if(string.Equals(existing,name,StringComparison.OrdinalIgnoreCase)) return true;
             }
             return false;
@@ -96,14 +98,14 @@ namespace OMNIX.Core.Context
                     string sheetName = nested != null && nested["sheet"] != null ? nested["sheet"].ToString() : "";
                     string address = nested != null && nested["address"] != null ? nested["address"].ToString() : "";
                     ActivateCapabilityRibbonTab(capability);
-                    var capabilityWorkbook = _app.ActiveWorkbook;
+                    Excel.Workbook capabilityWorkbook=null; try{capabilityWorkbook=_app.ActiveWorkbook;}catch{}
                     if (capabilityWorkbook != null && !string.IsNullOrWhiteSpace(sheetName))
                     {
                         var ws = capabilityWorkbook.Worksheets[sheetName] as Excel.Worksheet;
                         if (ws != null)
                         {
                             ws.Activate();
-                            if (!string.IsNullOrWhiteSpace(address)) ShowRange(ws.Range[address]);
+                            if (HostGuards.IsUnqualifiedRangeAddress(address)) ShowRange(ws.Range[address]);
                         }
                     }
                 }
@@ -137,7 +139,7 @@ namespace OMNIX.Core.Context
                         ? _app.ActiveSheet as Excel.Worksheet
                         : wb.Worksheets[sheetName] as Excel.Worksheet;
                     string address = args.Get("address", args.Get("range", ""));
-                    if (ws != null && !string.IsNullOrWhiteSpace(address))
+                    if (ws != null && HostGuards.IsUnqualifiedRangeAddress(address))
                         ShowRange(ws.Range[address]);
                     return;
                 }
@@ -327,6 +329,7 @@ namespace OMNIX.Core.Context
         {
             var wb = _app.ActiveWorkbook;
             if (wb == null) throw new InvalidOperationException("No workbook is open.");
+            offset = Math.Max(0, offset);
             int total = wb.Worksheets.Count;
             var sb = new StringBuilder();
             int workbookNames = 0;
@@ -458,7 +461,7 @@ namespace OMNIX.Core.Context
                         }
                     }
                 }
-                if (chart == null)
+                if (chart == null && string.IsNullOrEmpty(chartName))
                 {
                     try { chart = _app.ActiveChart; } catch { }
                 }
@@ -720,9 +723,12 @@ namespace OMNIX.Core.Context
                     var ws = string.IsNullOrWhiteSpace(sheetName)
                         ? _app.ActiveSheet as Excel.Worksheet
                         : wb.Worksheets[sheetName] as Excel.Worksheet;
-                    if (ws != null)
+                    if (ws != null && HostGuards.IsUnqualifiedRangeAddress(address))
                     {
-                        preview.JournalSnapshot = ExcelChangeSnapshot.Capture(ws.Range[address], ws.Name);
+                        var snapshotRange = ws.Range[address];
+                        if (snapshotRange.Areas.Count == 1 &&
+                            Convert.ToInt64(snapshotRange.Cells.CountLarge) <= 10000)
+                            preview.JournalSnapshot = ExcelChangeSnapshot.Capture(snapshotRange, ws.Name);
                         if (preview.Citations == null || preview.Citations.Count == 0)
                             preview.Citations = new List<Agent.Database.CellCitation>
                             {
@@ -1105,6 +1111,10 @@ namespace OMNIX.Core.Context
             if (address.Length > MaxAddressChars)
                 throw new OmnixException(ErrorCode.CORE_ERROR, "Target address is too long.",
                     "Excel write address exceeded " + MaxAddressChars + " characters.", "Use a bounded A1-style range on the active sheet.");
+            if (!HostGuards.IsUnqualifiedRangeAddress(address))
+                throw new OmnixException(ErrorCode.CORE_ERROR, "Target address must be unqualified A1-style.",
+                    "Excel write address='" + address + "'.",
+                    "Use an address like A1 or A1:C5 on the named sheet; sheet/workbook qualifiers and defined names are not accepted.");
             return address;
         }
 
@@ -1527,10 +1537,14 @@ namespace OMNIX.Core.Context
         {
             error = null;
             var targets = new List<Excel.Worksheet>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string name in names ?? new List<string>())
+            {
+                if (name == null || !seen.Add(name)) continue;
                 foreach (Excel.Worksheet sheet in wb.Worksheets)
                     if (string.Equals(sheet.Name, name, StringComparison.OrdinalIgnoreCase))
                         targets.Add(sheet);
+            }
             if (targets.Count == 0)
             {
                 error = "The created sheet(s) no longer exist.";

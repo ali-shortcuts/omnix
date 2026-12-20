@@ -49,8 +49,8 @@ namespace OMNIX.Core.Diagnostics
             {
                 if (key != null)
                 {
-                    info.OfficePlatform = (key.GetValue("Platform") as string) ?? "";
-                    info.OfficeVersionRaw = (key.GetValue("VersionToReport") as string) ?? "";
+                    info.OfficePlatform = Cap(key.GetValue("Platform") as string, 16);
+                    info.OfficeVersionRaw = Cap(key.GetValue("VersionToReport") as string, 32);
                     string products = (key.GetValue("ProductReleaseIds") as string) ?? "";
                     info.OfficeProduct = products.Length > 80 ? products.Substring(0, 80) : products;
                 }
@@ -79,6 +79,12 @@ namespace OMNIX.Core.Diagnostics
                 info.OfficePlatform = Environment.Is64BitProcess ? "x64" : "x86";
         }
 
+        private static string Cap(string value, int max)
+        {
+            value = value ?? "";
+            return value.Length > max ? value.Substring(0, max) : value;
+        }
+
         private static bool AppPathExists(string exe)
         {
             foreach (var hive in new[] { Registry.LocalMachine, Registry.CurrentUser })
@@ -102,7 +108,7 @@ namespace OMNIX.Core.Diagnostics
                 int build;
                 if (int.TryParse((key.GetValue("CurrentBuildNumber") as string) ?? "", out build))
                     info.WindowsBuild = build;
-                info.WindowsDisplay = (key.GetValue("DisplayVersion") as string) ?? "";
+                info.WindowsDisplay = Cap(key.GetValue("DisplayVersion") as string, 16);
             }
             if (info.WindowsBuild == 0)
                 info.WindowsBuild = Environment.OSVersion.Version.Build;

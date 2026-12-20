@@ -66,8 +66,21 @@ namespace OMNIX.Core.Agent.Database
                 }
             }
 
-            var root = JObject.Parse(json);
+            JObject root;
+            try { root = JObject.Parse(json ?? ""); }
+            catch (Exception ex)
+            {
+                errors.Add("template '" + key + "' could not be loaded: " + ex.Message);
+                return null;
+            }
             parameters = parameters ?? new JObject();
+            if (parameters["organization"] != null &&
+                parameters["organization"].Type != JTokenType.String &&
+                parameters["organization"].Type != JTokenType.Null)
+            {
+                errors.Add("organization must be a JSON string. Fix: e.g. \"organization\":\"مکتب نور\".");
+                return null;
+            }
             string organization = (string)parameters["organization"];
             if (!string.IsNullOrWhiteSpace(organization))
             {

@@ -220,11 +220,12 @@ namespace OMNIX.Core.Ui
         {
             try
             {
+                string lang = Lang; // capture on UI thread, not in Task.Run
                 string text = await Task.Run(() =>
                 {
                     var service = OMNIX.Core.Agent.Database.LearningService.OpenDefault();
                     return string.Format(
-                        OMNIX.Core.Localization.Strings.T("S.Learning.Status", Lang),
+                        OMNIX.Core.Localization.Strings.T("S.Learning.Status", lang),
                         service.RecipeCount, service.LoadCurrentPack().Version);
                 });
                 LearningStatus.Text = text;

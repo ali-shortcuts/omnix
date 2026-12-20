@@ -36,17 +36,17 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public void Configure(ProviderCredentials credentials)
         {
-            _creds = credentials;
-            _client.SetModel(credentials.Model);
+            _creds = credentials ?? new ProviderCredentials();
+            _client.SetModel(_creds.Model);
         }
 
-        private string Model { get { return string.IsNullOrEmpty(_creds.Model) ? Info.DefaultModel : _creds.Model; } }
+        private string Model { get { return _creds == null || string.IsNullOrWhiteSpace(_creds.Model) ? Info.DefaultModel : _creds.Model.Trim(); } }
 
         private string ApiKey { get { return _creds != null ? _creds.ApiKey : null; } }
 
         public Task<ChatResponse> SendAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
         {
-            if (request.HasImages && !SupportsVisionNow())
+            if (request != null && request.HasImages && !SupportsVisionNow())
                 throw Errors.OmnixException.Model(
                     "Groq model '" + Model + "' does not accept images (Vision). " +
                     "Pick a vision-capable model or send text only.");

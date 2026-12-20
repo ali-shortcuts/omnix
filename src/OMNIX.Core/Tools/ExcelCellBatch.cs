@@ -24,6 +24,13 @@ namespace OMNIX.Core.Tools
             string format=(string)cell["numberFormat"];
             return string.IsNullOrWhiteSpace(format)?cell["date"]!=null?"yyyy-mm-dd":"General":format;
         }
+        private static string Kind(JToken token)
+        {
+            if(token.Type==JTokenType.String) return "text";
+            var cell=token as JObject;
+            if(cell!=null) return cell["formula"]!=null?"formula":"date";
+            return "value"; // number/bool/null share General semantics
+        }
         private static object Value(JToken token)
         {
             if(token.Type==JTokenType.Null) return null;
@@ -31,7 +38,9 @@ namespace OMNIX.Core.Tools
             if(token.Type==JTokenType.Boolean) return (bool)token;
             if(token is JObject)
             {
-                if(token["formula"]!=null) return (string)token["formula"];
+                // ValidatePlan tolerates leading space before '='; Excel
+                // would store " =SUM(..)" as text, so trim before writing.
+                if(token["formula"]!=null) return ((string)token["formula"]).Trim();
                 return DateTime.ParseExact((string)token["date"],"yyyy-MM-dd",CultureInfo.InvariantCulture).ToOADate();
             }
             return Convert.ToDouble(token,CultureInfo.InvariantCulture);
@@ -48,8 +57,12 @@ namespace OMNIX.Core.Tools
                     JToken first=rows[row][column]; string format=Format(first);
                     bool formula=first is JObject && first["formula"]!=null;
                     int end=row+1;
+                    // Kind must agree too, not just format: a date object
+                    // with numberFormat "@" grouped with literal text
+                    // would write its serial number into a text-formatted
+                    // range (displayed as a raw serial, yet value-verified).
                     while(end<rows.Count && Format(rows[end][column])==format &&
-                        (rows[end][column] is JObject && rows[end][column]["formula"]!=null)==formula) end++;
+                        Kind(rows[end][column])==Kind(first)) end++;
                     var values=new object[end-row,1];
                     for(int i=row;i<end;i++) values[i-row,0]=Value(rows[i][column]);
                     batches.Add(new ExcelCellBatch {Row=row,Column=column,NumberFormat=format,IsFormula=formula,Values=values});

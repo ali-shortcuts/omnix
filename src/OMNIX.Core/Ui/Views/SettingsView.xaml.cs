@@ -95,6 +95,16 @@ namespace OMNIX.Core.Ui
             if (!_loading) LoadFromSettings();
         }
 
+        /// <summary>fa/en switch while Settings is visible: code-set status
+        /// text (local availability, verification summary) follows the new
+        /// language; XAML DynamicResource text swaps via the dictionary.</summary>
+        public void RefreshLanguage()
+        {
+            UpdateLocalStatusText();
+            if (_modelVerification.Count > 0)
+                RenderVerificationSummary(_modelVerification.Count, _discoveredModels.Count);
+        }
+
         private void LoadFromSettings()
         {
             CancelProviderOperation();
@@ -117,7 +127,7 @@ namespace OMNIX.Core.Ui
                 CloudflareAccountBox.Text = settings.CloudflareAccountId ?? "";
                 VisibleStepsCheck.IsChecked = settings.ExecutionStepDelayMs > 0;
                 TeachingModeCheck.IsChecked = settings.ExecutionTeachingMode;
-                VisionCombo.SelectedIndex = (int)settings.VisionOverride;
+                VisionCombo.SelectedIndex = Math.Max(0, Math.Min(2, (int)settings.VisionOverride));
                 LanguageCombo.SelectedIndex = settings.UiLanguage == "fa" ? 1 : 0;
                 StepDelaySlider.Value = settings.ExecutionStepDelayMs > 0 ? settings.ExecutionStepDelayMs : 350;
                 BusinessLocaleBox.Text = settings.BusinessLocale ?? "Afghanistan; Dari; currency AFN";
@@ -146,7 +156,7 @@ namespace OMNIX.Core.Ui
                 PrivacyCloudAllowed.IsChecked = settings.Privacy == PrivacyMode.CloudAllowed;
                 PrivacyAsk.IsChecked = settings.Privacy == PrivacyMode.AskBeforeSending;
 
-                ThemeCombo.SelectedIndex = (int)settings.Theme;
+                ThemeCombo.SelectedIndex = Math.Max(0, Math.Min(2, (int)settings.Theme));
                 PreferLocalCheck.IsChecked = settings.PreferLocalWhenAvailable;
                 MaxMessagesBox.Text = settings.HistoryMaxMessages.ToString();
                 MaxDaysBox.Text = settings.HistoryMaxAgeDays.ToString();
@@ -247,12 +257,17 @@ namespace OMNIX.Core.Ui
 
         private void OnProvidersOpened(object sender, EventArgs e)
         {
-            Dispatcher.BeginInvoke(new Action(() =>
+            if (Dispatcher.HasShutdownStarted) return;
+            try
             {
-                if (ProviderCombo.Items.Count == 0) return;
-                var item = ProviderCombo.ItemContainerGenerator.ContainerFromIndex(0) as FrameworkElement;
-                if (item != null) item.BringIntoView();
-            }));
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (ProviderCombo.Items.Count == 0) return;
+                    var item = ProviderCombo.ItemContainerGenerator.ContainerFromIndex(0) as FrameworkElement;
+                    if (item != null) item.BringIntoView();
+                }));
+            }
+            catch (InvalidOperationException) { /* shutdown race */ }
         }
 
         private void OnProviderChanged(object sender, SelectionChangedEventArgs e)
@@ -626,12 +641,18 @@ namespace OMNIX.Core.Ui
                     {
                         if (result == null || string.IsNullOrEmpty(result.ModelId)) return;
                         if (Dispatcher.HasShutdownStarted) return;
-                        Dispatcher.BeginInvoke(new Action(() =>
+                        // Progress runs on a diagnostics thread: a shutdown
+                        // race must not fault model verification.
+                        try
                         {
-                            if (!ReferenceEquals(_providerOperation, operation)) return;
-                            _modelVerification[result.ModelId] = result;
-                            RenderVerificationSummary(completed, total);
-                        }));
+                            Dispatcher.BeginInvoke(new Action(() =>
+                            {
+                                if (!ReferenceEquals(_providerOperation, operation)) return;
+                                _modelVerification[result.ModelId] = result;
+                                RenderVerificationSummary(completed, total);
+                            }));
+                        }
+                        catch (InvalidOperationException) { }
                     },
                     operation.Token);
 

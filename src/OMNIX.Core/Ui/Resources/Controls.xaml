@@ -50,7 +50,7 @@
                          left in Persian RTL, where text starts at the right.
                          Without this the chevron stayed right, under the text. -->
                     <Grid FlowDirection="LeftToRight">
-                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="4" />
+                        <Border x:Name="ComboBorder" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="4" />
                         <ToggleButton Focusable="False" ClickMode="Press"
                                       IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
                             <ToggleButton.Template>
@@ -88,6 +88,10 @@
                             <Setter TargetName="PART_EditableTextBox" Property="Margin" Value="28,4,6,4" />
                             <Setter TargetName="PART_EditableTextBox" Property="FlowDirection" Value="RightToLeft" />
                             <Setter TargetName="DropDownBorder" Property="FlowDirection" Value="RightToLeft" />
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="ComboBorder" Property="BorderBrush" Value="{DynamicResource B.Accent}" />
+                            <Setter TargetName="ComboBorder" Property="BorderThickness" Value="2" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.65" /></Trigger>
                     </ControlTemplate.Triggers>

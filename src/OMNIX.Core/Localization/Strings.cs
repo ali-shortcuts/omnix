@@ -31,10 +31,14 @@ namespace OMNIX.Core.Localization
             // Accept culture forms ("fa-AF", "fa_IR") as well as the bare
             // "fa" the settings store, so a language tag coming from
             // Windows/Office culture info cannot silently fall to English.
-            if (!string.IsNullOrEmpty(language) &&
-                (string.Equals(language, Persian, StringComparison.OrdinalIgnoreCase) ||
-                 language.StartsWith(Persian + "-", StringComparison.OrdinalIgnoreCase) ||
-                 language.StartsWith(Persian + "_", StringComparison.OrdinalIgnoreCase)))
+            string tag = (language ?? "").Trim();
+            if (string.Equals(tag, Persian, StringComparison.OrdinalIgnoreCase) ||
+                tag.StartsWith(Persian + "-", StringComparison.OrdinalIgnoreCase) ||
+                tag.StartsWith(Persian + "_", StringComparison.OrdinalIgnoreCase) ||
+                // Dari (prs) and bibliographic Persian (per) are the same UI.
+                string.Equals(tag, "prs", StringComparison.OrdinalIgnoreCase) ||
+                tag.StartsWith("prs-", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(tag, "per", StringComparison.OrdinalIgnoreCase))
                 return Persian;
             return English;
         }

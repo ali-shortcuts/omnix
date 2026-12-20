@@ -57,9 +57,10 @@ namespace OMNIX.Core.Agent
             var pb = (b ?? "").Split('.');
             for (int i = 0; i < 3; i++)
             {
-                int va = i < pa.Length ? ParseInt(pa[i]) : 0;
-                int vb = i < pb.Length ? ParseInt(pb[i]) : 0;
-                if (va != vb) return va.CompareTo(vb);
+                int cmp = ComparePart(
+                    i < pa.Length ? pa[i] : "0",
+                    i < pb.Length ? pb[i] : "0");
+                if (cmp != 0) return cmp;
             }
             return 0;
         }
@@ -68,6 +69,24 @@ namespace OMNIX.Core.Agent
         {
             int v;
             return int.TryParse((s ?? "").Trim(), out v) ? v : 0;
+        }
+
+        // Digit-string compare so a version part beyond int range
+        // ("9999999999.0.0", allowed by the version pattern) still orders
+        // above "1.0.0" instead of overflowing ParseInt to 0 and losing
+        // override precedence in SkillLoader.Merge.
+        private static int ComparePart(string a, string b)
+        {
+            string x = (a ?? "").Trim().TrimStart('0');
+            string y = (b ?? "").Trim().TrimStart('0');
+            bool xDigits = x.Length > 0 && x.All(char.IsDigit);
+            bool yDigits = y.Length > 0 && y.All(char.IsDigit);
+            if (xDigits && yDigits)
+            {
+                if (x.Length != y.Length) return x.Length.CompareTo(y.Length);
+                return string.CompareOrdinal(x, y);
+            }
+            return ParseInt(a).CompareTo(ParseInt(b));
         }
     }
 
@@ -91,6 +110,10 @@ namespace OMNIX.Core.Agent
             if (string.IsNullOrWhiteSpace(text)) { error = "empty pack"; return null; }
             if (text.Length > MaxPackChars) { error = "pack exceeds " + MaxPackChars + " chars"; return null; }
 
+            // A UTF-8 BOM (common from Windows editors) is not whitespace,
+            // so "\uFEFF---" failed the frontmatter check and the whole
+            // user pack was silently skipped.
+            if (text[0] == '\uFEFF') text = text.Substring(1);
             var lines = text.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
             int i = 0;
             while (i < lines.Length && lines[i].Trim().Length == 0) i++;
@@ -153,8 +176,11 @@ namespace OMNIX.Core.Agent
                 Id = id,
                 Version = version,
                 Host = host,
-                TitleEn = Get(meta, "title_en") ?? id,
-                TitleFa = Get(meta, "title_fa") ?? "",
+                // Titles ride in the slice header; an unbounded title
+                // (frontmatter value up to the whole 64k pack) pushed the
+                // header alone past the slice cap and truncated checks.
+                TitleEn = Truncate(Get(meta, "title_en") ?? id, 120),
+                TitleFa = Truncate(Get(meta, "title_fa") ?? "", 120),
                 Triggers = triggers,
                 TaskTypes = SplitList(Get(meta, "task_types")),
                 Priority = priority,
@@ -186,6 +212,12 @@ namespace OMNIX.Core.Agent
                 ? host : SkillHost.Excel;
         }
 
+        private static string Truncate(string value, int maxChars)
+        {
+            return value == null || value.Length <= maxChars
+                ? value : value.Substring(0, maxChars);
+        }
+
         private static string Get(Dictionary<string, string> meta, string key)
         {
             string value;
@@ -195,11 +227,23 @@ namespace OMNIX.Core.Agent
         private static string[] SplitList(string value)
         {
             if (string.IsNullOrWhiteSpace(value)) return new string[0];
-            return value.Split(',')
-                .Select(s => s.Trim().Trim('"', '\''))
-                .Where(s => s.Length > 0)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToArray();
+            // Persian authors separate lists with ، (and ؛), not only ',';
+            // splitting on ',' alone produced one mega-trigger that could
+            // never match. Dedupe on the normalized, space-free form so
+            // ي/ی or ZWNJ variants of one trigger do not double its score.
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var result = new List<string>();
+            foreach (string item in value.Split(',', '،', '؛')
+                         .Select(s => s.Trim().Trim('"', '\''))
+                         .Where(s => s.Length > 0))
+            {
+                string key = SkillSelector.NormalizeText(item);
+                // Space-free only for non-ASCII: Persian matching ignores
+                // spaces/ZWNJ, but ASCII "fuel station" != "fuelstation".
+                if (key.Any(c => c >= 128)) key = key.Replace(" ", "");
+                if (seen.Add(key)) result.Add(item);
+            }
+            return result.ToArray();
         }
 
         private static Dictionary<string, List<string>> SplitSections(string[] lines, int start)
@@ -209,9 +253,19 @@ namespace OMNIX.Core.Agent
             for (int i = start; i < lines.Length; i++)
             {
                 string trimmed = lines[i].Trim();
-                if (trimmed.StartsWith("## "))
+                // "## Instructions", "##\tInstructions" and the common
+                // authoring variant "## Instructions:" are one section;
+                // "### ..." stays content of the enclosing section.
+                if (trimmed.StartsWith("##") && trimmed.Length > 2 &&
+                    (trimmed[2] == ' ' || trimmed[2] == '\t'))
                 {
-                    string name = trimmed.Substring(3).Trim().ToLowerInvariant();
+                    string name = trimmed.Substring(2).Trim()
+                        .TrimEnd(':').Trim().ToLowerInvariant();
+                    if (name.Length == 0)
+                    {
+                        if (current != null) current.Add(lines[i]);
+                        continue;
+                    }
                     if (!sections.TryGetValue(name, out current))
                     {
                         current = new List<string>();
@@ -296,7 +350,8 @@ namespace OMNIX.Core.Agent
         public const int MaxUserPacks = 64;
         public const int MaxUserPackTotalChars = 1024 * 1024;
 
-        public static List<KeyValuePair<string, string>> UserTexts(string dir)
+        public static List<KeyValuePair<string, string>> UserTexts(
+            string dir, Action<string> log = null)
         {
             var texts = new List<KeyValuePair<string, string>>();
             try
@@ -312,16 +367,36 @@ namespace OMNIX.Core.Agent
                 long totalChars = 0;
                 foreach (string file in files.OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
                 {
-                    if (texts.Count >= MaxUserPacks || totalChars >= MaxUserPackTotalChars) break;
+                    if (texts.Count >= MaxUserPacks || totalChars >= MaxUserPackTotalChars)
+                    {
+                        // Never drop packs silently: the user dropped the
+                        // file in expecting it to load (README: skipped
+                        // packs are logged).
+                        Report(null, log, "skills: user pack cap reached (" +
+                            MaxUserPacks + " packs / " + MaxUserPackTotalChars +
+                            " chars); ignoring " + file + " and any after it");
+                        break;
+                    }
                     try
                     {
                         var info = new FileInfo(file);
-                        if (info.Length > SkillPackParser.MaxPackChars * 2) continue;
+                        // Max UTF-8 bytes for MaxPackChars UTF-16 units is
+                        // 3/unit; *2 rejected valid near-cap Persian packs.
+                        if (info.Length > SkillPackParser.MaxPackChars * 3)
+                        {
+                            Report(null, log, "skills: skipped oversize user pack " +
+                                file + " (" + info.Length + " bytes)");
+                            continue;
+                        }
                         string text = File.ReadAllText(file);
                         totalChars += text.Length;
                         texts.Add(new KeyValuePair<string, string>(file, text));
                     }
-                    catch { /* unreadable user file: skip, never crash */ }
+                    catch (Exception ex)
+                    {
+                        Report(null, log, "skills: skipped unreadable user pack " +
+                            file + ": " + ex.Message);
+                    }
                 }
             }
             catch { /* folder scan failure: bundled skills still work */ }
@@ -399,7 +474,7 @@ namespace OMNIX.Core.Agent
             {
                 return Merge(
                     BundledTexts(typeof(SkillLoader).Assembly),
-                    UserTexts(UserSkillsDir),
+                    UserTexts(UserSkillsDir, log),
                     null, log);
             }
             catch (Exception ex)

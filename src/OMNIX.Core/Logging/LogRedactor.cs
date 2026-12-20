@@ -18,9 +18,19 @@ namespace OMNIX.Core.Logging
 
         private static readonly Regex[] Patterns =
         {
-            // Authorization: Bearer xxx / Bearer xxx
-            new Regex(@"(?i)(authorization\s*[:=]\s*)?(bearer\s+)[A-Za-z0-9\-_\.]{8,}", RegexOptions.Compiled),
-            // sk-..., sk-proj-..., gsk_..., xai-..., AIza... and similar key shapes
+            // Quoted secret assignments first, so a password containing
+            // spaces is redacted whole, not just its first word.
+            new Regex(@"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|token)\b(\s*""?\s*[:=]\s*"")[^""]*("")", RegexOptions.Compiled),
+            new Regex(@"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|token)\b(\s*'?\s*[:=]\s*')[^']*(')", RegexOptions.Compiled),
+            // Authorization: Bearer <redacted> / Bearer <redacted> (base64 chars incl. +/=)
+            new Regex(@"(?i)(authorization\s*[:=]\s*)?(bearer\s+)[A-Za-z0-9\-_\.\+/=~]{8,}", RegexOptions.Compiled),
+            // JWTs (three base64url segments) and well-known key shapes:
+            // sk-..., gsk_..., xai-..., AIza..., AKIA..., ghp_..., xoxb-...
+            new Regex(@"\beyJ[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\b", RegexOptions.Compiled),
+            new Regex(@"\b(AKIA|ASIA)[A-Z0-9]{16}\b", RegexOptions.Compiled),
+            new Regex(@"\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b", RegexOptions.Compiled),
+            new Regex(@"\bgithub_pat_[A-Za-z0-9_]{20,}\b", RegexOptions.Compiled),
+            new Regex(@"\bxox[baprs]-[A-Za-z0-9\-]{10,}\b", RegexOptions.Compiled),
             new Regex(@"\b(sk|gsk|xai|hf|nvapi|AIza)[-_]?[A-Za-z0-9\-_]{10,}\b", RegexOptions.Compiled),
             // key=value / "api_key": "value" / password / secret / token assignments
             new Regex(@"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|token)\b(\s*""?\s*[:=]\s*""?)[^\s"",}]{4,}", RegexOptions.Compiled),
@@ -32,8 +42,12 @@ namespace OMNIX.Core.Logging
             new Regex(@"(https?://)[^\s""'/@]+@", RegexOptions.Compiled),
             // bare "key": "value" / key=value assignments
             new Regex(@"(?i)(?<![A-Za-z0-9_])key(\s*""?\s*[:=]\s*""?)[^\s"",}]{8,}", RegexOptions.Compiled),
-            // Windows user profile paths: C:\Users\<name>\ -> C:\Users\<user>\
-            new Regex(@"(?i)([A-Z]:\\Users\\)[^\\/\s""]+", RegexOptions.Compiled),
+            // User profile paths on any drive, either slash direction:
+            // C:\Users\<name>\ and C:/Users/<name>/ -> ...\<user>\
+            new Regex(@"(?i)([A-Z]:[\\/]Users[\\/])[^\\/\s""]+", RegexOptions.Compiled),
+            // UNC shares and POSIX home dirs carry account/server names.
+            new Regex(@"\\\\[^\\/\s""]+\\[^\\/\s""]+", RegexOptions.Compiled),
+            new Regex(@"(?i)(/(home|Users)/)[^/\s""]+", RegexOptions.Compiled),
             // URL query strings (may carry keys): keep scheme+host+path only
             new Regex(@"(https?://[^\s""'?]+)\?[^\s""']+", RegexOptions.Compiled),
             // Long opaque tokens (40+ chars of base64/hex-ish) not part of words
@@ -42,13 +56,22 @@ namespace OMNIX.Core.Logging
 
         private static readonly string[] Replacements =
         {
+            "$1$2<redacted>$3",
+            "$1$2<redacted>$3",
             "$1$2<redacted>",
+            "<redacted-jwt>",
+            "<redacted-key>",
+            "<redacted-key>",
+            "<redacted-key>",
+            "<redacted-key>",
             "<redacted-key>",
             "$1$2<redacted>",
             "$1<redacted>",
             "$1<redacted>",
             "$1<redacted>@",
             "key$1<redacted>",
+            "$1<user>",
+            "\\\\<redacted>",
             "$1<user>",
             "$1?<redacted>",
             "<redacted-token>",
@@ -69,7 +92,7 @@ namespace OMNIX.Core.Logging
             @"(?i)\b([a-z][a-z0-9+.\-]{1,31})://[^\s""'<>\)\]]+", RegexOptions.Compiled);
         // Protocol-relative //host/path after whitespace or a quote/bracket.
         private static readonly Regex ProtocolRelativeUrlPattern = new Regex(
-            @"(?<=[\s""'(])//[^\s""'<>\)\]]+", RegexOptions.Compiled);
+            @"(?<=[\s""'(=:]|^)//[^\s""'<>\)\]]+", RegexOptions.Compiled);
 
         /// <summary>
         /// Export-grade redaction for anything that can leave the machine
@@ -79,11 +102,21 @@ namespace OMNIX.Core.Logging
         /// is private data and must never appear in an exported report.
         /// Local-only logs keep using Redact, where the host is useful.
         /// </summary>
+        private static readonly Regex EscapedUrlPattern = new Regex(
+            @"(?i)\b([a-z][a-z0-9+.\-]{1,31}):\\/\\/[^\s""'<>\)\]]+", RegexOptions.Compiled);
+        private static readonly Regex BareHostPattern = new Regex(
+            @"(?i)\bwww\.[^\s""'<>\)\]]+", RegexOptions.Compiled);
+        private static readonly Regex MailtoPattern = new Regex(
+            @"(?i)\bmailto:[^\s""'<>\)\]]+", RegexOptions.Compiled);
+
         public static string RedactForExport(string text)
         {
             if (string.IsNullOrEmpty(text)) return text ?? "";
-            string result = UrlPattern.Replace(text, "$1://<redacted>");
+            string result = EscapedUrlPattern.Replace(text, "$1://<redacted>");
+            result = UrlPattern.Replace(result, "$1://<redacted>");
             result = ProtocolRelativeUrlPattern.Replace(result, "//<redacted>");
+            result = BareHostPattern.Replace(result, "www.<redacted>");
+            result = MailtoPattern.Replace(result, "mailto:<redacted>");
             return Redact(result);
         }
 

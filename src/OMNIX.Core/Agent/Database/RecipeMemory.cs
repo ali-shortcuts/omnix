@@ -224,8 +224,11 @@ namespace OMNIX.Core.Agent.Database
                         }
                     recipe.Entities.Add(shape);
                 }
-            if (recipe.Hash.Length == 0)
-                recipe.Hash = RecipeMemory.StructuralHash(recipe.Entities, recipe.Language);
+            // The hash is derived, never trusted: a stored/fetched recipe
+            // claiming another shape's hash would merge/dedupe against the
+            // wrong recipe. Recomputing also makes a pack whose checksum
+            // was computed over a forged hash fail verification.
+            recipe.Hash = RecipeMemory.StructuralHash(recipe.Entities, recipe.Language);
             return recipe;
         }
 
@@ -271,7 +274,8 @@ namespace OMNIX.Core.Agent.Database
         private static readonly string[] KnownTypes =
             { "id", "text", "number", "money", "date", "jalali-date", "phone", "choice", "lookup", "formula" };
         private static readonly Regex RepoRegex =
-            new Regex(@"^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+$", RegexOptions.Compiled);
+            new Regex(@"^[A-Za-z0-9]([A-Za-z0-9\-]*[A-Za-z0-9])?/[A-Za-z0-9_\-][A-Za-z0-9_.\-]*$",
+                RegexOptions.Compiled);
 
         public static string UtcNowStamp()
         {
@@ -295,24 +299,31 @@ namespace OMNIX.Core.Agent.Database
                 Kind = SanitizeKind(spec.Kind),
                 Template = SanitizeKind(templateName, allowEmpty: true),
                 Language = spec.Language == "en" ? "en" : "fa",
-                StageCount = Math.Max(0, stageCount),
+                StageCount = Math.Min(1000000, Math.Max(0, stageCount)),
                 Verified = verified,
-                Corrections = Math.Max(0, corrections),
+                Corrections = Math.Min(1000000, Math.Max(0, corrections)),
                 SuccessCount = verified ? 1 : 0,
                 FailureCount = verified ? 0 : 1,
                 AppVersion = SanitizeVersion(appVersion),
                 FirstSeenUtc = stamp,
                 LastSeenUtc = stamp
             };
-            foreach (var entity in spec.Entities)
+            // Tolerate an unvalidated spec (null collections/entries) and
+            // cap the shape like FromJson does, so one build cannot write
+            // an unbounded recipe into local memory/export.
+            foreach (var entity in (spec.Entities ?? new List<DbEntity>()).Take(32))
             {
+                if (entity == null) continue;
                 var shape = new RecipeEntityShape { Key = SanitizeKey(entity.Key, "entity") };
-                foreach (var field in entity.Fields)
+                foreach (var field in (entity.Fields ?? new List<DbField>()).Take(64))
+                {
+                    if (field == null) continue;
                     shape.Fields.Add(new RecipeFieldShape
                     {
                         Key = SanitizeKey(field.Key, "field"),
                         Type = SanitizeType(field.Type)
                     });
+                }
                 recipe.Entities.Add(shape);
             }
             recipe.Hash = StructuralHash(recipe.Entities, recipe.Language);
@@ -348,11 +359,13 @@ namespace OMNIX.Core.Agent.Database
         public static string ExportAnonymized(BuildRecipe recipe)
         {
             if (recipe == null) throw new ArgumentNullException("recipe");
+            // Re-sanitize through Clone: the public fields are mutable, so
+            // a hand-built recipe must not export unsanitized strings.
             var root = new JObject
             {
                 ["schema"] = "omnix-recipes/1",
                 ["exportedUtc"] = UtcNowStamp(),
-                ["recipes"] = new JArray { recipe.ToJson() }
+                ["recipes"] = new JArray { recipe.Clone().ToJson() }
             };
             return root.ToString(Formatting.Indented);
         }
@@ -370,6 +383,7 @@ namespace OMNIX.Core.Agent.Database
             if (repo == null || !RepoRegex.IsMatch(repo.Trim()))
                 throw new ArgumentException("repo must look like \"owner/name\"", "repo");
             if (recipe == null) throw new ArgumentNullException("recipe");
+            recipe = recipe.Clone(); // sanitized fields only in title/body
             string title = "[recipe] " + (recipe.Template.Length > 0 ? recipe.Template : recipe.Kind) +
                            " " + recipe.Language + " " + recipe.Entities.Count + " entities " +
                            (recipe.Verified ? "verified" : "unverified");
@@ -519,10 +533,21 @@ namespace OMNIX.Core.Agent.Database
                 if (recipes != null)
                     // Bound the walk before materializing: Trim alone would
                     // still parse every entry of a hostile 100k-recipe file.
+                    // Duplicate hashes (hand-edited file) merge into one
+                    // entry instead of shadowing each other on Record.
                     foreach (var token in recipes.Take(MaxRecipes * 2))
                     {
                         var recipe = BuildRecipe.FromJson(token as JObject);
-                        if (recipe != null) _recipes.Add(recipe);
+                        if (recipe == null) continue;
+                        var existing = _recipes.FirstOrDefault(r => r.Hash == recipe.Hash);
+                        if (existing == null) { _recipes.Add(recipe); continue; }
+                        existing.SuccessCount = Math.Min(1000000,
+                            existing.SuccessCount + recipe.SuccessCount);
+                        existing.FailureCount = Math.Min(1000000,
+                            existing.FailureCount + recipe.FailureCount);
+                        existing.Verified = existing.Verified || recipe.Verified;
+                        if (string.CompareOrdinal(recipe.LastSeenUtc, existing.LastSeenUtc) > 0)
+                            existing.LastSeenUtc = recipe.LastSeenUtc;
                     }
                 Trim(null);
                 return true;
@@ -547,10 +572,21 @@ namespace OMNIX.Core.Agent.Database
                     ["schema"] = "omnix-recipes/1",
                     ["recipes"] = new JArray(_recipes.Select(r => (JToken)r.ToJson()).ToArray())
                 };
-                string tmp = Path + ".tmp";
-                File.WriteAllText(tmp, root.ToString(Formatting.Indented), Encoding.UTF8);
-                File.Copy(tmp, Path, overwrite: true);
-                File.Delete(tmp);
+                // Unique temp + atomic replace: a fixed ".tmp" name races
+                // the other Office processes sharing this file, and
+                // File.Copy(overwrite) can leave a torn file on crash.
+                string tmp = Path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    File.WriteAllText(tmp, root.ToString(Formatting.Indented),
+                        new UTF8Encoding(false));
+                    if (File.Exists(Path)) File.Replace(tmp, Path, null);
+                    else File.Move(tmp, Path);
+                }
+                finally
+                {
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                }
                 return true;
             }
             catch (Exception ex)
@@ -580,8 +616,8 @@ namespace OMNIX.Core.Agent.Database
             {
                 existing.Verified = fresh.Verified;
                 existing.Corrections = fresh.Corrections;
-                existing.SuccessCount += fresh.SuccessCount;
-                existing.FailureCount += fresh.FailureCount;
+                existing.SuccessCount = Math.Min(1000000, existing.SuccessCount + fresh.SuccessCount);
+                existing.FailureCount = Math.Min(1000000, existing.FailureCount + fresh.FailureCount);
                 if (fresh.StageCount > 0) existing.StageCount = fresh.StageCount;
                 if (existing.Template.Length == 0) existing.Template = fresh.Template;
                 if (existing.Kind == "custom" && fresh.Kind != "custom") existing.Kind = fresh.Kind;
@@ -606,7 +642,7 @@ namespace OMNIX.Core.Agent.Database
             {
                 ["schema"] = "omnix-recipes/1",
                 ["exportedUtc"] = RecipeMemory.UtcNowStamp(),
-                ["recipes"] = new JArray(_recipes.Select(r => (JToken)r.ToJson()).ToArray())
+                ["recipes"] = new JArray(_recipes.Select(r => (JToken)r.Clone().ToJson()).ToArray())
             };
             return root.ToString(Formatting.Indented);
         }

@@ -2,12 +2,12 @@
 name: afghan-business
 id: afghan-business
 description: Afghan business rules and Dari terms for تانگ تیل, طلا فروشی, خوراکه فروشی, دواخانه, موبایل فروشی, رستورانت and shops. Use for any Afghan shop, sales, قرض, stock, gold or AFN work.
-version: 2.3.0
+version: 2.3.1
 host: any
 title_en: Afghan business
 title_fa: کسب‌وکار افغانستانی
-triggers: شعبه, ریاست, وزارت, بست, قدم, وارده, صادره, مکتوب, تحویلخانه, تدارکات, تخصیص, دوسیه, تانگ تیل, پترول, دیزل, طلا, زرگری, خوراکه, دواخانه, موبایل فروشی, رستورانت, هوتل, دکان, قرض, باقی‌مانده, پیش‌پرداخت, اجرت ساخت, افغانی, مشتری, فروش, انبار, afn, gold, fuel station, grocery, pharmacy, invoice, فاکتور, رسید, بدهی, stock
-task_types: business, invoice, inventory, build-database
+triggers: شعبه, ریاست, وزارت, دولتی, بست و قدم, وارده, صادره, مکتوب, تحویلخانه, تدارکات, تخصیص, دوسیه, تانگ تیل, تانک تیل, پترول, دیزل, بنزین, طلا, زرگری, خوراکه, دواخانه, داروخانه, موبایل فروشی, رستورانت, رستوران, هوتل, دکان, قرض, باقی‌مانده, پیش‌پرداخت, اجرت ساخت, افغانی, مشتری, فروش, انبار, afn, gold, fuel station, grocery, pharmacy, invoice, فاکتور, رسید, بدهی, stock
+task_types: business, invoice, inventory
 language: fa,en
 priority: 20
 ---

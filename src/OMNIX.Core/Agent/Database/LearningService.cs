@@ -62,10 +62,13 @@ namespace OMNIX.Core.Agent.Database
         {
             try
             {
-                if (File.Exists(_packPath) &&
-                    new FileInfo(_packPath).Length <= KnowledgePack.MaxPackChars)
+                if (File.Exists(_packPath))
                 {
-                    var saved = KnowledgePack.Parse(File.ReadAllText(_packPath));
+                    // Bounded stream read (bytes, not chars: a Persian pack
+                    // is ~2 bytes/char) so a grown/corrupt file cannot be
+                    // read unboundedly into the Office process.
+                    string json = ReadBounded(_packPath, KnowledgePack.MaxPackChars * 3L);
+                    var saved = json == null ? null : KnowledgePack.Parse(json);
                     if (saved != null && saved.VerifyChecksum() &&
                         KnowledgePack.CompareVersions(saved.Version, KnowledgePack.BundledPack().Version) >= 0)
                         return saved;
@@ -90,8 +93,10 @@ namespace OMNIX.Core.Agent.Database
                 DefaultPackUrl, current, fetcher ?? FetchHttps, out merged, out error);
             if (updated)
             {
+                // The merged pack lives only in the saved file; reporting
+                // Updated when the save failed would revert on restart.
+                if (!SavePack(merged)) return KnowledgeUpdateStatus.Rejected;
                 version = merged.Version;
-                SavePack(merged);
                 return KnowledgeUpdateStatus.Updated;
             }
             if (error == null) return KnowledgeUpdateStatus.UpToDate;
@@ -100,18 +105,42 @@ namespace OMNIX.Core.Agent.Database
                 : KnowledgeUpdateStatus.Rejected;
         }
 
-        private void SavePack(KnowledgePack pack)
+        private bool SavePack(KnowledgePack pack)
         {
+            string tmp = null;
             try
             {
                 string dir = Path.GetDirectoryName(Path.GetFullPath(_packPath));
                 Directory.CreateDirectory(dir);
-                string tmp = _packPath + ".tmp";
+                tmp = _packPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 File.WriteAllText(tmp, pack.Serialize(), new UTF8Encoding(false));
                 if (File.Exists(_packPath)) File.Replace(tmp, _packPath, null);
                 else File.Move(tmp, _packPath);
+                tmp = null;
+                return true;
             }
-            catch { /* update still applies this session; next launch re-fetches */ }
+            catch { return false; }
+            finally
+            {
+                try { if (tmp != null && File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
+        }
+
+        private static string ReadBounded(string path, long maxBytes)
+        {
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                       FileShare.ReadWrite | FileShare.Delete))
+            using (var ms = new MemoryStream())
+            {
+                var buffer = new byte[8192];
+                int read;
+                while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    if (ms.Length + read > maxBytes) return null;
+                    ms.Write(buffer, 0, read);
+                }
+                return Encoding.UTF8.GetString(ms.ToArray());
+            }
         }
 
         public int RecipeCount
@@ -158,6 +187,10 @@ namespace OMNIX.Core.Agent.Database
         /// </summary>
         public static string FetchHttps(string url)
         {
+            Uri uri;
+            if (!Uri.TryCreate((url ?? "").Trim(), UriKind.Absolute, out uri) ||
+                !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("knowledge pack URL must be https", "url");
             var handler = new HttpClientHandler { AllowAutoRedirect = false };
             using (var client = new HttpClient(handler))
             {
@@ -168,17 +201,22 @@ namespace OMNIX.Core.Agent.Database
                 {
                     response.EnsureSuccessStatusCode();
                     using (var stream = response.Content.ReadAsStreamAsync().GetAwaiter().GetResult())
+                    {
+                        // HttpClient.Timeout covers headers; bound body reads too.
+                        try { if (stream.CanTimeout) stream.ReadTimeout = 20000; } catch { }
                     using (var ms = new MemoryStream())
                     {
                         var buffer = new byte[8192];
                         int read;
                         while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
                         {
-                            if (ms.Length + read > KnowledgePack.MaxPackChars)
+                            // Byte cap for a char-capped document (UTF-8).
+                            if (ms.Length + read > KnowledgePack.MaxPackChars * 3L)
                                 throw new InvalidOperationException("knowledge pack too large");
                             ms.Write(buffer, 0, read);
                         }
                         return Encoding.UTF8.GetString(ms.ToArray());
+                    }
                     }
                 }
             }

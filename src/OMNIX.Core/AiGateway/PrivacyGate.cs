@@ -38,7 +38,11 @@ namespace OMNIX.Core.AiGateway
             }
 
             string identity = provider.Info.Id;
-            if (identity == "custom" || identity == "agentrouter") identity += "|" + SettingsManager.Instance.Settings.EndpointConfig(provider.Info.Id).BaseUrl;
+            if (identity == "custom" || identity == "agentrouter")
+            {
+                var endpoint = SettingsManager.Instance.Settings.EndpointConfig(provider.Info.Id);
+                identity += "|" + (endpoint != null ? endpoint.BaseUrl : "");
+            }
             lock (_sessionApproved) { if (_sessionApproved.Contains(identity)) return; }
 
             if (CloudConfirmationCallback == null)

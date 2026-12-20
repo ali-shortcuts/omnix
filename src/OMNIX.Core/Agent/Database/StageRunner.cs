@@ -101,7 +101,7 @@ namespace OMNIX.Core.Agent.Database
                     if (Pace != null) await Pace().ConfigureAwait(true);
                     string verification = Verify == null
                         ? ""
-                        : await Verify(stage).ConfigureAwait(true);
+                        : await Verify(stage).ConfigureAwait(true) ?? "";
                     if (Verify != null &&
                         !verification.StartsWith("POSTCONDITIONS PASSED", StringComparison.Ordinal))
                     {
@@ -118,7 +118,7 @@ namespace OMNIX.Core.Agent.Database
                                 EnsureScope?.Invoke();
                                 OnPhase?.Invoke(stage, "repair");
                                 Apply(stage);
-                                verification = await Verify(stage).ConfigureAwait(true);
+                                verification = await Verify(stage).ConfigureAwait(true) ?? "";
                                 repaired = verification.StartsWith(
                                     "POSTCONDITIONS PASSED", StringComparison.Ordinal);
                             }

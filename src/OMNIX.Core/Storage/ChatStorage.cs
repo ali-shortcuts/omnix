@@ -211,7 +211,7 @@ namespace OMNIX.Core.Storage
                     return false;
                 }
 
-                tmp = path + ".tmp";
+                tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 using (var stream = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
                 {
                     stream.Write(fileBytes, 0, fileBytes.Length);
@@ -257,6 +257,7 @@ namespace OMNIX.Core.Storage
                 {
                     TryDelete(FileFor(docKey));
                     TryDelete(LegacyFileFor(docKey));
+                    TryDelete(FileFor(docKey) + ".tmp");
                 }
                 catch (Exception ex)
                 {
@@ -272,7 +273,12 @@ namespace OMNIX.Core.Storage
             // Defensive ceilings at the use site too: AddDays(int.MaxValue)
             // throws, which used to make every history load return empty.
             int ageDays = Math.Max(1, Math.Min(3650, settings.HistoryMaxAgeDays));
-            DateTime cutoff = DateTime.UtcNow.AddDays(-ageDays);
+            DateTime now = DateTime.UtcNow;
+            DateTime cutoff = now.AddDays(-ageDays);
+            // A future timestamp (clock skew/hand-edited file) would never
+            // age out; clamp it to now so retention still applies.
+            foreach (var turn in list)
+                if (turn.TimestampUtc > now) turn.TimestampUtc = now;
             var trimmed = list.Where(t => t.TimestampUtc >= cutoff).ToList();
             int max = Math.Max(10, Math.Min(10000, settings.HistoryMaxMessages));
             if (trimmed.Count > max)

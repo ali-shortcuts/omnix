@@ -26,7 +26,7 @@ namespace OMNIX.Core.Localization
         // isolate: "می‌شود" split at the ZWNJ into two isolates breaks the
         // joining the ZWNJ exists to control.
         private static readonly Regex RtlRun = new Regex(
-            @"[\u0600-\u06FF][\u0600-\u06FF\u200C\u200D\s]*[\u0600-\u06FF]|[\u0600-\u06FF]",
+            @"[\u0600-\u06FF][\u0600-\u06FF\u200C\u200D \t]*[\u0600-\u06FF]|[\u0600-\u06FF]",
             RegexOptions.Compiled);
 
         /// <summary>Wrap LTR runs for safe embedding in Persian (RTL) text.</summary>
@@ -54,7 +54,7 @@ namespace OMNIX.Core.Localization
         {
             if (string.IsNullOrEmpty(text)) return text ?? "";
             if (text.IndexOf(open, StringComparison.Ordinal) < 0)
-                return run.Replace(text, m => open + m.Value + Pdi);
+                return run.Replace(text, m => WrapRun(m.Value, open));
 
             var result = new StringBuilder(text.Length + 16);
             int pos = 0;
@@ -63,11 +63,11 @@ namespace OMNIX.Core.Localization
                 int start = text.IndexOf(open, pos, StringComparison.Ordinal);
                 if (start < 0)
                 {
-                    result.Append(run.Replace(text.Substring(pos), m => open + m.Value + Pdi));
+                    result.Append(run.Replace(text.Substring(pos), m => WrapRun(m.Value, open)));
                     break;
                 }
                 if (start > pos)
-                    result.Append(run.Replace(text.Substring(pos, start - pos), m => open + m.Value + Pdi));
+                    result.Append(run.Replace(text.Substring(pos, start - pos), m => WrapRun(m.Value, open)));
                 int end = text.IndexOf(Pdi, start + open.Length, StringComparison.Ordinal);
                 if (end < 0)
                 {
@@ -79,6 +79,21 @@ namespace OMNIX.Core.Localization
                 pos = end + Pdi.Length;
             }
             return result.ToString();
+        }
+
+        private static string WrapRun(string value, string open)
+        {
+            // "(GPT-4o)" in Persian text: the run regex grabs "GPT-4o)"
+            // but not the opening paren; isolating the lone ")" scrambles
+            // the pair, so an unmatched trailing paren stays outside.
+            string suffix = "";
+            while (value.Length > 1 && value[value.Length - 1] == ')' &&
+                   value.IndexOf('(') < 0)
+            {
+                value = value.Substring(0, value.Length - 1);
+                suffix += ")";
+            }
+            return open + value + Pdi + suffix;
         }
     }
 }

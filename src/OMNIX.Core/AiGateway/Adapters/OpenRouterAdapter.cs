@@ -84,7 +84,8 @@ namespace OMNIX.Core.AiGateway.Adapters
                         if (!response.IsSuccessStatusCode)
                         {
                             string err = await SseLineReader.ReadErrorBodyAsync(response, ct).ConfigureAwait(false);
-                            throw HttpStatusMapper.Map((int)response.StatusCode, err, "OpenRouter");
+                            throw HttpStatusMapper.Map((int)response.StatusCode, err, "OpenRouter",
+                                OpenAiCompatibleClient.RetryAfterSeconds(response));
                         }
 
                         string json = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxCatalogBytes, ct).ConfigureAwait(false);
@@ -134,7 +135,12 @@ namespace OMNIX.Core.AiGateway.Adapters
                     }
                 }
             }
-            catch (OperationCanceledException) { throw; }
+            catch (OperationCanceledException)
+            {
+                if (!ct.IsCancellationRequested)
+                    throw OmnixException.Timeout("OpenRouter model discovery timed out.");
+                throw;
+            }
             catch (HttpRequestException ex)
             {
                 throw OmnixException.Network("OpenRouter models: " + ex.Message);
@@ -150,8 +156,8 @@ namespace OMNIX.Core.AiGateway.Adapters
 
             try
             {
-                string prompt = (string)model.SelectToken("pricing.prompt");
-                string completion = (string)model.SelectToken("pricing.completion");
+                string prompt = ProviderProtocol.SafeString(model.SelectToken("pricing.prompt"));
+                string completion = ProviderProtocol.SafeString(model.SelectToken("pricing.completion"));
                 decimal p, c;
                 if (decimal.TryParse(prompt, System.Globalization.NumberStyles.Any,
                         System.Globalization.CultureInfo.InvariantCulture, out p) &&

@@ -303,7 +303,9 @@ namespace OMNIX.Core.Agent.Database
                     case 'إ':
                     case 'أ': c = 'ا'; break;
                 }
-                if (c == '‌' || c == ' ' || char.IsPunctuation(c) ||
+                if (c == '\u200C' || c == '\u200D' || c == '\uFEFF' ||
+                    c == '\u200E' || c == '\u200F' || c == '\u061C' ||
+                    c == '\u00A0' || char.IsPunctuation(c) ||
                     char.IsSymbol(c))
                 {
                     sb.Append(' ');
