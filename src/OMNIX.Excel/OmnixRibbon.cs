@@ -56,6 +56,7 @@ namespace OMNIX.Excel
         public void Ribbon_Load(Office.IRibbonUI ribbonUi)
         {
             _ribbonUi = ribbonUi;
+            try { _ribbonUi.ActivateTab("OmnixTab"); } catch { /* tab auto-select is best-effort */ }
             try { BindAdapterIfReady(); }
             catch (Exception ex)
             {
