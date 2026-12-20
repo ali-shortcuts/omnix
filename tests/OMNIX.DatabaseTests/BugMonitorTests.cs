@@ -32,6 +32,7 @@ internal static class BugMonitorTests
             JObject self = BugMonitor.SelfCheck(env);
             check((bool)self["ok"], "bug: self-check ok");
             check((bool)self["redaction"], "bug: self-check redaction canary");
+            check(BugMonitor.RunSelfCheck(env), "bug: host-safe RunSelfCheck (no JObject in public API)");
 
             Exception com = null;
             try { throw new InvalidOperationException("provider failed api_key=sk-secret123456789 https://user:pass@private.example/x?token=abc"); }

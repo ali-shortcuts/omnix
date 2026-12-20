@@ -51,7 +51,7 @@ namespace OMNIX.Word
                 {
                     var env = OMNIX.Core.Diagnostics.EnvironmentDetector.Detect("Word");
                     BugMonitor.SetEnvironment(env);
-                    BugMonitor.SelfCheck(env);
+                    BugMonitor.RunSelfCheck(env);
                     foreach (string hint in env.SelfCheckHints(OMNIX.Core.Localization.Strings.CurrentLanguage == "fa"))
                         Logger.Startup("Self-check: " + hint);
                 }

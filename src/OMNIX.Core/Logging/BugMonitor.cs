@@ -138,7 +138,7 @@ namespace OMNIX.Core.Logging
             catch { return false; }
         }
 
-        public static JObject EnvironmentSnapshot(EnvironmentInfo env)
+        internal static JObject EnvironmentSnapshot(EnvironmentInfo env)
         {
             var load = new JObject();
             if (env != null)
@@ -174,9 +174,19 @@ namespace OMNIX.Core.Logging
             };
         }
 
+        /// <summary>Host-safe self-check entry point. The JObject-returning
+        /// detail stays internal: Excel/Word/PowerPoint host projects do not
+        /// reference Newtonsoft.Json, and a public JObject return type made
+        /// even calling SelfCheck fail there with CS0012.</summary>
+        public static bool RunSelfCheck(EnvironmentInfo env)
+        {
+            try { JObject checks = SelfCheck(env); return checks != null && (bool)checks["ok"]; }
+            catch { return false; }
+        }
+
         /// <summary>Self-check the monitor itself plus the detected
         /// environment. Records the result and returns it for UI/export.</summary>
-        public static JObject SelfCheck(EnvironmentInfo env)
+        internal static JObject SelfCheck(EnvironmentInfo env)
         {
             var checks = new JObject();
             bool redactionOk = false;
@@ -208,7 +218,7 @@ namespace OMNIX.Core.Logging
 
         /// <summary>Complete sendable JSON report: bug document + installer
         /// events + structured errors + bounded redacted log tails.</summary>
-        public static JObject BuildSendableReport()
+        internal static JObject BuildSendableReport()
         {
             JObject doc = ReadDocument(true) ?? NewDocument();
             var report = new JObject
@@ -240,7 +250,7 @@ namespace OMNIX.Core.Logging
             return (JObject)RedactToken(report);
         }
 
-        public static JArray BreadcrumbSnapshot(int max)
+        internal static JArray BreadcrumbSnapshot(int max)
         {
             var arr = new JArray();
             lock (Gate)
