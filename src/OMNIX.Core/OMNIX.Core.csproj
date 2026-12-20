@@ -202,6 +202,10 @@
     <EmbeddedResource Include="..\..\skills\word-document\SKILL.md"><LogicalName>OMNIX.Skills.word-document.md</LogicalName><Link>Agent\Skills\word-document.md</Link></EmbeddedResource>
     <EmbeddedResource Include="..\..\skills\powerpoint-deck\SKILL.md"><LogicalName>OMNIX.Skills.powerpoint-deck.md</LogicalName><Link>Agent\Skills\powerpoint-deck.md</Link></EmbeddedResource>
     <EmbeddedResource Include="..\..\skills\afghan-business\SKILL.md"><LogicalName>OMNIX.Skills.afghan-business.md</LogicalName><Link>Agent\Skills\afghan-business.md</Link></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\word-document\references\afghan-official-letter.md"><LogicalName>OMNIX.Skills.word-document.references.afghan-official-letter.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\word-document\references\meeting-minutes.md"><LogicalName>OMNIX.Skills.word-document.references.meeting-minutes.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\powerpoint-deck\references\educational-deck.md"><LogicalName>OMNIX.Skills.powerpoint-deck.references.educational-deck.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\afghan-business\references\government-registers.md"><LogicalName>OMNIX.Skills.afghan-business.references.government-registers.md</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="Reference\ExcelFunctions.json"><LogicalName>OMNIX.ExcelFunctions.json</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="Localization\Strings-en.xml"><LogicalName>OMNIX.Core.Localization.Strings-en.xml</LogicalName><WithCulture>false</WithCulture></EmbeddedResource>
     <EmbeddedResource Include="Localization\Strings-fa.xml"><LogicalName>OMNIX.Core.Localization.Strings-fa.xml</LogicalName><WithCulture>false</WithCulture></EmbeddedResource>

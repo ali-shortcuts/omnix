@@ -43,6 +43,8 @@ namespace OMNIX.Core.Agent
         public string[] Checks;
         public string[] Examples;
         public string Source;           // "bundled" or user file path
+        // references/*.md deep knowledge, text only (never executable).
+        public Dictionary<string,string> References = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
 
         public string Title(bool persian)
         {
@@ -329,6 +331,7 @@ namespace OMNIX.Core.Agent
                          .Where(n => n.StartsWith(ResourcePrefix, StringComparison.Ordinal))
                          .OrderBy(n => n, StringComparer.Ordinal))
             {
+                if (name.Contains(".references.")) continue;
                 try
                 {
                     using (var stream = assembly.GetManifestResourceStream(name))
@@ -341,6 +344,77 @@ namespace OMNIX.Core.Agent
                 catch { /* one unreadable resource must not break loading */ }
             }
             return texts;
+        }
+
+        /// <summary>Bundled references: OMNIX.Skills.&lt;id&gt;.references.&lt;name&gt;.md
+        /// Text/markdown only; scripts are never embedded or loaded.</summary>
+        public static Dictionary<string, Dictionary<string,string>> BundledReferences(Assembly assembly)
+        {
+            var map = new Dictionary<string, Dictionary<string,string>>(StringComparer.OrdinalIgnoreCase);
+            if (assembly == null) return map;
+            foreach (string name in assembly.GetManifestResourceNames()
+                         .Where(n => n.StartsWith(ResourcePrefix, StringComparison.Ordinal) && n.Contains(".references."))
+                         .OrderBy(n => n, StringComparer.Ordinal))
+            {
+                string rest = name.Substring(ResourcePrefix.Length);
+                int dot = rest.IndexOf(".references.", StringComparison.Ordinal);
+                if (dot <= 0) continue;
+                string id = rest.Substring(0, dot);
+                string refName = rest.Substring(dot + 12);
+                if (!refName.EndsWith(".md", StringComparison.OrdinalIgnoreCase)) continue;
+                refName = refName.Substring(0, refName.Length - 3);
+                try {
+                    using (var stream = assembly.GetManifestResourceStream(name))
+                    using (var reader = new StreamReader(stream)) {
+                        string text = reader.ReadToEnd();
+                        if (text.Length > SkillPackParser.MaxPackChars) continue;
+                        Dictionary<string,string> refs;
+                        if (!map.TryGetValue(id, out refs)) { refs = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase); map[id]=refs; }
+                        if (refs.Count < 16) refs[refName]=text;
+                    }
+                } catch { }
+            }
+            return map;
+        }
+
+        /// <summary>User references: &lt;dir&gt;/&lt;id&gt;/references/*.md only.
+        /// Any other extension (scripts) is ignored by design.</summary>
+        public static Dictionary<string, Dictionary<string,string>> UserReferences(string dir, Action<string> log = null)
+        {
+            var map = new Dictionary<string, Dictionary<string,string>>(StringComparer.OrdinalIgnoreCase);
+            try {
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return map;
+                foreach (string sub in Directory.GetDirectories(dir)) {
+                    string refDir = Path.Combine(sub, "references");
+                    if (!Directory.Exists(refDir)) continue;
+                    string id = Path.GetFileName(sub);
+                    var refs = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (string file in Directory.GetFiles(refDir, "*.md").OrderBy(f=>f,StringComparer.OrdinalIgnoreCase).Take(16)) {
+                        try {
+                            if (new FileInfo(file).Length > SkillPackParser.MaxPackChars*3) continue;
+                            string text = File.ReadAllText(file);
+                            if (text.Length <= SkillPackParser.MaxPackChars)
+                                refs[Path.GetFileNameWithoutExtension(file)] = text;
+                        } catch (Exception ex) { Report(null, log, "skills: skipped reference "+file+": "+ex.Message); }
+                    }
+                    if (refs.Count>0) map[id]=refs;
+                }
+            } catch { }
+            return map;
+        }
+
+        public static void AttachReferences(List<SkillPack> packs,
+            params Dictionary<string, Dictionary<string,string>>[] maps)
+        {
+            if (packs==null) return;
+            foreach (var pack in packs) {
+                if (pack.References==null) pack.References=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var map in maps) {
+                    Dictionary<string,string> refs;
+                    if (map!=null && map.TryGetValue(pack.Id, out refs))
+                        foreach (var kv in refs) pack.References[kv.Key]=kv.Value;
+                }
+            }
         }
 
         /// <summary>User packs: &lt;dir&gt;/*.md and &lt;dir&gt;/&lt;id&gt;/SKILL.md.
@@ -472,10 +546,14 @@ namespace OMNIX.Core.Agent
         {
             try
             {
-                return Merge(
+                var packs = Merge(
                     BundledTexts(typeof(SkillLoader).Assembly),
                     UserTexts(UserSkillsDir, log),
                     null, log);
+                AttachReferences(packs,
+                    BundledReferences(typeof(SkillLoader).Assembly),
+                    UserReferences(UserSkillsDir, log));
+                return packs;
             }
             catch (Exception ex)
             {

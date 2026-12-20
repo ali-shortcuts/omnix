@@ -2,7 +2,7 @@
 name: powerpoint-deck
 id: powerpoint-deck
 description: Build or improve a PowerPoint presentation. Use when the user asks for slides, a deck, a briefing or a training presentation.
-version: 1.2.0
+version: 1.3.0
 host: powerpoint
 title_en: PowerPoint decks
 title_fa: ارائه پاورپوینت
@@ -18,6 +18,8 @@ priority: 20
 4. Keep one consistent layout and palette; vary layout only to mark a new section.
 5. Numbers on slides come from the user's data or the document; never invent statistics.
 6. Add speaker notes only when asked, or one short note per slide for training decks.
+7. EDUCATIONAL deck (آموزشی/درس): عنوان+هدف درس, پیش‌دانش, 3-5 concept slides one message each, Afghan practical example (دکان/مکتب), short exercise, خلاصه+پرسش; example numbers labelled نمونه.
+8. Title states the point (not a topic label); numbers only from user data.
 ## Checks
 - Every new slide title and body read back exactly as intended.
 - No text overflows its shape; capture the slide image and look before reporting done.
@@ -28,6 +30,7 @@ priority: 20
 ## Examples
 - «ارائه آموزش فروش بساز» -> title slide + 4 point slides + closing, RTL, short bullets.
 - "Improve this slide" -> shorten title to the message, cut bullets to 5, keep the user's numbers.
+- «ارائه آموزشی حسابداری برای صنف بساز» -> هدف درس, مفاهیم, مثال دکان (نمونه), تمرین, خلاصه; RTL, note per slide.
 ## Action / click map
 - Inspect first: go to the named slide and select exactly the shape being changed; after applying, stay on that slide and capture/read it back before reporting done.
 - Write ONLY on the named/new slide and its title/body/notes placeholders or the named shape.

@@ -64,6 +64,12 @@ namespace OMNIX.Core.Agent
             var selected = ScoreAll(packList, host, requestText, taskType)
                 .Take(maxSkills).Select(s => s.Pack).ToList();
             if (selected.Count > 0) return selected;
+            // Semantic fallback (deterministic, local): concept synonyms +
+            // typo-tolerant trigger matching for ambiguous/misspelled
+            // requests. Host constraint and code gate unchanged; this only
+            // chooses which pack to load, never bypasses load_skill.
+            var semantic = SemanticSelect(packList, host, requestText);
+            if (semantic != null) { selected.Add(semantic); return selected; }
             // Generic build verb with no domain noun ("یک جدول" is covered
             // by triggers; bare "بساز" / "build it" is not): auto-load the
             // host's default builder skill so the gate is satisfied before
@@ -80,6 +86,83 @@ namespace OMNIX.Core.Agent
             var fallback = HostDefault(packList, host);
             if (fallback != null) selected.Add(fallback);
             return selected;
+        }
+
+        // Concept -> trigger-space words. Covers Dari synonyms users type
+        // instead of pack trigger nouns, plus English concepts.
+        private static readonly string[][] Concepts =
+        {
+            new[] { "نامه رسمی", "مکتوب رسمی", "عریضه", "درخواست رسمی", "official letter", "petition" },
+            new[] { "صورتجلسه", "فیصله جلسه", "minutes", "meeting record" },
+            new[] { "درس", "تدریس", "صنف", "lecture", "lesson", "classroom" },
+            new[] { "حساب کتاب", "دفتر حساب", "ledger", "bookkeeping" },
+            new[] { "موجودی جنس", "گدامداری", "warehouse stock" },
+            new[] { "قرضداری", "طلب مشتری", "receivables" },
+        };
+        private static readonly string[] ConceptTargets =
+            { "word-document", "word-document", "powerpoint-deck",
+              "excel-database", "afghan-business", "afghan-business" };
+
+        internal static SkillPack SemanticSelect(
+            List<SkillPack> packs, SkillHost host, string requestText)
+        {
+            string request = NormalizeText(requestText);
+            if (request.Length < 3) return null;
+            string joined = request.Replace(" ", "");
+            for (int i = 0; i < Concepts.Length; i++)
+                if (Concepts[i].Any(c => joined.Contains(
+                        NormalizeText(c).Replace(" ", ""))))
+                {
+                    var target = packs.FirstOrDefault(p =>
+                        p.Id == ConceptTargets[i] &&
+                        (p.Host == SkillHost.Any || p.Host == host));
+                    if (target != null) return target;
+                }
+            // Typo tolerance: a request token within edit distance 1 of a
+            // trigger token (len>=5) or distance 2 (len>=8). Bounded work.
+            var tokens = request.Split(' ')
+                .Where(t => t.Length >= 5).Take(24).ToArray();
+            if (tokens.Length == 0) return null;
+            SkillPack best = null; int bestDist = 3;
+            foreach (var pack in packs)
+            {
+                if (pack.Host != SkillHost.Any && pack.Host != host) continue;
+                foreach (string trigger in pack.Triggers ?? new string[0])
+                foreach (string tt in NormalizeText(trigger).Split(' '))
+                {
+                    if (tt.Length < 5) continue;
+                    foreach (string token in tokens)
+                    {
+                        int limit = tt.Length >= 8 ? 2 : 1;
+                        if (Math.Abs(token.Length - tt.Length) > limit) continue;
+                        int d = EditDistance(token, tt, limit);
+                        if (d > 0 && d <= limit && d < bestDist)
+                        { bestDist = d; best = pack; }
+                    }
+                }
+            }
+            return best;
+        }
+
+        internal static int EditDistance(string a, string b, int limit)
+        {
+            var prev = new int[b.Length + 1];
+            var cur = new int[b.Length + 1];
+            for (int j = 0; j <= b.Length; j++) prev[j] = j;
+            for (int i = 1; i <= a.Length; i++)
+            {
+                cur[0] = i; int rowMin = cur[0];
+                for (int j = 1; j <= b.Length; j++)
+                {
+                    int cost = a[i - 1] == b[j - 1] ? 0 : 1;
+                    cur[j] = Math.Min(Math.Min(cur[j - 1] + 1, prev[j] + 1),
+                                      prev[j - 1] + cost);
+                    rowMin = Math.Min(rowMin, cur[j]);
+                }
+                if (rowMin > limit) return limit + 1;
+                var tmp = prev; prev = cur; cur = tmp;
+            }
+            return prev[b.Length];
         }
 
         private static SkillPack HostDefault(List<SkillPack> packs, SkillHost host)
@@ -264,6 +347,10 @@ namespace OMNIX.Core.Agent
                     string skill = System.IO.Path.Combine(sub, "SKILL.md");
                     if (System.IO.File.Exists(skill))
                         parts.Add(StampPart(skill));
+                    string refDir = System.IO.Path.Combine(sub, "references");
+                    if (System.IO.Directory.Exists(refDir))
+                        foreach (string rf in System.IO.Directory.GetFiles(refDir, "*.md"))
+                            parts.Add(StampPart(rf));
                 }
                 parts.Sort(StringComparer.Ordinal);
                 return string.Join("|", parts.ToArray());

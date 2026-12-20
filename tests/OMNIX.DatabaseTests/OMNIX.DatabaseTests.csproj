@@ -61,5 +61,9 @@
     <EmbeddedResource Include="..\..\skills\word-document\SKILL.md" LogicalName="OMNIX.Skills.word-document.md" />
     <EmbeddedResource Include="..\..\skills\powerpoint-deck\SKILL.md" LogicalName="OMNIX.Skills.powerpoint-deck.md" />
     <EmbeddedResource Include="..\..\skills\afghan-business\SKILL.md" LogicalName="OMNIX.Skills.afghan-business.md" />
+    <EmbeddedResource Include="..\..\skills\word-document\references\afghan-official-letter.md"><LogicalName>OMNIX.Skills.word-document.references.afghan-official-letter.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\word-document\references\meeting-minutes.md"><LogicalName>OMNIX.Skills.word-document.references.meeting-minutes.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\powerpoint-deck\references\educational-deck.md"><LogicalName>OMNIX.Skills.powerpoint-deck.references.educational-deck.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\afghan-business\references\government-registers.md"><LogicalName>OMNIX.Skills.afghan-business.references.government-registers.md</LogicalName></EmbeddedResource>
   </ItemGroup>
 </Project>
