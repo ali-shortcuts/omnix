@@ -17,8 +17,21 @@ function Log([string]$msg) {
 }
 
 function File-Hash([string]$path) {
+    # SHA256 via .NET only: the installer helper environment does not guarantee
+    # module cmdlet autoload (Get-FileHash was not recognized there, exit 1).
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
-    return (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant()
+    $stream = $null; $sha = $null
+    try {
+        $stream = [System.IO.File]::OpenRead($path)
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        $bytes = $sha.ComputeHash($stream)
+        return ([System.BitConverter]::ToString($bytes)).Replace('-', '').ToLowerInvariant()
+    }
+    catch { Log "WARN [PayloadIdentity]: could not hash ${path}: $($_.Exception.Message)"; return $null }
+    finally {
+        if ($null -ne $sha) { $sha.Dispose() }
+        if ($null -ne $stream) { $stream.Dispose() }
+    }
 }
 
 function Verify-BuildIdentity {
