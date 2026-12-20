@@ -115,6 +115,87 @@ var
 
 #include "runtime-policy.iss"
 
+{ --- Bug monitor: structured installer events -------------------------
+  Every InstallLog line is also appended as one JSON object to
+  %LOCALAPPDATA%\OMNIX\logs\install-events.jsonl, and omnix-bugs.json is
+  created (never overwritten) so a sendable bug file exists even when the
+  add-in never loads far enough to show its pane. The add-in/export merges
+  and redacts these events; no API keys or document content exist here. }
+function BugJsonEscape(const S: String): String;
+var I: Integer; C: Char;
+begin
+  Result := '';
+  for I := 1 to Length(S) do
+  begin
+    C := S[I];
+    if C = '"' then Result := Result + '\"'
+    else if C = '\' then Result := Result + '\\'
+    else if C = #13 then Result := Result + '\r'
+    else if C = #10 then Result := Result + '\n'
+    else if C = #9 then Result := Result + '\t'
+    else if Ord(C) < 32 then Result := Result + ' '
+    else Result := Result + C;
+  end;
+end;
+
+function BugSeverity(const Line: String): String;
+var U: String;
+begin
+  U := Uppercase(Line);
+  if (Pos('FATAL', U) > 0) then Result := 'fatal'
+  else if (Pos('ERROR', U) > 0) or (Pos('FAIL', U) > 0) or
+          (Pos('BLOCK', U) > 0) then Result := 'error'
+  else if (Pos('WARNING', U) > 0) or (Pos('WARN', U) > 0) or
+          (Pos('SKIPPED', U) > 0) then Result := 'warning'
+  else Result := 'info';
+end;
+
+procedure EnsureBugMonitorFile(const LogDir: String);
+var BugFile: String;
+begin
+  try
+    BugFile := LogDir + '\omnix-bugs.json';
+    if not FileExists(BugFile) then
+      SaveStringToFile(BugFile,
+        '{' + #13#10 +
+        '  "schema": 1,' + #13#10 +
+        '  "kind": "omnix-bug-monitor",' + #13#10 +
+        '  "app": "OMNIX",' + #13#10 +
+        '  "appVersion": "v{#MyAppVersion}",' + #13#10 +
+        '  "createdUtc": "' + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') + '",' + #13#10 +
+        '  "updatedUtc": "' + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') + '",' + #13#10 +
+        '  "bugFile": "%LOCALAPPDATA%\\OMNIX\\logs\\omnix-bugs.json",' + #13#10 +
+        '  "privacy": "Redacted. No API keys, prompts or document content intentionally stored.",' + #13#10 +
+        '  "environment": {},' + #13#10 +
+        '  "droppedEvents": 0,' + #13#10 +
+        '  "summary": {"eventCount": 1},' + #13#10 +
+        '  "events": [{' + #13#10 +
+        '    "tsUtc": "' + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') + '",' + #13#10 +
+        '    "severity": "info", "category": "install",' + #13#10 +
+        '    "operation": "installer_started",' + #13#10 +
+        '    "message": "OMNIX installer started; full installer events are in install-events.jsonl and merged into the About bug report."' + #13#10 +
+        '  }]' + #13#10 +
+        '}' + #13#10, False);
+  except
+  end;
+end;
+
+procedure InstallBugEvent(const Line: String);
+var LogDir: String;
+begin
+  try
+    LogDir := ExpandConstant('{localappdata}') + '\OMNIX\logs';
+    ForceDirectories(LogDir);
+    EnsureBugMonitorFile(LogDir);
+    SaveStringToFile(LogDir + '\install-events.jsonl',
+      '{"tsUtc":"' + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') +
+      '","severity":"' + BugSeverity(Line) +
+      '","category":"install","operation":"installer","host":"","message":"' +
+      BugJsonEscape(Line) + '"}' + #13#10, True);
+  except
+  end;
+end;
+
 procedure InstallLog(const Line: String);
 var
   LogDir, Full: String;
@@ -126,6 +207,7 @@ begin
     SaveStringToFile(Full, GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') + '  ' + Line + #13#10, True);
   except
   end;
+  InstallBugEvent(Line);
 end;
 
 { Stage markers: written to install-debug.log like every InstallLog line.
@@ -143,6 +225,7 @@ begin
       '::warning title=OMNIX setup stage::' + Stage + #13#10, True);
   except
   end;
+  InstallBugEvent('STAGE: ' + Stage);
 end;
 
 procedure LogHelperOutput(const S: String; const Error, FirstLine: Boolean);
@@ -884,7 +967,7 @@ begin
 
     if not AllOk then
       SuppressibleMsgBox('OMNIX files were installed, but Office add-in verification FAILED.' #13#10#13#10 +
-             'See ' + ExpandConstant('{localappdata}') + '\OMNIX\logs\install-debug.log', mbError, MB_OK, IDOK)
+             'Send this bug file complete for support: ' + ExpandConstant('{localappdata}') + '\OMNIX\logs\omnix-bugs.json', mbError, MB_OK, IDOK)
     else if VstoRestartNeeded then
       SuppressibleMsgBox('OMNIX was installed. Restart Windows before the first Office test because the Microsoft VSTO Runtime requested a restart.', mbInformation, MB_OK, IDOK)
     else if not DeploymentOk then

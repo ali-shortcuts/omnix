@@ -50,6 +50,8 @@ namespace OMNIX.PowerPoint
                 try
                 {
                     var env = OMNIX.Core.Diagnostics.EnvironmentDetector.Detect("PowerPoint");
+                    BugMonitor.SetEnvironment(env);
+                    BugMonitor.RunSelfCheck(env);
                     foreach (string hint in env.SelfCheckHints(OMNIX.Core.Localization.Strings.CurrentLanguage == "fa"))
                         Logger.Startup("Self-check: " + hint);
                 }

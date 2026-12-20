@@ -151,6 +151,27 @@ namespace OMNIX.Core.Logging
 
                 Logger.RuntimeEventJson(o.ToString(Formatting.None));
 
+                // Bug-monitor flight recorder: every provider/tool stage is
+                // a breadcrumb; failures are also persisted to
+                // omnix-bugs.json with category + trace correlation.
+                bool failure = hresult.HasValue || errorCode.HasValue ||
+                    safeStatus == "failed" || safeStatus == "error" ||
+                    safeStatus == "exception" || safeStatus == "blocked" ||
+                    safeStatus == "provider_error" || safeStatus == "provider_exception";
+                string category = safeEvent != null && safeEvent.StartsWith("provider", StringComparison.Ordinal)
+                    ? "provider"
+                    : safeEvent != null && (safeEvent.StartsWith("tool", StringComparison.Ordinal) ||
+                        safeEvent.StartsWith("executor", StringComparison.Ordinal) ||
+                        safeEvent.StartsWith("write", StringComparison.Ordinal))
+                        ? "tool" : "general";
+                BugMonitor.RecordEvent(failure ? "warning" : "info", category,
+                    safeEvent, "status=" + (safeStatus ?? "") +
+                    (string.IsNullOrEmpty(safeTool) ? "" : "; tool=" + safeTool) +
+                    (elapsedMs.HasValue ? "; elapsedMs=" + Math.Max(0, elapsedMs.Value) : "") +
+                    (errorCode.HasValue ? "; errorCode=" + errorCode.Value : "") +
+                    (hresult.HasValue ? "; hresult=0x" + hresult.Value.ToString("X8") : ""),
+                    null, host, Logger.OfficeVersion, traceId, failure);
+
                 var line = new StringBuilder();
                 line.Append("trace=").Append(traceId)
                     .Append(" event=").Append(safeEvent);

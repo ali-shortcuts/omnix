@@ -1,5 +1,32 @@
 # Diagnostics, environment detection, language/RTL
 
+## Bug monitor (send this file)
+
+- Canonical bug file: **`%LOCALAPPDATA%\OMNIX\logs\omnix-bugs.json`** — one
+  valid JSON document (schema 1, appVersion `v0.1`), updated atomically,
+  capped at 500 events / ~2 MB, cross-process mutex, corrupt-file recovery
+  (original preserved as `omnix-bugs.json.corrupt-<timestamp>`).
+- Recorded automatically: installer stages/errors
+  (`install-events.jsonl`, merged on export; the installer also creates
+  `omnix-bugs.json` if absent so it exists even when the add-in never
+  loads), post-install verification, VSTO static-ctor/startup/shutdown,
+  ribbon creation, task-pane lifecycle, environment snapshot + self-check,
+  provider/tool stage failures (with trace id), COM failures, UI/dispatcher
+  and unhandled/unobserved exceptions. Each event carries timestamp,
+  session/sequence, severity, category, operation, host, Office version,
+  process/thread, error type, HRESULT (decimal + hex), redacted message and
+  capped stack, inner exceptions, a stable fingerprint, repeat count for
+  deduped repeats, and the last breadcrumbs before a failure.
+- About tab → **Bug monitor / مانیتور باگ** (fa/en): shows the exact path,
+  copies it, opens the folder, and **Save complete bug report (JSON)**
+  exports one sendable file merging the bug monitor, installer events,
+  structured errors, runtime traces, environment, self-check and bounded
+  redacted log tails. Nothing is uploaded automatically.
+- How Ali sends it: About → Save complete bug report (JSON), then send that
+  file complete; if the pane never appears, send
+  `%LOCALAPPDATA%\OMNIX\logs\omnix-bugs.json` plus
+  `install-events.jsonl` from the same folder.
+
 ## Error logging
 
 - Logs: `%LOCALAPPDATA%\OMNIX\logs\*.log`, rotated at 5 MB, 3 backups kept.

@@ -63,11 +63,28 @@
                 </StackPanel>
             </Border>
 
-            <Button x:Name="DiagnosticsButton" Content="{DynamicResource S.Diagnostics}" Click="ExportDiagnostics"
-                    Padding="10,6" Margin="0,0,0,6"
-                    Foreground="{DynamicResource B.Foreground}" Background="{DynamicResource B.Surface}" />
-            <TextBlock x:Name="DiagnosticsStatus" TextWrapping="Wrap" Margin="0,0,0,10"
-                       Foreground="{DynamicResource B.ForegroundDim}" />
+            <Border Background="{DynamicResource B.Surface}" CornerRadius="10" Padding="12,10" Margin="0,0,0,10">
+                <StackPanel>
+                    <TextBlock Text="{DynamicResource S.BugMonitor.Title}" FontSize="15" FontWeight="Bold"
+                               Foreground="{DynamicResource B.Foreground}" />
+                    <TextBlock Text="{DynamicResource S.BugMonitor.Explain}" FontSize="12" TextWrapping="Wrap"
+                               Foreground="{DynamicResource B.ForegroundDim}" Margin="0,4,0,6" />
+                    <TextBlock x:Name="BugFilePathText" FontSize="11" TextWrapping="Wrap"
+                               FlowDirection="LeftToRight" TextAlignment="Left"
+                               Foreground="{DynamicResource B.Foreground}" Margin="0,0,0,6" />
+                    <Button x:Name="DiagnosticsButton" Content="{DynamicResource S.BugMonitor.Export}" Click="ExportDiagnostics"
+                            Padding="10,6" Margin="0,0,0,6"
+                            Foreground="{DynamicResource B.Foreground}" Background="{DynamicResource B.Background}" />
+                    <Button Content="{DynamicResource S.BugMonitor.CopyPath}" Click="CopyBugFilePath"
+                            Padding="10,6" Margin="0,0,0,6"
+                            Foreground="{DynamicResource B.Foreground}" Background="{DynamicResource B.Background}" />
+                    <Button Content="{DynamicResource S.BugMonitor.OpenFolder}" Click="OpenBugFileFolder"
+                            Padding="10,6"
+                            Foreground="{DynamicResource B.Foreground}" Background="{DynamicResource B.Background}" />
+                    <TextBlock x:Name="DiagnosticsStatus" TextWrapping="Wrap" Margin="0,6,0,0"
+                               Foreground="{DynamicResource B.ForegroundDim}" />
+                </StackPanel>
+            </Border>
 
             <Border Background="{DynamicResource B.Surface}" CornerRadius="10" Padding="12,10" Margin="0,0,0,10">
                 <StackPanel>
