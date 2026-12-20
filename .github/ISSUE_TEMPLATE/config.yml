@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/ali-shortcuts/omnix/security/advisories/new
+    about: Report a vulnerability privately — never as a public issue. See SECURITY.md.
+  - name: Installation and usage help
+    url: https://github.com/ali-shortcuts/omnix/blob/main/docs/INSTALL.md
+    about: Check the install guide first if OMNIX does not appear in Office.
+  - name: Diagnostics guide
+    url: https://github.com/ali-shortcuts/omnix/blob/main/docs/DIAGNOSTICS.md
+    about: How to find and share omnix-bugs.json when reporting a problem.

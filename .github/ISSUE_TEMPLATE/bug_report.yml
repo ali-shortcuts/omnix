@@ -1,0 +1,130 @@
+name: Bug report
+description: Report a problem with OMNIX v0.1 in Word, Excel, or PowerPoint
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Please fill in as much as you can — the
+        Windows/Office versions, the AI provider/model, and the
+        `omnix-bugs.json` file help reproduce the problem much faster.
+
+        **Never paste API keys or private documents into an issue.**
+        For a security vulnerability, do not open a public issue — report it
+        privately via the Security tab (see `SECURITY.md`).
+
+  - type: dropdown
+    id: office-app
+    attributes:
+      label: Office app
+      description: Which app were you using when the problem happened?
+      options:
+        - Excel
+        - Word
+        - PowerPoint
+        - Installer / setup
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: windows-version
+    attributes:
+      label: Windows version and bitness
+      description: >-
+        For example "Windows 11 Pro 23H2, 64-bit". You can find this in
+        Settings → System → About.
+      placeholder: "Windows 11 Pro 23H2, 64-bit"
+    validations:
+      required: true
+
+  - type: input
+    id: office-version
+    attributes:
+      label: Office version and bitness
+      description: >-
+        For example "Microsoft 365 Excel 16.0, 64-bit" or
+        "Office 2021 Professional Plus, 32-bit". In any Office app:
+        File → Account → About.
+      placeholder: "Microsoft 365, version 16.0, 64-bit"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: package
+    attributes:
+      label: OMNIX package
+      description: Which v0.1 package did you install?
+      options:
+        - Lite
+        - Offline
+        - Built from source
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: provider-model
+    attributes:
+      label: AI provider and model
+      description: >-
+        The provider and exact model name you selected in OMNIX settings
+        (do not include your API key). Write "none" if the problem happens
+        before any model is used.
+      placeholder: "Provider name / model name"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What exactly did you do, step by step?
+      placeholder: |
+        1. Opened Excel and clicked the OMNIX tab
+        2. Asked OMNIX to ...
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+      description: What did you expect to happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: >-
+        What happened instead? Include any error message shown, word for
+        word if possible.
+    validations:
+      required: true
+
+  - type: textarea
+    id: bugs-file
+    attributes:
+      label: omnix-bugs.json
+      description: >-
+        Please attach the file `%LOCALAPPDATA%\OMNIX\logs\omnix-bugs.json`
+        (drag and drop it into this box, or use the attach button). It
+        contains diagnostic details about the failure and no API keys.
+        If you cannot attach it, paste its contents here instead.
+      placeholder: "Drag omnix-bugs.json here, or paste its contents"
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I removed any API keys and private document content from this report.
+          required: true
+        - label: I checked that this is not a security vulnerability (those go privately via the Security tab).
+          required: true

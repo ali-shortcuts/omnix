@@ -4,20 +4,26 @@ Native AI workspace for Microsoft Office.
 
 OMNIX is a Windows Office AI bridge: a native **C# / WPF / VSTO** add-in that connects **Excel, Word and PowerPoint** to local AI runtimes, cloud providers and custom OpenAI/Anthropic/Gemini-compatible endpoints from one docked workspace inside Office.
 
-> **Release status:** unified v4 development preview. The solution and development installer are built and hardened in Windows CI, but this repository does **not** call the current branch production-ready until the real-machine release gates in [issue #53](https://github.com/ali-shortcuts/omnix/issues/53) pass. Green hosted CI is not a substitute for real desktop Excel/Word/PowerPoint.
+> **Release status: v0.1.** Built and hardened in Windows CI (3,771 tests passing), but real desktop Excel/Word/PowerPoint validation is still pending — green hosted CI is not a substitute for a real Office machine. Version numbers are always exactly two numbers (v0.1, then v0.2 …); upgrades collect under v0.1 until proven on real Office.
 
 ## Download and install
 
-Download the Windows **.exe** from [the current release](https://github.com/ali-shortcuts/omnix/releases). Only the current development preview is retained; its source archive, checksums and CI evidence are attached to the same release.
+Download from the [v0.1 release](https://github.com/ali-shortcuts/omnix/releases/tag/v0.1):
+
+- **`OMNIX-Setup-0.1-Lite.exe`** (~3.2 MB) — recommended when you have internet; downloads the Microsoft VSTO runtime only if missing (SHA-256 + Authenticode checked, with consent).
+- **`OMNIX-Setup-0.1-Offline.exe`** (~43 MB) — everything bundled, for offline/USB installs.
+- `SHA256SUMS.txt` — checksums for both installers.
 
 1. Close Excel, Word and PowerPoint.
-2. Run `OMNIX-AI-OFFICE-Setup-DEV.exe` and review the normal Microsoft deployment prompts.
+2. Run the installer and review the normal Microsoft deployment prompts.
 3. If the installer requests a Windows restart, restart and run Setup again.
-4. Open a document, workbook or presentation. OMNIX is designed to open its docked workspace automatically; this still requires real Office acceptance on the target environment.
+4. Open a document, workbook or presentation and look for the **OMNIX** tab.
+
+**Bug monitor:** every install/load/runtime error is recorded automatically in `%LOCALAPPDATA%\OMNIX\logs\omnix-bugs.json` (created by the installer even if the add-in never loads; API keys and document content are never stored). In OMNIX: About → **Bug monitor / مانیتور باگ** → **Save complete bug report (JSON)**, then attach that file to a [bug report](https://github.com/ali-shortcuts/omnix/issues/new/choose). See [docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md).
 
 **Database engine:** asking for a database (school, clinic, attendance/payroll, shop, or a custom system) now goes through a deterministic compiler: the model fills a compact spec or picks an Afghan template, and code generates sheets, formulas, drop-downs, Jalali dates, AFN formats and a summary in visible, verified stages. See [docs/DATABASE-ENGINE.md](docs/DATABASE-ENGINE.md) and the [real-machine checklist](docs/DATABASE-REAL-MACHINE-TEST.md). Pure-logic tests run in CI on Linux; real Excel behaviour still requires the machine gates above.
 
-**Status:** CI builds and automated checks pass. Actual Office UI, restart and production signing approval remain pending. Do not treat a development preview as a fully validated production release.
+**Status:** CI builds and automated checks pass (3,771 tests). Actual Office UI behaviour on a real machine remains to be proven; report what you see with the bug-monitor file above.
 
 ## Repository guide
 
@@ -59,13 +65,13 @@ Privacy Gate + Context Limiter + Whitelisted Tool Executor
 OMNIX AI Gateway
         │
         ├── Local AI: Ollama / LM Studio
-        ├── Cloud: Gemini / Groq / OpenRouter / Mistral / Hugging Face / Cerebras
-        └── Custom OpenAI-compatible endpoint
+        ├── Cloud (free-first): Kilo / Z.ai GLM / Groq / OpenRouter / Cloudflare / Cohere / Qwen / SambaNova / Gemini / NVIDIA …
+        └── Custom OpenAI-, Anthropic- or Gemini-compatible endpoint
 ```
 
 OMNIX is the bridge, not the destination. The user works in Office; OMNIX obtains the minimum relevant Office context, routes it according to the privacy policy, streams the model response back into the side panel and exposes only narrowly scoped Office actions.
 
-## What the rebuilt version contains
+## What v0.1 contains
 
 - **Three native Office hosts** — `OMNIX.Excel`, `OMNIX.Word`, `OMNIX.PowerPoint` share one `OMNIX.Core`.
 - **No browser/Web UI/Node.js dependency** for normal operation. The main UI is WPF hosted in a VSTO Custom Task Pane.
@@ -75,7 +81,7 @@ OMNIX is the bridge, not the destination. The user works in Office; OMNIX obtain
 - **Structured Office context** — bounded Excel ranges/values/formulas, Word selection/document structure, and PowerPoint slide/presentation text are read through host adapters.
 - **Vision** — current Office view/selection capture, Excel chart capture and PowerPoint slide capture can be attached to Vision-capable models. The model is explicitly told not to claim visibility outside the captured/structured scope.
 - **Local AI** — Ollama and LM Studio are discovered in the background and can be preferred when available.
-- **Cloud/custom providers** — Gemini, Groq, OpenRouter, Mistral AI, Hugging Face Inference Providers, Cerebras and custom OpenAI-compatible endpoints.
+- **Cloud/custom providers, free-first** — Kilo (keyless), Z.ai GLM, Groq, OpenRouter, Cloudflare Workers AI, Cohere, Qwen, SambaNova, Gemini, NVIDIA and more, plus custom OpenAI-, Anthropic- or Gemini-compatible endpoints. See [docs/PROVIDER_MATRIX.md](docs/PROVIDER_MATRIX.md).
 - **Dynamic provider behavior** — live model discovery is used where supported. OpenRouter runtime acceptance prefers `openrouter/free` and current `:free` routes before paid routes. Free/free-tier/trial status is treated as provider/account dependent rather than guaranteed forever.
 - **Privacy modes** — `Local Only`, `Cloud Allowed`, `Ask Before Sending`. Enforcement occurs in the AI Gateway before a cloud provider's send path, not just in the UI.
 - **DPAPI-protected API keys** — provider keys are protected for the current Windows user in `%LOCALAPPDATA%\OMNIX\settings.dat`; plaintext keys are not written to logs or reports.
@@ -84,20 +90,26 @@ OMNIX is the bridge, not the destination. The user works in Office; OMNIX obtain
 - **Whitelisted Office tools only** — no unrestricted PowerShell, CMD, registry, process-control or arbitrary filesystem tool is exposed to the model.
 - **Fail-closed writes** — a write tool requires a before/after preview and explicit user approval. If the confirmation callback is unavailable or the user denies the preview, no write is applied.
 - **Categorized errors** — network/auth/model/privacy/provider/local-runtime failures are kept distinct instead of turning every failure into “check your Internet.”
+- **Bilingual UI** — full Persian RTL / English LTR, switchable without restarting Office (234 localization keys, fa/en parity checked in CI).
+- **Bug monitor** — failures recorded automatically to `%LOCALAPPDATA%\OMNIX\logs\omnix-bugs.json` (redacted, capped, nothing uploaded) so one file can be sent for support.
 
 ## Provider matrix
 
+Free providers / free tiers first, not paid-only. Full dated matrix with limits and Afghanistan notes: [docs/PROVIDER_MATRIX.md](docs/PROVIDER_MATRIX.md).
+
 | Provider | Kind | API key | Notes |
 | --- | --- | --- | --- |
-| Ollama | Local | No | Local models discovered from the runtime |
-| LM Studio | Local | No | OpenAI-compatible local runtime |
-| Google Gemini | Cloud | Yes | Model/capability availability is account/API dependent |
-| Groq | Cloud | Yes | Free-plan eligibility/limits are account dependent |
-| OpenRouter | Cloud | Yes | Supports live discovery; free router/free routes are preferred when available |
-| Mistral AI | Cloud | Yes | Account/free-mode eligibility can change |
-| Hugging Face Inference Providers | Cloud | Yes | Routes/models/credits are account and provider dependent |
-| Cerebras | Cloud | Yes | Access/trial/quota are account dependent |
-| Custom OpenAI-compatible | Local or Cloud | Optional | User supplies base URL, model and optional key |
+| Kilo Gateway | Cloud | **No key needed** | Keyless free models |
+| Z.ai (GLM) | Cloud | Yes | Free Flash models; default provider |
+| Groq | Cloud | Yes | Free plan, account-dependent limits |
+| OpenRouter | Cloud | Yes | Live discovery; `:free` routes preferred |
+| Cloudflare Workers AI | Cloud | Token + account ID | Daily free allowance |
+| Cohere / Qwen / SambaNova | Cloud | Yes | Free trial/quota, terms vary |
+| Google Gemini | Cloud | Yes | Not offered in Afghanistan |
+| NVIDIA NIM | Cloud | Yes | Phone verification excludes Afghanistan |
+| Mistral / Hugging Face / Cerebras | Cloud | Yes | Paid or card-gated trial (no permanent free API) |
+| Ollama / LM Studio | Local | No | Local models discovered from the runtime |
+| Custom endpoint | Local or Cloud | Optional | OpenAI-, Anthropic- or Gemini-compatible; user supplies base URL, model and optional key |
 
 OMNIX does not hard-code a permanent promise that a third-party cloud model is “free.” Provider availability, quotas and pricing can change independently of this repository.
 
@@ -115,7 +127,7 @@ UNSUPPORTED / LEGACY / PARTIAL / SUPPORTED / FULLY_TESTED
 
 ## Installation and build identity
 
-The development installer is an Inno Setup per-user installer. Its supported path is:
+The v0.1 Lite and Offline installers are Inno Setup per-user installers. Its supported path is:
 
 ```text
 intentional user install
@@ -132,9 +144,9 @@ intentional user install
 
 OMNIX does **not** clear shared `DisabledItems`/`CrashingAddinList` state to force itself enabled. It does not bypass Trust Center or organizational Office policy.
 
-### Development manifest trust
+### Manifest trust (v0.1)
 
-Current CI development builds use a temporary development manifest certificate. Installation invokes Microsoft's VSTO deployment installer and requires normal deployment trust validation. It does not silently import a certificate into the trusted root store. Trust rejection or deployment failure stops integration. This is **development-only**, not the production trust model.
+v0.1 builds use a temporary development manifest certificate. Installation invokes Microsoft's VSTO deployment installer and requires normal deployment trust validation. It does not silently import a certificate into the trusted root store. Trust rejection or deployment failure stops integration. This is **development-only**, not the production trust model.
 
 Production release requires a normal trusted code-signing certificate and valid timestamped Authenticode evidence. `build/sign-production.ps1` signs using an already provisioned certificate in the Windows certificate/key provider; it does not create/export a private key or handle a PFX password.
 
@@ -175,7 +187,7 @@ Other canonical release entrypoints are:
 - `tools/release-readiness.ps1` — base fail-closed evidence aggregator.
 - `tools/final-production-gate.ps1` — final fail-closed production aggregator.
 
-Production signing changes the outer installer SHA-256. Therefore exact-installer evidence for production must be generated against the **final signed installer**, not reused from the unsigned development preview.
+Production signing changes the outer installer SHA-256. Therefore exact-installer evidence for production must be generated against the **final signed installer**, not reused from the unsigned v0.1 installers.
 
 The final production result must be:
 
@@ -205,7 +217,7 @@ Local entry point:
 build\build.bat
 ```
 
-GitHub Actions builds a **development artifact**. Development preview publication waits for successful exact-head build, architecture-contract, request-budget-runtime and release-provenance-contract workflows. It still does not publish a production release merely because CI is green.
+GitHub Actions builds the **v0.1 Lite and Offline installers**. Publication waits for successful exact-head build, architecture-contract, request-budget-runtime and release-provenance-contract workflows. Green CI alone does not prove real-Office behaviour.
 
 See [docs/CI-VERIFICATION.md](docs/CI-VERIFICATION.md) for the exact CI/human evidence boundary.
 
@@ -213,6 +225,7 @@ See [docs/CI-VERIFICATION.md](docs/CI-VERIFICATION.md) for the exact CI/human ev
 
 ```text
 Settings / protected keys  %LOCALAPPDATA%\OMNIX\settings.dat
+Bug monitor (send this)    %LOCALAPPDATA%\OMNIX\logs\omnix-bugs.json
 Logs                       %LOCALAPPDATA%\OMNIX\logs\
 Chat history               %LOCALAPPDATA%\OMNIX\history\
 Application                %LOCALAPPDATA%\Programs\OMNIX\
@@ -256,11 +269,18 @@ docs/
 
 ## Current honesty boundary
 
-Hosted Windows CI can compile VSTO, validate and hash-bind the payload, build the installer, execute deterministic Core/runtime tests, package exact-head runtime/provenance evidence and scan the development installer. Hosted CI does **not** provide the real desktop Office/restart/consumer-security environment required for production.
+Hosted Windows CI can compile VSTO, validate and hash-bind the payload, build the installer, execute deterministic Core/runtime tests, package exact-head runtime/provenance evidence and scan the v0.1 installers. Hosted CI does **not** provide the real desktop Office/restart/consumer-security environment required for production.
 
-A development preview may correctly have `ArtifactType=DEVELOPMENT_ONLY`, `ProductionReleaseApproved=false` and `RealOfficeRuntimeTested=false` even while all required hosted CI workflows pass.
+The v0.1 release may correctly carry `ProductionReleaseApproved=false` and `RealOfficeRuntimeTested=false` even while all required hosted CI workflows pass, until real-machine evidence exists.
 
-Do not publish the v3 rebuild as production until issue #53 and `OMNIX-FINAL-PRODUCTION-GATE-002` are satisfied on the intended Windows/Office environment.
+Do not call v0.1 production-proven until the real-machine checklist passes on the intended Windows/Office environment.
+
+## Contributing, support and security
+
+- [CONTRIBUTING.md](CONTRIBUTING.md) — how to build, test and propose changes
+- [SUPPORT.md](SUPPORT.md) — getting help (attach `omnix-bugs.json` to bug reports)
+- [SECURITY.md](SECURITY.md) — supported versions and private vulnerability reporting
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 
 ## License
 

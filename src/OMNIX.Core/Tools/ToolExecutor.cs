@@ -958,6 +958,18 @@ namespace OMNIX.Core.Tools
             string template = (string)args["template"];
             if (!string.IsNullOrWhiteSpace(template))
             {
+                // Intent cross-check: a weak model can pick a valid but
+                // wrong template (shop for تانگ تیل). The user's own words
+                // are deterministic evidence — reject with a repair hint
+                // before anything is previewed or built.
+                string mismatch = AfghanIntent.TemplateMismatch(
+                    Execution.OriginalRequest, template);
+                if (mismatch != null)
+                {
+                    _specRetryBudget.TryConsume();
+                    return SpecFailure("SPEC ERRORS (attempt " + _specRetryBudget.Used +
+                        "/" + SpecRetryBudget.MaxAttempts + "):\n- " + mismatch);
+                }
                 spec = DatabaseTemplates.Load(template, args, out errors);
             }
             else if (args["spec"] is JObject)
@@ -973,6 +985,23 @@ namespace OMNIX.Core.Tools
             if (spec == null)
             {
                 _specRetryBudget.TryConsume();
+                // Deterministic fallback: the model exhausted its spec
+                // attempts, but the user's words clearly name a known
+                // domain. Build that template through the same preview/
+                // confirmation instead of dead-ending the user.
+                if (_specRetryBudget.Exhausted)
+                {
+                    var detected = AfghanIntent.Detect(Execution.OriginalRequest);
+                    string fallback = detected.Template ?? detected.FallbackTemplate;
+                    if (fallback != null)
+                    {
+                        List<string> fallbackErrors;
+                        var fallbackSpec = DatabaseTemplates.Load(
+                            fallback, args, out fallbackErrors);
+                        if (fallbackSpec != null) spec = fallbackSpec;
+                    }
+                }
+                if (spec == null)
                 return SpecFailure("SPEC ERRORS (attempt " + _specRetryBudget.Used + "/" +
                     SpecRetryBudget.MaxAttempts + "; fix each one and call build_database again):\n- " +
                     string.Join("\n- ", errors) +

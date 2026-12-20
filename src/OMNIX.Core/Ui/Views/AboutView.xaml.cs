@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using OMNIX.Core.Logging;
 using OMNIX.Core.Security;
 using OMNIX.Core.Settings;
+using System.Collections.Generic;
 using Newtonsoft.Json;
 
 namespace OMNIX.Core.Ui
@@ -176,6 +177,23 @@ namespace OMNIX.Core.Ui
                         BugMonitor.SetEnvironment(env);
                         report["environment"] = BugMonitor.EnvironmentSnapshot(env);
                         report["selfCheck"] = BugMonitor.SelfCheck(env);
+                        // Proactive audit with live data: design colours,
+                        // fa/en strings, all 216 capabilities, settings,
+                        // skills/routing, disk, version, memory, provider
+                        // latency — smallest wrong details included.
+                        var capabilityRows = new List<string[]>();
+                        foreach (Context.HostType hostType in new[]
+                            { Context.HostType.Excel, Context.HostType.Word,
+                              Context.HostType.PowerPoint })
+                            foreach (var cap in Context.OfficeCapabilityRegistry.ForHost(hostType))
+                                capabilityRows.Add(new[]
+                                    { hostType.ToString(), cap.Id, cap.Category,
+                                      cap.Description, cap.Arguments });
+                        report["proactiveAudit"] = BugMonitorAudit.Audit(env,
+                            Localization.Strings.AllValues("fa"),
+                            Localization.Strings.AllValues("en"),
+                            capabilityRows,
+                            SettingsManager.Instance.Settings, null);
                         report["runtimeDiagnostics"] = DiagnosticReport.Collect();
                         // Refresh monitor after self-check so its result is included.
                         report["monitor"] = BugMonitor.BuildSendableReport()["monitor"];
@@ -246,7 +264,7 @@ namespace OMNIX.Core.Ui
                     var service = OMNIX.Core.Agent.Database.LearningService.OpenDefault();
                     return string.Format(
                         OMNIX.Core.Localization.Strings.T("S.Learning.Status", lang),
-                        service.RecipeCount, service.LoadCurrentPack().Version);
+                        service.RecipeCount, service.LoadCurrentPack().DisplayVersion);
                 });
                 LearningStatus.Text = text;
             }

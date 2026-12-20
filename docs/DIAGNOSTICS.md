@@ -27,6 +27,24 @@
   `%LOCALAPPDATA%\OMNIX\logs\omnix-bugs.json` plus
   `install-events.jsonl` from the same folder.
 
+- **Proactive self-audit (doctor):** the monitor does not wait for a crash.
+  Once per session (from the host self-check) and in full on bug-report
+  export it hunts the smallest wrong details and records each finding in
+  `omnix-bugs.json` with check id, severity, allowlist evidence and fa/en
+  fix hints, deduped by fingerprint with repeat counts: design colour
+  contrast (WCAG AA), font/row-height truncation risk, fa/en alignment;
+  missing/placeholder-mismatched/untranslated/truncation-risk UI strings;
+  LoadBehavior/registry, Office/Windows/bitness/.NET/VSTO; logs-folder
+  writability, free disk, corrupt-file recovery; assembly-vs-v0.1 version;
+  capability completeness (duplicate/incomplete/shrunk surface vs
+  92/69/55); settings validity (agent mode, language, non-HTTPS or
+  credential-embedded endpoints — values never recorded); skill-pack
+  completeness and fa/en routing probes; table/formula rules (forbidden
+  Dari terms, duplicate/empty headers, risky/external functions); slow
+  operations and provider latency/error-rate budgets; memory pressure.
+  Patterns: Sentry fingerprint/breadcrumb/scrub, VS Code doctor
+  pass/warn/fail, health-check startup/readiness — offline, no upload.
+
 ## Error logging
 
 - Logs: `%LOCALAPPDATA%\OMNIX\logs\*.log`, rotated at 5 MB, 3 backups kept.
@@ -65,7 +83,7 @@ COM `Range.Formula` (canonical en-US, locale-safe; never `FormulaLocal`).
   provider names, numbers, codes and paths inside Persian text stay
   readable left-to-right, and vice versa.
 - Gate: `python3 build/check-localization.py` (CI) — fa/en key parity
-  (139 keys), no empty values, no hard-coded visible XAML strings outside
+  (234 keys), no empty values, no hard-coded visible XAML strings outside
   the allowlist (brand/host names, compatibility mode names, spec-mandated
   About content).
 - Known limit: the custom ComboBox template keeps its chevron on the right

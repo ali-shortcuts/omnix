@@ -138,13 +138,13 @@
     <Compile Include="Context\OfficeCapabilityExtensions.cs" />
     <Compile Include="Context\OfficeCapabilityMedia.cs" />
     <Compile Include="Context\PowerPointHostAdapter.cs" />
-    <Compile Include="Context\VstoHostItemResolver.cs" />
     <Compile Include="Context\WordHostAdapter.cs" />
     <Compile Include="ContextLimiter\ContextLimiter.cs" />
     <Compile Include="Errors\OmnixErrors.cs" />
     <Compile Include="Localization\Strings.cs" />
     <Compile Include="Localization\BidiText.cs" />
     <Compile Include="Logging\BugMonitor.cs" />
+    <Compile Include="Logging\BugMonitorAudit.cs" />
     <Compile Include="Logging\Logger.cs" />
     <Compile Include="Logging\LogRedactor.cs" />
     <Compile Include="Diagnostics\EnvironmentInfo.cs" />

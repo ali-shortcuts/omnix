@@ -36,7 +36,19 @@ namespace OMNIX.Core.Agent.Database
         public const int MaxDefaultKeyChars = 128;
         public const int MaxDefaultValueChars = 512;
 
-        public string Version = "1.0.0";        // semver-ish "major.minor.patch"
+        public string Version = "1.0.0";        // internal pack version, never shown raw
+
+        /// <summary>Two-number display form (Ali's version rule): the
+        /// internal pack version keeps its patch segment for no-downgrade
+        /// comparison, but users only ever see e.g. "1.0".</summary>
+        public string DisplayVersion
+        {
+            get
+            {
+                var parts = (Version ?? "").Split('.');
+                return parts.Length >= 2 ? parts[0] + "." + parts[1] : Version;
+            }
+        }
         public string GeneratedUtc = "";        // ISO-8601 UTC stamp
         public List<BuildRecipe> Recipes = new List<BuildRecipe>();
         public Dictionary<string, string> TemplateDefaults =

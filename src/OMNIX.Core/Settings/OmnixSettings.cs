@@ -200,11 +200,11 @@ namespace OMNIX.Core.Settings
             s.BusinessLocale = "Afghanistan; Dari; currency AFN";
             s.Theme = ThemeMode.System;
             s.UiLanguage = "en";
-            s.SelectedProviderId = "zai";
+            s.SelectedProviderId = "kilo"; // keyless free-first: works on first run without an API key
             s.PreferredLocalProviderId = "ollama";
             s.Models = new Dictionary<string, string>
             {
-                { "gemini", "" },
+                { "gemini", "gemini-3.8-flash" },
                 { "groq", "openai/gpt-oss-120b" },
                 { "openrouter", "openrouter/free" },
                 { "mistral", "mistral-small-latest" },

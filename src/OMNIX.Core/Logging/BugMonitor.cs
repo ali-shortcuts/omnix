@@ -94,6 +94,53 @@ namespace OMNIX.Core.Logging
                 null, host, officeVersion, null, true);
         }
 
+        /// <summary>Record one proactive-audit finding with structured
+        /// evidence and fa/en fix hints. Fingerprint is checkId+evidence so
+        /// the same wrong detail dedupes instead of flooding the file.</summary>
+        internal static bool RecordAuditFinding(JObject finding, string host, string officeVersion)
+        {
+            try
+            {
+                if (finding == null) return false;
+                string checkId = CleanToken((string)finding["checkId"], 80);
+                string severity = CleanToken((string)finding["severity"], 16);
+                if (severity != "error" && severity != "fatal" && severity != "warning")
+                    severity = "info";
+                JObject ev = BuildEvent(severity,
+                    "audit_" + CleanToken((string)finding["category"], 24),
+                    checkId,
+                    (string)finding["titleEn"] ?? checkId,
+                    null, host, officeVersion, null);
+                ev["checkId"] = checkId;
+                ev["titleFa"] = CleanText((string)finding["titleFa"], 300);
+                ev["titleEn"] = CleanText((string)finding["titleEn"], 300);
+                ev["fixHintFa"] = CleanText((string)finding["fixHintFa"], 300);
+                ev["fixHintEn"] = CleanText((string)finding["fixHintEn"], 300);
+                ev["evidence"] = RedactToken(finding["evidence"] ?? new JObject());
+                ev["fingerprint"] = FingerprintText(checkId + "|" +
+                    (finding["evidence"] == null ? "" : finding["evidence"].ToString(
+                        Newtonsoft.Json.Formatting.None)));
+                lock (Gate)
+                {
+                    Breadcrumbs.Enqueue((JObject)ev.DeepClone());
+                    while (Breadcrumbs.Count > MaxBreadcrumbs) Breadcrumbs.Dequeue();
+                }
+                return Persist(ev, null);
+            }
+            catch { return false; }
+        }
+
+        private static string FingerprintText(string basis)
+        {
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(basis ?? ""));
+                var sb = new StringBuilder();
+                for (int i = 0; i < 8; i++) sb.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
+                return sb.ToString();
+            }
+        }
+
         public static bool RecordEvent(string severity, string category, string operation,
             string message, Exception exception, string host, string officeVersion,
             string traceId, bool persist)
@@ -159,6 +206,8 @@ namespace OMNIX.Core.Logging
                 ["officeMajor"] = env == null ? 0 : env.OfficeMajor,
                 ["bitness"] = env == null ? "" : CleanText(env.Bitness, 16),
                 ["windows"] = env == null ? "" : CleanText(env.WindowsName, 40),
+                ["windowsDisplay"] = env == null ? "" : CleanText(env.WindowsDisplay, 20),
+                ["officeProduct"] = env == null ? "" : CleanText(env.OfficeProduct, 80),
                 ["windowsBuild"] = env == null ? 0 : env.WindowsBuild,
                 ["wordInstalled"] = env != null && env.WordInstalled,
                 ["excelInstalled"] = env != null && env.ExcelInstalled,
@@ -180,7 +229,12 @@ namespace OMNIX.Core.Logging
         /// even calling SelfCheck fail there with CS0012.</summary>
         public static bool RunSelfCheck(EnvironmentInfo env)
         {
-            try { JObject checks = SelfCheck(env); return checks != null && (bool)checks["ok"]; }
+            try
+            {
+                JObject checks = SelfCheck(env);
+                BugMonitorAudit.RunProactiveAudit(env);
+                return checks != null && (bool)checks["ok"];
+            }
             catch { return false; }
         }
 
@@ -211,7 +265,10 @@ namespace OMNIX.Core.Logging
                 env == null ? Logger.OfficeVersion : env.OfficeVersionRaw, null, true);
             checks["bugFileWritable"] = recorded;
             checks["bugFileValidJson"] = ReadDocument(false) != null;
-            checks["ok"] = redactionOk && recorded && (bool)checks["bugFileValidJson"];
+            // ok must honor the environment: a disabled add-in or missing
+            // runtime is NOT a passing self-check.
+            checks["ok"] = redactionOk && recorded && (bool)checks["bugFileValidJson"]
+                && (env == null || env.IsReady);
             if (env != null) checks["environment"] = EnvironmentSnapshot(env);
             return checks;
         }
@@ -233,6 +290,12 @@ namespace OMNIX.Core.Logging
                 ["howToSendEn"] = "Send this complete JSON file to support; it contains no API keys or document content.",
                 ["privacy"] = "Redacted before writing/export. No prompts, document content, tool arguments, provider bodies, API keys, custom endpoints or user-profile paths are intentionally included.",
                 ["monitor"] = doc,
+                ["proactiveAudit"] = BugMonitorAudit.LastReport ?? new JObject
+                {
+                    ["overall"] = "not_run",
+                    ["noteFa"] = "ممیزی پیشگیرانه هنوز در این نشست اجرا نشده است.",
+                    ["noteEn"] = "Proactive audit has not run this session yet."
+                },
                 ["installEvents"] = ReadJsonLines(InstallEventsPath, 500),
                 ["recentStructuredErrors"] = ReadJsonLines(Path.Combine(LogsDir, "errors.jsonl"), 200),
                 ["breadcrumbs"] = BreadcrumbSnapshot(MaxBreadcrumbs),
@@ -244,7 +307,9 @@ namespace OMNIX.Core.Logging
                     ["vstoDeployment"] = ReadLogTail("vsto-deployment.log", 200),
                     ["registrationMaintenance"] = ReadLogTail("office-registration-maintenance.json", 200),
                     ["maintenanceTask"] = ReadLogTail("office-maintenance-task.json", 200),
-                    ["runtimeJourney"] = ReadLogTail("runtime-journey.log", 200)
+                    ["runtimeJourney"] = ReadLogTail("runtime-journey.log", 200),
+                    ["ui"] = ReadLogTail("ui-debug.log", 200),
+                    ["gateway"] = ReadLogTail("gateway-debug.log", 200)
                 }
             };
             return (JObject)RedactToken(report);
@@ -270,23 +335,32 @@ namespace OMNIX.Core.Logging
 
         internal static string InferCategory(string source, string message, Exception exception)
         {
-            string text = ((source ?? "") + " " + (message ?? "")).ToLowerInvariant();
-            if (text.Contains("unhandledexception") || text.Contains("unobservedtask") ||
-                text.Contains("dispatcher.unhandled")) return "unhandled";
-            if (text.Contains("install") || text.Contains("setup") || text.Contains("registration") ||
-                text.Contains("maintenance")) return "install";
-            if (text.Contains("ribbon") || text.Contains("getcustomui")) return "ribbon";
-            if (text.Contains("pane") || text.Contains("taskpane") || text.Contains("workspace")) return "pane";
-            if (text.Contains("provider") || text.Contains("gateway") || text.Contains("api") ||
-                text.Contains("http")) return "provider";
-            if (text.Contains("tool") || text.Contains("executor") || text.Contains("execution_plan") ||
-                text.Contains("build_database") || text.Contains("capability")) return "tool";
+            string text = " " + Regex.Replace(
+                ((source ?? "") + " " + (message ?? "")).ToLowerInvariant(),
+                "[^a-z0-9]+", " ") + " ";
+            if (text.Contains(" unhandledexception ") || text.Contains(" unobservedtask ") ||
+                text.Contains(" dispatcher unhandled ")) return "unhandled";
+            if ((text.Contains(" install ") || text.Contains(" installer ")) || text.Contains(" setup ") || text.Contains(" registration ") ||
+                text.Contains(" maintenance ")) return "install";
+            if (text.Contains(" ribbon ") || text.Contains(" getcustomui ")) return "ribbon";
+            if (text.Contains(" pane ") || text.Contains(" taskpane ") || text.Contains(" workspace ")) return "pane";
+            if (text.Contains(" provider ") || text.Contains(" gateway ") || text.Contains(" api ") ||
+                text.Contains(" http ")) return "provider";
+            if (text.Contains(" tool ") || text.Contains(" executor ") || text.Contains(" execution plan ") ||
+                text.Contains(" build database ") || text.Contains(" capability ")) return "tool";
             if (exception != null && IsComException(exception)) return "com";
-            if (text.Contains("com") || text.Contains("hresult") || text.Contains("interop")) return "com";
-            if (text.Contains("startup") || text.Contains("thisaddin") || text.Contains("vsto") ||
-                text.Contains("add-in") || text.Contains("addin")) return "vsto_load";
-            if (text.Contains("ui") || text.Contains("dispatcher") || text.Contains("xaml")) return "ui";
-            if (text.Contains("diagnostic") || text.Contains("self-check") || text.Contains("self_check")) return "self_check";
+            if (text.Contains(" com ") || text.Contains(" hresult ") || text.Contains(" interop ")) return "com";
+            if (text.Contains(" startup ") || text.Contains(" thisaddin ") || text.Contains(" vsto ") ||
+                text.Contains(" add in ") || text.Contains(" addin ")) return "vsto_load";
+            if (text.Contains(" ui ") || text.Contains(" dispatcher ") || text.Contains(" xaml ")) return "ui";
+            if (text.Contains(" diagnostic ") || text.Contains(" self check ") || text.Contains(" self check ")) return "self_check";
+            if (text.Contains(" settings ") || text.Contains(" history ") ||
+                text.Contains(" storage ")) return "settings";
+            if (text.Contains(" localization ") || text.Contains(" language ") ||
+                text.Contains(" rtl ")) return "localization";
+            if (text.Contains(" skill ")) return "skill";
+            if (text.Contains(" network ") || text.Contains(" dns ") ||
+                text.Contains(" tls ")) return "network";
             return "general";
         }
 
@@ -360,7 +434,15 @@ namespace OMNIX.Core.Logging
                     if (events == null) { events = new JArray(); doc["events"] = events; }
 
                     // Dedupe a repeating failure instead of flooding the file.
-                    JObject last = events.Count > 0 ? events[events.Count - 1] as JObject : null;
+                    JObject last = null;
+                    for (int i = events.Count - 1; i >= 0 && i >= events.Count - 50; i--)
+                    {
+                        var candidate = events[i] as JObject;
+                        if (candidate != null && string.Equals(
+                                (string)candidate["fingerprint"],
+                                (string)ev["fingerprint"], StringComparison.Ordinal))
+                        { last = candidate; break; }
+                    }
                     bool deduped = false;
                     if (last != null &&
                         string.Equals((string)last["fingerprint"], (string)ev["fingerprint"], StringComparison.Ordinal) &&
@@ -416,18 +498,22 @@ namespace OMNIX.Core.Logging
         {
             var bySeverity = new JObject();
             var byCategory = new JObject();
+            var byCheck = new JObject();
             foreach (JToken token in events)
             {
                 var ev = token as JObject;
                 if (ev == null) continue;
                 Increment(bySeverity, (string)ev["severity"] ?? "unknown");
                 Increment(byCategory, (string)ev["category"] ?? "unknown");
+                string checkId = (string)ev["checkId"];
+                if (!string.IsNullOrEmpty(checkId)) Increment(byCheck, checkId);
             }
             return new JObject
             {
                 ["eventCount"] = events.Count,
                 ["bySeverity"] = bySeverity,
-                ["byCategory"] = byCategory
+                ["byCategory"] = byCategory,
+                ["byCheck"] = byCheck
             };
         }
 

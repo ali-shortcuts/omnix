@@ -187,6 +187,18 @@ Require-Contains '.github/workflows/build.yml' 'RequiredOfficePayloadPresent' 'D
 Require-Contains '.github/workflows/contract.yml' 'Checkout exact source commit' 'Architecture CI must test the exact branch head.'
 Require-Contains '.github/workflows/contract.yml' 'github.event.pull_request.head.sha' 'Architecture CI must explicitly resolve the PR branch-head SHA.'
 
+# 11. CI must never auto-file GitHub issues again (144-issue cleanup, 2026-12-20),
+# and the OMNIX ribbon tab must auto-select on load in every host.
+foreach ($wf in Get-ChildItem (Join-Path $root '.github/workflows') -Filter '*.yml') {
+    $wfText = Get-Content -Raw $wf.FullName
+    if ($wfText -match 'issues\s*:\s*write' -or $wfText -match 'gh issue create' -or $wfText -match 'createIssue') {
+        $failures.Add(".github/workflows/$($wf.Name): auto-filing GitHub issues is forbidden")
+    }
+}
+foreach ($officeHost in @('Excel','Word','PowerPoint')) {
+    Require-Contains "src/OMNIX.$officeHost/OmnixRibbon.cs" 'ActivateTab("OmnixTab")' "$officeHost must auto-select the OMNIX tab on load."
+}
+
 if ($failures.Count -gt 0) {
     Write-Host 'OMNIX CONTRACT GATE: FAIL' -ForegroundColor Red
     foreach ($failure in $failures) { Write-Host " - $failure" -ForegroundColor Red }

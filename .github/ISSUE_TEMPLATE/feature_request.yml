@@ -1,0 +1,69 @@
+name: Feature request
+description: Suggest an improvement or a new capability for OMNIX
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea. Describing the real task you want to get done
+        (for example building a database for a shop, or preparing a report)
+        helps more than describing only the button or menu you imagine.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of OMNIX does this belong to?
+      options:
+        - Excel
+        - Word
+        - PowerPoint
+        - Database building
+        - AI providers / models
+        - Installer / setup
+        - Interface / language (Persian, English, RTL/LTR)
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or task
+      description: >-
+        What are you trying to do today, and what is slow, difficult, or
+        impossible with OMNIX v0.1?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should OMNIX behave? Give a concrete example if you can.
+      placeholder: |
+        When I ask OMNIX to ..., it should ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: >-
+        Any workaround you use now, or another way this could work.
+        Leave empty if none.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: importance
+    attributes:
+      label: How important is this for your work?
+      options:
+        - Blocks my work completely
+        - Important, I need it often
+        - Nice to have
+    validations:
+      required: false

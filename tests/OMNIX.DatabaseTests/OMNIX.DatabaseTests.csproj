@@ -28,6 +28,7 @@
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\LearningService.cs" Link="Database\LearningService.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\LogRedactor.cs" Link="Logging\LogRedactor.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\BugMonitor.cs" Link="Logging\BugMonitor.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Logging\BugMonitorAudit.cs" Link="Logging\BugMonitorAudit.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\Logger.cs" Link="Logging\Logger.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Diagnostics\EnvironmentInfo.cs" Link="Diagnostics\EnvironmentInfo.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Localization\BidiText.cs" Link="Localization\BidiText.cs" />
