@@ -648,6 +648,10 @@ jobs:
             throw 'post-install-verify did not report PASS [PayloadIdentity].'
           }
           Write-Host 'post-install-verify behaved as expected: payload identity PASS, COM host verification FAIL (simulated hosts).'
+          # Explicit success: $LASTEXITCODE still holds the expected 21 from
+          # post-install-verify, and the runner's powershell wrapper exits
+          # with $LASTEXITCODE, failing the step after all assertions passed.
+          exit 0
 
       # Silent uninstall, time-bounded so any regression to a
       # non-suppressible prompt fails loudly instead of hanging the job;
