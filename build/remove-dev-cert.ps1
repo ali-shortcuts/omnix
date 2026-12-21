@@ -165,26 +165,43 @@ try {
 
     $failures = @()
     foreach ($storeName in @('TrustedPublisher', 'Root')) {
-        $presentBefore = Test-CertPresent $storeName $thumbprint
+        # Per-store isolation: an exception in one store leg must never
+        # skip the other store or suppress its evidence line. On a throw,
+        # fall back to certutil for that store and still read back.
+        $presentBefore = $false
         $method = 'none'
-        if ($presentBefore) {
-            $removed = Remove-ViaX509Store $storeName $thumbprint
-            $method = "x509store(removed=$removed)"
-            if (Test-CertPresent $storeName $thumbprint) {
-                $method = $method + '+' + (Remove-ViaCertutil $storeName $thumbprint)
-            }
-            if (Test-CertPresent $storeName $thumbprint) {
-                # One bounded retry: a store handle held by a dying
-                # deployment process can make the first removal a no-op.
-                Start-Sleep -Milliseconds 500
+        $storeError = ''
+        try {
+            $presentBefore = Test-CertPresent $storeName $thumbprint
+            if ($presentBefore) {
                 $removed = Remove-ViaX509Store $storeName $thumbprint
-                $method = $method + "+retry-x509store(removed=$removed)"
+                $method = "x509store(removed=$removed)"
+                if (Test-CertPresent $storeName $thumbprint) {
+                    $method = $method + '+' + (Remove-ViaCertutil $storeName $thumbprint)
+                }
+                if (Test-CertPresent $storeName $thumbprint) {
+                    # One bounded retry: a store handle held by a dying
+                    # deployment process can make the first removal a no-op.
+                    Start-Sleep -Milliseconds 500
+                    $removed = Remove-ViaX509Store $storeName $thumbprint
+                    $method = $method + "+retry-x509store(removed=$removed)"
+                }
+            }
+        } catch {
+            $storeError = ($_.Exception.Message -replace '\s+', ' ')
+            try {
+                $method = $method + '+' + (Remove-ViaCertutil $storeName $thumbprint)
+            } catch {
+                $storeError = $storeError + ' certutil=' + ($_.Exception.Message -replace '\s+', ' ')
             }
         }
-        $verifiedAbsent = -not (Test-CertPresent $storeName $thumbprint)
+        $verifiedAbsent = $false
+        try { $verifiedAbsent = -not (Test-CertPresent $storeName $thumbprint) }
+        catch { $storeError = $storeError + ' readback=' + ($_.Exception.Message -replace '\s+', ' ') }
         Write-RemovalLine ("store=CurrentUser\$storeName presentBefore=" +
             $(if ($presentBefore) { 'yes' } else { 'no' }) +
-            " method=$method verifiedAbsent=" + $(if ($verifiedAbsent) { 'yes' } else { 'no' }))
+            " method=$method verifiedAbsent=" + $(if ($verifiedAbsent) { 'yes' } else { 'no' }) +
+            $(if ($storeError) { " error=$storeError" } else { '' }))
         if (-not $verifiedAbsent) { $failures += $storeName }
     }
     if ($failures.Count -gt 0) {

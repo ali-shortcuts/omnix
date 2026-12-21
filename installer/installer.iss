@@ -1492,12 +1492,16 @@ begin
     begin
       RunSetupPowerShell('-NoProfile -NonInteractive -File "' + CertHelper +
         '" -InstallDir "' + ExpandConstant('{app}') + '"', ResultCode);
-      if ResultCode <> 0 then
-        InstallLog('UNINSTALL_WARNING: development certificate removal helper exit=' + IntToStr(ResultCode) +
-          '; see DEV_CERT_REMOVAL lines above, certificate residue may remain in current-user stores.');
-      exit;
-    end;
-    InstallLog('UNINSTALL_WARNING: remove-dev-cert.ps1 missing; falling back to direct certutil removal.');
+      if ResultCode = 0 then
+        exit;
+      { Helper failed/skipped with a present marker: do not stop here.
+        Fall through to the direct certutil removal below, still bound
+        to the validated hex marker thumbprint. }
+      InstallLog('UNINSTALL_WARNING: development certificate removal helper exit=' + IntToStr(ResultCode) +
+        '; see DEV_CERT_REMOVAL lines above, falling back to direct certutil removal.');
+    end
+    else
+      InstallLog('UNINSTALL_WARNING: remove-dev-cert.ps1 missing; falling back to direct certutil removal.');
     CertMarker := ExpandConstant('{app}') + '\dev-cert-thumbprint.txt';
     DevThumbprintRaw := '';
     DevThumbprintText := '';

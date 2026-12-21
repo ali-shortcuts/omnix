@@ -216,6 +216,9 @@ internal static class InstallerContractTests
         check(removeDevCert.Contains("FAILED skipped=identity-mismatch") &&
               removeDevCert.Contains("FAILED skipped=invalid-marker"),
             "remove-dev-cert: present-but-unhonourable marker exits nonzero, never a silent skip");
+        check(removeDevCert.Contains("Per-store isolation") &&
+              installer.Contains("falling back to direct certutil removal"),
+            "remove-dev-cert: one store exception never skips the other; helper failure falls through to certutil");
         check(!installer.Contains("/C certutil"),
             "installer: certutil never runs through a cmd shell quoting layer again");
         check(installer.Contains("certutil.exe") &&
