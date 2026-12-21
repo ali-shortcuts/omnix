@@ -115,8 +115,10 @@ internal static class InstallerContractTests
         check(package.Contains("'.iss'"),
             "package: installer scripts (.iss) are forbidden payload");
         check(smoke.Contains("_iu*.tmp") && smoke.Contains("install directory not empty after uninstall") &&
-              smoke.Contains("OMNIX clean-removal failure"),
-            "smoke: waits for Inno uninstall clone, asserts recursive clean removal, annotates failure");
+              smoke.Contains("OMNIX clean-removal failure") &&
+              smoke.Contains("ProcessName -like 'OMNIX*'") &&
+              smoke.Contains("still running 120s after uninstall"),
+            "smoke: waits for Inno uninstall clone/OMNIX process, asserts recursive clean removal, annotates failure");
 
         // VSTO trust pending is not a FAILED install.
         check(installer.Contains("InstallTrustPending") &&

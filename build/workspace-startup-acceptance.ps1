@@ -940,14 +940,17 @@ class WorkspaceStartupRegression {
             Check(background.IsCompleted && background.GetAwaiter().GetResult(),"Background callback missed pane dispatcher");
         }
     }
-    static async Task FixtureServerError(HttpListenerContext context,Exception ex) {
+    static void FixtureServerError(HttpListenerContext context,Exception ex) {
         // A fixture assertion must fail fast with its real message, not
         // leave the client hanging until its timeout cancels the request.
+        // Synchronous on purpose: the harness is compiled by the .NET
+        // Framework csc.exe (C# 5), where await inside a catch block is
+        // CS1985; callers invoke this from catch and must not await.
         try {
             if(context==null) return;
             byte[] b=Encoding.UTF8.GetBytes("fixture server assertion: "+ex.Message);
             context.Response.StatusCode=500; context.Response.ContentLength64=b.Length;
-            await context.Response.OutputStream.WriteAsync(b,0,b.Length); context.Response.Close();
+            context.Response.OutputStream.Write(b,0,b.Length); context.Response.Close();
         } catch { }
     }
     static void TransportRegression() {
@@ -973,7 +976,7 @@ class WorkspaceStartupRegression {
                         : (anthropic ? "{\"content\":[{\"type\":\"text\",\"text\":\"OK\"}]}" : "{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}");
                     byte[] bytes=Encoding.UTF8.GetBytes(reply); context.Response.ContentType=serverStreams?"text/event-stream":"application/json";
                     context.Response.ContentLength64=bytes.Length; await context.Response.OutputStream.WriteAsync(bytes,0,bytes.Length); context.Response.Close();
-                    } catch(Exception ex) { await FixtureServerError(context,ex); throw; }
+                    } catch(Exception ex) { FixtureServerError(context,ex); throw; }
                 });
                 Console.WriteLine("TransportRegression plain anthropic="+anthropic+" mode="+responseMode);
                 var client=new CustomOpenAiCompatibleAdapter();
@@ -1019,7 +1022,7 @@ class WorkspaceStartupRegression {
                     context.Response.ContentLength64=bytes.Length;
                     await context.Response.OutputStream.WriteAsync(bytes,0,bytes.Length);
                     context.Response.Close();
-                    } catch(Exception ex) { await FixtureServerError(context,ex); throw; }
+                    } catch(Exception ex) { FixtureServerError(context,ex); throw; }
                 });
 
                 Console.WriteLine("TransportRegression native anthropic="+anthropic+" mode="+responseMode);
