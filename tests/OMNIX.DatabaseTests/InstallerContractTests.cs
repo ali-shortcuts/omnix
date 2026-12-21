@@ -252,7 +252,7 @@ internal static class InstallerContractTests
               smoke.Contains("was removed from LocalMachine\\$storeName by per-user uninstall") &&
               smoke.Contains("DEV_CERT_REMOVAL store=CurrentUser"),
             "smoke: foreign + LocalMachine survive, physical CU clean, verified-absent evidence required");
-        check(installer.Contains("DelTree(ExpandConstant('{app}'), True, True, True)"),
+        check(installer.Contains("RemoveTreeWithRetry(ExpandConstant('{app}'))"),
             "installer: post-uninstall sweep removes install folder residue");
         // Inno constants inside a Pascal brace comment end the comment at
         // the constant's closing brace and abort compilation (CI line 1218

@@ -1,0 +1,94 @@
+using System;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
+
+namespace OMNIX.Core.Agent
+{
+    /// <summary>Pure phase-level waiting diagnosis. Records only phase
+    /// names, bounded redacted labels and elapsed time; never prompts,
+    /// document content, keys or endpoints.</summary>
+    public sealed class RequestPhaseTracker
+    {
+        public static readonly string[] KnownPhases = {
+            "context_read","skill_load","provider_resolved","provider_request_sent",
+            "first_token","streaming","tool_call_received","plan_compile",
+            "confirmation_wait","stage_execution","stage_verify","timeout",
+            "retry","failover","complete","failed","cancelled" };
+        private readonly Func<long> _nowMs;
+        private long _phaseStartedMs;
+        private long _lastHeartbeatMs;
+        public string Phase { get; private set; }
+        public string Detail { get; private set; }
+        public string Provider { get; private set; }
+        public string Model { get; private set; }
+        public List<string> History { get; private set; }
+
+        public RequestPhaseTracker(Func<long> nowMs = null)
+        {
+            _nowMs = nowMs ?? (() => Environment.TickCount & int.MaxValue);
+            Phase = "context_read"; Detail = ""; History = new List<string>();
+            _phaseStartedMs = _nowMs(); _lastHeartbeatMs = _phaseStartedMs;
+        }
+        public long PhaseElapsedMs { get { return Math.Max(0, _nowMs() - _phaseStartedMs); } }
+        public void SetProvider(string provider, string model)
+        { Provider = Safe(provider, 64); Model = Safe(model, 96); }
+        public string Transition(string phase, string detail = null)
+        {
+            phase = NormalizePhase(phase);
+            long elapsed = PhaseElapsedMs;
+            History.Add(Phase + ":" + elapsed + "ms");
+            if (History.Count > 64) History.RemoveAt(0);
+            Phase = phase; Detail = Safe(detail, 160);
+            _phaseStartedMs = _nowMs(); _lastHeartbeatMs = _phaseStartedMs;
+            return Diagnostic(elapsed);
+        }
+        public bool HeartbeatDue(long intervalMs = 10000)
+        {
+            long now = _nowMs();
+            if (now - _lastHeartbeatMs < Math.Max(1000, intervalMs)) return false;
+            _lastHeartbeatMs = now; return true;
+        }
+        public string Diagnostic(long previousElapsedMs = -1)
+        {
+            return "phase=" + Phase + ";phaseElapsedMs=" + PhaseElapsedMs +
+                (previousElapsedMs >= 0 ? ";previousElapsedMs=" + previousElapsedMs : "") +
+                ";provider=" + (Provider ?? "unknown") + ";model=" + (Model ?? "unknown") +
+                ";waitingFor=" + WaitingFor(Phase) +
+                (Detail.Length > 0 ? ";detail=" + Detail : "");
+        }
+        public static string NormalizePhase(string phase)
+        {
+            string p = (phase ?? "").Trim().ToLowerInvariant().Replace('-', '_').Replace(' ', '_');
+            foreach (string known in KnownPhases) if (p == known) return p;
+            switch (p) {
+                case "preparing": case "processing": return "context_read";
+                case "waiting": return "provider_request_sent";
+                case "preview": return "confirmation_wait";
+                case "apply": return "stage_execution";
+                case "verify": return "stage_verify";
+                default: return "context_read";
+            }
+        }
+        public static string WaitingFor(string phase)
+        {
+            switch (NormalizePhase(phase)) {
+                case "provider_request_sent": return "provider_first_token";
+                case "first_token": case "streaming": return "provider_stream";
+                case "confirmation_wait": return "user_apply_or_cancel";
+                case "stage_execution": return "office_write";
+                case "stage_verify": return "office_readback";
+                case "retry": return "provider_retry";
+                case "failover": return "alternate_provider";
+                default: return NormalizePhase(phase);
+            }
+        }
+        public static string Safe(string value, int max)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return "";
+            string s = Regex.Replace(value.Trim(), @"(?i)(api[_-]?key|token|secret|password|authorization)\s*[:=]\s*\S+", "$1=REDACTED");
+            s = Regex.Replace(s, @"https?://\S+", "URL_REDACTED");
+            s = Regex.Replace(s, @"\s+", " ");
+            return s.Length <= max ? s : s.Substring(0, max);
+        }
+    }
+}

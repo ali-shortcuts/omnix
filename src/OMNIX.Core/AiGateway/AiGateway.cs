@@ -97,6 +97,8 @@ namespace OMNIX.Core.AiGateway
             int successfulWrites = 0;
             int failedWrites = 0;
             string lastWriteFailure = null;
+            string lastWriteUserTextFa = null;
+            string lastWriteUserTextEn = null;
             int mutationRepairTurns = 0;
             int protocolRepairTurns = 0;
             // Ask mode is read-only: no mutation enforcement, no plan
@@ -119,7 +121,7 @@ namespace OMNIX.Core.AiGateway
                 request.UserTurn != null && request.UserTurn.Text != null ? request.UserTurn.Text.Length : 0,
                 request.History != null ? request.History.Count : 0,
                 request.HasImages);
-            toolExecutor?.ReportRequestPhase("preparing");
+            toolExecutor?.ReportRequestPhase("context_read", "host=" + (hostAdapter != null ? hostAdapter.HostDisplayName : "none"));
             bool resumed = toolExecutor != null && toolExecutor.Execution.Required &&
                 toolExecutor.Execution.TryResume(request.UserTurn != null ? request.UserTurn.Text : "", hostAdapter.Host, hostAdapter as Agent.IPlanVerificationHost, false);
             if (resumed)
@@ -168,6 +170,7 @@ namespace OMNIX.Core.AiGateway
                 string skillRequestText = resumed
                     ? toolExecutor.Execution.OriginalRequest
                     : (request.UserTurn != null ? request.UserTurn.Text : "");
+                toolExecutor.ReportRequestPhase("skill_load", "pinned=" + (!string.IsNullOrWhiteSpace(effectivePinnedSkillId)));
                 autoLoadedSkillSection = toolExecutor.AutoLoadSkillForRequest(
                     hostAdapter.Host.ToString(), skillRequestText,
                     ContainsPersian(skillRequestText), effectivePinnedSkillId);
@@ -217,8 +220,10 @@ namespace OMNIX.Core.AiGateway
             }
 
             var taskClock = Stopwatch.StartNew();
-            // Duplicate-call circuit breaker: identical repeats warn once
-            // (not executed), then trip; verified progress resets it.
+            // Duplicate-call circuit breaker: counts executed calls only
+            // (not-started attempts stay retryable); identical repeats
+            // warn once (not executed), recover while 0 writes have
+            // succeeded, then trip; verified progress resets it.
             var duplicateBreaker = new DuplicateCallBreaker();
             int segmentProgress = toolExecutor != null ? toolExecutor.Execution.VerifiedStepCount : 0;
             for (int round = 0; round < MaxProviderToolRounds * MaxProgressSegments; round++)
@@ -298,11 +303,20 @@ namespace OMNIX.Core.AiGateway
                 bool toolsBlocked = ModelCapabilityEvidence.BlocksOfficeActions(provider.Info.Id, providerCredentials);
                 if (toolsBlocked && mutationRequested && !writeSucceeded)
                 {
+                    var rescuedBlocked = await TryDeterministicTemplateBuildAsync(
+                        request, hostAdapter, toolExecutor, agentMode,
+                        mutationRequested, writeAttempted,
+                        "model not verified for tools", ct).ConfigureAwait(true);
+                    if (rescuedBlocked != null) return rescuedBlocked;
+                    SuggestAlternative(provider, req.HasImages, "model_tools_not_verified");
                     RuntimeDiagnosticJournal.CompleteRequest("model_tools_not_verified", 0, 0, false);
                     return new ChatResponse { Text = ModelCapabilityEvidence.Explain(ContainsPersian(request.UserTurn == null ? null : request.UserTurn.Text)) };
                 }
                 if (toolsBlocked || ModelCapabilityEvidence.PrefersTextProtocol(provider.Info.Id, providerCredentials)) req.UseNativeTools = false;
                 RuntimeDiagnosticJournal.SetProvider(provider.Info.Id, providerCredentials != null ? providerCredentials.Model : null);
+                toolExecutor?.ReportProvider(
+                    provider.Info.DisplayName ?? provider.Info.Id,
+                    providerCredentials != null ? providerCredentials.Model : null);
                 RuntimeDiagnosticJournal.Event("provider_round", null, "resolved", null, null,
                     "round=" + (round + 1) + "; nativeTools=" + req.UseNativeTools + "; images=" + req.HasImages);
 
@@ -369,11 +383,11 @@ namespace OMNIX.Core.AiGateway
                     }
                 }
 
-                toolExecutor?.ReportRequestPhase("processing");
+                toolExecutor?.ReportRequestPhase("provider_resolved", "round=" + (round + 1) + ";nativeTools=" + req.UseNativeTools);
                 ChatResponse response;
                 var visibleDelta = new ToolProtocolDeltaFilter(onDelta);
                 var sw = Stopwatch.StartNew();
-                toolExecutor?.ReportRequestPhase("waiting");
+                toolExecutor?.ReportRequestPhase("provider_request_sent", "round=" + (round + 1));
                 RuntimeDiagnosticJournal.Event("provider_call_start", null, "start", null, null,
                     "round=" + (round + 1) + "; historyTurns=" + history.Count +
                     "; currentChars=" + (current != null && current.Text != null ? current.Text.Length : 0));
@@ -391,17 +405,36 @@ namespace OMNIX.Core.AiGateway
                         {
                             var pending = Task.Run(() => RetryPolicy.ExecuteWithRetryAsync(
                                 innerCt => provider.SendAsync(req, part => {
-                                    Interlocked.Exchange(ref sawDelta, 1);
+                                    if (Interlocked.Exchange(ref sawDelta, 1) == 0)
+                                        toolExecutor?.ReportRequestPhase("first_token", "round=" + (round + 1));
+                                    else toolExecutor?.ReportPhaseHeartbeat();
                                     if (Volatile.Read(ref deltasOpen) == 1 && !roundToken.IsCancellationRequested)
                                         visibleDelta.OnDelta(part);
                                 }, innerCt), roundToken,
                                 () => Volatile.Read(ref sawDelta) == 0), roundToken);
+                            // Heartbeat + first-token bound: never silent.
+                            // 10s phase heartbeat to composer/monitor; if
+                            // no first token in 45s, cancel this round so
+                            // failover/rescue runs instead of a 10-minute wait.
+                            var firstTokenDeadline = DateTime.UtcNow.AddSeconds(45);
+                            while (!pending.IsCompleted)
+                            {
+                                var done = await Task.WhenAny(pending, Task.Delay(10000, roundToken)).ConfigureAwait(true);
+                                if (done == pending) break;
+                                toolExecutor?.ReportPhaseHeartbeat();
+                                if (Volatile.Read(ref sawDelta) == 0 && DateTime.UtcNow >= firstTokenDeadline)
+                                {
+                                    toolExecutor?.ReportRequestPhase("timeout", "waitingFor=provider_first_token;boundSeconds=45");
+                                    roundCts.Cancel();
+                                    break;
+                                }
+                            }
                             response = await RetryPolicy.WaitWithCancellationAsync(pending, roundToken).ConfigureAwait(true);
                         }
                         catch (OperationCanceledException)
                         {
                             ct.ThrowIfCancellationRequested();
-                            throw OmnixException.Timeout("Provider round exceeded 120 seconds; Office changes already applied were retained. Inspect before retrying.");
+                            toolExecutor?.ReportRequestPhase("timeout", "provider_round_bound"); throw OmnixException.Timeout("Provider round exceeded its bound (45s first token / 120s round); Office changes already applied were retained. Inspect before retrying.");
                         }
                         finally { Interlocked.Exchange(ref deltasOpen, 0); }
                     }
@@ -438,6 +471,11 @@ namespace OMNIX.Core.AiGateway
                         "round=" + (round + 1));
                     if (ShouldSuggestAlternative(ex))
                         SuggestAlternative(provider, req.HasImages, "request_failure_" + ex.Code);
+                    var rescuedProvider = await TryDeterministicTemplateBuildAsync(
+                        request, hostAdapter, toolExecutor, agentMode,
+                        mutationRequested, writeAttempted,
+                        ex.Code ?? "provider error", ct).ConfigureAwait(true);
+                    if (rescuedProvider != null) return rescuedProvider;
                     RuntimeDiagnosticJournal.AbandonRequest("provider_error", ex.Code);
                     throw;
                 }
@@ -475,6 +513,11 @@ namespace OMNIX.Core.AiGateway
                                 "The provider returned no response and no write tool was attempted.");
                             continue;
                         }
+                        var rescuedNull = await TryDeterministicTemplateBuildAsync(
+                            request, hostAdapter, toolExecutor, agentMode,
+                            mutationRequested, writeAttempted,
+                            "empty response", ct).ConfigureAwait(true);
+                        if (rescuedNull != null) return rescuedNull;
                         return MutationRuntimeFailure("The selected model/provider returned no executable write tool call. No Office changes were made.");
                     }
                     RuntimeDiagnosticJournal.CompleteRequest("empty_response", successfulWrites, failedWrites, lastWriteVerified);
@@ -497,6 +540,7 @@ namespace OMNIX.Core.AiGateway
                 {
                     visibleDelta.Complete(true, response.Text);
                     responseKind = "native_tool_call";
+                    toolExecutor?.ReportRequestPhase("tool_call_received", "count=" + response.ToolCalls.Count + ";tool=" + (response.ToolCalls.Count > 0 ? response.ToolCalls[0].Name : "none"));
                     Logger.Gateway("Provider response_kind=native_tool_call; count=" + response.ToolCalls.Count);
                     RuntimeDiagnosticJournal.Event("provider_response", null, "native_tool_call", null, null,
                         "count=" + response.ToolCalls.Count);
@@ -702,15 +746,22 @@ namespace OMNIX.Core.AiGateway
                             continue;
                         }
 
+                        var rescued = await TryDeterministicTemplateBuildAsync(
+                            request, hostAdapter, toolExecutor, agentMode,
+                            mutationRequested, writeAttempted,
+                            "text-only response", ct).ConfigureAwait(true);
+                        if (rescued != null) return rescued;
                         return MutationRuntimeFailure(
                             "The selected model/provider did not produce a valid OMNIX write tool call after bounded repair attempts. No Office changes were made. Try a model verified for tool calling.");
                     }
 
                     if (mutationRequested && writeAttempted && !writeSucceeded)
                     {
+                        bool persianFailure = ContainsPersian(request.UserTurn == null ? null : request.UserTurn.Text);
+                        string userFailure = persianFailure ? lastWriteUserTextFa : lastWriteUserTextEn;
                         return MutationRuntimeFailure(
-                            "OMNIX attempted the requested Office write, but no write completed successfully. " +
-                            (string.IsNullOrWhiteSpace(lastWriteFailure) ? "No verified change was applied." : "Last write result: " + lastWriteFailure));
+                            !string.IsNullOrWhiteSpace(userFailure) ? userFailure :
+                            "OMNIX attempted the requested Office write, but no write completed successfully. No verified change was applied.");
                     }
 
                     if (writeSucceeded && toolExecutor.Execution.Required)
@@ -748,7 +799,7 @@ namespace OMNIX.Core.AiGateway
                         return MutationRuntimeFailure(
                             "OMNIX applied at least one Office write, but the latest change could not be verified by a subsequent Office read. " +
                             "Treat the task as incomplete and inspect the active document before relying on it. " +
-                            (toolExecutor.Execution.Required ? "Acceptance details: " + (lastWriteFailure ?? toolExecutor.Execution.Summary()) : ""), successfulWrites, failedWrites);
+                            "", successfulWrites, failedWrites);
                     }
 
                     Logger.Gateway("Provider returned final text; writeAttempted=" + writeAttempted +
@@ -798,6 +849,13 @@ namespace OMNIX.Core.AiGateway
                 }
 
                 bool isWrite = ToolNames.IsWriteTool(call.Name);
+                // Breaker texts follow the conversation/UI language
+                // (fa or en, never mixed), like the content-filter and
+                // truncation notices.
+                bool breakerPersian =
+                    ContainsPersian(request.UserTurn == null ? null : request.UserTurn.Text) ||
+                    Localization.Strings.IsPersian(
+                        SettingsManager.Instance.Settings.UiLanguage);
                 var duplicateDecision = duplicateBreaker.Check(call.Name,
                     call.ArgumentsJson, isWrite,
                     toolExecutor != null ? toolExecutor.Execution.VerifiedStepCount : 0);
@@ -805,14 +863,26 @@ namespace OMNIX.Core.AiGateway
                 {
                     RuntimeDiagnosticJournal.Event("duplicate_breaker", call.Name,
                         "tripped", null, null, "successfulWrites=" + successfulWrites);
-                    return MutationRuntimeFailure(
-                        DuplicateCallBreaker.TripText(call.Name, successfulWrites, failedWrites),
-                        successfulWrites, failedWrites);
+                    RuntimeDiagnosticJournal.CompleteRequest("runtime_failure",
+                        successfulWrites, failedWrites, false);
+                    return new ChatResponse
+                    {
+                        Text = DuplicateCallBreaker.TripText(call.Name,
+                            successfulWrites, failedWrites, breakerPersian)
+                    };
                 }
-                if (duplicateDecision == DuplicateCallDecision.WarnBlock)
+                if (duplicateDecision == DuplicateCallDecision.WarnBlock ||
+                    duplicateDecision == DuplicateCallDecision.Recover)
                 {
+                    // WarnBlock: identical repeat not executed, change
+                    // approach. Recover: repeated after the warning but
+                    // 0 writes have succeeded, so one guided
+                    // changed-approach turn instead of ending a request
+                    // that has written nothing.
+                    bool recover = duplicateDecision == DuplicateCallDecision.Recover;
                     RuntimeDiagnosticJournal.Event("duplicate_breaker", call.Name,
-                        "warn_blocked", null, null, null);
+                        recover ? "recovered" : "warn_blocked", null, null,
+                        "successfulWrites=" + successfulWrites);
                     history.Add(current);
                     history.Add(new ChatTurn
                     {
@@ -825,13 +895,21 @@ namespace OMNIX.Core.AiGateway
                     {
                         Role = ChatRole.User,
                         TimestampUtc = DateTime.UtcNow,
-                        Text = DuplicateCallBreaker.WarningText(call.Name)
+                        Text = recover
+                            ? DuplicateCallBreaker.RecoveryText(call.Name, breakerPersian)
+                            : DuplicateCallBreaker.WarningText(call.Name, breakerPersian)
                     };
                     continue;
                 }
                 if (isWrite && toolsBlocked)
+                {
+                    // Allowed by the breaker but never executed: report
+                    // the not-started outcome so it cannot count as an
+                    // executed duplicate.
+                    duplicateBreaker.NoteNotExecuted(call.Name, call.ArgumentsJson);
                     return writeSucceeded ? MutationRuntimeFailure("The current model did not pass the Office tool test. Earlier applied changes remain; further writes were stopped.", successfulWrites, failedWrites) :
                         new ChatResponse { Text = ModelCapabilityEvidence.Explain(ContainsPersian(request.UserTurn == null ? null : request.UserTurn.Text)) };
+                }
 
                 long toolTimer = RuntimeDiagnosticJournal.StartTimer();
                 RuntimeDiagnosticJournal.Event("tool_execute_start", call.Name, isWrite ? "write" : "read", null, null, null);
@@ -864,12 +942,16 @@ namespace OMNIX.Core.AiGateway
                         writeSucceeded = true;
                         successfulWrites++;
                         lastWriteFailure = null;
+                        lastWriteUserTextFa = null;
+                        lastWriteUserTextEn = null;
                         lastWriteVerified = toolExecutor.Execution.Required ? toolExecutor.Execution.Complete : false;
                     }
                     else
                     {
                         failedWrites++;
                         lastWriteFailure = SafeRuntimeSummary(result != null ? result.ContentForModel : "No tool result.", 900);
+                        lastWriteUserTextFa = result != null ? result.UserTextFa : null;
+                        lastWriteUserTextEn = result != null ? result.UserTextEn : null;
                     }
                 }
                 else if (result != null && result.Success && writeSucceeded && (toolExecutor.Execution.Required ? call.Name == ToolNames.VerifyExecutionPlan : IsVerificationTool(call.Name)))
@@ -879,7 +961,20 @@ namespace OMNIX.Core.AiGateway
                     RuntimeDiagnosticJournal.Event("write_verification", call.Name, lastWriteVerified ? "verified" : "incomplete", null, null, null);
                 }
 
-                duplicateBreaker.NoteExecuted(call.Name, call.ArgumentsJson);
+                // Only executed calls count toward duplicate limits. A
+                // not-started result (skill gate, plan rejection, Ask
+                // mode, preview/validation block) applied nothing, so
+                // the identical retry its rejection asks for stays
+                // legal; a user cancel is terminal and must never be
+                // re-asked identically.
+                duplicateBreaker.NoteOutcome(call.Name, call.ArgumentsJson, isWrite,
+                    result != null && result.WriteCancelledByUser
+                        ? ToolCallOutcome.CancelledByUser
+                        : result != null && result.WriteNotStarted
+                        ? ToolCallOutcome.NotStarted
+                        : result != null && result.Success
+                        ? ToolCallOutcome.ExecutedSuccess
+                        : ToolCallOutcome.ExecutedFailure);
                 Logger.Gateway("Tool completed: tool=" + SafeToolName(call.Name) +
                                "; success=" + (result != null && result.Success) +
                                "; successfulWrites=" + successfulWrites + "; failedWrites=" + failedWrites);
@@ -996,6 +1091,72 @@ namespace OMNIX.Core.AiGateway
             if (text == null) return false;
             foreach (char c in text) if (c >= '\u0600' && c <= '\u06ff') return true;
             return false;
+        }
+
+        // Deterministic rescue: provider/model failed or never emitted a
+        // write, but the user's words clearly name a known template and
+        // nothing was written. Build it through the same inline-confirm +
+        // staged executor path; honest note that the model failed.
+        private async Task<ChatResponse> TryDeterministicTemplateBuildAsync(
+            ChatRequest request, IHostAdapter hostAdapter,
+            ToolExecutor toolExecutor, AgentMode agentMode,
+            bool mutationRequested, bool writeAttempted,
+            string reason, CancellationToken ct)
+        {
+            try
+            {
+                if (toolExecutor == null || hostAdapter == null) return null;
+                string text = request != null && request.UserTurn != null
+                    ? request.UserTurn.Text : null;
+                var detected = Agent.Database.AfghanIntent.Detect(text);
+                string template = detected.Template ?? detected.FallbackTemplate;
+                if (!DeterministicFallback.Eligible(agentMode,
+                        hostAdapter.Host.ToString(), mutationRequested,
+                        writeAttempted, template))
+                    return null;
+                RuntimeDiagnosticJournal.Event("deterministic_fallback",
+                    ToolNames.BuildDatabase, "starting", null, null,
+                    "template=" + template);
+                toolExecutor.ReportRequestPhase("apply");
+                var args = new JObject { ["template"] = template };
+                if (ContainsPersian(text)) args["language"] = "fa";
+                var result = await toolExecutor.ExecuteAsync(new ToolCall
+                {
+                    Name = ToolNames.BuildDatabase,
+                    ArgumentsJson = args.ToString(Newtonsoft.Json.Formatting.None)
+                }, hostAdapter, ct).ConfigureAwait(true);
+                bool persian = ContainsPersian(text);
+                string note = persian
+                    ? "مدل/ارائه‌دهنده پاسخ اجرایی نداد (" + reason + ")، پس OMNIX قالب آمادهٔ «" + template + "» را خودش ساخت.\n"
+                    : "The model/provider did not produce an executable write (" + reason + "), so OMNIX built the ready \"" + template + "\" template deterministically.\n";
+                RuntimeDiagnosticJournal.Event("deterministic_fallback",
+                    ToolNames.BuildDatabase,
+                    result != null && result.Success ? "built" : "failed",
+                    null, null, "template=" + template);
+                if (result != null && result.Success)
+                {
+                    RuntimeDiagnosticJournal.CompleteRequest(
+                        "deterministic_fallback", 1, 0, true);
+                    return new ChatResponse { Text = note + (persian ? (result.ResultSummaryFa ?? result.UserTextFa ?? "") : (result.ResultSummaryEn ?? result.UserTextEn ?? "")) };
+                }
+                if (result != null && result.WriteCancelledByUser)
+                    return new ChatResponse { Text = note +
+                        (persian ? "ساخت در تأیید لغو شد؛ چیزی ساخته نشد."
+                                 : "The build was cancelled at confirmation; nothing was built.") };
+                if (result != null && (!string.IsNullOrWhiteSpace(result.UserTextFa) ||
+                        !string.IsNullOrWhiteSpace(result.UserTextEn)))
+                    return new ChatResponse { Text = note +
+                        (persian ? result.UserTextFa : result.UserTextEn) };
+                return null;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                Logger.Error("gateway", "Deterministic template fallback failed", ex);
+                RuntimeDiagnosticJournal.ExceptionEvent("deterministic_fallback",
+                    ToolNames.BuildDatabase, "exception", null, ex);
+                return null;
+            }
         }
 
         private static ChatResponse MutationRuntimeFailure(string message, int successfulWrites = 0, int failedWrites = 0)
@@ -1365,6 +1526,15 @@ namespace OMNIX.Core.AiGateway
                 var visible = hostAdapter as IVisibleOfficeExecutionHost;
                 if (visible != null)
                     sb.AppendLine("EXECUTABLE HOST CAPABILITIES: " + visible.CapabilitySummary);
+                // Full governed access upfront: every capability ID for
+                // this host, so the model never spends rounds searching
+                // for access it already has. Args via list_office_capabilities.
+                try {
+                    var ids = new System.Collections.Generic.List<string>();
+                    foreach (var d in Context.OfficeCapabilityRegistry.ForHost(hostAdapter.Host)) ids.Add(d.Id);
+                    sb.AppendLine("ALL CAPABILITY IDS (" + ids.Count + ", execute via execute_office_capability; call list_office_capabilities only for arg details): " + string.Join(", ", ids));
+                } catch { }
+                sb.AppendLine("SKILL PACKS: afghan-business, excel-database, excel-formulas, word-document, powerpoint-deck (load_skill by domain; matching skill may already be auto-loaded below).");
             }
             var accessHost = hostAdapter as IOfficeAccessHost;
             if (accessHost != null) sb.AppendLine("MEASURED OFFICE ACCESS: " + accessHost.ReadOfficeAccess());
@@ -1390,7 +1560,7 @@ namespace OMNIX.Core.AiGateway
             sb.AppendLine("You help the user with THEIR document: answering questions, drafting text, writing Excel formulas, summarizing data, and reviewing slides.");
             sb.AppendLine("Use structured Office context first. Never claim you inspected an entire workbook/document/presentation unless the supplied context or a read tool actually contains the relevant scope.");
             sb.AppendLine("Keep previews short: describe the intended change and show sample data. Do not expose tool names, protocol, internal limits or token counts. Ask only for missing decisions that materially change the result; propose sensible defaults for a small demonstration. Count rows and cells accurately. Do not claim a change is irreversible unless the tool explicitly says so.");
-            sb.AppendLine("Formatting: answer in clean Markdown. Put Excel formulas in backticks (e.g. `=SUM(A1:A10)`). Keep answers compact — the panel is 360px wide.");
+            sb.AppendLine("Formatting: answer in clean Markdown. Put Excel formulas in backticks (e.g. `=SUM(A1:A10)`). Keep answers compact — the panel is about 560px wide by default and user-resizable.");
             sb.AppendLine();
             sb.AppendLine("AVAILABLE TOOLS (whitelist — nothing else exists):");
             sb.AppendLine("When a tool is needed, call exactly ONE of the offered native tools directly (one function per tool, typed arguments), with no user-facing prose in that provider turn. Only when no native tools are offered, return ONLY one fenced tool block instead. OMNIX hides this internal protocol and shows the user your answer after the tool result:");

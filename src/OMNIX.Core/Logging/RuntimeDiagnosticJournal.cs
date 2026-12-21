@@ -157,19 +157,28 @@ namespace OMNIX.Core.Logging
                 bool failure = hresult.HasValue || errorCode.HasValue ||
                     safeStatus == "failed" || safeStatus == "error" ||
                     safeStatus == "exception" || safeStatus == "blocked" ||
-                    safeStatus == "provider_error" || safeStatus == "provider_exception";
+                    safeStatus == "provider_error" || safeStatus == "provider_exception" ||
+                    safeStatus == "rejected" || safeStatus == "incomplete" ||
+                    safeStatus == "handler_unavailable" || safeStatus == "timeout" ||
+                    safeStatus == "plan_mismatch" || safeStatus == "cancelled";
                 string category = safeEvent != null && safeEvent.StartsWith("provider", StringComparison.Ordinal)
                     ? "provider"
                     : safeEvent != null && (safeEvent.StartsWith("tool", StringComparison.Ordinal) ||
                         safeEvent.StartsWith("executor", StringComparison.Ordinal) ||
-                        safeEvent.StartsWith("write", StringComparison.Ordinal))
+                        safeEvent.StartsWith("write", StringComparison.Ordinal) ||
+                        safeEvent.StartsWith("database", StringComparison.Ordinal) ||
+                        safeEvent.StartsWith("office_reveal", StringComparison.Ordinal) ||
+                        safeEvent.StartsWith("request_phase", StringComparison.Ordinal))
                         ? "tool" : "general";
                 BugMonitor.RecordEvent(failure ? "warning" : "info", category,
                     safeEvent, "status=" + (safeStatus ?? "") +
                     (string.IsNullOrEmpty(safeTool) ? "" : "; tool=" + safeTool) +
                     (elapsedMs.HasValue ? "; elapsedMs=" + Math.Max(0, elapsedMs.Value) : "") +
                     (errorCode.HasValue ? "; errorCode=" + errorCode.Value : "") +
-                    (hresult.HasValue ? "; hresult=0x" + hresult.Value.ToString("X8") : ""),
+                    (hresult.HasValue ? "; hresult=0x" + hresult.Value.ToString("X8") : "") +
+                    (string.IsNullOrEmpty(provider) ? "" : "; provider=" + provider) +
+                    (string.IsNullOrEmpty(model) ? "" : "; model=" + model) +
+                    (string.IsNullOrEmpty(safeDetail) ? "" : "; " + safeDetail),
                     null, host, Logger.OfficeVersion, traceId, failure);
 
                 var line = new StringBuilder();

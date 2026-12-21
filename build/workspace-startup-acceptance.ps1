@@ -237,12 +237,13 @@ class WorkspaceStartupRegression {
                 } finally { oldOperation.Dispose(); }
             }
 
-            var connectionButton=(Button)settings.FindName("TestButton");
-            var modelButton=(Button)settings.FindName("TestModelButton");
-            var verifyButton=(Button)settings.FindName("VerifyModelsButton");
-            Check(connectionButton!=null && (string)connectionButton.Content=="Test connection","Separate connection-test control missing");
-            Check(modelButton!=null && (string)modelButton.Content=="Test model","Separate model-test control missing");
-            Check(verifyButton!=null && (string)verifyButton.Content=="Verify models","Catalog verification control missing");
+            var testModelsButton=(Button)settings.FindName("TestModelsButton");
+            Check(testModelsButton!=null && (string)testModelsButton.Content=="Test model(s)","Single Test model(s) control missing");
+            Check(settings.FindName("TestButton")==null && settings.FindName("TestModelButton")==null &&
+                  settings.FindName("VerifyModelsButton")==null && settings.FindName("ProviderDocsButton")==null,
+                  "Removed Settings buttons must not exist");
+            Check(settings.FindName("LoadModelsButton")!=null && settings.FindName("GetApiKeyButton")!=null,
+                  "Detect models / Get API Key controls missing");
             Check(view.Chat.FindName("ActivityBorder")==null,"Chat live-activity panel must not exist; execution belongs in Office");
             view.UpdateLayout(); Snapshot(view,"settings-"+mode);
         }
@@ -293,7 +294,7 @@ class WorkspaceStartupRegression {
             Check(((RadioButton)view.FindName("TabSettings")).Visibility==Visibility.Collapsed,"Header still contains the settings tab row");
             Check(chat.ActionsMenu.Items.Count>=6,"Header menu is missing conversation actions");
             chat.SetBusy(true);chat.SetBusy(false);
-            Check(((FrameworkElement)chat.FindName("ExecutionBorder")).Visibility==Visibility.Collapsed,"Finished execution panel still occupies chat space");
+            Check(((FrameworkElement)chat.FindName("ComposerStatusRow")).Visibility==Visibility.Collapsed,"Finished composer status row still occupies chat space");
             view.UpdateLayout();Snapshot(view,"chat-compact-"+mode);
             // Toggle back to message cards: the next theme cycle reuses this
             // ChatView, and its first assertion is that cards are the default

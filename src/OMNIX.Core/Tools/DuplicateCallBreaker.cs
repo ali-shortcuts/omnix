@@ -10,8 +10,38 @@ namespace OMNIX.Core.Tools
         Allow,
         /// <summary>Do not execute; tell the model to change approach.</summary>
         WarnBlock,
-        /// <summary>Model repeated after the warning: end the request.</summary>
+        /// <summary>
+        /// The model repeated after the warning but no write has succeeded
+        /// yet: do not execute the repeat, do not end the request either.
+        /// Give one guided recovery turn (changed approach) instead; a
+        /// further identical repeat trips.
+        /// </summary>
+        Recover,
+        /// <summary>Model kept repeating after warning/recovery: end the request.</summary>
         Trip
+    }
+
+    /// <summary>
+    /// What actually happened to a call the breaker allowed. Only executed
+    /// calls count toward duplicate limits: a call that never started
+    /// (skill-gate / plan / Ask-mode / preview / approval block) applied
+    /// nothing, so the identical retry the rejection itself asks for must
+    /// stay legal. Counting attempts instead of outcomes was the bug
+    /// behind a real Excel request tripping with 0 writes succeeded and
+    /// 0 failed: the first attempt never ran, the legitimate identical
+    /// retry was warn-blocked, the weak model repeated it, and the
+    /// request ended having written nothing.
+    /// </summary>
+    public enum ToolCallOutcome
+    {
+        /// <summary>Ran and succeeded.</summary>
+        ExecutedSuccess,
+        /// <summary>Ran and failed (may have partially applied).</summary>
+        ExecutedFailure,
+        /// <summary>Never started: validation/skill/plan/mode/preview block.</summary>
+        NotStarted,
+        /// <summary>User cancelled at confirmation: terminal, never re-ask identically.</summary>
+        CancelledByUser
     }
 
     /// <summary>
@@ -21,42 +51,97 @@ namespace OMNIX.Core.Tools
     /// repeating the identical tool call — or worse, re-apply an identical
     /// write (duplicate sheets/rows). Proven agent frameworks pair a turn
     /// cap with repeat detection (hash name+canonical args, warn once,
-    /// then stop); this is that second half, tuned for Office writes:
-    ///  - identical write/build call right after it was executed: blocked
-    ///    on the 2nd attempt (duplicate-deliverable risk);
-    ///  - identical read/other call: blocked on the 3rd consecutive attempt;
-    ///  - alternating A-B-A-B-A-B cycle: blocked at the 6th call;
-    ///  - repeating again after a warning trips the breaker (request ends
-    ///    with applied work retained, never silently re-applied);
+    /// then stop); this is that second half, tuned for Office writes and
+    /// for outcomes, not attempts:
+    ///  - Check() never records the attempt. The gateway reports the
+    ///    outcome via NoteOutcome; only executed calls count. A
+    ///    not-started attempt (WriteNotStarted) leaves the identical
+    ///    retry legal; only the 3rd consecutive identical not-started
+    ///    attempt is warn-blocked, so a model ignoring a rejection still
+    ///    cannot loop on it forever;
+    ///  - an identical repeat of the most recent successful write is
+    ///    warn-blocked even after intervening reads/load_skill (they do
+    ///    not change the document); a different successful write or
+    ///    verified plan progress clears that protection;
+    ///  - an executed write that failed may be retried identically once
+    ///    (transient failure); a second identical failure warn-blocks
+    ///    the next identical attempt;
+    ///  - reads and load_skill are idempotent, so they are not treated
+    ///    like writes: 3 consecutive identical executed reads/loads are
+    ///    allowed, the 4th is warn-blocked. A different executed (or
+    ///    not-started) call in between resets the streak, so the normal
+    ///    load_skill -> build -> load_skill -> build sequence never trips;
+    ///  - a duplicate inside one batch (second identical Check before
+    ///    the first call's outcome is reported) is warn-blocked;
+    ///  - alternating A-B-A-B-A-B executed cycle: warn-blocked at the
+    ///    6th call;
+    ///  - repeating after a warning recovers instead of tripping while
+    ///    0 writes have succeeded (one guided changed-approach turn per
+    ///    warning, at most 2 per request): nothing was applied, so
+    ///    ending the request only punishes a weak model. Repeating the
+    ///    identical call again after recovery, or repeating after a
+    ///    warning once a write has succeeded, trips the breaker (request
+    ///    ends with applied work retained, never silently re-applied);
     ///  - verify_execution_plan is exempt: its args are always {} while
     ///    the plan state it reports changes between calls;
-    ///  - a different call in between resets the consecutive count, and
-    ///    verified plan progress resets everything (real progress is not
-    ///    a loop).
+    ///  - verified plan progress resets the loop state (real progress is
+    ///    not a loop).
     /// Pure logic, per-request instance, unit-tested without Office.
+    /// Warning/recovery/trip texts are fa/en selected (never mixed),
+    /// following the ModelCapabilityEvidence.Explain precedent for
+    /// gateway chat text; each names the concrete next step.
     /// </summary>
     public sealed class DuplicateCallBreaker
     {
-        private readonly List<string> _recent = new List<string>();
-        private string _lastFingerprint;
-        private int _consecutive;
+        // Consecutive identical executed reads/load_skill allowed before
+        // the next identical attempt is warn-blocked.
+        private const int ReadStreakLimit = 3;
+        // Consecutive identical not-started attempts allowed before the
+        // next identical attempt is warn-blocked (the rejection's own
+        // "retry once" stays legal, ignoring it forever does not).
+        private const int NotStartedStreakLimit = 2;
+        // Consecutive identical executed write failures allowed (first
+        // attempt + one identical retry) before warn-blocking.
+        private const int WriteFailureStreakLimit = 2;
+        // Guided recoveries per request while 0 writes have succeeded.
+        private const int MaxRecoveries = 2;
+
+        private readonly List<string> _recentExecuted = new List<string>();
+        private readonly HashSet<string> _pending = new HashSet<string>();
+        private string _lastExecutedFingerprint;
+        private int _consecutiveExecuted;
+        private string _lastSuccessfulWriteFingerprint;
+        private string _notStartedFingerprint;
+        private int _consecutiveNotStarted;
+        private string _cancelledFingerprint;
         private bool _warned;
         private string _warnedFingerprint;
         private string _warnedAlternate; // second half of a warned A-B cycle
+        private bool _recoveredWarning; // recovery already spent on this warning
+        private int _successfulWrites;
         private int _lastProgress;
 
         public int Trips { get; private set; }
+        public int Recoveries { get; private set; }
 
         public void Reset()
         {
-            _recent.Clear();
-            _lastFingerprint = null;
-            _consecutive = 0;
+            _recentExecuted.Clear();
+            _pending.Clear();
+            _lastExecutedFingerprint = null;
+            _consecutiveExecuted = 0;
+            _lastSuccessfulWriteFingerprint = null;
+            _notStartedFingerprint = null;
+            _consecutiveNotStarted = 0;
+            _cancelledFingerprint = null;
             _warned = false;
             _warnedFingerprint = null;
             _warnedAlternate = null;
+            _recoveredWarning = false;
+            _successfulWrites = 0;
             _lastProgress = 0;
             Trips = 0;
+            Recoveries = 0;
         }
 
         /// <summary>Canonical fingerprint: tool name + key-sorted args JSON.</summary>
@@ -88,9 +173,12 @@ namespace OMNIX.Core.Tools
         }
 
         /// <summary>
-        /// Call before executing a tool call. verifiedProgress is the
-        /// execution plan's verified-step count (0 when no plan): growth
-        /// since the last call resets the breaker.
+        /// Call before executing a tool call. Records nothing except a
+        /// pending reservation (so a duplicate inside the same batch is
+        /// caught); the gateway must report the outcome via NoteOutcome.
+        /// verifiedProgress is the execution plan's verified-step count
+        /// (0 when no plan): growth since the last call resets the loop
+        /// state.
         /// </summary>
         public DuplicateCallDecision Check(string toolName, string argumentsJson,
             bool isWrite, int verifiedProgress = 0)
@@ -98,12 +186,17 @@ namespace OMNIX.Core.Tools
             if (verifiedProgress > _lastProgress)
             {
                 _lastProgress = verifiedProgress;
-                _recent.Clear();
-                _lastFingerprint = null;
-                _consecutive = 0;
+                _recentExecuted.Clear();
+                _lastExecutedFingerprint = null;
+                _consecutiveExecuted = 0;
+                _lastSuccessfulWriteFingerprint = null;
+                _notStartedFingerprint = null;
+                _consecutiveNotStarted = 0;
+                _cancelledFingerprint = null;
                 _warned = false;
                 _warnedFingerprint = null;
                 _warnedAlternate = null;
+                _recoveredWarning = false;
             }
             string name = (toolName ?? "").Trim().ToLowerInvariant();
             if (name == ToolNames.VerifyExecutionPlan) return DuplicateCallDecision.Allow;
@@ -112,72 +205,233 @@ namespace OMNIX.Core.Tools
             if (_warned && (fingerprint == _warnedFingerprint ||
                             fingerprint == _warnedAlternate))
             {
+                // Nothing has been written yet: a guided recovery turn
+                // can still save the request, so do not hard-trip a weak
+                // model for repeating itself before any write landed.
+                // The warning stays armed, so one more identical repeat
+                // (or a repeat after a write succeeds) trips.
+                if (_successfulWrites == 0 && !_recoveredWarning &&
+                    Recoveries < MaxRecoveries)
+                {
+                    Recoveries++;
+                    _recoveredWarning = true;
+                    return DuplicateCallDecision.Recover;
+                }
                 Trips++;
                 return DuplicateCallDecision.Trip;
             }
 
-            _consecutive = fingerprint == _lastFingerprint ? _consecutive + 1 : 1;
-            _lastFingerprint = fingerprint;
-            _recent.Add(fingerprint);
-            if (_recent.Count > 6) _recent.RemoveAt(0);
+            // Duplicate inside one batch: the identical call was already
+            // allowed and its outcome has not been reported yet.
+            if (_pending.Contains(fingerprint))
+                return Warn(fingerprint, null);
 
-            int limit = isWrite || name == ToolNames.LoadSkill ? 2 : 3;
-            bool cycle = _recent.Count == 6 &&
-                         _recent[0] == _recent[2] && _recent[2] == _recent[4] &&
-                         _recent[1] == _recent[3] && _recent[3] == _recent[5] &&
-                         _recent[0] != _recent[1];
-            if (_consecutive >= limit || cycle)
+            if (isWrite && fingerprint == _lastSuccessfulWriteFingerprint)
+                return Warn(fingerprint, null);
+            if (isWrite && fingerprint == _cancelledFingerprint)
+                return Warn(fingerprint, null);
+            if (fingerprint == _lastExecutedFingerprint)
             {
-                _warned = true;
-                _warnedFingerprint = fingerprint;
-                _warnedAlternate = cycle
-                    ? _recent.First(f => f != fingerprint) : null;
-                // The blocked attempt must not count as executed: the next
-                // identical call trips, a different call clears the warning
-                // via NoteDifferentCall below (gateway repair turn).
-                return DuplicateCallDecision.WarnBlock;
+                int limit = isWrite ? WriteFailureStreakLimit : ReadStreakLimit;
+                // A successful write is handled above; reaching here with
+                // a write means the identical executed streak failed, so
+                // the one identical retry is already spent.
+                if (_consecutiveExecuted >= limit)
+                    return Warn(fingerprint, null);
             }
+            if (fingerprint == _notStartedFingerprint &&
+                _consecutiveNotStarted >= NotStartedStreakLimit)
+                return Warn(fingerprint, null);
+
+            // Alternating executed cycle A-B-A-B-A + candidate B.
+            int n = _recentExecuted.Count;
+            if (n >= 5)
+            {
+                string a = _recentExecuted[n - 5];
+                string b = _recentExecuted[n - 4];
+                if (a != b && fingerprint == b &&
+                    _recentExecuted[n - 3] == a &&
+                    _recentExecuted[n - 2] == b &&
+                    _recentExecuted[n - 1] == a)
+                    return Warn(fingerprint, a);
+            }
+
+            _pending.Add(fingerprint);
             return DuplicateCallDecision.Allow;
         }
 
-        /// <summary>
-        /// Gateway calls this when the model, after a warning, issues a
-        /// different call: the warning clears so one later legitimate
-        /// repeat is warned again instead of tripping instantly.
-        /// </summary>
-        public void NoteExecuted(string toolName, string argumentsJson)
+        private DuplicateCallDecision Warn(string fingerprint, string alternate)
         {
-            if (!_warned) return;
+            _warned = true;
+            _warnedFingerprint = fingerprint;
+            _warnedAlternate = alternate;
+            _recoveredWarning = false;
+            // The blocked attempt is not pending and not executed: a
+            // different call clears the warning via NoteOutcome, an
+            // identical repeat recovers (0 writes) or trips.
+            return DuplicateCallDecision.WarnBlock;
+        }
+
+        /// <summary>
+        /// Gateway reports what actually happened to an allowed call.
+        /// Only executed outcomes count toward duplicate limits; a
+        /// not-started outcome keeps the identical retry legal (bounded
+        /// by NotStartedStreakLimit). A different call's outcome clears
+        /// an armed warning: the model changed approach as instructed.
+        /// </summary>
+        public void NoteOutcome(string toolName, string argumentsJson,
+            bool isWrite, ToolCallOutcome outcome)
+        {
+            string name = (toolName ?? "").Trim().ToLowerInvariant();
+            if (name == ToolNames.VerifyExecutionPlan) return;
             string fingerprint = Fingerprint(toolName, argumentsJson);
-            if (fingerprint != _warnedFingerprint && fingerprint != _warnedAlternate)
+            _pending.Remove(fingerprint);
+
+            if (_warned && fingerprint != _warnedFingerprint &&
+                fingerprint != _warnedAlternate)
             {
                 _warned = false;
                 _warnedFingerprint = null;
                 _warnedAlternate = null;
-                _consecutive = 0;
-                _lastFingerprint = null;
-                _recent.Clear();
+                _recoveredWarning = false;
+            }
+
+            switch (outcome)
+            {
+                case ToolCallOutcome.NotStarted:
+                    if (fingerprint == _notStartedFingerprint)
+                        _consecutiveNotStarted++;
+                    else
+                    {
+                        _notStartedFingerprint = fingerprint;
+                        _consecutiveNotStarted = 1;
+                        // An intervening blocked attempt breaks a read /
+                        // load_skill streak (load_skill -> build blocked
+                        // -> load_skill is progress, not a loop), but it
+                        // never clears successful-write protection.
+                        _lastExecutedFingerprint = null;
+                        _consecutiveExecuted = 0;
+                    }
+                    return;
+                case ToolCallOutcome.CancelledByUser:
+                    _cancelledFingerprint = fingerprint;
+                    _notStartedFingerprint = null;
+                    _consecutiveNotStarted = 0;
+                    return;
+                default:
+                    bool success = outcome == ToolCallOutcome.ExecutedSuccess;
+                    // Any executed call ends a not-started streak: the
+                    // model followed the rejection or moved on.
+                    _notStartedFingerprint = null;
+                    _consecutiveNotStarted = 0;
+                    _consecutiveExecuted = fingerprint == _lastExecutedFingerprint
+                        ? _consecutiveExecuted + 1 : 1;
+                    _lastExecutedFingerprint = fingerprint;
+                    _recentExecuted.Add(fingerprint);
+                    if (_recentExecuted.Count > 12) _recentExecuted.RemoveAt(0);
+                    if (isWrite && success)
+                    {
+                        _successfulWrites++;
+                        _lastSuccessfulWriteFingerprint = fingerprint;
+                    }
+                    return;
             }
         }
 
-        public static string WarningText(string toolName)
+        /// <summary>
+        /// Legacy shorthand: the call executed successfully. Prefer
+        /// NoteOutcome, which distinguishes failure / not-started /
+        /// user-cancelled so only executed calls count.
+        /// </summary>
+        public void NoteExecuted(string toolName, string argumentsJson)
         {
-            return "OMNIX DUPLICATE-CALL CIRCUIT BREAKER: you just repeated the " +
-                   "identical " + toolName + " call with identical arguments. " +
-                   "It was NOT executed again (re-applying it would duplicate " +
-                   "work). Use the previous tool result, change the arguments, " +
-                   "call a different tool, or give the final answer. Repeating " +
-                   "the identical call again ends this request.";
+            NoteOutcome(toolName, argumentsJson,
+                ToolNames.IsWriteTool(ToolNames.Normalize(toolName)),
+                ToolCallOutcome.ExecutedSuccess);
         }
 
-        public static string TripText(string toolName, int successfulWrites, int failedWrites)
+        /// <summary>
+        /// The allowed call never started (validation / skill-gate /
+        /// plan / Ask-mode / preview / approval block): it must not
+        /// count as executed, so the identical retry stays legal.
+        /// </summary>
+        public void NoteNotExecuted(string toolName, string argumentsJson)
         {
+            NoteOutcome(toolName, argumentsJson,
+                ToolNames.IsWriteTool(ToolNames.Normalize(toolName)),
+                ToolCallOutcome.NotStarted);
+        }
+
+        public static string WarningText(string toolName, bool persian = false)
+        {
+            if (persian)
+                return "هشدار OMNIX: فراخوانی یکسان " + toolName +
+                       " با آرگومان‌های یکسان دوباره اجرا نشد، " +
+                       "چون اجرای دوباره کار تکراری می‌سازد یا حلقه ایجاد می‌کند. " +
+                       "گام بعدی: دقیقاً یکی از این‌ها را همین حالا انجام بده: " +
+                       "(۱) از نتیجهٔ قبلی استفاده کن و با ابزار متفاوت یا آرگومان‌های تغییرکرده ادامه بده؛ " +
+                       "(۲) اگر تلاش قبلی اصلاً اجرا نشده بود، اول دستور ردشدن آن را انجام بده " +
+                       "(مثلاً load_skill یا ثبت پلان اجرا) و بعد یک بار دوباره تلاش کن؛ " +
+                       "(۳) پاسخ نهایی را بده. تکرار دوبارهٔ همین فراخوانی یکسان درخواست را متوقف می‌کند.";
+            return "OMNIX DUPLICATE-CALL WARNING: the identical " + toolName +
+                   " call with identical arguments was NOT executed again " +
+                   "(re-applying it would duplicate work or loop). " +
+                   "Next step: do exactly one of these now: " +
+                   "(1) use the previous tool result and continue with a different tool or changed arguments; " +
+                   "(2) if the previous attempt never ran, follow its rejection instruction first " +
+                   "(for example load_skill or submit the execution plan), then retry once; " +
+                   "(3) give the final answer. Repeating the identical call again stops this request.";
+        }
+
+        public static string RecoveryText(string toolName, bool persian = false)
+        {
+            if (persian)
+                return "بازیابی OMNIX: فراخوانی یکسان " + toolName +
+                       " بعد از هشدار هم تکرار شد و اجرا نشد، " +
+                       "اما چون هنوز هیچ نوشتن موفقی انجام نشده است درخواست پایان نمی‌یابد. " +
+                       "گام بعدی: روش را تغییر بده — اول سند را دوباره بخوان (read_document_map یا read_selection)، " +
+                       "یا مهارت دامنه را با load_skill بارگذاری کن، یا پلان اجرا را ثبت/اصلاح کن، " +
+                       "و بعد یک فراخوانی متفاوت یا با آرگومان‌های تغییرکرده انجام بده. " +
+                       "همین " + toolName + " یکسان را دوباره تکرار نکن؛ تکرار بعدی درخواست را متوقف می‌کند. " +
+                       "اگر نمی‌توانی ادامه بدهی، مانع را در پاسخ نهایی روشن بگو.";
+            return "OMNIX RECOVERY: the identical " + toolName +
+                   " call was repeated after the warning and was NOT executed, " +
+                   "but the request is not ended because no write has succeeded yet. " +
+                   "Next step: change approach — re-read the document (read_document_map or read_selection), " +
+                   "or load the domain skill with load_skill, or submit/fix the execution plan, " +
+                   "then make a different call or one with changed arguments. " +
+                   "Do not repeat the identical " + toolName +
+                   " call; the next identical repeat stops this request. " +
+                   "If you cannot proceed, state the blocker in your final answer.";
+        }
+
+        public static string TripText(string toolName, int successfulWrites,
+            int failedWrites, bool persian = false)
+        {
+            if (persian)
+                return "OMNIX این درخواست را متوقف کرد: مدل بعد از هشدار/بازیابی، فراخوانی یکسان " +
+                       toolName + " را تکرار کرد، پس برای جلوگیری از حلقه یا کار تکراری متوقف شد. " +
+                       PersianDigits(successfulWrites) + " نوشتن موفق و " +
+                       PersianDigits(failedWrites) + " نوشتن ناموفق پیش از توقف ثبت شد؛ " +
+                       "تغییرات اعمال‌شده در سند باقی می‌مانند. گام بعدی: سند را بررسی کنید، " +
+                       "بعد درخواست را با توضیح روشن‌تر دوباره بفرستید یا مدل/پرووایدر دیگری را امتحان کنید.";
             return "OMNIX stopped this request: the model repeated the identical " +
-                   toolName + " call after a duplicate-call warning, so the " +
-                   "circuit breaker tripped instead of looping or duplicating " +
-                   "work. " + successfulWrites + " write(s) succeeded and " +
+                   toolName + " call after a duplicate-call warning/recovery, so it " +
+                   "stopped instead of looping or duplicating work. " +
+                   successfulWrites + " write(s) succeeded and " +
                    failedWrites + " failed before the stop; applied changes " +
-                   "remain in the document — inspect them before retrying.";
+                   "remain in the document. Next step: inspect the document, " +
+                   "then resend the request with clearer instructions or try another model/provider.";
+        }
+
+        private static string PersianDigits(int value)
+        {
+            string text = value.ToString();
+            var chars = text.ToCharArray();
+            for (int i = 0; i < chars.Length; i++)
+                if (chars[i] >= '0' && chars[i] <= '9')
+                    chars[i] = (char)('\u06f0' + (chars[i] - '0'));
+            return new string(chars);
         }
     }
 }

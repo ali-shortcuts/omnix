@@ -35,7 +35,33 @@ namespace OMNIX.Core.Tools
         // Metadata only: never publish document values, credentials or full tool arguments.
         public Action<string, string> OperationProgress { get; set; }
 
-        public void ReportRequestPhase(string phase) { NotifyOperation(new ToolCall { Name = "request" }, phase); }
+        /// <summary>Resolved provider display name + model (metadata only),
+        /// reported per round after failover resolution so the composer
+        /// waiting row names who is actually being waited on.</summary>
+        public Action<string, string> ProviderProgress { get; set; }
+
+        public Agent.RequestPhaseTracker PhaseTracker { get; private set; } = new Agent.RequestPhaseTracker();
+        public void ReportProvider(string providerName, string model)
+        {
+            PhaseTracker.SetProvider(providerName, model);
+            try { ProviderProgress?.Invoke(providerName, model); }
+            catch (Exception ex) { Logger.Error("ui", "Provider progress display failed", ex); }
+        }
+
+        public void ReportRequestPhase(string phase, string detail = null)
+        {
+            string diagnostic = PhaseTracker.Transition(phase, detail);
+            RuntimeDiagnosticJournal.Event("request_phase", null,
+                PhaseTracker.Phase, null, null, diagnostic);
+            try { OperationProgress?.Invoke(detail ?? "", PhaseTracker.Phase); } catch { }
+        }
+        public void ReportPhaseHeartbeat()
+        {
+            if (!PhaseTracker.HeartbeatDue()) return;
+            RuntimeDiagnosticJournal.Event("request_phase", null, "heartbeat",
+                PhaseTracker.PhaseElapsedMs, null, PhaseTracker.Diagnostic());
+            try { OperationProgress?.Invoke(PhaseTracker.Detail, PhaseTracker.Phase); } catch { }
+        }
 
         private void NotifyOperation(ToolCall call, string phase)
         {
@@ -79,12 +105,11 @@ namespace OMNIX.Core.Tools
                 // ~15 ms of Windows timer granularity per stage). Yield once so
                 // the selection reveal can paint and Stop can run.
                 ct.ThrowIfCancellationRequested();
-                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
-                if (dispatcher != null && dispatcher.CheckAccess())
-                    await System.Windows.Threading.Dispatcher.Yield(
-                        System.Windows.Threading.DispatcherPriority.Render);
-                else
-                    await Task.Yield();
+                // Never the current-dispatcher shortcut: on a threadpool thread
+                // it creates an orphan dispatcher nobody pumps, hanging the
+                // build silently. Task.Yield resumes on the captured
+                // Office UI synchronization context.
+                await Task.Yield();
             }
             else
             {
@@ -754,10 +779,20 @@ namespace OMNIX.Core.Tools
                     return ToolResult.Ok(Agent.OfficePlaybooks.Template(templateArgs, adapter.Host));
                 case ToolNames.SubmitExecutionPlan:
                     var targets=adapter as Agent.IPlanTargetInspectionHost;
-                    return ToolResult.Ok(Execution.Submit(call.ArgumentsJson, adapter.Host,
-                        targets==null?(Func<string,bool>)null:targets.CreationTargetExists));
+                    try
+                    {
+                        return ToolResult.Ok(Execution.Submit(call.ArgumentsJson, adapter.Host,
+                            targets==null?(Func<string,bool>)null:targets.CreationTargetExists));
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
+                    {
+                        // Plan validation/inspection failure: nothing was
+                        // executed; must not consume breaker executed streaks.
+                        return NotStarted("PLAN ERROR: " + ex.Message);
+                    }
                 case ToolNames.VerifyExecutionPlan:
-                    var verifier = adapter as Agent.IPlanVerificationHost;
+            var verifier = adapter as Agent.IPlanVerificationHost;
                     if (verifier == null) return ToolResult.Fail("Native plan verification is unavailable.");
                     NotifyOperation(call, "verify");
                     return ToolResult.Ok(Execution.VerifyAll(verifier));
@@ -943,14 +978,43 @@ namespace OMNIX.Core.Tools
                     if (derived.Citations.Count > 0) preview.Citations = derived.Citations;
                     if (string.IsNullOrEmpty(preview.TargetLabel)) preview.TargetLabel = derived.Label;
                 }
+                if (preview != null)
+                {
+                    preview.Safety = AgentModePolicy.IsHighRisk(call.Name, call.ArgumentsJson)
+                        ? WriteSafety.DestructiveExisting : WriteSafety.Routine;
+                    if (string.IsNullOrEmpty(preview.SummaryEn))
+                    {
+                        string summary = !string.IsNullOrEmpty(preview.TargetLabel)
+                            ? preview.TargetLabel : (preview.Title ?? call.Name);
+                        preview.SummaryEn = summary;
+                        preview.SummaryFa = summary;
+                    }
+                    if (string.IsNullOrEmpty(preview.DetailsEn))
+                    {
+                        preview.DetailsEn = "Before: " + (preview.Before ?? "") +
+                            "\nAfter — exact changes:\n" + (preview.After ?? "");
+                        preview.DetailsFa = "قبل: " + (preview.Before ?? "") +
+                            "\nبعد — تغییرات دقیق:\n" + (preview.After ?? "");
+                    }
+                }
                 RuntimeDiagnosticJournal.Event("write_preview_end", call.Name, "success",
                     RuntimeDiagnosticJournal.ElapsedMs(previewTimer), null, null);
             }
-            catch (OmnixException ex)
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
             {
+                // Any preview failure (invalid args, existing sheet,
+                // read-only/protected workbook, unsupported capability)
+                // happens before apply: not-started, never an executed
+                // failure feeding the duplicate breaker.
+                var omnix = ex as OmnixException;
                 RuntimeDiagnosticJournal.Event("write_preview_end", call.Name, "error",
-                    RuntimeDiagnosticJournal.ElapsedMs(previewTimer), ex.Code, null);
-                return NotStarted("PREVIEW ERROR [" + ex.Code + "]: " + ex.Message);
+                    RuntimeDiagnosticJournal.ElapsedMs(previewTimer),
+                    omnix != null ? omnix.Code : null,
+                    "type=" + ex.GetType().Name);
+                return NotStarted("PREVIEW ERROR" +
+                    (omnix != null ? " [" + omnix.Code + "]" : "") +
+                    ": " + ex.Message + " Nothing was applied.");
             }
 
             // The active Office document may have changed while PrepareWrite inspected it.
@@ -984,7 +1048,9 @@ namespace OMNIX.Core.Tools
                     RuntimeDiagnosticJournal.ElapsedMs(confirmationTimer), null,
                     "type=" + ex.GetType().Name);
                 Logger.Error("ui", "Write confirmation handler failed", ex);
-                confirmed = false;
+                return NotStarted("CONFIRMATION UNAVAILABLE: the confirmation UI failed (" +
+                    ex.GetType().Name + "); the user did not cancel and nothing was applied. " +
+                    "Tell the user to retry; do not claim they cancelled.");
             }
 
             // Confirmation can be modal and long-lived. Re-check cancellation/scope immediately
@@ -1212,16 +1278,24 @@ namespace OMNIX.Core.Tools
             catch (ArgumentException ex) { return SpecFailure("SPEC ERRORS:\n- " + ex.Message); }
 
             var inspector = adapter as Agent.IPlanTargetInspectionHost;
+            // Collision preflight only: the compiled plan is registered
+            // AFTER user approval, so a cancelled preview never leaves an
+            // active/checkpointed plan stages could auto-apply from.
             try
             {
-                Execution.SubmitCompiled(plan.ToPlanSteps(), adapter.Host,
-                    inspector == null ? (Func<string, bool>)null : inspector.CreationTargetExists);
+                if (inspector != null)
+                    foreach (string sheet in plan.Sheets)
+                        if (inspector.CreationTargetExists(sheet))
+                            return SpecFailure("Creation destination already exists: " + sheet +
+                                ". Existing data was not overwritten. Call build_database again with a different title or sheetSuffix.");
             }
-            catch (ArgumentException ex)
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
             {
-                return SpecFailure(ex.Message);
+                return NotStarted("PREVIEW ERROR: " + ex.Message + " Nothing was applied.");
             }
 
+            var diff = BuildPreviewDiff.Build(spec, plan);
             var preview = new WritePreview
             {
                 ToolName = ToolNames.BuildDatabase,
@@ -1231,7 +1305,20 @@ namespace OMNIX.Core.Tools
                     : "Existing worksheets remain unchanged.",
                 After = DatabaseCompiler.PreviewText(spec, plan) + LearningPreviewNote(spec, template),
                 ArgumentsJson = call.ArgumentsJson,
-                Diff = BuildPreviewDiff.Build(spec, plan)
+                Diff = diff,
+                // Deterministic compiler creates NEW sheets only and never
+                // touches existing data: safe inline composer confirmation.
+                Safety = WriteSafety.SafeNewSheets,
+                TargetLabel = string.Join(", ", plan.Sheets),
+                JournalSnapshot = new JournalSnapshot
+                {
+                    Kind = JournalRevertKind.ExcelNewSheets,
+                    Sheets = plan.Sheets.ToList()
+                },
+                SummaryFa = diff.SummaryText(true),
+                SummaryEn = diff.SummaryText(false),
+                DetailsFa = diff.ToText(true),
+                DetailsEn = diff.ToText(false)
             };
 
             EnsureRequestScope(ct);
@@ -1239,17 +1326,47 @@ namespace OMNIX.Core.Tools
             if (WriteConfirmation == null)
                 return NotStarted("Write confirmation dialog is unavailable; database was NOT built.");
             bool confirmed;
+            RuntimeDiagnosticJournal.Event("write_confirmation", ToolNames.BuildDatabase,
+                "shown", null, null, "stages=" + plan.Stages.Count);
             try { confirmed = await WriteConfirmation(preview).ConfigureAwait(true); }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
+                RuntimeDiagnosticJournal.Event("write_confirmation", ToolNames.BuildDatabase,
+                    "exception", null, null, "type=" + ex.GetType().Name);
                 Logger.Error("ui", "Database confirmation handler failed", ex);
-                confirmed = false;
+                return NotStarted("CONFIRMATION UNAVAILABLE: the confirmation UI failed (" +
+                    ex.GetType().Name + "); the user did not cancel and nothing was built. " +
+                    "Tell the user to retry; do not claim they cancelled.");
             }
-            EnsureRequestScope(ct);
+            RuntimeDiagnosticJournal.Event("write_confirmation", ToolNames.BuildDatabase,
+                confirmed ? "approved" : "cancelled", null, null, null);
             if (!confirmed)
                 return CancelledByUser("The user reviewed the database preview and CANCELLED. Do not retry without asking why.");
+            // Apply must visibly start stages at once (composer + Excel
+            // reveal) or fail precisely — never silent disappearance.
+            RuntimeDiagnosticJournal.Event("database_apply", ToolNames.BuildDatabase,
+                "confirmed_starting_stages", null, null,
+                "stages=" + plan.Stages.Count);
+            try { OperationProgress?.Invoke(
+                "0/" + plan.Stages.Count + " · " + spec.Title, "apply"); } catch { }
+            EnsureRequestScope(ct);
+            try
+            {
+                Execution.SubmitCompiled(plan.ToPlanSteps(), adapter.Host,
+                    inspector == null ? (Func<string, bool>)null : inspector.CreationTargetExists);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                RuntimeDiagnosticJournal.Event("database_apply", ToolNames.BuildDatabase,
+                    "plan_submit_failed_visible", null, null,
+                    "type=" + ex.GetType().Name);
+                return NotStarted("BUILD NOT STARTED: " + ex.Message +
+                    " Nothing was built; fix the cause and retry.");
+            }
 
+            ReportRequestPhase("plan_compile", "stages=" + plan.Stages.Count + ";template=" + (template ?? "custom"));
             var verifier = adapter as Agent.IPlanVerificationHost;
             // Staged loop lives in the pure StageRunner so COM failure,
             // verification failure and Stop at every stage type are
@@ -1265,26 +1382,57 @@ namespace OMNIX.Core.Tools
                         Name = stage.Tool,
                         ArgumentsJson = stage.Args.ToString(Newtonsoft.Json.Formatting.None)
                     };
-                    return Execution.BeforeWrite(currentStageCall);
+                    string rejection = Execution.BeforeWrite(currentStageCall);
+                    if (rejection != null)
+                        RuntimeDiagnosticJournal.Event("database_stage",
+                            stage.Tool, "rejected", null, null,
+                            "stage=" + (plan.Stages.IndexOf(stage) + 1) + "/" +
+                            plan.Stages.Count + ";id=" + stage.Id + ";" +
+                            (Execution.LastPlanRejectionDetail ??
+                             "reason=unknown"));
+                    return rejection;
                 },
                 OnPhase = (stage, phase) =>
                 {
+                    int index = plan.Stages.IndexOf(stage) + 1;
+                    string label = index + "/" + plan.Stages.Count + " · " +
+                                   stage.Description + StageTarget(stage, currentStageCall) +
+                                   " · tool=" + stage.Tool + " · ribbon=" + RibbonForTool(stage.Tool) +
+                                   " · action=" + phase;
+                    RuntimeDiagnosticJournal.Event("database_stage", stage.Tool,
+                        phase, null, null,
+                        "stage=" + index + "/" + plan.Stages.Count +
+                        ";id=" + stage.Id + ";ribbon=" + RibbonForTool(stage.Tool) +
+                        ";targetHash=" + TargetHash(stage));
                     if (phase == "apply")
                     {
                         _lastBuiltStageCall = currentStageCall;
-                        try { OperationProgress?.Invoke(stage.Description + StageTarget(currentStageCall), "apply"); } catch { }
-                        Reveal(adapter, currentStageCall, OfficeExecutionStage.Apply);
+                        try { OperationProgress?.Invoke(label, "stage_execution"); } catch { }
+                        Reveal(adapter, RevealCall(stage, currentStageCall),
+                            OfficeExecutionStage.Apply);
                     }
                     else if (phase == "verify")
                     {
-                        Reveal(adapter, currentStageCall, OfficeExecutionStage.Verify);
+                        try { OperationProgress?.Invoke(label, "stage_verify"); } catch { }
+                        Reveal(adapter, RevealCall(stage, currentStageCall),
+                            OfficeExecutionStage.Verify);
                     }
                     else if (phase == "repair")
                     {
-                        try { OperationProgress?.Invoke(stage.Description + StageTarget(currentStageCall), "verify"); } catch { }
+                        try { OperationProgress?.Invoke(label, "stage_verify"); } catch { }
+                        Reveal(adapter, RevealCall(stage, currentStageCall),
+                            OfficeExecutionStage.Apply);
                     }
                 },
                 Pace = () => PaceAsync(adapter, ct),
+                PaceVerify = async () =>
+                {
+                    bool teaching = false;
+                    try { teaching = Settings.SettingsManager.Instance.Settings.ExecutionTeachingMode; }
+                    catch { }
+                    if (teaching) await PaceAsync(adapter, ct).ConfigureAwait(true);
+                    else await Task.Yield();
+                },
                 MarkApplying = () => Execution.MarkApplying(),
                 Apply = stage => adapter.ApplyWrite(stage.Tool, currentStageCall.ArgumentsJson),
                 Verify = verifier == null
@@ -1336,6 +1484,11 @@ namespace OMNIX.Core.Tools
                 DatabaseCitations.ReportText(citations, spec.IsPersian) +
                 "\nQuote these exact citations in your reply so the user can find each table, total and formula.";
             var result = ToolResult.Ok(done, spec.IsPersian ? "دیتابیس ساخته و بررسی شد" : "Database built and verified");
+            result.ResultSummaryFa = diff.ResultText(true, completed, plan.Stages.Count);
+            result.ResultSummaryEn = diff.ResultText(false, completed, plan.Stages.Count);
+            RuntimeDiagnosticJournal.Event("database_apply", ToolNames.BuildDatabase,
+                "completed_verified", null, null,
+                "stages=" + completed + "/" + plan.Stages.Count);
             result.Citations = citations;
             result.JournalEntry = JournalApplied(adapter, ToolNames.BuildDatabase,
                 call.ArgumentsJson, preview, citations,
@@ -1421,6 +1574,9 @@ namespace OMNIX.Core.Tools
             // Cite only sheets whose create stage completed — never claim a
             // location that does not exist yet.
             var citations = DatabaseCitations.Build(spec, plan, completed);
+            RuntimeDiagnosticJournal.Event("database_apply", ToolNames.BuildDatabase,
+                "incomplete_visible", null, null,
+                "stages=" + completed + "/" + plan.Stages.Count);
             var result = ToolResult.Fail("DATABASE BUILD INCOMPLETE: " + completed + "/" + plan.Stages.Count +
                 " stages verified before stopping. " + failure +
                 " Sheets already created remain in the workbook; inspect them and repair the existing sheets, do not rebuild duplicates. " +
@@ -1428,8 +1584,21 @@ namespace OMNIX.Core.Tools
                 (citations.Count > 0
                     ? "\nAlready created (exact citations):\n" +
                       DatabaseCitations.ReportText(citations, spec.IsPersian)
-                    : ""));
+                    : "") +
+                " Tell the user only that the build stopped partway; do not quote stage ids or Plan status.");
             result.Citations = citations;
+            bool createdAny = citations.Any(c =>
+                !string.IsNullOrEmpty(c.Sheet));
+            result.UserTextEn = createdAny
+                ? "The database build stopped partway: " + completed + " of " +
+                  plan.Stages.Count + " steps done. The sheets already created are still in the file — check them or use Reject to remove them, then try again."
+                : "The database build didn't finish and nothing was created. Try again or choose another model.";
+            result.UserTextFa = createdAny
+                ? "ساخت دیتابیس نیمه‌کاره ماند: " + completed + " از " +
+                  plan.Stages.Count + " مرحله انجام شد. شیت‌های ساخته‌شده در فایل باقی مانده‌اند؛ آن‌ها را بررسی کنید یا با «رد کردن» برگردانید، بعد دوباره تلاش کنید."
+                : "ساخت دیتابیس کامل نشد و چیزی ساخته نشد. دوباره تلاش کنید یا مدل دیگری را انتخاب کنید.";
+            result.ResultSummaryEn = result.UserTextEn;
+            result.ResultSummaryFa = result.UserTextFa;
             // Partial builds are journalled too: Reject deletes exactly the
             // sheets that were created, nothing else.
             var createdSheets = citations.Select(c => c.Sheet)
@@ -1518,6 +1687,47 @@ namespace OMNIX.Core.Tools
             return target.Length > 0 ? " · " + target : "";
         }
 
+        private static string StageTarget(CompiledStage stage, ToolCall stageCall)
+        {
+            if (stage != null && !string.IsNullOrEmpty(stage.RevealSheet))
+            {
+                string target = VisualLoop.TargetLabel(
+                    stage.RevealSheet, stage.RevealAddress ?? "", "");
+                if (target.Length > 0) return " · " + target;
+            }
+            return StageTarget(stageCall);
+        }
+
+        // Reveal uses the compiled stage's exact sheet/range even when the
+        // stage tool args nest them (capability args) or omit them.
+        private static ToolCall RevealCall(CompiledStage stage, ToolCall stageCall)
+        {
+            if (stage == null || string.IsNullOrEmpty(stage.RevealSheet))
+                return stageCall;
+            var args = new JObject
+            {
+                ["sheet"] = stage.RevealSheet,
+                ["address"] = stage.RevealAddress ?? "A1"
+            };
+            // Preserve the stage's real tool so ribbon mapping is exact
+            // (formula->Formulas, validation->Data, freeze->View), never
+            // rewritten to highlight_range/Home.
+            if (stageCall != null && !string.IsNullOrEmpty(stageCall.ArgumentsJson))
+            {
+                try
+                {
+                    var merged = Newtonsoft.Json.Linq.JObject.Parse(stageCall.ArgumentsJson);
+                    merged["sheet"] = stage.RevealSheet;
+                    merged["address"] = stage.RevealAddress ?? "A1";
+                    return new ToolCall { Name = stage.Tool,
+                        ArgumentsJson = merged.ToString(Newtonsoft.Json.Formatting.None) };
+                }
+                catch { }
+            }
+            return new ToolCall { Name = stage.Tool,
+                ArgumentsJson = args.ToString(Newtonsoft.Json.Formatting.None) };
+        }
+
         private static List<string> ArgumentKeys(string argumentsJson)
         {
             var keys = new List<string>();
@@ -1549,6 +1759,30 @@ namespace OMNIX.Core.Tools
             catch { return ""; }
         }
 
+        public static string RibbonForTool(string tool)
+        {
+            string t = (tool ?? "").ToLowerInvariant();
+            if (t.Contains("chart") || t.Contains("picture") || t.Contains("shape") || t.Contains("table")) return "Insert";
+            if (t.Contains("formula") || t.Contains("function")) return "Formulas";
+            if (t.Contains("sort") || t.Contains("filter") || t.Contains("validation") || t.Contains("pivot")) return "Data";
+            if (t.Contains("print") || t.Contains("page") || t.Contains("margin")) return "Page Layout";
+            if (t.Contains("review") || t.Contains("comment") || t.Contains("track")) return "Review";
+            if (t.Contains("slide") || t.Contains("transition") || t.Contains("animation")) return "Transitions/Animations";
+            if (t.Contains("database") || t.Contains("sheet")) return "Home/Insert";
+            return "Home";
+        }
+        private static string TargetHash(CompiledStage stage)
+        { return Hash16((stage == null ? "" : stage.RevealSheet) + "!" + (stage == null ? "" : stage.RevealAddress)); }
+        private static string TargetHash(ToolCall call)
+        { return Hash16(TargetDetail(call)); }
+        private static string Hash16(string value)
+        {
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                byte[] h = sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(value ?? ""));
+                return BitConverter.ToString(h).Replace("-", "").Substring(0, 16).ToLowerInvariant();
+            }
+        }
         private static void Reveal(IHostAdapter adapter, ToolCall call, OfficeExecutionStage stage)
         {
             var visible = adapter as IVisibleOfficeExecutionHost;
@@ -1556,7 +1790,8 @@ namespace OMNIX.Core.Tools
             try
             {
                 visible.RevealOperation(call.Name, ToolArguments.Parse(call.ArgumentsJson), stage);
-                RuntimeDiagnosticJournal.Event("office_reveal", call.Name, stage.ToString().ToLowerInvariant(), null, null, null);
+                RuntimeDiagnosticJournal.Event("office_reveal", call.Name, stage.ToString().ToLowerInvariant(), null, null,
+                    "ribbon=" + RibbonForTool(call.Name) + ";targetHash=" + TargetHash(call));
             }
             catch (Exception ex)
             {

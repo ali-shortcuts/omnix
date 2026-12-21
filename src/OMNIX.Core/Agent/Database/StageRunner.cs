@@ -56,8 +56,12 @@ namespace OMNIX.Core.Agent.Database
         /// Null delegate = no verifier available (stage counts as applied).
         /// </summary>
         public Func<CompiledStage, Task<string>> Verify;
-        /// <summary>Visible pacing between reveal and apply/verify.</summary>
+        /// <summary>Visible pacing between reveal and apply.</summary>
         public Func<Task> Pace;
+        /// <summary>Pacing before verify; defaults to Pace. Executor sets
+        /// a yield-only pace here (teaching mode excepted) so Normal speed
+        /// is charged once per stage, not twice.</summary>
+        public Func<Task> PaceVerify;
         /// <summary>Stop/document-scope guard; throws OperationCanceledException.</summary>
         public Action EnsureScope;
         /// <summary>Progress/reveal hook: (stage, "apply"|"verify"|"repair").</summary>
@@ -98,7 +102,8 @@ namespace OMNIX.Core.Agent.Database
                     }
 
                     OnPhase?.Invoke(stage, "verify");
-                    if (Pace != null) await Pace().ConfigureAwait(true);
+                    var paceVerify = PaceVerify ?? Pace;
+                    if (paceVerify != null) await paceVerify().ConfigureAwait(true);
                     string verification = Verify == null
                         ? ""
                         : await Verify(stage).ConfigureAwait(true) ?? "";
@@ -135,6 +140,15 @@ namespace OMNIX.Core.Agent.Database
                 {
                     return Fail(result, StageRunOutcome.Stopped, stage,
                         "stopped during stage " + stage.Id + " (" + stage.Description + ")");
+                }
+                catch (Exception ex)
+                {
+                    // Seam failures (plan check, reveal, pace, verify) must
+                    // preserve exact partial state, never escape as a
+                    // generic failure losing completed count/journal.
+                    return Fail(result, StageRunOutcome.ApplyFailed, stage,
+                        "stage " + stage.Id + " (" + stage.Description +
+                        ") failed: " + ex.Message);
                 }
             }
 

@@ -288,7 +288,7 @@ def check_scenario(label, cli, version, suffix, hash_in_code):
 # name -> (arg_count, {var_arg_index: exact_type})
 SUPPORT = {
     "addbackslash": (1, {}), "comparetext": (2, {}), "copy": (3, {}),
-    "custommessage": (1, {}), "deltree": (4, {}), "deletefile": (1, {}),
+    "custommessage": (1, {}), "deltree": (4, {}), "deletefile": (1, {}), "direxists": (1, {}), "sleep": (1, {}),
     "downloadtemporaryfile": (4, {}),
     "exec": (6, {5: "Integer"}), "execandlogoutput": (7, {5: "Integer"}),
     "expandconstant": (1, {}), "extracttemporaryfile": (1, {}),
@@ -333,7 +333,7 @@ ROPS_SPECIALS = {"high", "low", "sizeof", "succ", "pred", "inc", "dec",
 # ExpandConstant names this script may use (renamed pf32/pf64 aliases
 # are deprecated in Inno 6; commonpf32/commonpf64 are canonical).
 ALLOWED_CONSTANTS = {"app", "tmp", "sys", "cmd", "localappdata",
-                     "commonpf32", "commonpf64"}
+                     "commonpf32", "commonpf64", "appdata", "userprograms"}
 KEYWORDS = {"if", "then", "else", "while", "for", "to", "downto", "do",
             "and", "or", "not", "div", "mod", "shr", "shl", "begin",
             "end", "var", "const", "function", "procedure", "exit",

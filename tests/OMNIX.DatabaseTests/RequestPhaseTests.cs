@@ -1,0 +1,36 @@
+using System;
+using System.IO;
+using OMNIX.Core.Agent;
+
+internal static class RequestPhaseTests
+{
+    public static void Run(Action<bool,string> check)
+    {
+        long now = 1000;
+        var t = new RequestPhaseTracker(() => now);
+        t.SetProvider("Kilo Gateway", "model-x");
+        now += 250;
+        string d = t.Transition("provider_request_sent", "round=1 api_key=SECRET https://x.example/y");
+        check(d.Contains("phase=provider_request_sent") && d.Contains("previousElapsedMs=250"), "phase: transition elapsed recorded");
+        check(d.Contains("waitingFor=provider_first_token"), "phase: exact waiting-for reason");
+        check(!d.Contains("SECRET") && !d.Contains("x.example"), "phase: detail redacted");
+        check(d.Contains("provider=Kilo Gateway") && d.Contains("model=model-x"), "phase: provider/model resolved");
+        now += 9999; check(!t.HeartbeatDue(), "phase: heartbeat not early");
+        now += 1; check(t.HeartbeatDue(), "phase: heartbeat due at 10s");
+        check(RequestPhaseTracker.NormalizePhase("waiting") == "provider_request_sent", "phase: legacy waiting maps");
+        check(RequestPhaseTracker.NormalizePhase("apply") == "stage_execution", "phase: legacy apply maps");
+        foreach (string phase in RequestPhaseTracker.KnownPhases)
+            check(RequestPhaseTracker.WaitingFor(phase).Length > 0, "phase: waiting-for " + phase);
+        // Source wiring: bounds + heartbeat + exact live label.
+        string root = Directory.GetCurrentDirectory();
+        string gw = File.ReadAllText(Path.Combine(root, "src/OMNIX.Core/AiGateway/AiGateway.cs"));
+        check(gw.Contains("AddSeconds(45)") && gw.Contains("first_token") && gw.Contains("ReportPhaseHeartbeat"), "phase: gateway first-token bound + heartbeat wired");
+        string te = File.ReadAllText(Path.Combine(root, "src/OMNIX.Core/Tools/ToolExecutor.cs"));
+        check(te.Contains("ribbon=") && te.Contains("tool=") && te.Contains("request_phase") && te.Contains("office_reveal"), "phase: live tool/ribbon + monitor wired");
+        string ds = File.ReadAllText(Path.Combine(root, "src/OMNIX.Core/Agent/Database/DesignSystem.cs"));
+        check(ds.Contains("JValue.CreateNull()"), "phase: design numberFormat true JSON null at source");
+        string iss = File.ReadAllText(Path.Combine(root, "installer/installer.iss"));
+        check(iss.Contains("RemoveTreeWithRetry") && iss.Contains("{appdata}"), "uninstall: complete removal with locked retry");
+        check(!iss.Contains("Also remove OMNIX settings"), "uninstall: no keep-settings prompt");
+    }
+}

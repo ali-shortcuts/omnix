@@ -127,32 +127,40 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- Header: brand + tabs -->
+        <!-- Header: ONE compact row — brand, Chat, Templates, menu beside
+             each other (mirrored automatically in Persian RTL). The Office
+             pane title is blank, so this is the only OMNIX title. -->
         <Border Grid.Row="0" Background="{DynamicResource B.Background}"
-                BorderBrush="{DynamicResource B.Border}" BorderThickness="0,0,0,1" Padding="8,3">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <StackPanel Orientation="Horizontal" Grid.Column="0" Margin="0,0,8,0">
-                    <TextBlock Text="{DynamicResource S.AppName}" FontSize="15" FontWeight="Bold"
-                               Foreground="{DynamicResource B.Accent}" VerticalAlignment="Center" />
-                </StackPanel>
-                <WrapPanel Grid.Column="1">
-                    <RadioButton x:Name="TabChat" Style="{StaticResource TabToggle}"
-                                 GroupName="OmnixTabs"
-                                 Content="{DynamicResource S.Tab.Chat}" Checked="ShowChat" />
-                    <RadioButton x:Name="TabSettings" Visibility="Collapsed" Style="{StaticResource TabToggle}"
-                                 GroupName="OmnixTabs" Content="{DynamicResource S.Tab.Settings}" Checked="ShowSettings" />
-                    <RadioButton x:Name="TabAbout" Visibility="Collapsed" Style="{StaticResource TabToggle}"
-                                 GroupName="OmnixTabs" Content="{DynamicResource S.Tab.About}" Checked="ShowAbout" />
-                    <RadioButton x:Name="TabLearn" Visibility="Collapsed" Style="{StaticResource TabToggle}" GroupName="OmnixTabs" Content="{DynamicResource S.Tab.Learn}" Checked="ShowLearn" />
-                    <Button x:Name="WorkspaceMenuButton" Content="☰" FontFamily="Segoe UI Symbol" Style="{StaticResource OmnixButton}"
-                            Click="OpenWorkspaceMenu" Margin="6,0,0,0" Padding="8,2" ToolTip="{DynamicResource S.Menu}"
-                            AutomationProperties.AutomationId="OMNIX.WorkspaceMenu" AutomationProperties.Name="{DynamicResource S.Menu}" />
-                </WrapPanel>
-            </Grid>
+                BorderBrush="{DynamicResource B.Border}" BorderThickness="0,0,0,1" Padding="10,6">
+            <StackPanel Orientation="Horizontal" MinHeight="28" VerticalAlignment="Center">
+                <TextBlock x:Name="BrandTitle" Text="{DynamicResource S.AppName}" FontSize="14" FontWeight="Bold"
+                           Foreground="{DynamicResource B.Accent}" VerticalAlignment="Center" Margin="0,0,10,0"
+                           AutomationProperties.AutomationId="OMNIX.BrandTitle"
+                           AutomationProperties.Name="{DynamicResource S.AppName}" />
+                <RadioButton x:Name="TabChat" Style="{StaticResource TabToggle}"
+                             GroupName="OmnixTabs" VerticalAlignment="Center"
+                             Content="{DynamicResource S.Tab.Chat}" Checked="ShowChat" />
+                <!-- Templates: ONE short top tab beside OMNIX/Chat holding
+                     every ready-made action; opens a menu, not a page. -->
+                <Button x:Name="TemplatesButton" Style="{StaticResource OmnixButton}"
+                        Click="OpenTemplatesMenu" Margin="4,0,0,0" Padding="8,2" VerticalAlignment="Center"
+                        ToolTip="{DynamicResource S.Templates.Tip}"
+                        AutomationProperties.AutomationId="OMNIX.TemplatesButton"
+                        AutomationProperties.Name="{DynamicResource S.Tab.Templates}">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="{DynamicResource S.Tab.Templates}" VerticalAlignment="Center" />
+                        <TextBlock Text="▾" Margin="4,0,0,0" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+                <RadioButton x:Name="TabSettings" Visibility="Collapsed" Style="{StaticResource TabToggle}"
+                             GroupName="OmnixTabs" Content="{DynamicResource S.Tab.Settings}" Checked="ShowSettings" />
+                <RadioButton x:Name="TabAbout" Visibility="Collapsed" Style="{StaticResource TabToggle}"
+                             GroupName="OmnixTabs" Content="{DynamicResource S.Tab.About}" Checked="ShowAbout" />
+                <RadioButton x:Name="TabLearn" Visibility="Collapsed" Style="{StaticResource TabToggle}" GroupName="OmnixTabs" Content="{DynamicResource S.Tab.Learn}" Checked="ShowLearn" />
+                <Button x:Name="WorkspaceMenuButton" Content="☰" FontFamily="Segoe UI Symbol" Style="{StaticResource OmnixButton}"
+                        Click="OpenWorkspaceMenu" Margin="4,0,0,0" Padding="8,2" VerticalAlignment="Center" ToolTip="{DynamicResource S.Menu}"
+                        AutomationProperties.AutomationId="OMNIX.WorkspaceMenu" AutomationProperties.Name="{DynamicResource S.Menu}" />
+            </StackPanel>
         </Border>
 
         <!-- Pages -->

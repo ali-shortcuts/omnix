@@ -78,6 +78,19 @@ namespace OMNIX.Core.Ui
             menu.Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom;
             menu.IsOpen=true;
         }
+        private void OpenTemplatesMenu(object sender, RoutedEventArgs e)
+        {
+            // Ready actions send into the chat: land there first so the
+            // result is visible, then open the menu under its tab. Same
+            // popup direction/language pinning as the workspace menu.
+            ShowChatTab();
+            var menu=ChatPage.TemplatesMenu;
+            menu.FlowDirection=FlowDirection;
+            menu.Language=Language;
+            menu.PlacementTarget=TemplatesButton;
+            menu.Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom;
+            menu.IsOpen=true;
+        }
         public void ShowAboutTab() { TabAbout.IsChecked=true; }
         public void ShowLearnTab() { TabLearn.IsChecked=true; }
 

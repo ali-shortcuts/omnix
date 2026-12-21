@@ -253,6 +253,56 @@ namespace OMNIX.Core.Agent.Database
             };
         }
 
+        public int FormulaCount
+        {
+            get
+            {
+                return CountOf(PreviewDiffKind.FormulaColumn) +
+                       CountOf(PreviewDiffKind.SummaryMetric) +
+                       CountOf(PreviewDiffKind.TotalsRow);
+            }
+        }
+
+        /// <summary>Compact summary first (counts + sheet names), so the
+        /// confirmation never opens as an exact-changes text wall. The
+        /// exact entries stay available via <see cref="ToText"/> behind an
+        /// expander. Sheet names are the authored words, bidi-isolated by
+        /// the UI layer.</summary>
+        public string SummaryText(bool persian)
+        {
+            var sheets = Entries
+                .Where(e => e.Kind == PreviewDiffKind.NewSheet)
+                .Select(e => e.Sheet).ToList();
+            int tables = CountOf(PreviewDiffKind.TableWritten);
+            int dropdowns = CountOf(PreviewDiffKind.DropDown);
+            string sheetList = string.Join(persian ? "، " : ", ", sheets);
+            if (persian)
+                return sheets.Count + " شیت جدید (" + sheetList + ") · " +
+                       tables + " جدول · " + FormulaCount + " فرمول · " +
+                       dropdowns + " فهرست انتخابی. داده‌های موجود دست‌نخورده می‌مانند.";
+            return sheets.Count + " new sheets (" + sheetList + ") · " +
+                   tables + " tables · " + FormulaCount + " formulas · " +
+                   dropdowns + " drop-downs. Existing data stays untouched.";
+        }
+
+        /// <summary>Final result summary after the live build completes:
+        /// sheets/formulas/checks, shown in the result card (never as a
+        /// pre-build modal wall).</summary>
+        public string ResultText(bool persian, int verifiedStages, int totalStages)
+        {
+            var sheets = Entries
+                .Where(e => e.Kind == PreviewDiffKind.NewSheet)
+                .Select(e => e.Sheet).ToList();
+            string sheetList = string.Join(persian ? "، " : ", ", sheets);
+            if (persian)
+                return "ساخته و بررسی شد: " + sheets.Count + " شیت (" + sheetList +
+                       ") · " + FormulaCount + " فرمول زنده · " +
+                       verifiedStages + "/" + totalStages + " مرحله تأیید شد.";
+            return "Built and verified: " + sheets.Count + " sheets (" + sheetList +
+                   ") · " + FormulaCount + " live formulas · " +
+                   verifiedStages + "/" + totalStages + " stages verified.";
+        }
+
         /// <summary>Compact diff block for the confirmation preview.</summary>
         public string ToText(bool persian)
         {

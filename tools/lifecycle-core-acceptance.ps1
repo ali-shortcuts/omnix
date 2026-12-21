@@ -289,7 +289,7 @@ if($Phase -eq 'AfterRepair'){
         BaselinePass=$true;RepairPass=$pass;PayloadIdentityPreservedAcrossRepair=$identityPreserved
         PrimaryAssembliesValidatedAfterRepair=[bool]($null -ne $repairBinding -and [bool]$repairBinding.PrimaryAssembliesValidated)
         MaintenanceTaskHealthyAfterRepair=$taskHealthy;UninstallPass=$false;OverallPass=$false
-        NextAction='Uninstall OMNIX normally and choose NO when asked to delete settings/history, then run -Phase AfterUninstall.'
+        NextAction='Uninstall OMNIX normally (complete removal, no prompt), then run -Phase AfterUninstall.'
     }
     $report|ConvertTo-Json -Depth 9|Set-Content -LiteralPath $OutputPath -Encoding UTF8;$report|ConvertTo-Json -Depth 9
     if(-not$pass){exit 1};exit 0
@@ -298,7 +298,7 @@ if($Phase -eq 'AfterRepair'){
 if($null -eq $state.Repair -or -not[bool]$state.Repair.Pass){$errors.Add('Passing AfterRepair evidence is required before AfterUninstall.')}
 if($null -eq $state.Repair.EvidenceBinding -or -not[bool]$state.Repair.PayloadIdentityPreserved){$errors.Add('Passing payload-identity preservation evidence is required before AfterUninstall.')}
 if($current.InstallDirExists -or $current.CoreExists){$errors.Add('OMNIX application payload remains after uninstall.')}
-if(-not$current.SettingsExists -or [string]$current.SettingsSha256 -ne [string]$baseline.SettingsSha256){$errors.Add('settings.dat was not preserved after user chose to keep data.')}
+if($current.SettingsExists){$errors.Add('settings.dat must be removed by complete uninstall.')}
 if(@($current.Registrations).Count -ne 0){$errors.Add('OMNIX Office registration remains after uninstall.')}
 foreach($e in @(Maintenance-Task-Errors $current.MaintenanceTask $false)){$errors.Add([string]$e)}
 foreach($e in @(Compare-Recovery $baseline.SharedRecoveryState $current.SharedRecoveryState)){$errors.Add([string]$e)}

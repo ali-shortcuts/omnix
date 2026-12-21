@@ -15,13 +15,13 @@
 4. Open Excel (or Word / PowerPoint). If Office asks whether to trust/install OMNIX the first time, choose **Install** — that pending trust prompt is not a failed install (Setup exit code 11). You will find the **OMNIX** tab right after **Home**, selected automatically.
 5. Click **Open Workspace** — the docked panel opens on the right side of your document.
 6. Open **Settings** in the panel:
-   - The default provider is **Kilo Gateway (keyless)** — it works on first run with no API key. To use another provider, choose it, paste your API key (stored DPAPI-encrypted), and click **Test connection**.
+   - The default provider is **Kilo Gateway (keyless)** — it works on first run with no API key. To use another provider, choose it, paste your API key (stored DPAPI-encrypted), click **Detect models**, then **Test model(s)** and select a model marked Working.
    - Privacy Mode: `Local Only`, `Cloud Allowed` (fresh-install default), or `Ask before sending`. Existing explicit choices are preserved on upgrade.
 7. Chat! The bottom bar shows exactly what the AI currently "sees" of your document.
 
 ## Uninstall
 
-Start Menu → OMNIX → Uninstall OMNIX. It removes the Microsoft VSTO deployment (ClickOnce cache / inclusion-list entry), every OMNIX registry registration (canonical, legacy and duplicate keys), the maintenance task, and — for development builds only — the exact self-signed development certificate from your current-user stores; after your confirmation it also deletes settings and history. A production/CA publisher certificate is never removed, and Office Resiliency/DisabledItems are left untouched. Anonymized learning recipes in `%AppData%\OMNIX\memory` survive uninstall.
+Start Menu → OMNIX → Uninstall OMNIX. Uninstall removes **everything OMNIX created**: program, VSTO deployment, registry/add-in registration, maintenance task, development certificates, and all logs/settings/cache/history/learning memory/user skills under `%LocalAppData%\OMNIX` and `%AppData%\OMNIX` — no prompt, nothing remains; only your own Office documents are kept. حذف OMNIX همه‌چیز ساختهٔ خودش را پاک می‌کند و فقط اسناد خودتان می‌ماند.
 
 ## Troubleshooting
 
@@ -29,8 +29,8 @@ Start Menu → OMNIX → Uninstall OMNIX. It removes the Microsoft VSTO deployme
 | --- | --- |
 | OMNIX tab does not appear | 1) Check `%LOCALAPPDATA%\OMNIX\logs\startup-debug.log` and `install-debug.log`. 2) Office may have silently disabled a previously broken add-in: File → Options → Add-ins → Manage: Disabled Items → enable OMNIX (the installer does not clean Disabled Items automatically). 3) VSTO Runtime missing — rerun the installer. |
 | "This mode only works with local AI" | Privacy Mode is *Local Only* but a cloud provider is selected. Switch to Ollama/LM Studio or change Privacy Mode. |
-| "The provider rejected the API key" | AUTH_ERROR — re-enter the key in Settings and Test connection. |
-| "Model is not available" | MODEL_ERROR — press *Load models* and pick a model the provider offers. |
+| "The provider rejected the API key" | AUTH_ERROR — re-enter the key in Settings and run Test model(s). |
+| "Model is not available" | MODEL_ERROR — press *Detect models*, run *Test model(s)*, and pick a Working model the provider offers. |
 | Request always times out | TIMEOUT — pick a faster model, or check local server ports (Ollama 11434 / LM Studio 1234). |
 | "…does not support image analysis" | That provider/model cannot accept images. Use Gemini or a Vision-capable model for image questions. |
 | Panel feels frozen during long answers | It should not — if a stream hangs, press **Stop** (a real HTTP cancellation). |

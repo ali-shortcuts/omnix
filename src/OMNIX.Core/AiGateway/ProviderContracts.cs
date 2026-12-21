@@ -33,7 +33,6 @@ namespace OMNIX.Core.AiGateway
         public ProviderAccessProfile AccessProfile { get; set; }
         public string AccessNotes { get; set; }
         public string OfficialWebsiteUrl { get; set; }
-        public string DocumentationUrl { get; set; }
         public string ApiKeyUrl { get; set; }
 
         /// <summary>

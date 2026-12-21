@@ -312,7 +312,7 @@ namespace OMNIX.Core.Tools
 
         /// <summary>
         /// Effective artificial pacing delay. Speed presets: Slow 1500,
-        /// Normal 800, Fast 300, Instant 1 (ChatView SpeedBox tags).
+        /// Normal 800, Fast 300, Instant 1 (ChatView composer speed presets).
         /// Instant and Fast must be genuinely fast: Instant = 0 (yield for
         /// paint/cancellation only, no timer wait — Task.Delay(1) still costs
         /// ~15 ms of Windows timer granularity per stage). Fast = 40 ms, enough

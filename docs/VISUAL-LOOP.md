@@ -187,7 +187,7 @@ Now (`VisualLoop.EffectivePaceMs`):
   to the fast band; other slider values 100–2000 are honoured as chosen.)
 - Normal/Slow/custom unchanged; teaching mode still forces ≥800 ms per
   step (the 800 ms floor). This is disclosed in the UI, not silent: the
-  SpeedBox tooltip (`S.Speed.TeachingFloor`, fa/en) and the Settings
+  composer speed button tooltip (`S.Speed.TeachingFloor`, fa/en) and the Settings
   teaching-mode hint both state that Fast/Instant cannot go below
   800 ms while teaching mode is on.
 - Other delays audited and intentionally kept: provider retry backoff

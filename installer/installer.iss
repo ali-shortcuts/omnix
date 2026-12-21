@@ -118,6 +118,10 @@ Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
+Type: filesandordirs; Name: "{localappdata}\OMNIX"
+Type: filesandordirs; Name: "{appdata}\OMNIX"
+Type: filesandordirs; Name: "{userprograms}\OMNIX"
+Type: filesandordirs; Name: "{%TEMP}\OMNIX"
 
 [Code]
 const
@@ -1531,6 +1535,21 @@ begin
   end;
 end;
 
+procedure RemoveTreeWithRetry(Path: String);
+var
+  Attempt: Integer;
+begin
+  for Attempt := 1 to 5 do
+  begin
+    if not DirExists(Path) then exit;
+    DelTree(Path, True, True, True);
+    if not DirExists(Path) then exit;
+    Sleep(400);
+  end;
+  { No InstallLog here: logging would recreate LocalAppData OMNIX logs
+    after the sweep. Locked residue is reported by smoke/acceptance. }
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ResultCode: Integer;
@@ -1570,8 +1589,8 @@ begin
     { Installer-owned setup state (RuntimeRecoveryRequested): a stale flag
       left behind would make a later reinstall skip its one recovery
       restart and report repair/diagnose instead. Remove only this key. }
-    if RegKeyExists(HKCU, 'Software\OMNIX\Setup') then
-      RegDeleteKeyIncludingSubkeys(HKCU, 'Software\OMNIX\Setup');
+    if RegKeyExists(HKCU, 'Software\OMNIX') then
+      RegDeleteKeyIncludingSubkeys(HKCU, 'Software\OMNIX');
 
     InstallLog('=== OMNIX uninstall: VSTO deployment, canonical + legacy + duplicate OMNIX registration removed; Office Resiliency preserved ===');
     WritePreManagedEvidence('uninstalled', False, False, False, -1, -1);
@@ -1586,11 +1605,18 @@ begin
     // settings/logs live separately under localappdata\OMNIX (below).
     // NOTE: never put Inno constants in brace comments -- the closing
     // brace of a constant ends the Pascal comment early (compile abort).
-    DelTree(ExpandConstant('{app}'), True, True, True);
-    { SuppressibleMsgBox: silent uninstall must never hang on this prompt;
-      default IDNO keeps settings/history (learning recipes survive reinstall). }
-    if SuppressibleMsgBox('Also remove OMNIX settings and chat history (' + ExpandConstant('{localappdata}') + '\OMNIX)?' + #13#10 +
-              'Choose Yes only if you do NOT plan to reinstall.', mbConfirmation, MB_YESNO, IDNO) = IDYES then
-      DelTree(ExpandConstant('{localappdata}') + '\OMNIX', True, True, True);
+    { Complete removal (Ali, 2026-12-21): uninstall deletes EVERYTHING
+      OMNIX created -- program, logs, settings, cache, chat history,
+      learning recipes/memory, user skills, tools and old files under
+      LocalAppData and Roaming AppData -- with no prompt and no
+      keep-settings option. Only the user's own Office documents remain.
+      Locked files (Office still holding a log/journal) are retried. }
+    RemoveTreeWithRetry(ExpandConstant('{app}'));
+    RemoveTreeWithRetry(ExpandConstant('{appdata}') + '\OMNIX');
+    RemoveTreeWithRetry(ExpandConstant('{userprograms}') + '\OMNIX');
+    RemoveTreeWithRetry(ExpandConstant('{%TEMP}') + '\OMNIX');
+    { LocalAppData last: InstallLog writes there, so nothing may log
+      after this sweep or it recreates the folder. }
+    RemoveTreeWithRetry(ExpandConstant('{localappdata}') + '\OMNIX');
   end;
 end;

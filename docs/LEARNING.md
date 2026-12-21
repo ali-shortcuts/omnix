@@ -6,7 +6,7 @@ opt-in way to share anonymized structure, and a read-only knowledge pack
 published in this GitHub repo that every install can fetch. Nothing is
 uploaded silently, ever.
 
-## 1. Local memory (survives update/uninstall of the program)
+## 1. Local memory (survives update; removed completely on uninstall)
 
 After each database build, OMNIX records one **build recipe** in:
 
@@ -15,7 +15,7 @@ After each database build, OMNIX records one **build recipe** in:
 ```
 
 That folder is in the user's Windows profile, outside the program folder,
-so recipes survive app updates and uninstalling/reinstalling OMNIX itself.
+so recipes survive app updates; uninstall removes them completely (2026-12-21).
 They are removed only if the user deletes the file or wipes their profile.
 The store is bounded (500 recipes, deduplicated by structural hash, with
 success/failure counts); a missing file starts empty, and a corrupt or
@@ -143,7 +143,7 @@ templates as seed recipes plus defaults, version `1.2`, identical in
 content to `knowledge/knowledge-pack.json`) is the fallback, so learning
 works fully offline from first run. A successfully fetched pack is persisted
 to `%AppData%\OMNIX\memory\knowledge-pack.json` (next to the recipes) so it
-survives restart/uninstall; a corrupt/tampered saved pack falls back to the
+survives restart/update, removed on uninstall; a corrupt/tampered saved pack falls back to the
 bundled one. Fetching happens only when the user clicks **Update knowledge**
 in About — never automatically, and nothing is uploaded.
 
