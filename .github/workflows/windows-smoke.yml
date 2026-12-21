@@ -702,10 +702,15 @@ jobs:
           # the clone finishes file/registry removal afterwards. Asserting
           # clean removal the instant the launcher exits races that clone,
           # so wait (bounded) until no _iu*.tmp uninstaller process remains.
+          # The clone may surface under the product/setup image name
+          # (OMNIX*) rather than _iu*.tmp/unins000, and a helper may still
+          # run from the install dir; match all three shapes by name/path.
           $cloneDeadline = (Get-Date).AddSeconds(120)
           while ((Get-Date) -lt $cloneDeadline) {
             $clones = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
-              $_.ProcessName -like '_iu*.tmp' -or $_.ProcessName -eq 'unins000'
+              $_.ProcessName -like '_iu*.tmp' -or $_.ProcessName -eq 'unins000' -or
+              $_.ProcessName -like 'OMNIX*' -or
+              ($_.Path -and $_.Path.StartsWith($installDir, [StringComparison]::OrdinalIgnoreCase))
             })
             $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\${env:OMNIX_APP_ID}_is1"
             if ($clones.Count -eq 0 -and -not (Test-Path -LiteralPath $uninstallKey) -and
@@ -713,10 +718,14 @@ jobs:
             Start-Sleep -Milliseconds 500
           }
           $clonesLeft = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
-            $_.ProcessName -like '_iu*.tmp' -or $_.ProcessName -eq 'unins000'
+            $_.ProcessName -like '_iu*.tmp' -or $_.ProcessName -eq 'unins000' -or
+            $_.ProcessName -like 'OMNIX*' -or
+            ($_.Path -and $_.Path.StartsWith($installDir, [StringComparison]::OrdinalIgnoreCase))
           })
           if ($clonesLeft.Count -gt 0) {
-            Write-Host "::warning::Inno uninstall clone still running after 120s: $($clonesLeft.ProcessName -join ', ')"
+            $detail = ($clonesLeft | ForEach-Object { "$($_.ProcessName) pid=$($_.Id) path=$($_.Path)" }) -join '; '
+            Write-Host "::error title=OMNIX uninstall process remains::$detail"
+            throw "OMNIX/uninstall process still running 120s after uninstall: $detail"
           }
           Copy-Item -LiteralPath $log -Destination 'build\artifact\smoke\phase-b-uninstall.log' -Force -ErrorAction SilentlyContinue
           "hung=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
