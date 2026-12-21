@@ -10,8 +10,8 @@ OMNIX is a Windows Office AI bridge: a native **C# / WPF / VSTO** add-in that co
 
 Download from the [v0.1 release](https://github.com/ali-shortcuts/omnix/releases/tag/v0.1):
 
-- **`OMNIX-Setup-0.1-Lite.exe`** (~3.2 MB) — recommended when you have internet; downloads the Microsoft VSTO runtime only if missing (SHA-256 + Authenticode checked, with consent).
-- **`OMNIX-Setup-0.1-Offline.exe`** (~43 MB) — everything bundled, for offline/USB installs.
+- **`OMNIX-Setup-0.1-Lite.exe`** (~3.0 MB) — recommended when you have internet; downloads the Microsoft VSTO runtime only if missing (SHA-256 + Authenticode checked, with consent).
+- **`OMNIX-Setup-0.1-Offline.exe`** (~44.6 MB) — everything bundled, for offline/USB installs.
 - `SHA256SUMS.txt` — checksums for both installers.
 
 1. Close Excel, Word and PowerPoint.
@@ -38,7 +38,7 @@ Download from the [v0.1 release](https://github.com/ali-shortcuts/omnix/releases
 
 Full documentation index: [docs/README.md](docs/README.md).
 
-Develop on **`main`**. See [unified development](docs/UNIFIED-DEVELOPMENT.md), [isolated Office testing](docs/ISOLATED-OFFICE-LAB.md), and [production acceptance](docs/PRODUCTION-EVIDENCE-RUNBOOK.md).
+Develop on **`main`**. See [engineering playbook](docs/ENGINEERING-PLAYBOOK.md), [isolated Office testing](docs/ISOLATED-OFFICE-LAB.md), and [production acceptance](docs/PRODUCTION-EVIDENCE-RUNBOOK.md).
 
 ## Installer behavior
 
@@ -288,6 +288,38 @@ Do not call v0.1 production-proven until the real-machine checklist passes on th
 ## License
 
 MIT — see [LICENSE](./LICENSE).
+
+## Engineering status
+
+OMNIX v0.1 (main `10c250e`) is built around a deterministic database
+compiler: the AI model produces a structured specification, and OMNIX
+code builds the workbook, document, or presentation from tested
+compositional primitives, with Afghan/Dari terminology built in.
+Current gated counts: 8,732 automated tests, 348 fa/en UI keys, and
+323 capabilities (Excel 161, Word 83, PowerPoint 79).
+
+Honest status: automated tests and CI are green, but real Microsoft
+Office behaviour is **not yet proven**; that proof is tracked in
+issue #53. OMNIX stays on v0.1 until real-Office proof is complete.
+See [docs/ENGINEERING-PLAYBOOK.md](docs/ENGINEERING-PLAYBOOK.md) for
+how OMNIX was built, the bug classes already fixed, likely future
+bugs, and the exact upgrade checklist.
+
+## وضعیت مهندسی
+
+OMNIX نسخه v0.1 (main `10c250e`) بر پایه یک کامپایلر قطعی دیتابیس
+ساخته شده است: مدل هوش مصنوعی مشخصات ساخت‌یافته تولید می‌کند و کد
+OMNIX فایل اکسل، سند یا ارائه را از اجزای آزموده‌شده و قابل ترکیب
+می‌سازد؛ اصطلاحات افغانی و دری نیز در آن گنجانده شده است.
+شمارش‌های فعلی و کنترل‌شده: 8,732 تست خودکار، 348 کلید فارسی/انگلیسی
+رابط کاربری و 323 قابلیت (Excel: 161، Word: 83، PowerPoint: 79).
+
+وضعیت صادقانه: تست‌های خودکار و CI سبز هستند، اما رفتار واقعی در
+Microsoft Office هنوز **ثابت نشده است**؛ این اثبات در issue #53
+پیگیری می‌شود. OMNIX تا کامل شدن اثبات در آفیس واقعی روی v0.1
+می‌ماند. برای روش ساخت، کلاس‌های باگ رفع‌شده، باگ‌های احتمالی آینده
+و چک‌لیست دقیق ارتقا،
+[docs/ENGINEERING-PLAYBOOK.md](docs/ENGINEERING-PLAYBOOK.md) را ببینید.
 
 ## About
 
