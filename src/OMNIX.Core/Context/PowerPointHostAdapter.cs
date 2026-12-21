@@ -2059,16 +2059,20 @@ namespace OMNIX.Core.Context
                                 candidate.HasBody = true;
                                 try
                                 {
+                                    // ContainedType is MsoShapeType (the
+                                    // contained shape), not PpPlaceholderType.
                                     var contained = placeholder
                                         .PlaceholderFormat.ContainedType;
                                     if (contained ==
-                                            Ppt.PpPlaceholderType.ppPlaceholderChart ||
+                                            Office.MsoShapeType.msoChart ||
                                         contained ==
-                                            Ppt.PpPlaceholderType.ppPlaceholderTable ||
+                                            Office.MsoShapeType.msoTable ||
                                         contained ==
-                                            Ppt.PpPlaceholderType.ppPlaceholderPicture ||
+                                            Office.MsoShapeType.msoPicture ||
                                         contained ==
-                                            Ppt.PpPlaceholderType.ppPlaceholderMediaClip)
+                                            Office.MsoShapeType.msoLinkedPicture ||
+                                        contained ==
+                                            Office.MsoShapeType.msoMedia)
                                         candidate.HasNonTextPlaceholder = true;
                                 }
                                 catch { }

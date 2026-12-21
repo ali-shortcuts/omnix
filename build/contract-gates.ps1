@@ -139,8 +139,12 @@ Require-Contains 'src/OMNIX.Core/AiGateway/AiGateway.cs' 'Never claim you inspec
 Require-Contains 'src/OMNIX.Core/Context/ExcelHostAdapter.cs' 'ExcelWrite.ApplyWrite(this, toolName, argumentsJson)' 'Excel write dispatch must target the implemented helper method.'
 
 # 7. Secrets and provider links.
-Require-Contains 'src/OMNIX.Core/Settings/SettingsManager.cs' 'ProtectedData.Protect' 'API keys must remain DPAPI protected.'
-Require-Contains 'src/OMNIX.Core/Settings/SettingsManager.cs' 'ProtectedData.Unprotect' 'API keys must unprotect only for the current Windows user.'
+# DPAPI lives in the Windows-only partial (DpapiSettingsProtector.cs) so the
+# cross-process SettingsManager logic stays OS-independent and unit-testable.
+Require-Contains 'src/OMNIX.Core/Settings/DpapiSettingsProtector.cs' 'ProtectedData.Protect' 'API keys must remain DPAPI protected.'
+Require-Contains 'src/OMNIX.Core/Settings/DpapiSettingsProtector.cs' 'ProtectedData.Unprotect' 'API keys must unprotect only for the current Windows user.'
+Require-Contains 'src/OMNIX.Core/Settings/DpapiSettingsProtector.cs' 'DataProtectionScope.CurrentUser' 'DPAPI scope must remain CurrentUser.'
+Require-Contains 'src/OMNIX.Core/Settings/SettingsManager.cs' 'ISettingsProtector' 'SettingsManager must route key protection through the protector seam.'
 Require-Contains 'src/OMNIX.Core/Ui/Views/SettingsView.xaml.cs' 'AllowedOfficialHosts' 'Provider setup links need a hard allowlist.'
 Require-Contains 'src/OMNIX.Core/Ui/Views/SettingsView.xaml.cs' 'Uri.UriSchemeHttps' 'Provider setup links must require HTTPS.'
 

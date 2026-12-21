@@ -559,7 +559,7 @@ namespace OMNIX.Core.Context
                 var notes = new List<string>();
                 try
                 {
-                    if (target != null && target.IsLinked)
+                    if (target != null && target.LinkToPrevious)
                         notes.Add("This " + story + " is linked to the previous section; editing it affects every linked section.");
                 }
                 catch { }
