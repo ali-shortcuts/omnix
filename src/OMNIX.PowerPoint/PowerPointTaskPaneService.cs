@@ -422,7 +422,7 @@ namespace OMNIX.PowerPoint
         // either threw into the ribbon catch or stayed false. Now a
         // failed/still-hidden pane is released and recreated once, and
         // every step lands in the bug monitor with ms timing.
-        private bool ShowPaneVerified(IntPtr key, string reason)
+        private bool ShowPaneVerified(int key, string reason)
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
             RuntimeDiagnosticJournal.Event("pane_show_requested", null,
@@ -476,8 +476,8 @@ namespace OMNIX.PowerPoint
         public void ToggleActive()
         {
             if (_disposed) return;
-            IntPtr key = ActiveWindowKey();
-            if (key == IntPtr.Zero) return;
+            int key = ActiveWindowKey();
+            if (key == 0) return;
             // Open Workspace is idempotent (second click keeps the
             // pane open); closing uses the Office X or the in-pane
             // menu's Close pane action. Reopen after close/dispose
@@ -488,8 +488,8 @@ namespace OMNIX.PowerPoint
         public void ShowSettings()
         {
             if (_disposed) return;
-            IntPtr key = ActiveWindowKey();
-            if (key == IntPtr.Zero) return;
+            int key = ActiveWindowKey();
+            if (key == 0) return;
             if (!ShowPaneVerified(key, "ribbon_settings")) return;
             WorkspaceController controller;
             if (_controllers.TryGetValue(key, out controller) && controller != null)
