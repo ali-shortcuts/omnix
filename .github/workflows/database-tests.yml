@@ -37,5 +37,9 @@ jobs:
         run: python3 build/check-ui-contrast.py
       - name: No-auto-issues gate (workflows must never auto-file issues)
         run: python3 build/check-no-auto-issues.py
+      - name: Installer ISPP/Pascal preflight gate
+        run: python3 build/check-installer-iss.py
+      - name: Harness phases/timeouts preflight gate
+        run: python3 build/check-harness-preflight.py
       - name: Run database engine tests
         run: dotnet run --project tests/OMNIX.DatabaseTests/OMNIX.DatabaseTests.csproj -c Release

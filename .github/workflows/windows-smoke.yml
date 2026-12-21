@@ -606,7 +606,10 @@ jobs:
             $key = "HKCU:\Software\Microsoft\Office\$hostName\Addins\OMNIX"
             if (-not (Test-Path -LiteralPath $key)) { throw "Canonical add-in registry key missing: $key" }
             $props = Get-ItemProperty -LiteralPath $key
-            $expectedManifest = 'file:///' + ((Join-Path $installDir "OMNIX.$hostName.vsto") -replace '\\','/') + '|vstolocal'
+            # System.Uri form (percent-encoded), exactly what the installer
+            # and maintenance write; naive concatenation mismatches any
+            # install path containing a space, %, # or non-ASCII folder.
+            $expectedManifest = ((New-Object System.Uri -ArgumentList ([IO.Path]::GetFullPath((Join-Path $installDir "OMNIX.$hostName.vsto")))).AbsoluteUri + '|vstolocal')
             if ([string]$props.Manifest -ne $expectedManifest) { throw "[$hostName] Manifest mismatch: '$($props.Manifest)' vs '$expectedManifest'." }
             if ([int]$props.LoadBehavior -ne 3) { throw "[$hostName] LoadBehavior must be 3, got $($props.LoadBehavior)." }
             if ([string]$props.FriendlyName -ne 'OMNIX') { throw "[$hostName] FriendlyName mismatch: '$($props.FriendlyName)'." }
