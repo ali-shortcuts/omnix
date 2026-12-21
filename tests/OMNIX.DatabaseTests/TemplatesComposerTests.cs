@@ -202,10 +202,10 @@ internal static class TemplatesComposerTests
         string wordPane = Read(root, "src/OMNIX.Word/WordTaskPaneService.cs");
         string pptPane = Read(root,
             "src/OMNIX.PowerPoint/PowerPointTaskPaneService.cs");
-        check(excelPane.Contains("CustomTaskPanes.Add(hostControl, \"\", window)") &&
-              wordPane.Contains("CustomTaskPanes.Add(hostControl, \"\", window)") &&
-              pptPane.Contains("CustomTaskPanes.Add(hostControl, \"\", window)"),
-            "header: Office pane title blank in Excel/Word/PowerPoint");
+        check(excelPane.Contains("CustomTaskPanes.Add(hostControl, \"OMNIX\", window)") &&
+              wordPane.Contains("CustomTaskPanes.Add(hostControl, \"OMNIX\", window)") &&
+              pptPane.Contains("CustomTaskPanes.Add(hostControl, \"OMNIX\", window)"),
+            "header: Office pane title OMNIX (blank title broke real Excel pane open)");
 
         int enKeys = en.Split(new[] { "x:Key=" }, StringSplitOptions.None).Length;
         int faKeys = fa.Split(new[] { "x:Key=" }, StringSplitOptions.None).Length;

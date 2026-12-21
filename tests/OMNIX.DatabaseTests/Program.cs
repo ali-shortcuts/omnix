@@ -142,6 +142,7 @@ internal static class Program
         TemplatesComposerTests.Run((ok, name) => Check(ok, name));
         PaneWidthTests.Run((ok, name) => Check(ok, name), Eq);
         PaneChromeTests.Run((ok, name) => Check(ok, name));
+        PaneOpenTests.Run((ok, name) => Check(ok, name));
         SettingsModelTests.Run((ok, name) => Check(ok, name));
         ModeSelectorTests.Run((ok, name) => Check(ok, name), Eq);
         ComposerStatusTests.Run((ok, name) => Check(ok, name));

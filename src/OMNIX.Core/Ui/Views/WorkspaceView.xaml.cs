@@ -167,8 +167,8 @@ namespace OMNIX.Core.Ui
             ReferencePreviousButton.IsEnabled = _referenceOffset > 0;
         }
 
-        private void ShowChat(object sender, RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("show_chat"); if (!_ready) return; LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Visible; SettingsPage.Visibility = Visibility.Collapsed; AboutPage.Visibility = Visibility.Collapsed; }
-        private void ShowSettings(object sender, RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("show_settings"); if (!_ready) return; LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Collapsed; SettingsPage.Visibility = Visibility.Visible; AboutPage.Visibility = Visibility.Collapsed; EnsureSettings().OnShown(); }
-        private void ShowAbout(object sender, RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("show_about"); if (!_ready) return; LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Collapsed; SettingsPage.Visibility = Visibility.Collapsed; AboutPage.Visibility = Visibility.Visible; EnsureAbout().OnShown(); }
+        private void ShowChat(object sender, RoutedEventArgs e) { if (!_ready) return; if (ChatPage.Visibility != Visibility.Visible) RuntimeDiagnosticJournal.Ui("show_chat"); LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Visible; SettingsPage.Visibility = Visibility.Collapsed; AboutPage.Visibility = Visibility.Collapsed; }
+        private void ShowSettings(object sender, RoutedEventArgs e) { if (!_ready) return; if (SettingsPage.Visibility != Visibility.Visible) RuntimeDiagnosticJournal.Ui("show_settings"); LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Collapsed; SettingsPage.Visibility = Visibility.Visible; AboutPage.Visibility = Visibility.Collapsed; EnsureSettings().OnShown(); }
+        private void ShowAbout(object sender, RoutedEventArgs e) { if (!_ready) return; if (AboutPage.Visibility != Visibility.Visible) RuntimeDiagnosticJournal.Ui("show_about"); LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Collapsed; SettingsPage.Visibility = Visibility.Collapsed; AboutPage.Visibility = Visibility.Visible; EnsureAbout().OnShown(); }
     }
 }
