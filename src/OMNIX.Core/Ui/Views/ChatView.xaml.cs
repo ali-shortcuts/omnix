@@ -1584,6 +1584,7 @@ namespace OMNIX.Core.Ui
                 case "preview": case "confirmation_wait":
                     key = "S.Execution.Lesson.Preview"; break;
                 case "apply": case "stage_execution": case "repair":
+                case "deterministic_rescue":
                     key = "S.Execution.Lesson.Apply"; break;
                 case "verify": case "stage_verify": case "visual":
                     key = "S.Execution.Lesson.Verify"; break;
@@ -1596,6 +1597,7 @@ namespace OMNIX.Core.Ui
                 case "preparing": case "processing": case "context_read":
                 case "skill_load": case "provider_resolved":
                 case "tool_call_received": case "plan_compile":
+                case "skill_loaded_waiting_build":
                     key = "S.Execution.Lesson.Processing"; break;
                 case "timeout": case "failed":
                     key = "S.Execution.Lesson.Failed"; break;

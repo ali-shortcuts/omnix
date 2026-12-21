@@ -673,7 +673,7 @@ class WorkspaceStartupRegression {
             teachingView.SetBusy(true);preferences.ExecutionTeachingMode=false;teachingView.ShowOperation("write_to_cell","inspect");
             var lesson=(TextBlock)teachingView.FindName("ExecutionLesson");Check(lesson.Visibility==Visibility.Collapsed,"Teaching details shown when disabled");
             preferences.ExecutionTeachingMode=true;
-            foreach(string phase in new[]{"inspect","preview","confirmation_wait","apply","stage_execution","repair","verify","stage_verify","visual","incomplete","verified","complete","waiting","provider_request_sent","first_token","streaming","retry","failover","preparing","processing","context_read","skill_load","provider_resolved","tool_call_received","plan_compile","timeout","failed","cancelled"}) {
+            foreach(string phase in new[]{"inspect","preview","confirmation_wait","apply","stage_execution","repair","verify","stage_verify","visual","incomplete","verified","complete","waiting","provider_request_sent","first_token","streaming","retry","failover","preparing","processing","context_read","skill_load","provider_resolved","tool_call_received","plan_compile","skill_loaded_waiting_build","deterministic_rescue","timeout","failed","cancelled"}) {
                 teachingView.ShowOperation("write_to_cell",phase);
                 Check(lesson.Visibility==Visibility.Visible && lesson.Text.Length>0,"Teaching explanation absent for real stage "+phase);
             }
@@ -1030,10 +1030,16 @@ class WorkspaceStartupRegression {
             view.SetBusy(true);
             view.SetExecutionProvider("Kilo Gateway","model-x");
             view.ShowOperation("request","provider_request_sent");
-            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Contains("Kilo Gateway"),"Provider label missing while waiting: "+terminal);
+            // Provider/model lives in the tooltip + history, never the
+            // one-line status text (appending it truncated "Waiting for
+            // model" in the real pane).
+            var waitingText=(System.Windows.Controls.TextBlock)view.FindName("ExecutionText");
+            Check(waitingText.Text.Contains("Waiting") && !waitingText.Text.Contains("Kilo Gateway"),"Compact waiting row must show phase only: "+terminal+" text="+waitingText.Text);
+            Check(waitingText.ToolTip!=null && waitingText.ToolTip.ToString().Contains("Kilo Gateway"),"Provider label missing from waiting tooltip: "+terminal);
             view.ShowOperation("request",terminal);
             Check(!((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Contains("Waiting"),"Terminal phase still displayed waiting: "+terminal);
-            Check(!((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Contains("Kilo Gateway"),"Terminal phase kept provider label: "+terminal);
+            var terminalText=(System.Windows.Controls.TextBlock)view.FindName("ExecutionText");
+            Check(!terminalText.Text.Contains("Kilo Gateway") && (terminalText.ToolTip==null || !terminalText.ToolTip.ToString().Contains("Kilo Gateway")),"Terminal phase kept provider label: "+terminal);
             Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionElapsed")).Text.Length==0,"Terminal phase kept elapsed clock: "+terminal);
             view.SetBusy(false);
             Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Length==0,"Request end kept status text: "+terminal);
@@ -1211,7 +1217,7 @@ class WorkspaceStartupRegression {
                     context=await server.GetContextAsync();
                     using(var reader=new StreamReader(context.Request.InputStream)) {
                         string body=await reader.ReadToEndAsync();
-                        Check(body.Contains("\"tools\"") && body.Contains("\"name\":\"write_to_cell\"") && !body.Contains("omnix_tool"),"Native per-tool schema missing from provider request");
+                        Check(body.Contains("\"tools\"") && body.Contains("\"name\":\"write_to_cell\"") && body.Contains("\"name\":\"list_omnix_tools\"") && !body.Contains("\"name\":\"omnix_tool\"") && !body.Contains("```omnix_tool"),"Native per-tool schema missing from provider request");
                     }
 
                     string reply;
@@ -1383,13 +1389,13 @@ class WorkspaceStartupRegression {
         string payload=anthropic.BuildPayload(new ChatRequest{SystemPrompt="Office context",UserTurn=new ChatTurn{Role=ChatRole.User,Text="Hello"}},false);
         Check(payload.Contains("\"max_tokens\":4096") && payload.Contains("\"system\":\"Office context\"") && !payload.Contains("\"role\":\"system\""),"Anthropic payload format invalid");
         string nativeAnthropic=anthropic.BuildPayload(new ChatRequest{UseNativeTools=true,SystemPrompt="Office context",UserTurn=new ChatTurn{Role=ChatRole.User,Text="Create"}},false);
-        Check(nativeAnthropic.Contains("\"tools\"") && nativeAnthropic.Contains("\"name\":\"write_to_cell\"") && !nativeAnthropic.Contains("omnix_tool"),"Anthropic native per-tool schema missing");
+        Check(nativeAnthropic.Contains("\"tools\"") && nativeAnthropic.Contains("\"name\":\"write_to_cell\"") && nativeAnthropic.Contains("\"name\":\"list_omnix_tools\"") && !nativeAnthropic.Contains("\"name\":\"omnix_tool\"") && !nativeAnthropic.Contains("```omnix_tool"),"Anthropic native per-tool schema missing");
         var gemini=new GeminiAdapter();
         string geminiPayload=gemini.BuildPayload(new ChatRequest{UseNativeTools=true,UserTurn=new ChatTurn{Role=ChatRole.User,Text="Create"}},false);
-        Check(geminiPayload.Contains("functionDeclarations") && geminiPayload.Contains("write_to_cell") && !geminiPayload.Contains("args_json"),"Gemini typed function declarations missing");
+        Check(geminiPayload.Contains("functionDeclarations") && geminiPayload.Contains("write_to_cell") && geminiPayload.Contains("list_omnix_tools") && !geminiPayload.Contains("args_json") && !geminiPayload.Contains("\"name\":\"omnix_tool\""),"Gemini typed function declarations missing");
         var ollama=new OllamaAdapter();
         string ollamaPayload=ollama.BuildPayload(new ChatRequest{UseNativeTools=true,UserTurn=new ChatTurn{Role=ChatRole.User,Text="Create"}});
-        Check(ollamaPayload.Contains("\"tools\"") && ollamaPayload.Contains("\"name\":\"write_to_cell\"") && !ollamaPayload.Contains("omnix_tool"),"Ollama native per-tool schema missing");
+        Check(ollamaPayload.Contains("\"tools\"") && ollamaPayload.Contains("\"name\":\"write_to_cell\"") && ollamaPayload.Contains("\"name\":\"list_omnix_tools\"") && !ollamaPayload.Contains("\"name\":\"omnix_tool\"") && !ollamaPayload.Contains("```omnix_tool"),"Ollama native per-tool schema missing");
     }
     [STAThread] static int Main() {
         try {
