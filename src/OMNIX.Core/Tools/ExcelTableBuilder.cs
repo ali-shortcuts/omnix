@@ -377,14 +377,20 @@ namespace OMNIX.Core.Tools
 
                 if(rows.Count>0)
                 {
-                    var data=((Excel.Range)created.Cells[headerRow+1,1]).Resize[rows.Count,headers.Count];
+                    Excel.Range data=((Excel.Range)created.Cells[headerRow+1,1]).Resize[rows.Count,headers.Count];
                     // Two bounded bulk reads; formula type is checked once per semantic batch.
-                    ExcelCellBatch.Verify(plan,data.Value2,data.Formula,batch=>
+                    // Typed locals + an explicit delegate: the Office PIA surfaces
+                    // Value2/Formula as dynamic, and a lambda may not be passed to a
+                    // dynamically dispatched call (CS1977).
+                    object dataValues=data.Value2;
+                    object dataFormulas=data.Formula;
+                    Func<ExcelCellBatch,bool?> hasFormula=batch=>
                     {
-                        var target=((Excel.Range)created.Cells[headerRow+1+batch.Row,batch.Column+1]).Resize[batch.Count,1];
+                        Excel.Range target=((Excel.Range)created.Cells[headerRow+1+batch.Row,batch.Column+1]).Resize[batch.Count,1];
                         object value=target.HasFormula;
                         return value is bool?(bool?)value:null;
-                    });
+                    };
+                    ExcelCellBatch.Verify(plan,dataValues,dataFormulas,hasFormula);
                 }
 
                 if (table.ListColumns.Count != headers.Count ||
