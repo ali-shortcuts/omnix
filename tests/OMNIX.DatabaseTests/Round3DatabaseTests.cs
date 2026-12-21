@@ -56,8 +56,8 @@ public static class Round3DatabaseTests
               errors.Count > 0,
             "r3 spec: null root is an error, not a crash");
         spec = Parse("{\"title\":\"t\",\"compose\":\"customer\"}", out errors);
-        Check(spec == null && errors.Any(e => e.Contains("compose must be an array")),
-            "r3 spec: compose as string is named");
+        Check(spec != null && spec.Entities.Any(e => e.Primitive == "customer"),
+            "r3 spec: compose as string is repaired, not rejected");
         spec = Parse("{\"title\":\"t\",\"language\":\"en\",\"entities\":[{\"key\":\"a\"," +
                      "\"sheet\":\"A\",\"title\":\"A\",\"fields\":[{\"key\":\"price\"," +
                      "\"label\":\"Price\",\"type\":\"money\",\"autoFrom\":\"goods\"}]}]}",
