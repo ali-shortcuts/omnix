@@ -460,8 +460,11 @@ jobs:
           # CurrentUser Root, which must never be touched here).
           $cuStore = New-Object System.Security.Cryptography.X509Certificates.X509Store('TrustedPublisher', 'CurrentUser')
           try { $cuStore.Open('ReadWrite'); $cuStore.Add($cert) } finally { $cuStore.Close() }
-          $cuPresent = Get-ChildItem 'Cert:\CurrentUser\TrustedPublisher' | Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' }
-          if (-not $cuPresent) { throw 'Development certificate was not imported into CurrentUser\TrustedPublisher.' }
+          # Physical .Default oracle: logical CurrentUser stores inherit
+          # LocalMachine copies, so Cert:\CurrentUser cannot prove which
+          # physical copy exists (PR209 a564b93 root cause).
+          $cuPhysicalKey = 'HKCU:\Software\Microsoft\SystemCertificates\TrustedPublisher\Certificates\${{ steps.cert.outputs.thumbprint }}'
+          if (-not (Test-Path -LiteralPath $cuPhysicalKey)) { throw 'Development certificate was not imported into physical CurrentUser TrustedPublisher .Default.' }
           Write-Host 'Development publisher certificate pre-trusted in CurrentUser\TrustedPublisher by the smoke harness (ephemeral runner only).'
           foreach ($storeName in @('TrustedPublisher','Root')) {
             $store = New-Object System.Security.Cryptography.X509Certificates.X509Store($storeName, 'LocalMachine')
@@ -469,8 +472,8 @@ jobs:
               $store.Open('ReadWrite')
               $store.Add($cert)
             } finally { $store.Close() }
-            $present = Get-ChildItem "Cert:\LocalMachine\$storeName" | Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' }
-            if (-not $present) { throw "Development certificate was not imported into LocalMachine\$storeName." }
+            $lmPhysicalKey = "HKLM:\Software\Microsoft\SystemCertificates\$storeName\Certificates\${{ steps.cert.outputs.thumbprint }}"
+            if (-not (Test-Path -LiteralPath $lmPhysicalKey)) { throw "Development certificate was not imported into LocalMachine\$storeName." }
             Write-Host "Development publisher certificate pre-trusted in LocalMachine\$storeName by the smoke harness (ephemeral runner only)."
           }
           # Foreign pre-existing publisher certificate: uninstall must
@@ -488,8 +491,8 @@ jobs:
             ,$foreign.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
           $foreignStore = New-Object System.Security.Cryptography.X509Certificates.X509Store('TrustedPublisher', 'CurrentUser')
           try { $foreignStore.Open('ReadWrite'); $foreignStore.Add($foreignPublic) } finally { $foreignStore.Close() }
-          $foreignPresent = Get-ChildItem 'Cert:\CurrentUser\TrustedPublisher' | Where-Object { $_.Thumbprint -eq $foreign.Thumbprint }
-          if (-not $foreignPresent) { throw 'Foreign test certificate was not imported into CurrentUser\TrustedPublisher.' }
+          $foreignPhysicalKey = 'HKCU:\Software\Microsoft\SystemCertificates\TrustedPublisher\Certificates\' + $foreign.Thumbprint
+          if (-not (Test-Path -LiteralPath $foreignPhysicalKey)) { throw 'Foreign test certificate was not imported into physical CurrentUser TrustedPublisher .Default.' }
           "foreignThumbprint=$($foreign.Thumbprint)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
           Write-Host 'Foreign publisher certificate pre-trusted in CurrentUser\TrustedPublisher; uninstall must preserve it.'
 
@@ -875,28 +878,33 @@ jobs:
               if ($remaining.Count -gt 0) { $problems += "[$hostName] OMNIX Addins keys remain after uninstall: $($remaining -join ', ')" }
             }
           }
-          $cuCertPresent = [bool](Get-ChildItem 'Cert:\CurrentUser\TrustedPublisher' -ErrorAction SilentlyContinue |
-            Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' })
-          if ($cuCertPresent) { $problems += 'development certificate remains in CurrentUser\TrustedPublisher after uninstall' }
-          # Same exact-thumbprint cleanup covers CurrentUser\Root (a user
-          # who trusted the dev publisher as a root); the harness never
-          # adds it there (interactive dialog), so absence is the proof
-          # the Root leg ran without touching anything else.
-          $cuRootPresent = [bool](Get-ChildItem 'Cert:\CurrentUser\Root' -ErrorAction SilentlyContinue |
-            Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' })
-          if ($cuRootPresent) { $problems += 'development certificate remains in CurrentUser\Root after uninstall' }
+          # Physical-store assertions only. Logical CurrentUser
+          # TrustedPublisher/Root inherit the LocalMachine copies seeded
+          # above, so they will still enumerate the dev certificate after
+          # a correct per-user uninstall; demanding logical absence plus
+          # LocalMachine survival is a contradiction (a564b93).
+          $devThumb = '${{ steps.cert.outputs.thumbprint }}'
+          foreach ($storeName in @('TrustedPublisher','Root')) {
+            $cuPhysicalKey = "HKCU:\Software\Microsoft\SystemCertificates\$storeName\Certificates\$devThumb"
+            if (Test-Path -LiteralPath $cuPhysicalKey) {
+              $problems += "development certificate remains in physical CurrentUser\$storeName .Default after uninstall"
+            }
+            $lmPhysicalKey = "HKLM:\Software\Microsoft\SystemCertificates\$storeName\Certificates\$devThumb"
+            if (-not (Test-Path -LiteralPath $lmPhysicalKey)) {
+              $problems += "development certificate was removed from LocalMachine\$storeName by per-user uninstall (ownership boundary broken)"
+            }
+          }
           # Ownership boundaries: the foreign pre-existing publisher
-          # certificate must survive, and CurrentUser\My (signing key)
-          # must be untouched by uninstall.
+          # certificate must survive in physical CurrentUser
+          # TrustedPublisher, and CurrentUser\My (signing key) must be
+          # untouched by uninstall.
           $foreignThumb = '${{ steps.pretrust.outputs.foreignThumbprint }}'
           if ($foreignThumb) {
-            $foreignPresent = [bool](Get-ChildItem 'Cert:\CurrentUser\TrustedPublisher' -ErrorAction SilentlyContinue |
-              Where-Object { $_.Thumbprint -eq $foreignThumb })
-            if (-not $foreignPresent) { $problems += 'foreign publisher certificate was removed by uninstall (ownership boundary broken)' }
+            $foreignPhysicalKey = "HKCU:\Software\Microsoft\SystemCertificates\TrustedPublisher\Certificates\$foreignThumb"
+            if (-not (Test-Path -LiteralPath $foreignPhysicalKey)) { $problems += 'foreign publisher certificate was removed by uninstall (ownership boundary broken)' }
           }
-          $myPresent = [bool](Get-ChildItem 'Cert:\CurrentUser\My' -ErrorAction SilentlyContinue |
-            Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' })
-          if (-not $myPresent) { $problems += 'signing certificate was removed from CurrentUser\My by uninstall (must never touch My)' }
+          $myPhysicalKey = "HKCU:\Software\Microsoft\SystemCertificates\My\Certificates\$devThumb"
+          if (-not (Test-Path -LiteralPath $myPhysicalKey)) { $problems += 'signing certificate was removed from CurrentUser\My by uninstall (must never touch My)' }
           # Read-back evidence: the removal helper must have logged a
           # verified-absent line for both current-user stores. Without
           # this, a silently skipped cleanup looks identical to success
@@ -913,8 +921,8 @@ jobs:
           $settingsDir = Join-Path $env:LOCALAPPDATA 'OMNIX'
           Write-Host "Settings/logs directory still present after uninstall: $(Test-Path -LiteralPath $settingsDir) ($settingsDir)"
           foreach ($store in @('TrustedPublisher','Root')) {
-            $certPresent = [bool](Get-ChildItem "Cert:\LocalMachine\$store" -ErrorAction SilentlyContinue | Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' })
-            Write-Host "Development certificate still in LocalMachine\${store} after uninstall: $certPresent (harness cleanup removes it; the product removes only current-user stores)."
+            $lmPhysicalKey = "HKLM:\Software\Microsoft\SystemCertificates\$store\Certificates\${{ steps.cert.outputs.thumbprint }}"
+            Write-Host "Development certificate still in LocalMachine\${store} after uninstall: $(Test-Path -LiteralPath $lmPhysicalKey) (required; harness cleanup removes it, the product removes only physical CurrentUser .Default copies)."
           }
           if ($problems.Count -gt 0) {
             # Annotation: step logs are not always readable, annotations are.
@@ -986,14 +994,17 @@ jobs:
           }
           $thumb = '${{ steps.cert.outputs.thumbprint }}'
           if ($thumb) {
-            Get-ChildItem 'Cert:\CurrentUser\TrustedPublisher' -ErrorAction SilentlyContinue |
-              Where-Object { $_.Thumbprint -eq $thumb } |
-              ForEach-Object { Remove-Item -LiteralPath $_.PSPath -Force -ErrorAction SilentlyContinue }
+            # LocalMachine first: logical CurrentUser enumeration inherits
+            # those copies, so removing CurrentUser first can target an
+            # inherited copy instead of the physical .Default copy.
             foreach ($store in @('TrustedPublisher','Root')) {
               Get-ChildItem "Cert:\LocalMachine\$store" -ErrorAction SilentlyContinue |
                 Where-Object { $_.Thumbprint -eq $thumb } |
                 ForEach-Object { Remove-Item -LiteralPath $_.PSPath -Force -ErrorAction SilentlyContinue }
             }
+            Get-ChildItem 'Cert:\CurrentUser\TrustedPublisher' -ErrorAction SilentlyContinue |
+              Where-Object { $_.Thumbprint -eq $thumb } |
+              ForEach-Object { Remove-Item -LiteralPath $_.PSPath -Force -ErrorAction SilentlyContinue }
             Get-ChildItem "Cert:\CurrentUser\My" -ErrorAction SilentlyContinue |
               Where-Object { $_.Thumbprint -eq $thumb } |
               ForEach-Object { Remove-Item -LiteralPath $_.PSPath -Force -ErrorAction SilentlyContinue }
