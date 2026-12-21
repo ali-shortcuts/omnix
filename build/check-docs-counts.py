@@ -176,8 +176,6 @@ HISTORICAL = {
     ("docs/CAPABILITY-COVERAGE.md", "host_split", (86, 65, 51)): 1,
     ("docs/CAPABILITY-COVERAGE.md", "host_split", (92, 69, 55)): 1,
     ("docs/OLD-VS-NEW-AUDIT-2026-12-20.md", "host_split", (92, 69, 55)): 1,
-    ("docs/OFFICE-RELIABILITY-AUDIT-2026-10-04.md", "host_split",
-     (86, 64, 51)): 1,
     # localization keys in earlier rounds / dated audit
     ("docs/OLD-VS-NEW-AUDIT-2026-12-20.md", "keys", 234): 2,
     ("docs/OLD-VS-NEW-AUDIT-2026-12-20.md", "keys", 98): 1,
