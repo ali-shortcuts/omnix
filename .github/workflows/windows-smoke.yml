@@ -24,9 +24,15 @@
 #     SmartScreen/Defender consumer behaviour, or the interactive VSTO
 #     trust-prompt flow. The stubs are never executed and are not Office.
 #   * Because the hosts are simulated, the installer's own post-install
-#     COM verification is EXPECTED to fail: setup exit code 10 with
-#     post-install-verify exit 21 in install-debug.log. Any other result
-#     fails this workflow so the change is reviewed deliberately.
+#     COM verification is EXPECTED to fail (post-install-verify exit 21).
+#     Setup then reports exactly one coherent outcome: exit 10 /
+#     verified=no when Microsoft VSTO deployment completed, or exit 11 /
+#     verified=yes trustPending=yes when deployment did not complete
+#     (silent VSTOInstaller refusal of the self-signed development
+#     publisher, observed in CI) and the not-connected result is the
+#     pending first-load trust prompt, not a failed install. Any other
+#     combination fails this workflow so the change is reviewed
+#     deliberately.
 #
 # Silent uninstall: installer.iss asks about deleting settings with
 #   SuppressibleMsgBox(..., MB_YESNO, IDNO), so /SUPPRESSMSGBOXES keeps
@@ -67,7 +73,7 @@ concurrency:
 env:
   SOLUTION: OMNIX.sln
   CONFIGURATION: Release
-  SMOKE_VERSION: 0.0.0-smoke
+  SMOKE_VERSION: 0.1-smoke
   # AppId from installer/installer.iss; Inno writes <AppId>_is1 uninstall keys.
   OMNIX_APP_ID: '{D5F28A04-617E-4C29-8F5D-A014E8C6B537}'
 
@@ -192,6 +198,11 @@ jobs:
           if (-not (Test-Path build/nuget.exe)) {
             $ProgressPreference = 'SilentlyContinue'
             Invoke-WebRequest 'https://dist.nuget.org/win-x86-commandline/latest/nuget.exe' -OutFile build/nuget.exe
+            $nugetSig = Get-AuthenticodeSignature build/nuget.exe
+            if ($nugetSig.Status -ne 'Valid' -or $nugetSig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+              Remove-Item build/nuget.exe -Force
+              throw 'Downloaded nuget.exe failed Microsoft signature verification and was deleted.'
+            }
           }
           ./build/nuget.exe restore $env:SOLUTION
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -213,7 +224,7 @@ jobs:
             'OMNIX.PowerPoint.dll','OMNIX.PowerPoint.dll.manifest','OMNIX.PowerPoint.vsto',
             'OMNIX.Core.dll','OMNIX-build-identity.json','OMNIX.cer',
             'post-install-verify.ps1','install-vsto-trust.ps1',
-            'office-registration-maintenance.ps1','install-maintenance-task.ps1'
+            'office-registration-maintenance.ps1','install-maintenance-task.ps1','OMNIX-Diagnose.bat'
           )
           foreach ($name in $required) {
             $path = Join-Path 'installer\payload' $name
@@ -281,6 +292,12 @@ jobs:
             if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) { throw "$($variant.Name) installer output missing: $exePath" }
             $exe = Get-Item -LiteralPath $exePath
             if ($exe.Length -lt 512KB) { throw "$($variant.Name) installer unexpectedly small ($($exe.Length) bytes)." }
+            if ($variant.Name -eq 'Lite' -and $exe.Length -gt 10MB) {
+              throw "SIZE_GUARD: Lite installer is $($exe.Length) bytes, above the 10485760-byte (10 MB) limit (docs/SIZE-AUDIT.md)."
+            }
+            if ($variant.Name -eq 'Offline' -and $exe.Length -gt 48MB) {
+              Write-Host "::warning::Offline installer is $($exe.Length) bytes, above the 50331648-byte warning threshold."
+            }
             $compileText = Get-Content $variant.Log -Raw
             foreach ($requiredFile in @('OMNIX.Excel.dll','OMNIX.Word.dll','OMNIX.PowerPoint.dll','OMNIX.Core.dll')) {
               if ($compileText -notmatch [Regex]::Escape($requiredFile)) { throw "HOLLOW_INSTALLER_GUARD: $($variant.Name) Inno compile log does not contain $requiredFile." }
@@ -505,13 +522,27 @@ jobs:
           $lastStage = if ($stages.Count -gt 0) { $stages[-1] } else { '(no stage marker; setup died before InitializeSetup logging)' }
           Write-Host "Phase B last setup stage: $lastStage"
 
-          # Expected contract with simulated hosts: files, VSTO deployment,
-          # registration and maintenance succeed; post-install COM
-          # verification fails because no real Office COM servers exist.
-          # installer.iss maps that to setup exit code 10.
-          if ($exitCode -ne 10) {
-            Write-Host "::error title=OMNIX Phase B failure::setup exit=$exitCode (expected 10); last stage: $lastStage"
-            throw "Phase B: expected setup exit code 10 (InstallVerificationFailed from simulated-host COM verification), got $exitCode; last stage: $lastStage. If the installer contract changed deliberately, update this workflow and docs/LIVE-TEST-PLAN.md together."
+          # Expected contract with simulated hosts: files, registration
+          # and maintenance succeed; post-install COM verification fails
+          # (exit 21) because no real Office COM servers exist. Exactly
+          # one coherent setup outcome is accepted, keyed on whether the
+          # Microsoft VSTO deployment step completed:
+          #   deploymentOk=yes -> exit 10, verified=no, trustPending=no
+          #     (verification FAILED despite completed deployment/trust)
+          #   deploymentOk=no  -> exit 11, verified=yes, trustPending=yes
+          #     (silent VSTOInstaller refusal of the self-signed dev
+          #     publisher; not-connected is the pending trust prompt)
+          # Any other combination is a contract break.
+          $deploymentOk = $debug -match 'deploymentOk=yes'
+          $expectedExit = if ($deploymentOk) { 10 } else { 11 }
+          if ($exitCode -ne $expectedExit) {
+            Write-Host "::error title=OMNIX Phase B failure::setup exit=$exitCode (expected $expectedExit, deploymentOk=$deploymentOk); last stage: $lastStage"
+            throw "Phase B: expected setup exit code $expectedExit for deploymentOk=$deploymentOk (10=verification failed after completed deployment, 11=trust-pending after refused deployment), got $exitCode; last stage: $lastStage. If the installer contract changed deliberately, update this workflow and docs/LIVE-TEST-PLAN.md together."
+          }
+          $endPattern = if ($deploymentOk) {
+            'OMNIX install end verified=no trustPending=no deploymentOk=yes'
+          } else {
+            'OMNIX install end verified=yes trustPending=yes deploymentOk=no'
           }
           foreach ($pattern in @(
             'Detected supported Office hosts: Excel, Word, PowerPoint',
@@ -520,14 +551,14 @@ jobs:
             'Canonical VSTO registration \[PowerPoint\].*pass=yes',
             'Immediate registration maintenance exit=0',
             'post-install-verify exit=21',
-            'OMNIX install end verified=no'
+            $endPattern
           )) {
             if ($debug -notmatch $pattern) {
               Write-Host "::error title=OMNIX Phase B failure::missing pattern '$pattern'; last stage: $lastStage"
               throw "Phase B: install-debug.log does not contain expected pattern: $pattern (last stage: $lastStage)"
             }
           }
-          Write-Host 'Phase B install PASS (simulated hosts): deployment + registration + maintenance succeeded; COM verification failed exactly as expected without real Office.'
+          Write-Host "Phase B install PASS (simulated hosts): registration + maintenance succeeded; COM verification failed exactly as expected without real Office (deploymentOk=$deploymentOk, setup exit=$exitCode)."
 
       - name: 'Phase B: assert installed files, registry, uninstall entry and task'
         shell: pwsh
@@ -543,7 +574,7 @@ jobs:
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Installed file missing: $($entry.Name)" }
             if ((Get-Item -LiteralPath $path).Length -le 0) { throw "Installed file empty: $($entry.Name)" }
           }
-          foreach ($name in @('unins000.exe','README-first.txt','OMNIX.cer','post-install-verify.ps1','install-vsto-trust.ps1','office-registration-maintenance.ps1','install-maintenance-task.ps1')) {
+          foreach ($name in @('unins000.exe','README-first.txt','OMNIX.cer','dev-cert-thumbprint.txt','post-install-verify.ps1','install-vsto-trust.ps1','office-registration-maintenance.ps1','install-maintenance-task.ps1','OMNIX-Diagnose.bat')) {
             if (-not (Test-Path -LiteralPath (Join-Path $installDir $name) -PathType Leaf)) { throw "Installed support file missing: $name" }
           }
           if (Test-Path -LiteralPath (Join-Path $installDir 'vstor_redist.exe')) {
@@ -591,7 +622,7 @@ jobs:
             $children = if (Test-Path -LiteralPath $addinsRoot) { @(Get-ChildItem -LiteralPath $addinsRoot -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName }) } else { @() }
             Write-Host "[$hostName] Addins subkeys present: $($children -join ', ')"
             $extra = @($children | Where-Object { $_ -like 'OMNIX*' -and $_ -ne 'OMNIX' })
-            if ($extra.Count -gt 0) { Write-Host "::warning title=OMNIX duplicate add-in keys::[$hostName] extra OMNIX Addins subkeys from VSTOInstaller deployment: $($extra -join ', ') (real Office would load these alongside canonical OMNIX)" }
+            if ($extra.Count -gt 0) { throw "[$hostName] duplicate OMNIX Addins subkeys remain after install: $($extra -join ', ') (real Office would load OMNIX twice; installer must remove the VSTOInstaller duplicate)" }
           }
           $task = Get-ScheduledTask -TaskName 'OMNIX Office Registration Maintenance' -ErrorAction SilentlyContinue
           if (-not $task) {
@@ -677,6 +708,36 @@ jobs:
             throw 'Silent uninstall hung (see error above). Clean-removal assertions run next.'
           }
           Write-Host "Silent uninstall exit code: $($proc.ExitCode)"
+          # Inno Setup uninstall runs from a temporary clone (unins000.exe
+          # copies itself to %TEMP%\_iu*.tmp and the original exits first);
+          # the clone finishes file/registry removal afterwards. Asserting
+          # clean removal the instant the launcher exits races that clone,
+          # so wait (bounded) until no _iu*.tmp uninstaller process remains.
+          # The clone may surface under the product/setup image name
+          # (OMNIX*) rather than _iu*.tmp/unins000, and a helper may still
+          # run from the install dir; match all three shapes by name/path.
+          $cloneDeadline = (Get-Date).AddSeconds(120)
+          while ((Get-Date) -lt $cloneDeadline) {
+            $clones = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+              $_.ProcessName -like '_iu*.tmp' -or $_.ProcessName -eq 'unins000' -or
+              $_.ProcessName -like 'OMNIX*' -or
+              ($_.Path -and $_.Path.StartsWith($installDir, [StringComparison]::OrdinalIgnoreCase))
+            })
+            $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\${env:OMNIX_APP_ID}_is1"
+            if ($clones.Count -eq 0 -and -not (Test-Path -LiteralPath $uninstallKey) -and
+                -not (Test-Path -LiteralPath $uninstaller)) { break }
+            Start-Sleep -Milliseconds 500
+          }
+          $clonesLeft = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+            $_.ProcessName -like '_iu*.tmp' -or $_.ProcessName -eq 'unins000' -or
+            $_.ProcessName -like 'OMNIX*' -or
+            ($_.Path -and $_.Path.StartsWith($installDir, [StringComparison]::OrdinalIgnoreCase))
+          })
+          if ($clonesLeft.Count -gt 0) {
+            $detail = ($clonesLeft | ForEach-Object { "$($_.ProcessName) pid=$($_.Id) path=$($_.Path)" }) -join '; '
+            Write-Host "::error title=OMNIX uninstall process remains::$detail"
+            throw "OMNIX/uninstall process still running 120s after uninstall: $detail"
+          }
           Copy-Item -LiteralPath $log -Destination 'build\artifact\smoke\phase-b-uninstall.log' -Force -ErrorAction SilentlyContinue
           "hung=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
           if ($proc.ExitCode -ne 0) { throw "Silent uninstall failed with exit code $($proc.ExitCode)." }
@@ -690,6 +751,15 @@ jobs:
           $problems = @()
           foreach ($name in @('OMNIX.Core.dll','OMNIX.Excel.dll','OMNIX.Word.dll','OMNIX.PowerPoint.dll','OMNIX.Excel.vsto','OMNIX.Word.vsto','OMNIX.PowerPoint.vsto')) {
             if (Test-Path -LiteralPath (Join-Path $installDir $name)) { $problems += "installed file remains: $name" }
+          }
+          # Recursive: ANY file left under the install dir is residue,
+          # not only the named payload files above.
+          if (Test-Path -LiteralPath $installDir) {
+            $leftovers = @(Get-ChildItem -LiteralPath $installDir -Recurse -File -ErrorAction SilentlyContinue |
+              ForEach-Object { $_.FullName.Substring($installDir.Length).TrimStart('\') })
+            if ($leftovers.Count -gt 0) {
+              $problems += "install directory not empty after uninstall: $($leftovers -join ', ')"
+            }
           }
           foreach ($hostName in @('Excel','Word','PowerPoint')) {
             foreach ($key in @(
@@ -711,17 +781,34 @@ jobs:
               $problems += "simulated Office host file was removed by uninstall: $exe"
             }
           }
+          # No OMNIX Addins key of any shape may remain (canonical, legacy
+          # or VSTOInstaller duplicate), and the development certificate
+          # the harness pre-trusted in CurrentUser\TrustedPublisher must
+          # have been removed by the uninstaller's exact-thumbprint
+          # cleanup (dev-cert-thumbprint.txt staged by package.ps1).
+          foreach ($hostName in @('Excel','Word','PowerPoint')) {
+            $addinsRoot = "HKCU:\Software\Microsoft\Office\$hostName\Addins"
+            if (Test-Path -LiteralPath $addinsRoot) {
+              $remaining = @(Get-ChildItem -LiteralPath $addinsRoot -ErrorAction SilentlyContinue |
+                ForEach-Object { $_.PSChildName } | Where-Object { $_ -like 'OMNIX*' })
+              if ($remaining.Count -gt 0) { $problems += "[$hostName] OMNIX Addins keys remain after uninstall: $($remaining -join ', ')" }
+            }
+          }
+          $cuCertPresent = [bool](Get-ChildItem 'Cert:\CurrentUser\TrustedPublisher' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' })
+          if ($cuCertPresent) { $problems += 'development certificate remains in CurrentUser\TrustedPublisher after uninstall' }
           # Reported only: settings/logs under %LOCALAPPDATA%\OMNIX are
-          # removed only if the user answers Yes to the uninstall prompt,
-          # and development-certificate store cleanup depends on
-          # dev-cert-thumbprint.txt being staged in {app}.
+          # removed only if the user answers Yes to the uninstall prompt.
           $settingsDir = Join-Path $env:LOCALAPPDATA 'OMNIX'
           Write-Host "Settings/logs directory still present after uninstall: $(Test-Path -LiteralPath $settingsDir) ($settingsDir)"
           foreach ($store in @('TrustedPublisher','Root')) {
             $certPresent = [bool](Get-ChildItem "Cert:\LocalMachine\$store" -ErrorAction SilentlyContinue | Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' })
-            Write-Host "Development certificate still in LocalMachine\${store} after uninstall: $certPresent (harness cleanup removes it; product removal requires dev-cert-thumbprint.txt in {app})."
+            Write-Host "Development certificate still in LocalMachine\${store} after uninstall: $certPresent (harness cleanup removes it; the product removes only current-user stores)."
           }
           if ($problems.Count -gt 0) {
+            # Annotation: step logs are not always readable, annotations are.
+            $detail = (($problems -join '; ') -replace '%','%25')
+            Write-Host "::error title=OMNIX clean-removal failure::$detail"
             throw "Clean-removal assertions failed: $($problems -join '; ')"
           }
           Write-Host 'Clean-removal assertions PASS: payload, canonical/legacy registry, uninstall entry and maintenance task removed; simulated Office untouched.'

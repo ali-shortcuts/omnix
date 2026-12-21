@@ -10,10 +10,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: request-budget-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   request-budget:
     name: Provider routing + request + tool + diagnostic + image runtime acceptance
     runs-on: windows-2022
+    timeout-minutes: 45
     steps:
       - name: Checkout exact source commit
         uses: actions/checkout@v4

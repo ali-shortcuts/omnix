@@ -15,6 +15,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   SOLUTION: OMNIX.sln
   CONFIGURATION: Release
@@ -23,6 +27,7 @@ jobs:
   build:
     name: Build + package (windows-2022)
     runs-on: windows-2022
+    timeout-minutes: 60
 
     steps:
       - name: Checkout exact source commit
@@ -75,6 +80,11 @@ jobs:
           if (-not (Test-Path build/nuget.exe)) {
             $ProgressPreference = 'SilentlyContinue'
             Invoke-WebRequest 'https://dist.nuget.org/win-x86-commandline/latest/nuget.exe' -OutFile build/nuget.exe
+            $nugetSig = Get-AuthenticodeSignature build/nuget.exe
+            if ($nugetSig.Status -ne 'Valid' -or $nugetSig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+              Remove-Item build/nuget.exe -Force
+              throw 'Downloaded nuget.exe failed Microsoft signature verification and was deleted.'
+            }
           }
           ./build/nuget.exe restore $env:SOLUTION
 
@@ -118,7 +128,7 @@ jobs:
             'OMNIX.Excel.dll','OMNIX.Excel.dll.manifest','OMNIX.Excel.vsto',
             'OMNIX.Word.dll','OMNIX.Word.dll.manifest','OMNIX.Word.vsto',
             'OMNIX.PowerPoint.dll','OMNIX.PowerPoint.dll.manifest','OMNIX.PowerPoint.vsto',
-            'OMNIX.Core.dll','office-registration-maintenance.ps1','install-maintenance-task.ps1'
+            'OMNIX.Core.dll','office-registration-maintenance.ps1','install-maintenance-task.ps1','OMNIX-Diagnose.bat'
           )
           foreach ($name in $required) {
             $path = Join-Path 'installer\payload' $name
@@ -233,7 +243,15 @@ jobs:
           $inventory = @(Get-Content build\artifact\payload-inventory.json -Raw | ConvertFrom-Json)
           $payloadTotal = [int64](($inventory | Measure-Object -Property SizeBytes -Sum).Sum)
           $liteLimit = 10MB
+          $liteWarn = 5MB
           $offlineWarn = 48MB
+          # Offline and Lite share the identical payload and Inno stub; the
+          # only difference is the nocompression vstor_redist.exe entry, so
+          # (Offline - Lite) must equal the redistributable size within Inno
+          # metadata slack. A larger gap means double-bundling or a leak the
+          # compile-log grep cannot see.
+          $offlineMinusLite = [int64]($offline.Length - $lite.Length)
+          $deltaVsVsto = [int64][Math]::Abs($offlineMinusLite - $vstoSize)
 
           $report = [ordered]@{
             ReportType = 'OMNIX_INSTALLER_SIZE_REPORT'
@@ -255,6 +273,14 @@ jobs:
               Sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $lite.FullName).Hash.ToLowerInvariant()
               LimitBytes = [int64]$liteLimit
               WithinLimit = [bool]($lite.Length -le $liteLimit)
+              WarnAboveBytes = [int64]$liteWarn
+              AboveWarnThreshold = [bool]($lite.Length -gt $liteWarn)
+            }
+            Consistency = [ordered]@{
+              OfflineMinusLiteBytes = $offlineMinusLite
+              DeltaVsVstoBytes = $deltaVsVsto
+              ToleranceBytes = [int64]1MB
+              Consistent = [bool]($deltaVsVsto -le 1MB)
             }
             Offline = [ordered]@{
               FileName = $offline.Name
@@ -289,6 +315,12 @@ jobs:
 
           if ($offline.Length -gt $offlineWarn) {
             Write-Host "::warning::Offline installer is $($offline.Length) bytes, above the $offlineWarn-byte warning threshold."
+          }
+          if ($lite.Length -gt $liteWarn) {
+            Write-Host "::warning::Lite installer is $($lite.Length) bytes, above the $liteWarn-byte warning threshold (hard limit $liteLimit). Check the payload breakdown in build/artifact/size-report.json before it becomes a failure."
+          }
+          if ($deltaVsVsto -gt 1MB) {
+            throw "SIZE_GUARD: Offline-Lite is $offlineMinusLite bytes but vstor_redist.exe is $vstoSize bytes (delta $deltaVsVsto > 1 MB). The variants must differ only by the bundled redistributable; see build/artifact/size-report.json."
           }
           if ($lite.Length -gt $liteLimit) {
             throw "SIZE_GUARD: Lite installer is $($lite.Length) bytes, above the $liteLimit-byte (10 MB) limit. See build/artifact/size-report.json."

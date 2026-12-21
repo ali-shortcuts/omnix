@@ -81,6 +81,7 @@ jobs:
           contract_run=''
           runtime_run=''
           provenance_run=''
+          database_run=''
 
           while (( $(date +%s) < deadline )); do
             runs="$(gh api -H 'Accept: application/vnd.github+json' \
@@ -90,27 +91,29 @@ jobs:
             contract_ok="$(jq -r '[.workflow_runs[] | select(.name=="architecture-contract" and .status=="completed" and .conclusion=="success")] | length' <<<"$runs")"
             runtime_ok="$(jq -r '[.workflow_runs[] | select(.name=="request-budget-runtime" and .status=="completed" and .conclusion=="success")] | length' <<<"$runs")"
             provenance_ok="$(jq -r '[.workflow_runs[] | select(.name=="release-provenance-contract" and .status=="completed" and .conclusion=="success")] | length' <<<"$runs")"
+            database_ok="$(jq -r '[.workflow_runs[] | select(.name=="database-tests" and .status=="completed" and .conclusion=="success")] | length' <<<"$runs")"
 
-            failed="$(jq -r '[.workflow_runs[] | select((.name=="build" or .name=="architecture-contract" or .name=="request-budget-runtime" or .name=="release-provenance-contract") and .status=="completed" and .conclusion!="success")] | length' <<<"$runs")"
+            failed="$(jq -r '[.workflow_runs[] | select((.name=="build" or .name=="architecture-contract" or .name=="request-budget-runtime" or .name=="release-provenance-contract" or .name=="database-tests") and .status=="completed" and .conclusion!="success")] | length' <<<"$runs")"
             if [[ "$failed" != "0" ]]; then
               echo "A required exact-head CI workflow failed. Refusing preview release." >&2
-              jq -r '.workflow_runs[] | select(.name=="build" or .name=="architecture-contract" or .name=="request-budget-runtime" or .name=="release-provenance-contract") | "\(.name): \(.status)/\(.conclusion) run=\(.id)"' <<<"$runs"
+              jq -r '.workflow_runs[] | select(.name=="build" or .name=="architecture-contract" or .name=="request-budget-runtime" or .name=="release-provenance-contract" or .name=="database-tests") | "\(.name): \(.status)/\(.conclusion) run=\(.id)"' <<<"$runs"
               exit 1
             fi
 
-            if [[ "$build_ok" != "0" && "$contract_ok" != "0" && "$runtime_ok" != "0" && "$provenance_ok" != "0" ]]; then
+            if [[ "$build_ok" != "0" && "$contract_ok" != "0" && "$runtime_ok" != "0" && "$provenance_ok" != "0" && "$database_ok" != "0" ]]; then
               build_run="$(jq -r '[.workflow_runs[] | select(.name=="build" and .status=="completed" and .conclusion=="success")] | sort_by(.created_at) | last | .id' <<<"$runs")"
               contract_run="$(jq -r '[.workflow_runs[] | select(.name=="architecture-contract" and .status=="completed" and .conclusion=="success")] | sort_by(.created_at) | last | .id' <<<"$runs")"
               runtime_run="$(jq -r '[.workflow_runs[] | select(.name=="request-budget-runtime" and .status=="completed" and .conclusion=="success")] | sort_by(.created_at) | last | .id' <<<"$runs")"
               provenance_run="$(jq -r '[.workflow_runs[] | select(.name=="release-provenance-contract" and .status=="completed" and .conclusion=="success")] | sort_by(.created_at) | last | .id' <<<"$runs")"
+            database_run="$(jq -r '[.workflow_runs[] | select(.name=="database-tests" and .status=="completed" and .conclusion=="success")] | sort_by(.created_at) | last | .id' <<<"$runs")"
               break
             fi
 
-            echo "Waiting for build + architecture-contract + request-budget-runtime + release-provenance-contract on $source_sha ..."
+            echo "Waiting for build + architecture-contract + request-budget-runtime + release-provenance-contract + database-tests on $source_sha ..."
             sleep 20
           done
 
-          for value in "$build_run" "$contract_run" "$runtime_run" "$provenance_run"; do
+          for value in "$build_run" "$contract_run" "$runtime_run" "$provenance_run" "$database_run"; do
             if [[ -z "$value" || "$value" == "null" ]]; then
               echo "Timed out waiting for all exact-head CI gates." >&2
               exit 1
@@ -121,6 +124,7 @@ jobs:
           echo "contract_run=$contract_run" >> "$GITHUB_OUTPUT"
           echo "runtime_run=$runtime_run" >> "$GITHUB_OUTPUT"
           echo "provenance_run=$provenance_run" >> "$GITHUB_OUTPUT"
+          echo "database_run=$database_run" >> "$GITHUB_OUTPUT"
 
       - name: Download exact build artifact
         shell: bash
@@ -275,6 +279,7 @@ jobs:
           contract_run='${{ steps.ci.outputs.contract_run }}'
           runtime_run='${{ steps.ci.outputs.runtime_run }}'
           provenance_run='${{ steps.ci.outputs.provenance_run }}'
+          database_run='${{ steps.ci.outputs.database_run }}'
 
           jq -n \
             --arg source "$source_sha" \
@@ -282,6 +287,7 @@ jobs:
             --argjson contractRun "$contract_run" \
             --argjson runtimeRun "$runtime_run" \
             --argjson provenanceRun "$provenance_run" \
+            --argjson databaseRun "$database_run" \
             --argjson releaseRun "$GITHUB_RUN_ID" \
             '{
               EvidenceType:"OMNIX_DEVELOPMENT_PREVIEW_CI_PROVENANCE",
@@ -291,14 +297,15 @@ jobs:
                 Build:{Name:"build",RunId:$buildRun,Conclusion:"success"},
                 ArchitectureContract:{Name:"architecture-contract",RunId:$contractRun,Conclusion:"success"},
                 RuntimeHardening:{Name:"request-budget-runtime",RunId:$runtimeRun,Conclusion:"success"},
-                ReleaseProvenance:{Name:"release-provenance-contract",RunId:$provenanceRun,Conclusion:"success"}
+                ReleaseProvenance:{Name:"release-provenance-contract",RunId:$provenanceRun,Conclusion:"success"},
+                DatabaseTests:{Name:"database-tests",RunId:$databaseRun,Conclusion:"success"}
               },
               ReleaseWorkflow:{Name:"development-preview-release",RunId:$releaseRun},
               AllRequiredSucceeded:true
             }' > release-input/ci-provenance.json
 
           jq -e --arg source "$source_sha" \
-            '.SourceCommit == $source and .AllRequiredSucceeded == true and (.RequiredExactHeadWorkflows | length) == 4' \
+            '.SourceCommit == $source and .AllRequiredSucceeded == true and (.RequiredExactHeadWorkflows | length) == 5' \
             release-input/ci-provenance.json >/dev/null
           provenance_sha="$(sha256sum release-input/ci-provenance.json | awk '{print $1}')"
           printf '%s  %s\n' "$provenance_sha" 'ci-provenance.json' > release-input/ci-provenance.sha256
@@ -334,6 +341,7 @@ jobs:
           - request-budget, Office tool request-isolation, provider-error-redaction and image-normalization runtime acceptance PASS
           - sanitized runtime-hardening evidence bundle attached, including exact runtime workflow Run ID and per-report SHA-256 values
           - release-provenance packager/contract acceptance PASS
+          - database-engine test suite + localization/contrast/no-auto-issues gates PASS
           - C#/WPF/VSTO solution build PASS
           - Excel, Word and PowerPoint VSTO payload packaged
           - deterministic Privacy Gate runtime acceptance PASS

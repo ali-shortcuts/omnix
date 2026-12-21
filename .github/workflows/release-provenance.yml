@@ -10,10 +10,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-provenance-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   provenance:
     name: Runtime evidence release provenance
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout exact source commit
         uses: actions/checkout@v4
