@@ -106,6 +106,12 @@ internal static class InstallerContractTests
             "installer: dev-cert removal is non-interactive (certutil -f)");
         check(installer.Contains("DelTree(ExpandConstant('{app}'), True, True, True)"),
             "installer: post-uninstall sweep removes install folder residue");
+        // Inno constants inside a Pascal brace comment end the comment at
+        // the constant's closing brace and abort compilation (CI line 1218
+        // "identifier expected"); keep such prose in // comments only.
+        check(!installer.Contains("removes {app}") &&
+              !installer.Contains("under {localappdata}"),
+            "installer: no Inno constants inside brace comments");
         check(package.Contains("'.iss'"),
             "package: installer scripts (.iss) are forbidden payload");
         check(smoke.Contains("_iu*.tmp") && smoke.Contains("install directory not empty after uninstall") &&

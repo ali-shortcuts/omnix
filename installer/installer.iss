@@ -1214,11 +1214,13 @@ begin
 
   if CurUninstallStep = usPostUninstall then
   begin
-    { Second-chance sweep of the install folder itself. [UninstallDelete]
-      already removes {app}, but a file created after install (or left by
-      a helper that was still finishing) must not survive uninstall.
-      {app} is OMNIX's own per-user install directory; settings/logs live
-      separately under {localappdata}\OMNIX and are handled below. }
+    // Second-chance sweep of the install folder itself. [UninstallDelete]
+    // already removes the app folder, but a file created after install (or
+    // left by a helper that was still finishing) must not survive
+    // uninstall. The app folder is OMNIX's own per-user install directory;
+    // settings/logs live separately under localappdata\OMNIX (below).
+    // NOTE: never put Inno constants in brace comments -- the closing
+    // brace of a constant ends the Pascal comment early (compile abort).
     DelTree(ExpandConstant('{app}'), True, True, True);
     { SuppressibleMsgBox: silent uninstall must never hang on this prompt;
       default IDNO keeps settings/history (learning recipes survive reinstall). }
