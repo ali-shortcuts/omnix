@@ -17,7 +17,7 @@ namespace OMNIX.Core.Context
     /// the Text property is requested. Truncating a giant string after doc.Content.Text has already
     /// been materialized defeats the context limit and can pause Word on very large documents.
     /// </summary>
-    public sealed class WordHostAdapter : IHostAdapter, IChangeReverter, IRequestScopeIdentityHost, IIndexedHostAdapter, IVisibleOfficeExecutionHost, IOfficeCapabilityHost, IOfficeAccessHost, Agent.IPlanVerificationHost, IStructuralLayoutHost
+    public sealed class WordHostAdapter : IHostAdapter, IChangeReverter, IRequestScopeIdentityHost, IIndexedHostAdapter, IVisibleOfficeExecutionHost, IOfficeCapabilityHost, IOfficeAccessHost, Agent.IPlanVerificationHost, IStructuralLayoutHost, IWordReviewHost
     {
         private const int MaxRewriteSelectionChars = 50000;
         private const int MaxRewriteReplacementChars = 50000;
@@ -47,6 +47,46 @@ namespace OMNIX.Core.Context
 
         public string CheckPostcondition(Newtonsoft.Json.Linq.JObject check) { return Agent.OfficePostconditions.WordCheck(_app, check); }
 
+        /// <summary>Pane review list read: bounded like the document map
+        /// (first MaxListedRevisions, total stated honestly).</summary>
+        public WordReviewSnapshot ReadTrackedChanges()
+        {
+            var snapshot = new WordReviewSnapshot();
+            var doc = CapabilityArgs.ActiveWordDocument(_app);
+            if (doc == null) return snapshot;
+            snapshot.TotalCount = doc.Revisions.Count;
+            snapshot.TrackChangesOn = doc.TrackRevisions;
+            snapshot.Revisions = WordReviewCom.ReadRevisions(
+                doc.Revisions, WordReview.MaxListedRevisions);
+            return snapshot;
+        }
+
+        public bool TryDecideRevision(int index, string expectedKey,
+            bool accept, out string error)
+        {
+            error = null;
+            try
+            {
+                var doc = CapabilityArgs.ActiveWordDocument(_app);
+                if (doc == null) { error = "unavailable"; return false; }
+                WordReviewCom.DecideRevision(doc, index, expectedKey, accept);
+                return true;
+            }
+            catch (ArgumentException)
+            {
+                // Index shifted / key mismatch: the list the user saw is
+                // stale; UI refreshes and asks again, nothing was decided.
+                error = "changed";
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Logging.Logger.Error("ui", "Decide revision failed", ex);
+                error = ex.Message;
+                return false;
+            }
+        }
+
         public string ReadOfficeAccess()
         {
             try
@@ -67,7 +107,7 @@ namespace OMNIX.Core.Context
         {
             get
             {
-                return "Word direct object-model access: document/selection text, paragraphs/headings/tables metadata, main text plus available headers/footers/comments/footnotes/endnotes/text-frame stories, current-view capture, and confirmed rewrite of the exact selected range and guarded paragraph-index creation/repair with native UndoRecord. OMNIX visibly navigates to the real Word range and activates the relevant native Ribbon tab when possible.";
+                return "Word direct object-model access: document/selection text, paragraphs/headings/tables metadata, main text plus available headers/footers/comments/footnotes/endnotes/text-frame stories, tracked-changes review list (read_document_map), current-view capture, and confirmed rewrite of the exact selected range and guarded paragraph-index creation/repair with native UndoRecord. OMNIX visibly navigates to the real Word range and activates the relevant native Ribbon tab when possible.";
             }
         }
 
@@ -103,6 +143,18 @@ namespace OMNIX.Core.Context
                 {
                     var doc = CapabilityArgs.ActiveWordDocument(_app);
                     if (doc == null) return;
+                    // Read-only citation chip ("¶n"): select that paragraph
+                    // and scroll it into view; nothing is written.
+                    int paragraphIndex = 0;
+                    if (int.TryParse(args.Get("paragraph", "0"), out paragraphIndex)
+                        && paragraphIndex >= 1)
+                    {
+                        if (paragraphIndex > doc.Paragraphs.Count) return;
+                        var paraRange = doc.Paragraphs[paragraphIndex].Range;
+                        paraRange.Select();
+                        win.ScrollIntoView(paraRange, true);
+                        return;
+                    }
                     string storyName = args.Get("story", "main");
                     Word.Range story = ResolveStoryRange(doc, storyName);
                     int start = args.Integer("start", story.Start, story.Start, story.End);
@@ -238,6 +290,14 @@ namespace OMNIX.Core.Context
                 sb.AppendLine("Document: " + doc.Name + " (" + doc.Paragraphs.Count + " paragraphs, "
                               + doc.Tables.Count + " tables)");
                 if (doc.TrackRevisions) sb.AppendLine("[Track Changes is ON]");
+                try
+                {
+                    int revisions = doc.Revisions.Count;
+                    if (revisions > 0)
+                        sb.AppendLine("[" + revisions + " tracked change(s) pending; " +
+                            "read_document_map lists them]");
+                }
+                catch { }
                 sb.AppendLine();
 
                 int textBudget = Math.Max(1, cap - Math.Min(512, sb.Length + 128));
@@ -281,6 +341,23 @@ namespace OMNIX.Core.Context
             AppendStoryMap(sb, doc, "firstpagefooter", Word.WdStoryType.wdFirstPageFooterStory);
             AppendStoryMap(sb, doc, "evenheader", Word.WdStoryType.wdEvenPagesHeaderStory);
             AppendStoryMap(sb, doc, "evenfooter", Word.WdStoryType.wdEvenPagesFooterStory);
+            // Tracked-changes review list: without it the model could only
+            // accept/reject blind — no tool named the revisions, authors or
+            // text. Bounded (first 50, short text) like every other read.
+            try
+            {
+                int total = doc.Revisions.Count;
+                sb.AppendLine(WordReview.FormatReviewList(
+                    WordReviewCom.ReadRevisions(doc.Revisions, WordReview.MaxListedRevisions),
+                    total, doc.TrackRevisions));
+                if (total > 0)
+                    sb.AppendLine("Accept/reject ONE via review.accept_one / review.reject_one " +
+                        "{index,key} using the index and key= above (re-read this list after " +
+                        "each decision: indexes shift), or all via review.accept_all / " +
+                        "review.reject_all / review.accept_selection / review.reject_selection; " +
+                        "each preview lists the revisions it consumes and cannot be journal-reverted.");
+            }
+            catch { sb.AppendLine("Tracked changes: could not be read from Word."); }
             sb.AppendLine("Read a listed story with read_document_section {story,start,count}. This is direct Word object-model text, not a screenshot.");
             return sb.ToString();
         }
@@ -359,7 +436,11 @@ namespace OMNIX.Core.Context
                 case "endnotes": return Word.WdStoryType.wdEndnotesStory;
                 case "comments": return Word.WdStoryType.wdCommentsStory;
                 case "textframes": return Word.WdStoryType.wdTextFrameStory;
+                // "header"/"footer" are the names the tool schema
+                // advertises; they mean the primary header/footer.
+                case "header":
                 case "primaryheader": return Word.WdStoryType.wdPrimaryHeaderStory;
+                case "footer":
                 case "primaryfooter": return Word.WdStoryType.wdPrimaryFooterStory;
                 case "firstpageheader": return Word.WdStoryType.wdFirstPageHeaderStory;
                 case "firstpagefooter": return Word.WdStoryType.wdFirstPageFooterStory;
@@ -533,9 +614,156 @@ namespace OMNIX.Core.Context
                 var derived = WriteTargeting.Derive("Word", ToolNames.ExecuteOfficeCapability, argumentsJson);
                 if (derived.Citations.Count > 0) preview.Citations = derived.Citations;
                 preview.TargetLabel = derived.Label;
+                // paragraph.write is the document builder; it had no
+                // journal snapshot, so Reject was disabled for every
+                // paragraph OMNIX wrote. Capture the exact before text
+                // and offset now (Prepare already validated the target
+                // and expectedBefore). Revert restores text only —
+                // style/format of the before paragraph are not captured
+                // (documented snapshot subset).
+                var root = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(argumentsJson ?? "{}");
+                string capability = ((string)root["capability"] ?? "").Trim().ToLowerInvariant();
+                var args = root["args"] as Newtonsoft.Json.Linq.JObject;
+                if (capability == "paragraph.write")
+                {
+                    var doc = CapabilityArgs.ActiveWordDocument(_app);
+                    int index = args != null && args["paragraph"] != null
+                        ? (int)args["paragraph"] : 0;
+                    string after = args != null ? (string)args["text"] : null;
+                    if (doc != null && index >= 1 && after != null)
+                    {
+                        if (index <= doc.Paragraphs.Count)
+                        {
+                            var range = doc.Paragraphs[index].Range;
+                            string before = Agent.OfficePostconditions.WordText(range.Text ?? "");
+                            preview.JournalSnapshot = new JournalSnapshot
+                            {
+                                Kind = JournalRevertKind.WordRangeText,
+                                WordStart = range.Start,
+                                BeforeText = before,
+                                AfterText = after,
+                                Truncated = before.Length > 20000 || after.Length > 20000
+                            };
+                        }
+                        else
+                        {
+                            // Append: the new paragraph starts at the
+                            // final paragraph mark. Revert clears its
+                            // text (guarded by exact after-text); the
+                            // empty paragraph itself remains.
+                            preview.JournalSnapshot = new JournalSnapshot
+                            {
+                                Kind = JournalRevertKind.WordRangeText,
+                                WordStart = Math.Max(0, doc.Content.End - 1),
+                                BeforeText = "",
+                                AfterText = after,
+                                Truncated = after.Length > 20000
+                            };
+                        }
+                    }
+                }
+                if ((capability == "document.template_letter" ||
+                     capability == "document.template_minutes") && args != null)
+                {
+                    // Appended template snapshot: before is empty at the
+                    // insertion point, after is the exact joined template
+                    // text. Revert clears it only while unchanged; with
+                    // tracked changes/revisions the after-state is not a
+                    // plain range, so keep evidence but offer no revert.
+                    var doc = CapabilityArgs.ActiveWordDocument(_app);
+                    if (doc != null)
+                    {
+                        var plan = WordLane.PlanTemplate(capability, args);
+                        bool blank = doc.Content.End - doc.Content.Start <= 1 &&
+                            doc.Tables.Count == 0 && doc.Shapes.Count == 0 &&
+                            doc.InlineShapes.Count == 0;
+                        string after = (blank ? "" : "\r") +
+                            plan.JoinedText + "\r";
+                        preview.JournalSnapshot = new JournalSnapshot
+                        {
+                            Kind = JournalRevertKind.WordRangeText,
+                            WordStart = blank ? 0 :
+                                Math.Max(0, doc.Content.End - 1),
+                            BeforeText = "",
+                            AfterText = after,
+                            Truncated = after.Length > 20000 ||
+                                doc.TrackRevisions || doc.Revisions.Count > 0
+                        };
+                    }
+                }
+                string story = WordReview.HeaderFooterStory(capability);
+                if (story != null && args != null)
+                {
+                    // header/footer writes had no snapshot, so Reject was
+                    // disabled. Capture section + story + exact before
+                    // text; revert resolves the same header/footer (a
+                    // main-story offset would overwrite body text).
+                    var doc = CapabilityArgs.ActiveWordDocument(_app);
+                    string after = (string)args["text"] ?? "";
+                    var section = _app.Selection.Sections[1];
+                    var target = doc == null ? null :
+                        WordReviewCom.HeaderFooter(doc, section.Index, story);
+                    if (target != null)
+                    {
+                        string before = WordReviewCom.TrimStoryText(
+                            target.Range.Text ?? "");
+                        preview.JournalSnapshot = new JournalSnapshot
+                        {
+                            Kind = JournalRevertKind.WordHeaderFooterText,
+                            WordSectionIndex = section.Index,
+                            WordStory = story,
+                            BeforeText = before,
+                            AfterText = after,
+                            // Fields/shapes/tables/tracked revisions are
+                            // not captured: keep the entry as evidence
+                            // but offer no partial revert.
+                            Truncated = WordReviewCom.HeaderFooterSnapshotBlocker(
+                                doc, target.Range, before, after) != null
+                        };
+                    }
+                }
+                if (capability == "text.find_replace" && args != null)
+                {
+                    // Plain-text find/replace snapshot: occurrence
+                    // positions in the simulated after-text plus a hash
+                    // guard of the whole expected after-text. Anything
+                    // the simulation cannot describe exactly (^ codes,
+                    // tracked changes, fields, huge documents) gets no
+                    // snapshot and the preview already said why.
+                    var doc = CapabilityArgs.ActiveWordDocument(_app);
+                    string find = (string)args["find"] ?? "";
+                    string replace = (string)args["replace"] ?? "";
+                    int length = doc == null ? 0 :
+                        Math.Max(0, doc.Content.End - doc.Content.Start);
+                    if (doc != null && length <= WordReview.MaxSimulatedChars &&
+                        !doc.TrackRevisions && doc.Revisions.Count == 0 &&
+                        doc.Fields.Count == 0)
+                    {
+                        var plan = WordReview.SimulateFindReplace(
+                            doc.Content.Text ?? "", find, replace,
+                            BoolArg(args, "matchCase"), BoolArg(args, "wholeWord"));
+                        if (plan.Reversible)
+                            preview.JournalSnapshot = new JournalSnapshot
+                            {
+                                Kind = JournalRevertKind.WordFindReplace,
+                                BeforeText = find,
+                                AfterText = replace,
+                                WordOccurrences = plan.AfterPositions,
+                                WordGuardHash = WordReview.GuardHash(plan.AfterText),
+                                WordGuardLength = plan.AfterText.Length
+                            };
+                    }
+                }
             }
-            catch { /* targeting is best-effort; preview still valid */ }
+            catch { /* targeting/snapshot is best-effort; preview still valid */ }
             return preview;
+        }
+
+        private static bool BoolArg(Newtonsoft.Json.Linq.JObject args, string key)
+        {
+            var token = args == null ? null : args[key];
+            bool value;
+            return token != null && bool.TryParse(token.ToString(), out value) && value;
         }
 
         /// <summary>Undo journal revert for Word rewrites: restore the before
@@ -546,11 +774,24 @@ namespace OMNIX.Core.Context
             error = null;
             var snapshot = entry != null ? entry.Snapshot : null;
             if (snapshot == null || snapshot.Truncated ||
-                snapshot.Kind != JournalRevertKind.WordRangeText)
+                (snapshot.Kind != JournalRevertKind.WordRangeText &&
+                 snapshot.Kind != JournalRevertKind.WordHeaderFooterText &&
+                 snapshot.Kind != JournalRevertKind.WordFindReplace))
             {
                 error = "No before-snapshot exists for this change.";
                 return false;
             }
+            var activeDoc = CapabilityArgs.ActiveWordDocument(_app);
+            if (activeDoc == null) { error = "No active Word document."; return false; }
+            if (!entry.MatchesDocument(activeDoc.FullName))
+            {
+                error = "This change was made in a different document; open that document to revert it.";
+                return false;
+            }
+            if (snapshot.Kind == JournalRevertKind.WordHeaderFooterText)
+                return TryRevertHeaderFooter(snapshot, out error);
+            if (snapshot.Kind == JournalRevertKind.WordFindReplace)
+                return TryRevertFindReplace(snapshot, out error);
             try
             {
                 var doc = CapabilityArgs.ActiveWordDocument(_app);
@@ -575,6 +816,125 @@ namespace OMNIX.Core.Context
             }
             catch (Exception ex) { error = ex.Message; return false; }
         }
+        /// <summary>Restore a header/footer's before text, only if the
+        /// after text is still exactly in place in the same section/story
+        /// and nothing unrestorable (field/shape/table/revision) has been
+        /// added since — restoring Range.Text would destroy those.</summary>
+        private bool TryRevertHeaderFooter(JournalSnapshot snapshot, out string error)
+        {
+            error = null;
+            try
+            {
+                var doc = CapabilityArgs.ActiveWordDocument(_app);
+                if (doc == null) { error = "No active Word document."; return false; }
+                var target = WordReviewCom.HeaderFooter(
+                    doc, snapshot.WordSectionIndex, snapshot.WordStory);
+                if (target == null)
+                {
+                    error = "The section this change targeted no longer exists; not reverting.";
+                    return false;
+                }
+                string current = WordReviewCom.TrimStoryText(target.Range.Text ?? "");
+                if (!string.Equals(current,
+                        WordReviewCom.TrimStoryText(snapshot.AfterText),
+                        StringComparison.Ordinal))
+                {
+                    error = "The " + snapshot.WordStory +
+                        " has changed since OMNIX applied it; not reverting.";
+                    return false;
+                }
+                string blocker = WordReviewCom.HeaderFooterSnapshotBlocker(
+                    doc, target.Range, snapshot.BeforeText, snapshot.AfterText);
+                if (blocker != null)
+                {
+                    error = "Cannot restore the " + snapshot.WordStory +
+                        " because " + blocker + ".";
+                    return false;
+                }
+                Word.UndoRecord undo = null;
+                try
+                {
+                    try { undo = _app.UndoRecord; if (undo != null) undo.StartCustomRecord("OMNIX journal revert"); } catch { undo = null; }
+                    target.Range.Text = snapshot.BeforeText ?? "";
+                }
+                finally { if (undo != null) { try { undo.EndCustomRecord(); } catch { } } }
+                return true;
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
+        /// <summary>Undo a find/replace occurrence by occurrence (descending,
+        /// so earlier positions stay valid). The whole main story must
+        /// still hash to the expected after-text and every occurrence must
+        /// still hold the replacement text before anything is touched, so
+        /// a later user edit — or a document whose range offsets do not
+        /// align with its text (fields, shapes) — refuses instead of
+        /// corrupting text.</summary>
+        private bool TryRevertFindReplace(JournalSnapshot snapshot, out string error)
+        {
+            error = null;
+            try
+            {
+                var doc = CapabilityArgs.ActiveWordDocument(_app);
+                if (doc == null) { error = "No active Word document."; return false; }
+                if (snapshot.WordOccurrences == null ||
+                    string.IsNullOrEmpty(snapshot.WordGuardHash) ||
+                    doc.TrackRevisions || doc.Revisions.Count > 0)
+                {
+                    error = "Tracked changes are present; not reverting find/replace.";
+                    return false;
+                }
+                string current = doc.Content.Text ?? "";
+                if (current.Length != snapshot.WordGuardLength ||
+                    !string.Equals(WordReview.GuardHash(current),
+                        snapshot.WordGuardHash, StringComparison.Ordinal))
+                {
+                    error = "The document has changed since OMNIX applied this " +
+                        "find/replace; not reverting.";
+                    return false;
+                }
+                string find = snapshot.BeforeText ?? "";
+                string replace = snapshot.AfterText ?? "";
+                var positions = new List<int>(snapshot.WordOccurrences);
+                positions.Sort();
+                foreach (int position in positions)
+                {
+                    if (position < 0 || position + replace.Length > current.Length ||
+                        !string.Equals(current.Substring(position, replace.Length),
+                            replace, StringComparison.Ordinal))
+                    {
+                        error = "A replaced occurrence no longer matches; not reverting.";
+                        return false;
+                    }
+                }
+                // Range offsets must address the same text the hash guard
+                // proved; verify every occurrence through Word itself
+                // before mutating any of them.
+                int baseStart = doc.Content.Start;
+                foreach (int position in positions)
+                {
+                    var probe = doc.Range(baseStart + position,
+                        baseStart + position + replace.Length);
+                    if (!string.Equals(probe.Text ?? "", replace, StringComparison.Ordinal))
+                    {
+                        error = "A replaced occurrence no longer matches; not reverting.";
+                        return false;
+                    }
+                }
+                Word.UndoRecord undo = null;
+                try
+                {
+                    try { undo = _app.UndoRecord; if (undo != null) undo.StartCustomRecord("OMNIX journal revert"); } catch { undo = null; }
+                    for (int i = positions.Count - 1; i >= 0; i--)
+                        doc.Range(baseStart + positions[i],
+                            baseStart + positions[i] + replace.Length).Text = find;
+                }
+                finally { if (undo != null) { try { undo.EndCustomRecord(); } catch { } } }
+                return true;
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
         public void ApplyCapability(string argumentsJson)
         {
             // Group the whole capability into one native Word undo step where supported.

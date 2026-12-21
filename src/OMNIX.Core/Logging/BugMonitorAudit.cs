@@ -96,8 +96,12 @@ namespace OMNIX.Core.Logging
             try
             {
                 string op = SafeToken(operation, 64);
+                if (elapsedMs < 0) elapsedMs = 0;
                 lock (Gate)
                 {
+                    // Bound distinct operation names: an unbounded token
+                    // source must not grow this dictionary for the session.
+                    if (!Timings.ContainsKey(op) && Timings.Count >= 64) op = "other";
                     List<long> list;
                     if (!Timings.TryGetValue(op, out list)) { list = new List<long>(); Timings[op] = list; }
                     list.Add(elapsedMs);
@@ -132,9 +136,11 @@ namespace OMNIX.Core.Logging
             try
             {
                 string id = SafeToken(providerId, 48);
+                if (elapsedMs < 0) elapsedMs = 0;
                 ProviderStats stats;
                 lock (Gate)
                 {
+                    if (!Providers.ContainsKey(id) && Providers.Count >= 64) id = "other";
                     if (!Providers.TryGetValue(id, out stats))
                     { stats = new ProviderStats(); Providers[id] = stats; }
                     stats.Count++;
@@ -221,7 +227,8 @@ namespace OMNIX.Core.Logging
                 ["errors"] = errors,
                 ["warnings"] = warnings,
                 ["infos"] = infos,
-                ["findings"] = new JArray(findings.ToArray())
+                ["findings"] = new JArray(findings.ToArray()),
+                ["performance"] = PerformanceSnapshot()
             };
             lock (Gate) _lastReport = (JObject)report.DeepClone();
             BugMonitor.RecordEvent(errors > 0 ? "warning" : "info", "self_check",
@@ -383,6 +390,15 @@ namespace OMNIX.Core.Logging
             }
             foreach (string host in new[] { "Excel", "Word", "PowerPoint" })
             {
+                // A host that is not installed correctly has no registration;
+                // warning about it on every Excel-only machine is noise that
+                // hides the real missing-tab finding.
+                bool thisHostInstalled =
+                    (host == "Excel" && env.ExcelInstalled) ||
+                    (host == "Word" && env.WordInstalled) ||
+                    (host == "PowerPoint" && env.PowerPointInstalled) ||
+                    string.Equals(host, env.CurrentHost, StringComparison.OrdinalIgnoreCase);
+                if (!thisHostInstalled) continue;
                 int behavior;
                 if (!env.AddinLoadBehavior.TryGetValue(host, out behavior))
                     Add(findings, "warning", "registry", "registry.loadbehavior_missing",
@@ -694,7 +710,7 @@ namespace OMNIX.Core.Logging
                     Evidence("key", "AgentMode", "value", (int)s.AgentMode),
                     "حالت را در تنظیمات دوباره انتخاب کنید.",
                     "Re-select the mode in settings.");
-            if (s.ExecutionStepDelayMs < 0 || s.ExecutionStepDelayMs > 10000)
+            if (s.ExecutionStepDelayMs < 0 || s.ExecutionStepDelayMs > 5000)
                 Add(findings, "warning", "settings", "settings.step_delay_out_of_range",
                     "تأخیر مراحل اجرا بیرون از حد مجاز است.",
                     "Execution step delay is out of range.",
@@ -724,7 +740,10 @@ namespace OMNIX.Core.Logging
                     "نشانی کامل را وارد کنید.", "Enter a complete URL.");
                 return;
             }
-            bool local = uri.IsLoopback;
+            // Loopback/private-LAN HTTP is an explicitly supported shape
+            // (local Ollama/LM Studio on another machine); only a public
+            // HTTP endpoint leaks the key in transit.
+            bool local = uri.IsLoopback || IsPrivateHost(uri.Host);
             if (uri.Scheme != "https" && !local)
                 Add(findings, "error", "settings", "settings.endpoint_not_https",
                     "نشانی ارائه‌دهنده HTTPS نیست؛ کلید در مسیر لو می‌رود.",
@@ -738,6 +757,25 @@ namespace OMNIX.Core.Logging
                     Evidence("key", key + ".BaseUrl"),
                     "اعتبارنامه را از نشانی حذف کنید.",
                     "Remove credentials from the URL.");
+        }
+
+        internal static bool IsPrivateHost(string host)
+        {
+            if (string.IsNullOrWhiteSpace(host)) return false;
+            host = host.Trim().Trim('[', ']').ToLowerInvariant();
+            if (host == "localhost" || host.EndsWith(".local")) return true;
+            System.Net.IPAddress ip;
+            if (!System.Net.IPAddress.TryParse(host, out ip)) return false;
+            byte[] b = ip.GetAddressBytes();
+            if (b.Length == 4)
+                return b[0] == 10 || b[0] == 127 ||
+                    (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+                    (b[0] == 192 && b[1] == 168) ||
+                    (b[0] == 169 && b[1] == 254);
+            // IPv6 loopback / unique-local fc00::/7 / link-local fe80::/10.
+            return ip.Equals(System.Net.IPAddress.IPv6Loopback) ||
+                (b[0] & 0xFE) == 0xFC ||
+                (b[0] == 0xFE && (b[1] & 0xC0) == 0x80);
         }
 
         // ------------------------------------------------------------------
@@ -1069,10 +1107,66 @@ namespace OMNIX.Core.Logging
 
         private static void RecordFindings(List<JObject> findings, string host, string office)
         {
-            foreach (JObject f in findings)
+            // One document rewrite for the whole batch (see BugMonitor).
+            BugMonitor.RecordAuditFindings(findings, host, office);
+        }
+
+        /// <summary>Session timing/provider aggregates for the sendable
+        /// report: normal samples are evidence too, not only over-budget
+        /// findings. Numbers and safe tokens only.</summary>
+        internal static JObject PerformanceSnapshot()
+        {
+            var operations = new JObject();
+            var providers = new JObject();
+            lock (Gate)
             {
-                BugMonitor.RecordAuditFinding(f, host, office);
+                foreach (KeyValuePair<string, List<long>> pair in Timings)
+                {
+                    if (pair.Value.Count == 0) continue;
+                    var sorted = new List<long>(pair.Value);
+                    sorted.Sort();
+                    long sum = 0;
+                    foreach (long v in sorted) sum += v;
+                    operations[pair.Key] = new JObject
+                    {
+                        ["count"] = sorted.Count,
+                        ["lastMs"] = pair.Value[pair.Value.Count - 1],
+                        ["minMs"] = sorted[0],
+                        ["maxMs"] = sorted[sorted.Count - 1],
+                        ["avgMs"] = sum / sorted.Count,
+                        ["p95Ms"] = sorted[Math.Min(sorted.Count - 1,
+                            (int)Math.Ceiling(sorted.Count * 0.95) - 1)]
+                    };
+                }
+                foreach (KeyValuePair<string, ProviderStats> pair in Providers)
+                {
+                    ProviderStats st = pair.Value;
+                    providers[pair.Key] = new JObject
+                    {
+                        ["count"] = st.Count,
+                        ["errors"] = st.Errors,
+                        ["errorRate"] = st.Count == 0 ? 0 :
+                            Math.Round((double)st.Errors / st.Count, 3),
+                        ["maxMs"] = st.MaxMs,
+                        ["lastMs"] = st.LastMs,
+                        ["lastStatus"] = st.LastStatus
+                    };
+                }
             }
+            return new JObject
+            {
+                ["operations"] = operations,
+                ["providers"] = providers,
+                ["budgetsMs"] = new JObject
+                {
+                    ["startupWarn"] = StartupWarnMs,
+                    ["startupFail"] = StartupFailMs,
+                    ["uiBlockWarn"] = UiBlockWarnMs,
+                    ["uiBlockFail"] = UiBlockFailMs,
+                    ["providerWarn"] = ProviderWarnMs,
+                    ["providerFail"] = ProviderFailMs
+                }
+            };
         }
 
         private static string SafeToken(string value, int max)

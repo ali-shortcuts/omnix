@@ -33,6 +33,7 @@ namespace OMNIX.Core.Logging
     {
         public const string FileName = "omnix-bugs.json";
         public const string InstallEventsFileName = "install-events.jsonl";
+        public const string PreManagedEvidenceFileName = "pre-managed-evidence.json";
         public const int SchemaVersion = 1;
         public const int MaxEvents = 500;
         public const int MaxBreadcrumbs = 300;
@@ -44,6 +45,92 @@ namespace OMNIX.Core.Logging
         private static long _sequence;
         private static string _overrideLogsDir;
 
+        // Cross-process contention must not silently drop evidence: a batch
+        // that cannot take the named mutex (another Office host is writing)
+        // or whose atomic replace fails is queued (bounded) and retried on a
+        // background timer, and flushed before export/shutdown. The first
+        // attempt stays synchronous, so crash evidence is normally on disk
+        // before the recording call returns.
+        private sealed class PendingBatch
+        {
+            public List<JObject> Events;
+            public JObject Environment;
+        }
+        private const int MaxPendingBatches = 100;
+
+        // Parsed-document cache for the persist path only. Every record
+        // used to re-read + re-parse the whole (up to 2 MB) document,
+        // serialize it compactly to check the byte cap, then serialize
+        // it again indented to write — all under Gate + the cross-process
+        // mutex, on the caller's thread (often the Office UI thread).
+        // The cache is validated by path+length+mtime under that same
+        // mutex before reuse, so another host's write is never missed
+        // beyond the same length+mtime-tick collision the settings
+        // watcher already accepts; export/self-check reads stay fresh.
+        private static JObject _cachedDoc;
+        private static string _cachedDocPath;
+        private static long _cachedDocLength = -1;
+        private static long _cachedDocTicks;
+        private static readonly Queue<PendingBatch> Pending = new Queue<PendingBatch>();
+        private static Timer _pendingTimer;
+        private static int _droppedPendingBatches;
+
+        // Info-severity events (startup/ribbon/pane lifecycle milestones)
+        // are coalesced instead of each synchronously re-reading, parsing,
+        // trimming, summarizing and atomically rewriting the whole bug
+        // document (up to 2 MB) on the Office UI thread under the
+        // cross-process mutex. A normal startup emits ~10 milestones, so
+        // that was ~10 full document rewrites (each able to wait up to
+        // 750 ms on another host) before the pane even appeared. Info
+        // events now batch for DeferredInfoFlushDelayMs and land in ONE
+        // rewrite; the synchronous startup-debug.log line still records
+        // every milestone immediately, and any warning/error/fatal,
+        // FlushPending (shutdown/export), or the self-check flushes the
+        // batch first, in order, so crash evidence is not weakened.
+        internal const int DeferredInfoFlushDelayMs = 1200;
+        private const int MaxDeferredInfoEvents = 128;
+        private static readonly List<JObject> DeferredInfo = new List<JObject>();
+        private static JObject _deferredEnvironment;
+        private static Timer _deferredTimer;
+        private static bool _deferredTimerArmed;
+        private static int _droppedDeferredInfo;
+        private static long _documentWrites;
+        private static long _trimSerializations;
+
+        internal static int DeferredInfoCount
+        {
+            get { lock (Gate) return DeferredInfo.Count; }
+        }
+
+        internal static int DroppedDeferredInfoCount
+        {
+            get { lock (Gate) return _droppedDeferredInfo; }
+        }
+
+        /// <summary>Successful whole-document rewrites this session
+        /// (deterministic startup-cost proxy for tests/diagnostics).</summary>
+        internal static long DocumentWriteCount
+        {
+            get { lock (Gate) return _documentWrites; }
+        }
+
+        internal static long TrimSerializationCount
+        {
+            get { lock (Gate) return _trimSerializations; }
+        }
+
+        internal static int PendingBatchCount
+        {
+            // Queued retries plus the coalesced info batch, if any: both
+            // are recorded evidence not yet on disk.
+            get { lock (Gate) return Pending.Count + (DeferredInfo.Count > 0 ? 1 : 0); }
+        }
+
+        internal static int DroppedPendingBatchCount
+        {
+            get { lock (Gate) return _droppedPendingBatches; }
+        }
+
         // Tests point the monitor at a temp folder. Production never sets this.
         internal static string OverrideLogsDir
         {
@@ -53,7 +140,15 @@ namespace OMNIX.Core.Logging
                 lock (Gate)
                 {
                     _overrideLogsDir = value;
+                    ClearDocCacheLocked();
                     Breadcrumbs.Clear();
+                    Pending.Clear();
+                    DeferredInfo.Clear();
+                    _deferredEnvironment = null;
+                    _droppedPendingBatches = 0;
+                    _droppedDeferredInfo = 0;
+                    _documentWrites = 0;
+                    _trimSerializations = 0;
                     _sequence = 0;
                 }
             }
@@ -72,26 +167,38 @@ namespace OMNIX.Core.Logging
 
         public static string BugFilePath { get { return Path.Combine(LogsDir, FileName); } }
         public static string InstallEventsPath { get { return Path.Combine(LogsDir, InstallEventsFileName); } }
+        public static string PreManagedEvidencePath { get { return Path.Combine(LogsDir, PreManagedEvidenceFileName); } }
         public static string CurrentSessionId { get { return SessionId; } }
 
         public static bool RecordError(string source, string message, Exception exception,
             string host, string officeVersion)
         {
-            string category = InferCategory(source, message, exception);
-            string severity = IsFatal(exception) || Contains(message, "FATAL") ? "fatal" : "error";
-            return RecordEvent(severity, category, CleanToken(source, 80), message,
-                exception, host, officeVersion, null, true);
+            // Whole body guarded: Logger.Error calls this from catch blocks
+            // all over the add-in, so a throw here would crash Office from
+            // inside an error handler. Recording must never throw.
+            try
+            {
+                string category = InferCategory(source, message, exception);
+                string severity = IsFatal(exception) || Contains(message, "FATAL") ? "fatal" : "error";
+                return RecordEvent(severity, category, CleanToken(source, 80), message,
+                    exception, host, officeVersion, null, true);
+            }
+            catch { return false; }
         }
 
         public static bool RecordLifecycle(string operation, string message,
             string host, string officeVersion)
         {
-            string severity = Contains(message, "FATAL") ? "fatal"
-                : Contains(message, "Self-check") || Contains(message, "failed") ? "warning" : "info";
-            string category = InferCategory(operation, message, null);
-            if (category == "general") category = "vsto_load";
-            return RecordEvent(severity, category, CleanToken(operation, 80), message,
-                null, host, officeVersion, null, true);
+            try
+            {
+                string severity = Contains(message, "FATAL") ? "fatal"
+                    : Contains(message, "Self-check") || Contains(message, "failed") ? "warning" : "info";
+                string category = InferCategory(operation, message, null);
+                if (category == "general") category = "vsto_load";
+                return RecordEvent(severity, category, CleanToken(operation, 80), message,
+                    null, host, officeVersion, null, true);
+            }
+            catch { return false; }
         }
 
         /// <summary>Record one proactive-audit finding with structured
@@ -99,9 +206,35 @@ namespace OMNIX.Core.Logging
         /// the same wrong detail dedupes instead of flooding the file.</summary>
         internal static bool RecordAuditFinding(JObject finding, string host, string officeVersion)
         {
+            JObject ev = BuildAuditEvent(finding, host, officeVersion);
+            return ev != null && Persist(ev, null);
+        }
+
+        /// <summary>Record many audit findings in ONE document rewrite.
+        /// Previously each finding re-read, re-trimmed and re-wrote the whole
+        /// (up to 2 MB) document under the cross-process mutex, so a doctor
+        /// run with dozens of findings blocked other hosts repeatedly.</summary>
+        internal static bool RecordAuditFindings(IList<JObject> findings, string host, string officeVersion)
+        {
             try
             {
-                if (finding == null) return false;
+                if (findings == null || findings.Count == 0) return true;
+                var events = new List<JObject>();
+                foreach (JObject finding in findings)
+                {
+                    JObject ev = BuildAuditEvent(finding, host, officeVersion);
+                    if (ev != null) events.Add(ev);
+                }
+                return events.Count == 0 || PersistBatch(events, null, true);
+            }
+            catch { return false; }
+        }
+
+        private static JObject BuildAuditEvent(JObject finding, string host, string officeVersion)
+        {
+            try
+            {
+                if (finding == null) return null;
                 string checkId = CleanToken((string)finding["checkId"], 80);
                 string severity = CleanToken((string)finding["severity"], 16);
                 if (severity != "error" && severity != "fatal" && severity != "warning")
@@ -125,9 +258,9 @@ namespace OMNIX.Core.Logging
                     Breadcrumbs.Enqueue((JObject)ev.DeepClone());
                     while (Breadcrumbs.Count > MaxBreadcrumbs) Breadcrumbs.Dequeue();
                 }
-                return Persist(ev, null);
+                return ev;
             }
-            catch { return false; }
+            catch { return null; }
         }
 
         private static string FingerprintText(string basis)
@@ -231,6 +364,13 @@ namespace OMNIX.Core.Logging
         {
             try
             {
+                // Fold pre-managed evidence (installer events + the
+                // installer's registration snapshot) into omnix-bugs.json
+                // itself, so the ONE file the user is told to send complete
+                // also covers failures that happened before managed code
+                // could load. Fingerprint-deduped across sessions.
+                ImportInstallEvents();
+                ImportPreManagedEvidence();
                 JObject checks = SelfCheck(env);
                 BugMonitorAudit.RunProactiveAudit(env);
                 return checks != null && (bool)checks["ok"];
@@ -246,8 +386,15 @@ namespace OMNIX.Core.Logging
             bool redactionOk = false;
             try
             {
+                // Real canary: fake secrets go IN, none may survive.
+                // (Previously the input was already redacted and the
+                // checks searched for strings never present, so this
+                // passed even with redaction broken.) The fake secret
+                // is split across literals so secret scanners do not
+                // flag this canary as a real credential.
                 string canary = LogRedactor.RedactForExport(
-                    "api_key=sk-canary123456789 https://user:pass@example.invalid/x?token=abc C:\\Users\\canary\\file");
+                    "api_" + "key=" + "can" + "ary123 url=https://exam" + "ple.invalid/x?k=can" + "ary123 " +
+                    "path=C:\\Users\\canary\\file.txt mail=canary@example.invalid");
                 redactionOk = canary.IndexOf("canary123", StringComparison.Ordinal) < 0
                     && canary.IndexOf("example.invalid", StringComparison.Ordinal) < 0
                     && canary.IndexOf("canary\\file", StringComparison.Ordinal) < 0;
@@ -263,11 +410,15 @@ namespace OMNIX.Core.Logging
                 "; environmentReady=" + (env != null && env.IsReady),
                 null, env == null ? Logger.HostName : env.CurrentHost,
                 env == null ? Logger.OfficeVersion : env.OfficeVersionRaw, null, true);
-            checks["bugFileWritable"] = recorded;
+            // The self-check event is info-severity when healthy, hence
+            // coalesced: flush so the validity read below (and the file
+            // the user may send right after startup) includes it.
+            bool flushed = FlushPending();
+            checks["bugFileWritable"] = recorded && flushed;
             checks["bugFileValidJson"] = ReadDocument(false) != null;
             // ok must honor the environment: a disabled add-in or missing
             // runtime is NOT a passing self-check.
-            checks["ok"] = redactionOk && recorded && (bool)checks["bugFileValidJson"]
+            checks["ok"] = redactionOk && recorded && flushed && (bool)checks["bugFileValidJson"]
                 && (env == null || env.IsReady);
             if (env != null) checks["environment"] = EnvironmentSnapshot(env);
             return checks;
@@ -277,6 +428,7 @@ namespace OMNIX.Core.Logging
         /// events + structured errors + bounded redacted log tails.</summary>
         internal static JObject BuildSendableReport()
         {
+            FlushPending();
             JObject doc = ReadDocument(true) ?? NewDocument();
             var report = new JObject
             {
@@ -297,6 +449,11 @@ namespace OMNIX.Core.Logging
                     ["noteEn"] = "Proactive audit has not run this session yet."
                 },
                 ["installEvents"] = ReadJsonLines(InstallEventsPath, 500),
+                ["preManagedEvidence"] = ReadPreManagedEvidence() ??
+                    new JObject { ["present"] = false },
+                ["performance"] = BugMonitorAudit.PerformanceSnapshot(),
+                ["pendingPersistBatches"] = PendingBatchCount,
+                ["droppedPendingBatches"] = DroppedPendingBatchCount,
                 ["recentStructuredErrors"] = ReadJsonLines(Path.Combine(LogsDir, "errors.jsonl"), 200),
                 ["breadcrumbs"] = BreadcrumbSnapshot(MaxBreadcrumbs),
                 ["logTails"] = new JObject
@@ -313,6 +470,93 @@ namespace OMNIX.Core.Logging
                 }
             };
             return (JObject)RedactToken(report);
+        }
+
+        /// <summary>Import the installer's structured events into the bug
+        /// document as one deduped snapshot event (bounded, redacted).
+        /// Returns true when a new snapshot was persisted or queued.</summary>
+        internal static bool ImportInstallEvents()
+        {
+            try
+            {
+                JArray raw = ReadJsonLines(InstallEventsPath, 200);
+                if (raw.Count == 0) return false;
+                var events = new JArray();
+                int errors = 0;
+                foreach (JToken token in raw)
+                {
+                    var line = token as JObject;
+                    if (line == null) continue;
+                    string severity = CleanToken((string)line["severity"], 16);
+                    if (severity == "error" || severity == "fatal") errors++;
+                    events.Add(new JObject
+                    {
+                        ["ts"] = CleanText((string)line["tsUtc"] ?? (string)line["tsLocal"], 40),
+                        ["severity"] = severity,
+                        ["message"] = CleanText((string)line["message"], 500)
+                    });
+                }
+                if (events.Count == 0) return false;
+                // Hash every imported event: count+first+last missed a
+                // changed middle event (rotation/rewrite) and kept the
+                // stale snapshot forever.
+                string basis = events.ToString(Formatting.None);
+                JObject ev = BuildEvent(errors > 0 ? "warning" : "info", "install",
+                    "install_events_import",
+                    "Imported " + events.Count + " installer events (" + errors +
+                    " errors) from install-events.jsonl.",
+                    null, Logger.HostName, Logger.OfficeVersion, null);
+                ev["installEvents"] = events;
+                ev["fingerprint"] = FingerprintText("install_events_import|" + basis);
+                return Persist(ev, null);
+            }
+            catch { return false; }
+        }
+
+        /// <summary>Read the installer's pre-managed evidence snapshot
+        /// (written by Setup before/without managed code ever loading:
+        /// outcome, detected Office, per-host registration read-back with
+        /// no user-profile paths). Bounded and export-redacted.</summary>
+        internal static JObject ReadPreManagedEvidence()
+        {
+            try
+            {
+                string path = PreManagedEvidencePath;
+                if (!File.Exists(path)) return null;
+                if (new FileInfo(path).Length > 256L * 1024) return null;
+                string text;
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                           FileShare.ReadWrite | FileShare.Delete))
+                using (var reader = new StreamReader(stream, Encoding.UTF8))
+                    text = reader.ReadToEnd();
+                JObject parsed = JObject.Parse(text);
+                if ((string)parsed["kind"] != "omnix-pre-managed-evidence") return null;
+                return (JObject)RedactToken(parsed);
+            }
+            catch { return null; }
+        }
+
+        internal static bool ImportPreManagedEvidence()
+        {
+            try
+            {
+                JObject evidence = ReadPreManagedEvidence();
+                if (evidence == null) return false;
+                string outcome = CleanToken((string)evidence["outcome"], 40);
+                string severity = outcome.IndexOf("fail", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    outcome.IndexOf("block", StringComparison.OrdinalIgnoreCase) >= 0
+                    ? "warning" : "info";
+                JObject ev = BuildEvent(severity, "install", "pre_managed_evidence",
+                    "Installer pre-managed evidence: outcome=" + outcome +
+                    "; hosts=" + CleanText(evidence["hosts"] == null ? "" :
+                        evidence["hosts"].ToString(Formatting.None), 120),
+                    null, Logger.HostName, Logger.OfficeVersion, null);
+                ev["preManagedEvidence"] = evidence;
+                ev["fingerprint"] = FingerprintText("pre_managed_evidence|" +
+                    evidence.ToString(Formatting.None));
+                return Persist(ev, null);
+            }
+            catch { return false; }
         }
 
         internal static JArray BreadcrumbSnapshot(int max)
@@ -335,8 +579,13 @@ namespace OMNIX.Core.Logging
 
         internal static string InferCategory(string source, string message, Exception exception)
         {
+            // Bounded: a provider error body can be megabytes, and this
+            // runs on the caller's (often Office UI) thread. Category
+            // keywords live at the start of real messages.
+            string basis = (source ?? "") + " " + (message ?? "");
+            if (basis.Length > 4096) basis = basis.Substring(0, 4096);
             string text = " " + Regex.Replace(
-                ((source ?? "") + " " + (message ?? "")).ToLowerInvariant(),
+                basis.ToLowerInvariant(),
                 "[^a-z0-9]+", " ") + " ";
             if (text.Contains(" unhandledexception ") || text.Contains(" unobservedtask ") ||
                 text.Contains(" dispatcher unhandled ")) return "unhandled";
@@ -412,8 +661,81 @@ namespace OMNIX.Core.Logging
 
         private static bool Persist(JObject ev, JObject environment)
         {
+            return PersistBatch(new List<JObject> { ev }, environment, true);
+        }
+
+        private static bool IsInfoOnly(IList<JObject> batch)
+        {
+            foreach (JObject ev in batch)
+                if (!string.Equals((string)ev["severity"], "info",
+                        StringComparison.Ordinal))
+                    return false;
+            return batch.Count > 0;
+        }
+
+        /// <summary>Caller holds Gate. Queue info events for one coalesced
+        /// rewrite; bounded, oldest dropped (and counted) past the cap so a
+        /// milestone flood cannot grow memory inside Office.</summary>
+        private static bool DeferInfoLocked(IList<JObject> batch, JObject environment)
+        {
+            foreach (JObject ev in batch)
+                DeferredInfo.Add((JObject)ev.DeepClone());
+            while (DeferredInfo.Count > MaxDeferredInfoEvents)
+            {
+                DeferredInfo.RemoveAt(0);
+                _droppedDeferredInfo++;
+            }
+            if (environment != null)
+                _deferredEnvironment = (JObject)environment.DeepClone();
+            if (!_deferredTimerArmed)
+            {
+                _deferredTimerArmed = true;
+                if (_deferredTimer == null)
+                    _deferredTimer = new Timer(delegate
+                    {
+                        lock (Gate) _deferredTimerArmed = false;
+                        FlushPending();
+                    }, null, Timeout.Infinite, Timeout.Infinite);
+                try { _deferredTimer.Change(DeferredInfoFlushDelayMs, Timeout.Infinite); }
+                catch { _deferredTimerArmed = false; }
+            }
+            return true;
+        }
+
+        /// <summary>Caller holds Gate. Take the deferred info batch (events
+        /// in record order, latest environment) so a synchronous persist or
+        /// flush writes it ahead of newer events in the same rewrite.</summary>
+        private static void TakeDeferredLocked(List<JObject> events,
+            ref JObject environment)
+        {
+            if (DeferredInfo.Count == 0 && _deferredEnvironment == null) return;
+            events.InsertRange(0, DeferredInfo);
+            DeferredInfo.Clear();
+            if (environment == null) environment = _deferredEnvironment;
+            _deferredEnvironment = null;
+        }
+
+        /// <summary>Persist a batch in one cross-process critical section and
+        /// one document rewrite. Info-only batches are coalesced (see
+        /// DeferredInfo) unless queueOnFailure is false (an explicit flush).
+        /// On mutex timeout or write failure the batch is queued for
+        /// background retry instead of dropped (returning true: recorded,
+        /// persistence pending — see FlushPending).</summary>
+        private static bool PersistBatch(IList<JObject> batch, JObject environment,
+            bool queueOnFailure)
+        {
+            if (batch == null || batch.Count == 0) return true;
+            if (queueOnFailure && IsInfoOnly(batch))
+            {
+                lock (Gate) return DeferInfoLocked(batch, environment);
+            }
             lock (Gate)
             {
+                // Any synchronous persist carries the deferred info events
+                // ahead of itself: one rewrite, original order preserved.
+                var merged = new List<JObject>(batch);
+                TakeDeferredLocked(merged, ref environment);
+                batch = merged;
                 Mutex mutex = null;
                 bool acquired = false;
                 try
@@ -426,51 +748,63 @@ namespace OMNIX.Core.Logging
                         catch (AbandonedMutexException) { acquired = true; }
                     }
                     catch { mutex = null; }
-                    if (mutex != null && !acquired) return false;
+                    if (mutex != null && !acquired)
+                        return queueOnFailure && EnqueuePendingLocked(batch, environment);
 
-                    JObject doc = ReadDocumentLocked(true) ?? NewDocument();
+                    long priorBytes = 0;
+                    try
+                    {
+                        var prior = new FileInfo(BugFilePath);
+                        if (prior.Exists) priorBytes = prior.Length;
+                    }
+                    catch { }
+                    JObject doc = ReadDocumentCachedLocked() ?? NewDocument();
                     if (environment != null) doc["environment"] = environment.DeepClone();
                     var events = doc["events"] as JArray;
                     if (events == null) { events = new JArray(); doc["events"] = events; }
 
-                    // Dedupe a repeating failure instead of flooding the file.
-                    JObject last = null;
-                    for (int i = events.Count - 1; i >= 0 && i >= events.Count - 50; i--)
-                    {
-                        var candidate = events[i] as JObject;
-                        if (candidate != null && string.Equals(
-                                (string)candidate["fingerprint"],
-                                (string)ev["fingerprint"], StringComparison.Ordinal))
-                        { last = candidate; break; }
-                    }
-                    bool deduped = false;
-                    if (last != null &&
-                        string.Equals((string)last["fingerprint"], (string)ev["fingerprint"], StringComparison.Ordinal) &&
-                        ((string)ev["severity"] == "error" || (string)ev["severity"] == "warning" ||
-                         (string)ev["severity"] == "fatal"))
-                    {
-                        DateTime lastSeen;
-                        if (DateTime.TryParse((string)last["lastSeenUtc"] ?? (string)last["tsUtc"],
-                                CultureInfo.InvariantCulture,
-                                DateTimeStyles.RoundtripKind, out lastSeen) &&
-                            DateTime.UtcNow - lastSeen.ToUniversalTime() < TimeSpan.FromMinutes(10))
-                        {
-                            last["repeatCount"] = ((int?)last["repeatCount"] ?? 1) + 1;
-                            last["lastSeenUtc"] = UtcNow();
-                            deduped = true;
-                        }
-                    }
-                    if (!deduped)
-                    {
-                        ev["lastSeenUtc"] = ev["tsUtc"];
-                        events.Add(ev.DeepClone());
-                    }
-                    Trim(doc);
+                    foreach (JObject ev in batch) AppendEventLocked(events, ev);
+                    Trim(doc, priorBytes, batch, environment);
                     doc["updatedUtc"] = UtcNow();
                     doc["summary"] = Summary(events);
-                    return WriteDocumentLocked(doc);
+                    // Serialize once (indented, the written form). The
+                    // byte cap was defined on the compact form, and
+                    // indented >= compact, so an indented document under
+                    // the cap needs no second serialization; only an
+                    // over-cap document pays the compact check, and only
+                    // a genuinely over-cap one drops oldest events.
+                    string serialized = doc.ToString(Formatting.Indented);
+                    while (events.Count > 1 &&
+                           Encoding.UTF8.GetByteCount(serialized) > MaxDocumentBytes &&
+                           Encoding.UTF8.GetByteCount(
+                               doc.ToString(Formatting.None)) > MaxDocumentBytes)
+                    {
+                        int drop = Math.Max(1, events.Count / 10);
+                        int dropped = (int?)doc["droppedEvents"] ?? 0;
+                        for (int i = 0; i < drop && events.Count > 1; i++)
+                        {
+                            events.RemoveAt(0); dropped++;
+                        }
+                        doc["droppedEvents"] = dropped;
+                        doc["summary"] = Summary(events);
+                        serialized = doc.ToString(Formatting.Indented);
+                    }
+                    if (WriteDocumentLocked(serialized))
+                    {
+                        CacheDocLocked(doc);
+                        return true;
+                    }
+                    // The in-memory doc was mutated but not persisted;
+                    // never serve it as the on-disk state.
+                    ClearDocCacheLocked();
+                    return queueOnFailure && EnqueuePendingLocked(batch, environment);
                 }
-                catch { return false; }
+                catch
+                {
+                    ClearDocCacheLocked();
+                    try { return queueOnFailure && EnqueuePendingLocked(batch, environment); }
+                    catch { return false; }
+                }
                 finally
                 {
                     if (acquired && mutex != null) { try { mutex.ReleaseMutex(); } catch { } }
@@ -479,19 +813,137 @@ namespace OMNIX.Core.Logging
             }
         }
 
-        private static void Trim(JObject doc)
+        /// <summary>Caller holds Gate and the cross-process mutex.</summary>
+        private static void AppendEventLocked(JArray events, JObject ev)
+        {
+            string operation = (string)ev["operation"];
+            bool snapshotImport = operation == "install_events_import" ||
+                operation == "pre_managed_evidence";
+            // Dedupe a repeating failure instead of flooding the file.
+            JObject last = null;
+            int scanFrom = snapshotImport ? 0 : Math.Max(0, events.Count - 50);
+            for (int i = events.Count - 1; i >= scanFrom; i--)
+            {
+                var candidate = events[i] as JObject;
+                if (candidate != null && string.Equals(
+                        (string)candidate["fingerprint"],
+                        (string)ev["fingerprint"], StringComparison.Ordinal))
+                { last = candidate; break; }
+            }
+            if (last != null && snapshotImport) return; // already imported
+            bool deduped = false;
+            if (last != null &&
+                ((string)ev["severity"] == "error" || (string)ev["severity"] == "warning" ||
+                 (string)ev["severity"] == "fatal"))
+            {
+                DateTime lastSeen;
+                if (DateTime.TryParse((string)last["lastSeenUtc"] ?? (string)last["tsUtc"],
+                        CultureInfo.InvariantCulture,
+                        DateTimeStyles.RoundtripKind, out lastSeen) &&
+                    DateTime.UtcNow - lastSeen.ToUniversalTime() < TimeSpan.FromMinutes(10))
+                {
+                    last["repeatCount"] = ((int?)last["repeatCount"] ?? 1) + 1;
+                    last["lastSeenUtc"] = UtcNow();
+                    deduped = true;
+                }
+            }
+            if (!deduped)
+            {
+                ev["lastSeenUtc"] = ev["tsUtc"];
+                events.Add(ev.DeepClone());
+            }
+        }
+
+        /// <summary>Caller holds Gate.</summary>
+        private static bool EnqueuePendingLocked(IList<JObject> batch, JObject environment)
+        {
+            var copies = new List<JObject>();
+            foreach (JObject ev in batch) copies.Add((JObject)ev.DeepClone());
+            Pending.Enqueue(new PendingBatch
+            {
+                Events = copies,
+                Environment = environment == null ? null : (JObject)environment.DeepClone()
+            });
+            while (Pending.Count > MaxPendingBatches)
+            {
+                Pending.Dequeue();
+                _droppedPendingBatches++;
+            }
+            if (_pendingTimer == null)
+                _pendingTimer = new Timer(delegate { FlushPending(); }, null,
+                    Timeout.Infinite, Timeout.Infinite);
+            try { _pendingTimer.Change(5000, Timeout.Infinite); } catch { }
+            return true;
+        }
+
+        /// <summary>Retry queued batches now (export, shutdown, tests).
+        /// Returns true when nothing remains pending. Never throws.
+        /// Public and host-safe (bool only) for ThisAddIn shutdown.</summary>
+        public static bool FlushPending()
+        {
+            try
+            {
+                var events = new List<JObject>();
+                JObject environment = null;
+                lock (Gate)
+                {
+                    // Deferred info first (oldest), then queued retries, all
+                    // in ONE document rewrite instead of one per batch.
+                    TakeDeferredLocked(events, ref environment);
+                    foreach (PendingBatch item in Pending)
+                    {
+                        events.AddRange(item.Events);
+                        if (item.Environment != null) environment = item.Environment;
+                    }
+                    Pending.Clear();
+                }
+                if (events.Count == 0) return true;
+                if (PersistBatch(events, environment, false)) return true;
+                lock (Gate) EnqueuePendingLocked(events, environment);
+                return false;
+            }
+            catch { return false; }
+        }
+
+        private static void Trim(JObject doc, long priorBytes,
+            IList<JObject> appended, JObject environment)
         {
             var events = doc["events"] as JArray;
             if (events == null) return;
             int dropped = (int?)doc["droppedEvents"] ?? 0;
             while (events.Count > MaxEvents) { events.RemoveAt(0); dropped++; }
-            // Byte cap: remove oldest until the serialized document fits.
-            while (events.Count > 1 &&
-                   Encoding.UTF8.GetByteCount(doc.ToString(Formatting.None)) > MaxDocumentBytes)
+            // Byte cap: remove oldest in batches until the serialized
+            // document fits. Serializing the whole document just to check
+            // the cap doubled the serialization cost of every persist
+            // (WriteDocumentLocked serializes again, indented), so skip it
+            // when a conservative size estimate already fits: prior file
+            // bytes + twice the compact size of everything appended or
+            // replaced (indentation headroom) + summary slack. Only a
+            // document genuinely near the cap pays the exact check.
+            long estimate = priorBytes + 65536;
+            if (appended != null)
+                foreach (JObject ev in appended)
+                    estimate += 2L * ev.ToString(Formatting.None).Length;
+            if (environment != null)
+                estimate += 2L * environment.ToString(Formatting.None).Length;
+            while (events.Count > 1 && estimate > MaxDocumentBytes &&
+                   FullDocumentBytes(doc) > MaxDocumentBytes)
             {
-                events.RemoveAt(0); dropped++;
+                int batch = Math.Max(1, events.Count / 10);
+                for (int i = 0; i < batch && events.Count > 1; i++)
+                {
+                    events.RemoveAt(0); dropped++;
+                }
             }
             doc["droppedEvents"] = dropped;
+        }
+
+        /// <summary>Exact compact size; counted so tests can prove the
+        /// estimate fast-path avoids whole-document serializations.</summary>
+        private static long FullDocumentBytes(JObject doc)
+        {
+            _trimSerializations++;
+            return Encoding.UTF8.GetByteCount(doc.ToString(Formatting.None));
         }
 
         private static JObject Summary(JArray events)
@@ -519,7 +971,10 @@ namespace OMNIX.Core.Logging
 
         private static void Increment(JObject obj, string key)
         {
-            key = CleanToken(key, 32);
+            // 64, not 32: real checkIds exceed 32 chars
+            // (settings.endpoint_embedded_credentials) and truncated
+            // summary keys collide/mislead support.
+            key = CleanToken(key, 64);
             obj[key] = ((int?)obj[key] ?? 0) + 1;
         }
 
@@ -575,8 +1030,10 @@ namespace OMNIX.Core.Logging
                         if (File.Exists(path))
                         {
                             string backup = path + ".corrupt-" +
-                                DateTime.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
-                            if (!File.Exists(backup)) File.Move(path, backup);
+                                DateTime.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture) +
+                                "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                            File.Move(path, backup);
+                            PruneCorruptBackups(path);
                         }
                     }
                     catch { }
@@ -585,16 +1042,114 @@ namespace OMNIX.Core.Logging
             }
         }
 
-        private static bool WriteDocumentLocked(JObject doc)
+        // Keep only the newest few corrupt backups: each recovery used to
+        // add another up-to-8MB file to the logs folder forever.
+        private static void PruneCorruptBackups(string bugFilePath)
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(bugFilePath);
+                string[] backups = Directory.GetFiles(dir, FileName + ".corrupt-*");
+                if (backups.Length <= 3) return;
+                Array.Sort(backups, StringComparer.Ordinal);
+                for (int i = 0; i < backups.Length - 3; i++)
+                {
+                    try { File.Delete(backups[i]); } catch { }
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>Caller holds Gate (and, in PersistBatch, the
+        /// cross-process mutex). Returns the cached parsed document
+        /// when the file stamp is unchanged since we last parsed/wrote
+        /// it; otherwise parses fresh and caches that.</summary>
+        private static JObject ReadDocumentCachedLocked()
+        {
+            string path = BugFilePath;
+            try
+            {
+                var info = new FileInfo(path);
+                if (_cachedDoc != null && _cachedDocPath == path &&
+                    info.Exists && info.Length == _cachedDocLength &&
+                    info.LastWriteTimeUtc.Ticks == _cachedDocTicks)
+                    return _cachedDoc;
+                long length = info.Exists ? info.Length : -1;
+                long ticks = info.Exists ? info.LastWriteTimeUtc.Ticks : 0;
+                JObject doc = ReadDocumentLocked(true);
+                if (doc == null) { ClearDocCacheLocked(); return null; }
+                _cachedDoc = doc;
+                _cachedDocPath = path;
+                _cachedDocLength = length;
+                _cachedDocTicks = ticks;
+                return doc;
+            }
+            catch
+            {
+                ClearDocCacheLocked();
+                return ReadDocumentLocked(true);
+            }
+        }
+
+        private static void CacheDocLocked(JObject doc)
+        {
+            try
+            {
+                string path = BugFilePath;
+                var info = new FileInfo(path);
+                if (!info.Exists) { ClearDocCacheLocked(); return; }
+                _cachedDoc = doc;
+                _cachedDocPath = path;
+                _cachedDocLength = info.Length;
+                _cachedDocTicks = info.LastWriteTimeUtc.Ticks;
+            }
+            catch { ClearDocCacheLocked(); }
+        }
+
+        private static void ClearDocCacheLocked()
+        {
+            _cachedDoc = null;
+            _cachedDocPath = null;
+            _cachedDocLength = -1;
+            _cachedDocTicks = 0;
+        }
+
+        private static bool WriteDocumentLocked(string serialized)
         {
             string path = BugFilePath;
             string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                File.WriteAllText(temp, doc.ToString(Formatting.Indented), new UTF8Encoding(false));
-                if (File.Exists(path)) File.Replace(temp, path, null);
-                else File.Move(temp, path);
-                return true;
+                byte[] bytes = new UTF8Encoding(false).GetBytes(serialized);
+                using (var stream = new FileStream(temp, FileMode.Create,
+                           FileAccess.Write, FileShare.None))
+                {
+                    stream.Write(bytes, 0, bytes.Length);
+                    // Flush to disk before the atomic replace, like
+                    // SettingsManager: crash evidence must survive the
+                    // crash it describes, not sit in the OS cache.
+                    stream.Flush(true);
+                }
+                // Brief retries absorb antivirus/indexer sharing violations
+                // on the replace, instead of queueing the whole batch.
+                for (int attempt = 0; ; attempt++)
+                {
+                    try
+                    {
+                        if (File.Exists(path)) File.Replace(temp, path, null);
+                        else File.Move(temp, path);
+                        _documentWrites++;
+                        return true;
+                    }
+                    catch (IOException) when (attempt < 5)
+                    {
+                        Thread.Sleep(50 * (attempt + 1));
+                    }
+                    catch (UnauthorizedAccessException) when (attempt < 5)
+                    {
+                        Thread.Sleep(50 * (attempt + 1));
+                    }
+                }
             }
             catch
             {
@@ -678,9 +1233,34 @@ namespace OMNIX.Core.Logging
                 foreach (JProperty prop in obj.Properties())
                 {
                     string name = prop.Name.ToLowerInvariant();
-                    if (name.Contains("apikey") || name.Contains("api_key") ||
-                        name.Contains("password") || name.Contains("secret") ||
-                        name == "authorization" || name == "token")
+                    string compact = name.Replace("_", "").Replace("-", "");
+                    // Token/session/key-shaped field names: a bare value
+                    // has no assignment context for CleanText to redact,
+                    // so the field name is the only signal (csrfToken,
+                    // sessionId, signingKey leaked before). Numeric/bool
+                    // values (tokenCount, ready flags) are diagnostics,
+                    // not credentials, and survive.
+                    bool sensitiveName =
+                        compact.Contains("apikey") ||
+                        compact.Contains("password") ||
+                        compact.Contains("passwd") ||
+                        compact.Contains("secret") ||
+                        compact.Contains("privatekey") ||
+                        compact.Contains("signingkey") ||
+                        compact.Contains("encryptionkey") ||
+                        compact.Contains("sessionkey") ||
+                        compact.Contains("accesskey") ||
+                        compact.Contains("credential") ||
+                        compact.Contains("cookie") ||
+                        compact.Contains("token") ||
+                        compact == "authorization" || compact == "auth" ||
+                        compact == "pwd" || compact == "sessionid" ||
+                        compact == "bearer";
+                    bool credentialValue =
+                        prop.Value.Type == JTokenType.String ||
+                        prop.Value.Type == JTokenType.Array ||
+                        prop.Value.Type == JTokenType.Object;
+                    if (sensitiveName && credentialValue)
                         copy[prop.Name] = "<redacted>";
                     else copy[prop.Name] = RedactToken(prop.Value);
                 }
@@ -771,7 +1351,14 @@ namespace OMNIX.Core.Logging
 
         private static string CleanText(string value, int max)
         {
-            string text = LogRedactor.RedactForExport((value ?? "").Trim());
+            // Bound BEFORE the regex redaction passes: redacting a
+            // multi-megabyte provider body/stack only to keep the first
+            // `max` chars could hang the Office UI thread. The headroom
+            // keeps a secret straddling the kept region matchable.
+            string raw = (value ?? "").Trim();
+            int bound = max + 4096;
+            if (raw.Length > bound) raw = raw.Substring(0, bound);
+            string text = LogRedactor.RedactForExport(raw);
             text = text.Replace("\0", "");
             return text.Length <= max ? text : text.Substring(0, max) + "…";
         }
