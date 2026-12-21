@@ -715,8 +715,13 @@ namespace OMNIX.Core.Context
                 preview.TargetLabel = derived.Label;
                 var root = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(argumentsJson ?? "{}");
                 var args = root["args"] as JObject ?? root;
-                string address = (string)args["address"] ?? (string)args["range"];
-                string sheetName = (string)args["sheet"];
+                // Snapshot the range that will be overwritten: for
+                // destination-writing capabilities (copy, transpose) that
+                // is the destination, not the source.
+                string address = (string)args["destinationAddress"] ??
+                    (string)args["address"] ?? (string)args["range"];
+                string sheetName = (string)args["destinationSheet"] ??
+                    (string)args["sheet"];
                 var wb = _app.ActiveWorkbook;
                 if (wb != null && !string.IsNullOrEmpty(address))
                 {
@@ -1504,6 +1509,11 @@ namespace OMNIX.Core.Context
             {
                 var wb = app.ActiveWorkbook;
                 if (wb == null) { error = "No workbook is active."; return false; }
+                if (!entry.MatchesDocument(wb.FullName))
+                {
+                    error = "This change was made in a different workbook; open that workbook to revert it.";
+                    return false;
+                }
                 if (snapshot.Kind == JournalRevertKind.ExcelNewSheets)
                     return DeleteSheets(app, wb, snapshot.Sheets, out error);
                 if (snapshot.Kind != JournalRevertKind.ExcelRange)
@@ -1519,6 +1529,25 @@ namespace OMNIX.Core.Context
                 {
                     error = "Sheet \"" + snapshot.Sheet + "\" no longer exists.";
                     return false;
+                }
+                // Validate the WHOLE snapshot before touching any cell:
+                // a tampered/corrupt entry (row 0, external formula,
+                // unknown kind) must fail with nothing restored, not
+                // half-restore and then throw.
+                foreach (var item in snapshot.Cells ?? new List<JournalCellSnapshot>())
+                {
+                    if (item == null || item.Row < 1 || item.Row > 1048576 ||
+                        item.Col < 1 || item.Col > 16384)
+                    { error = "Journal snapshot cell is out of range; not reverting."; return false; }
+                    if (item.Kind == "formula")
+                    {
+                        try { OMNIX.Core.Security.OfficeWriteSafety.ValidateExcelFormula(item.Value ?? ""); }
+                        catch (ArgumentException ex) { error = ex.Message; return false; }
+                    }
+                    else if (item.Kind != "text" && item.Kind != "number" &&
+                             item.Kind != "bool" && item.Kind != "empty" &&
+                             item.Kind != "error")
+                    { error = "Journal snapshot cell kind is unknown; not reverting."; return false; }
                 }
                 foreach (var item in snapshot.Cells ?? new List<JournalCellSnapshot>())
                     RestoreCell((Excel.Range)ws.Cells[item.Row, item.Col], item);

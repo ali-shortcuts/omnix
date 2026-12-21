@@ -293,7 +293,7 @@ namespace OMNIX.Core.AiGateway
                 UseNativeTools = useNativeTools,
                 SystemPrompt =
                     "OMNIX PROVIDER CAPABILITY TEST. Do not use Office document data. " +
-                    "Call exactly one OMNIX tool: read_office_access with an empty JSON object for args. " +
+                    "Call exactly one OMNIX tool: read_office_access (it takes no arguments). " +
                     "If native function/tool calling is unavailable, return exactly one OMNIX text-protocol tool block: " +
                     "<tool_call>omnix_tool {\"tool\":\"read_office_access\",\"args\":{}}</tool_call>. " +
                     "Do not answer with prose.",

@@ -183,6 +183,18 @@ namespace OMNIX.Core.AiGateway
         /// catalog order. Free ids missing from the live catalog are NOT invented here:
         /// a stale free id must fail visibly, not silently route to a paid model.
         /// </summary>
+        /// <summary>Catalog id that declares itself free: ":free" variant
+        /// or "*/free" router alias. Deliberately narrow — a paid id that
+        /// merely contains "free" ("freedom-70b") must not jump the queue
+        /// and surprise the user with a bill.</summary>
+        public static bool IsFreeModelId(string id)
+        {
+            if (string.IsNullOrWhiteSpace(id)) return false;
+            string value = id.Trim();
+            return value.EndsWith(":free", StringComparison.OrdinalIgnoreCase) ||
+                   value.EndsWith("/free", StringComparison.OrdinalIgnoreCase);
+        }
+
         public static List<string> OrderModels(ProviderPreset preset, IEnumerable<string> liveModels)
         {
             var live = new List<string>();
@@ -194,18 +206,26 @@ namespace OMNIX.Core.AiGateway
                     string id = raw.Trim();
                     if (seen.Add(id)) live.Add(id);
                 }
-            if (preset == null || preset.FreeModels == null || preset.FreeModels.Length == 0)
-                return live;
             var free = new List<string>();
             var freeSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string raw in preset.FreeModels)
-            {
-                if (string.IsNullOrWhiteSpace(raw)) continue;
-                string match = live.FirstOrDefault(x =>
-                    string.Equals(x, raw.Trim(), StringComparison.OrdinalIgnoreCase));
-                if (match != null && freeSet.Add(match)) free.Add(match);
-            }
-            return free.Concat(live.Where(x => !freeSet.Contains(x))).ToList();
+            if (preset != null && preset.FreeModels != null)
+                foreach (string raw in preset.FreeModels)
+                {
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
+                    string match = live.FirstOrDefault(x =>
+                        string.Equals(x, raw.Trim(), StringComparison.OrdinalIgnoreCase));
+                    if (match != null && freeSet.Add(match)) free.Add(match);
+                }
+            // Free-first beyond the maintained list: catalog ids that
+            // declare themselves free (":free" variants, "*/free"
+            // routers) rank ahead of paid ids, stable in catalog order,
+            // so a newly added free model is never buried under paid
+            // ones just because the preset list predates it. Nothing is
+            // invented or dropped — this is ordering only.
+            var markedFree = live.Where(x => !freeSet.Contains(x) && IsFreeModelId(x)).ToList();
+            foreach (string id in markedFree) freeSet.Add(id);
+            return free.Concat(markedFree)
+                       .Concat(live.Where(x => !freeSet.Contains(x))).ToList();
         }
     }
 }

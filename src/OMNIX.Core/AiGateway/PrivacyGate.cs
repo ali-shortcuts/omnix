@@ -212,7 +212,7 @@ namespace OMNIX.Core.AiGateway
                 .Where(x => x.Info.Kind == ProviderKind.Local)
                 .Where(x => IsCompatibleAvailableLocal(x, needsVision))
                 .OrderBy(x => string.Equals(x.Info.Id, preferredId, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
-                .ThenBy(x => _health != null ? _health.GetRoutingPenalty(x.Info.Id) : 0)
+                .ThenBy(x => _health != null ? _health.GetRoutingPenalty(x.Info.Id, LocalModel(x.Info.Id)) : 0)
                 .ThenBy(x => x.Info.DisplayName ?? x.Info.Id, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
@@ -223,7 +223,7 @@ namespace OMNIX.Core.AiGateway
         {
             if (provider == null || provider.Info.Kind != ProviderKind.Local) return false;
             if (!_registry.IsLocalAvailable(provider.Info.Id)) return false;
-            if (_health != null && _health.IsCircuitOpen(provider.Info.Id)) return false;
+            if (_health != null && _health.IsCircuitOpen(provider.Info.Id, LocalModel(provider.Info.Id))) return false;
             if (!needsVision) return true;
 
             try
@@ -235,6 +235,20 @@ namespace OMNIX.Core.AiGateway
             {
                 return false;
             }
+        }
+
+        private string LocalModel(string providerId)
+        {
+            try
+            {
+                string model;
+                var models = SettingsManager.Instance.Settings.Models;
+                if (models != null && models.TryGetValue(providerId, out model) &&
+                    !string.IsNullOrWhiteSpace(model))
+                    return model;
+            }
+            catch { }
+            return _registry.GetLocalModelHint(providerId);
         }
 
         private bool AnyLocalAvailable()

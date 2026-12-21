@@ -7,6 +7,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using OMNIX.Core.Security;
 
 namespace OMNIX.Core.AiGateway.Http
 {
@@ -15,6 +16,11 @@ namespace OMNIX.Core.AiGateway.Http
     /// OMNIX never installs a validation bypass. TLS 1.0/1.1 are deliberately not enabled.
     /// Automatic redirects are disabled so Authorization headers and Office context cannot be
     /// silently redirected to a different origin/scheme by a provider or custom endpoint.
+    /// Loopback/private-LAN endpoints bypass the system proxy: a corporate/
+    /// filtering proxy cannot reach the user's Ollama/LM Studio/LAN box, and
+    /// routing clear-text LAN HTTP (with its API key) through a proxy would
+    /// leak it off-LAN. Public cloud endpoints keep the system proxy, which
+    /// may be the only egress route on managed/filtered networks.
     /// </summary>
     public static class HttpClientFactory
     {
@@ -38,13 +44,60 @@ namespace OMNIX.Core.AiGateway.Http
             }
         }
 
-        public static HttpClient Create(TimeSpan? timeout = null)
+        /// <summary>
+        /// True only for an absolute loopback endpoint (127.0.0.0/8, ::1 or
+        /// localhost). Such traffic must never be sent through a system or
+        /// corporate proxy: a proxy cannot reach the user's local model
+        /// server, proxy auto-detection (WPAD) can stall the first request
+        /// for seconds, and routing a supposedly local prompt through a
+        /// proxy would break the local-only privacy promise.
+        /// </summary>
+        public static bool IsLoopbackEndpoint(string endpoint)
+        {
+            Uri uri;
+            return !string.IsNullOrWhiteSpace(endpoint) &&
+                   Uri.TryCreate(endpoint.Trim(), UriKind.Absolute, out uri) &&
+                   (uri.IsLoopback ||
+                    string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>
+        /// True when an endpoint is loopback or private-LAN (RFC1918,
+        /// CGNAT/Tailscale, ULA, *.local, intranet name) per EndpointPolicy:
+        /// a system proxy generally cannot reach the user's own LAN model
+        /// server, routing clear-text LAN HTTP through a proxy would leak it
+        /// off-LAN, and proxy auto-detection only adds first-request stall.
+        /// Public cloud endpoints keep the system proxy; unparseable
+        /// endpoints keep it too.
+        /// </summary>
+        public static bool ShouldBypassProxy(string endpointUrl)
+        {
+            Uri uri;
+            if (string.IsNullOrWhiteSpace(endpointUrl) ||
+                !Uri.TryCreate(endpointUrl.Trim(), UriKind.Absolute, out uri) ||
+                string.IsNullOrEmpty(uri.Host))
+                return false;
+            return EndpointPolicy.Classify(uri.Host) != EndpointClass.Public;
+        }
+
+        public static HttpClient Create(TimeSpan? timeout = null, string endpointUrl = null)
+        {
+            return CreateForEndpoint(endpointUrl, timeout);
+        }
+
+        /// <summary>
+        /// Creates a client for a known endpoint. Loopback endpoints bypass
+        /// any proxy explicitly; non-loopback endpoints keep the normal
+        /// Windows/system proxy behaviour corporate users may require.
+        /// </summary>
+        public static HttpClient CreateForEndpoint(string endpoint, TimeSpan? timeout = null)
         {
             EnsureTls();
             var handler = new HttpClientHandler
             {
                 AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
-                AllowAutoRedirect = false
+                AllowAutoRedirect = false,
+                UseProxy = !ShouldBypassProxy(endpoint)
             };
             var client = new HttpClient(handler);
             // HttpClient.Timeout throws on zero/negative; clamp caller values

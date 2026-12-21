@@ -49,9 +49,51 @@ namespace OMNIX.Core.AiGateway.Http
             _catalogPath = catalogPath;
             _pagedCatalog = pagedCatalog;
             _providerDisplayName = providerDisplayName;
-            _extraHeaders = extraHeaders;
+            // Extra headers are code-supplied constants; validate and copy
+            // them once so a bad name/value (CR/LF injection, auth override)
+            // can never reach TryAddWithoutValidation at send time.
+            if (extraHeaders != null)
+            {
+                _extraHeaders = new Dictionary<string, string>();
+                foreach (var kv in extraHeaders)
+                {
+                    if (!ProviderProtocol.IsValidExtraHeaderName(kv.Key) ||
+                        !ProviderProtocol.IsValidHeaderValue(kv.Value))
+                        throw new ArgumentException(
+                            "Invalid extra header for provider " + providerDisplayName, "extraHeaders");
+                    _extraHeaders[kv.Key] = kv.Value;
+                }
+            }
             _mode = anthropic ? CustomApiMode.Anthropic : mode;
             _anthropic = _mode == CustomApiMode.Anthropic;
+        }
+
+        // Single auth-header path for chat + catalog: the API key is
+        // cleaned/validated first (a pasted key with CR/LF or spaces is an
+        // auth error to fix in Settings, never header injection and never
+        // echoed), then placed per dialect. Empty key = keyless provider.
+        private void ApplyHeaders(HttpRequestMessage req, string apiKey)
+        {
+            string key;
+            if (!ProviderProtocol.TryCleanApiKey(apiKey, out key))
+                throw OmnixException.Auth(_providerDisplayName +
+                    " API key contains invalid characters (spaces or line breaks). Re-enter the key in Settings." +
+                    "; category=invalid_api_key_format");
+            if (_anthropic)
+            {
+                req.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
+                if (key != null) req.Headers.TryAddWithoutValidation("x-api-key", key);
+            }
+            else if (_mode == CustomApiMode.Gemini)
+            {
+                if (key != null) req.Headers.TryAddWithoutValidation("x-goog-api-key", key);
+            }
+            else if (key != null)
+                req.Headers.Authorization =
+                    new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key);
+            if (_extraHeaders != null)
+                foreach (var kv in _extraHeaders)
+                    req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
         }
 
         private static JObject BuildMessage(ChatTurn turn)
@@ -92,61 +134,6 @@ namespace OMNIX.Core.AiGateway.Http
                 case ChatRole.System: return "system";
                 default: return "user";
             }
-        }
-
-        private static JObject BuildNativeToolParameters()
-        {
-            var names = new JArray();
-            foreach (string name in ToolNames.AllWhitelisted) names.Add(name);
-            return new JObject
-            {
-                { "type", "object" },
-                { "additionalProperties", false },
-                { "properties", new JObject
-                    {
-                        { "tool", new JObject
-                            {
-                                { "type", "string" },
-                                { "enum", names },
-                                { "description", "Exact OMNIX tool name from the hard whitelist." }
-                            }
-                        },
-                        { "args", new JObject
-                            {
-                                { "type", "object" },
-                                { "additionalProperties", true },
-                                { "description", "Arguments for the selected OMNIX tool." }
-                            }
-                        }
-                    }
-                },
-                { "required", new JArray("tool", "args") }
-            };
-        }
-
-        private static JObject BuildOpenAiNativeTool()
-        {
-            return new JObject
-            {
-                { "type", "function" },
-                { "function", new JObject
-                    {
-                        { "name", "omnix_tool" },
-                        { "description", "Execute exactly one approved OMNIX Office tool. Use one tool call per provider turn." },
-                        { "parameters", BuildNativeToolParameters() }
-                    }
-                }
-            };
-        }
-
-        private static JObject BuildAnthropicNativeTool()
-        {
-            return new JObject
-            {
-                { "name", "omnix_tool" },
-                { "description", "Execute exactly one approved OMNIX Office tool. Use one tool call per provider turn." },
-                { "input_schema", BuildNativeToolParameters() }
-            };
         }
 
         private static ProviderToolCall DecodeProviderToolCall(string id, string functionName, string argumentsJson)
@@ -297,12 +284,14 @@ namespace OMNIX.Core.AiGateway.Http
             if (_mode == CustomApiMode.Gemini) return BuildGeminiPayload(request);
 
             var messages = new JArray();
-            if (!string.IsNullOrEmpty(request.SystemPrompt))
+            if (!string.IsNullOrWhiteSpace(request.SystemPrompt))
                 messages.Add(new JObject { { "role", "system" }, { "content", request.SystemPrompt } });
             if (request.History != null)
                 foreach (var t in request.History)
-                    messages.Add(BuildMessage(t));
-            if (request.UserTurn != null)
+                    if (t != null && !ProviderProtocol.IsEmptyTurn(t.Text, t.HasImages))
+                        messages.Add(BuildMessage(t));
+            if (request.UserTurn != null &&
+                !ProviderProtocol.IsEmptyTurn(request.UserTurn.Text, request.UserTurn.HasImages))
                 messages.Add(BuildMessage(request.UserTurn));
 
             var payload = new JObject
@@ -314,22 +303,36 @@ namespace OMNIX.Core.AiGateway.Http
 
             if (request.UseNativeTools)
             {
+                // Per-tool typed schemas (ToolSchemas), one function per
+                // whitelisted tool. Parallel calls are disabled where the
+                // dialect supports it: OMNIX executes one verified Office
+                // operation at a time, and a parallel batch only costs a
+                // counted repair turn. Gateways that reject the schema or
+                // the parallel flag fall back to the text protocol in
+                // SendAsync only when the 400/422 body blames the tool
+                // declarations (native_tools_unsupported) and no partial
+                // output was emitted yet.
                 if (_anthropic)
                 {
-                    payload["tools"] = new JArray(BuildAnthropicNativeTool());
-                    payload["tool_choice"] = new JObject { { "type", "auto" } };
+                    payload["tools"] = ToolSchemas.BuildAnthropicTools();
+                    payload["tool_choice"] = new JObject
+                    {
+                        { "type", "auto" },
+                        { "disable_parallel_tool_use", true }
+                    };
                 }
                 else
                 {
-                    payload["tools"] = new JArray(BuildOpenAiNativeTool());
+                    payload["tools"] = ToolSchemas.BuildOpenAiTools();
                     payload["tool_choice"] = "auto";
+                    payload["parallel_tool_calls"] = false;
                 }
             }
 
             if (_anthropic)
             {
                 payload["max_tokens"] = 4096;
-                if (!string.IsNullOrEmpty(request.SystemPrompt)) payload["system"] = request.SystemPrompt;
+                if (!string.IsNullOrWhiteSpace(request.SystemPrompt)) payload["system"] = request.SystemPrompt;
                 var converted = new JArray();
                 foreach (JObject message in messages)
                 {
@@ -385,7 +388,7 @@ namespace OMNIX.Core.AiGateway.Http
                     else if (!string.IsNullOrEmpty((string)message["content"]))
                         merged.Add(new JObject { { "type", "text" }, { "text", (string)message["content"] } });
                     if (merged.Count == 0)
-                        merged.Add(new JObject { { "type", "text" }, { "text", "" } });
+                        merged.Add(new JObject { { "type", "text" }, { "text", "(empty message)" } });
                     last["content"] = merged;
                     return;
                 }
@@ -401,7 +404,7 @@ namespace OMNIX.Core.AiGateway.Http
             if (request.UserTurn != null) turns.Add(request.UserTurn);
             foreach (var turn in turns)
             {
-                if (turn.Role == ChatRole.System) continue;
+                if (turn == null || turn.Role == ChatRole.System) continue;
                 var parts = new JArray();
                 if (!string.IsNullOrEmpty(turn.Text))
                     parts.Add(new JObject { { "text", turn.Text } });
@@ -413,7 +416,10 @@ namespace OMNIX.Core.AiGateway.Http
                         parts.Add(new JObject { { "inlineData", new JObject
                             { { "mimeType", "image/png" }, { "data", Convert.ToBase64String(img.PngBytes) } } } });
                     }
-                if (parts.Count == 0) parts.Add(new JObject { { "text", "" } });
+                // Gemini rejects empty text parts; an empty turn carries
+                // nothing, so drop it (the placeholder below covers the
+                // all-empty conversation).
+                if (parts.Count == 0) continue;
                 string role = turn.Role == ChatRole.Assistant ? "model" : "user";
                 // Gemini contents must alternate and start with user.
                 if (contents.Count > 0 &&
@@ -439,11 +445,14 @@ namespace OMNIX.Core.AiGateway.Http
                     { "parts", new JArray(new JObject { { "text", "(conversation continues)" } }) }
                 });
             var payload = new JObject { { "contents", contents } };
-            if (!string.IsNullOrEmpty(request.SystemPrompt))
+            if (!string.IsNullOrWhiteSpace(request.SystemPrompt))
                 payload["systemInstruction"] = new JObject
                     { { "parts", new JArray(new JObject { { "text", request.SystemPrompt } }) } };
             if (request.UseNativeTools)
-                payload["tools"] = new JArray(ProviderProtocol.BuildGeminiToolDeclaration(ToolNames.AllWhitelisted));
+                payload["tools"] = new JArray(new JObject
+                {
+                    { "functionDeclarations", ToolSchemas.BuildGeminiTools() }
+                });
             return payload.ToString(Formatting.None);
         }
 
@@ -484,10 +493,8 @@ namespace OMNIX.Core.AiGateway.Http
 
         private static bool IsNativeToolSchemaRejection(OmnixException ex)
         {
-            if (ex == null || ex.Code != ErrorCode.PROVIDER_ERROR) return false;
-            string details = ex.TechnicalDetails ?? "";
-            return details.IndexOf("HTTP=400", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   details.IndexOf("HTTP=422", StringComparison.OrdinalIgnoreCase) >= 0;
+            return ex != null && ex.Code == ErrorCode.PROVIDER_ERROR &&
+                   ProviderProtocol.IsNativeToolRejectionDetails(ex.TechnicalDetails);
         }
 
         public async Task<ChatResponse> SendRawAsync(string jsonBody, string apiKey,
@@ -495,23 +502,10 @@ namespace OMNIX.Core.AiGateway.Http
         {
             try
             {
-                using (var client = HttpClientFactory.Create())
+                using (var client = HttpClientFactory.CreateForEndpoint(_baseUrl))
                 using (var req = new HttpRequestMessage(HttpMethod.Post, ProviderProtocol.ChatEndpoint(_mode, _baseUrl, _configuredModel, onDelta != null)))
                 {
-                    if (_anthropic)
-                    {
-                        req.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
-                        if (!string.IsNullOrEmpty(apiKey)) req.Headers.TryAddWithoutValidation("x-api-key", apiKey);
-                    }
-                    else if (_mode == CustomApiMode.Gemini)
-                    {
-                        if (!string.IsNullOrEmpty(apiKey)) req.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
-                    }
-                    else if (!string.IsNullOrEmpty(apiKey))
-                        req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
-                    if (_extraHeaders != null)
-                        foreach (var kv in _extraHeaders)
-                            req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
+                    ApplyHeaders(req, apiKey);
 
                     req.Content = new StringContent(jsonBody ?? "{}", Encoding.UTF8, "application/json");
                     using (var response = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
@@ -526,6 +520,7 @@ namespace OMNIX.Core.AiGateway.Http
                         var sb = new StringBuilder();
                         var nativeCalls = new List<ProviderToolCall>();
                         string model = _configuredModel;
+                        string finishReason = null;
 
                         // Some compatible gateways return JSON even when stream=true.
                         string mediaType = response.Content.Headers.ContentType != null
@@ -536,7 +531,17 @@ namespace OMNIX.Core.AiGateway.Http
                         {
                             string full = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
                             var root = ProviderProtocol.ParseObjectBounded(full);
+                            // 200-with-error-body (routers): keep the
+                            // embedded 402/429/... category instead of
+                            // collapsing into empty_response.
+                            int? embeddedStatus = ProviderProtocol.EmbeddedErrorStatus(root);
+                            if (embeddedStatus.HasValue)
+                                throw HttpStatusMapper.Map(embeddedStatus.Value,
+                                    root["error"] != null ? root["error"].ToString(Formatting.None) : "",
+                                    _providerDisplayName,
+                                    ProviderProtocol.EmbeddedRetryAfterSeconds(root));
                             model = ProviderProtocol.SafeString(root.SelectToken("model")) ?? model;
+                            finishReason = ProviderProtocol.ExtractFinishReason(root);
                             string text;
                             if (_mode == CustomApiMode.Gemini)
                             {
@@ -576,8 +581,17 @@ namespace OMNIX.Core.AiGateway.Http
                                     var streamEvent = tracker.Observe(data, out chunk);
                                     if (streamEvent == ProviderStreamEvent.Error ||
                                         streamEvent == ProviderStreamEvent.Malformed)
+                                    {
+                                        if (tracker.LastErrorStatus.HasValue)
+                                            throw HttpStatusMapper.Map(tracker.LastErrorStatus.Value,
+                                                "", _providerDisplayName,
+                                                tracker.LastRetryAfterSeconds);
                                         throw OmnixException.Provider(_providerDisplayName + ": " +
-                                            tracker.LastError + ".");
+                                            tracker.LastError + "." +
+                                            "; category=" + (streamEvent == ProviderStreamEvent.Error
+                                                ? "stream_error" : "stream_malformed") +
+                                            "; provider_response_body=REDACTED");
+                                    }
                                     if (chunk == null) break; // [DONE]
 
                                     model = ProviderProtocol.SafeString(chunk.SelectToken("model")) ?? model;
@@ -668,15 +682,40 @@ namespace OMNIX.Core.AiGateway.Http
                                     }
                                 }
                             }
-                            if (!tracker.IsComplete)
-                                throw OmnixException.Provider(_providerDisplayName +
-                                    " stream ended before completion (truncated response). " +
-                                    tracker.IncompleteText(false));
+                            finishReason = tracker.FinishReason;
                             nativeCalls.AddRange(MaterializeStreamingCalls(accumulators));
+                            if (!tracker.IsComplete)
+                            {
+                                // Strict-terminal-marker risk: some
+                                // compatible gateways close a clean
+                                // plain-text stream with no [DONE] /
+                                // finish_reason. Accept that text flagged
+                                // eof_unverified instead of discarding it
+                                // and burning a counted retry; tool calls
+                                // and tool-protocol text stay strict
+                                // (ProviderProtocol policy + tests).
+                                if (ProviderProtocol.ShouldAcceptEofWithoutTerminal(
+                                        sb.ToString(), nativeCalls.Count > 0))
+                                {
+                                    finishReason = ProviderProtocol.FinishEofUnverified;
+                                    Logger.Gateway("Provider stream ended at clean EOF without terminal marker; accepting plain-text response as eof_unverified. provider=" +
+                                                   _providerDisplayName);
+                                }
+                                else
+                                    throw OmnixException.Provider(_providerDisplayName +
+                                        " stream ended before completion (truncated response). " +
+                                        tracker.IncompleteText(false) +
+                                        "; category=stream_truncated; provider_response_body=REDACTED");
+                            }
                         }
 
-                        if (sb.Length == 0 && nativeCalls.Count == 0)
-                            throw OmnixException.Provider(_providerDisplayName + " returned no assistant text or tool calls. Check the model and endpoint protocol.");
+                        if (sb.Length == 0 && nativeCalls.Count == 0 &&
+                            finishReason != ProviderProtocol.FinishContentFilter &&
+                            finishReason != ProviderProtocol.FinishLength &&
+                            finishReason != ProviderProtocol.FinishError)
+                            throw OmnixException.Provider(_providerDisplayName +
+                                " returned no assistant text or tool calls. Check the model and endpoint protocol." +
+                                "; category=empty_response; provider_response_body=REDACTED");
 
                         if (nativeCalls.Count > 0)
                             Logger.Gateway("Provider response contains native tool call(s): count=" + nativeCalls.Count +
@@ -686,6 +725,7 @@ namespace OMNIX.Core.AiGateway.Http
                         {
                             Text = sb.ToString(),
                             Model = model,
+                            FinishReason = finishReason,
                             ToolCalls = nativeCalls.Count > 0 ? nativeCalls : null
                         };
                     }
@@ -701,7 +741,8 @@ namespace OMNIX.Core.AiGateway.Http
             }
             catch (HttpRequestException ex)
             {
-                throw OmnixException.Network(_providerDisplayName + ": " + ex.Message);
+                throw OmnixException.Network(
+                    ProviderProtocol.TransportErrorDetails(_providerDisplayName, ex.GetType().Name));
             }
             catch (OmnixException)
             {
@@ -709,7 +750,8 @@ namespace OMNIX.Core.AiGateway.Http
             }
             catch (Exception ex)
             {
-                throw OmnixException.Provider(_providerDisplayName + " transport failure: " + ex.Message);
+                throw OmnixException.Provider(
+                    ProviderProtocol.TransportErrorDetails(_providerDisplayName, ex.GetType().Name));
             }
         }
 
@@ -721,7 +763,7 @@ namespace OMNIX.Core.AiGateway.Http
                 var seenModels = new HashSet<string>(StringComparer.Ordinal);
                 var cursors = new HashSet<string>(StringComparer.Ordinal);
                 string cursor = null;
-                using (var client = HttpClientFactory.Create(TimeSpan.FromSeconds(20)))
+                using (var client = HttpClientFactory.CreateForEndpoint(_baseUrl, TimeSpan.FromSeconds(20)))
                 for (int page = 0; page < 50; page++)
                 {
                     string url = _baseUrl + "/models" + (cursor == null ? "" : "?after_id=" + Uri.EscapeDataString(cursor));
@@ -730,19 +772,7 @@ namespace OMNIX.Core.AiGateway.Http
                             (_pagedCatalog ? "&page=" + (page + 1) : "");
                     using (var req = new HttpRequestMessage(HttpMethod.Get, url))
                     {
-                        if (_anthropic)
-                        {
-                            req.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
-                            if (!string.IsNullOrEmpty(apiKey)) req.Headers.TryAddWithoutValidation("x-api-key", apiKey);
-                        }
-                        else if (_mode == CustomApiMode.Gemini)
-                        {
-                            if (!string.IsNullOrEmpty(apiKey)) req.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
-                        }
-                        else if (!string.IsNullOrEmpty(apiKey))
-                            req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
-                        if (_extraHeaders != null)
-                            foreach (var kv in _extraHeaders) req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
+                        ApplyHeaders(req, apiKey);
                         using (var response = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
                         {
                             if (!response.IsSuccessStatusCode)
@@ -753,6 +783,12 @@ namespace OMNIX.Core.AiGateway.Http
                             }
                             string json = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
                             var root = ProviderProtocol.ParseObjectBounded(json);
+                            int? catalogError = ProviderProtocol.EmbeddedErrorStatus(root);
+                            if (catalogError.HasValue)
+                                throw HttpStatusMapper.Map(catalogError.Value,
+                                    root["error"] != null ? root["error"].ToString(Formatting.None) : "",
+                                    _providerDisplayName,
+                                    ProviderProtocol.EmbeddedRetryAfterSeconds(root));
                             if (_mode == CustomApiMode.Gemini)
                             {
                                 foreach (string id in ProviderProtocol.ParseGeminiModels(root))
@@ -762,11 +798,13 @@ namespace OMNIX.Core.AiGateway.Http
                                 }
                                 return list;
                             }
-                            var dataArray = root["data"] as JArray;
+                            var dataArray = root["data"] as JArray ??
+                                (_pagedCatalog ? root["result"] as JArray : null);
                             if (dataArray != null)
                             foreach (var m in dataArray.OfType<JObject>())
                             {
-                                string id = ProviderProtocol.SafeString(m["id"]);
+                                string id = ProviderProtocol.SafeString(m["id"]) ??
+                                    (_pagedCatalog ? ProviderProtocol.SafeString(m["name"]) : null);
                                 if (!string.IsNullOrWhiteSpace(id) &&
                                     id.Length <= ProviderProtocol.MaxModelIdChars && seenModels.Add(id))
                                     list.Add(id);
@@ -774,7 +812,7 @@ namespace OMNIX.Core.AiGateway.Http
                             }
                             if (_pagedCatalog)
                             {
-                                var data = root["data"] as JArray;
+                                var data = dataArray;
                                 if (data == null) throw OmnixException.Provider("Model catalog has no data array.");
                                 if (data.Count < 100) return list;
                                 continue;

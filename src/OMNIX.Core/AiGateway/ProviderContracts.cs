@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using OMNIX.Core.AiGateway.Http;
 using OMNIX.Core.Errors;
 
 namespace OMNIX.Core.AiGateway
@@ -105,6 +106,14 @@ namespace OMNIX.Core.AiGateway
                     "; settings=https://openrouter.ai/settings/privacy");
             }
 
+            // A 400/422 that blames the native tool declarations gets its
+            // own category: it is the only rejection that earns the
+            // text-protocol resend (ProviderProtocol fallback narrowing).
+            // The body itself is never copied into the diagnostic.
+            if (ProviderProtocol.LooksLikeNativeToolRejection(statusCode, detectionBody))
+                return OmnixException.Provider(
+                    Diagnostic(provider, statusCode, "native_tools_unsupported"));
+
             switch (statusCode)
             {
                 case 401:
@@ -126,8 +135,14 @@ namespace OMNIX.Core.AiGateway
                         Diagnostic(provider, statusCode, "payment_required"), UiLanguage());
                 case 429:
                     string rateLimit = Diagnostic(provider, statusCode, "rate_limit_or_quota");
-                    if (retryAfterSeconds.HasValue && retryAfterSeconds.Value >= 0)
-                        rateLimit += "; retry_after_seconds=" + retryAfterSeconds.Value;
+                    // Header wins; several free gateways send Retry-After
+                    // only inside the error body. The numeric value is
+                    // extracted, the body itself is still discarded.
+                    int? effectiveRetryAfter = retryAfterSeconds.HasValue && retryAfterSeconds.Value >= 0
+                        ? retryAfterSeconds
+                        : ProviderProtocol.BodyRetryAfterSeconds(detectionBody);
+                    if (effectiveRetryAfter.HasValue)
+                        rateLimit += "; retry_after_seconds=" + effectiveRetryAfter.Value;
                     return OmnixException.RateLimit(rateLimit, UiLanguage());
                 case 500:
                 case 502:

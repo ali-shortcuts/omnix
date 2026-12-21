@@ -151,6 +151,212 @@ namespace OMNIX.Core.AiGateway.Http
         }
 
         /// <summary>
+        /// Mode-aware reduction of a pasted custom-provider URL to its base.
+        /// Only the suffixes of the selected dialect are stripped: an
+        /// Anthropic base ending in /chat/completions (or an OpenAI base
+        /// ending in /messages) is a wrong-mode paste and must surface as a
+        /// visible 404, not be silently rerouted to a different API shape.
+        /// A bare host gets the dialect's default version segment (Gemini
+        /// v1beta, the others v1). Input must already be a validated
+        /// absolute http(s) URL (EndpointPolicy); no SSRF checks here.
+        /// </summary>
+        public static string NormalizeBaseUrlForMode(string absoluteUrl, CustomApiMode mode)
+        {
+            var uri = new Uri((absoluteUrl ?? "").Trim());
+            string value = uri.GetLeftPart(UriPartial.Path).TrimEnd('/');
+            bool root = uri.AbsolutePath == "/" || uri.AbsolutePath.Length == 0;
+            if (mode == CustomApiMode.Gemini)
+            {
+                // Pasted generate URL (.../v1beta/models/<id>:generateContent)
+                // reduces to .../v1beta; ChatEndpoint re-adds /models/<id>.
+                foreach (string verb in new[] { ":streamGenerateContent", ":generateContent" })
+                {
+                    if (value.EndsWith(verb, StringComparison.OrdinalIgnoreCase))
+                    {
+                        int modelsAt = value.LastIndexOf("/models/", StringComparison.OrdinalIgnoreCase);
+                        return modelsAt > 0 ? value.Substring(0, modelsAt)
+                                            : value.Substring(0, value.Length - verb.Length);
+                    }
+                }
+                if (value.EndsWith("/models", StringComparison.OrdinalIgnoreCase))
+                    return value.Substring(0, value.Length - "/models".Length);
+                return root ? value + "/v1beta" : value;
+            }
+            string chatSuffix = mode == CustomApiMode.Anthropic ? "/messages" : "/chat/completions";
+            if (value.EndsWith(chatSuffix, StringComparison.OrdinalIgnoreCase))
+                return value.Substring(0, value.Length - chatSuffix.Length);
+            if (value.EndsWith("/models", StringComparison.OrdinalIgnoreCase))
+                return value.Substring(0, value.Length - "/models".Length);
+            return root ? value + "/v1" : value;
+        }
+
+        // ---- Header / API-key validation ----------------------------------
+        // Keys and extra headers are placed with TryAddWithoutValidation or
+        // AuthenticationHeaderValue, so a pasted key carrying CR/LF (or a
+        // whole copied header line) would otherwise become header injection
+        // against the provider, or a FormatException echoing the key into
+        // an error message. Validation never echoes the value back.
+
+        public const int MaxApiKeyChars = 8192;
+        public const int MaxHeaderValueChars = 8192;
+
+        /// <summary>Trims a pasted API key and rejects control/space/non-ASCII
+        /// characters. Empty input is valid (keyless providers): cleaned=null.</summary>
+        public static bool TryCleanApiKey(string raw, out string cleaned)
+        {
+            cleaned = null;
+            if (string.IsNullOrWhiteSpace(raw)) return true;
+            string value = raw.Trim();
+            if (value.Length > MaxApiKeyChars) return false;
+            foreach (char c in value)
+                if (c <= ' ' || c >= 0x7f) return false;
+            cleaned = value;
+            return true;
+        }
+
+        /// <summary>RFC 7230 token check for a header name, plus a blocklist of
+        /// headers OMNIX owns (auth, host, framing): an extra header must
+        /// never duplicate or override the credential/framing headers.</summary>
+        public static bool IsValidExtraHeaderName(string name)
+        {
+            if (string.IsNullOrEmpty(name) || name.Length > 128) return false;
+            foreach (char c in name)
+            {
+                bool token = char.IsLetterOrDigit(c) ||
+                    "!#$%&'*+-.^_`|~".IndexOf(c) >= 0;
+                if (!token) return false;
+            }
+            switch (name.ToLowerInvariant())
+            {
+                case "authorization":
+                case "x-api-key":
+                case "x-goog-api-key":
+                case "anthropic-version":
+                case "host":
+                case "content-length":
+                case "content-type":
+                case "connection":
+                case "transfer-encoding":
+                case "cookie":
+                // Proxy/framing headers: an extra header must never
+                // impersonate proxy credentials, spoof the forwarded
+                // chain a gateway rate-limits by, or fight the handler's
+                // own decompression/framing.
+                case "proxy-authorization":
+                case "proxy-connection":
+                case "forwarded":
+                case "x-forwarded-for":
+                case "x-forwarded-host":
+                case "x-forwarded-proto":
+                case "x-forwarded-port":
+                case "via":
+                case "expect":
+                case "te":
+                case "trailer":
+                case "upgrade":
+                case "accept-encoding":
+                    return false;
+                default:
+                    return true;
+            }
+        }
+
+        /// <summary>Header value with no CR/LF/control characters (tab and
+        /// visible ASCII only), bounded. Null/empty is invalid here; callers
+        /// that allow an absent value check that first.</summary>
+        public static bool IsValidHeaderValue(string value)
+        {
+            if (string.IsNullOrEmpty(value) || value.Length > MaxHeaderValueChars)
+                return false;
+            foreach (char c in value)
+                if ((c < ' ' && c != '\t') || c >= 0x7f) return false;
+            return true;
+        }
+
+        // ---- Transport-error redaction ------------------------------------
+        /// <summary>
+        /// Redacted technical details for a transport failure. Exception
+        /// messages from the HTTP stack can embed the request URL, proxy
+        /// details or a malformed header value (the API key), so only the
+        /// exception type name — label-sanitized — is ever surfaced/logged.
+        /// </summary>
+        public static string TransportErrorDetails(string providerName, string exceptionTypeName)
+        {
+            return "Provider=" + SafeLabel(providerName, "UnknownProvider") +
+                   "; category=transport_failure; exception=" +
+                   SafeLabel(exceptionTypeName, "Exception") +
+                   "; provider_response_body=REDACTED";
+        }
+
+        private static string SafeLabel(string value, string fallback)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return fallback;
+            var sb = new StringBuilder();
+            foreach (char c in value.Trim())
+            {
+                if (sb.Length >= 80) break;
+                if (char.IsLetterOrDigit(c) || c == ' ' || c == '-' || c == '_' || c == '.')
+                    sb.Append(c);
+            }
+            return sb.Length == 0 ? fallback : sb.ToString();
+        }
+
+        // ---- Native-tool fallback narrowing -------------------------------
+        /// <summary>
+        /// True when a 400/422 body actually blames the native tool/function
+        /// declarations. Any other 400/422 (bad model, context too long,
+        /// invalid image, unknown sampling parameter) must NOT trigger the
+        /// text-protocol resend: it would burn a second counted attempt and
+        /// mask the real error behind a duplicate failure.
+        /// </summary>
+        public static bool LooksLikeNativeToolRejection(int statusCode, string body)
+        {
+            if (statusCode != 400 && statusCode != 422) return false;
+            if (string.IsNullOrEmpty(body)) return false;
+            string text = body.Length > 16384 ? body.Substring(0, 16384) : body;
+            string[] signatures =
+            {
+                "tool_choice", "parallel_tool_calls", "tool_use", "tool_call",
+                "functiondeclarations", "function_declarations",
+                "function calling", "function_call", "input_schema",
+                "additionalproperties", "additional_properties", "anyof",
+                "tools are not supported", "tools not supported",
+                "tool calling", "does not support tools",
+                "unsupported parameter: tools", "unknown parameter: tools",
+                "unknown field: tools", "invalid tools", "'tools'",
+                "\"tools\"", "tools."
+            };
+            foreach (string signature in signatures)
+                if (text.IndexOf(signature, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            // Schema-shape complaints tied to a function/tool context.
+            bool schema = text.IndexOf("schema", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool toolContext = text.IndexOf("tool", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                               text.IndexOf("function", StringComparison.OrdinalIgnoreCase) >= 0;
+            return schema && toolContext;
+        }
+
+        /// <summary>Fallback gate over redacted technical details: only the
+        /// mapper's native_tools_unsupported category (400/422 with a tool
+        /// signature in the body) earns the text-protocol resend.</summary>
+        public static bool IsNativeToolRejectionDetails(string technicalDetails)
+        {
+            if (string.IsNullOrEmpty(technicalDetails)) return false;
+            if (ProviderCategory(technicalDetails) != "native_tools_unsupported")
+                return false;
+            return technicalDetails.IndexOf("HTTP=400", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   technicalDetails.IndexOf("HTTP=422", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>True for a history/user turn carrying nothing sendable:
+        /// Anthropic and Gemini reject empty text parts, so such turns are
+        /// dropped instead of emitted as {"text":""}.</summary>
+        public static bool IsEmptyTurn(string text, bool hasImages)
+        {
+            return !hasImages && string.IsNullOrWhiteSpace(text);
+        }
+
+        /// <summary>
         /// Gemini function declaration for the single OMNIX tool wrapper.
         /// Gemini's schema dialect rejects additionalProperties, so it is omitted;
         /// the hard whitelist enum still constrains the tool name.
@@ -301,6 +507,352 @@ namespace OMNIX.Core.AiGateway.Http
             return Math.Max(250, seconds * 1000);
         }
 
+        /// <summary>Value of "category=..." in redacted technical details, or "".
+        /// Categories are OMNIX's own routing vocabulary (HttpStatusMapper /
+        /// adapters); provider bodies never reach this string.</summary>
+        public static string ProviderCategory(string technicalDetails)
+        {
+            if (string.IsNullOrEmpty(technicalDetails)) return "";
+            const string marker = "category=";
+            int at = technicalDetails.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (at < 0) return "";
+            int start = at + marker.Length;
+            int end = start;
+            while (end < technicalDetails.Length &&
+                   (char.IsLetterOrDigit(technicalDetails[end]) || technicalDetails[end] == '_'))
+                end++;
+            return end == start ? "" : technicalDetails.Substring(start, end - start).ToLowerInvariant();
+        }
+
+        /// <summary>Provider-sent Retry-After seconds from redacted details, or -1.</summary>
+        public static int RetryAfterSecondsFromDetails(string technicalDetails)
+        {
+            if (string.IsNullOrEmpty(technicalDetails)) return -1;
+            const string marker = "retry_after_seconds=";
+            int at = technicalDetails.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (at < 0) return -1;
+            int start = at + marker.Length;
+            int end = start;
+            while (end < technicalDetails.Length && char.IsDigit(technicalDetails[end])) end++;
+            int seconds;
+            if (end == start || !int.TryParse(technicalDetails.Substring(start, end - start), out seconds))
+                return -1;
+            return seconds;
+        }
+
+        /// <summary>
+        /// Immediate circuit-breaker cooldown (seconds) for failures that will
+        /// not heal inside one request, or 0 for "count toward the normal
+        /// threshold instead". A 402 (empty credit) and a long-Retry-After
+        /// 429 (daily free quota; OpenRouter counts failed attempts) must
+        /// stop the NEXT send immediately, per model, instead of burning
+        /// another counted attempt to reach a generic failure threshold.
+        /// Cooldowns are capped at one hour: after that a single probe is
+        /// cheaper than locking a topped-up / refilled account out all day,
+        /// and switching model/provider is never blocked by this state.
+        /// </summary>
+        public static int ImmediateCooldownSeconds(string technicalDetails)
+        {
+            string category = ProviderCategory(technicalDetails);
+            if (category == "payment_required") return 300;
+            if (category == "rate_limit_or_quota")
+            {
+                int retryAfter = RetryAfterSecondsFromDetails(technicalDetails);
+                // Short refill (<=30s) is RetryPolicy's one-retry case, not
+                // a circuit event. Anything longer is quota, not refill.
+                if (retryAfter > 30) return Math.Min(retryAfter, 3600);
+            }
+            return 0;
+        }
+
+        /// <summary>
+        /// True when suggesting a different provider/model can plausibly
+        /// help. Deterministic request errors (400/409/413/422 shapes) are
+        /// excluded: the same request would fail the same way elsewhere,
+        /// and a failover prompt there only teaches the user to ignore it.
+        /// </summary>
+        public static bool FailoverCanHelp(string technicalDetails)
+        {
+            switch (ProviderCategory(technicalDetails))
+            {
+                case "request_rejected":
+                case "native_tools_unsupported":
+                case "request_too_large":
+                case "provider_conflict":
+                case "data_policy_no_eligible_endpoint":
+                    return false;
+                default:
+                    return true;
+            }
+        }
+
+        // ---- Embedded (HTTP 200 / mid-stream) errors -------------------------
+        // Several gateways (OpenRouter/Kilo-style routers, Anthropic and
+        // Gemini streaming) report failure inside a 200 body or an SSE
+        // error chunk instead of the HTTP status line: {"error":{"code":429}}
+        // or {"type":"error","error":{"type":"overloaded_error"}}. Without
+        // extracting that status, a 402/429 collapses into a generic
+        // empty_response: wrong user message, no immediate circuit cooldown,
+        // no rate-limit retry decision. Only the numeric code / known type
+        // vocabulary is read; the provider message is never copied out.
+
+        /// <summary>HTTP status embedded in a provider error object, or null
+        /// when the body carries no recognizable error status.</summary>
+        public static int? EmbeddedErrorStatus(JObject root)
+        {
+            if (root == null) return null;
+            int? status = ErrorObjectStatus(root["error"] as JObject);
+            if (status.HasValue) return status;
+            // OpenRouter mid-stream: choices[0].error alongside finish_reason.
+            return ErrorObjectStatus(root.SelectToken("choices[0].error") as JObject);
+        }
+
+        private static int? ErrorObjectStatus(JObject error)
+        {
+            if (error == null) return null;
+            int? code = StatusValue(error["code"]) ?? StatusValue(error["status_code"]) ??
+                        StatusValue(error["http_status"]);
+            if (code.HasValue) return code;
+            string status = SafeString(error["status"]);
+            int? byStatus = StatusValue(error["status"]) ?? TypeStatus(status);
+            if (byStatus.HasValue) return byStatus;
+            return TypeStatus(SafeString(error["type"])) ??
+                   TypeStatus(SafeString(error["code"]));
+        }
+
+        private static int? StatusValue(JToken token)
+        {
+            int? value = SafeInt(token);
+            if (!value.HasValue)
+            {
+                string text = SafeString(token);
+                int parsed;
+                if (text != null && int.TryParse(text.Trim(), out parsed)) value = parsed;
+            }
+            return value.HasValue && value.Value >= 400 && value.Value <= 599
+                ? value : (int?)null;
+        }
+
+        private static int? TypeStatus(string type)
+        {
+            if (string.IsNullOrWhiteSpace(type)) return null;
+            switch (type.Trim().ToLowerInvariant())
+            {
+                case "rate_limit_error":
+                case "rate_limit_exceeded":
+                case "rate_limited":
+                case "too_many_requests":
+                case "resource_exhausted":
+                case "insufficient_quota":
+                case "quota_exceeded":
+                case "quota_exhausted":
+                    return 429;
+                case "payment_required":
+                case "insufficient_credits":
+                case "insufficient_credit":
+                case "insufficient_balance":
+                case "credit_balance_too_low":
+                case "billing_hard_limit_reached":
+                case "out_of_credits":
+                    return 402;
+                case "overloaded_error":
+                case "model_overloaded":
+                case "service_unavailable":
+                case "unavailable":
+                    return 503;
+                case "api_error":
+                case "internal":
+                case "internal_error":
+                    return 500;
+                case "authentication_error":
+                case "invalid_api_key":
+                case "unauthenticated":
+                    return 401;
+                case "permission_error":
+                case "permission_denied":
+                    return 403;
+                case "not_found_error":
+                case "not_found":
+                    return 404;
+                case "request_too_large":
+                    return 413;
+                case "deadline_exceeded":
+                    return 504;
+                case "invalid_request_error":
+                case "invalid_argument":
+                case "failed_precondition":
+                // Context overflow is a request-shape failure here, not
+                // 413: another provider/model may have a larger window,
+                // so failover must stay offerable.
+                case "context_length_exceeded":
+                case "max_context_length_exceeded":
+                    return 400;
+                default:
+                    return null;
+            }
+        }
+
+        /// <summary>Retry-After seconds embedded in a provider error object
+        /// (retry_after_seconds / retry_after / retryAfterSeconds), capped
+        /// at one hour; null when absent or not a plain number.</summary>
+        public static int? EmbeddedRetryAfterSeconds(JObject root)
+        {
+            if (root == null) return null;
+            return RetryAfterValue(root["error"] as JObject) ??
+                   RetryAfterValue(root.SelectToken("choices[0].error") as JObject) ??
+                   RetryAfterValue(root);
+        }
+
+        private static int? RetryAfterValue(JObject obj)
+        {
+            if (obj == null) return null;
+            foreach (string key in new[] { "retry_after_seconds", "retry_after", "retryAfterSeconds", "retryAfter", "retry-after" })
+            {
+                JToken token = obj[key];
+                double seconds;
+                if (token != null && (token.Type == JTokenType.Integer ||
+                                      token.Type == JTokenType.Float))
+                {
+                    try { seconds = (double)token; }
+                    catch { continue; }
+                }
+                else if (!double.TryParse(SafeString(token),
+                             System.Globalization.NumberStyles.Float,
+                             System.Globalization.CultureInfo.InvariantCulture,
+                             out seconds))
+                    continue;
+                if (double.IsNaN(seconds) || double.IsInfinity(seconds) || seconds < 0)
+                    continue;
+                if (seconds > 3600) seconds = 3600;
+                return (int)Math.Ceiling(seconds);
+            }
+            return null;
+        }
+
+        /// <summary>Retry-After seconds from a raw error body that may be
+        /// truncated JSON (header absent). Scans only for the exact numeric
+        /// keys; the body itself is never returned or logged.</summary>
+        public static int? BodyRetryAfterSeconds(string body)
+        {
+            if (string.IsNullOrEmpty(body)) return null;
+            string text = body.Length > 16384 ? body.Substring(0, 16384) : body;
+            foreach (string key in new[] { "\"retry_after_seconds\"", "\"retry_after\"", "\"retryAfterSeconds\"", "\"retryAfter\"", "\"retry-after\"" })
+            {
+                int at = text.IndexOf(key, StringComparison.OrdinalIgnoreCase);
+                if (at < 0) continue;
+                int i = at + key.Length;
+                while (i < text.Length && (text[i] == ' ' || text[i] == '\t')) i++;
+                if (i >= text.Length || text[i] != ':') continue;
+                i++;
+                while (i < text.Length && (text[i] == ' ' || text[i] == '\t' || text[i] == '"')) i++;
+                int start = i;
+                while (i < text.Length && (char.IsDigit(text[i]) || text[i] == '.')) i++;
+                double seconds;
+                if (i > start && double.TryParse(text.Substring(start, i - start),
+                        System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out seconds) &&
+                    seconds >= 0)
+                    return (int)Math.Ceiling(Math.Min(seconds, 3600));
+            }
+            return null;
+        }
+
+        // ---- Finish reasons -------------------------------------------------
+        // Every dialect names why generation stopped, and the reason changes
+        // what the gateway may claim: "length" means the text/tool args are
+        // truncated, "content_filter"/SAFETY/refusal means the model did not
+        // answer, "error" (OpenRouter) means the upstream failed mid-stream.
+        // Normalizing here keeps that policy in one tested place instead of
+        // each adapter silently treating any terminal marker as success.
+        public const string FinishStop = "stop";
+        public const string FinishToolCalls = "tool_calls";
+        public const string FinishLength = "length";
+        public const string FinishContentFilter = "content_filter";
+        public const string FinishError = "error";
+        /// <summary>Clean EOF with content but no terminal marker (accepted
+        /// text-only; see ShouldAcceptEofWithoutTerminal).</summary>
+        public const string FinishEofUnverified = "eof_unverified";
+
+        public static string NormalizeFinishReason(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            string value = raw.Trim().ToLowerInvariant();
+            switch (value)
+            {
+                case "stop":
+                case "end_turn":
+                case "stop_sequence":
+                case "pause_turn":
+                    return FinishStop;
+                case "tool_calls":
+                case "tool_use":
+                case "function_call":
+                    return FinishToolCalls;
+                case "length":
+                case "max_tokens":
+                case "max_output_tokens":
+                    return FinishLength;
+                case "content_filter":
+                case "safety":
+                case "recitation":
+                case "blocklist":
+                case "prohibited_content":
+                case "spii":
+                case "refusal":
+                case "image_safety":
+                    return FinishContentFilter;
+                case "error":
+                    return FinishError;
+                default:
+                    // Unknown reasons stay visible (bounded, label-safe) for
+                    // diagnostics instead of being folded into "stop".
+                    var chars = new List<char>();
+                    foreach (char c in value)
+                    {
+                        if (chars.Count >= 40) break;
+                        if (char.IsLetterOrDigit(c) || c == '_' || c == '-') chars.Add(c);
+                    }
+                    return chars.Count == 0 ? null : new string(chars.ToArray());
+            }
+        }
+
+        /// <summary>Finish reason carried by one chunk/body in any dialect:
+        /// OpenAI finish_reason, Anthropic stop_reason (message_delta or
+        /// whole body), Gemini finishReason, Ollama done_reason.</summary>
+        public static string ExtractFinishReason(JObject chunk)
+        {
+            if (chunk == null) return null;
+            string raw = SafeString(chunk.SelectToken("choices[0].finish_reason"))
+                ?? SafeString(chunk.SelectToken("delta.stop_reason"))
+                ?? SafeString(chunk["stop_reason"])
+                ?? SafeString(chunk.SelectToken("candidates[0].finishReason"))
+                ?? SafeString(chunk["done_reason"]);
+            return NormalizeFinishReason(raw);
+        }
+
+        /// <summary>
+        /// Strict-terminal-marker risk control. Some OpenAI-compatible
+        /// gateways close a clean stream without [DONE]/finish_reason;
+        /// discarding a complete-looking plain-text answer (and retrying,
+        /// burning counted free-tier attempts) is worse than accepting it
+        /// flagged eof_unverified. Tool calls are never accepted this way:
+        /// truncated tool arguments could execute a half-specified write,
+        /// and an unclosed text-protocol tool block is truncation, not text.
+        /// </summary>
+        public static bool ShouldAcceptEofWithoutTerminal(
+            string text, bool hasNativeToolCalls)
+        {
+            if (hasNativeToolCalls) return false;
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            if (text.IndexOf("```omnix_tool", StringComparison.OrdinalIgnoreCase) >= 0)
+                return false;
+            if (text.IndexOf("<tool_call>", StringComparison.OrdinalIgnoreCase) >= 0)
+                return false;
+            if (text.IndexOf("<|tool_call_start|>", StringComparison.OrdinalIgnoreCase) >= 0)
+                return false;
+            return true;
+        }
+
         /// <summary>Short user-facing error per HTTP status (fa/en), no provider body.</summary>
         public static string ShortError(int statusCode, bool persian)
         {
@@ -358,6 +910,16 @@ namespace OMNIX.Core.AiGateway.Http
         public long DataChars { get; private set; }
         public bool SawTerminal { get; private set; }
         public string LastError { get; private set; }
+        /// <summary>HTTP status embedded in the error chunk (402/429/...),
+        /// when the gateway sent one inside the stream instead of the
+        /// status line. Null for plain-text/malformed errors.</summary>
+        public int? LastErrorStatus { get; private set; }
+        public int? LastRetryAfterSeconds { get; private set; }
+        /// <summary>Normalized finish reason (ProviderProtocol.Finish*), or
+        /// null when the provider never sent one ([DONE]-only streams).
+        /// Captured from non-terminal chunks too: Anthropic sends
+        /// stop_reason on message_delta before message_stop.</summary>
+        public string FinishReason { get; private set; }
 
         /// <summary>True only when a real terminal marker was observed.</summary>
         public bool IsComplete { get { return SawTerminal; } }
@@ -397,8 +959,12 @@ namespace OMNIX.Core.AiGateway.Http
             if (IsErrorChunk(chunk))
             {
                 LastError = "provider streaming error; response body redacted";
+                LastErrorStatus = ProviderProtocol.EmbeddedErrorStatus(chunk);
+                LastRetryAfterSeconds = ProviderProtocol.EmbeddedRetryAfterSeconds(chunk);
                 return ProviderStreamEvent.Error;
             }
+            string finishReason = ProviderProtocol.ExtractFinishReason(chunk);
+            if (finishReason != null) FinishReason = finishReason;
             bool postTerminalPayload = false;
             if (SawTerminal)
             {
