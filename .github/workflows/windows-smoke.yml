@@ -697,6 +697,27 @@ jobs:
             throw 'Silent uninstall hung (see error above). Clean-removal assertions run next.'
           }
           Write-Host "Silent uninstall exit code: $($proc.ExitCode)"
+          # Inno Setup uninstall runs from a temporary clone (unins000.exe
+          # copies itself to %TEMP%\_iu*.tmp and the original exits first);
+          # the clone finishes file/registry removal afterwards. Asserting
+          # clean removal the instant the launcher exits races that clone,
+          # so wait (bounded) until no _iu*.tmp uninstaller process remains.
+          $cloneDeadline = (Get-Date).AddSeconds(120)
+          while ((Get-Date) -lt $cloneDeadline) {
+            $clones = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+              $_.ProcessName -like '_iu*.tmp' -or $_.ProcessName -eq 'unins000'
+            })
+            $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\${env:OMNIX_APP_ID}_is1"
+            if ($clones.Count -eq 0 -and -not (Test-Path -LiteralPath $uninstallKey) -and
+                -not (Test-Path -LiteralPath $uninstaller)) { break }
+            Start-Sleep -Milliseconds 500
+          }
+          $clonesLeft = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+            $_.ProcessName -like '_iu*.tmp' -or $_.ProcessName -eq 'unins000'
+          })
+          if ($clonesLeft.Count -gt 0) {
+            Write-Host "::warning::Inno uninstall clone still running after 120s: $($clonesLeft.ProcessName -join ', ')"
+          }
           Copy-Item -LiteralPath $log -Destination 'build\artifact\smoke\phase-b-uninstall.log' -Force -ErrorAction SilentlyContinue
           "hung=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
           if ($proc.ExitCode -ne 0) { throw "Silent uninstall failed with exit code $($proc.ExitCode)." }
@@ -710,6 +731,15 @@ jobs:
           $problems = @()
           foreach ($name in @('OMNIX.Core.dll','OMNIX.Excel.dll','OMNIX.Word.dll','OMNIX.PowerPoint.dll','OMNIX.Excel.vsto','OMNIX.Word.vsto','OMNIX.PowerPoint.vsto')) {
             if (Test-Path -LiteralPath (Join-Path $installDir $name)) { $problems += "installed file remains: $name" }
+          }
+          # Recursive: ANY file left under the install dir is residue,
+          # not only the named payload files above.
+          if (Test-Path -LiteralPath $installDir) {
+            $leftovers = @(Get-ChildItem -LiteralPath $installDir -Recurse -File -ErrorAction SilentlyContinue |
+              ForEach-Object { $_.FullName.Substring($installDir.Length).TrimStart('\') })
+            if ($leftovers.Count -gt 0) {
+              $problems += "install directory not empty after uninstall: $($leftovers -join ', ')"
+            }
           }
           foreach ($hostName in @('Excel','Word','PowerPoint')) {
             foreach ($key in @(
@@ -756,6 +786,9 @@ jobs:
             Write-Host "Development certificate still in LocalMachine\${store} after uninstall: $certPresent (harness cleanup removes it; the product removes only current-user stores)."
           }
           if ($problems.Count -gt 0) {
+            # Annotation: step logs are not always readable, annotations are.
+            $detail = (($problems -join '; ') -replace '%','%25')
+            Write-Host "::error title=OMNIX clean-removal failure::$detail"
             throw "Clean-removal assertions failed: $($problems -join '; ')"
           }
           Write-Host 'Clean-removal assertions PASS: payload, canonical/legacy registry, uninstall entry and maintenance task removed; simulated Office untouched.'
