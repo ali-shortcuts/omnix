@@ -277,11 +277,12 @@ jobs:
           $vstoSha256 = '${{ steps.vsto.outputs.sha256 }}'
           if ($vstoSha256 -notmatch '^[0-9a-f]{64}$') { throw "VSTO SHA-256 pin is missing or malformed." }
 
-          # ISPP /D values are expressions (see build.yml): quote string
-          # defines with single quotes, which reach ISCC verbatim.
+          # ISCC /D values are raw strings (see build.yml): pass them
+          # BARE, never quoted -- quotes would become part of the
+          # value and break [Code] emissions (PR209 line 187).
           $variants = @(
-            @{ Name = 'Lite';    Defines = @("/DMyAppVersion='$ver'", "/DVstoSha256='$vstoSha256'"); Log = 'build\artifact\smoke\inno-compile-lite.log' },
-            @{ Name = 'Offline'; Defines = @("/DMyAppVersion='$ver'", '/DOfflineBundle');         Log = 'build\artifact\smoke\inno-compile-offline.log' }
+            @{ Name = 'Lite';    Defines = @("/DMyAppVersion=$ver", "/DVstoSha256=$vstoSha256"); Log = 'build\artifact\smoke\inno-compile-lite.log' },
+            @{ Name = 'Offline'; Defines = @("/DMyAppVersion=$ver", '/DOfflineBundle');         Log = 'build\artifact\smoke\inno-compile-offline.log' }
           )
           foreach ($variant in $variants) {
             $defines = $variant.Defines

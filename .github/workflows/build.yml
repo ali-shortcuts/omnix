@@ -200,16 +200,18 @@ jobs:
           $vstoSha256 = '${{ steps.vsto.outputs.sha256 }}'
           if ($vstoSha256 -notmatch '^[0-9a-f]{64}$') { throw "VSTO SHA-256 pin is missing or malformed." }
 
-          # ISPP /D<name>=<value> emulates #define public <name> <value>, so
-          # <value> is an ISPP expression: string values MUST be quoted
-          # ('0.1', '0.1-smoke', a 64-hex hash are not string literals bare;
-          # PR209 Lite compile aborted in ISPP). Single quotes reach ISCC
-          # verbatim through PowerShell; double quotes would be escaped.
+          # An ISCC /D<name>=<value> value is stored as a RAW string,
+          # not parsed as an ISPP expression, so it must be passed
+          # BARE: quoting it ('0.1-smoke') makes the quote characters
+          # part of the value and every {#...} emission carries them
+          # literally, which broke [Code] Pascal strings (PR209
+          # windows-smoke "comma expected", lines 175/187).
+          # installer.iss also strips stray quotes into *Text forms.
           # Lite first (default download; VSTO fetched at install time only if
           # missing, pinned to $vstoSha256), then Offline (VSTO bundled).
           $variants = @(
-            @{ Name = 'Lite';    Defines = @("/DMyAppVersion='$ver'", "/DVstoSha256='$vstoSha256'"); Log = 'build\artifact\inno-compile.log' },
-            @{ Name = 'Offline'; Defines = @("/DMyAppVersion='$ver'", '/DOfflineBundle');         Log = 'build\artifact\inno-compile-offline.log' }
+            @{ Name = 'Lite';    Defines = @("/DMyAppVersion=$ver", "/DVstoSha256=$vstoSha256"); Log = 'build\artifact\inno-compile.log' },
+            @{ Name = 'Offline'; Defines = @("/DMyAppVersion=$ver", '/DOfflineBundle');         Log = 'build\artifact\inno-compile-offline.log' }
           )
           foreach ($variant in $variants) {
             $defines = $variant.Defines
