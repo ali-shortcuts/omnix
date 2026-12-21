@@ -26,16 +26,19 @@
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\RecipeMemory.cs" Link="Database\RecipeMemory.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\KnowledgePack.cs" Link="Database\KnowledgePack.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\LearningService.cs" Link="Database\LearningService.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\RecipeAdvisor.cs" Link="Database\RecipeAdvisor.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\LogRedactor.cs" Link="Logging\LogRedactor.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\BugMonitor.cs" Link="Logging\BugMonitor.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\BugMonitorAudit.cs" Link="Logging\BugMonitorAudit.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\Logger.cs" Link="Logging\Logger.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Diagnostics\EnvironmentInfo.cs" Link="Diagnostics\EnvironmentInfo.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Localization\BidiText.cs" Link="Localization\BidiText.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Localization\TextDirection.cs" Link="Localization\TextDirection.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\FormulaCatalog.cs" Link="Database\FormulaCatalog.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\FormulaCatalogue.cs" Link="Database\FormulaCatalogue.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\CellCitation.cs" Link="Database\CellCitation.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\FormulaExplainer.cs" Link="Database\FormulaExplainer.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\ExcelAnalysis.cs" Link="Database\ExcelAnalysis.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\BuildPreviewDiff.cs" Link="Database\BuildPreviewDiff.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\AfghanIntent.cs" Link="Database\AfghanIntent.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\AfghanTemplates.cs" Link="Database\AfghanTemplates.cs" />
@@ -45,20 +48,36 @@
     <Compile Include="..\..\src\OMNIX.Core\Security\UntrustedData.cs" Link="Security\UntrustedData.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\StageRunner.cs" Link="Database\StageRunner.cs" />
     <Compile Include="..\..\src\OMNIX.Core\AiGateway\ProviderPresets.cs" Link="AiGateway\ProviderPresets.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\FailoverPolicy.cs" Link="AiGateway\FailoverPolicy.cs" />
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_school.json" LogicalName="OMNIX.Agent.db_school.json" />
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_clinic.json" LogicalName="OMNIX.Agent.db_clinic.json" />
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_attendance_payroll.json" LogicalName="OMNIX.Agent.db_attendance_payroll.json" />
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_shop.json" LogicalName="OMNIX.Agent.db_shop.json" />
     <Compile Include="..\..\src\OMNIX.Core\Context\ContextModels.cs" Link="Context\ContextModels.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Context\CrossAppHandoff.cs" Link="Context\CrossAppHandoff.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Tools\ReadOnlyCitations.cs" Link="Tools\ReadOnlyCitations.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\VisualLoop.cs" Link="Tools\VisualLoop.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Security\OfficeWriteSafety.cs" Link="Security\OfficeWriteSafety.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Security\SecurityPolicy.cs" Link="Security\SecurityPolicy.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\Tools.cs" Link="Tools\Tools.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Tools\DuplicateCallBreaker.cs" Link="Tools\DuplicateCallBreaker.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Tools\ToolSchemas.cs" Link="Tools\ToolSchemas.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\ChangeJournal.cs" Link="Tools\ChangeJournal.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Tools\WordReview.cs" Link="Tools\WordReview.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Tools\WordLane.cs" Link="Tools\WordLane.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Context\PowerPointFidelity.cs" Link="Context\PowerPointFidelity.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Context\ExcelCapabilityPlan.cs" Link="Context\ExcelCapabilityPlan.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\DocumentCompiler.cs" Link="Agent\DocumentCompiler.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Ui\SystemCardCache.cs" Link="Ui\SystemCardCache.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Ui\RibbonLabels.cs" Link="Ui\RibbonLabels.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Ui\SettingsInput.cs" Link="Ui\SettingsInput.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Settings\OmnixSettings.cs" Link="Settings\OmnixSettings.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Settings\SettingsMerge.cs" Link="Settings\SettingsMerge.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Settings\SettingsManager.cs" Link="Settings\SettingsManager.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\SkillsPack.cs" Link="Agent\SkillsPack.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\SkillsSelector.cs" Link="Agent\SkillsSelector.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\SkillPicker.cs" Link="Agent\SkillPicker.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\StandingInstructions.cs" Link="Agent\StandingInstructions.cs" />
     <EmbeddedResource Include="..\..\skills\excel-database\SKILL.md" LogicalName="OMNIX.Skills.excel-database.md" />
     <EmbeddedResource Include="..\..\skills\excel-formulas\SKILL.md" LogicalName="OMNIX.Skills.excel-formulas.md" />
     <EmbeddedResource Include="..\..\skills\word-document\SKILL.md" LogicalName="OMNIX.Skills.word-document.md" />

@@ -87,22 +87,56 @@ internal static class Program
         SafetyTests.Run(Check, Eq);
         HardeningTests.Run(Check, Eq);
         JournalTests.Run(Check, Eq);
+        WordReviewTests.Run(Check, Eq);
+        LaneWordTests.Run(Check, Eq);
+        CompetitorLaneTests.Run(Check, Eq);
+        PowerPointFidelityTests.Run(Check, Eq);
         SecurityTests.Run(Check, Eq);
         WiringTests.Run(Check, Eq);
         CompositionTests.Run(Check, Eq);
         GovLexiconTests.Run(Check, Eq);
         FuzzTests.Run(Check, Eq);
         PerformanceTests.Run(Check, Eq);
+        PerfLaneTests.Run(Check, Eq);
         CorpusTests.Run(Check, Eq);
         Round3DatabaseTests.Run((ok, name) => Check(ok, name));
         Round3ProviderTests.Run((ok, name) => Check(ok, name));
+        NightProviderTests.Run((ok, name) => Check(ok, name));
+        Focus2ProviderTests.Run((ok, name) => Check(ok, name));
+        LaneProviderTests.Run((ok, name) => Check(ok, name));
+        ProviderSecurityLaneTests.Run((ok, name) => Check(ok, name));
         Round3AgentTests.Run((ok, name) => Check(ok, name));
         Round3SkillTests.Run((ok, name) => Check(ok, name));
         Round3UiTests.Run((ok, name) => Check(ok, name));
+        LocalizationUiTests.Run((ok, name) => Check(ok, name));
         Round3CoreTests.Run((ok, name) => Check(ok, name));
         Round3HostTests.Run(Check, Eq);
         BugMonitorTests.Run((ok, name) => Check(ok, name), Eq);
         BugMonitorAuditTests.Run((ok, name) => Check(ok, name));
+        NightDatabaseTests.Run(Check, Eq);
+        InstallerContractTests.Run((ok, name) => Check(ok, name));
+        LaneInstallerTests.Run((ok, name) => Check(ok, name));
+        OldBuildAuditTests.Run((ok, name) => Check(ok, name));
+        NightSettingsTests.Run((ok, name) => Check(ok, name), Eq);
+        CrossAppTests.Run((ok, name) => Check(ok, name), Eq);
+        LearningDeepTests.Run(Check, Eq);
+        Focus2DatabaseTests.Run(Check, Eq);
+        LaneDatabaseTests.Run(Check, Eq);
+        AboutSocialsTests.Run((ok, name) => Check(ok, name));
+        LaneMathTests.Run(Check, Eq);
+        LaneExcelMathTests.Run(Check, Eq);
+        LanePriceTests.Run(Check, Eq);
+        LaneSecurityTests.Run((ok, name) => Check(ok, name));
+        LaneStartupTests.Run((ok, name) => Check(ok, name), Eq);
+        OldHostsAuditTests.Run((ok, name) => Check(ok, name));
+        OldUiTests.Run((ok, name) => Check(ok, name));
+        OldCoreAuditTests.Run((ok, name) => Check(ok, name));
+        LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+        LanePptTests.Run((ok, name) => Check(ok, name));
+        DocsVersionTests.Run((ok, name) => Check(ok, name));
+        LaneCoverageTests.Run((ok, name) => Check(ok, name));
+        LaneCompatTests.Run(Check, Eq);
+        LaneDbSkillTests.Run(Check, Eq);
         Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
         return _failed == 0 ? 0 : 1;
     }
@@ -174,9 +208,9 @@ internal static class Program
         int feeCol = studentEntity.FieldIndex("fee");
         int paidCol = studentEntity.FieldIndex("paid");
         string expectedBalance = "=IF(COUNT($" + DatabaseCompiler.ColumnLetter(feeCol + 1) + "5,$" +
-            DatabaseCompiler.ColumnLetter(paidCol + 1) + "5)<2,\"\",$" +
+            DatabaseCompiler.ColumnLetter(paidCol + 1) + "5)<2,\"\",ROUND($" +
             DatabaseCompiler.ColumnLetter(feeCol + 1) + "5-$" +
-            DatabaseCompiler.ColumnLetter(paidCol + 1) + "5)";
+            DatabaseCompiler.ColumnLetter(paidCol + 1) + "5,0))";
         Eq(expectedBalance, FormulaAt(students, 0, balanceCol), "school: balance formula computed by code");
         Eq("=ROW()-4", FormulaAt(students, 0, 0), "school: id formula");
         var formulaCheck = students.Checks.OfType<JObject>()
@@ -202,15 +236,21 @@ internal static class Program
               summaryJson.Contains((5 + school.Capacity - 1).ToString()),
             "school: summary SUM over capacity range", summaryJson.Substring(0, Math.Min(200, summaryJson.Length)));
 
-        // Shop autoFrom golden: unit price pulled by INDEX/MATCH from products.
+        // Shop snapshot golden: نرخ ثابت هر فروش is a stored literal;
+        // only the نرخ فعلی helper pulls live by INDEX/MATCH.
         var shop = LoadTemplate("shop");
         var shopPlan = DatabaseCompiler.Compile(shop);
         var sales = Stage(shopPlan, "db-create-sales");
         var salesEntity = shop.Entity("sales");
         int unitPriceCol = salesEntity.FieldIndex("unit_price");
-        string autoFormula = FormulaAt(sales, 0, unitPriceCol);
+        int currentCol = salesEntity.FieldIndex("unit_price_current");
+        Check(currentCol >= 0 && currentCol < unitPriceCol,
+            "shop: نرخ فعلی helper before snapshot");
+        string autoFormula = FormulaAt(sales, 0, currentCol);
         Check(autoFormula != null && autoFormula.Contains("INDEX(") && autoFormula.Contains("MATCH(") &&
-              autoFormula.Contains("اجناس"), "shop: autoFrom INDEX/MATCH formula", autoFormula);
+              autoFormula.Contains("اجناس"), "shop: current-price INDEX/MATCH formula", autoFormula);
+        Check(FormulaAt(sales, 0, unitPriceCol) == null,
+            "shop: snapshot unit_price is stored, not a formula");
 
         // sampleData=false strips rows but keeps structure/formulas stages.
         var bare = LoadTemplate("clinic", new JObject { ["sampleData"] = false });
@@ -230,7 +270,7 @@ internal static class Program
           {""key"":""students"",""sheet"":""شاگردان"",""title"":""فهرست شاگردان"",""fields"":[
             {""key"":""name"",""label"":""نام"",""type"":""text"",""required"":true},
             {""key"":""class"",""label"":""صنف"",""type"":""lookup"",""lookup"":{""entity"":""classes"",""field"":""name""}},
-            {""key"":""fee"",""label"":""فیس (افغانی)"",""type"":""money"",""autoFrom"":{""entity"":""classes"",""matchField"":""name"",""valueField"":""fee""},""total"":true},
+            {""key"":""fee"",""label"":""فیس ثابت (افغانی)"",""type"":""money"",""snapshotFrom"":{""entity"":""classes"",""matchField"":""name"",""valueField"":""fee"",""currentLabel"":""فیس فعلی صنف (افغانی)""},""total"":true},
             {""key"":""paid"",""label"":""پرداخت‌شده (افغانی)"",""type"":""money"",""total"":true},
             {""key"":""balance"",""label"":""باقی‌مانده (افغانی)"",""type"":""formula"",""formula"":""{fee}-{paid}"",""total"":true},
             {""key"":""enrolled"",""label"":""تاریخ شمولیت"",""type"":""jalali-date""}],
@@ -245,17 +285,20 @@ internal static class Program
             Eq("صنف‌ها", plan.Sheets[0], "custom: dependency sheet first");
             Check(plan.Sheets.Contains("گزارش"), "custom: auto summary sheet");
             var create = Stage(plan, "db-create-students");
-            // columns: id A, name B, class C, fee D(auto), paid E, balance F, enrolled G
-            Eq("=IF(COUNT($D5,$E5)<2,\"\",$D5-$E5)", FormulaAt(create, 0, 5), "custom: balance formula exact");
+            // columns: id A, name B, class C, fee_current D(live), fee E(snapshot), paid F, balance G, enrolled H
+            Eq("=IF(COUNT($E5,$F5)<2,\"\",ROUND($E5-$F5,0))", FormulaAt(create, 0, 6), "custom: balance formula exact");
             string feeFormula = FormulaAt(create, 0, 3);
             Check(feeFormula != null && feeFormula.Contains("INDEX('صنف‌ها'!$C$5:$C$204") &&
-                  feeFormula.Contains("MATCH($C5,'صنف‌ها'!$B$5:$B$204,0)"),
-                "custom: fee autoFrom exact", feeFormula);
+                  feeFormula.Contains("MATCH(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($C5,") &&
+                  feeFormula.Contains("'صنف‌ها'!$B$5:$B$204,0)"),
+                "custom: current-fee helper exact", feeFormula);
+            Check(FormulaAt(create, 0, 4) == null,
+                "custom: snapshot fee stored, not a formula");
             var lookupValidation = plan.Stages.FirstOrDefault(s => s.Id == "db-validate-students-class");
             Eq("='صنف‌ها'!$B$5:$B$204", (string)lookupValidation.Args["args"]["source"],
                 "custom: lookup validation source exact");
             var summary = Stage(plan, "db-summary");
-            Check(summary.Args.ToString().Contains("=SUM('شاگردان'!$F$5:$F$204)"),
+            Check(summary.Args.ToString().Contains("=SUM('شاگردان'!$G$5:$G$204)"),
                 "custom: summary balance total exact");
         }
 
@@ -274,7 +317,7 @@ internal static class Program
             var plan = DatabaseCompiler.Compile(enSpec);
             Check(plan.Sheets.Contains("Summary"), "custom en: Summary sheet");
             var create = Stage(plan, "db-create-books");
-            Eq("=IF(COUNT($C5,$D5)<2,\"\",$C5*$D5)", FormulaAt(create, 0, 4), "custom en: value formula exact");
+            Eq("=IF(COUNT($C5,$D5)<2,\"\",IFERROR(ROUND($C5*$D5,0),\"\"))", FormulaAt(create, 0, 4), "custom en: value formula exact");
             var check = create.Checks.OfType<JObject>().FirstOrDefault(c => (string)c["kind"] == "formula");
             Check(check != null && Convert.ToDouble(check["value"]) == 1500, "custom en: expected value 1500");
         }
@@ -305,7 +348,7 @@ internal static class Program
         Eq("=SUMIF('فروش'!$G$5:$G$204,\"پرداخت‌شده\",'فروش'!$F$5:$F$204)",
             FormulaCatalog.SumIf("فروش", "G", "F", 5, 204, "پرداخت‌شده"), "catalog: sumif");
         string lookup = FormulaCatalog.LookupValue("$C5", "اجناس", "B", "E", 5, 204);
-        Check(lookup.Contains("INDEX('اجناس'!$E$5:$E$204") && lookup.Contains("MATCH($C5,'اجناس'!$B$5:$B$204,0)"),
+        Check(lookup.Contains("INDEX('اجناس'!$E$5:$E$204") && lookup.Contains("MATCH(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($C5,") && lookup.Contains("'اجناس'!$B$5:$B$204,0)"),
             "catalog: lookup INDEX/MATCH", lookup);
     }
 
@@ -346,11 +389,11 @@ internal static class Program
         Check(spec != null, "large sample parses", string.Join("; ", errors));
         if (spec == null) return;
         var plan = DatabaseCompiler.Compile(spec);
-        Check(plan.Stages.Count <= 80, "large sample within compiled stage bound", plan.Stages.Count + " stages");
+        Check(plan.Stages.Count <= DatabaseCompiler.MaxCompiledStages, "large sample within compiled stage bound", plan.Stages.Count + " stages");
         Check(plan.Stages.All(s => s.Checks.Count >= 1), "large sample: all stages verified");
         var summary = Stage(plan, "db-summary");
         string summaryJson = summary.Args.ToString();
-        Check(summaryJson.Contains("COUNTIF(") && summaryJson.Contains("SUMIF("),
+        Check(summaryJson.Contains("COUNTIF(") && summaryJson.Contains("SUMIFS("),
             "large sample: conditional metrics compiled");
         // Totals reconcile on sample data: sum(balance) == sum(amount)-sum(paid).
         var entity = spec.Entity("ea");
@@ -601,7 +644,7 @@ internal static class Program
             // in the export or the prefilled issue URL; keys/types must.
             string secretJson = @"{""title"":""دیتابیس محرمانه زرغونه"",""language"":""fa"",""entities"":[
               {""key"":""students"",""sheet"":""فهرست محرمانه"",""title"":""عنوان محرمانه زرغونه"",""fields"":[
-                {""key"":""name"",""label"":""نام خانوادگی محرمانه"",""type"":""text"",""required"":true},
+                {""key"":""name"",""label"":""تخلص محرمانه"",""type"":""text"",""required"":true},
                 {""key"":""status"",""label"":""وضعیت محرمانه"",""type"":""choice"",""choices"":[""گزینه محرمانه الف"",""گزینه محرمانه ب""]},
                 {""key"":""fee"",""label"":""فیس محرمانه"",""type"":""money""}],
                ""rows"":[{""name"":""زرغونه احمدی"",""status"":""گزینه محرمانه الف"",""fee"":987654}]}]}";
@@ -620,7 +663,8 @@ internal static class Program
                         "learning: export/issue contain no '" + secret + "'");
                 Check(export.Contains("\"students\"") && export.Contains("\"fee\"") &&
                       export.Contains("\"money\""), "learning: export keeps keys and types");
-                Check(issueUrl.StartsWith("https://github.com/ali-shortcuts/omnix/issues/new?title=") &&
+                Check(issueUrl.StartsWith("https://github.com/ali-shortcuts/omnix/issues/new?template=recipe.yml&title=") &&
+                      issueUrl.Contains("&recipe=") &&
                       issueUrl.Length <= 7000 && decoded.Contains(recipe.Hash),
                     "learning: prefilled issue URL shape", issueUrl.Substring(0, 80));
                 bool threw = false;
@@ -636,20 +680,20 @@ internal static class Program
                 vector.ComputeChecksum(), "learning: pack checksum vector matches Python");
 
             var bundled = KnowledgePack.BundledPack();
-            Eq("1.0.0", bundled.Version, "learning: bundled pack version");
+            Eq("1.2.0", bundled.Version, "learning: bundled pack version");
             Eq(13, bundled.Recipes.Count, "learning: bundled pack has 13 template seed recipes");
             Check(DatabaseTemplates.Names.All(n => bundled.Recipes.Any(r => r.Template == n)),
                 "learning: bundled seeds cover all templates");
             Check(bundled.VerifyChecksum(), "learning: bundled pack checksum verifies");
             // Same content as knowledge/knowledge-pack.json generated by Python.
-            Eq("cdfea594e23346c0b9fd89dacaa6d67363d88caf9ae0e05d5f9592d795a76dfb",
+            Eq("c134dcb81f7462e738ae84e4a5ff76aa4250ba9c9a44a3323b652fb5da690741",
                 bundled.Checksum, "learning: bundled pack matches repo knowledge-pack.json");
             Eq("300", bundled.TemplateDefaults["attendance_payroll.capacity"],
                 "learning: bundled template defaults");
 
             // Tamper detection.
             string tampered = bundled.Serialize().Replace(
-                "\"version\": \"1.0.0\"", "\"version\": \"9.9.9\"");
+                "\"version\": \"1.2.0\"", "\"version\": \"9.9.9\"");
             var tamperedPack = KnowledgePack.Parse(tampered);
             Check(tamperedPack != null && !tamperedPack.VerifyChecksum(),
                 "learning: tampered pack fails checksum");
@@ -663,25 +707,25 @@ internal static class Program
             Check(new KnowledgePack { Version = "2.0" }.IsNewerThan("1.9.9"),
                 "learning: 2.0 newer than 1.9.9");
 
-            // Merge: union by hash, counts sum, newer remote defaults win,
+            // Merge: union by hash, counts max (idempotent), newer remote defaults win,
             // inputs unmutated, checksum re-stamped.
             var remote = bundled.Clone();
-            remote.Version = "1.1.0";
+            remote.Version = "1.3.0";
             remote.GeneratedUtc = "2026-12-20T00:00:00Z";
             remote.TemplateDefaults["default.capacity"] = "250";
             remote.Recipes.First(r => r.Template == "school").SuccessCount = 3;
             remote.Recipes.Add(RecipeMemory.FromSpec(MakeSpec("items"), null, true, 0, 5,
-                "1.1.0", "2026-12-20T00:00:00Z"));
+                "1.3.0", "2026-12-20T00:00:00Z"));
             remote.StampChecksum();
             var merged = KnowledgePack.Merge(bundled, remote);
-            Eq("1.1.0", merged.Version, "learning: merge takes newer version");
+            Eq("1.3.0", merged.Version, "learning: merge takes newer version");
             Eq(14, merged.Recipes.Count, "learning: merge unions recipes by hash");
-            Eq(4, merged.Recipes.First(r => r.Template == "school").SuccessCount,
-                "learning: merge sums success counts");
+            Eq(3, merged.Recipes.First(r => r.Template == "school").SuccessCount,
+                "learning: merge takes max counts (cumulative snapshot, no double-count)");
             Eq("250", merged.TemplateDefaults["default.capacity"],
                 "learning: newer remote default wins");
             Check(merged.VerifyChecksum(), "learning: merged pack checksum verifies");
-            Eq("1.0.0", bundled.Version, "learning: merge does not mutate local input");
+            Eq("1.2.0", bundled.Version, "learning: merge does not mutate local input");
             Eq(1, bundled.Recipes.First(r => r.Template == "school").SuccessCount,
                 "learning: merge does not mutate local recipes");
 
@@ -691,7 +735,7 @@ internal static class Program
             older.TemplateDefaults["default.capacity"] = "999";
             older.StampChecksum();
             var notDowngraded = KnowledgePack.Merge(bundled, older);
-            Eq("1.0.0", notDowngraded.Version, "learning: merge never downgrades version");
+            Eq("1.2.0", notDowngraded.Version, "learning: merge never downgrades version");
             Eq("200", notDowngraded.TemplateDefaults["default.capacity"],
                 "learning: older remote default does not win");
 
@@ -700,7 +744,7 @@ internal static class Program
             string error;
             Check(KnowledgePack.TryUpdate("https://example.invalid/pack.json", bundled,
                     url => remote.Serialize(), out updated, out error) &&
-                  updated.Version == "1.1.0" && error == null,
+                  updated.Version == "1.3.0" && error == null,
                 "learning: mocked fetch updates pack", error);
             Check(!KnowledgePack.TryUpdate("https://example.invalid/pack.json", bundled,
                     url => { throw new InvalidOperationException("no network"); },
@@ -726,20 +770,20 @@ internal static class Program
             svcStore.Load();
             svcStore.Record(MakeSpec("items"), null, true, 0, 5, "1.0.0");
             var service = new LearningService(packPath, recipesPath);
-            Eq("1.0.0", service.LoadCurrentPack().Version,
+            Eq("1.2.0", service.LoadCurrentPack().Version,
                 "learning: service falls back to bundled pack");
             Eq(1, service.RecipeCount, "learning: service counts local recipes");
             string svcVersion;
             Eq(KnowledgeUpdateStatus.Updated,
                 service.UpdatePack(url => remote.Serialize(), out svcVersion),
                 "learning: service update applies newer pack");
-            Eq("1.1.0", svcVersion, "learning: service reports updated version");
-            Eq("1.1.0", new LearningService(packPath, recipesPath).LoadCurrentPack().Version,
+            Eq("1.3", svcVersion, "learning: service reports two-number display version");
+            Eq("1.3.0", new LearningService(packPath, recipesPath).LoadCurrentPack().Version,
                 "learning: fetched pack persists across restarts");
             Eq(KnowledgeUpdateStatus.UpToDate,
                 service.UpdatePack(url => bundled.Serialize(), out svcVersion),
                 "learning: service never downgrades to older pack");
-            Eq("1.1.0", service.LoadCurrentPack().Version,
+            Eq("1.3.0", service.LoadCurrentPack().Version,
                 "learning: persisted pack unchanged after older fetch");
             Eq(KnowledgeUpdateStatus.Offline,
                 service.UpdatePack(url => { throw new InvalidOperationException("no network"); },
@@ -749,7 +793,7 @@ internal static class Program
                 service.UpdatePack(url => tampered, out svcVersion),
                 "learning: service rejects tampered pack");
             File.WriteAllText(packPath, tampered);
-            Eq("1.0.0", service.LoadCurrentPack().Version,
+            Eq("1.2.0", service.LoadCurrentPack().Version,
                 "learning: tampered saved pack falls back to bundled");
             string shareUrl = service.ShareLatestRecipeUrl();
             Check(shareUrl != null && shareUrl.StartsWith(
@@ -881,7 +925,7 @@ internal static class Program
           {""key"":""students"",""sheet"":""شاگردان"",""title"":""فهرست شاگردان"",""fields"":[
             {""key"":""name"",""label"":""نام"",""type"":""text"",""required"":true},
             {""key"":""class"",""label"":""صنف"",""type"":""lookup"",""lookup"":{""entity"":""classes"",""field"":""name""}},
-            {""key"":""fee"",""label"":""فیس (افغانی)"",""type"":""money"",""autoFrom"":{""entity"":""classes"",""matchField"":""name"",""valueField"":""fee""},""total"":true},
+            {""key"":""fee"",""label"":""فیس ثابت (افغانی)"",""type"":""money"",""snapshotFrom"":{""entity"":""classes"",""matchField"":""name"",""valueField"":""fee"",""currentLabel"":""فیس فعلی صنف (افغانی)""},""total"":true},
             {""key"":""paid"",""label"":""پرداخت‌شده (افغانی)"",""type"":""money"",""total"":true},
             {""key"":""balance"",""label"":""باقی‌مانده (افغانی)"",""type"":""formula"",""formula"":""{fee}-{paid}"",""total"":true},
             {""key"":""enrolled"",""label"":""تاریخ شمولیت"",""type"":""jalali-date""}],
@@ -895,16 +939,16 @@ internal static class Program
 
         var studentsTable = citations.FirstOrDefault(c =>
             c.Kind == CitationKind.Table && c.Sheet == "شاگردان");
-        Eq("A4:G5", studentsTable != null ? studentsTable.Address : null,
+        Eq("A4:H5", studentsTable != null ? studentsTable.Address : null,
             "citation: students table range exact");
-        Eq("«شاگردان» A4:G5", studentsTable != null ? studentsTable.Format(true) : null,
+        Eq("«شاگردان» A4:H5", studentsTable != null ? studentsTable.Format(true) : null,
             "citation: students table fa text");
         var ready = citations.FirstOrDefault(c =>
             c.Kind == CitationKind.ReadyRange && c.Sheet == "شاگردان");
-        Eq("A5:G204", ready != null ? ready.Address : null, "citation: ready range to capacity");
+        Eq("A5:H204", ready != null ? ready.Address : null, "citation: ready range to capacity");
         var balanceCol = citations.FirstOrDefault(c =>
-            c.Kind == CitationKind.FormulaColumn && c.Sheet == "شاگردان" && c.Address == "F5:F204");
-        Check(balanceCol != null, "citation: balance formula column F5:F204");
+            c.Kind == CitationKind.FormulaColumn && c.Sheet == "شاگردان" && c.Address == "G5:G204");
+        Check(balanceCol != null, "citation: balance formula column G5:G204");
         Check(balanceCol != null && balanceCol.Explanation != null &&
               balanceCol.Explanation.Contains("منهای") && balanceCol.Explanation.Contains("پرداخت‌شده"),
             "explain: balance fa", balanceCol != null ? balanceCol.Explanation : null);
@@ -920,13 +964,13 @@ internal static class Program
         Eq("B9", metricCells.Count > 0 ? metricCells[metricCells.Count - 1].Address : null,
             "citation: last metric cell B9");
         Check(metricCells.Any(c => c.Explanation != null &&
-              c.Explanation.Contains("مجموع «باقی‌مانده (افغانی)» در «شاگردان» F5:F204")),
+              c.Explanation.Contains("مجموع «باقی‌مانده (افغانی)» در «شاگردان» G5:G204")),
             "explain: sum metric cites source range");
         Check(metricCells.Any(c => c.Explanation != null && c.Explanation.Contains("می‌شمارد")),
             "explain: count metric fa");
 
         string report = DatabaseCitations.ReportText(citations, true);
-        Check(report.StartsWith("نشانی‌های دقیق:") && report.Contains("«شاگردان» A4:G5") &&
+        Check(report.StartsWith("نشانی‌های دقیق:") && report.Contains("«شاگردان» A4:H5") &&
               report.Contains("«گزارش» B9"), "citation: fa report block");
         Eq("", DatabaseCitations.ReportText(new List<CellCitation>(), true),
             "citation: empty report is empty");
@@ -949,10 +993,10 @@ internal static class Program
         Eq(3, diff.CountOf(PreviewDiffKind.FreezePanes), "diff: freeze panes");
         Eq(1, diff.CountOf(PreviewDiffKind.Untouched), "diff: untouched guarantee");
         string diffFa = diff.ToText(true);
-        Check(diffFa.StartsWith("تغییرات دقیق:") && diffFa.Contains("A4:G5") &&
+        Check(diffFa.StartsWith("تغییرات دقیق:") && diffFa.Contains("A4:H5") &&
               diffFa.Contains("هیچ شیت یا داده موجودی"), "diff: fa text exact ranges");
         string diffEn = diff.ToText(false);
-        Check(diffEn.StartsWith("Exact changes:") && diffEn.Contains("A4:G5") &&
+        Check(diffEn.StartsWith("Exact changes:") && diffEn.Contains("A4:H5") &&
               diffEn.Contains("No existing sheet"), "diff: en text exact ranges");
         Check(diff.Entries.All(e => !string.IsNullOrEmpty(e.TextFa) &&
               !string.IsNullOrEmpty(e.TextEn)), "diff: every entry bilingual");
@@ -961,7 +1005,7 @@ internal static class Program
         Check(metricCitation != null && metricCitation.Sheet == "گزارش" &&
               metricCitation.Address == "B5", "diff: entry converts to citation");
         string preview = DatabaseCompiler.PreviewText(spec, plan);
-        Check(preview.Contains("تغییرات دقیق:") && preview.Contains("A4:G5"),
+        Check(preview.Contains("تغییرات دقیق:") && preview.Contains("A4:H5"),
             "diff: confirmation preview includes exact changes");
 
         // --- formula explainer: every kind, fa + en ---
