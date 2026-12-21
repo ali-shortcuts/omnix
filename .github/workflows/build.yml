@@ -128,7 +128,7 @@ jobs:
             'OMNIX.Excel.dll','OMNIX.Excel.dll.manifest','OMNIX.Excel.vsto',
             'OMNIX.Word.dll','OMNIX.Word.dll.manifest','OMNIX.Word.vsto',
             'OMNIX.PowerPoint.dll','OMNIX.PowerPoint.dll.manifest','OMNIX.PowerPoint.vsto',
-            'OMNIX.Core.dll','office-registration-maintenance.ps1','install-maintenance-task.ps1','OMNIX-Diagnose.bat'
+            'OMNIX.Core.dll','office-registration-maintenance.ps1','install-maintenance-task.ps1','remove-dev-cert.ps1','OMNIX-Diagnose.bat'
           )
           foreach ($name in $required) {
             $path = Join-Path 'installer\payload' $name
@@ -140,18 +140,57 @@ jobs:
           if ($inventory.Count -lt 12) { throw "Payload inventory is unexpectedly small ($($inventory.Count) entries)." }
           Write-Host "Complete OMNIX Office payload verified: $($inventory.Count) inventoried files."
 
-      - name: Audit automatic Office registration maintenance on hosted runner
+      # The VSTO build itself registers development add-ins
+      # (HKCU\...\Office\<Host>\Addins\OMNIX.<Host>, manifest pointing
+      # into the build output) for all three hosts. On this Office-less
+      # runner that registration is stale, and an -AuditOnly run by
+      # design removes nothing, so auditing first failed every host
+      # with 'stale OMNIX registration but no supported Office host'.
+      # Exercise the real stale-removal path first (repair mode, no
+      # Office: owned stale keys must be removed for every host), prove
+      # no OMNIX Addins key of any shape remains, then audit.
+      - name: Remove stale build registration and audit maintenance on hosted runner
         shell: powershell
         run: |
-          .\installer\payload\office-registration-maintenance.ps1 `
+          $ErrorActionPreference = 'Stop'
+          $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          $script = (Resolve-Path '.\installer\payload\office-registration-maintenance.ps1').Path
+          & $ps51 -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $script `
+            -InstallDir .\installer\payload `
+            -OutputPath .\build\artifact\office-registration-maintenance-stale-removal.json
+          if ($LASTEXITCODE -ne 0) { throw "Stale registration removal failed with exit $LASTEXITCODE." }
+          $removal = Get-Content .\build\artifact\office-registration-maintenance-stale-removal.json -Raw | ConvertFrom-Json
+          if ($removal.TestId -ne 'OFFICE-REGISTRATION-MAINTENANCE-002' -or -not [bool]$removal.OverallPass) {
+            throw 'Office registration stale-removal did not PASS.'
+          }
+          if ([int]$removal.InstalledHostCount -ne 0) {
+            throw "This step assumes an Office-less runner, but $($removal.InstalledHostCount) host(s) were detected; review before trusting the stale-removal assertions."
+          }
+          Write-Host "Stale build registration removed: staleRemoved=$($removal.StaleRemovedCount) removed=$($removal.RemovedCount) machineKeys=$($removal.MachineRegistrationCount)."
+          foreach ($hostName in @('Excel','Word','PowerPoint')) {
+            foreach ($root in @(
+              "HKCU:\Software\Microsoft\Office\$hostName\Addins",
+              "HKCU:\Software\Microsoft\Office\16.0\$hostName\Addins",
+              "HKCU:\Software\Microsoft\Office\15.0\$hostName\Addins",
+              "HKCU:\Software\WOW6432Node\Microsoft\Office\$hostName\Addins")) {
+              if (Test-Path -LiteralPath $root) {
+                $remaining = @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue |
+                  ForEach-Object { $_.PSChildName } | Where-Object { $_ -like 'OMNIX*' })
+                if ($remaining.Count -gt 0) { throw "[$hostName] stale OMNIX Addins keys remain under ${root}: $($remaining -join ', ')" }
+              }
+            }
+          }
+          & $ps51 -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $script `
             -InstallDir .\installer\payload `
             -OutputPath .\build\artifact\office-registration-maintenance-audit.json `
             -AuditOnly
+          if ($LASTEXITCODE -ne 0) { throw "Office registration maintenance audit failed with exit $LASTEXITCODE." }
           $report = Get-Content .\build\artifact\office-registration-maintenance-audit.json -Raw | ConvertFrom-Json
           if ($report.TestId -ne 'OFFICE-REGISTRATION-MAINTENANCE-002' -or -not [bool]$report.OverallPass) {
             throw 'Office registration maintenance audit did not PASS.'
           }
-          Write-Host "Office maintenance audit PASS. Installed hosts observed on runner: $($report.InstalledHostCount). No registration writes were requested."
+          Write-Host "Office maintenance audit PASS after stale removal. Installed hosts observed on runner: $($report.InstalledHostCount)."
+          exit 0
 
       # The redistributable is bundled ONLY into the Offline variant. The Lite
       # variant downloads this same official Microsoft URL at install time,
@@ -225,7 +264,7 @@ jobs:
             $exe = Get-Item -LiteralPath $exePath
             if ($exe.Length -lt 512KB) { throw "$($variant.Name) installer unexpectedly small ($($exe.Length) bytes)." }
             $compileText = Get-Content $variant.Log -Raw
-            foreach ($requiredFile in @('OMNIX.Excel.dll','OMNIX.Word.dll','OMNIX.PowerPoint.dll','OMNIX.Core.dll','office-registration-maintenance.ps1','install-maintenance-task.ps1')) {
+            foreach ($requiredFile in @('OMNIX.Excel.dll','OMNIX.Word.dll','OMNIX.PowerPoint.dll','OMNIX.Core.dll','office-registration-maintenance.ps1','install-maintenance-task.ps1','remove-dev-cert.ps1')) {
               if ($compileText -notmatch [Regex]::Escape($requiredFile)) { throw "HOLLOW_INSTALLER_GUARD: $($variant.Name) Inno compile log does not contain $requiredFile." }
             }
             if ($variant.Name -eq 'Lite' -and $compileText -match 'vstor_redist\.exe') {
@@ -506,6 +545,7 @@ jobs:
             build/artifact/privacy-acceptance.json
             build/artifact/history-storage-acceptance.json
             build/artifact/office-registration-maintenance-audit.json
+            build/artifact/office-registration-maintenance-stale-removal.json
             build/artifact/runtime-policy-acceptance.json
             build/artifact/setup-powershell-acceptance.json
             build/artifact/workspace-startup-acceptance.json

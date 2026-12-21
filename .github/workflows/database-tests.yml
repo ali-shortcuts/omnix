@@ -41,5 +41,13 @@ jobs:
         run: python3 build/check-installer-iss.py
       - name: Harness phases/timeouts preflight gate
         run: python3 build/check-harness-preflight.py
+      - name: Docs count gate (fa/en test total, capabilities, keys vs actuals)
+        run: python3 build/check-docs-counts.py
+      - name: Stale registration cleanup preflight gate (mutation-tested)
+        run: python3 build/check-registration-cleanup.py --self-test
       - name: Run database engine tests
-        run: dotnet run --project tests/OMNIX.DatabaseTests/OMNIX.DatabaseTests.csproj -c Release
+        run: |
+          set -o pipefail
+          dotnet run --project tests/OMNIX.DatabaseTests/OMNIX.DatabaseTests.csproj -c Release | tee test-output.log
+      - name: Docs test total vs actual suite count
+        run: python3 build/check-docs-counts.py --test-log test-output.log

@@ -224,7 +224,7 @@ jobs:
             'OMNIX.PowerPoint.dll','OMNIX.PowerPoint.dll.manifest','OMNIX.PowerPoint.vsto',
             'OMNIX.Core.dll','OMNIX-build-identity.json','OMNIX.cer',
             'post-install-verify.ps1','install-vsto-trust.ps1',
-            'office-registration-maintenance.ps1','install-maintenance-task.ps1','OMNIX-Diagnose.bat'
+            'office-registration-maintenance.ps1','install-maintenance-task.ps1','remove-dev-cert.ps1','OMNIX-Diagnose.bat'
           )
           foreach ($name in $required) {
             $path = Join-Path 'installer\payload' $name
@@ -324,6 +324,46 @@ jobs:
             Write-Host "Could not remove exclusion (it may never have been added): $_"
           }
 
+      # The VSTO build registers development add-ins
+      # (HKCU\...\Office\<Host>\Addins\OMNIX.<Host>) for all three
+      # hosts. That stale registration must be removed by the product
+      # maintenance repair path (no Office installed) before Phase A,
+      # or Phase A would start from a polluted registry and could not
+      # prove the installer refusal created nothing. The installer
+      # refusal itself must not clean it: refusal preserves any
+      # existing installation untouched.
+      - name: 'Phase A prep: remove stale build registration (maintenance repair, no Office)'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          $script = (Resolve-Path 'installer\payload\office-registration-maintenance.ps1').Path
+          $reportPath = Join-Path $PWD 'build\artifact\smoke\office-registration-maintenance-stale-removal.json'
+          & $ps51 -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $script `
+            -InstallDir (Resolve-Path 'installer\payload').Path -OutputPath $reportPath
+          if ($LASTEXITCODE -ne 0) { throw "Stale build registration removal failed with exit $LASTEXITCODE." }
+          $removal = Get-Content $reportPath -Raw | ConvertFrom-Json
+          if (-not [bool]$removal.OverallPass -or [int]$removal.InstalledHostCount -ne 0) {
+            throw "Stale removal unexpected result: OverallPass=$($removal.OverallPass) InstalledHostCount=$($removal.InstalledHostCount)."
+          }
+          Write-Host "Stale build registration removed: staleRemoved=$($removal.StaleRemovedCount) removed=$($removal.RemovedCount) machineKeys=$($removal.MachineRegistrationCount)."
+          foreach ($hostName in @('Excel','Word','PowerPoint')) {
+            foreach ($root in @(
+              "HKCU:\Software\Microsoft\Office\$hostName\Addins",
+              "HKCU:\Software\Microsoft\Office\16.0\$hostName\Addins",
+              "HKCU:\Software\Microsoft\Office\15.0\$hostName\Addins",
+              "HKCU:\Software\WOW6432Node\Microsoft\Office\$hostName\Addins")) {
+              if (Test-Path -LiteralPath $root) {
+                $remaining = @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue |
+                  ForEach-Object { $_.PSChildName } | Where-Object { $_ -like 'OMNIX*' })
+                if ($remaining.Count -gt 0) { throw "[$hostName] stale OMNIX Addins keys remain under ${root}: $($remaining -join ', ')" }
+              }
+            }
+          }
+          Write-Host 'Stale-removal PASS: no OMNIX Addins key remains for Excel/Word/PowerPoint.'
+          exit 0
+
       # Phase A: real Office-less behaviour. The installer must refuse at
       # PrepareToInstall, before any VSTO download and before touching an
       # existing installation.
@@ -366,6 +406,21 @@ jobs:
             )) {
               if (Test-Path -LiteralPath $key) { throw "Phase A: unexpected add-in registry key created: $key" }
             }
+            # Any OMNIX-shaped key (canonical, legacy, duplicate
+            # OMNIX.<Host>, WOW6432Node residue): Phase A prep proved
+            # the registry clean, so anything present was created by
+            # the refused installer.
+            foreach ($root in @(
+              "HKCU:\Software\Microsoft\Office\$hostName\Addins",
+              "HKCU:\Software\Microsoft\Office\16.0\$hostName\Addins",
+              "HKCU:\Software\Microsoft\Office\15.0\$hostName\Addins",
+              "HKCU:\Software\WOW6432Node\Microsoft\Office\$hostName\Addins")) {
+              if (Test-Path -LiteralPath $root) {
+                $created = @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue |
+                  ForEach-Object { $_.PSChildName } | Where-Object { $_ -like 'OMNIX*' })
+                if ($created.Count -gt 0) { throw "Phase A: unexpected OMNIX Addins keys created under ${root}: $($created -join ', ')" }
+              }
+            }
           }
           $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\${env:OMNIX_APP_ID}_is1"
           if (Test-Path -LiteralPath $uninstallKey) { throw "Phase A: unexpected uninstall entry created: $uninstallKey" }
@@ -385,6 +440,7 @@ jobs:
       # only this ephemeral test harness does, and cleanup removes it.
       # This phase does not prove the interactive trust-prompt flow.
       - name: 'Phase B prep: pre-trust development publisher certificate (test harness only)'
+        id: pretrust
         # Import-Certificate into CurrentUser\Root raises the interactive
         # Windows certificate-install security dialog, which hangs a
         # non-interactive runner until the job timeout (observed: two
@@ -417,6 +473,25 @@ jobs:
             if (-not $present) { throw "Development certificate was not imported into LocalMachine\$storeName." }
             Write-Host "Development publisher certificate pre-trusted in LocalMachine\$storeName by the smoke harness (ephemeral runner only)."
           }
+          # Foreign pre-existing publisher certificate: uninstall must
+          # remove ONLY the exact OMNIX development thumbprint, never a
+          # different publisher's certificate that was already trusted.
+          # The clean-removal step asserts this one survives; cleanup
+          # removes it. Public copy only into TrustedPublisher.
+          $foreign = New-SelfSignedCertificate -Type CodeSigningCert `
+            -Subject 'CN=OMNIX Foreign Test Publisher' `
+            -KeyUsage DigitalSignature -KeyExportPolicy NonExportable `
+            -HashAlgorithm SHA256 -KeyLength 2048 `
+            -NotAfter (Get-Date).AddDays(2) `
+            -CertStoreLocation Cert:\CurrentUser\My
+          $foreignPublic = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (
+            ,$foreign.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+          $foreignStore = New-Object System.Security.Cryptography.X509Certificates.X509Store('TrustedPublisher', 'CurrentUser')
+          try { $foreignStore.Open('ReadWrite'); $foreignStore.Add($foreignPublic) } finally { $foreignStore.Close() }
+          $foreignPresent = Get-ChildItem 'Cert:\CurrentUser\TrustedPublisher' | Where-Object { $_.Thumbprint -eq $foreign.Thumbprint }
+          if (-not $foreignPresent) { throw 'Foreign test certificate was not imported into CurrentUser\TrustedPublisher.' }
+          "foreignThumbprint=$($foreign.Thumbprint)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
+          Write-Host 'Foreign publisher certificate pre-trusted in CurrentUser\TrustedPublisher; uninstall must preserve it.'
 
       # If the runner image has no VSTO Runtime, the Lite installer would
       # download it in PrepareToInstall and abort for a restart (exit 3010
@@ -577,7 +652,7 @@ jobs:
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Installed file missing: $($entry.Name)" }
             if ((Get-Item -LiteralPath $path).Length -le 0) { throw "Installed file empty: $($entry.Name)" }
           }
-          foreach ($name in @('unins000.exe','README-first.txt','OMNIX.cer','dev-cert-thumbprint.txt','post-install-verify.ps1','install-vsto-trust.ps1','office-registration-maintenance.ps1','install-maintenance-task.ps1','OMNIX-Diagnose.bat')) {
+          foreach ($name in @('unins000.exe','README-first.txt','OMNIX.cer','dev-cert-thumbprint.txt','post-install-verify.ps1','install-vsto-trust.ps1','office-registration-maintenance.ps1','install-maintenance-task.ps1','remove-dev-cert.ps1','OMNIX-Diagnose.bat')) {
             if (-not (Test-Path -LiteralPath (Join-Path $installDir $name) -PathType Leaf)) { throw "Installed support file missing: $name" }
           }
           if (Test-Path -LiteralPath (Join-Path $installDir 'vstor_redist.exe')) {
@@ -803,6 +878,36 @@ jobs:
           $cuCertPresent = [bool](Get-ChildItem 'Cert:\CurrentUser\TrustedPublisher' -ErrorAction SilentlyContinue |
             Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' })
           if ($cuCertPresent) { $problems += 'development certificate remains in CurrentUser\TrustedPublisher after uninstall' }
+          # Same exact-thumbprint cleanup covers CurrentUser\Root (a user
+          # who trusted the dev publisher as a root); the harness never
+          # adds it there (interactive dialog), so absence is the proof
+          # the Root leg ran without touching anything else.
+          $cuRootPresent = [bool](Get-ChildItem 'Cert:\CurrentUser\Root' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' })
+          if ($cuRootPresent) { $problems += 'development certificate remains in CurrentUser\Root after uninstall' }
+          # Ownership boundaries: the foreign pre-existing publisher
+          # certificate must survive, and CurrentUser\My (signing key)
+          # must be untouched by uninstall.
+          $foreignThumb = '${{ steps.pretrust.outputs.foreignThumbprint }}'
+          if ($foreignThumb) {
+            $foreignPresent = [bool](Get-ChildItem 'Cert:\CurrentUser\TrustedPublisher' -ErrorAction SilentlyContinue |
+              Where-Object { $_.Thumbprint -eq $foreignThumb })
+            if (-not $foreignPresent) { $problems += 'foreign publisher certificate was removed by uninstall (ownership boundary broken)' }
+          }
+          $myPresent = [bool](Get-ChildItem 'Cert:\CurrentUser\My' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' })
+          if (-not $myPresent) { $problems += 'signing certificate was removed from CurrentUser\My by uninstall (must never touch My)' }
+          # Read-back evidence: the removal helper must have logged a
+          # verified-absent line for both current-user stores. Without
+          # this, a silently skipped cleanup looks identical to success
+          # until the store assertion above fires with no diagnosis.
+          $debugLog = Join-Path $env:LOCALAPPDATA 'OMNIX\logs\install-debug.log'
+          $debugText = if (Test-Path -LiteralPath $debugLog) { Get-Content -LiteralPath $debugLog -Raw } else { '' }
+          foreach ($storeName in @('TrustedPublisher','Root')) {
+            if ($debugText -notmatch ('DEV_CERT_REMOVAL store=CurrentUser\\' + $storeName + ' .*verifiedAbsent=yes')) {
+              $problems += "no DEV_CERT_REMOVAL verifiedAbsent=yes evidence for CurrentUser\$storeName in install-debug.log"
+            }
+          }
           # Reported only: settings/logs under %LOCALAPPDATA%\OMNIX are
           # removed only if the user answers Yes to the uninstall prompt.
           $settingsDir = Join-Path $env:LOCALAPPDATA 'OMNIX'
@@ -886,6 +991,15 @@ jobs:
               Where-Object { $_.Thumbprint -eq $thumb } |
               ForEach-Object { Remove-Item -LiteralPath $_.PSPath -Force -ErrorAction SilentlyContinue }
             Write-Host 'Development test certificate removed from LocalMachine trust stores and CurrentUser My.'
+          }
+          $foreignThumb = '${{ steps.pretrust.outputs.foreignThumbprint }}'
+          if ($foreignThumb) {
+            foreach ($store in @('TrustedPublisher','My')) {
+              Get-ChildItem "Cert:\CurrentUser\$store" -ErrorAction SilentlyContinue |
+                Where-Object { $_.Thumbprint -eq $foreignThumb } |
+                ForEach-Object { Remove-Item -LiteralPath $_.PSPath -Force -ErrorAction SilentlyContinue }
+            }
+            Write-Host 'Foreign test certificate removed from CurrentUser TrustedPublisher and My.'
           }
           try { Remove-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE" -ErrorAction Stop } catch {}
 
