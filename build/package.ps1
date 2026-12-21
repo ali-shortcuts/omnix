@@ -230,7 +230,12 @@ $requiredScripts = @(
     'post-install-verify.ps1',
     'install-vsto-trust.ps1',
     'office-registration-maintenance.ps1',
-    'install-maintenance-task.ps1'
+    'install-maintenance-task.ps1',
+    # Uninstall-time development-certificate removal (X509Store, verified
+    # read-back). Without staging it, the uninstaller falls back to raw
+    # certutil -- the exact unverified path that left the certificate in
+    # CurrentUser\TrustedPublisher in PR209 windows-smoke.
+    'remove-dev-cert.ps1'
 )
 foreach ($scriptName in $requiredScripts) {
     $scriptPath = Join-Path $root ("build\" + $scriptName)

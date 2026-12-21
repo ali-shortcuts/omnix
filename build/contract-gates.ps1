@@ -90,6 +90,21 @@ Require-NotContains 'build/install-vsto-trust.ps1' 'certutil' 'The deployment he
 Require-Contains 'installer/installer.iss' 'dev-cert-thumbprint.txt' 'Development cert removal must be bound to an exact thumbprint.'
 Require-NotContains 'installer/installer.iss' "+ TrustedPubStore + ' OMNIX'" 'Never delete TrustedPublisher certificates by broad OMNIX name.'
 Require-NotContains 'installer/installer.iss' "+ RootStore + ' OMNIX'" 'Never delete Root certificates by broad OMNIX name.'
+# PR209 windows-smoke: fire-and-forget certutil through cmd left the dev
+# certificate in CurrentUser\TrustedPublisher with no read-back. Removal
+# is now the staged X509Store helper with verified absence; certutil
+# survives only as a direct absolute-path -Silent fallback.
+Require-PowerShellParses 'build/remove-dev-cert.ps1'
+Require-Contains 'build/remove-dev-cert.ps1' 'X509Store' 'Dev cert removal must use the supported X509Store API, not certutil alone.'
+Require-Contains 'build/remove-dev-cert.ps1' 'verifiedAbsent' 'Dev cert removal must verify absence by reopening each store.'
+Require-Contains 'build/remove-dev-cert.ps1' 'identity-mismatch' 'A marker that does not match the bundled OMNIX.cer must remove nothing.'
+Require-NotContains 'build/remove-dev-cert.ps1' "'LocalMachine'" 'Per-user uninstall must never open a LocalMachine trust store.'
+Require-NotContains 'build/remove-dev-cert.ps1' '-addstore' 'The removal helper must never add/import a certificate.'
+Require-Contains 'build/package.ps1' 'remove-dev-cert.ps1' 'Packaging must stage the dev-cert removal helper the uninstaller runs.'
+Require-Contains 'installer/installer.iss' 'remove-dev-cert.ps1' 'Uninstaller must run the verified dev-cert removal helper.'
+Require-NotContains 'installer/installer.iss' "/C certutil" 'Never run certutil through a cmd shell quoting layer again.'
+Require-Contains '.github/workflows/windows-smoke.yml' 'foreign publisher certificate was removed by uninstall' 'Smoke must prove foreign certificates survive uninstall.'
+Require-Contains '.github/workflows/windows-smoke.yml' 'DEV_CERT_REMOVAL store=CurrentUser' 'Smoke must require verified-absent removal evidence, not just store state.'
 Require-Contains 'build/package.ps1' 'Private signing key file(s) were found' 'Packaging must fail if a PFX/private key appears.'
 Require-Contains 'build/package.ps1' 'payloadPrivateKeys' 'Installer payload must reject PFX files.'
 

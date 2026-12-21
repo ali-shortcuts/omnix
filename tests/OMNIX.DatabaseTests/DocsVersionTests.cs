@@ -9,7 +9,7 @@ using OMNIX.Core.Agent.Database;
 // three-or-more-segment version-looking literals (Latin or Persian digits)
 // and fails on any that is not an explicitly allowlisted third-party or
 // internal-schema version. It also pins the current-count claims that
-// drifted before (test total fa vs en vs README, 348 localization keys,
+// drifted before (test total fa vs en vs README, localization keys,
 // 13 templates, skill content version) so they cannot silently go stale
 // in one place only.
 internal static class DocsVersionTests
@@ -128,21 +128,42 @@ internal static class DocsVersionTests
               contributing.Contains("Never\n  add a third number segment"),
             "docs-version: CONTRIBUTING states the two-number rule without an example violation");
 
-        string readmeTests = FirstGroup(readme, @"\(([\d,]+) tests passing\)");
-        string releaseTests = FirstGroup(release, @"automated tests \(([\d,]+)\)");
-        string releaseFaRaw = FirstGroup(release, @"\(([\d٬,]+) تست\)");
-        string releaseFaTests = releaseFaRaw == null
-            ? null : PersianToLatinDigits(releaseFaRaw);
-        check(releaseTests != null && releaseTests == releaseFaTests,
+        // EVERY current test-total mention must agree, not just the
+        // first in each file: a Latin-digit search-and-replace once
+        // updated en and missed the Persian-digit fa mention, and a
+        // second mention in README/competitor was unchecked entirely.
+        // build/check-docs-counts.py additionally verifies the agreed
+        // value against the suite's own summary line in CI.
+        var releaseValues = new HashSet<string>();
+        foreach (Match m in Regex.Matches(release, @"automated tests \(([\d,]+)\)"))
+            releaseValues.Add(m.Groups[1].Value);
+        int releaseFaCount = 0;
+        foreach (Match m in Regex.Matches(release, @"\(([\d٬,]+) تست\)"))
+        {
+            releaseValues.Add(PersianToLatinDigits(m.Groups[1].Value));
+            releaseFaCount++;
+        }
+        string releaseTests = releaseValues.Count == 1
+            ? new List<string>(releaseValues)[0] : null;
+        check(releaseTests != null && releaseFaCount > 0,
             "docs-version: release notes fa/en test counts agree (" +
-            releaseFaTests + " vs " + releaseTests + ")");
-        check(readmeTests != null && readmeTests == releaseTests,
-            "docs-version: README test count matches release notes (" + readmeTests + ")");
+            string.Join("/", new List<string>(releaseValues)) + ")");
 
-        string competitorTests = FirstGroup(competitor, @"v0\.1 \(([\d,]+) tests");
-        check(competitorTests != null && competitorTests == readmeTests,
-            "docs-version: competitor-research test count matches README (" +
-            competitorTests + ")");
+        var readmeValues = new HashSet<string>();
+        foreach (Match m in Regex.Matches(readme, @"([\d,]+) tests\b"))
+            readmeValues.Add(m.Groups[1].Value);
+        string readmeTests = readmeValues.Count == 1
+            ? new List<string>(readmeValues)[0] : null;
+        check(readmeTests != null && readmeTests == releaseTests,
+            "docs-version: README test counts match release notes (" +
+            string.Join("/", new List<string>(readmeValues)) + ")");
+
+        var competitorValues = new HashSet<string>();
+        foreach (Match m in Regex.Matches(competitor, @"([\d,]+) tests\b"))
+            competitorValues.Add(m.Groups[1].Value);
+        check(competitorValues.Count == 1 && competitorValues.Contains(readmeTests),
+            "docs-version: competitor-research test counts match README (" +
+            string.Join("/", new List<string>(competitorValues)) + ")");
 
         string traceTests = null;
         foreach (Match m in Regex.Matches(trace, @"suite \*\*([\d,]+) passed"))
@@ -151,25 +172,32 @@ internal static class DocsVersionTests
             "docs-version: traceability latest suite count matches README (" +
             traceTests + ")");
 
-        bool keysOk = true;
-        string keysDetail = "";
+        // Derived from the dictionary itself, never a hardcoded total:
+        // a hardcoded 348 here would pass forever after the dictionary
+        // grew, as long as the docs kept repeating the stale number.
+        string dictionary = Read(root, "src/OMNIX.Core/Localization/Strings-en.xml");
+        int actualKeys = Regex.Matches(dictionary, @"x:Key=""").Count;
+        bool keysOk = actualKeys > 0;
+        string keysDetail = actualKeys > 0 ? "" : "dictionary unreadable";
         foreach (string relative in new[]
             { "README.md", "docs/ARCHITECTURE.md", "docs/DIAGNOSTICS.md",
-              "docs/COMPETITOR-RESEARCH.md" })
+              "docs/COMPETITOR-RESEARCH.md", "docs/CAPABILITY-COVERAGE.md" })
         {
             string text = Read(root, relative);
-            bool found348 = false;
+            bool found = false;
             foreach (Match m in Regex.Matches(text,
-                @"(\d+) (?:localization keys|fa/en keys|keys\))"))
+                @"(?<![≤+\d])(\d+) (?:localization keys|fa/en keys|keys\))|keys\s+(\d+) fa\+en"))
             {
-                if (m.Groups[1].Value == "348") found348 = true;
+                string value = m.Groups[1].Success
+                    ? m.Groups[1].Value : m.Groups[2].Value;
+                if (value == actualKeys.ToString()) found = true;
                 else { keysOk = false; keysDetail = relative + ": " + m.Value; }
             }
-            if (!found348) { keysOk = false; keysDetail = relative + ": no 348 claim"; }
+            if (!found) { keysOk = false; keysDetail = relative + ": no current key claim"; }
         }
         check(keysOk,
-            "docs-version: current docs agree on 348 localization keys" +
-            (keysOk ? "" : " — " + keysDetail));
+            "docs-version: current docs agree on " + actualKeys +
+            " localization keys" + (keysOk ? "" : " — " + keysDetail));
 
         string afghanSkill = Read(root, "docs/AFGHAN-SKILL.md");
         check(DatabaseTemplates.Names.Length == 13 &&

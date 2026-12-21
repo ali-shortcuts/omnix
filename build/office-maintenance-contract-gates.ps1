@@ -126,6 +126,21 @@ Need $maint 'LegacyCount' 'registration correctness must include legacy-key abse
 Need $maint 'StaleRemovedCount' 'registration for a host with no supported Office must be removed as stale.'
 Need $installer 'RemoveDuplicateAddinKeys' 'installer must remove the duplicate Addins key VSTOInstaller creates.'
 Need $installer 'RemoveStaleHostRegistrations' 'installer must remove owned registration for hosts no longer supported/installed.'
+# Stale-cleanup class audit (PR209: VSTO build registers OMNIX.<Host>
+# dev keys for all hosts; AuditOnly on the Office-less runner removed
+# nothing and failed every host). One ownership predicate, every HKCU
+# Addins root, HKLM audited in both views, CI removal before audit.
+Need $maint 'Get-AddinsRootPaths' 'duplicate/stale sweep must walk canonical, legacy and WOW6432Node Addins roots, not only canonical.'
+Need $maint 'WOW6432Node\Microsoft\Office\$HostName\Addins' 'WOW6432Node residue root must be swept.'
+Need $maint 'Get-MachineRegistrationKeyCount' 'HKLM all-users OMNIX keys must be audited in both registry views, never silently passed.'
+Need $maint 'MachineRegistrationCount' 'maintenance report must carry the HKLM key count.'
+Need $installer 'RemoveDuplicateAddinKeysInRoot' 'installer duplicate sweep must walk every per-user Addins root.'
+Need $installer 'Software\WOW6432Node\Microsoft\Office' 'installer must sweep the WOW6432Node residue root on install/stale/uninstall.'
+Need $installer 'Partial own key' 'installer must remove the pair-only canonical key whose Manifest value was lost.'
+Need 'build/post-install-verify.ps1' 'all-users (HKLM) OMNIX add-in key exists' 'verify must name HKLM registration as a shape failure.'
+Need '.github/workflows/build.yml' 'office-registration-maintenance-stale-removal.json' 'CI must remove stale build registration before the AuditOnly audit.'
+Need '.github/workflows/windows-smoke.yml' 'Phase A prep: remove stale build registration' 'smoke must start Phase A from a clean registry.'
+Need 'build/check-registration-cleanup.py' '--self-test' 'registration-cleanup gate must stay mutation-tested.'
 Need 'build/post-install-verify.ps1' 'Test-RegistrationShape' 'post-install verification must check registration shape, not only COM connect.'
 Need 'build/post-install-verify.ps1' 'exit 24' 'registration-shape failure needs its own exit code, distinct from trust-pending.'
 
@@ -138,6 +153,12 @@ Need 'build/install-vsto-trust.ps1' '[switch]$Uninstall' 'uninstall must remove 
 Need $installer '-Uninstall -Silent' 'uninstaller must call the VSTO deployment removal helper.'
 Need $package 'dev-cert-thumbprint.txt' 'packaging must stage the dev-cert thumbprint marker or uninstall cert cleanup is dead code.'
 Need $package 'classify-dev-cert.ps1' 'packaging must classify the publisher certificate before staging a removal marker.'
+Need $package 'remove-dev-cert.ps1' 'packaging must stage the verified dev-cert removal helper or uninstall falls back to unverified certutil.'
+Parse-Ps 'build/remove-dev-cert.ps1'
+Need 'build/remove-dev-cert.ps1' 'verifiedAbsent' 'dev-cert removal must read each store back and prove absence.'
+Need 'build/remove-dev-cert.ps1' "'CurrentUser'" 'dev-cert removal is current-user only.'
+ForbidRegex 'build/remove-dev-cert.ps1' "'LocalMachine'" 'per-user uninstall must never open a LocalMachine store.'
+ForbidRegex $installer '/C certutil' 'certutil through a cmd shell left the dev certificate behind in PR209 smoke; never again.'
 Need $task 'Test-TaskBoundToThisInstall' 'maintenance task removal must be ownership-bound to this installation.'
 Need $task 'read-back verification failed' 'maintenance task registration must be verified by reading the task back.'
 

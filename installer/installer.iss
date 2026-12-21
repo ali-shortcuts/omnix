@@ -736,14 +736,20 @@ end;
   OMNIX-named subkeys that are provably ours: the Manifest references this
   host's OMNIX.<Host>.vsto, or FriendlyName/Description match the exact
   pair the host projects ship. A foreign OMNIX-prefixed add-in is kept. }
-function IsOwnedDuplicateAddinKey(const Host, SubKeyName: String): Boolean;
+function IsOwnedDuplicateAddinKey(const Host, RootKey, SubKeyName: String): Boolean;
 var
   Key, Manifest, FriendlyName, Description: String;
 begin
   Result := False;
-  if CompareText(SubKeyName, 'OMNIX') = 0 then exit;
   if Pos('OMNIX', Uppercase(SubKeyName)) <> 1 then exit;
-  Key := 'Software\Microsoft\Office\' + Host + '\Addins\' + SubKeyName;
+  { The canonical OMNIX key and the legacy versioned OMNIX keys are
+    owned by their own exact-manifest paths (RemoveOwnedRegistration /
+    RemoveHostRegistration), never by the duplicate sweep. A
+    WOW6432Node OMNIX key has no other owner path, so only there is
+    the plain OMNIX name collected as a duplicate. }
+  if (CompareText(SubKeyName, 'OMNIX') = 0) and
+     (Pos('WOW6432NODE', Uppercase(RootKey)) = 0) then exit;
+  Key := RootKey + '\' + SubKeyName;
   Manifest := '';
   FriendlyName := '';
   Description := '';
@@ -755,20 +761,37 @@ begin
      (CompareText(Description, 'OMNIX AI Office') = 0));
 end;
 
-procedure RemoveDuplicateAddinKeys(const Host: String);
+procedure RemoveDuplicateAddinKeysInRoot(const Host, RootKey: String);
 var
   Names: TArrayOfString;
   I: Integer;
   Key: String;
 begin
-  if not RegGetSubkeyNames(HKCU, 'Software\Microsoft\Office\' + Host + '\Addins', Names) then exit;
+  if not RegGetSubkeyNames(HKCU, RootKey, Names) then exit;
   for I := 0 to GetArrayLength(Names) - 1 do
-    if IsOwnedDuplicateAddinKey(Host, Names[I]) then
+    if IsOwnedDuplicateAddinKey(Host, RootKey, Names[I]) then
     begin
-      Key := 'Software\Microsoft\Office\' + Host + '\Addins\' + Names[I];
+      Key := RootKey + '\' + Names[I];
       RegDeleteKeyIncludingSubkeys(HKCU, Key);
       InstallLog('Removed duplicate OMNIX add-in key: HKCU\' + Key);
     end;
+end;
+
+{ Every per-user Addins root an OMNIX-shaped key can hide in, mirroring
+  Get-AddinsRootPaths in office-registration-maintenance.ps1: canonical
+  versionless, legacy 16.0/15.0, and the WOW6432Node residue root.
+  Walking only the canonical root left legacy/WOW duplicates behind on
+  install, stale cleanup and uninstall alike. HKLM (all-users, both
+  registry views) is never written or deleted by this per-user
+  installer; the maintenance audit reports such keys for an
+  administrator. There is no ProgID/CLSID COM registration: OMNIX is a
+  manifest-based VSTO add-in. }
+procedure RemoveDuplicateAddinKeys(const Host: String);
+begin
+  RemoveDuplicateAddinKeysInRoot(Host, 'Software\Microsoft\Office\' + Host + '\Addins');
+  RemoveDuplicateAddinKeysInRoot(Host, 'Software\Microsoft\Office\16.0\' + Host + '\Addins');
+  RemoveDuplicateAddinKeysInRoot(Host, 'Software\Microsoft\Office\15.0\' + Host + '\Addins');
+  RemoveDuplicateAddinKeysInRoot(Host, 'Software\WOW6432Node\Microsoft\Office\' + Host + '\Addins');
 end;
 
 procedure RemoveHostRegistration(const Host: String);
@@ -906,7 +929,7 @@ begin
 end;
 
 procedure RemoveOwnedRegistration(const Key, Host: String);
-var Actual, Expected, LegacyExpected, EncodedExpected: String;
+var Actual, Expected, LegacyExpected, EncodedExpected, FriendlyName, Description: String;
 begin
   Expected := ManifestUri(Host);
   EncodedExpected := ManifestUriEncoded(Host);
@@ -916,11 +939,30 @@ begin
   LegacyExpected := ManifestFilePath(Host);
   StringChange(LegacyExpected, '\', '/');
   LegacyExpected := ManifestUriPrefix(LegacyExpected) + LegacyExpected + '|vstolocal';
-  if RegQueryStringValue(HKCU, Key, 'Manifest', Actual) then
-    if (CompareText(Actual, Expected) = 0) or
-       (CompareText(Actual, EncodedExpected) = 0) or
-       (CompareText(Actual, LegacyExpected) = 0) then RegDeleteKeyIncludingSubkeys(HKCU, Key)
-    else InstallLog('UNINSTALL: preserved registration owned by another installation: ' + Key);
+  Actual := '';
+  RegQueryStringValue(HKCU, Key, 'Manifest', Actual);
+  if (CompareText(Actual, Expected) = 0) or
+     (CompareText(Actual, EncodedExpected) = 0) or
+     (CompareText(Actual, LegacyExpected) = 0) then RegDeleteKeyIncludingSubkeys(HKCU, Key)
+  else if Actual = '' then
+  begin
+    { Partial own key: the exact FriendlyName/Description pair the host
+      projects ship, but the Manifest value was lost or never written.
+      It cannot load anything and no other installation can be using
+      it, yet the old exact-manifest-only check preserved it through
+      every stale cleanup and uninstall. A pair key WITH another
+      installation's manifest is still preserved below. }
+    FriendlyName := '';
+    Description := '';
+    RegQueryStringValue(HKCU, Key, 'FriendlyName', FriendlyName);
+    RegQueryStringValue(HKCU, Key, 'Description', Description);
+    if (CompareText(FriendlyName, 'OMNIX') = 0) and
+       (CompareText(Description, 'OMNIX AI Office') = 0) then
+      RegDeleteKeyIncludingSubkeys(HKCU, Key)
+    else if RegKeyExists(HKCU, Key) then
+      InstallLog('UNINSTALL: preserved registration owned by another installation: ' + Key);
+  end
+  else InstallLog('UNINSTALL: preserved registration owned by another installation: ' + Key);
 end;
 
 procedure RemoveAddinRegistry();
@@ -1413,14 +1455,76 @@ begin
     end;
 end;
 
+{ Development-certificate cleanup. package.ps1 stages
+  dev-cert-thumbprint.txt only when the bundled OMNIX.cer is a self-signed
+  development certificate (classify-dev-cert.ps1); a CA/production
+  publisher certificate never gets a marker and is never removed.
+  PR209 windows-smoke proved the old shape broken: fire-and-forget
+  certutil through a cmd shell, exit code logged but the store never read
+  back, and the certificate survived in CurrentUser TrustedPublisher.
+  The staged remove-dev-cert.ps1 helper now removes the exact thumbprint
+  via the X509Store API from CurrentUser TrustedPublisher + Root only
+  (never LocalMachine, never My, never a foreign certificate), verifies
+  absence by reopening each store, and exits nonzero if the owned
+  certificate remains. It runs FIRST in usUninstall, isolated in
+  try/except, so no earlier/later uninstall step failure can skip it and
+  it can never block the rest of uninstall -- including silent uninstall,
+  which takes this exact same path with no prompt anywhere. If the helper
+  file itself is missing (partial install), fall back to certutil.exe by
+  absolute system path with -Silent: no cmd shell, no PATH lookup, no
+  quoting layer around the validated hex thumbprint. }
+procedure RemoveDevCertificate();
+var
+  ResultCode: Integer;
+  CertHelper, CertMarker, DevThumbprintText: String;
+  DevThumbprintRaw: AnsiString;
+begin
+  try
+    CertHelper := ExpandConstant('{app}') + '\remove-dev-cert.ps1';
+    if FileExists(CertHelper) then
+    begin
+      RunSetupPowerShell('-NoProfile -NonInteractive -File "' + CertHelper +
+        '" -InstallDir "' + ExpandConstant('{app}') + '"', ResultCode);
+      if ResultCode <> 0 then
+        InstallLog('UNINSTALL_WARNING: development certificate removal helper exit=' + IntToStr(ResultCode) +
+          '; see DEV_CERT_REMOVAL lines above, certificate residue may remain in current-user stores.');
+      exit;
+    end;
+    InstallLog('UNINSTALL_WARNING: remove-dev-cert.ps1 missing; falling back to direct certutil removal.');
+    CertMarker := ExpandConstant('{app}') + '\dev-cert-thumbprint.txt';
+    DevThumbprintRaw := '';
+    DevThumbprintText := '';
+    if FileExists(CertMarker) and LoadStringFromFile(CertMarker, DevThumbprintRaw) then
+    begin
+      DevThumbprintText := Trim(DevThumbprintRaw);
+      StringChange(DevThumbprintText, ' ', '');
+      if IsHexThumbprint(DevThumbprintText) then
+      begin
+        Exec(ExpandConstant('{sys}') + '\certutil.exe',
+          '-f -user -Silent -delstore ' + TrustedPubStore + ' ' + DevThumbprintText,
+          '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+        InstallLog('Dev certificate removal CurrentUser\' + TrustedPubStore + ' exit=' + IntToStr(ResultCode));
+        Exec(ExpandConstant('{sys}') + '\certutil.exe',
+          '-f -user -Silent -delstore ' + RootStore + ' ' + DevThumbprintText,
+          '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+        InstallLog('Dev certificate removal CurrentUser\' + RootStore + ' exit=' + IntToStr(ResultCode));
+      end
+      else
+        InstallLog('UNINSTALL_WARNING: dev-cert-thumbprint.txt did not contain a valid hex thumbprint; no certificate store was touched.');
+    end;
+  except
+    InstallLog('UNINSTALL_WARNING: development certificate cleanup error: ' + GetExceptionMessage);
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ResultCode: Integer;
-  CertMarker, DevThumbprintText, TrustHelper: String;
-  DevThumbprintRaw: AnsiString;
+  TrustHelper: String;
 begin
   if CurUninstallStep = usUninstall then
   begin
+    RemoveDevCertificate();
     RemoveMaintenanceTask();
     { Dual-deployment residue: install ran Microsoft VSTOInstaller, which
       left a ClickOnce cache deployment and a VSTO inclusion-list trust
@@ -1448,29 +1552,6 @@ begin
       restart and report repair/diagnose instead. Remove only this key. }
     if RegKeyExists(HKCU, 'Software\OMNIX\Setup') then
       RegDeleteKeyIncludingSubkeys(HKCU, 'Software\OMNIX\Setup');
-
-    { Development-certificate cleanup: package.ps1 stages
-      dev-cert-thumbprint.txt only when the bundled OMNIX.cer is a
-      self-signed development certificate (classify-dev-cert.ps1). A
-      CA/production publisher certificate never gets a marker and is
-      never removed from any store. }
-    CertMarker := ExpandConstant('{app}') + '\dev-cert-thumbprint.txt';
-    DevThumbprintRaw := '';
-    DevThumbprintText := '';
-    if FileExists(CertMarker) and LoadStringFromFile(CertMarker, DevThumbprintRaw) then
-    begin
-      DevThumbprintText := Trim(DevThumbprintRaw);
-      StringChange(DevThumbprintText, ' ', '');
-      if IsHexThumbprint(DevThumbprintText) then
-      begin
-        Exec(ExpandConstant('{cmd}'), '/C certutil -f -user -delstore ' + TrustedPubStore + ' "' + DevThumbprintText + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-        InstallLog('Dev certificate removal CurrentUser\' + TrustedPubStore + ' exit=' + IntToStr(ResultCode));
-        Exec(ExpandConstant('{cmd}'), '/C certutil -f -user -delstore ' + RootStore + ' "' + DevThumbprintText + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-        InstallLog('Dev certificate removal CurrentUser\' + RootStore + ' exit=' + IntToStr(ResultCode));
-      end
-      else
-        InstallLog('UNINSTALL_WARNING: dev-cert-thumbprint.txt did not contain a valid hex thumbprint; no certificate store was touched.');
-    end;
 
     InstallLog('=== OMNIX uninstall: VSTO deployment, canonical + legacy + duplicate OMNIX registration removed; Office Resiliency preserved ===');
     WritePreManagedEvidence('uninstalled', False, False, False, -1, -1);

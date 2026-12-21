@@ -6,7 +6,12 @@
 # See Microsoft VSTO deployment documentation.
 #
 # This script is user-authorized and per-user. It scans only Excel/Word/PowerPoint
-# installation evidence and repairs ONLY OMNIX-owned HKCU registration. It never
+# installation evidence and repairs ONLY OMNIX-owned HKCU registration (canonical,
+# legacy versioned and duplicate keys under every per-user Addins root, including
+# the WOW6432Node residue root). OMNIX-shaped HKLM (all-users) registration is
+# audited and reported in both registry views but never deleted here: this
+# limited per-user task must not elevate, and an administrator must remove an
+# all-users deployment. It never
 # clears Office Resiliency/DisabledItems, changes Trust Center, launches Office,
 # elevates, reads documents, or touches provider credentials.
 #
@@ -288,6 +293,22 @@ function Get-AddinsRootPath([string]$HostName) {
     "HKCU:\Software\Microsoft\Office\$HostName\Addins"
 }
 
+function Get-AddinsRootPaths([string]$HostName) {
+    # Every per-user Addins root an OMNIX-shaped key can hide in: the
+    # canonical versionless root, the legacy versioned roots an early
+    # build wrote, and the WOW6432Node root some 32-bit installers write
+    # under HKCU even though Office reads the shared HKCU\Software key.
+    # Enumerating only the canonical root left legacy/WOW duplicates
+    # behind forever (stale cleanup reported success while the key
+    # survived), so duplicate/stale/remove all walk this full list.
+    @(
+        "HKCU:\Software\Microsoft\Office\$HostName\Addins",
+        "HKCU:\Software\Microsoft\Office\16.0\$HostName\Addins",
+        "HKCU:\Software\Microsoft\Office\15.0\$HostName\Addins",
+        "HKCU:\Software\WOW6432Node\Microsoft\Office\$HostName\Addins"
+    )
+}
+
 function Get-LegacyRegistrationPaths([string]$HostName) {
     @(
         "HKCU:\Software\Microsoft\Office\16.0\$HostName\Addins\OMNIX",
@@ -311,18 +332,25 @@ function Get-RegistrationValues([string]$Path) {
 }
 
 function Test-OwnedRegistrationKey([string]$Path, [string]$HostName, [string]$ExpectedManifest) {
-    # Ours only when the manifest is this installation's, or the exact
-    # FriendlyName/Description pair the host projects ship points at this
-    # host's OMNIX.<Host>.vsto (the shape a Microsoft VSTOInstaller
-    # ClickOnce deployment leaves behind). Another installation's or a
-    # foreign add-in's key is preserved.
+    # One ownership predicate, identical in the installer duplicate
+    # check and post-install-verify: ours when the manifest is this
+    # installation's, OR the manifest references this host's
+    # OMNIX.<Host>.vsto anywhere (VSTOInstaller ClickOnce cache, a
+    # development build's bin folder -- the shape the VSTO build itself
+    # registers on a CI runner), OR the exact FriendlyName/Description
+    # pair the host projects ship is present. Requiring pair AND
+    # manifest together (the old form) stranded partial keys: a
+    # pair-only key whose Manifest value was lost, and a manifest-only
+    # key whose pair was never written, survived every stale/remove
+    # pass. A foreign add-in (different name shape, pair and manifest)
+    # is still preserved: callers only ever pass OMNIX-named keys.
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $false }
     $values = Get-RegistrationValues $Path
     $manifest = [string]$values.Manifest
     if (Test-ManifestMatches $manifest $ExpectedManifest) { return $true }
+    if ($manifest.IndexOf("OMNIX.$HostName.vsto", [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
     if ([string]::Equals([string]$values.FriendlyName, 'OMNIX', [StringComparison]::OrdinalIgnoreCase) -and
-        [string]::Equals([string]$values.Description, 'OMNIX AI Office', [StringComparison]::OrdinalIgnoreCase) -and
-        $manifest.IndexOf("OMNIX.$HostName.vsto", [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        [string]::Equals([string]$values.Description, 'OMNIX AI Office', [StringComparison]::OrdinalIgnoreCase)) {
         return $true
     }
     $false
@@ -335,20 +363,82 @@ function Get-OwnedLegacyRegistrationPaths([string]$HostName, [string]$ExpectedMa
 }
 
 function Get-OwnedDuplicateRegistrationPaths([string]$HostName, [string]$ExpectedManifest) {
-    # Dual-deployment duplicates: VSTOInstaller /Install creates its own
-    # Addins subkey (typically OMNIX.<Host>) beside the canonical OMNIX
-    # key. Left in place, Office loads the add-in twice.
-    $root = Get-AddinsRootPath $HostName
-    if (-not (Test-Path -LiteralPath $root -PathType Container)) { return @() }
+    # Dual-deployment duplicates: VSTOInstaller /Install and the VSTO
+    # build itself create their own Addins subkey (typically
+    # OMNIX.<Host>, the assembly-name add-in ID) beside the canonical
+    # OMNIX key. Left in place, Office loads the add-in twice. Every
+    # per-user Addins root is walked (canonical, legacy 16.0/15.0,
+    # WOW6432Node): a duplicate under a legacy root is the same stale
+    # registration as one under the canonical root. The canonical and
+    # legacy OMNIX keys themselves are counted by their own paths, not
+    # here; a WOW6432Node OMNIX key has no other owner path, so it is
+    # collected here.
+    $canonicalRoot = Get-AddinsRootPath $HostName
+    $legacyRoots = @(
+        "HKCU:\Software\Microsoft\Office\16.0\$HostName\Addins",
+        "HKCU:\Software\Microsoft\Office\15.0\$HostName\Addins"
+    )
     $paths = @()
-    foreach ($child in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
-        $name = [string]$child.PSChildName
-        if ([string]::Equals($name, 'OMNIX', [StringComparison]::OrdinalIgnoreCase)) { continue }
-        if (-not $name.StartsWith('OMNIX', [StringComparison]::OrdinalIgnoreCase)) { continue }
-        $path = Join-Path $root $name
-        if (Test-OwnedRegistrationKey $path $HostName $ExpectedManifest) { $paths += $path }
+    foreach ($root in Get-AddinsRootPaths $HostName) {
+        if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
+        foreach ($child in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
+            $name = [string]$child.PSChildName
+            if (-not $name.StartsWith('OMNIX', [StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ([string]::Equals($name, 'OMNIX', [StringComparison]::OrdinalIgnoreCase) -and
+                ($root -eq $canonicalRoot -or $legacyRoots -contains $root)) { continue }
+            $path = Join-Path $root $name
+            if (Test-OwnedRegistrationKey $path $HostName $ExpectedManifest) { $paths += $path }
+        }
     }
     $paths
+}
+
+function Get-MachineRegistrationKeyCount([string]$HostName, [string]$ExpectedManifest) {
+    # All-users (HKLM) OMNIX registration, both registry views (the
+    # 64-bit view and the WOW6432Node 32-bit view Microsoft documents
+    # for all-users VSTO deployment), canonical and legacy roots. This
+    # per-user script never writes HKLM and must not delete from it
+    # (limited logon task, no elevation); but silently passing while
+    # Office also loads an HKLM OMNIX key would hide a double-load /
+    # stale all-users deployment, so it is counted and reported as a
+    # failure an administrator must remove. OMNIX is a manifest-based
+    # VSTO add-in: there is no ProgID/CLSID/InprocServer32 COM
+    # registration to clean in any hive.
+    $count = 0
+    foreach ($view in @([Microsoft.Win32.RegistryView]::Registry64,[Microsoft.Win32.RegistryView]::Registry32)) {
+        $base = $null
+        try {
+            $base = Open-Hklm $view
+            foreach ($rootPath in @(
+                "SOFTWARE\Microsoft\Office\$HostName\Addins",
+                "SOFTWARE\Microsoft\Office\16.0\$HostName\Addins",
+                "SOFTWARE\Microsoft\Office\15.0\$HostName\Addins")) {
+                $root = $null
+                try {
+                    $root = $base.OpenSubKey($rootPath, $false)
+                    if ($null -eq $root) { continue }
+                    foreach ($name in @($root.GetSubKeyNames())) {
+                        if (-not $name.StartsWith('OMNIX', [StringComparison]::OrdinalIgnoreCase)) { continue }
+                        $child = $null
+                        try {
+                            $child = $root.OpenSubKey($name, $false)
+                            if ($null -eq $child) { continue }
+                            $manifest = [string]$child.GetValue('Manifest', $null)
+                            $owned = (Test-ManifestMatches $manifest $ExpectedManifest) -or
+                                ($manifest.IndexOf("OMNIX.$HostName.vsto", [StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+                                ([string]::Equals([string]$child.GetValue('FriendlyName', $null), 'OMNIX', [StringComparison]::OrdinalIgnoreCase) -and
+                                 [string]::Equals([string]$child.GetValue('Description', $null), 'OMNIX AI Office', [StringComparison]::OrdinalIgnoreCase))
+                            if ($owned) { $count++ }
+                        } catch { }
+                        finally { if ($null -ne $child) { $child.Dispose() } }
+                    }
+                } catch { }
+                finally { if ($null -ne $root) { $root.Dispose() } }
+            }
+        } catch { }
+        finally { if ($null -ne $base) { $base.Dispose() } }
+    }
+    $count
 }
 
 function Remove-RegistrationPaths([string[]]$Paths) {
@@ -419,7 +509,7 @@ function Get-OwnedRegistrationKeyCount([string]$HostName, [string]$ExpectedManif
 
 $report = [ordered]@{
     TestId = 'OFFICE-REGISTRATION-MAINTENANCE-002'
-    EvidenceSchema = 4
+    EvidenceSchema = 5
     TimestampUtc = [DateTime]::UtcNow.ToString('o')
     AuditOnly = [bool]$AuditOnly
     Remove = [bool]$Remove
@@ -433,9 +523,10 @@ $report = [ordered]@{
     RemovedCount = 0
     DuplicateRemovedCount = 0
     StaleRemovedCount = 0
+    MachineRegistrationCount = 0
     Failures = @()
     Results = @()
-    Safety = 'Executable-backed detection mirroring the installer; versionless Microsoft-documented VSTO Addins path; per-user OMNIX-owned keys only (canonical, legacy and duplicate); no Office Resiliency/Trust Center/document/network/provider-secret changes.'
+    Safety = 'Executable-backed detection mirroring the installer; versionless Microsoft-documented VSTO Addins path; per-user OMNIX-owned keys only (canonical, legacy and duplicate under every HKCU Addins root incl. WOW6432Node); HKLM all-users OMNIX keys audited in both registry views and reported, never deleted by this limited per-user task; no Office Resiliency/Trust Center/document/network/provider-secret changes.'
     OverallPass = $false
 }
 
@@ -449,6 +540,19 @@ try {
     }
 
     foreach ($officeHost in $Hosts) {
+        # HKLM audit runs in every mode (audit, repair, stale, remove):
+        # an all-users OMNIX key loads beside / instead of the per-user
+        # one and no per-user pass can remove it, so it must surface as
+        # a named failure instead of a silent pass.
+        try {
+            $machineCount = Get-MachineRegistrationKeyCount $officeHost.Name (Get-ManifestUriValue $officeHost.Name)
+            $report.MachineRegistrationCount += $machineCount
+            if ($machineCount -gt 0) {
+                $failures += "$($officeHost.Name) has $machineCount all-users (HKLM) OMNIX registration key(s); per-user maintenance cannot remove HKLM keys -- an administrator must remove the all-users deployment."
+            }
+        } catch {
+            $failures += "$($officeHost.Name): HKLM registration audit failed: $($_.Exception.Message)"
+        }
         if ($Remove) {
             try {
                 $expectedManifest = Get-ManifestUriValue $officeHost.Name

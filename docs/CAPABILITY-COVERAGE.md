@@ -229,7 +229,7 @@ unproven until real Windows/Office testing.
 ## Registry guard and preview/confirm/read-back classes
 
 `tests/OMNIX.DatabaseTests/LaneCoverageTests.cs` pins this audit so it cannot
-silently drift: registry counts (216 = 92/69/55), no duplicate descriptor or
+silently drift: registry counts (323 = 161/83/79), no duplicate descriptor or
 dispatch case, registry == dispatch per host (no advertised-unimplemented and
 no implemented-unregistered capability; the one non-dotted id is Excel
 `goal_seek`), Prepare **and** Apply fail closed on unregistered ids in every
@@ -249,14 +249,14 @@ in this doc, and no doc advertises an unregistered capability.
   revision list, `paragraph.write` guard).
 - **Confirm class.** `execute_office_capability` is a write tool: blocked in
   Ask, confirmed in Plan, and in Edit the high-risk subset still confirms —
-  69 of 216 host entries (39 Excel, 21 Word, 9 PowerPoint), including every
-  delete/protect/clear/remove/reject capability. The other 147 are routine
+  99 of 323 host entries (61 Excel, 27 Word, 11 PowerPoint), including every
+  delete/protect/clear/remove/reject capability. The other 224 are routine
   in Edit only.
 - **Read-back class.** 20 host entries verify their own result and fail
   loudly instead of claiming success: the 14 media capabilities plus Excel
   `sheet.heading`, Word `paragraph.write` and `table.cell_text`, and
   PowerPoint `shape.text`, `table.cell_text`, `notes.set`. The remaining
-  196 have no in-Apply read-back; success means the COM call did not throw,
+  303 have no in-Apply read-back; success means the COM call did not throw,
   and the model is instructed to read the affected area back afterwards.
   This is a known honesty limit, not proof of effect on real Office.
 

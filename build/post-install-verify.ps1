@@ -148,17 +148,53 @@ function Test-RegistrationShape([string]$hostName) {
         $legacy = "HKCU:\Software\Microsoft\Office\$version\$hostName\Addins\OMNIX"
         if (Test-Path -LiteralPath $legacy) { $problems += "legacy versioned key exists: $legacy" }
     }
-    $addinsRoot = "HKCU:\Software\Microsoft\Office\$hostName\Addins"
-    if (Test-Path -LiteralPath $addinsRoot -PathType Container) {
+    # Duplicate sweep over EVERY per-user Addins root (canonical, legacy
+    # 16.0/15.0, WOW6432Node residue), mirroring maintenance/installer:
+    # checking only the canonical root passed verification while a
+    # legacy/WOW duplicate survived. The WOW6432Node OMNIX key itself
+    # is a duplicate (no other owner path); canonical/legacy OMNIX are
+    # judged above. One ownership predicate everywhere: manifest
+    # references OMNIX.<Host>.vsto OR the exact shipped pair.
+    foreach ($addinsRoot in @(
+        "HKCU:\Software\Microsoft\Office\$hostName\Addins",
+        "HKCU:\Software\Microsoft\Office\16.0\$hostName\Addins",
+        "HKCU:\Software\Microsoft\Office\15.0\$hostName\Addins",
+        "HKCU:\Software\WOW6432Node\Microsoft\Office\$hostName\Addins")) {
+        if (-not (Test-Path -LiteralPath $addinsRoot -PathType Container)) { continue }
         foreach ($child in @(Get-ChildItem -LiteralPath $addinsRoot -ErrorAction SilentlyContinue)) {
             $name = [string]$child.PSChildName
-            if ($name -eq 'OMNIX' -or -not $name.StartsWith('OMNIX', [StringComparison]::OrdinalIgnoreCase)) { continue }
+            if (-not $name.StartsWith('OMNIX', [StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ($name -eq 'OMNIX' -and $addinsRoot -notlike '*WOW6432Node*') { continue }
             $childPath = Join-Path $addinsRoot $name
             $childManifest = [string](Get-RegistrationValue $childPath 'Manifest')
             $owned = ($childManifest.IndexOf("OMNIX.$hostName.vsto", [StringComparison]::OrdinalIgnoreCase) -ge 0) -or
                 ([string](Get-RegistrationValue $childPath 'FriendlyName') -eq 'OMNIX' -and
                  [string](Get-RegistrationValue $childPath 'Description') -eq 'OMNIX AI Office')
             if ($owned) { $problems += "duplicate OMNIX add-in key exists: $childPath" }
+        }
+    }
+    # All-users (HKLM) OMNIX registration in either registry view loads
+    # beside the per-user key (double tab/pane) and this per-user
+    # install cannot remove it: shape failure naming the administrator
+    # remedy, never a silent pass. Reported via the PSDrive view paths
+    # (HKLM:\SOFTWARE is the 64-bit view, WOW6432Node the 32-bit view).
+    foreach ($machineRoot in @(
+        "HKLM:\SOFTWARE\Microsoft\Office\$hostName\Addins",
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Office\$hostName\Addins",
+        "HKLM:\SOFTWARE\Microsoft\Office\16.0\$hostName\Addins",
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Office\16.0\$hostName\Addins",
+        "HKLM:\SOFTWARE\Microsoft\Office\15.0\$hostName\Addins",
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Office\15.0\$hostName\Addins")) {
+        if (-not (Test-Path -LiteralPath $machineRoot -PathType Container)) { continue }
+        foreach ($child in @(Get-ChildItem -LiteralPath $machineRoot -ErrorAction SilentlyContinue)) {
+            $name = [string]$child.PSChildName
+            if (-not $name.StartsWith('OMNIX', [StringComparison]::OrdinalIgnoreCase)) { continue }
+            $childPath = Join-Path $machineRoot $name
+            $childManifest = [string](Get-RegistrationValue $childPath 'Manifest')
+            $owned = ($childManifest.IndexOf("OMNIX.$hostName.vsto", [StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+                ([string](Get-RegistrationValue $childPath 'FriendlyName') -eq 'OMNIX' -and
+                 [string](Get-RegistrationValue $childPath 'Description') -eq 'OMNIX AI Office')
+            if ($owned) { $problems += "all-users (HKLM) OMNIX add-in key exists (administrator must remove it): $childPath" }
         }
     }
     if ($problems.Count -gt 0) {

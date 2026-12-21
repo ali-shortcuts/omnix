@@ -88,6 +88,43 @@ internal static class InstallerContractTests
         check(maintenance.Contains("StaleRemovedCount") &&
               installer.Contains("RemoveStaleHostRegistrations"),
             "maintenance/installer: stale registration for unsupported hosts removed");
+        // PR209 stale-registration audit: the VSTO build registers
+        // OMNIX.<Host> dev keys for all three hosts; on the Office-less
+        // runner they are stale, and -AuditOnly removes nothing, so the
+        // build audit failed every host and windows-smoke Phase A
+        // started polluted. CI must run maintenance repair (stale
+        // removal, no Office) before auditing / Phase A, and the
+        // cleanup class must cover every root/hive shape: one
+        // ownership predicate (exact manifest OR host-vsto manifest OR
+        // exact pair; pair-AND-manifest stranded partial keys),
+        // duplicate sweeps over canonical+legacy+WOW6432Node roots in
+        // maintenance/installer/verify, partial canonical removal in
+        // the installer, and HKLM both-views audit (reported, never
+        // deleted by per-user paths). Mutation-tested by
+        // build/check-registration-cleanup.py --self-test.
+        check(maintenance.Contains("Get-AddinsRootPaths") &&
+              maintenance.Contains("WOW6432Node\\Microsoft\\Office\\$HostName\\Addins") &&
+              maintenance.Contains("Get-MachineRegistrationKeyCount") &&
+              maintenance.Contains("MachineRegistrationCount"),
+            "maintenance: every HKCU Addins root swept, HKLM audited both views");
+        check(!maintenance.Contains("-and\n        $manifest.IndexOf"),
+            "maintenance: pair-AND-manifest ownership (partial-key stranding) gone");
+        check(installer.Contains("RemoveDuplicateAddinKeysInRoot") &&
+              installer.Contains("Software\\WOW6432Node\\Microsoft\\Office") &&
+              installer.Contains("Partial own key"),
+            "installer: duplicate sweep all roots, partial canonical key removed");
+        check(verify.Contains("all-users (HKLM) OMNIX add-in key exists") &&
+              verify.Contains("HKCU:\\Software\\WOW6432Node\\Microsoft\\Office\\$hostName\\Addins"),
+            "verify: legacy/WOW duplicates + HKLM shape failure");
+        check(buildWorkflow.Contains("office-registration-maintenance-stale-removal.json") &&
+              buildWorkflow.Contains("stale OMNIX Addins keys remain"),
+            "ci: build.yml removes stale build registration before AuditOnly audit");
+        check(smoke.Contains("Phase A prep: remove stale build registration") &&
+              smoke.Contains("unexpected OMNIX Addins keys created"),
+            "ci: smoke Phase A starts clean, asserts no OMNIX* key created");
+        string regGate = Read(root, "build/check-registration-cleanup.py");
+        check(regGate.Contains("--self-test") && regGate.Contains("MUTATIONS"),
+            "registration-cleanup gate present and mutation-tested");
         check(maintenance.Contains("UniqueInstalledHostCount") &&
               maintAcceptance.Contains("OFFICE-REGISTRATION-MAINTENANCE-002") &&
               maintAcceptance.Contains("Software\\Microsoft\\Office\\$officeHostName\\Addins\\OMNIX"),
@@ -140,9 +177,45 @@ internal static class InstallerContractTests
               package.Contains("CERT_MARKER_GUARD"),
             "package: dev-cert thumbprint marker staged via classifier");
         check(installer.Contains("IsHexThumbprint"),
-            "installer: cert marker validated as hex before certutil");
-        check(installer.Contains("certutil -f -user -delstore"),
-            "installer: dev-cert removal is non-interactive (certutil -f)");
+            "installer: cert marker validated as hex before certutil fallback");
+        // PR209 windows-smoke: fire-and-forget certutil through cmd /C
+        // left the dev certificate in CurrentUser\TrustedPublisher and
+        // nothing read the store back. Removal is now the staged
+        // X509Store helper with verified absence, run first in
+        // usUninstall (silent uninstall takes the same path), with
+        // certutil only as a direct absolute-path -Silent fallback.
+        string removeDevCert = Read(root, "build/remove-dev-cert.ps1");
+        int uninstallAt = installer.IndexOf("procedure CurUninstallStepChanged", StringComparison.Ordinal);
+        string uninstallBody = uninstallAt >= 0 ? installer.Substring(uninstallAt) : string.Empty;
+        check(installer.Contains("remove-dev-cert.ps1") &&
+              uninstallBody.IndexOf("RemoveDevCertificate();", StringComparison.Ordinal) >= 0 &&
+              uninstallBody.IndexOf("RemoveDevCertificate();", StringComparison.Ordinal) <
+              uninstallBody.IndexOf("RemoveMaintenanceTask();", StringComparison.Ordinal),
+            "installer: dev-cert removal runs first in uninstall, before other steps can fail/skip it");
+        check(!installer.Contains("/C certutil"),
+            "installer: certutil never runs through a cmd shell quoting layer again");
+        check(installer.Contains("certutil.exe") &&
+              installer.Contains("-f -user -Silent -delstore"),
+            "installer: missing-helper fallback is direct certutil -Silent by absolute system path");
+        check(removeDevCert.Contains("X509Store") &&
+              removeDevCert.Contains("FindByThumbprint") &&
+              removeDevCert.Contains("verifiedAbsent"),
+            "remove-dev-cert: exact-thumbprint X509Store removal with read-back verification");
+        check(removeDevCert.Contains("'TrustedPublisher', 'Root'") &&
+              removeDevCert.Contains("'CurrentUser'") &&
+              !removeDevCert.Contains("'LocalMachine'") &&
+              !removeDevCert.Contains("-addstore"),
+            "remove-dev-cert: CurrentUser TrustedPublisher+Root only, never LocalMachine/My, never adds");
+        check(removeDevCert.Contains("identity-mismatch") &&
+              removeDevCert.Contains("CN=OMNIX") &&
+              removeDevCert.Contains("no-dev-cert-marker"),
+            "remove-dev-cert: marker bound to bundled self-signed OMNIX.cer; CA/no-marker is a no-op");
+        check(package.Contains("'remove-dev-cert.ps1'"),
+            "package: dev-cert removal helper staged in payload");
+        check(smoke.Contains("foreign publisher certificate was removed by uninstall") &&
+              smoke.Contains("development certificate remains in CurrentUser\\Root after uninstall") &&
+              smoke.Contains("DEV_CERT_REMOVAL store=CurrentUser"),
+            "smoke: foreign cert survives, CU Root clean, verified-absent evidence required");
         check(installer.Contains("DelTree(ExpandConstant('{app}'), True, True, True)"),
             "installer: post-uninstall sweep removes install folder residue");
         // Inno constants inside a Pascal brace comment end the comment at
