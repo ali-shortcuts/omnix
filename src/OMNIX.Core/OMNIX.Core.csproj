@@ -14,7 +14,13 @@
     <Deterministic>true</Deterministic>
     <LangVersion>7.3</LangVersion>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
-    <!-- Office PIAs are marked x86; AnyCPU referencing them is intentional -->
+    <!-- Office PIAs are marked x86; AnyCPU referencing them is intentional.
+         EmbedInteropTypes=True (the Visual Studio default) embeds the used
+         Office 2013 PIA type information into OMNIX assemblies, so no PIA
+         needs to exist in the target machine's GAC: 2016/2019/2021/2024/365
+         all expose the same 15.0 COM interfaces, 32- and 64-bit alike, and
+         a pre-2013 host can still load far enough for the runtime
+         compatibility gate to explain itself instead of failing to bind. -->
     <ResolveAssemblyWarnOrErrorOnTargetArchitectureMismatch>None</ResolveAssemblyWarnOrErrorOnTargetArchitectureMismatch>
     <VSTOPIAPath Condition="'$(VSTOPIAPath)'==''">C:\Program Files (x86)\Microsoft Visual Studio\Shared\Visual Studio Tools for Office\PIA\Office15</VSTOPIAPath>
   </PropertyGroup>
@@ -56,27 +62,27 @@
     <Reference Include="Microsoft.Office.Interop.Excel, Version=15.0.0.0, Culture=neutral, PublicKeyToken=71E9BCE111E9429C">
       <HintPath>$(VSTOPIAPath)\Microsoft.Office.Interop.Excel.dll</HintPath>
       <Private>False</Private>
-      <EmbedInteropTypes>False</EmbedInteropTypes>
+      <EmbedInteropTypes>True</EmbedInteropTypes>
     </Reference>
     <Reference Include="Microsoft.Office.Interop.Word, Version=15.0.0.0, Culture=neutral, PublicKeyToken=71E9BCE111E9429C">
       <HintPath>$(VSTOPIAPath)\Microsoft.Office.Interop.Word.dll</HintPath>
       <Private>False</Private>
-      <EmbedInteropTypes>False</EmbedInteropTypes>
+      <EmbedInteropTypes>True</EmbedInteropTypes>
     </Reference>
     <Reference Include="office, Version=15.0.0.0, Culture=neutral, PublicKeyToken=71E9BCE111E9429C">
       <HintPath>$(VSTOPIAPath)\Office.dll</HintPath>
       <Private>False</Private>
-      <EmbedInteropTypes>False</EmbedInteropTypes>
+      <EmbedInteropTypes>True</EmbedInteropTypes>
     </Reference>
     <Reference Include="Microsoft.Office.Interop.PowerPoint, Version=15.0.0.0, Culture=neutral, PublicKeyToken=71E9BCE111E9429C">
       <HintPath>$(VSTOPIAPath)\Microsoft.Office.Interop.PowerPoint.dll</HintPath>
       <Private>False</Private>
-      <EmbedInteropTypes>False</EmbedInteropTypes>
+      <EmbedInteropTypes>True</EmbedInteropTypes>
     </Reference>
     <Reference Include="stdole, Version=7.0.3300.0, Culture=neutral, PublicKeyToken=B03F5F7F11D50A3A">
       <HintPath>$(VSTOPIAPath)\stdole.dll</HintPath>
       <Private>False</Private>
-      <EmbedInteropTypes>False</EmbedInteropTypes>
+      <EmbedInteropTypes>True</EmbedInteropTypes>
     </Reference>
   </ItemGroup>
   <ItemGroup>
@@ -92,6 +98,7 @@
     <Compile Include="AiGateway\Adapters\OpenRouterAdapter.cs" />
     <Compile Include="Tools\WordParagraphWriter.cs" />
     <Compile Include="Agent\ExecutionPlan.cs" />
+    <Compile Include="Agent\DocumentCompiler.cs" />
     <Compile Include="Agent\Database\JalaliCalendar.cs" />
     <Compile Include="Agent\Database\AfghanReference.cs" />
     <Compile Include="Agent\Database\DatabaseSpec.cs" />
@@ -105,9 +112,11 @@
     <Compile Include="Agent\Database\RecipeMemory.cs" />
     <Compile Include="Agent\Database\KnowledgePack.cs" />
     <Compile Include="Agent\Database\LearningService.cs" />
+    <Compile Include="Agent\Database\RecipeAdvisor.cs" />
     <Compile Include="Agent\Database\FormulaCatalog.cs" />
     <Compile Include="Agent\Database\CellCitation.cs" />
     <Compile Include="Agent\Database\FormulaExplainer.cs" />
+    <Compile Include="Agent\Database\ExcelAnalysis.cs" />
     <Compile Include="Agent\Database\BuildPreviewDiff.cs" />
     <Compile Include="Agent\Database\AfghanIntent.cs" />
     <Compile Include="Agent\Database\AfghanTemplates.cs" />
@@ -116,6 +125,8 @@
     <Compile Include="Agent\OfficePlaybooks.cs" />
     <Compile Include="Agent\SkillsPack.cs" />
     <Compile Include="Agent\SkillsSelector.cs" />
+    <Compile Include="Agent\SkillPicker.cs" />
+    <Compile Include="Agent\StandingInstructions.cs" />
     <Compile Include="Agent\OfficePostconditions.cs" />
     <Compile Include="AiGateway\AiGateway.cs" />
     <Compile Include="AiGateway\Http\OpenAiCompatibleClient.cs" />
@@ -127,22 +138,30 @@
     <Compile Include="AiGateway\ProviderDiagnostics.cs" />
     <Compile Include="AiGateway\ModelCapabilityEvidence.cs" />
     <Compile Include="AiGateway\ProviderHealth.cs" />
+    <Compile Include="AiGateway\FailoverPolicy.cs" />
     <Compile Include="AiGateway\ProviderPresets.cs" />
     <Compile Include="AiGateway\ProviderRegistry.cs" />
     <Compile Include="AiGateway\Resilience.cs" />
     <Compile Include="Context\ClipboardGuard.cs" />
     <Compile Include="Context\ContextModels.cs" />
+    <Compile Include="Context\CrossAppHandoff.cs" />
     <Compile Include="Context\ExcelHostAdapter.cs" />
     <Compile Include="Context\IHostAdapter.cs" />
     <Compile Include="Context\OfficeCapabilityEngine.cs" />
     <Compile Include="Context\OfficeCapabilityExtensions.cs" />
     <Compile Include="Context\OfficeCapabilityMedia.cs" />
+    <Compile Include="Context\ExcelCapabilityPlan.cs" />
+    <Compile Include="Context\OfficeCapabilityExcel.cs" />
+    <Compile Include="Context\OfficeCapabilityWordLane.cs" />
+    <Compile Include="Context\OfficeCapabilityPowerPoint.cs" />
+    <Compile Include="Context\PowerPointFidelity.cs" />
     <Compile Include="Context\PowerPointHostAdapter.cs" />
     <Compile Include="Context\WordHostAdapter.cs" />
     <Compile Include="ContextLimiter\ContextLimiter.cs" />
     <Compile Include="Errors\OmnixErrors.cs" />
     <Compile Include="Localization\Strings.cs" />
     <Compile Include="Localization\BidiText.cs" />
+    <Compile Include="Localization\TextDirection.cs" />
     <Compile Include="Logging\BugMonitor.cs" />
     <Compile Include="Logging\BugMonitorAudit.cs" />
     <Compile Include="Logging\Logger.cs" />
@@ -157,20 +176,31 @@
     <Compile Include="Security\SecurityPolicy.cs" />
     <Compile Include="Settings\OmnixSettings.cs" />
     <Compile Include="Settings\SettingsManager.cs" />
+    <Compile Include="Settings\SettingsMerge.cs" />
+    <Compile Include="Settings\DpapiSettingsProtector.cs" />
     <Compile Include="Storage\ChatStorage.cs" />
     <Compile Include="Theming\ThemeManager.cs" />
     <Compile Include="Tools\ToolExecutor.cs" />
     <Compile Include="Tools\ExcelTableBuilder.cs" />
     <Compile Include="Tools\ExcelCellBatch.cs" />
     <Compile Include="Tools\CitationNavigator.cs" />
+    <Compile Include="Tools\ReadOnlyCitations.cs" />
     <Compile Include="Tools\ChangeJournal.cs" />
+    <Compile Include="Tools\WordReview.cs" />
+    <Compile Include="Tools\WordLane.cs" />
     <Compile Include="Tools\Tools.cs" />
+    <Compile Include="Tools\ToolSchemas.cs" />
     <Compile Include="Tools\VisualLoop.cs" />
+    <Compile Include="Tools\DuplicateCallBreaker.cs" />
     <Compile Include="Ui\ChatBubble.cs" />
+    <Compile Include="Ui\FlatButton.cs" />
+    <Compile Include="Ui\SettingsInput.cs" />
     <Compile Include="Ui\Dialogs\OmnixDialogs.cs" />
     <Compile Include="Ui\Markdown\MarkdownRenderer.cs" />
     <Compile Include="Ui\TaskPaneHostControl.cs" />
     <Compile Include="Ui\SystemCardCache.cs" />
+    <Compile Include="Ui\RibbonLabels.cs" />
+    <Compile Include="Ui\RibbonImage.cs" />
     <Compile Include="Ui\Views\AboutView.xaml.cs"><DependentUpon>AboutView.xaml</DependentUpon></Compile>
     <Compile Include="Ui\Views\ChatView.xaml.cs"><DependentUpon>ChatView.xaml</DependentUpon></Compile>
     <Compile Include="Ui\Views\SettingsView.xaml.cs"><DependentUpon>SettingsView.xaml</DependentUpon></Compile>
@@ -222,6 +252,7 @@
          null at runtime ("Embedded localization source is missing."). -->
     <Page Include="Theming\Themes\Dark.xaml"><SubType>Designer</SubType><Generator>MSBuild:Compile</Generator></Page>
     <Page Include="Theming\Themes\Light.xaml"><SubType>Designer</SubType><Generator>MSBuild:Compile</Generator></Page>
+    <Page Include="Theming\Themes\HighContrast.xaml"><SubType>Designer</SubType><Generator>MSBuild:Compile</Generator></Page>
     <Page Include="Ui\Views\AboutView.xaml"><SubType>Designer</SubType><Generator>MSBuild:Compile</Generator></Page>
     <Page Include="Ui\Views\ChatView.xaml"><SubType>Designer</SubType><Generator>MSBuild:Compile</Generator></Page>
     <Page Include="Ui\Views\SettingsView.xaml"><SubType>Designer</SubType><Generator>MSBuild:Compile</Generator></Page>

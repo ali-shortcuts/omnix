@@ -82,6 +82,14 @@ namespace OMNIX.Core.Tools
                 paragraph.Format.SpaceAfter=(float)plan.SpaceAfterPt;
                 paragraph.Format.LineSpacingRule=Word.WdLineSpacing.wdLineSpaceMultiple;
                 paragraph.Format.LineSpacing=(float)(12*plan.LineSpacing);
+                // Read back: a style/format COM call can silently
+                // retarget or truncate; never claim the paragraph
+                // landed without seeing its exact text in place.
+                // (Throwing here is a partial apply — the executor
+                // journals it with the guarded before-snapshot.)
+                string landed=OfficePostconditions.WordText(doc.Paragraphs[index].Range.Text);
+                if(!OfficePostconditions.TextMatches(landed,text,true))
+                    throw new InvalidOperationException("Paragraph read-back verification failed at paragraph "+index+"; inspect the document before retrying.");
                 range.Select();
             }
             finally { if(undo!=null) { try {undo.EndCustomRecord();} catch {} } }

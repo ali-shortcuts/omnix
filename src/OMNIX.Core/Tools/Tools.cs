@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -146,8 +147,9 @@ namespace OMNIX.Core.Tools
             return mode == AgentMode.Ask && ToolNames.IsWriteTool(toolName);
         }
 
-        /// <summary>Plan: confirm every write. Edit: never confirm.
-        /// Ask: writes never reach confirmation (blocked earlier).</summary>
+        /// <summary>Plan: confirm every write. Edit: confirm only
+        /// high-risk writes (see IsHighRisk). Ask: writes never reach
+        /// confirmation (blocked earlier).</summary>
         public static bool RequiresConfirmation(AgentMode mode, string toolName)
         {
             return RequiresConfirmation(mode, toolName, null);
@@ -156,19 +158,90 @@ namespace OMNIX.Core.Tools
         // Risk tiers: destructive / irreversible / password-setting /
         // external-file / document-wide operations confirm in EVERY mode
         // except Ask (blocked). Edit auto-applies only routine writes.
-        private static readonly string[] HighRiskMarkers =
-        {
-            "protect", "password", "delete", "remove_all", "accept_all",
-            "reject_all", "find_replace", "header.set", "footer.set",
-            "picture.insert", "image.insert", "slide.delete",
-            "worksheet.delete", "clear_all", "unprotect"
-        };
+        // Exact capability ids that confirm even in Edit mode:
+        // destructive, document-wide, password/protection, external-file,
+        // external-refresh, overwrite/merge/hide operations (union of the
+        // security and old-core audits). Matched against the DECODED
+        // capability id (see IsHighRisk), never raw JSON text, which both
+        // missed ids like range.clear_contents and false-positived on
+        // user text containing words such as "delete" or "password".
+        private static readonly HashSet<string> HighRiskCapabilities =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "workbook.protect_structure", "workbook.unprotect", "worksheet.protect",
+                "worksheet.unprotect", "worksheet.delete", "worksheet.visibility",
+                "range.clear_all", "range.clear_contents", "range.clear_formats",
+                "range.delete_rows", "range.delete_columns", "range.find_replace",
+                "range.remove_duplicates", "range.copy", "range.copy_values",
+                "range.fill_down", "range.fill_right", "sort.range",
+                "filter.clear", "validation.clear", "conditional.clear",
+                "name.define", "name.delete", "table.delete",
+                "chart.delete", "note.delete", "shape.delete",
+                "slide.delete", "bookmark.delete", "comment.delete_all",
+                "content_control.delete", "table.delete_row", "table.delete_column",
+                "review.accept_all", "review.reject_all", "review.accept_selection",
+                "review.reject_selection", "review.accept_one", "review.reject_one",
+                "review.track_changes", "text.find_replace",
+                "header.set", "footer.set", "header.first_page",
+                "footer.first_page", "picture.insert", "hyperlink.remove_selection",
+                "animation.clear", "notes.clear", "goal_seek",
+                "fields.update", "toc.update", "pivot.refresh",
+                "workbook.calculate_full", "worksheet.calculate", "print_area.clear", "selection.clear_formatting",
+                "range.merge", "range.unmerge", "table.merge_cells",
+                "table.resize", "range.hide_rows", "range.hide_columns",
+                "slide.layout", "presentation.size", "page.header_footer",
+                // Expanded Excel catalog (ExcelCapabilityPlan HighRisk):
+                // overwriting transforms, row insertion/deletion, hiding
+                // filters, calculated-column overwrite, protection and
+                // calculation-mode changes confirm even in Edit mode.
+                "range.transpose", "range.text_to_columns", "range.fill_up",
+                "range.fill_left", "range.fill_series", "range.trim_text",
+                "range.change_case", "range.normalize_digits",
+                "range.fill_blanks", "range.delete_blank_rows",
+                "range.subtotal", "range.advanced_filter", "sort.multi",
+                "filter.remove", "table.calculated_column",
+                "name.define_sheet", "protection.allow_edit",
+                "protection.allow_edit_delete", "calc.mode",
+                "print_titles.clear"
+            };
 
         public static bool IsHighRisk(string toolName, string argumentsJson)
         {
-            string hay = ((toolName ?? "") + " " + (argumentsJson ?? ""))
-                .ToLowerInvariant();
-            return HighRiskMarkers.Any(m => hay.Contains(m));
+            bool capabilityTool = string.Equals(
+                ToolNames.Normalize(toolName),
+                ToolNames.ExecuteOfficeCapability, StringComparison.Ordinal);
+            // The capability id must be read from the parsed JSON: a raw
+            // substring scan is bypassed by JSON string escapes
+            // ("worksheet\u002edelete") that the engines decode back to
+            // the destructive id after this check.
+            string capability = null;
+            bool hasPassword = false;
+            try
+            {
+                var root = JObject.Parse(argumentsJson ?? "{}");
+                var token = root["capability"];
+                if (token != null && token.Type == JTokenType.String)
+                    capability = ((string)token).Trim().ToLowerInvariant();
+                // Any non-empty password property at any depth confirms.
+                hasPassword = root.Descendants().OfType<JProperty>().Any(p =>
+                    string.Equals(p.Name, "password",
+                        StringComparison.OrdinalIgnoreCase) &&
+                    p.Value != null && p.Value.Type == JTokenType.String &&
+                    ((string)p.Value).Length > 0);
+            }
+            catch
+            {
+                // Unparseable arguments cannot be proven routine; Edit
+                // must not auto-apply what it cannot classify.
+                return capabilityTool || ToolNames.IsWriteTool(toolName);
+            }
+            if (hasPassword) return true;
+            if (capability != null && capability.Length > 0)
+                return HighRiskCapabilities.Contains(capability) ||
+                       capability.IndexOf("delete", StringComparison.Ordinal) >= 0 ||
+                       capability.IndexOf("protect", StringComparison.Ordinal) >= 0;
+            // Fail closed: a capability-less capability write is unknown.
+            return capabilityTool;
         }
 
         public static bool RequiresConfirmation(
@@ -213,6 +286,32 @@ namespace OMNIX.Core.Tools
         }
     }
 
+    /// <summary>
+    /// Execution-plan step bounds, shared by ExecutionPlan (COM-side)
+    /// and the pure tests. A model-authored plan is capped at 36 steps
+    /// (12 initial + appends) so a weak model cannot queue an unbounded
+    /// job; a deterministically compiled plan (database engine) may run
+    /// to 160 stages because code authored every step. A Stop
+    /// checkpoint must therefore resume up to the compiled bound: the
+    /// old resume path re-imposed the 36-step model bound (and the
+    /// 60,000-char model-plan size cap), so every interrupted database
+    /// build over 36 stages silently failed to resume at all.
+    /// </summary>
+    public static class PlanLimits
+    {
+        public const int MaxInitialModelSteps = 12;
+        public const int MaxModelPlanSteps = 36;
+        public const int MaxCompiledPlanSteps = 160;
+        public const int MaxCheckpointSteps = MaxCompiledPlanSteps;
+        public const int MaxModelPlanChars = 60000;
+        public const int MaxCheckpointChars = 250000;
+
+        public static bool IsResumableStepCount(int steps)
+        {
+            return steps >= 1 && steps <= MaxCheckpointSteps;
+        }
+    }
+
     /// <summary>What a gated build tool needs loaded before it may run.</summary>
     public sealed class SkillRequirement
     {
@@ -242,10 +341,23 @@ namespace OMNIX.Core.Tools
     {
         private readonly HashSet<string> _loaded =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Rejections are counted per requirement (tool + preferred
+        // skill): a model rejected twice for insert_slide must not
+        // auto-load-and-retry its first build_database in the same
+        // request, and a domain change gets its own bounded chances.
+        private readonly Dictionary<string, int> _rejectionsByRequirement =
+            new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
-        public int Rejections { get; private set; }
+        public int Rejections
+        {
+            get { return _rejectionsByRequirement.Values.Sum(); }
+        }
 
-        public void Reset() { _loaded.Clear(); Rejections = 0; }
+        public void Reset()
+        {
+            _loaded.Clear();
+            _rejectionsByRequirement.Clear();
+        }
 
         public void MarkLoaded(string skillId)
         {
@@ -270,9 +382,13 @@ namespace OMNIX.Core.Tools
         public SkillGateDecision Check(SkillRequirement requirement)
         {
             if (IsSatisfied(requirement)) return SkillGateDecision.Allow;
-            if (Rejections < SkillGate.MaxGateRejections)
+            string key = (requirement.ToolName ?? "") + "|" +
+                         (requirement.PreferredId ?? "");
+            int count;
+            _rejectionsByRequirement.TryGetValue(key, out count);
+            if (count < SkillGate.MaxGateRejections)
             {
-                Rejections++;
+                _rejectionsByRequirement[key] = count + 1;
                 return SkillGateDecision.RejectLoadFirst;
             }
             // Bounded auto-recovery for weak models that ignore the
@@ -324,12 +440,13 @@ namespace OMNIX.Core.Tools
 
         // Domain/alias -> skill id, ordered: specific domains before generic
         // host words so "gold shop database" resolves to afghan-business.
+        // Afghan domain aliases are single-sourced in AfghanIntent (see
+        // Resolve/IsAfghanDomain); only non-domain money words live here.
         private static readonly string[][] Aliases =
         {
-            new[] { "تانگ", "طلا", "خوراکه", "دواخانه", "زرگری", "دکان", "قرض",
-                    "فاکتور", "fuel", "petrol", "diesel", "gold", "grocery",
-                    "khoraka", "pharmacy", "mobile shop", "restaurant",
-                    "afghan", "fuel_station", "gold_shop" },
+            new[] { "قرض", "فاکتور", "afghan", "عریضه", "دفتر نقدی",
+                    "دارایی ثابت", "رخصتی", "تدارکات", "خیاطی",
+                    "کتابخانه", "لابراتوار" },
             new[] { "formula", "فرمول" },
             new[] { "powerpoint", "deck", "slide", "presentation", "سلاید",
                     "اسلاید", "ارائه", "پاورپوینت" },
@@ -345,6 +462,10 @@ namespace OMNIX.Core.Tools
             "afghan-business", "excel-formulas", "powerpoint-deck",
             "word-document", "excel-database"
         };
+        private static readonly Agent.SkillSelector.PreparedTrigger[][]
+            PreparedAliases = Aliases
+                .Select(row => row.Select(
+                    Agent.SkillSelector.PrepareTrigger).ToArray()).ToArray();
 
         public static bool RequiresSkill(string toolName, string argumentsJson)
         {
@@ -374,8 +495,24 @@ namespace OMNIX.Core.Tools
             if (!RequiresSkill(toolName, argumentsJson)) return null;
 
             string capability = ToolArguments.Parse(argumentsJson).Get("capability", "").Trim().ToLowerInvariant();
+            // Resolve Dari/transliterated template names too: a vague
+            // request + {"template":"تانگ تیل"} must still require the
+            // Afghan lexicon skill, not slip through on excel-database.
+            // A compose/primitive build is likewise Afghan-domain by
+            // construction (Dari digits, قرض, Jalali): excel-database
+            // alone must not satisfy it, or a weak model invents
+            // primitive ids without seeing the composition digits.
+            string rawTemplate =
+                ToolArguments.Parse(argumentsJson).Get("template", "").Trim();
+            string chosenTemplate = Agent.Database.AfghanIntent
+                .ResolveTemplateName(rawTemplate);
             bool afghan = IsAfghanDomain(packs, host, requestText) ||
-                          AfghanTemplates.Contains(ToolArguments.Parse(argumentsJson).Get("template", "").Trim());
+                          HasAfghanArgumentSignal(argumentsJson) ||
+                          AfghanTemplates.Contains(rawTemplate) ||
+                          (chosenTemplate != null &&
+                           AfghanTemplates.Contains(chosenTemplate)) ||
+                          (toolName == ToolNames.BuildDatabase &&
+                           UsesComposition(argumentsJson));
 
             string preferred;
             string[] acceptable;
@@ -427,7 +564,26 @@ namespace OMNIX.Core.Tools
                     string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase) &&
                     (p.Host == Agent.SkillHost.Any || p.Host == host)))
                 .ToArray();
-            if (acceptable.Length == 0) return null;
+            if (acceptable.Length == 0)
+            {
+                // An Afghan/compose build whose afghan-business pack was
+                // removed or re-hosted away must not fail open ungated:
+                // the generic Excel builder skill still has to load first.
+                // (Wrong-host slide/document builders keep failing open so
+                // the executor's host check reports the real problem.)
+                bool excelBuilder = host == Agent.SkillHost.Excel &&
+                    (toolName == ToolNames.BuildDatabase ||
+                     toolName == ToolNames.CreateDataTable);
+                var fallback = excelBuilder
+                    ? packs.FirstOrDefault(p =>
+                        string.Equals(p.Id, "excel-database",
+                            StringComparison.OrdinalIgnoreCase) &&
+                        (p.Host == Agent.SkillHost.Any || p.Host == host))
+                    : null;
+                if (fallback == null) return null;
+                preferred = fallback.Id;
+                acceptable = new[] { fallback.Id };
+            }
             if (!acceptable.Contains(preferred)) preferred = acceptable[0];
             return new SkillRequirement
             {
@@ -442,6 +598,13 @@ namespace OMNIX.Core.Tools
         {
             if (string.IsNullOrWhiteSpace(requestText)) return false;
             if (!packs.Any(p => p.Id == "afghan-business")) return false;
+            var detected = Agent.Database.AfghanIntent.Detect(requestText);
+            // Afghan-domain businesses + known no-template domains need the
+            // lexicon; generic school/clinic/attendance templates do not
+            // (excel-database satisfies those gates).
+            if (detected.IsKnownDomain &&
+                (detected.Template == null || AfghanTemplates.Contains(detected.Template)))
+                return true;
             return Agent.SkillSelector.ScoreAll(packs, host, requestText)
                 .Any(s => s.Pack.Id == "afghan-business");
         }
@@ -471,6 +634,35 @@ namespace OMNIX.Core.Tools
         }
 
         /// <summary>
+        /// Primary + second skill for auto-load / domain load_skill: a
+        /// request often needs two packs (Excel Afghan database =
+        /// afghan-business + excel-database; Word Afghan letter =
+        /// word-document + afghan-business lexicon). Loading only the
+        /// primary left the second checklist/lexicon behind and the gate
+        /// still passed, so the gap was invisible. Order: Primary first,
+        /// then the highest-ranked remaining selected pack.
+        /// </summary>
+        public static List<Agent.SkillPack> OrderedForAutoLoad(
+            IList<Agent.SkillPack> selected, Agent.SkillHost host)
+        {
+            var ordered = new List<Agent.SkillPack>();
+            var primary = Primary(selected, host);
+            if (primary == null) return ordered;
+            ordered.Add(primary);
+            var second = selected.FirstOrDefault(p =>
+                !string.Equals(p.Id, primary.Id, StringComparison.OrdinalIgnoreCase));
+            if (second != null) ordered.Add(second);
+            return ordered;
+        }
+
+        public static Agent.SkillPack Secondary(
+            IList<Agent.SkillPack> selected, Agent.SkillHost host)
+        {
+            var ordered = OrderedForAutoLoad(selected, host);
+            return ordered.Count > 1 ? ordered[1] : null;
+        }
+
+        /// <summary>
         /// Resolves a load_skill argument: skill id ("afghan-business"),
         /// domain term ("تانگ تیل", "fuel", "طلا فروشی") or empty (detect
         /// from the request). Host-incompatible packs never resolve.
@@ -494,11 +686,44 @@ namespace OMNIX.Core.Tools
                 string.Equals(p.Id, normalizedId, StringComparison.OrdinalIgnoreCase));
             if (byId != null) return byId;
 
-            string lowered = Agent.SkillSelector.NormalizeText(q);
+            // Typo'd pack id ("afghan-busines", "excel-databse"): the
+            // unique nearest host-compatible id within edit distance 2
+            // resolves instead of dead-ending the weak model.
+            Agent.SkillPack nearest = null;
+            int nearestDistance = 3;
+            bool nearestTied = false;
+            foreach (var pack in compatible)
+            {
+                int limit = pack.Id.Length >= 8 ? 2 : 1;
+                if (Math.Abs(normalizedId.Length - pack.Id.Length) > limit)
+                    continue;
+                int d = Agent.SkillSelector.EditDistance(
+                    normalizedId, pack.Id, limit);
+                if (d == 0 || d > limit) continue;
+                if (d < nearestDistance)
+                {
+                    nearestDistance = d; nearest = pack;
+                    nearestTied = false;
+                }
+                else if (d == nearestDistance) nearestTied = true;
+            }
+            if (nearest != null && !nearestTied) return nearest;
+
+            // Afghan domain term (تانگ تیل / tang tel / gold shop / …):
+            // single-source lexicon decides, before generic aliases.
+            var afghan = compatible.FirstOrDefault(p => p.Id == "afghan-business");
+            if (afghan != null &&
+                (Agent.Database.AfghanIntent.ResolveTemplateName(q) != null ||
+                 Agent.Database.AfghanIntent.Detect(q).IsKnownDomain))
+                return afghan;
+
+            var preparedQuery = Agent.SkillSelector.PrepareRequest(q);
+            string lowered = preparedQuery.Normalized;
             for (int i = 0; i < Aliases.Length; i++)
             {
-                if (!Aliases[i].Any(a =>
-                        Agent.SkillSelector.TriggerMatches(a, lowered))) continue;
+                if (!PreparedAliases[i].Any(a =>
+                        Agent.SkillSelector.TriggerMatchesPrepared(
+                            a, preparedQuery))) continue;
                 var aliased = compatible.FirstOrDefault(p => p.Id == AliasSkillIds[i]);
                 if (aliased != null) return aliased;
             }
@@ -509,12 +734,13 @@ namespace OMNIX.Core.Tools
             foreach (var pack in compatible)
             {
                 int score = 0;
-                foreach (string trigger in pack.Triggers)
+                foreach (var trigger in Agent.SkillSelector.PreparedTriggers(pack))
                 {
-                    if (Agent.SkillSelector.TriggerMatches(trigger, lowered) ||
+                    if (Agent.SkillSelector.TriggerMatchesPrepared(
+                            trigger, preparedQuery) ||
                         (lowered.Length >= 3 &&
-                         Agent.SkillSelector.NormalizeText(trigger).Contains(lowered)))
-                        score = Math.Max(score, trigger.Length);
+                         trigger.Normalized.Contains(lowered)))
+                        score = Math.Max(score, trigger.OriginalLength);
                 }
                 if (pack.TaskTypes.Any(t => string.Equals(t, q, StringComparison.OrdinalIgnoreCase)))
                     score = Math.Max(score, 20);
@@ -523,6 +749,108 @@ namespace OMNIX.Core.Tools
             if (best != null) return best;
 
             return Primary(Agent.SkillSelector.Select(packs, host, q), host);
+        }
+
+        /// <summary>Strong Afghan/gov signals inside the build
+        /// arguments themselves (headings a weak model already wrote:
+        /// بست/وارده/تحویلخانه/قرض/افغانی...). A vague request plus a
+        /// Dari gov table must still load afghan-business first;
+        /// generic Dari words (تاریخ/نام) alone do not trigger it.</summary>
+        private static readonly string[] AfghanArgumentTerms =
+        {
+            "بست", "قدم", "وارده", "صادره", "مکتوب", "تحویلخانه",
+            "تدارکات", "تخصیص", "رخصتی", "عریضه", "دفتر نقدی",
+            "دارایی ثابت", "تذکره", "قرض", "باقی‌مانده", "افغانی",
+            "دالر", "معاش دولتی", "قابل تادیه", "تانگ تیل",
+            "طلا فروشی", "دواخانه", "خوراکه"
+        };
+
+        internal static bool HasAfghanArgumentSignal(string argumentsJson)
+        {
+            if (string.IsNullOrWhiteSpace(argumentsJson)) return false;
+            string normalized =
+                Agent.SkillSelector.NormalizeText(argumentsJson);
+            string joined = normalized.Replace(" ", "");
+            string padded = " " + normalized + " ";
+            return AfghanArgumentTerms.Any(term =>
+            {
+                string t = Agent.SkillSelector.NormalizeText(term);
+                // Short terms are whole words only: بسته‌بندی is not
+                // بست and مقدمه is not قدم.
+                return t.Replace(" ", "").Length <= 3
+                    ? padded.Contains(" " + t + " ")
+                    : joined.Contains(t.Replace(" ", ""));
+            });
+        }
+
+        /// <summary>True when build_database arguments compose from
+        /// primitives, in every weak-model wrapper: spec.compose /
+        /// spec.primitives (array or comma string), top-level
+        /// compose/primitives, spec.entities[].primitive, or a
+        /// stringified spec. Structured parse only — the word
+        /// "primitive" in a label never triggers it.</summary>
+        internal static bool UsesComposition(string argumentsJson)
+        {
+            try
+            {
+                var args = ToolArguments.Parse(argumentsJson);
+                if (IsComposeValue(args.Token("compose")) ||
+                    IsComposeValue(args.Token("primitives"))) return true;
+                var spec = args.Token("spec") as JObject;
+                if (spec == null)
+                {
+                    string specText = args.Get("spec", "");
+                    if (!string.IsNullOrWhiteSpace(specText))
+                        spec = JObject.Parse(specText);
+                }
+                if (spec == null) return false;
+                if (IsComposeValue(spec["compose"]) ||
+                    IsComposeValue(spec["primitives"])) return true;
+                var entities = spec["entities"] as JArray;
+                return entities != null && entities.OfType<JObject>()
+                    .Any(e => e["primitive"] != null);
+            }
+            catch { return false; }
+        }
+
+        private static bool IsComposeValue(JToken token)
+        {
+            if (token == null || token.Type == JTokenType.Null)
+                return false;
+            var array = token as JArray;
+            if (array != null) return array.Count > 0;
+            if (token.Type == JTokenType.String)
+                return !string.IsNullOrWhiteSpace((string)token);
+            return token is JObject;
+        }
+
+        /// <summary>Primary + second skill slice inside ONE budget: the
+        /// separator counts against the cap (primary 2/3 + separator +
+        /// second 1/3 used to return ~2,645 chars for a 2,600 cap, so
+        /// every two-skill load_skill broke its token budget).</summary>
+        public static string RenderOrderedSlices(
+            IList<Agent.SkillPack> ordered, string query, bool persian,
+            int maxChars = MaxSliceChars)
+        {
+            if (ordered == null || ordered.Count == 0) return "";
+            if (ordered.Count == 1)
+                return RenderSlice(ordered[0], query, persian, maxChars);
+            const string separator =
+                "\n\nSECOND SKILL (also loaded for this request):\n";
+            // RenderSlice floors at 400 chars: below ~900 total the
+            // primary alone is the only slice that fits the budget.
+            if (maxChars < 900)
+                return RenderSlice(ordered[0], query, persian, maxChars);
+            int primaryBudget = maxChars * 2 / 3;
+            int secondBudget = maxChars - primaryBudget - separator.Length;
+            if (secondBudget < 400)
+            {
+                secondBudget = 400;
+                primaryBudget = maxChars - separator.Length - secondBudget;
+            }
+            return RenderSlice(ordered[0], query, persian, primaryBudget) +
+                   separator +
+                   RenderSlice(ordered[1], query, persian, secondBudget);
         }
 
         public static string CatalogText(IList<Agent.SkillPack> packs, Agent.SkillHost host)
@@ -552,6 +880,15 @@ namespace OMNIX.Core.Tools
                    " once, following the examples above exactly.";
         }
 
+        /// <summary>Slice budget inside an AutoLoadText result: the
+        /// wrapper counts against the same cap (rendering at
+        /// MaxSliceChars-200 used to overflow it).</summary>
+        public static int AutoLoadSliceBudget(SkillRequirement requirement)
+        {
+            return Math.Max(400,
+                MaxSliceChars - AutoLoadText(requirement, "").Length);
+        }
+
         /// <summary>
         /// Token-bounded skill slice for load_skill: strict checklist,
         /// Dari lexicon (inside the pack instructions), verify/forbidden
@@ -567,8 +904,24 @@ namespace OMNIX.Core.Tools
             if (pack == null) return "";
             if (maxChars < 400) maxChars = 400;
             var keywords = DomainKeywords(query);
+            // Keyword-hit counts are recomputed for the same strings by
+            // ordering, filtering and line scoring; cache per render and
+            // pre-join keywords once instead of per (line x keyword).
+            var keywordForms = keywords
+                .Select(k => new KeyValuePair<string, string>(
+                    k, k.Replace(" ", ""))).ToList();
+            var hitCache = new Dictionary<string, int>(StringComparer.Ordinal);
+            Func<string, int> hits = text =>
+            {
+                int cached;
+                if (text != null && hitCache.TryGetValue(text, out cached))
+                    return cached;
+                int count = KeywordHits(text, keywordForms);
+                if (text != null) hitCache[text] = count;
+                return count;
+            };
 
-            string header = "SKILL LOADED [" + pack.Id + " v" + pack.Version +
+            string header = "SKILL LOADED [" + pack.Id + " v" + pack.DisplayVersion +
                             " — " + pack.Title(persian) +
                             "] Follow this checklist and its examples EXACTLY; " +
                             "do not invent headings, formulas, terms or design. " +
@@ -577,11 +930,11 @@ namespace OMNIX.Core.Tools
                             "example's structure, formulas and design.";
 
             var examples = (pack.Examples ?? new string[0])
-                .OrderByDescending(e => KeywordHits(e, keywords))
+                .OrderByDescending(e => hits(e))
                 .ToList();
             if (keywords.Count > 0 && examples.Count > 1 &&
-                examples.Any(e => KeywordHits(e, keywords) > 0))
-                examples = examples.Where(e => KeywordHits(e, keywords) > 0)
+                examples.Any(e => hits(e) > 0))
+                examples = examples.Where(e => hits(e) > 0)
                     .Take(2).ToList();
             // Forbidden checks are never dropped for the cap; other checks
             // yield first. This guarantees the ممنوعه rules survive slicing.
@@ -593,19 +946,19 @@ namespace OMNIX.Core.Tools
             var refLines = new List<string>();
             if (pack.References != null)
                 foreach (var kv in pack.References.OrderBy(k => k.Key, StringComparer.Ordinal))
-                    foreach (string raw in (kv.Value ?? "").Split('\n'))
-                    {
-                        string line = raw.Trim();
-                        if (line.Length >= 12 && KeywordHits(line, keywords) > 0)
+                    foreach (string line in ReferenceLines(kv.Value ?? ""))
+                        if (hits(line) > 0)
                             refLines.Add(line);
-                    }
             refLines = refLines
-                .OrderByDescending(l => KeywordHits(l, keywords))
+                .OrderByDescending(l => hits(l))
                 .Take(6).ToList();
 
             // Reserve header + checks + examples + footer; instructions get
             // whatever budget remains, domain-relevant lines first.
-            int reserved = header.Length + footer.Length + 60 +
+            // +200 reserves the custom-spec skeleton summary line and the
+            // section headings; without it the final tail-cut ate the
+            // footer (and part of the last example) on tight budgets.
+            int reserved = header.Length + footer.Length + 260 +
                            checks.Sum(c => c.Length + 3) +
                            examples.Sum(e => e.Length + 3);
             while (reserved > maxChars - 300 && examples.Count > 1)
@@ -620,16 +973,45 @@ namespace OMNIX.Core.Tools
                 reserved -= checks[checks.Count - 1].Length + 3;
                 checks.RemoveAt(checks.Count - 1);
             }
+            // Still over: non-forbidden checks yield, then the longest
+            // example is shortened (never dropped whole, never at the
+            // expense of a forbidden check or the footer).
+            while (reserved > maxChars && checks.Count > 1 &&
+                   !IsForbiddenCheck(checks[checks.Count - 1]))
+            {
+                reserved -= checks[checks.Count - 1].Length + 3;
+                checks.RemoveAt(checks.Count - 1);
+            }
+            while (reserved > maxChars && examples.Count > 0)
+            {
+                int longest = 0;
+                for (int i = 1; i < examples.Count; i++)
+                    if (examples[i].Length > examples[longest].Length) longest = i;
+                int excess = reserved - maxChars;
+                int keep = examples[longest].Length - excess - 1;
+                if (keep < 100) break;
+                reserved -= examples[longest].Length - keep;
+                examples[longest] =
+                    examples[longest].Substring(0, keep).TrimEnd() + "…";
+            }
             int instructionBudget = Math.Max(0, maxChars - reserved);
 
-            var lines = pack.Instructions
-                .Split('\n').Select(l => l.Trim())
-                .Where(l => l.Length > 0).ToList();
-            var kept = new bool[lines.Count];
+            // Prepared instruction lines cached per Instructions string
+            // (split/trim/normalize/join once per pack, not per render).
+            // Clone the array: the truncation branch below rewrites a
+            // line in place and must not corrupt the cached copy.
+            var preparedLines = PreparedInstructionLines(pack.Instructions ?? "");
+            var lines = (string[])preparedLines.Lines.Clone();
+            var kept = new bool[lines.Length];
+            var lineScores = new int[lines.Length];
+            for (int i = 0; i < lines.Length; i++)
+                lineScores[i] = LineScore(lines[i], i,
+                    KeywordHitsNormalized(preparedLines.Normalized[i],
+                        preparedLines.Joined[i], keywordForms));
             int used = 0;
             foreach (int i in lines
                          .Select((line, index) => index)
-                         .OrderByDescending(i => LineScore(lines[i], i, keywords))
+                         .OrderByDescending(i => lineScores[i])
                          .ThenBy(i => i))
             {
                 string line = lines[i];
@@ -638,7 +1020,7 @@ namespace OMNIX.Core.Tools
                     kept[i] = true;
                     used += line.Length + 1;
                 }
-                else if (LineScore(line, i, keywords) >= 6 &&
+                else if (lineScores[i] >= 6 &&
                          instructionBudget - used > 160 &&
                          line.IndexOf("\"entities\"", StringComparison.Ordinal) < 0)
                 {
@@ -652,7 +1034,7 @@ namespace OMNIX.Core.Tools
             sb.AppendLine(header);
             sb.AppendLine("Checklist:");
             bool skeletonDropped = false;
-            for (int i = 0; i < lines.Count; i++)
+            for (int i = 0; i < lines.Length; i++)
             {
                 if (kept[i]) sb.AppendLine(lines[i]);
                 else if (lines[i].IndexOf("\"entities\"", StringComparison.Ordinal) >= 0)
@@ -694,9 +1076,9 @@ namespace OMNIX.Core.Tools
                  check.IndexOf("NEVER", StringComparison.Ordinal) >= 0);
         }
 
-        private static int LineScore(string line, int index, List<string> keywords)
+        private static int LineScore(string line, int index, int keywordHits)
         {
-            int score = Math.Min(12, KeywordHits(line, keywords) * 4);
+            int score = Math.Min(12, keywordHits * 4);
             if (index < 2) score += 2;
             if (line.IndexOf("NEVER", StringComparison.Ordinal) >= 0 ||
                 line.IndexOf("ALWAYS", StringComparison.Ordinal) >= 0 ||
@@ -711,52 +1093,140 @@ namespace OMNIX.Core.Tools
             return score;
         }
 
-        private static int KeywordHits(string text, List<string> keywords)
+        private static int KeywordHits(string text,
+            List<KeyValuePair<string, string>> keywordForms)
         {
-            if (string.IsNullOrEmpty(text) || keywords.Count == 0) return 0;
+            if (string.IsNullOrEmpty(text) || keywordForms.Count == 0) return 0;
             string lowered = Agent.SkillSelector.NormalizeText(text);
-            string joined = lowered.Replace(" ", "");
-            return keywords.Count(k => lowered.Contains(k) ||
-                joined.Contains(k.Replace(" ", "")));
+            return KeywordHitsNormalized(lowered,
+                lowered.Replace(" ", ""), keywordForms);
+        }
+
+        private static int KeywordHitsNormalized(string lowered, string joined,
+            List<KeyValuePair<string, string>> keywordForms)
+        {
+            if (keywordForms.Count == 0) return 0;
+            int count = 0;
+            foreach (var form in keywordForms)
+                if (lowered.Contains(form.Key) || joined.Contains(form.Value))
+                    count++;
+            return count;
+        }
+
+        // Weak-key caches: entries die with the pack text that keyed
+        // them, so user-pack reloads cannot leak or serve stale lines
+        // (new text is a new key).
+        private sealed class PreparedLines
+        {
+            public string[] Lines;
+            public string[] Normalized;
+            public string[] Joined;
+        }
+
+        private static readonly ConditionalWeakTable<string, PreparedLines>
+            InstructionLineCache =
+                new ConditionalWeakTable<string, PreparedLines>();
+        private static readonly ConditionalWeakTable<string, string[]>
+            ReferenceLineCache =
+                new ConditionalWeakTable<string, string[]>();
+
+        private static PreparedLines PreparedInstructionLines(string instructions)
+        {
+            return InstructionLineCache.GetValue(instructions, text =>
+            {
+                var lines = text.Split('\n').Select(l => l.Trim())
+                    .Where(l => l.Length > 0).ToArray();
+                var prepared = new PreparedLines
+                {
+                    Lines = lines,
+                    Normalized = new string[lines.Length],
+                    Joined = new string[lines.Length]
+                };
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    prepared.Normalized[i] =
+                        Agent.SkillSelector.NormalizeText(lines[i]);
+                    prepared.Joined[i] =
+                        prepared.Normalized[i].Replace(" ", "");
+                }
+                return prepared;
+            });
+        }
+
+        private static string[] ReferenceLines(string referenceText)
+        {
+            return ReferenceLineCache.GetValue(referenceText, text =>
+                text.Split('\n').Select(l => l.Trim())
+                    .Where(l => l.Length >= 12).ToArray());
+        }
+
+        private static readonly string[][] SupplementaryKeywords =
+        {
+            new[] { "gold_shop", "اجرت", "عیار", "مثقال", "گرام" },
+            new[] { "grocery", "کیلو", "سیر", "کارتن" },
+            new[] { "clinic", "مریض", "patient" },
+            new[] { "gov_payroll", "قابل", "تادیه" },
+            new[] { "shop", "فروش", "قرض", "مشتری", "انبار" },
+            new[] { "school", "متعلم", "صنف" },
+        };
+        private static readonly string[][] NonDatabaseDomains =
+        {
+            new[] { "نامه", "رسمی", "عریضه", "letter", "امضا", "مهر" },
+            new[] { "صورت", "جلسه", "minutes", "فیصله" },
+            new[] { "آموزش", "درس", "تدریس", "training", "lesson" },
+        };
+
+        // Alias words come from the finite AfghanIntent lexicon, so
+        // their normalized tokens cache safely (bounded, cleared if a
+        // future caller feeds it arbitrary words).
+        private static readonly Dictionary<string, string[]> AliasTokenCache =
+            new Dictionary<string, string[]>(StringComparer.Ordinal);
+        private static readonly object AliasTokenGate = new object();
+
+        private static string[] AliasTokens(string word)
+        {
+            lock (AliasTokenGate)
+            {
+                string[] tokens;
+                if (AliasTokenCache.TryGetValue(word, out tokens)) return tokens;
+                if (AliasTokenCache.Count >= 512) AliasTokenCache.Clear();
+                tokens = Agent.SkillSelector.NormalizeText(word)
+                    .Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                AliasTokenCache[word] = tokens;
+                return tokens;
+            }
         }
 
         private static List<string> DomainKeywords(string query)
         {
             var keywords = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
             string q = Agent.SkillSelector.NormalizeText((query ?? "").Trim());
             if (q.Length == 0) return keywords;
             foreach (string token in q.Split(new[] { ' ', ',', '،', '/', '-' },
                          StringSplitOptions.RemoveEmptyEntries))
-                if (token.Length >= 2 && !keywords.Contains(token)) keywords.Add(token);
+                if (token.Length >= 2 && seen.Add(token)) keywords.Add(token);
 
             // Expand a domain term to its lexicon so the slice keeps the
-            // lines that govern that domain. One row per domain: match
-            // terms first, then the extra lexicon words they pull in.
-            string[][] domains =
-            {
-                new[] { "تانگ", "تیل", "fuel", "petrol", "diesel",
-                        "پترول", "دیزل", "گاز" },
-                new[] { "طلا", "gold", "زرگری", "اجرت", "عیار", "مثقال", "گرام" },
-                new[] { "خوراکه", "grocery", "khoraka", "کیلو", "سیر", "کارتن" },
-                new[] { "دواخانه", "pharmacy", "دوا" },
-                new[] { "موبایل", "mobile" },
-                new[] { "رستورانت", "restaurant", "هوتل" },
-                new[] { "مکتب", "school" },
-                new[] { "کلینیک", "clinic", "مریض", "patient" },
-                new[] { "دولتی", "معاش", "بست", "قدم", "شعبه", "ریاست",
-                        "وزارت", "حاضری", "gov", "payroll", "قابل تادیه" },
-                new[] { "وارده", "صادره", "مکتوب", "دوسیه", "correspondence" },
-                new[] { "تحویلخانه", "گدام", "warehouse", "موجودی" },
-                new[] { "دکان", "shop", "فروش", "قرض", "مشتری", "انبار" },
-                new[] { "مکتب", "school", "متعلم", "صنف" },
-                new[] { "نامه", "رسمی", "عریضه", "letter", "امضا", "مهر" },
-                new[] { "صورت", "جلسه", "minutes", "فیصله" },
-                new[] { "آموزش", "درس", "تدریس", "training", "lesson" },
-            };
-            foreach (string[] domain in domains)
+            // lines that govern that domain. Domain aliases are
+            // single-sourced in AfghanIntent; only supplementary
+            // non-alias words (units, اجرت/عیار, …) live here. One
+            // Detect serves both the expansion and the template below.
+            var detected = Agent.Database.AfghanIntent.Detect(query);
+            foreach (string word in
+                     Agent.Database.AfghanIntent.KeywordsForDetected(detected))
+                foreach (string token in AliasTokens(word))
+                    if (token.Length >= 2 && seen.Add(token))
+                        keywords.Add(token);
+            foreach (string[] row in SupplementaryKeywords)
+                if (detected.Template == row[0])
+                    for (int i = 1; i < row.Length; i++)
+                        if (seen.Add(row[i])) keywords.Add(row[i]);
+            // Non-database domains have no AfghanIntent template.
+            foreach (string[] domain in NonDatabaseDomains)
                 if (domain.Any(k => q.Contains(k)))
                     foreach (string word in domain)
-                        if (!keywords.Contains(word)) keywords.Add(word);
+                        if (seen.Add(word)) keywords.Add(word);
             return keywords;
         }
 

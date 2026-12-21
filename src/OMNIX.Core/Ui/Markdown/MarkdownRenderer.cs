@@ -42,16 +42,28 @@ namespace OMNIX.Core.Ui.Markdown
         /// </summary>
         public static FlowDirection DetectFlowDirection(string text)
         {
-            if (string.IsNullOrEmpty(text)) return FlowDirection.LeftToRight;
-            int rtl = 0, ltr = 0;
-            int limit = Math.Min(text.Length, 400);
-            for (int i = 0; i < limit; i++)
-            {
-                char c = text[i];
-                if (c >= '\u0600' && c <= '\u06FF') rtl++;
-                else if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) ltr++;
-            }
-            return rtl > ltr ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+            // Pure detector: strong letters only, code/URLs excluded, so a
+            // Persian answer opening with English code stays RTL and a
+            // digits/punctuation-only text follows the UI language.
+            bool fallbackRtl = Localization.Strings.IsPersian(
+                Localization.Strings.CurrentLanguage);
+            return DetectFlowDirection(text, fallbackRtl);
+        }
+
+        public static FlowDirection DetectFlowDirection(string text, bool fallbackRtl)
+        {
+            return Localization.TextDirection.IsRtl(text, fallbackRtl)
+                ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+        }
+
+        // Each block follows its OWN text: a Persian answer containing an
+        // English paragraph (or vice versa) must not render that block
+        // half-RTL under the document's majority direction. Blocks with
+        // no strong letters inherit the document direction.
+        private static FlowDirection BlockDirection(FlowDocument doc, string text)
+        {
+            return DetectFlowDirection(text,
+                doc.FlowDirection == FlowDirection.RightToLeft);
         }
 
         public static void Render(FlowDocument doc, string markdown)
@@ -117,7 +129,7 @@ namespace OMNIX.Core.Ui.Markdown
                         rows.Add(SplitRow(lines[i]));
                         i++;
                     }
-                    doc.Blocks.Add(BuildTable(header, rows));
+                    doc.Blocks.Add(BuildTable(doc, header, rows));
                     continue;
                 }
 
@@ -134,6 +146,7 @@ namespace OMNIX.Core.Ui.Markdown
                     else
                     {
                         var p = new Paragraph();
+                        p.FlowDirection = BlockDirection(doc, trimmed.Substring(level));
                         p.FontSize = level <= 1 ? 15.5 : (level == 2 ? 14.5 : 13.5);
                         p.FontWeight = FontWeights.Bold;
                         p.LineHeight = p.FontSize * 1.3;
@@ -145,7 +158,7 @@ namespace OMNIX.Core.Ui.Markdown
                     }
                 }
 
-                if (trimmed.StartsWith("---") || trimmed.StartsWith("***"))
+                if (IsHorizontalRule(trimmed))
                 {
                     var hr = new Paragraph(new Run(new string('─', 34)))
                     {
@@ -159,17 +172,34 @@ namespace OMNIX.Core.Ui.Markdown
 
                 if (trimmed.StartsWith("> "))
                 {
+                    // Consecutive quote lines are one quote block.
+                    var quoteLines = new List<string> { trimmed.Substring(2) };
+                    i++;
+                    while (i < lines.Length && lines[i].TrimStart().StartsWith("> "))
+                    {
+                        quoteLines.Add(lines[i].TrimStart().Substring(2));
+                        i++;
+                    }
+                    string quote = string.Join(" ", quoteLines);
+                    bool rtl = BlockDirection(doc, quote) == FlowDirection.RightToLeft;
                     var p = new Paragraph
                     {
-                        Margin = new Thickness(10, 2, 0, 2),
-                        Padding = new Thickness(6, 2, 0, 2),
+                        // Bar + indent on the reading-start side: left in
+                        // English, right in Persian (margins are physical
+                        // in WPF and do not mirror with FlowDirection).
+                        Margin = rtl ? new Thickness(0, 2, 10, 2)
+                                     : new Thickness(10, 2, 0, 2),
+                        Padding = rtl ? new Thickness(0, 2, 6, 2)
+                                      : new Thickness(6, 2, 0, 2),
                         LineHeight = BodyLineHeight,
                         BorderBrush = TryFindBrush("B.Accent"),
-                        BorderThickness = new Thickness(2, 0, 0, 0)
+                        BorderThickness = rtl ? new Thickness(0, 0, 2, 0)
+                                              : new Thickness(2, 0, 0, 0),
+                        FlowDirection = rtl ? FlowDirection.RightToLeft
+                                            : FlowDirection.LeftToRight
                     };
-                    AddInlineRuns(p, trimmed.Substring(2));
+                    AddInlineRuns(p, quote);
                     doc.Blocks.Add(p);
-                    i++;
                     continue;
                 }
 
@@ -178,10 +208,14 @@ namespace OMNIX.Core.Ui.Markdown
                 {
                     int indent = Math.Min(3, (line.Length - trimmed.Length) / 2);
                     string item = trimmed.Substring(2);
+                    bool rtl = BlockDirection(doc, item) == FlowDirection.RightToLeft;
                     var p = new Paragraph
                     {
-                        Margin = new Thickness(12 + indent * 14, 1, 0, 1),
-                        LineHeight = BodyLineHeight
+                        Margin = rtl ? new Thickness(0, 1, 12 + indent * 14, 1)
+                                     : new Thickness(12 + indent * 14, 1, 0, 1),
+                        LineHeight = BodyLineHeight,
+                        FlowDirection = rtl ? FlowDirection.RightToLeft
+                                            : FlowDirection.LeftToRight
                     };
                     string marker = "•  ";
                     if (item.StartsWith("[ ] ")) { marker = "☐  "; item = item.Substring(4); }
@@ -193,18 +227,22 @@ namespace OMNIX.Core.Ui.Markdown
                     continue;
                 }
 
-                if ((trimmed.Length > 2 && char.IsDigit(trimmed[0]) && trimmed[1] == '.') ||
-                    (trimmed.Length > 3 && char.IsDigit(trimmed[0]) && char.IsDigit(trimmed[1]) && trimmed[2] == '.'))
+                var numbered = NumberedItem.Match(trimmed);
+                if (numbered.Success)
                 {
                     int indent = Math.Min(3, (line.Length - trimmed.Length) / 2);
-                    int dot = trimmed.IndexOf('.');
+                    string item = trimmed.Substring(numbered.Length);
+                    bool rtl = BlockDirection(doc, item) == FlowDirection.RightToLeft;
                     var p = new Paragraph
                     {
-                        Margin = new Thickness(12 + indent * 14, 1, 0, 1),
-                        LineHeight = BodyLineHeight
+                        Margin = rtl ? new Thickness(0, 1, 12 + indent * 14, 1)
+                                     : new Thickness(12 + indent * 14, 1, 0, 1),
+                        LineHeight = BodyLineHeight,
+                        FlowDirection = rtl ? FlowDirection.RightToLeft
+                                            : FlowDirection.LeftToRight
                     };
-                    p.Inlines.Add(new Run(trimmed.Substring(0, dot + 1) + "  ") { Foreground = TryFindBrush("B.Accent") });
-                    AddInlineRuns(p, trimmed.Substring(dot + 1).TrimStart());
+                    p.Inlines.Add(new Run(numbered.Value.Trim() + "  ") { Foreground = TryFindBrush("B.Accent") });
+                    AddInlineRuns(p, item);
                     doc.Blocks.Add(p);
                     i++;
                     continue;
@@ -234,19 +272,44 @@ namespace OMNIX.Core.Ui.Markdown
                     paraLines.Add(nx);
                     i++;
                 }
-                var bodyPara = new Paragraph { Margin = new Thickness(0, 2, 0, 2), LineHeight = BodyLineHeight };
-                AddInlineRuns(bodyPara, string.Join(" ", paraLines));
+                string paraText = string.Join(" ", paraLines);
+                var bodyPara = new Paragraph
+                {
+                    Margin = new Thickness(0, 2, 0, 2),
+                    LineHeight = BodyLineHeight,
+                    FlowDirection = BlockDirection(doc, paraText)
+                };
+                AddInlineRuns(bodyPara, paraText);
                 doc.Blocks.Add(bodyPara);
             }
+        }
+
+        private static bool IsHorizontalRule(string trimmed)
+        {
+            // Only a line of 3+ identical rule characters: "***bold***"
+            // or "--- text" is content, not a horizontal rule.
+            string t = trimmed.Trim();
+            if (t.Length < 3) return false;
+            char c = t[0];
+            if (c != '-' && c != '*' && c != '_') return false;
+            foreach (char ch in t)
+                if (ch != c && ch != ' ') return false;
+            return true;
         }
 
         private static bool IsBlockStart(string line)
         {
             string t = line.TrimStart();
             return t.StartsWith("#") || t.StartsWith("```") || t.StartsWith("> ") ||
-                   t.StartsWith("- ") || t.StartsWith("* ") || t.StartsWith("|") ||
-                   t.StartsWith("---");
+                   t.StartsWith("- ") || t.StartsWith("* ") || t.StartsWith("• ") ||
+                   t.StartsWith("|") || IsHorizontalRule(t) ||
+                   NumberedItem.IsMatch(t);
         }
+
+        // "1. ", "12) ", "۱. ", "۱۲) " — Latin and Persian digits.
+        private static readonly Regex NumberedItem = new Regex(
+            @"^([0-9]{1,3}|[\u06F0-\u06F9]{1,3})[.)]\s+",
+            RegexOptions.Compiled);
 
         private static string[] SplitRow(string row)
         {
@@ -256,9 +319,15 @@ namespace OMNIX.Core.Ui.Markdown
             return t.Split('|');
         }
 
-        private static Table BuildTable(string[] header, List<string[]> rows)
+        private static Table BuildTable(FlowDocument doc, string[] header, List<string[]> rows)
         {
-            var table = new Table { CellSpacing = 0, Margin = new Thickness(0, 4, 0, 6) };
+            var table = new Table
+            {
+                CellSpacing = 0,
+                Margin = new Thickness(0, 4, 0, 6),
+                // Column order follows the table's own language.
+                FlowDirection = BlockDirection(doc, string.Join(" ", header))
+            };
             // Cap columns like rows: one hostile/model line with thousands
             // of pipes must not build thousands of table columns in Office.
             int cols = Math.Min(header.Length, 32);
@@ -267,7 +336,8 @@ namespace OMNIX.Core.Ui.Markdown
             var headerRow = new TableRow { Background = TryFindBrush("B.Surface") };
             foreach (string h in header.Take(cols))
             {
-                var hp = new Paragraph { Margin = new Thickness(0), LineHeight = 15, FontWeight = FontWeights.Bold, FontSize = 11.5 };
+                var hp = new Paragraph { Margin = new Thickness(0), LineHeight = 15, FontWeight = FontWeights.Bold, FontSize = 11.5,
+                    FlowDirection = BlockDirection(doc, h) };
                 AddInlineRuns(hp, h.Trim());
                 var cell = new TableCell(hp) { Padding = new Thickness(4, 3, 4, 3) };
                 headerRow.Cells.Add(cell);
@@ -283,7 +353,8 @@ namespace OMNIX.Core.Ui.Markdown
                 for (int c = 0; c < cols; c++)
                 {
                     string val = c < row.Length ? row[c].Trim() : "";
-                    var cp = new Paragraph { Margin = new Thickness(0), LineHeight = 15, FontSize = 11.5 };
+                    var cp = new Paragraph { Margin = new Thickness(0), LineHeight = 15, FontSize = 11.5,
+                        FlowDirection = BlockDirection(doc, val) };
                     AddInlineRuns(cp, val);
                     var cell = new TableCell(cp)
                     {
@@ -298,7 +369,10 @@ namespace OMNIX.Core.Ui.Markdown
             if (rows.Count > 40)
             {
                 var noteRow = new TableRow();
-                var noteCell = new TableCell(new Paragraph(new Run(string.Format(Localization.Strings.T("S.Chat.MoreRows"), rows.Count - 40)) { FontStyle = FontStyles.Italic, FontSize = 10 }))
+                var noteCell = new TableCell(new Paragraph(new Run(Localization.BidiText.LocalizeDigits(
+                    string.Format(Localization.Strings.T("S.Chat.MoreRows"), rows.Count - 40),
+                    Localization.Strings.IsPersian(Localization.Strings.CurrentLanguage)))
+                    { FontStyle = FontStyles.Italic, FontSize = 10 }))
                 { Padding = new Thickness(4), ColumnSpan = cols };
                 noteRow.Cells.Add(noteCell);
                 bodyGroup.Rows.Add(noteRow);
@@ -541,11 +615,16 @@ namespace OMNIX.Core.Ui.Markdown
                 return;
             }
 
-            string commentToken = (lang == "py") ? "#" : "//";
+            // "python" is the common fence tag; only "py" was recognised,
+            // so Python # comments rendered as code. The comment token
+            // inside a string literal ("https://...") is not a comment.
+            string langNorm = (lang ?? "").ToLowerInvariant();
+            string commentToken = (langNorm == "py" || langNorm == "python")
+                ? "#" : "//";
             foreach (string rawLine in code.Split('\n'))
             {
                 string line = rawLine.TrimEnd('\r');
-                int commentIdx = line.IndexOf(commentToken, StringComparison.Ordinal);
+                int commentIdx = IndexOfComment(line, commentToken);
                 string codePart = commentIdx >= 0 ? line.Substring(0, commentIdx) : line;
                 AppendKeywords(p, codePart, keywords);
                 if (commentIdx >= 0)
@@ -556,10 +635,42 @@ namespace OMNIX.Core.Ui.Markdown
 
         private static FontFamily Mono() { return new FontFamily("Consolas, Courier New"); }
 
+        // First comment token outside any '...'/"..." literal, or -1.
+        private static int IndexOfComment(string line, string token)
+        {
+            char quote = '\0';
+            for (int i = 0; i < line.Length; i++)
+            {
+                char c = line[i];
+                if (quote != '\0')
+                {
+                    if (c == '\\') i++;
+                    else if (c == quote) quote = '\0';
+                    continue;
+                }
+                if (c == '"' || c == '\'') { quote = c; continue; }
+                if (i + token.Length <= line.Length
+                    && string.CompareOrdinal(line, i, token, 0, token.Length) == 0)
+                    return i;
+            }
+            return -1;
+        }
+
+        private static readonly Regex StringOrNumber = new Regex(
+            "\"(?:\\\\.|[^\"\\\\])*\"|'[^'\\n]*'|(?<![\\w.])\\d+(?:\\.\\d+)?(?![\\w])",
+            RegexOptions.Compiled);
+
         private static void AppendKeywords(Paragraph p, string line, string[] keywords)
         {
             int pos = 0;
             var tokens = new List<KeyValuePair<int, int>>();
+            var brushes = new Dictionary<int, string>();
+            foreach (Match m in StringOrNumber.Matches(line))
+            {
+                tokens.Add(new KeyValuePair<int, int>(m.Index, m.Length));
+                brushes[m.Index] = (m.Value[0] == '"' || m.Value[0] == '\'')
+                    ? "B.CodeString" : "B.CodeNumber";
+            }
             foreach (string kw in keywords)
             {
                 int start = 0;
@@ -584,9 +695,12 @@ namespace OMNIX.Core.Ui.Markdown
             foreach (var t in accepted)
             {
                 if (t.Key > pos) AppendPlain(p, line.Substring(pos, t.Key - pos));
+                string brushKey;
+                if (!brushes.TryGetValue(t.Key, out brushKey))
+                    brushKey = "B.CodeKeyword";
                 p.Inlines.Add(new Run(line.Substring(t.Key, t.Value))
                 {
-                    Foreground = MarkdownRenderer.TryFindBrush("B.CodeKeyword"),
+                    Foreground = MarkdownRenderer.TryFindBrush(brushKey),
                     FontFamily = Mono()
                 });
                 pos = t.Key + t.Value;

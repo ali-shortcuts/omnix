@@ -19,9 +19,11 @@ namespace OMNIX.Core.Logging
         private static readonly Regex[] Patterns =
         {
             // Quoted secret assignments first, so a password containing
-            // spaces is redacted whole, not just its first word.
-            new Regex(@"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|token)\b(\s*""?\s*[:=]\s*"")[^""]*("")", RegexOptions.Compiled),
-            new Regex(@"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|token)\b(\s*'?\s*[:=]\s*')[^']*(')", RegexOptions.Compiled),
+            // spaces is redacted whole, not just its first word. The
+            // suffix group covers secret_key=, token_value=, session_id=
+            // and aws_secret_access_key= shapes a bare \b missed.
+            new Regex(@"(?i)(?<![A-Za-z0-9])((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|session[_-]?id|private[_-]?key|secret[_-]?key|access[_-]?key|password|passwd|secret|token)(?:[_-][A-Za-z0-9]+)*)\b(\s*""?\s*[:=]\s*"")[^""]*("")", RegexOptions.Compiled),
+            new Regex(@"(?i)(?<![A-Za-z0-9])((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|session[_-]?id|private[_-]?key|secret[_-]?key|access[_-]?key|password|passwd|secret|token)(?:[_-][A-Za-z0-9]+)*)\b(\s*'?\s*[:=]\s*')[^']*(')", RegexOptions.Compiled),
             // Authorization: Bearer <redacted> / Bearer <redacted> (base64 chars incl. +/=)
             new Regex(@"(?i)(authorization\s*[:=]\s*)?(bearer\s+)[A-Za-z0-9\-_\.\+/=~]{8,}", RegexOptions.Compiled),
             // JWTs (three base64url segments) and well-known key shapes:
@@ -31,11 +33,15 @@ namespace OMNIX.Core.Logging
             new Regex(@"\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b", RegexOptions.Compiled),
             new Regex(@"\bgithub_pat_[A-Za-z0-9_]{20,}\b", RegexOptions.Compiled),
             new Regex(@"\bxox[baprs]-[A-Za-z0-9\-]{10,}\b", RegexOptions.Compiled),
-            new Regex(@"\b(sk|gsk|xai|hf|nvapi|AIza)[-_]?[A-Za-z0-9\-_]{10,}\b", RegexOptions.Compiled),
+            new Regex(@"\b(sk|gsk|xai|hf|nvapi|csk|AIza)[-_]?[A-Za-z0-9\-_]{10,}\b", RegexOptions.Compiled),
             // key=value / "api_key": "value" / password / secret / token assignments
-            new Regex(@"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|token)\b(\s*""?\s*[:=]\s*""?)[^\s"",}]{4,}", RegexOptions.Compiled),
+            new Regex(@"(?i)(?<![A-Za-z0-9])((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|session[_-]?id|private[_-]?key|secret[_-]?key|access[_-]?key|password|passwd|secret|token)(?:[_-][A-Za-z0-9]+)*)\b(\s*""?\s*[:=]\s*""?)[^\s"",}]{4,}", RegexOptions.Compiled),
             // x-api-key / x-goog-api-key headers
             new Regex(@"(?i)(x-(api|goog-api)-key\s*[:=]\s*)[^\s"",}]{4,}", RegexOptions.Compiled),
+            // Cookie / Set-Cookie headers (session credentials)
+            new Regex(@"(?i)((?:set-)?cookie\s*[:=]\s*)[^\r\n]+", RegexOptions.Compiled),
+            // Google AI Studio keys: legacy AIza... and current AQ.... form
+            new Regex(@"\bAQ\.[A-Za-z0-9\-_]{10,}", RegexOptions.Compiled),
             // Authorization with any scheme (ApiKey/Basic/Token ...), not only Bearer
             new Regex(@"(?i)(authorization\s*[:=]\s*)(?!<redacted>)[^\s"",}]+(\s+[^\s"",}]+)?", RegexOptions.Compiled),
             // URL userinfo: https://user:password@host -> https://<redacted>@host
@@ -50,6 +56,22 @@ namespace OMNIX.Core.Logging
             new Regex(@"(?i)(/(home|Users)/)[^/\s""]+", RegexOptions.Compiled),
             // URL query strings (may carry keys): keep scheme+host+path only
             new Regex(@"(https?://[^\s""'?]+)\?[^\s""']+", RegexOptions.Compiled),
+            // URL fragments carry OAuth-style tokens (#access_token=...):
+            // same treatment as query strings in local logs.
+            new Regex(@"(https?://[^\s""'#]+)#[^\s""']+", RegexOptions.Compiled),
+            // Email addresses (provider errors often echo the account email)
+            new Regex(@"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b", RegexOptions.Compiled),
+            // Compound secret names the \b-anchored patterns above miss:
+            // client_secret, clientSecret, authToken, privateKey, pwd=,
+            // connection-string segments (User Id=..;Password=.. is
+            // covered, Pwd=.. was not).
+            new Regex(@"(?i)\b(client[_-]?secret|auth[_-]?token|private[_-]?key|session[_-]?key|signing[_-]?key|encryption[_-]?key|pwd)\b(\s*""?\s*[:=]\s*""?)[^\s"",;}]{4,}", RegexOptions.Compiled),
+            new Regex(@"(?i)\b(clientSecret|authToken|privateKey|sessionKey|signingKey|encryptionKey|secretKey|accessKey|sessionId|csrfToken)(\s*""?\s*[:=]\s*""?)[^\s"",;}]{4,}", RegexOptions.Compiled),
+            // PEM private-key blocks: header through footer, whole block.
+            new Regex(@"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----", RegexOptions.Compiled),
+            // Dotted id.secret keys (Z.ai shape: 32 hex + "." + secret):
+            // each half alone is under the opaque-token floor below.
+            new Regex(@"\b[0-9a-fA-F]{32}\.[A-Za-z0-9\-_]{8,}\b", RegexOptions.Compiled),
             // Long opaque tokens (40+ chars of base64/hex-ish) not part of words
             new Regex(@"\b[A-Za-z0-9+/=_-]{40,}\b", RegexOptions.Compiled),
         };
@@ -68,12 +90,20 @@ namespace OMNIX.Core.Logging
             "$1$2<redacted>",
             "$1<redacted>",
             "$1<redacted>",
+            "<redacted-key>",
+            "$1<redacted>",
             "$1<redacted>@",
             "key$1<redacted>",
             "$1<user>",
             "\\\\<redacted>",
             "$1<user>",
             "$1?<redacted>",
+            "$1#<redacted>",
+            "<redacted-email>",
+            "$1$2<redacted>",
+            "$1$2<redacted>",
+            "<redacted-private-key>",
+            "<redacted-key>",
             "<redacted-token>",
         };
 
@@ -109,14 +139,29 @@ namespace OMNIX.Core.Logging
         private static readonly Regex MailtoPattern = new Regex(
             @"(?i)\bmailto:[^\s""'<>\)\]]+", RegexOptions.Compiled);
 
+        private static readonly Regex EmailPattern = new Regex(
+            @"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b", RegexOptions.Compiled);
+        // Any Windows drive path (not only C:\\Users\\…): document and
+        // project folder names are private data in an exported report.
+        private static readonly Regex DrivePathPattern = new Regex(
+            @"\b[A-Za-z]:[\\/][^\s""'<>]*", RegexOptions.Compiled);
+        private static readonly Regex BareIpv4Pattern = new Regex(
+            @"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b", RegexOptions.Compiled);
+
         public static string RedactForExport(string text)
         {
             if (string.IsNullOrEmpty(text)) return text ?? "";
+            // URLs first (whole), then the bare forms that appear outside
+            // URLs; email-first would eat user:pass@host and leave the
+            // path/port behind.
             string result = EscapedUrlPattern.Replace(text, "$1://<redacted>");
             result = UrlPattern.Replace(result, "$1://<redacted>");
             result = ProtocolRelativeUrlPattern.Replace(result, "//<redacted>");
             result = BareHostPattern.Replace(result, "www.<redacted>");
             result = MailtoPattern.Replace(result, "mailto:<redacted>");
+            result = EmailPattern.Replace(result, "<redacted-email>");
+            result = DrivePathPattern.Replace(result, "<redacted-path>");
+            result = BareIpv4Pattern.Replace(result, "<redacted-ip>");
             return Redact(result);
         }
 
@@ -134,15 +179,20 @@ namespace OMNIX.Core.Logging
                 ["operation"] = Clean(operation, 80),
                 ["errorType"] = Clean(errorType, 120),
                 ["hresult"] = hresult,
-                ["message"] = Truncate(RedactForExport(message), 500),
-                ["stack"] = Truncate(RedactForExport(stack), 3000)
+                ["message"] = Clean(message, 500),
+                ["stack"] = Clean(stack, 3000)
             };
             return obj.ToString(Newtonsoft.Json.Formatting.None);
         }
 
         private static string Clean(string value, int max)
         {
-            return Truncate(RedactForExport((value ?? "").Trim()), max);
+            // Bound before redaction (see BugMonitor.CleanText): never run
+            // the regex passes over megabytes to keep a few hundred chars.
+            string raw = (value ?? "").Trim();
+            int bound = max + 4096;
+            if (raw.Length > bound) raw = raw.Substring(0, bound);
+            return Truncate(RedactForExport(raw), max);
         }
 
         private static string Truncate(string value, int max)

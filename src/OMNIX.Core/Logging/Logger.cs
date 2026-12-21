@@ -15,6 +15,10 @@ namespace OMNIX.Core.Logging
     public static class Logger
     {
         private static readonly object Gate = new object();
+        // Cap before redaction: a multi-megabyte provider body/stack in
+        // one log call must not run 25 regex passes over all of it on
+        // the Office UI thread. Rotation caps file size, not line cost.
+        internal const int MaxLogLineChars = 20000;
         private static string _baseDir;
 
         /// <summary>Set once by the host add-in (Excel/Word/PowerPoint + Office version)
@@ -45,7 +49,8 @@ namespace OMNIX.Core.Logging
             // Flight recorder: static-ctor, VSTO startup, ribbon, pane and
             // shutdown milestones land in omnix-bugs.json even when the
             // add-in later fails to load far enough to show the pane.
-            BugMonitor.RecordLifecycle("startup", message, HostName, OfficeVersion);
+            try { BugMonitor.RecordLifecycle("startup", message, HostName, OfficeVersion); }
+            catch { /* logging must never crash the add-in */ }
         }
         public static void Ui(string message) { Write("ui-debug", message); }
         public static void Gateway(string message) { Write("gateway-debug", message); }
@@ -70,7 +75,8 @@ namespace OMNIX.Core.Logging
             catch { }
             // Canonical sendable bug file (valid JSON, categorized,
             // fingerprinted, with breadcrumbs + environment snapshot).
-            BugMonitor.RecordError(source, message, ex, HostName, OfficeVersion);
+            try { BugMonitor.RecordError(source, message, ex, HostName, OfficeVersion); }
+            catch { /* logging must never crash the add-in */ }
         }
 
         /// <summary>Last structured errors, newest first, for the Diagnostics
@@ -115,6 +121,14 @@ namespace OMNIX.Core.Logging
             return result;
         }
 
+        private static string Cap(string text)
+        {
+            if (text == null) return "";
+            return text.Length <= MaxLogLineChars
+                ? text
+                : text.Substring(0, MaxLogLineChars) + "...[truncated]";
+        }
+
         private static string SafeStreamName(string streamName)
         {
             var sb = new StringBuilder();
@@ -134,7 +148,7 @@ namespace OMNIX.Core.Logging
                 var line = new StringBuilder();
                 line.Append(DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss.fff")).Append("Z [")
                     .Append(Thread.CurrentThread.ManagedThreadId).Append("] ")
-                    .Append(LogRedactor.Redact(message)).Append(Environment.NewLine);
+                    .Append(LogRedactor.Redact(Cap(message))).Append(Environment.NewLine);
                 lock (Gate)
                     LogFileWriter.TryAppend(Path.Combine(LogsDir, SafeStreamName(streamName) + ".log"),
                         line.ToString());
@@ -151,7 +165,7 @@ namespace OMNIX.Core.Logging
             {
                 lock (Gate)
                     LogFileWriter.TryAppend(Path.Combine(LogsDir, SafeStreamName(streamName) + ".jsonl"),
-                        LogRedactor.Redact(json ?? "{}") + Environment.NewLine);
+                        LogRedactor.Redact(Cap(json ?? "{}")) + Environment.NewLine);
             }
             catch
             {

@@ -117,6 +117,12 @@ namespace OMNIX.Core.Tools
 
         public void ResetSkillGate() { _skillGate.Reset(); }
 
+        // The prefix rides inside the same 2,600-char slice budget.
+        private const string AutoLoadedPrefix =
+            "OMNIX AUTO-LOADED SKILL (already loaded for this request; " +
+            "follow it exactly and call load_skill again only if the " +
+            "domain or host changes):\n";
+
         /// <summary>
         /// Belt-and-braces auto-load for weak models: when the request text
         /// clearly matches a skill, the gateway calls this before the first
@@ -124,11 +130,29 @@ namespace OMNIX.Core.Tools
         /// the returned section into the system prompt. Returns "" when no
         /// skill matches. Never throws.
         /// </summary>
-        public string AutoLoadSkillForRequest(string hostName, string requestText, bool persian)
+        public string AutoLoadSkillForRequest(string hostName, string requestText, bool persian,
+            string pinnedSkillId = null)
         {
             try
             {
                 var host = Agent.SkillPackParser.ParseHost(hostName);
+                // User picker pin wins over auto-routing (exactly that pack);
+                // an invalid/other-host pin resolves to Auto, never throws.
+                var pinned = Agent.SkillPicker.Resolve(
+                    Agent.Skills.Packs, host, pinnedSkillId);
+                if (pinned != null)
+                {
+                    _skillGate.MarkLoaded(pinned.Id);
+                    RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,
+                        "auto_loaded_pinned", null, null,
+                        "skill=" + pinned.Id + "; version=" + pinned.DisplayVersion);
+                    string pinnedPrefix = "OMNIX USER-PINNED SKILL (the user picked this skill in the "
+                        + "picker; already loaded for this request; follow it exactly "
+                        + "and call load_skill again only if the domain or host changes):\n";
+                    return pinnedPrefix + SkillGate.RenderSlice(pinned,
+                        requestText, persian,
+                        SkillGate.MaxSliceChars - pinnedPrefix.Length);
+                }
                 var selected = Agent.SkillSelector.Select(
                     Agent.Skills.Packs, host, requestText);
                 var pack = SkillGate.Primary(selected, host);
@@ -142,20 +166,25 @@ namespace OMNIX.Core.Tools
                     RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,
                         "auto_loaded_composition", null, null,
                         "skill=composition; version=1");
-                    return "OMNIX AUTO-LOADED SKILL (already loaded for this request; " +
-                           "follow it exactly and call load_skill again only if the " +
-                           "domain or host changes):\n" +
-                           CompositionPrimitives.RenderSlice(requestText, persian);
+                    return AutoLoadedPrefix +
+                           CompositionPrimitives.RenderSlice(requestText,
+                               persian,
+                               SkillGate.MaxSliceChars - AutoLoadedPrefix.Length);
                 }
                 if (pack == null) return "";
-                _skillGate.MarkLoaded(pack.Id);
+                // Primary + second skill: e.g. afghan-business lexicon and
+                // the excel-database checklist both ride along, budgeted
+                // inside the same slice cap.
+                var ordered = SkillGate.OrderedForAutoLoad(selected, host);
+                foreach (var loaded in ordered) _skillGate.MarkLoaded(loaded.Id);
                 RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,
                     "auto_loaded", null, null,
-                    "skill=" + pack.Id + "; version=" + pack.Version);
-                return "OMNIX AUTO-LOADED SKILL (already loaded for this request; " +
-                       "follow it exactly and call load_skill again only if the " +
-                       "domain or host changes):\n" +
-                       SkillGate.RenderSlice(pack, requestText, persian);
+                    "skill=" + string.Join("+", ordered.Select(o => o.Id)) +
+                    "; version=" + pack.Version);
+                return AutoLoadedPrefix +
+                       SkillGate.RenderOrderedSlices(ordered, requestText,
+                           persian,
+                           SkillGate.MaxSliceChars - AutoLoadedPrefix.Length);
             }
             catch (Exception ex)
             {
@@ -206,17 +235,38 @@ namespace OMNIX.Core.Tools
                 var pack = packs.First(p => p.Id == requirement.PreferredId);
                 RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,
                     "auto_loaded_after_gate", null, null,
-                    "skill=" + pack.Id + "; version=" + pack.Version +
+                    "skill=" + pack.Id + "; version=" + pack.DisplayVersion +
                     "; tool=" + call.Name);
                 bool persian = Localization.Strings.IsPersian(
                     Settings.SettingsManager.Instance.Settings.UiLanguage);
+                // A novel-domain build auto-loads the composition digits,
+                // not only the pack checklist: the model was rejected for
+                // building without the skill, so hand it the exact digits
+                // it must compose from. The gate state already marked the
+                // preferred pack; mark both composition packs too.
+                string autoSlice;
+                if (host == Agent.SkillHost.Excel &&
+                    CompositionPrimitives.IsNovelDomain(
+                        Execution.OriginalRequest))
+                {
+                    _skillGate.MarkLoaded("excel-database");
+                    _skillGate.MarkLoaded("afghan-business");
+                    autoSlice = CompositionPrimitives.RenderSlice(
+                        Execution.OriginalRequest, persian,
+                        SkillGate.AutoLoadSliceBudget(requirement));
+                }
+                else
+                {
+                    autoSlice = SkillGate.RenderSlice(pack,
+                        Execution.OriginalRequest, persian,
+                        SkillGate.AutoLoadSliceBudget(requirement));
+                }
                 return new ToolResult
                 {
                     Success = false,
                     WriteNotStarted = true,
                     ContentForModel = SkillGate.AutoLoadText(requirement,
-                        SkillGate.RenderSlice(pack, Execution.OriginalRequest,
-                            persian, SkillGate.MaxSliceChars - 200))
+                        autoSlice)
                 };
             }
             catch (Exception ex)
@@ -241,11 +291,28 @@ namespace OMNIX.Core.Tools
             // composition slice (primitives + rules + novel examples) and
             // satisfies the gate for excel-database/afghan-business.
             string domainText = (query + " " + Execution.OriginalRequest).Trim();
+            string normalizedQuery = query.Trim().ToLowerInvariant()
+                .Replace('_', '-').Replace(' ', '-');
             bool explicitId = packs.Any(pk =>
-                string.Equals(pk.Id, query.Trim().ToLowerInvariant().Replace('_','-').Replace(' ','-'),
+                string.Equals(pk.Id, normalizedQuery,
                     StringComparison.OrdinalIgnoreCase));
-            if (!explicitId && host == Agent.SkillHost.Excel &&
-                CompositionPrimitives.IsNovelDomain(domainText))
+            // The gate rejection names afghan-business even for a novel
+            // domain, so an explicit builder id on a novel-domain request
+            // must return the composition digits — returning only the
+            // pack checklist satisfied the gate without the model ever
+            // seeing the primitives it has to compose from. An explicit
+            // "composition" domain asks for the digits directly.
+            bool explicitComposition = normalizedQuery == "composition" ||
+                normalizedQuery == "primitives" || normalizedQuery == "digits" ||
+                normalizedQuery == "compose" ||
+                normalizedQuery == "compositional" ||
+                normalizedQuery == "ترکیبی";
+            bool builderId = normalizedQuery == "afghan-business" ||
+                normalizedQuery == "excel-database";
+            if (host == Agent.SkillHost.Excel &&
+                (explicitComposition ||
+                 ((!explicitId || builderId) &&
+                  CompositionPrimitives.IsNovelDomain(domainText))))
             {
                 _skillGate.MarkLoaded("excel-database");
                 _skillGate.MarkLoaded("afghan-business");
@@ -266,17 +333,37 @@ namespace OMNIX.Core.Tools
                     SkillGate.CatalogText(packs, host) +
                     " — or a domain term such as تانگ تیل, طلا فروشی, خوراکه فروشی, fuel.");
             }
-            _skillGate.MarkLoaded(pack.Id);
-            RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,
-                "loaded", null, null,
-                "skill=" + pack.Id + "; version=" + pack.Version);
             bool persian = Localization.Strings.IsPersian(
                 Settings.SettingsManager.Instance.Settings.UiLanguage);
             // Always slice with the original request: id-only query
             // ("afghan-business") otherwise drops domain rules.
             string sliceQuery = (query + " " + Execution.OriginalRequest).Trim();
+            // Domain load (not an explicit id) also loads the second
+            // relevant pack; an explicit id loads exactly that pack.
+            var ordered = new List<Agent.SkillPack> { pack };
+            if (!explicitId)
+            {
+                var selected = Agent.SkillSelector.Select(
+                    packs, host, Execution.OriginalRequest);
+                var second = selected.FirstOrDefault(pk =>
+                    !string.Equals(pk.Id, pack.Id, StringComparison.OrdinalIgnoreCase));
+                if (second != null) ordered.Add(second);
+            }
+            foreach (var loaded in ordered) _skillGate.MarkLoaded(loaded.Id);
+            RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,
+                "loaded", null, null,
+                "skill=" + string.Join("+", ordered.Select(o => o.Id)) +
+                "; version=" + pack.Version);
             // No UiNote: skill loading is background/model-only, not UI clutter.
-            return ToolResult.Ok(SkillGate.RenderSlice(pack, sliceQuery, persian));
+            return ToolResult.Ok(RenderOrderedSlices(ordered, sliceQuery, persian));
+        }
+
+        // Single ordered-slice renderer lives in SkillGate (separator
+        // counts against the cap); this wrapper keeps call sites short.
+        private static string RenderOrderedSlices(
+            List<Agent.SkillPack> ordered, string query, bool persian)
+        {
+            return SkillGate.RenderOrderedSlices(ordered, query, persian);
         }
 
         /// <summary>Gateway calls this at request start; budgets are per request.</summary>
@@ -681,8 +768,11 @@ namespace OMNIX.Core.Tools
                         (access != null ? access.ReadOfficeAccess() : "accessInspection=not_supported; do not assume denied"));
                 }
                 case ToolNames.SearchConversation:
+                    // Saved turns can quote document/website text; fence
+                    // them like every other document-derived payload.
                     return ConversationSearch != null
-                        ? ToolResult.Ok(ConversationSearch(ToolArguments.Parse(call.ArgumentsJson).Get("query", "")))
+                        ? ToolResult.Ok(UntrustedData.Wrap("CONVERSATION SEARCH RESULT",
+                            ConversationSearch(ToolArguments.Parse(call.ArgumentsJson).Get("query", ""))))
                         : ToolResult.Fail("Conversation search is unavailable in this workspace.");
                 case ToolNames.SearchOfficeReference:
                 {
@@ -708,7 +798,18 @@ namespace OMNIX.Core.Tools
                     string data = call.Name == ToolNames.ReadDocumentMap
                         ? indexed.ReadDocumentMap(args.Integer("offset", 0, 0, 1000000))
                         : indexed.ReadDocumentSection(args);
-                    return ToolResult.Ok(UntrustedData.Wrap("BOUNDED DOCUMENT NAVIGATION RESULT", data));
+                    var readResult = ToolResult.Ok(
+                        UntrustedData.Wrap("BOUNDED DOCUMENT NAVIGATION RESULT", data));
+                    // Read-only source chip(s) for the exact section read, so
+                    // Ask-mode answers are traceable to sheet/range, paragraph
+                    // or slide. Derived from validated arguments only.
+                    if (call.Name == ToolNames.ReadDocumentSection)
+                    {
+                        var cites = ReadOnlyCitations.Derive(
+                            adapter.Host.ToString(), call.ArgumentsJson);
+                        if (cites.Count > 0) readResult.Citations = cites;
+                    }
+                    return readResult;
                 }
                 case ToolNames.ReadSelection:
                 {
@@ -756,6 +857,9 @@ namespace OMNIX.Core.Tools
 
         private static ToolResult VisionCaptureResult(string source, string toolName, byte[] png)
         {
+            string oversized = VisualLoop.OversizedCaptureMessage(
+                png == null ? 0 : png.Length);
+            if (oversized != null) return ToolResult.Fail(oversized);
             return new ToolResult
             {
                 Success = true,
@@ -891,17 +995,58 @@ namespace OMNIX.Core.Tools
                 RuntimeDiagnosticJournal.Event("write_apply_end", call.Name, "success",
                     RuntimeDiagnosticJournal.ElapsedMs(applyTimer), null, null);
             }
-            catch (OmnixException ex)
+            catch (OperationCanceledException)
             {
-                RuntimeDiagnosticJournal.Event("write_apply_end", call.Name, "omnix_error",
-                    RuntimeDiagnosticJournal.ElapsedMs(applyTimer), ex.Code, null);
+                // Stop/scope loss is a request boundary, never a
+                // partial-apply tool error.
                 throw;
             }
             catch (Exception ex)
             {
-                RuntimeDiagnosticJournal.ExceptionEvent("write_apply_end", call.Name, "exception",
-                    RuntimeDiagnosticJournal.ElapsedMs(applyTimer), ex);
-                throw;
+                // Partial-COM failure: the apply threw part-way, so some
+                // or all of the change may already be in the document.
+                // Journal it (guard-safe snapshot only — see
+                // JournalSnapshot.ForPartialFailure) and surface it to
+                // the pane before rethrowing, exactly like a partial
+                // database build. Before this, a half-applied
+                // insert_slide/paragraph.write left no journal trace
+                // and the model was told only "TOOL ERROR", inviting a
+                // duplicate replay.
+                if (visualFixKey != null)
+                {
+                    _visualRepairsUsed++;
+                    _visualFixesTried.Add(visualFixKey);
+                }
+                var omnix = ex as OmnixException;
+                if (omnix != null)
+                    RuntimeDiagnosticJournal.Event("write_apply_end", call.Name, "omnix_error",
+                        RuntimeDiagnosticJournal.ElapsedMs(applyTimer), omnix.Code, null);
+                else
+                    RuntimeDiagnosticJournal.ExceptionEvent("write_apply_end", call.Name, "exception",
+                        RuntimeDiagnosticJournal.ElapsedMs(applyTimer), ex);
+                string partialNote = "PARTIAL APPLY: " + call.Name +
+                    " failed during apply (" + ex.Message + "). Some or all of the change " +
+                    "may already be in the document and was recorded in the undo journal. " +
+                    "Inspect the exact target before retrying; do not replay an additive " +
+                    "write (slide/paragraph/table creation) or it will duplicate content.";
+                var partialEntry = JournalApplied(adapter, call.Name, applyArguments,
+                    preview, null, null, partialNote);
+                try
+                {
+                    ResultObserver?.Invoke(new ToolResult
+                    {
+                        Success = false,
+                        ContentForModel = partialNote,
+                        Citations = preview.Citations,
+                        JournalEntry = partialEntry
+                    });
+                }
+                catch { }
+                if (omnix != null)
+                    throw new OmnixException(omnix.Code,
+                        omnix.Message + " " + partialNote,
+                        omnix.TechnicalDetails, omnix.SuggestedFix);
+                throw new InvalidOperationException(partialNote, ex);
             }
             // Undo journal (P3), recorded before verification so Stop/scope loss cannot lose it: every applied write is journalled with its
             // before/after preview, exact target citations and the
@@ -970,6 +1115,10 @@ namespace OMNIX.Core.Tools
                     return SpecFailure("SPEC ERRORS (attempt " + _specRetryBudget.Used +
                         "/" + SpecRetryBudget.MaxAttempts + "):\n- " + mismatch);
                 }
+                // Learning consumption: pack defaults fill only parameters
+                // the model/user did not supply (validated in the advisor).
+                try { LearningService.OpenDefault().ApplyTemplateDefaults(args, template); }
+                catch { }
                 spec = DatabaseTemplates.Load(template, args, out errors);
             }
             else if (args["spec"] is JObject)
@@ -996,16 +1145,33 @@ namespace OMNIX.Core.Tools
                     if (fallback != null)
                     {
                         List<string> fallbackErrors;
+                        // Learned defaults apply to the fallback template
+                        // too, not only to a model-chosen template.
+                        try { LearningService.OpenDefault().ApplyTemplateDefaults(args, fallback); }
+                        catch { }
                         var fallbackSpec = DatabaseTemplates.Load(
                             fallback, args, out fallbackErrors);
+                        if (fallbackSpec != null) template = fallback;
                         if (fallbackSpec != null) spec = fallbackSpec;
                     }
                 }
                 if (spec == null)
-                return SpecFailure("SPEC ERRORS (attempt " + _specRetryBudget.Used + "/" +
-                    SpecRetryBudget.MaxAttempts + "; fix each one and call build_database again):\n- " +
-                    string.Join("\n- ", errors) +
-                    (_specRetryBudget.Exhausted ? "\n" + _specRetryBudget.ExhaustedText() : ""));
+                {
+                    // Learning consumption: a proven shape for the user's
+                    // own domain guides the retry (structure only).
+                    string learningHint = "";
+                    try
+                    {
+                        var advice = LearningService.OpenDefault()
+                            .AdviseForRequest(Execution.OriginalRequest);
+                        if (advice != null) learningHint = "\n" + advice.Text;
+                    }
+                    catch { }
+                    return SpecFailure("SPEC ERRORS (attempt " + _specRetryBudget.Used + "/" +
+                        SpecRetryBudget.MaxAttempts + "; fix each one and call build_database again):\n- " +
+                        string.Join("\n- ", errors) + learningHint +
+                        (_specRetryBudget.Exhausted ? "\n" + _specRetryBudget.ExhaustedText() : ""));
+                }
             }
 
             string suffix = (string)args["sheetSuffix"];
@@ -1039,7 +1205,7 @@ namespace OMNIX.Core.Tools
                 Before = spec.IsPersian
                     ? "شیت‌های موجود دست‌نخورده می‌مانند."
                     : "Existing worksheets remain unchanged.",
-                After = DatabaseCompiler.PreviewText(spec, plan),
+                After = DatabaseCompiler.PreviewText(spec, plan) + LearningPreviewNote(spec, template),
                 ArgumentsJson = call.ArgumentsJson,
                 Diff = BuildPreviewDiff.Build(spec, plan)
             };
@@ -1135,7 +1301,7 @@ namespace OMNIX.Core.Tools
             if (verifier != null && !Execution.Complete)
                 return PartialDatabase(adapter, spec, plan, completed, template,
                     "final self-verification did not pass: " + finalCheck);
-            RecordRecipe(spec, template, true, plan.Stages.Count);
+            RecordRecipe(spec, template, true, plan.Stages.Count, _specRetryBudget.Used);
             // Deterministic citations + formula explanations from the compiled
             // plan: the model quotes these exact locations, never invents them.
             var citations = DatabaseCitations.Build(spec, plan);
@@ -1155,6 +1321,22 @@ namespace OMNIX.Core.Tools
                     Sheets = plan.Sheets.ToList()
                 });
             return result;
+        }
+
+        // Learning consumption at preview time: proven-shape confidence or
+        // a repeated-failure warning, structure only, never blocking.
+        private static string LearningPreviewNote(DatabaseSpec spec, string template)
+        {
+            try
+            {
+                var advice = LearningService.OpenDefault().AdviseForSpec(spec, template);
+                if (advice == null) return "";
+                // Preview is user-facing: Persian spec gets Persian advice,
+                // never an English LEARNING line inside a fa preview.
+                return "\n" + (spec.IsPersian && advice.TextFa.Length > 0
+                    ? advice.TextFa : advice.Text);
+            }
+            catch { return ""; }
         }
 
         private static string TruncateSheet(string name)
@@ -1186,7 +1368,7 @@ namespace OMNIX.Core.Tools
 
         // Local learning: anonymized structure + outcome only, off the UI thread,
         // best-effort. Never document values; see docs/LEARNING.md.
-        private static void RecordRecipe(DatabaseSpec spec, string template, bool verified, int stages)
+        private static void RecordRecipe(DatabaseSpec spec, string template, bool verified, int stages, int corrections = 0)
         {
             try
             {
@@ -1195,8 +1377,13 @@ namespace OMNIX.Core.Tools
                     try
                     {
                         string version = "";
-                        try { version = typeof(ToolExecutor).Assembly.GetName().Version.ToString(3); } catch { }
-                        RecipeStore.OpenDefault().Record(spec, template ?? "", verified, 0, stages, version);
+                        // Two-number user-visible version (v0.1), never 0.1.0:
+                        // recipes are exported/shared by the user.
+                        try { version = typeof(ToolExecutor).Assembly.GetName().Version.ToString(2); } catch { }
+                        // RecordBuild re-checks the About pause opt-out
+                        // inside the store lock; paused = record nothing.
+                        LearningService.OpenDefault().RecordBuild(
+                            spec, template ?? "", verified, corrections, stages, version);
                     }
                     catch { }
                 });
@@ -1206,7 +1393,7 @@ namespace OMNIX.Core.Tools
 
         private ToolResult PartialDatabase(IHostAdapter adapter, DatabaseSpec spec, CompiledDatabasePlan plan, int completed, string template, string failure)
         {
-            RecordRecipe(spec, template, false, plan.Stages.Count);
+            RecordRecipe(spec, template, false, plan.Stages.Count, _specRetryBudget.Used);
             // Cite only sheets whose create stage completed — never claim a
             // location that does not exist yet.
             var citations = DatabaseCitations.Build(spec, plan, completed);
@@ -1247,19 +1434,30 @@ namespace OMNIX.Core.Tools
         /// stay in the DPAPI-protected journal file, never in logs.</summary>
         private static JournalEntry JournalApplied(IHostAdapter adapter, string toolName,
             string argumentsJson, WritePreview preview,
-            List<CellCitation> citations, JournalSnapshot snapshot)
+            List<CellCitation> citations, JournalSnapshot snapshot,
+            string partialFailure = null)
         {
             try
             {
                 string capabilityId = null;
                 if (toolName == ToolNames.ExecuteOfficeCapability)
                 {
-                    try { capabilityId = (string)OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(argumentsJson ?? "{}")["capability"]; }
+                    try { capabilityId = ((string)OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(argumentsJson ?? "{}")["capability"] ?? "").Trim().ToLowerInvariant(); if (capabilityId.Length == 0) capabilityId = null; }
                     catch { }
                 }
+                string documentKey = null;
+                try
+                {
+                    var identity = adapter as Context.IRequestScopeIdentityHost;
+                    if (identity != null)
+                        documentKey = JournalEntry.DocumentKeyFor(
+                            identity.ReadScopeIdentity().DocumentPath);
+                }
+                catch { }
                 var entry = new JournalEntry
                 {
                     Host = adapter != null ? adapter.Host.ToString() : "",
+                    DocumentKey = documentKey,
                     ToolName = toolName,
                     CapabilityId = capabilityId,
                     Title = preview != null ? preview.Title : toolName,
@@ -1268,8 +1466,11 @@ namespace OMNIX.Core.Tools
                     After = preview != null ? preview.After : null,
                     Citations = citations ?? (preview != null ? preview.Citations : null),
                     Snapshot = snapshot ?? (preview != null ? preview.JournalSnapshot : null),
-                    State = JournalState.PendingReview
+                    State = JournalState.PendingReview,
+                    PartialFailure = partialFailure
                 };
+                if (partialFailure != null && entry.Snapshot != null)
+                    entry.Snapshot = entry.Snapshot.ForPartialFailure();
                 if (string.IsNullOrEmpty(entry.TargetLabel) &&
                     entry.Citations != null && entry.Citations.Count > 0)
                     entry.TargetLabel = entry.Citations[0].Format(false);

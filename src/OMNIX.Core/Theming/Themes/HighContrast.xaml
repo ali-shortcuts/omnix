@@ -1,0 +1,54 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- OMNIX High Contrast theme: when Windows High Contrast is on, the
+         user's system palette wins over Light/Dark (WCAG forced-colors).
+         C.* colours alias the SystemColors values (object-element
+         x:Static, the documented form; putting x:Static as an
+         attribute on a Color element is not a XAML directive and does not compile to
+         the static value). B.* brushes bind through the SystemColors
+         *ColorKey dynamic resources, so changing the Windows HC palette
+         while Office stays open recolours the pane live instead of
+         keeping the snapshot taken when the dictionary was loaded.
+         Dialog code resolves C.* fresh per dialog (OmnixDialogs.Safe). -->
+    <x:Static x:Key="C.Background" Member="SystemColors.WindowColor" />
+    <x:Static x:Key="C.Surface" Member="SystemColors.ControlColor" />
+    <x:Static x:Key="C.Foreground" Member="SystemColors.WindowTextColor" />
+    <!-- WindowText, not GrayText: GrayText is the disabled-text colour
+         and can be near-invisible for normal dim text in HC palettes. -->
+    <x:Static x:Key="C.ForegroundDim" Member="SystemColors.WindowTextColor" />
+    <x:Static x:Key="C.Accent" Member="SystemColors.HighlightColor" />
+    <x:Static x:Key="C.AccentForeground" Member="SystemColors.HighlightTextColor" />
+    <x:Static x:Key="C.Border" Member="SystemColors.WindowTextColor" />
+    <x:Static x:Key="C.BubbleUser" Member="SystemColors.HighlightColor" />
+    <x:Static x:Key="C.BubbleUserForeground" Member="SystemColors.HighlightTextColor" />
+    <x:Static x:Key="C.BubbleAi" Member="SystemColors.WindowColor" />
+    <x:Static x:Key="C.BubbleAiForeground" Member="SystemColors.WindowTextColor" />
+    <x:Static x:Key="C.CodeBackground" Member="SystemColors.WindowColor" />
+    <x:Static x:Key="C.CodeKeyword" Member="SystemColors.HotTrackColor" />
+    <x:Static x:Key="C.CodeString" Member="SystemColors.WindowTextColor" />
+    <x:Static x:Key="C.CodeComment" Member="SystemColors.WindowTextColor" />
+    <x:Static x:Key="C.CodeNumber" Member="SystemColors.WindowTextColor" />
+    <x:Static x:Key="C.Link" Member="SystemColors.HotTrackColor" />
+    <x:Static x:Key="C.Danger" Member="SystemColors.WindowTextColor" />
+    <x:Static x:Key="C.Success" Member="SystemColors.WindowTextColor" />
+
+    <SolidColorBrush x:Key="B.Background" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
+    <SolidColorBrush x:Key="B.Surface" Color="{DynamicResource {x:Static SystemColors.ControlColorKey}}" />
+    <SolidColorBrush x:Key="B.Foreground" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
+    <SolidColorBrush x:Key="B.ForegroundDim" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
+    <SolidColorBrush x:Key="B.Accent" Color="{DynamicResource {x:Static SystemColors.HighlightColorKey}}" />
+    <SolidColorBrush x:Key="B.AccentForeground" Color="{DynamicResource {x:Static SystemColors.HighlightTextColorKey}}" />
+    <SolidColorBrush x:Key="B.Border" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
+    <SolidColorBrush x:Key="B.BubbleUser" Color="{DynamicResource {x:Static SystemColors.HighlightColorKey}}" />
+    <SolidColorBrush x:Key="B.BubbleUserForeground" Color="{DynamicResource {x:Static SystemColors.HighlightTextColorKey}}" />
+    <SolidColorBrush x:Key="B.BubbleAi" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
+    <SolidColorBrush x:Key="B.BubbleAiForeground" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
+    <SolidColorBrush x:Key="B.CodeBackground" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}" />
+    <SolidColorBrush x:Key="B.CodeKeyword" Color="{DynamicResource {x:Static SystemColors.HotTrackColorKey}}" />
+    <SolidColorBrush x:Key="B.CodeString" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
+    <SolidColorBrush x:Key="B.CodeComment" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
+    <SolidColorBrush x:Key="B.CodeNumber" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
+    <SolidColorBrush x:Key="B.Link" Color="{DynamicResource {x:Static SystemColors.HotTrackColorKey}}" />
+    <SolidColorBrush x:Key="B.Danger" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
+    <SolidColorBrush x:Key="B.Success" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}" />
+</ResourceDictionary>
