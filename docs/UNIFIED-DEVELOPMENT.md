@@ -2,7 +2,7 @@
 
 `main` is the canonical implementation. Further work must branch from current `main`, use a reviewed pull request and pass its existing exact-source gates. Do not publish new installers from `rebuild/native-v4` or replace main with that branch. The historical branch, tags and recovery archive remain available for recovery; PR #147 is superseded by this integration.
 
-The v4.0.0-preview.1–3 artifacts were built from the smaller native rebuild. The v4.0.0-preview.4 artifact came from the independently developed main implementation. Those binaries are not interchangeable builds of one source tree. Subsequent unified previews use main, its complete-source ZIP, embedded payload identity, manifest and CI provenance. Version numbers alone are not evidence of lineage or acceptance.
+The first three historical preview artifacts were built from the smaller native rebuild. The fourth preview artifact came from the independently developed main implementation. Those binaries are not interchangeable builds of one source tree. Subsequent unified previews use main, its complete-source ZIP, embedded payload identity, manifest and CI provenance. Version numbers alone are not evidence of lineage or acceptance.
 
 ## Reconciliation
 

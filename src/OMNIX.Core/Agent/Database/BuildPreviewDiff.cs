@@ -13,6 +13,7 @@ namespace OMNIX.Core.Agent.Database
         FormulaColumn,
         DropDown,
         SummaryMetric,
+        TotalsRow,
         FreezePanes,
         Untouched
     }
@@ -149,6 +150,45 @@ namespace OMNIX.Core.Agent.Database
                 }
 
                 diff.Entries.Add(FreezeEntry(entity.Sheet, entity.Fields.Count));
+            }
+
+            // Reference-lists table and totals rows are real writes too:
+            // derive them from the compiled stages actually present (a
+            // totals tier dropped by the stage bound must not be promised
+            // in the preview the user confirms).
+            var listsStage = plan.Stages.FirstOrDefault(st => st.Id == "db-lists");
+            if (listsStage != null)
+                diff.Entries.Add(new PreviewDiffEntry
+                {
+                    Kind = PreviewDiffKind.TableWritten,
+                    Sheet = listsStage.RevealSheet,
+                    Address = listsStage.RevealAddress,
+                    TextFa = "فهرست‌های مرجع (ولایت‌ها و گزینه‌های طولانی) در «" +
+                             listsStage.RevealSheet + "» " + listsStage.RevealAddress +
+                             " نوشته می‌شود.",
+                    TextEn = "Reference lists (provinces and long choice lists) " +
+                             "will be written at \"" + listsStage.RevealSheet +
+                             "\" " + listsStage.RevealAddress + "."
+                });
+            foreach (var stage in plan.Stages.Where(
+                         st => st.Id != null &&
+                               st.Id.StartsWith("ds-totals-label-")))
+            {
+                string label = stage.Args != null && stage.Args["value"] != null
+                    ? stage.Args["value"].ToString() : "";
+                diff.Entries.Add(new PreviewDiffEntry
+                {
+                    Kind = PreviewDiffKind.TotalsRow,
+                    Sheet = stage.RevealSheet,
+                    Address = stage.RevealAddress,
+                    TextFa = "ردیف «" + label + "» زیر جدول «" + stage.RevealSheet +
+                             "» در " + stage.RevealAddress +
+                             " با فرمول زنده نوشته می‌شود (لغو/برگشتی شمرده نمی‌شود).",
+                    TextEn = "Totals row \"" + label + "\" will be written below " +
+                             "the \"" + stage.RevealSheet + "\" table at " +
+                             stage.RevealAddress +
+                             " with live formulas (cancelled/returned excluded)."
+                });
             }
 
             if (spec.Summary != null && spec.Summary.Metrics.Count > 0)

@@ -12,7 +12,10 @@ namespace OMNIX.Core.Agent.Database
     /// dates are Jalali, and sample rows are clearly labelled (نمونه) with
     /// round placeholder amounts the user replaces — never real prices/rates.
     /// Gold purity (عیار) is a text choice, so it can never enter a formula:
-    /// double purity multiplication is structurally impossible.
+    /// double purity multiplication is structurally impossible. Sale rates
+    /// are نرخ ثابت هر فروش snapshots (snapshotFrom): the live نرخ فعلی
+    /// helper defaults a new sale, totals read the stored snapshot, so
+    /// changing an item/menu price never rewrites past sales.
     /// </summary>
     public static class AfghanTemplates
     {
@@ -119,10 +122,11 @@ namespace OMNIX.Core.Agent.Database
           {'key':'total','label':'مجموع فروش (افغانی)','type':'formula','formula':'{qty}*{rate}','total':true},
           {'key':'cash','label':'نقد دریافت‌شده (افغانی)','type':'money','total':true},
           {'key':'credit','label':'قرضی (افغانی)','type':'formula','formula':'{total}-{cash}','total':true},
-          {'key':'seller','label':'مسئول فروش','type':'text'}],
+          {'key':'seller','label':'مسئول فروش','type':'text'},
+          {'key':'status','label':'حالت فروش','type':'choice','choices':['تکمیل','برگشتی','لغو']}],
          'rows':[
-          {'date':'1403/07/15','fuel_type':'پترول','pump':'پمپ ۱ پترول (نمونه)','qty':350,'rate':70,'cash':20000,'seller':'کارمند نمونه'},
-          {'date':'1403/07/15','fuel_type':'دیزل','pump':'پمپ ۲ دیزل (نمونه)','qty':280,'rate':65,'cash':18200,'seller':'کارمند نمونه'}]},
+          {'date':'1403/07/15','fuel_type':'پترول','pump':'پمپ ۱ پترول (نمونه)','qty':350,'rate':70,'cash':20000,'seller':'کارمند نمونه','status':'تکمیل'},
+          {'date':'1403/07/15','fuel_type':'دیزل','pump':'پمپ ۲ دیزل (نمونه)','qty':280,'rate':65,'cash':18200,'seller':'کارمند نمونه','status':'تکمیل'}]},
         {'key':'customers','sheet':'مشتریان','title':'مشتریان قرضی','fields':[
           {'key':'id','label':'کد مشتری','type':'id'},
           {'key':'name','label':'نام','type':'text','required':true},
@@ -142,10 +146,11 @@ namespace OMNIX.Core.Agent.Database
           {'key':'rate','label':'نرخ فی لیتر/کیلو (افغانی)','type':'money'},
           {'key':'total','label':'مجموع (افغانی)','type':'formula','formula':'{qty}*{rate}','total':true},
           {'key':'paid','label':'پرداخت‌شده (افغانی)','type':'money','total':true},
-          {'key':'balance','label':'باقی‌مانده قرض (افغانی)','type':'formula','formula':'{total}-{paid}','total':true}],
+          {'key':'balance','label':'باقی‌مانده قرض (افغانی)','type':'formula','formula':'{total}-{paid}','total':true},
+          {'key':'status','label':'حالت فروش','type':'choice','choices':['تکمیل','برگشتی','لغو']}],
          'rows':[
-          {'date':'1403/07/15','customer':'احمد (نمونه)','fuel_type':'پترول','qty':20,'rate':70,'paid':1000},
-          {'date':'1403/07/16','customer':'علی (نمونه)','fuel_type':'دیزل','qty':50,'rate':65,'paid':0}]},
+          {'date':'1403/07/15','customer':'احمد (نمونه)','fuel_type':'پترول','qty':20,'rate':70,'paid':1000,'status':'تکمیل'},
+          {'date':'1403/07/16','customer':'علی (نمونه)','fuel_type':'دیزل','qty':50,'rate':65,'paid':0,'status':'تکمیل'}]},
         " + Suppliers + @",
         {'key':'purchases','sheet':'خرید تیل','title':'خرید تیل از تأمین‌کننده','fields':[
           {'key':'id','label':'کد خرید','type':'id'},
@@ -156,10 +161,11 @@ namespace OMNIX.Core.Agent.Database
           {'key':'buy_rate','label':'نرخ خرید فی لیتر/کیلو (افغانی)','type':'money'},
           {'key':'total','label':'مجموع خرید (افغانی)','type':'formula','formula':'{qty}*{buy_rate}','total':true},
           {'key':'paid','label':'پرداخت‌شده (افغانی)','type':'money','total':true},
-          {'key':'balance','label':'باقی‌مانده به تأمین‌کننده (افغانی)','type':'formula','formula':'{total}-{paid}','total':true}],
+          {'key':'balance','label':'باقی‌مانده به تأمین‌کننده (افغانی)','type':'formula','formula':'{total}-{paid}','total':true},
+          {'key':'status','label':'حالت خرید','type':'choice','choices':['تکمیل','برگشتی','لغو']}],
          'rows':[
-          {'date':'1403/07/10','supplier':'شرکت تأمین‌کننده نمونه','fuel_type':'پترول','qty':5000,'buy_rate':62,'paid':300000},
-          {'date':'1403/07/12','supplier':'تأمین‌کننده دوم (نمونه)','fuel_type':'دیزل','qty':4000,'buy_rate':58,'paid':200000}]},
+          {'date':'1403/07/10','supplier':'شرکت تأمین‌کننده نمونه','fuel_type':'پترول','qty':5000,'buy_rate':62,'paid':300000,'status':'تکمیل'},
+          {'date':'1403/07/12','supplier':'تأمین‌کننده دوم (نمونه)','fuel_type':'دیزل','qty':4000,'buy_rate':58,'paid':200000,'status':'تکمیل'}]},
         " + Expenses + @"],
         'summary':{'title':'گزارش کلی تانگ تیل','metrics':[
           {'label':'موجودی دفتری مجموع تانک‌ها (لیتر/کیلو)','entity':'tanks','field':'book_stock','aggregate':'sum'},
@@ -184,7 +190,7 @@ namespace OMNIX.Core.Agent.Database
           {'key':'purity','label':'عیار','type':'choice','choices':['۲۴ عیار','۲۱ عیار (کویتی/عربی)','۲۲ عیار','۱۸ عیار (ایرانی)','۱۴ عیار (روسی)']},
           {'key':'gross_weight','label':'وزن ناخالص (گرام)','type':'number'},
           {'key':'stone_weight','label':'وزن سنگ (گرام)','type':'number'},
-          {'key':'net_weight','label':'وزن خالص طلا (گرام)','type':'formula','formula':'{gross_weight}-{stone_weight}','total':true},
+          {'key':'net_weight','label':'وزن خالص طلا (گرام)','type':'formula','formula':'{gross_weight}-{stone_weight}'},
           {'key':'making_per_gram','label':'اجرت ساخت فی گرام (افغانی)','type':'money'},
           {'key':'status','label':'وضعیت','type':'choice','choices':['موجود','فروخته‌شده','سفارشی']}],
          'rows':[
@@ -215,10 +221,11 @@ namespace OMNIX.Core.Agent.Database
           {'key':'making_total','label':'اجرت ساخت مجموع (افغانی)','type':'formula','formula':'{net_weight}*{making_per_gram}','total':true},
           {'key':'total','label':'مجموع قابل پرداخت (افغانی)','type':'formula','formula':'{gold_price}+{making_total}','total':true},
           {'key':'paid','label':'پرداخت‌شده (افغانی)','type':'money','total':true},
-          {'key':'balance','label':'باقی‌مانده (افغانی)','type':'formula','formula':'{total}-{paid}','total':true}],
+          {'key':'balance','label':'باقی‌مانده (افغانی)','type':'formula','formula':'{total}-{paid}','total':true},
+          {'key':'status','label':'حالت فروش','type':'choice','choices':['تکمیل','برگشتی','لغو']}],
          'rows':[
-          {'date':'1403/07/15','customer':'احمد (نمونه)','item':'انگشتر نمونه','purity':'۲۱ عیار (کویتی/عربی)','net_weight':5,'rate_per_gram':4000,'making_per_gram':300,'paid':20000},
-          {'date':'1403/07/16','customer':'فاطمه (نمونه)','item':'دست‌بند نمونه','purity':'۱۸ عیار (ایرانی)','net_weight':12,'rate_per_gram':3400,'making_per_gram':400,'paid':45600}]},
+          {'date':'1403/07/15','customer':'احمد (نمونه)','item':'انگشتر نمونه','purity':'۲۱ عیار (کویتی/عربی)','net_weight':5,'rate_per_gram':4000,'making_per_gram':300,'paid':20000,'status':'تکمیل'},
+          {'date':'1403/07/16','customer':'فاطمه (نمونه)','item':'دست‌بند نمونه','purity':'۱۸ عیار (ایرانی)','net_weight':12,'rate_per_gram':3400,'making_per_gram':400,'paid':45600,'status':'تکمیل'}]},
         {'key':'purchases','sheet':'خرید طلا','title':'خرید طلا از مشتری و بازار','fields':[
           {'key':'id','label':'کد خرید','type':'id'},
           {'key':'date','label':'تاریخ','type':'jalali-date'},
@@ -229,10 +236,11 @@ namespace OMNIX.Core.Agent.Database
           {'key':'rate_per_gram','label':'نرخ خرید فی گرام (افغانی)','type':'money'},
           {'key':'total','label':'مجموع خرید (افغانی)','type':'formula','formula':'{weight}*{rate_per_gram}','total':true},
           {'key':'paid','label':'پرداخت‌شده (افغانی)','type':'money','total':true},
-          {'key':'balance','label':'باقی‌مانده (افغانی)','type':'formula','formula':'{total}-{paid}','total':true}],
+          {'key':'balance','label':'باقی‌مانده (افغانی)','type':'formula','formula':'{total}-{paid}','total':true},
+          {'key':'status','label':'حالت خرید','type':'choice','choices':['تکمیل','برگشتی','لغو']}],
          'rows':[
-          {'date':'1403/07/14','seller':'فروشنده نمونه','buy_type':'طلای کهنه','purity':'۲۱ عیار (کویتی/عربی)','weight':8,'rate_per_gram':3800,'paid':30400},
-          {'date':'1403/07/15','seller':'فروشنده دوم (نمونه)','buy_type':'شمش','purity':'۲۴ عیار','weight':10,'rate_per_gram':4500,'paid':40000}]},
+          {'date':'1403/07/14','seller':'فروشنده نمونه','buy_type':'طلای کهنه','purity':'۲۱ عیار (کویتی/عربی)','weight':8,'rate_per_gram':3800,'paid':30400,'status':'تکمیل'},
+          {'date':'1403/07/15','seller':'فروشنده دوم (نمونه)','buy_type':'شمش','purity':'۲۴ عیار','weight':10,'rate_per_gram':4500,'paid':40000,'status':'تکمیل'}]},
         {'key':'orders','sheet':'سفارش‌ها','title':'سفارش مشتریان','fields':[
           {'key':'id','label':'کد سفارش','type':'id'},
           {'key':'order_date','label':'تاریخ سفارش','type':'jalali-date'},
@@ -252,7 +260,7 @@ namespace OMNIX.Core.Agent.Database
           {'order_date':'1403/07/16','customer':'فاطمه (نمونه)','description':'گردن‌بند سفارشی (نمونه)','purity':'۱۸ عیار (ایرانی)','approx_weight':15,'agreed_rate':3400,'making_total':6000,'advance':30000,'delivery_date':'1403/08/01','status':'در حال ساخت'}]},
         " + Expenses + @"],
         'summary':{'title':'گزارش کلی طلا فروشی','metrics':[
-          {'label':'وزن خالص موجودی اجناس (گرام)','entity':'items','field':'net_weight','aggregate':'sum'},
+          {'label':'وزن خالص موجودی اجناس (گرام)','entity':'items','field':'status','criteria':'موجود','sumField':'net_weight','aggregate':'sumif'},
           {'label':'تعداد اجناس موجود','entity':'items','field':'status','criteria':'موجود','aggregate':'countif'},
           {'label':'تعداد سفارش‌های در حال ساخت','entity':'orders','field':'status','criteria':'در حال ساخت','aggregate':'countif'},
           {'label':'مجموع فروش (افغانی)','entity':'sales','field':'total','aggregate':'sum'},
@@ -274,15 +282,21 @@ namespace OMNIX.Core.Agent.Database
           {'key':'unit','label':'واحد','type':'choice','choices':['کیلو','سیر','چارک','پاو','کارتن','دانه','لیتر','بسته','بوجی']},
           {'key':'buy_price','label':'قیمت خرید فی واحد (افغانی)','type':'money'},
           {'key':'sell_price','label':'قیمت فروش فی واحد (افغانی)','type':'money'},
-          {'key':'stock','label':'موجودی','type':'number','total':true},
+          {'key':'opening_stock','label':'موجودی اول دوره','type':'number'},
+          {'key':'stock','label':'موجودی فعلی','type':'formula','total':true,
+           'aggregate':{'baseField':'opening_stock','selfMatchField':'name','terms':[
+             {'entity':'purchases','matchField':'good','valueField':'qty','sign':1,
+              'excludeField':'status','excludeValues':['لغو','برگشتی']},
+             {'entity':'sales','matchField':'good','valueField':'qty','sign':-1,
+              'excludeField':'status','excludeValues':['لغو','برگشتی']}]}},
           {'key':'low_stock','label':'حد کمبود موجودی','type':'number'},
           {'key':'expiry','label':'تاریخ انقضا','type':'jalali-date'},
           {'key':'supplier','label':'تأمین‌کننده','type':'lookup','lookup':{'entity':'suppliers','field':'name'}}],
          'rows':[
-          {'name':'برنج (نمونه)','category':'برنج و غله','unit':'سیر','buy_price':1400,'sell_price':1600,'stock':40,'low_stock':5,'expiry':'1404/01/01','supplier':'شرکت تأمین‌کننده نمونه'},
-          {'name':'روغن (نمونه)','category':'روغن','unit':'کارتن','buy_price':2400,'sell_price':2700,'stock':25,'low_stock':5,'expiry':'1404/03/01','supplier':'شرکت تأمین‌کننده نمونه'},
-          {'name':'چای سبز (نمونه)','category':'چای و شکر','unit':'کیلو','buy_price':350,'sell_price':450,'stock':60,'low_stock':10,'expiry':'1404/06/01','supplier':'تأمین‌کننده دوم (نمونه)'},
-          {'name':'شیر (نمونه)','category':'لبنیات','unit':'لیتر','buy_price':50,'sell_price':70,'stock':80,'low_stock':20,'expiry':'1403/07/25','supplier':'تأمین‌کننده دوم (نمونه)'}]},
+          {'name':'برنج (نمونه)','category':'برنج و غله','unit':'سیر','buy_price':1400,'sell_price':1600,'opening_stock':21,'low_stock':5,'expiry':'1404/01/01','supplier':'شرکت تأمین‌کننده نمونه'},
+          {'name':'روغن (نمونه)','category':'روغن','unit':'کارتن','buy_price':2400,'sell_price':2700,'opening_stock':26,'low_stock':5,'expiry':'1404/03/01','supplier':'شرکت تأمین‌کننده نمونه'},
+          {'name':'چای سبز (نمونه)','category':'چای و شکر','unit':'کیلو','buy_price':350,'sell_price':450,'opening_stock':32,'low_stock':10,'expiry':'1404/06/01','supplier':'تأمین‌کننده دوم (نمونه)'},
+          {'name':'شیر (نمونه)','category':'لبنیات','unit':'لیتر','buy_price':50,'sell_price':70,'opening_stock':80,'low_stock':20,'expiry':'1403/07/25','supplier':'تأمین‌کننده دوم (نمونه)'}]},
         " + Customers + @",
         {'key':'sales','sheet':'فروش','title':'فروش روزانه','fields':[
           {'key':'id','label':'کد فروش','type':'id'},
@@ -291,14 +305,15 @@ namespace OMNIX.Core.Agent.Database
           {'key':'customer','label':'مشتری','type':'lookup','lookup':{'entity':'customers','field':'name'}},
           {'key':'qty','label':'مقدار','type':'number','total':true},
           {'key':'unit','label':'واحد','type':'choice','choices':['کیلو','سیر','چارک','پاو','کارتن','دانه','لیتر','بسته','بوجی']},
-          {'key':'unit_price','label':'قیمت فی واحد (افغانی)','type':'money','autoFrom':{'entity':'goods','matchField':'name','valueField':'sell_price'}},
+          {'key':'unit_price','label':'نرخ ثابت هر فروش فی واحد (افغانی)','type':'money','snapshotFrom':{'entity':'goods','matchField':'name','valueField':'sell_price','currentLabel':'نرخ فعلی جنس فی واحد (افغانی)'}},
           {'key':'total','label':'مجموع (افغانی)','type':'formula','formula':'{qty}*{unit_price}','total':true},
           {'key':'paid','label':'پرداخت‌شده (افغانی)','type':'money','total':true},
-          {'key':'balance','label':'باقی‌مانده قرض (افغانی)','type':'formula','formula':'{total}-{paid}','total':true}],
+          {'key':'balance','label':'باقی‌مانده قرض (افغانی)','type':'formula','formula':'{total}-{paid}','total':true},
+          {'key':'status','label':'حالت فروش','type':'choice','choices':['تکمیل','برگشتی','لغو']}],
          'rows':[
-          {'date':'1403/07/15','good':'برنج (نمونه)','customer':'احمد (نمونه)','qty':1,'unit':'سیر','paid':1600},
-          {'date':'1403/07/15','good':'روغن (نمونه)','customer':'فاطمه (نمونه)','qty':1,'unit':'کارتن','paid':1500},
-          {'date':'1403/07/16','good':'چای سبز (نمونه)','customer':'علی (نمونه)','qty':2,'unit':'کیلو','paid':900}]},
+          {'date':'1403/07/15','good':'برنج (نمونه)','customer':'احمد (نمونه)','qty':1,'unit':'سیر','unit_price':1600,'paid':1600,'status':'تکمیل'},
+          {'date':'1403/07/15','good':'روغن (نمونه)','customer':'فاطمه (نمونه)','qty':1,'unit':'کارتن','unit_price':2700,'paid':1500,'status':'تکمیل'},
+          {'date':'1403/07/16','good':'چای سبز (نمونه)','customer':'علی (نمونه)','qty':2,'unit':'کیلو','unit_price':450,'paid':900,'status':'تکمیل'}]},
         {'key':'purchases','sheet':'خرید اجناس','title':'خرید اجناس از تأمین‌کننده','fields':[
           {'key':'id','label':'کد خرید','type':'id'},
           {'key':'date','label':'تاریخ','type':'jalali-date'},
@@ -309,10 +324,11 @@ namespace OMNIX.Core.Agent.Database
           {'key':'buy_price','label':'قیمت خرید فی واحد (افغانی)','type':'money'},
           {'key':'total','label':'مجموع خرید (افغانی)','type':'formula','formula':'{qty}*{buy_price}','total':true},
           {'key':'paid','label':'پرداخت‌شده (افغانی)','type':'money','total':true},
-          {'key':'balance','label':'باقی‌مانده به تأمین‌کننده (افغانی)','type':'formula','formula':'{total}-{paid}','total':true}],
+          {'key':'balance','label':'باقی‌مانده به تأمین‌کننده (افغانی)','type':'formula','formula':'{total}-{paid}','total':true},
+          {'key':'status','label':'حالت خرید','type':'choice','choices':['تکمیل','برگشتی','لغو']}],
          'rows':[
-          {'date':'1403/07/10','supplier':'شرکت تأمین‌کننده نمونه','good':'برنج (نمونه)','qty':20,'unit':'سیر','buy_price':1400,'paid':20000},
-          {'date':'1403/07/12','supplier':'تأمین‌کننده دوم (نمونه)','good':'چای سبز (نمونه)','qty':30,'unit':'کیلو','buy_price':350,'paid':10500}]},
+          {'date':'1403/07/10','supplier':'شرکت تأمین‌کننده نمونه','good':'برنج (نمونه)','qty':20,'unit':'سیر','buy_price':1400,'paid':20000,'status':'تکمیل'},
+          {'date':'1403/07/12','supplier':'تأمین‌کننده دوم (نمونه)','good':'چای سبز (نمونه)','qty':30,'unit':'کیلو','buy_price':350,'paid':10500,'status':'تکمیل'}]},
         " + Expenses + @"],
         'summary':{'title':'گزارش کلی خوراکه فروشی','metrics':[
           {'label':'تعداد اجناس','entity':'goods','aggregate':'count'},
@@ -343,14 +359,20 @@ namespace OMNIX.Core.Agent.Database
           {'key':'unit','label':'واحد','type':'choice','choices':['پته','کارتن','بوتل','دانه']},
           {'key':'buy_price','label':'قیمت خرید فی واحد (افغانی)','type':'money'},
           {'key':'sell_price','label':'قیمت فروش فی واحد (افغانی)','type':'money'},
-          {'key':'stock','label':'موجودی','type':'number','total':true},
+          {'key':'opening_stock','label':'موجودی اول دوره','type':'number'},
+          {'key':'stock','label':'موجودی فعلی','type':'formula','total':true,
+           'aggregate':{'baseField':'opening_stock','selfMatchField':'name','terms':[
+             {'entity':'purchases','matchField':'medicine','valueField':'qty','sign':1,
+              'excludeField':'status','excludeValues':['لغو','برگشتی']},
+             {'entity':'sales','matchField':'medicine','valueField':'qty','sign':-1,
+              'excludeField':'status','excludeValues':['لغو','برگشتی']}]}},
           {'key':'expiry','label':'تاریخ انقضا (میلادی روی بسته)','type':'date'},
           {'key':'batch','label':'نمبر بچ','type':'text'},
           {'key':'supplier','label':'تأمین‌کننده','type':'lookup','lookup':{'entity':'suppliers','field':'name'}}],
          'rows':[
-          {'name':'پاراسیتامول (نمونه)','brand':'شرکت نمونه','med_type':'تابلیت','unit':'پته','buy_price':30,'sell_price':50,'stock':200,'expiry':'2026-12-31','batch':'B001 (نمونه)','supplier':'شرکت دوایی نمونه'},
-          {'name':'شربت سرفه (نمونه)','brand':'شرکت نمونه','med_type':'شربت','unit':'بوتل','buy_price':80,'sell_price':120,'stock':60,'expiry':'2026-06-30','batch':'B002 (نمونه)','supplier':'شرکت دوایی نمونه'},
-          {'name':'پماد (نمونه)','brand':'شرکت دوم (نمونه)','med_type':'پماد','unit':'دانه','buy_price':60,'sell_price':90,'stock':45,'expiry':'2027-01-31','batch':'B003 (نمونه)','supplier':'شرکت دوایی دوم (نمونه)'}]},
+          {'name':'پاراسیتامول (نمونه)','brand':'شرکت نمونه','med_type':'تابلیت','unit':'پته','buy_price':30,'sell_price':50,'opening_stock':102,'expiry':'2026-12-31','batch':'B001 (نمونه)','supplier':'شرکت دوایی نمونه'},
+          {'name':'شربت سرفه (نمونه)','brand':'شرکت نمونه','med_type':'شربت','unit':'بوتل','buy_price':80,'sell_price':120,'opening_stock':61,'expiry':'2026-06-30','batch':'B002 (نمونه)','supplier':'شرکت دوایی نمونه'},
+          {'name':'پماد (نمونه)','brand':'شرکت دوم (نمونه)','med_type':'پماد','unit':'دانه','buy_price':60,'sell_price':90,'opening_stock':0,'expiry':'2027-01-31','batch':'B003 (نمونه)','supplier':'شرکت دوایی دوم (نمونه)'}]},
         " + Customers + @",
         {'key':'sales','sheet':'فروش','title':'فروش دوا','fields':[
           {'key':'id','label':'کد فروش','type':'id'},
@@ -358,14 +380,15 @@ namespace OMNIX.Core.Agent.Database
           {'key':'medicine','label':'دوا','type':'lookup','lookup':{'entity':'medicines','field':'name'}},
           {'key':'customer','label':'مشتری','type':'lookup','lookup':{'entity':'customers','field':'name'}},
           {'key':'qty','label':'تعداد','type':'number','total':true},
-          {'key':'unit_price','label':'قیمت فی واحد (افغانی)','type':'money','autoFrom':{'entity':'medicines','matchField':'name','valueField':'sell_price'}},
+          {'key':'unit_price','label':'نرخ ثابت هر فروش فی واحد (افغانی)','type':'money','snapshotFrom':{'entity':'medicines','matchField':'name','valueField':'sell_price','currentLabel':'نرخ فعلی دوا فی واحد (افغانی)'}},
           {'key':'total','label':'مجموع (افغانی)','type':'formula','formula':'{qty}*{unit_price}','total':true},
           {'key':'paid','label':'پرداخت‌شده (افغانی)','type':'money','total':true},
-          {'key':'balance','label':'باقی‌مانده قرض (افغانی)','type':'formula','formula':'{total}-{paid}','total':true}],
+          {'key':'balance','label':'باقی‌مانده قرض (افغانی)','type':'formula','formula':'{total}-{paid}','total':true},
+          {'key':'status','label':'حالت فروش','type':'choice','choices':['تکمیل','برگشتی','لغو']}],
          'rows':[
-          {'date':'1403/07/15','medicine':'پاراسیتامول (نمونه)','customer':'احمد (نمونه)','qty':2,'paid':100},
-          {'date':'1403/07/15','medicine':'شربت سرفه (نمونه)','customer':'فاطمه (نمونه)','qty':1,'paid':50},
-          {'date':'1403/07/16','medicine':'پماد (نمونه)','customer':'علی (نمونه)','qty':1,'paid':90}]},
+          {'date':'1403/07/15','medicine':'پاراسیتامول (نمونه)','customer':'احمد (نمونه)','qty':2,'unit_price':50,'paid':100,'status':'تکمیل'},
+          {'date':'1403/07/15','medicine':'شربت سرفه (نمونه)','customer':'فاطمه (نمونه)','qty':1,'unit_price':120,'paid':50,'status':'تکمیل'},
+          {'date':'1403/07/16','medicine':'پماد (نمونه)','customer':'علی (نمونه)','qty':1,'unit_price':90,'paid':90,'status':'تکمیل'}]},
         {'key':'purchases','sheet':'خرید دوا','title':'خرید دوا از شرکت','fields':[
           {'key':'id','label':'کد خرید','type':'id'},
           {'key':'date','label':'تاریخ','type':'jalali-date'},
@@ -375,10 +398,11 @@ namespace OMNIX.Core.Agent.Database
           {'key':'buy_price','label':'قیمت خرید فی واحد (افغانی)','type':'money'},
           {'key':'total','label':'مجموع خرید (افغانی)','type':'formula','formula':'{qty}*{buy_price}','total':true},
           {'key':'paid','label':'پرداخت‌شده (افغانی)','type':'money','total':true},
-          {'key':'balance','label':'باقی‌مانده به شرکت (افغانی)','type':'formula','formula':'{total}-{paid}','total':true}],
+          {'key':'balance','label':'باقی‌مانده به شرکت (افغانی)','type':'formula','formula':'{total}-{paid}','total':true},
+          {'key':'status','label':'حالت خرید','type':'choice','choices':['تکمیل','برگشتی','لغو']}],
          'rows':[
-          {'date':'1403/07/10','supplier':'شرکت دوایی نمونه','medicine':'پاراسیتامول (نمونه)','qty':100,'buy_price':30,'paid':3000},
-          {'date':'1403/07/12','supplier':'شرکت دوایی دوم (نمونه)','medicine':'پماد (نمونه)','qty':50,'buy_price':60,'paid':2000}]},
+          {'date':'1403/07/10','supplier':'شرکت دوایی نمونه','medicine':'پاراسیتامول (نمونه)','qty':100,'buy_price':30,'paid':3000,'status':'تکمیل'},
+          {'date':'1403/07/12','supplier':'شرکت دوایی دوم (نمونه)','medicine':'پماد (نمونه)','qty':50,'buy_price':60,'paid':2000,'status':'تکمیل'}]},
         " + Expenses + @"],
         'summary':{'title':'گزارش کلی دواخانه','metrics':[
           {'label':'تعداد دواها','entity':'medicines','aggregate':'count'},
@@ -404,11 +428,17 @@ namespace OMNIX.Core.Agent.Database
           {'key':'condition','label':'وضعیت','type':'choice','choices':['نو','مستعمل','در ترمیم']},
           {'key':'buy_price','label':'قیمت خرید (افغانی)','type':'money'},
           {'key':'sell_price','label':'قیمت فروش (افغانی)','type':'money'},
-          {'key':'stock','label':'موجودی','type':'number','total':true}],
+          {'key':'opening_stock','label':'موجودی اول دوره','type':'number'},
+          {'key':'stock','label':'موجودی فعلی','type':'formula','total':true,
+           'aggregate':{'baseField':'opening_stock','selfMatchField':'model','terms':[
+             {'entity':'purchases','matchField':'model','valueField':'qty','sign':1,
+              'excludeField':'status','excludeValues':['لغو','برگشتی']},
+             {'entity':'sales','matchField':'phone_model','sign':-1,
+              'excludeField':'status','excludeValues':['لغو','برگشتی']}]}}],
          'rows':[
-          {'model':'مدل نمونه الف','brand':'سامسونگ','memory':'128GB','color':'سیاه','imei':'000000000000001 (نمونه)','condition':'نو','buy_price':12000,'sell_price':14000,'stock':5},
-          {'model':'مدل نمونه ب','brand':'شیائومی','memory':'256GB','color':'آبی','imei':'000000000000002 (نمونه)','condition':'نو','buy_price':9000,'sell_price':10500,'stock':8},
-          {'model':'مدل نمونه ج','brand':'آیفون','memory':'128GB','color':'سفید','imei':'000000000000003 (نمونه)','condition':'مستعمل','buy_price':20000,'sell_price':23000,'stock':2}]},
+          {'model':'مدل نمونه الف','brand':'سامسونگ','memory':'128GB','color':'سیاه','imei':'000000000000001 (نمونه)','condition':'نو','buy_price':12000,'sell_price':14000,'opening_stock':1},
+          {'model':'مدل نمونه ب','brand':'شیائومی','memory':'256GB','color':'آبی','imei':'000000000000002 (نمونه)','condition':'نو','buy_price':9000,'sell_price':10500,'opening_stock':1},
+          {'model':'مدل نمونه ج','brand':'آیفون','memory':'128GB','color':'سفید','imei':'000000000000003 (نمونه)','condition':'مستعمل','buy_price':20000,'sell_price':23000,'opening_stock':2}]},
         {'key':'customers','sheet':'مشتریان','title':'مشتریان','fields':[
           {'key':'id','label':'کد مشتری','type':'id'},
           {'key':'name','label':'نام','type':'text','required':true},
@@ -425,14 +455,15 @@ namespace OMNIX.Core.Agent.Database
           {'key':'phone_model','label':'مدل موبایل','type':'lookup','lookup':{'entity':'phones','field':'model'}},
           {'key':'customer','label':'مشتری','type':'lookup','lookup':{'entity':'customers','field':'name'}},
           {'key':'imei','label':'نمبر IMEI','type':'text'},
-          {'key':'price','label':'قیمت فروش (افغانی)','type':'money','autoFrom':{'entity':'phones','matchField':'model','valueField':'sell_price'}},
+          {'key':'price','label':'نرخ ثابت هر فروش (افغانی)','type':'money','snapshotFrom':{'entity':'phones','matchField':'model','valueField':'sell_price','currentLabel':'نرخ فعلی موبایل (افغانی)'}},
           {'key':'discount','label':'تخفیف (افغانی)','type':'money','total':true},
           {'key':'total','label':'مجموع قابل پرداخت (افغانی)','type':'formula','formula':'{price}-{discount}','total':true},
           {'key':'paid','label':'پرداخت‌شده / پیش‌پرداخت (افغانی)','type':'money','total':true},
-          {'key':'balance','label':'باقی‌مانده قسط (افغانی)','type':'formula','formula':'{total}-{paid}','total':true}],
+          {'key':'balance','label':'باقی‌مانده قسط (افغانی)','type':'formula','formula':'{total}-{paid}','total':true},
+          {'key':'status','label':'حالت فروش','type':'choice','choices':['تکمیل','برگشتی','لغو']}],
          'rows':[
-          {'date':'1403/07/15','phone_model':'مدل نمونه الف','customer':'احمد (نمونه)','imei':'000000000000001 (نمونه)','discount':500,'paid':10000},
-          {'date':'1403/07/16','phone_model':'مدل نمونه ب','customer':'علی (نمونه)','imei':'000000000000002 (نمونه)','discount':0,'paid':10500}]},
+          {'date':'1403/07/15','phone_model':'مدل نمونه الف','customer':'احمد (نمونه)','imei':'000000000000001 (نمونه)','price':14000,'discount':500,'paid':10000,'status':'تکمیل'},
+          {'date':'1403/07/16','phone_model':'مدل نمونه ب','customer':'علی (نمونه)','imei':'000000000000002 (نمونه)','price':10500,'discount':0,'paid':10500,'status':'تکمیل'}]},
         {'key':'repairs','sheet':'ترمیم','title':'ترمیم موبایل مشتریان','fields':[
           {'key':'id','label':'کد ترمیم','type':'id'},
           {'key':'received_date','label':'تاریخ دریافت','type':'jalali-date'},
@@ -442,7 +473,7 @@ namespace OMNIX.Core.Agent.Database
           {'key':'repair_cost','label':'هزینه ترمیم (افغانی)','type':'money','total':true},
           {'key':'advance','label':'پیش‌پرداخت (افغانی)','type':'money','total':true},
           {'key':'balance','label':'باقی‌مانده (افغانی)','type':'formula','formula':'{repair_cost}-{advance}','total':true},
-          {'key':'status','label':'وضعیت','type':'choice','choices':['در حال ترمیم','آماده','تحویل‌شده']},
+          {'key':'status','label':'وضعیت','type':'choice','choices':['در حال ترمیم','آماده','تحویل‌شده','لغو']},
           {'key':'delivery_date','label':'تاریخ تحویل','type':'jalali-date'}],
          'rows':[
           {'received_date':'1403/07/15','customer':'احمد (نمونه)','model':'مدل نمونه الف','problem':'شکستگی صفحه (نمونه)','repair_cost':2500,'advance':1000,'status':'در حال ترمیم','delivery_date':'1403/07/18'},
@@ -457,10 +488,11 @@ namespace OMNIX.Core.Agent.Database
           {'key':'buy_price','label':'قیمت خرید فی دانه (افغانی)','type':'money'},
           {'key':'total','label':'مجموع خرید (افغانی)','type':'formula','formula':'{qty}*{buy_price}','total':true},
           {'key':'paid','label':'پرداخت‌شده (افغانی)','type':'money','total':true},
-          {'key':'balance','label':'باقی‌مانده به تأمین‌کننده (افغانی)','type':'formula','formula':'{total}-{paid}','total':true}],
+          {'key':'balance','label':'باقی‌مانده به تأمین‌کننده (افغانی)','type':'formula','formula':'{total}-{paid}','total':true},
+          {'key':'status','label':'حالت خرید','type':'choice','choices':['تکمیل','برگشتی','لغو']}],
          'rows':[
-          {'date':'1403/07/10','supplier':'شرکت تأمین‌کننده نمونه','model':'مدل نمونه الف','qty':5,'buy_price':12000,'paid':50000},
-          {'date':'1403/07/12','supplier':'تأمین‌کننده دوم (نمونه)','model':'مدل نمونه ب','qty':8,'buy_price':9000,'paid':72000}]},
+          {'date':'1403/07/10','supplier':'شرکت تأمین‌کننده نمونه','model':'مدل نمونه الف','qty':5,'buy_price':12000,'paid':50000,'status':'تکمیل'},
+          {'date':'1403/07/12','supplier':'تأمین‌کننده دوم (نمونه)','model':'مدل نمونه ب','qty':8,'buy_price':9000,'paid':72000,'status':'تکمیل'}]},
         " + Expenses + @"],
         'summary':{'title':'گزارش کلی موبایل فروشی','metrics':[
           {'label':'تعداد مدل‌های موبایل','entity':'phones','aggregate':'count'},
@@ -496,14 +528,15 @@ namespace OMNIX.Core.Agent.Database
           {'key':'dish','label':'غذا','type':'lookup','lookup':{'entity':'menu','field':'name'}},
           {'key':'customer','label':'مشتری','type':'lookup','lookup':{'entity':'customers','field':'name'}},
           {'key':'qty','label':'تعداد پرس','type':'number','total':true},
-          {'key':'unit_price','label':'قیمت فی پرس (افغانی)','type':'money','autoFrom':{'entity':'menu','matchField':'name','valueField':'price'}},
+          {'key':'unit_price','label':'نرخ ثابت هر فروش فی پرس (افغانی)','type':'money','snapshotFrom':{'entity':'menu','matchField':'name','valueField':'price','currentLabel':'نرخ فعلی غذا فی پرس (افغانی)'}},
           {'key':'total','label':'مجموع (افغانی)','type':'formula','formula':'{qty}*{unit_price}','total':true},
           {'key':'paid','label':'پرداخت‌شده (افغانی)','type':'money','total':true},
-          {'key':'balance','label':'باقی‌مانده قرض (افغانی)','type':'formula','formula':'{total}-{paid}','total':true}],
+          {'key':'balance','label':'باقی‌مانده قرض (افغانی)','type':'formula','formula':'{total}-{paid}','total':true},
+          {'key':'status','label':'حالت سفارش','type':'choice','choices':['تکمیل','لغو']}],
          'rows':[
-          {'date':'1403/07/15','table_no':'۱ (نمونه)','dish':'قابلی پلو (نمونه)','customer':'احمد (نمونه)','qty':2,'paid':500},
-          {'date':'1403/07/15','table_no':'۲ (نمونه)','dish':'کباب (نمونه)','customer':'فاطمه (نمونه)','qty':3,'paid':600},
-          {'date':'1403/07/16','table_no':'۳ (نمونه)','dish':'سوپ (نمونه)','customer':'علی (نمونه)','qty':4,'paid':400}]},
+          {'date':'1403/07/15','table_no':'۱ (نمونه)','dish':'قابلی پلو (نمونه)','customer':'احمد (نمونه)','qty':2,'unit_price':250,'paid':500,'status':'تکمیل'},
+          {'date':'1403/07/15','table_no':'۲ (نمونه)','dish':'کباب (نمونه)','customer':'فاطمه (نمونه)','qty':3,'unit_price':300,'paid':600,'status':'تکمیل'},
+          {'date':'1403/07/16','table_no':'۳ (نمونه)','dish':'سوپ (نمونه)','customer':'علی (نمونه)','qty':4,'unit_price':100,'paid':400,'status':'تکمیل'}]},
         " + Suppliers + @",
         {'key':'purchases','sheet':'خرید مواد','title':'خرید مواد غذایی','fields':[
           {'key':'id','label':'کد خرید','type':'id'},
@@ -515,10 +548,11 @@ namespace OMNIX.Core.Agent.Database
           {'key':'total','label':'مجموع خرید (افغانی)','type':'formula','formula':'{qty}*{buy_price}','total':true},
           {'key':'paid','label':'پرداخت‌شده (افغانی)','type':'money','total':true},
           {'key':'balance','label':'باقی‌مانده به تأمین‌کننده (افغانی)','type':'formula','formula':'{total}-{paid}','total':true},
-          {'key':'supplier','label':'تأمین‌کننده','type':'lookup','lookup':{'entity':'suppliers','field':'name'}}],
+          {'key':'supplier','label':'تأمین‌کننده','type':'lookup','lookup':{'entity':'suppliers','field':'name'}},
+          {'key':'status','label':'حالت خرید','type':'choice','choices':['تکمیل','برگشتی','لغو']}],
          'rows':[
-          {'date':'1403/07/10','item':'برنج (نمونه)','qty':5,'unit':'سیر','buy_price':1400,'paid':7000,'supplier':'شرکت تأمین‌کننده نمونه'},
-          {'date':'1403/07/12','item':'گوشت (نمونه)','qty':20,'unit':'کیلو','buy_price':450,'paid':6000,'supplier':'تأمین‌کننده دوم (نمونه)'}]},
+          {'date':'1403/07/10','item':'برنج (نمونه)','qty':5,'unit':'سیر','buy_price':1400,'paid':7000,'supplier':'شرکت تأمین‌کننده نمونه','status':'تکمیل'},
+          {'date':'1403/07/12','item':'گوشت (نمونه)','qty':20,'unit':'کیلو','buy_price':450,'paid':6000,'supplier':'تأمین‌کننده دوم (نمونه)','status':'تکمیل'}]},
         {'key':'expenses','sheet':'مصارف','title':'مصارف رستورانت','fields':[
           {'key':'id','label':'کد مصرف','type':'id'},
           {'key':'date','label':'تاریخ','type':'jalali-date'},

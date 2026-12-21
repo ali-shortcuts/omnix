@@ -139,29 +139,115 @@ namespace OMNIX.Core.Agent.Database
             E("مفاد", "profit", "money", "mafad"),
             E("طلب", "receivable", "money", "talab"),
             E("تصفیه", "settlement/clearing", "money", "tasfiya"),
+            // Headings the primitives/templates actually print: canonical
+            // here so NormalizeHeading returns the printed heading, not
+            // a shorter synonym (پیش‌پرداخت, not بیعانه; باقی‌مانده,
+            // not باقی).
+            E("باقی‌مانده", "remaining balance (heading)", "money", "باقیمانده"),
+            E("پیش‌پرداخت", "advance payment (heading)", "money", "پیش پرداخت", "پیشپرداخت"),
+            E("شماره تماس", "phone number (heading)", "contact", "تماس", "نمبر تماس"),
+            E("ثبت‌کننده", "registered by", "audit", "ثبت کننده"),
+            E("تاریخ ثبت", "registration date", "audit"),
+            E("مرسل‌الیه", "recipient (correspondence)", "correspondence", "مرسل الیه"),
+            E("تعداد ضمایم", "attachments/enclosures", "correspondence", "ضمایم"),
+            E("معتمد", "storekeeper (تحویلخانه)", "warehouse"),
+            E("امضای معتمد", "storekeeper signature", "warehouse"),
+            E("قابل تادیه", "net payable", "payroll"),
+            E("مجموع استحقاق", "gross entitlement", "payroll"),
+            E("اصل معاش", "base salary", "payroll", "معاش اصلی"),
+            E("مانده", "balance carried (رخصتی/تخصیص/نقدی)", "registers"),
+            E("مانده رخصتی", "leave remaining", "leave"),
+            E("مانده نقدی", "cash balance", "cash book"),
+            E("برگشتی", "returned (status)", "sale/purchase", "برگشت"),
+            E("لغو", "cancelled (status)", "registers", "لغوشده"),
+            E("حاضر", "present (status)", "attendance"),
+            E("غیرحاضر", "absent (status)", "attendance"),
+            E("عارض", "petitioner", "petition"),
+            E("اسم عارض", "petitioner name (heading)", "petition"),
+            E("عریضه", "petition", "petition", "عرایض"),
+            E("دفتر نقدی", "cash book", "money", "کتاب نقدی", "رسیدات"),
+            E("دارایی ثابت", "fixed asset", "asset register", "اموال دولتی"),
+            E("دارایی‌ها", "assets (sheet)", "asset register"),
+            E("صندوق", "cash box/account", "cash book"),
+            E("شرح", "description", "registers"),
+            E("دریافت", "received (cash in)", "cash book"),
+            E("پرداخت", "payment/paid out", "money"),
+            E("پرداخت‌شده", "paid (heading)", "money"),
+            E("مبلغ", "amount", "money"),
+            E("نرخ فی واحد", "rate per unit (heading)", "sale/purchase", "قیمت فی واحد"),
+            E("جنس", "item (singular heading)", "inventory"),
+            E("تحویل‌گیرنده", "custodian/recipient of goods", "warehouse/asset", "تحویل گیرنده"),
+            E("اجرا شد", "action completed (status)", "correspondence/petition"),
+            E("تحت اجرا", "in progress (status)", "correspondence/petition"),
         };
+
+        // Normalized-heading indexes, built once: NormalizeHeading used
+        // to re-normalize every canonical + variant (~350 strings) on
+        // every call. Canonical headings win over variants (منظوری is
+        // canonical and also a variant of منظور); within each map the
+        // first lexicon entry wins, exactly as the old linear scans.
+        private static readonly Dictionary<string, string> CanonicalByNormalized;
+        private static readonly Dictionary<string, string> CanonicalByVariant;
+        private static readonly Dictionary<string, LexiconEntry> EntryByCanonical;
+
+        static DariLexicon()
+        {
+            CanonicalByNormalized =
+                new Dictionary<string, string>(StringComparer.Ordinal);
+            CanonicalByVariant =
+                new Dictionary<string, string>(StringComparer.Ordinal);
+            EntryByCanonical =
+                new Dictionary<string, LexiconEntry>(StringComparer.Ordinal);
+            foreach (var entry in Entries)
+            {
+                string canonical = AfghanIntent.Normalize(entry.Canonical);
+                if (!CanonicalByNormalized.ContainsKey(canonical))
+                    CanonicalByNormalized[canonical] = entry.Canonical;
+                if (!EntryByCanonical.ContainsKey(entry.Canonical))
+                    EntryByCanonical[entry.Canonical] = entry;
+            }
+            foreach (var entry in Entries)
+                foreach (string variant in entry.Variants)
+                {
+                    string key = AfghanIntent.Normalize(variant);
+                    if (!CanonicalByVariant.ContainsKey(key))
+                        CanonicalByVariant[key] = entry.Canonical;
+                }
+        }
 
         /// <summary>Canonical heading for a typed variant, or null.</summary>
         public static string NormalizeHeading(string typed)
         {
             if (string.IsNullOrWhiteSpace(typed)) return null;
-            string n = AfghanIntent.Normalize(typed);
-            // Canonical headings win over variants: منظوری is a canonical
-            // heading and also listed as a variant of منظور, and must
-            // normalize to itself, not to the earlier entry.
-            foreach (var entry in Entries)
-                if (AfghanIntent.Normalize(entry.Canonical) == n)
-                    return entry.Canonical;
-            foreach (var entry in Entries)
-                foreach (string v in entry.Variants)
-                    if (AfghanIntent.Normalize(v) == n)
-                        return entry.Canonical;
+            // Unit suffixes are not part of the term: "مبلغ (افغانی)" and
+            // "نرخ فی واحد (افغانی)" normalize by their heading term.
+            string bare = typed.Trim();
+            int paren = bare.IndexOf('(');
+            if (paren > 0 && bare.EndsWith(")"))
+                bare = bare.Substring(0, paren).Trim();
+            string n = AfghanIntent.Normalize(bare);
+            string canonical;
+            if (CanonicalByNormalized.TryGetValue(n, out canonical))
+                return canonical;
+            if (CanonicalByVariant.TryGetValue(n, out canonical))
+                return canonical;
+            // Forbidden substitutes are single-sourced in
+            // AfghanIntent.ForbiddenTerms: a typed بنزین فروشی / داروخانه
+            // normalizes to the correct Dari term even if no lexicon
+            // variant lists it.
+            string replacement;
+            string forbidden = AfghanIntent.ForbiddenTermIn(typed, out replacement);
+            if (forbidden != null && AfghanIntent.Normalize(forbidden) == n)
+                return replacement;
             return null;
         }
 
         public static LexiconEntry Find(string canonical)
         {
-            return Entries.FirstOrDefault(e => e.Canonical == canonical);
+            LexiconEntry entry;
+            return canonical != null &&
+                   EntryByCanonical.TryGetValue(canonical, out entry)
+                ? entry : null;
         }
     }
 }

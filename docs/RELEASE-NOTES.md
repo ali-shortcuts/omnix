@@ -1,9 +1,10 @@
 # OMNIX v0.1 — Release Notes / یادداشت انتشار
 
 > Released 2026-12-20 as **v0.1** (Lite and Offline installers). Product version reset by owner decision:
-> **v0.1** everywhere (installer `MyAppVersion` default `0.1`,
-> assemblies internally `0.1.0.0` (.NET requires 4 parts, never displayed), About/installer/tag show v0.1). Earlier `v4.0.0-preview.N`
-> tags were development previews, not product versions. Knowledge-pack
+> **v0.1** everywhere user-visible (installer `MyAppVersion` default `0.1`;
+> the internal assembly version keeps the extra segments .NET requires and
+> is never displayed; About/installer/tag show v0.1). Earlier preview tags
+> were development previews, not product versions. Knowledge-pack
 > and skill versions are independent content versions (see below).
 
 ## فارسی
@@ -38,7 +39,7 @@ OMNIX یک افزونهٔ هوش مصنوعی برای Microsoft Word، Excel و
 
 ### صادقانه بدانید
 - رفتار واقعی داخل Windows/Office هنوز روی کامپیوتر واقعی آزمایش نهایی
-  نشده است؛ تست خودکار (۳٬۷۷۱ تست) و بیلد ویندوز در CI انجام شده، اما
+  نشده است؛ تست خودکار (۸٬۶۶۱ تست) و بیلد ویندوز در CI انجام شده، اما
   آزمایش پنج دستور روی Office واقعی قدم بعدی است.
 - نرخ‌ها و اعداد رسمی دولتی که از منبع مطمئن ثابت نشده، ساخته نشده‌اند؛
   فیلد قابل تنظیم‌اند.
@@ -65,10 +66,16 @@ and document building from Persian or English instructions.
 - **Compositional skill:** 31 primitives like digits 0–9; unknown
   databases are composed from pieces (car rental, tailoring, hotel…).
 - **Dari lexicon:** 85+ canonical Afghan headings; wrong substitutes rejected.
-- **216 Office capabilities** (Excel 92, Word 69, PowerPoint 55) with
+- **323 Office capabilities** (Excel 161, Word 83, PowerPoint 79) with
   preview, confirmation, accept/reject per change and an undo journal.
+  The 69 newest Excel capabilities are bilingual (fa/en descriptions and
+  previews), validated before confirmation and read back after applying.
 - **Ask/Plan/Edit modes**, precise cell citations, final screenshot and
   structural verification for non-vision models.
+- **Word tracked-changes review list** in the pane: accept/reject each
+  revision one by one (every decision confirms first, fa/en), plus
+  per-app **standing instructions** in Settings and `@skill-id` mentions
+  in the chat to pin a skill for one message.
 - **Free-first providers** plus custom OpenAI-, Anthropic- and
   Gemini-compatible providers.
 - **Lite installer** and Offline variant; Office/Windows version gate.
@@ -79,7 +86,7 @@ and document building from Persian or English instructions.
 
 ### Honest notes
 - Real Windows/Office behaviour has not yet had its final real-machine
-  validation; automated tests (3,771) and Windows CI builds pass, and the
+  validation; automated tests (8,661) and Windows CI builds pass, and the
   five-prompt real-Office test is the next step.
 - Official government rates that could not be verified from reliable
   sources were not invented; they are configurable fields.

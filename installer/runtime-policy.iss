@@ -1,4 +1,4 @@
-// Shared by the production installer and the compiled regression harness.
+﻿// Shared by the production installer and the compiled regression harness.
 // 0=ready, 1=restart requested by Microsoft, 2=repair/diagnose, 3=installer failure,
 // 4=one recovery restart for an ambiguous success-without-runtime result.
 function RuntimeDecision(const ExitCode: Integer; const Verified, RecoveryAlreadyRequested: Boolean): Integer;
@@ -44,34 +44,50 @@ end;
 
 // Major version from an Office install path segment
 // ('...\Microsoft Office\root\Office16\EXCEL.EXE' -> 16,
-//  '...\Office14\WINWORD.EXE' -> 14); 0 when no OfficeNN segment exists
-// (custom install folder: caller must use registry data, never guess).
-function OfficeMajorFromPath(const Path: String): Integer;
+//  '...\Office14\WINWORD.EXE' -> 14); 0 when the folder directly
+// containing the executable is not an OfficeNN segment (custom install
+// folder: caller must use registry data, never guess). Only that folder
+// (or a trailing OfficeNN folder) is evidence: an ancestor folder merely
+// named Office16 -- a user profile, a backup tree -- must not make a
+// custom/older install look supported. Mirrors CompatibilityGate in
+// src/OMNIX.Core/Diagnostics/EnvironmentInfo.cs.
+function OfficeSegmentMajor(const Segment: String): Integer;
 var
-  Rest, Digits: String;
-  P, I: Integer;
+  Digits: String;
+  I: Integer;
 begin
   Result := 0;
-  Rest := '\' + Uppercase(Trim(Path));
+  if Length(Segment) <= 6 then exit;
+  if CompareText(Copy(Segment, 1, 6), 'Office') <> 0 then exit;
+  Digits := Copy(Segment, 7, Length(Segment));
+  for I := 1 to Length(Digits) do
+    if Pos(Copy(Digits, I, 1), '0123456789') = 0 then exit;
+  Result := StrToIntDef(Digits, 0);
+  if (Result <= 0) or (Result > 30) then Result := 0;
+end;
+
+function OfficeMajorFromPath(const Path: String): Integer;
+var
+  Rest, Segment, Previous: String;
+  P: Integer;
+begin
+  Result := 0;
+  Rest := Trim(Path);
   StringChange(Rest, '/', '\');
-  while True do
-  begin
-    P := Pos('\OFFICE', Rest);
-    if P = 0 then exit;
-    Digits := '';
-    I := P + 7;
-    while (I <= Length(Rest)) and (Pos(Copy(Rest, I, 1), '0123456789') > 0) do
-    begin
-      Digits := Digits + Copy(Rest, I, 1);
-      I := I + 1;
-    end;
-    // Digits must end the segment ('Office16\' or trailing 'Office16'),
-    // so 'Office16Backup' or 'Microsoft Office' never match.
-    if (Digits <> '') and ((I > Length(Rest)) or (Copy(Rest, I, 1) = '\')) then
-    begin
-      Result := StrToIntDef(Digits, 0);
-      exit;
-    end;
-    Rest := Copy(Rest, P + 7, Length(Rest));
-  end;
+  while (Length(Rest) > 0) and (Copy(Rest, Length(Rest), 1) = '\') do
+    Rest := Copy(Rest, 1, Length(Rest) - 1);
+  if Rest = '' then exit;
+  // Last segment: a trailing OfficeNN folder is itself the evidence.
+  P := Length(Rest);
+  while (P > 0) and (Copy(Rest, P, 1) <> '\') do P := P - 1;
+  Segment := Copy(Rest, P + 1, Length(Rest));
+  Result := OfficeSegmentMajor(Segment);
+  if Result > 0 then exit;
+  if P <= 1 then exit;
+  // Otherwise the folder directly containing the executable decides.
+  Rest := Copy(Rest, 1, P - 1);
+  P := Length(Rest);
+  while (P > 0) and (Copy(Rest, P, 1) <> '\') do P := P - 1;
+  Previous := Copy(Rest, P + 1, Length(Rest));
+  Result := OfficeSegmentMajor(Previous);
 end;

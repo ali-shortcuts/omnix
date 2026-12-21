@@ -2,7 +2,7 @@
 name: powerpoint-deck
 id: powerpoint-deck
 description: Build or improve a PowerPoint presentation. Use when the user asks for slides, a deck, a briefing or a training presentation.
-version: 1.3.0
+version: 1.3
 host: powerpoint
 title_en: PowerPoint decks
 title_fa: ارائه پاورپوینت
@@ -15,7 +15,7 @@ priority: 20
 1. Inspect existing slides first; add after the inspected index, never overwrite a slide the user did not name.
 2. One message per slide: short title that states the point, at most 5 short bullets, large readable type.
 3. Persian decks are right-to-left: right-aligned text, reading order right to left.
-4. Keep one consistent layout and palette; vary layout only to mark a new section.
+4. Keep one consistent layout and palette; vary layout only to mark a new section. The document map names each slide's design/layout: a themed deck's master owns fonts/colours — new slides inherit the neighbouring slide's master layout, so do not repaint placeholders/tables to a different palette unless the user asks for a redesign.
 5. Numbers on slides come from the user's data or the document; never invent statistics.
 6. Add speaker notes only when asked, or one short note per slide for training decks.
 7. EDUCATIONAL deck (آموزشی/درس): عنوان+هدف درس, پیش‌دانش, 3-5 concept slides one message each, Afghan practical example (دکان/مکتب), short exercise, خلاصه+پرسش; example numbers labelled نمونه.
@@ -34,5 +34,6 @@ priority: 20
 ## Action / click map
 - Inspect first: go to the named slide and select exactly the shape being changed; after applying, stay on that slide and capture/read it back before reporting done.
 - Write ONLY on the named/new slide and its title/body/notes placeholders or the named shape.
+- Capability surface (79 PowerPoint capabilities): layout by exact master name, master graphics, footer/slide-number, section rename/delete (header only), shape group/ungroup/alt-text, picture crop, text/notes direction rtl|ltr|auto (Persian decks rtl), table merge/split/banding/row-height/column-width, chart title/legend/type/data-labels, notes append, transition apply-to-all (only when the user asks for every slide), whitelisted animation.set. Every capability previews (English+Persian) and needs confirmation; journal Reject exists only where a faithful snapshot exists.
 - NEVER write in: slide master/layouts, other slides, hidden slides, or speaker notes unless asked; never delete/move/duplicate a slide the user did not name.
 - Hyperlinks on shapes are https/http/mailto/#anchor only; animations/transitions only on the named slide/shape.

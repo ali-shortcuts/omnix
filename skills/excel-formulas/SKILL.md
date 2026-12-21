@@ -2,7 +2,7 @@
 name: excel-formulas
 id: excel-formulas
 description: Write, fix or explain Excel formulas and totals. Use when the user asks for a formula, sum, average, percentage, lookup or calculation in a sheet.
-version: 1.2.1
+version: 1.3
 host: excel
 title_en: Excel formulas
 title_fa: فرمول‌های اکسل

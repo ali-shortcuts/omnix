@@ -2,7 +2,7 @@
 name: word-document
 id: word-document
 description: Write or restructure a Word document such as a letter, report, contract or meeting notes. Use for document drafting and formatting in Word.
-version: 1.3.0
+version: 1.3
 host: word
 title_en: Word documents
 title_fa: اسناد ورد

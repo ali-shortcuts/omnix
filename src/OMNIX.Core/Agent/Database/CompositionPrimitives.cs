@@ -36,7 +36,20 @@ namespace OMNIX.Core.Agent.Database
         public string[] ChoicesFa;
         public string[] ChoicesEn;
         public string LookupPrimitive;  // resolve to that primitive's entity
+        public string[] LookupPrimitiveAlternatives; // e.g. employee|gov_employee
         public string LookupField;      // field key offered by the lookup
+        // نرخ ثابت هر فروش: snapshot the catalogue price of that digit
+        // (product.sell_price / buy_price) into this row; code inserts
+        // the live نرخ فعلی helper. Downgrades to a typed rate when the
+        // catalogue digit was not composed in.
+        public string SnapshotPrimitive;
+        public string SnapshotMatchField;
+        public string SnapshotValueField;
+        public string SnapshotCurrentLabelFa;
+        public string SnapshotCurrentLabelEn;
+        public string AggregateBaseField;
+        public string AggregateSelfMatchField;
+        public AggregateTerm[] AggregateTerms; // optional derived stock
 
         public DbField ToDbField(bool persian)
         {
@@ -49,7 +62,18 @@ namespace OMNIX.Core.Agent.Database
                 Required = Required,
                 Formula = Formula,
                 LookupPrimitive = LookupPrimitive,
-                LookupField = LookupField
+                LookupPrimitiveAlternatives = LookupPrimitiveAlternatives,
+                LookupField = LookupField,
+                SnapshotPrimitive = SnapshotPrimitive,
+                SnapshotFromMatchField = SnapshotMatchField,
+                SnapshotFromValueField = SnapshotValueField,
+                SnapshotCurrentLabel = persian
+                    ? SnapshotCurrentLabelFa : SnapshotCurrentLabelEn,
+                AggregateBaseField = AggregateBaseField,
+                AggregateSelfMatchField = AggregateSelfMatchField,
+                AggregateTerms = AggregateTerms == null ? null
+                    : new List<AggregateTerm>(AggregateTerms),
+                AggregateOptional = AggregateTerms != null
             };
             var choices = persian ? ChoicesFa : ChoicesEn;
             if (choices != null && choices.Length > 0)
@@ -85,19 +109,72 @@ namespace OMNIX.Core.Agent.Database
 
     public static class CompositionPrimitives
     {
+        private static PrimitiveField StockField()
+        {
+            // Derived موجودی: opening + purchases - sales (cancelled /
+            // returned sales never move stock). Optional: downgrades to a
+            // typed number when sale/purchase digits are absent.
+            return new PrimitiveField
+            {
+                Key = "stock", LabelFa = "موجودی فعلی", LabelEn = "Stock on hand",
+                Type = "formula", Total = true,
+                AggregateBaseField = "opening_stock",
+                AggregateSelfMatchField = "name",
+                AggregateTerms = new[]
+                {
+                    new AggregateTerm { Entity = "purchase", MatchField = "item",
+                        ValueField = "qty", Sign = 1,
+                        ExcludeField = "status",
+                        ExcludeValues = new[] { "لغو", "برگشتی", "Cancelled", "Returned" } },
+                    new AggregateTerm { Entity = "sale", MatchField = "item",
+                        ValueField = "qty", Sign = -1,
+                        ExcludeField = "status",
+                        ExcludeValues = new[] { "لغو", "برگشتی", "Cancelled", "Returned" } }
+                }
+            };
+        }
+
+
+        // Cumulative register field: base (same row, may be null = 0) plus
+        // signed SUMIFS over movement rows matched on a key — مانده رخصتی
+        // per employee and تحویلخانه موجودی per جنس are cumulative across
+        // rows, never this-row-only arithmetic.
+        private static PrimitiveField AggregateField(string key, string fa,
+            string en, string baseField, string selfMatchField,
+            AggregateTerm[] terms, bool total = false)
+        {
+            return new PrimitiveField
+            {
+                Key = key, LabelFa = fa, LabelEn = en, Type = "formula",
+                Total = total,
+                AggregateBaseField = baseField,
+                AggregateSelfMatchField = selfMatchField,
+                AggregateTerms = terms
+            };
+        }
+
         private static PrimitiveField F(string key, string fa, string en,
             string type = "text", bool total = false, string formula = null,
             string lookupPrimitive = null, string lookupField = null,
             string[] choicesFa = null, string[] choicesEn = null,
-            bool required = false)
+            bool required = false, string[] lookupAlternatives = null,
+            string snapshotPrimitive = null, string snapshotMatchField = null,
+            string snapshotValueField = null,
+            string snapshotCurrentFa = null, string snapshotCurrentEn = null)
         {
             return new PrimitiveField
             {
                 Key = key, LabelFa = fa, LabelEn = en, Type = type,
                 Total = total, Formula = formula,
                 LookupPrimitive = lookupPrimitive, LookupField = lookupField,
+                LookupPrimitiveAlternatives = lookupAlternatives,
                 ChoicesFa = choicesFa, ChoicesEn = choicesEn,
-                Required = required
+                Required = required,
+                SnapshotPrimitive = snapshotPrimitive,
+                SnapshotMatchField = snapshotMatchField,
+                SnapshotValueField = snapshotValueField,
+                SnapshotCurrentLabelFa = snapshotCurrentFa,
+                SnapshotCurrentLabelEn = snapshotCurrentEn
             };
         }
 
@@ -114,9 +191,9 @@ namespace OMNIX.Core.Agent.Database
         private static readonly string[] StatusEn =
             { "New", "In progress", "Done", "Cancelled" };
         private static readonly string[] PayStatusFa =
-            { "پرداخت‌شده", "قرضی", "نیمه‌پرداخت" };
+            { "پرداخت‌شده", "قرضی", "نیمه‌پرداخت", "لغو" };
         private static readonly string[] PayStatusEn =
-            { "Paid", "On credit", "Part paid" };
+            { "Paid", "On credit", "Part paid", "Cancelled" };
 
         public static readonly SkillPrimitive[] All =
         {
@@ -165,7 +242,7 @@ namespace OMNIX.Core.Agent.Database
                 TitleFa = "اجناس", TitleEn = "Items",
                 SheetFa = "اجناس", SheetEn = "Items",
                 When = "goods/services with a unit and a price",
-                Keywords = new[] { "جنس", "اجناس", "product", "item", "کالا", "محصول", "کتاب", "book" },
+                Keywords = new[] { "جنس", "اجناس", "product", "item", "کالا", "محصول", "کتاب", "book", "زراعت", "مالداری", "مواشی", "نانوایی", "قصابی", "لباس", "قالین", "قرطاسیه", "farm", "livestock", "bakery", "butcher" },
                 Forbidden = "never invent a price; نرخ is user-given or نمونه-labelled",
                 Fields = new[]
                 {
@@ -175,10 +252,13 @@ namespace OMNIX.Core.Agent.Database
                       choicesEn: new[] { "piece", "kg", "seer", "charak", "carton", "sack", "litre", "metre" }),
                     F("buy_price", "قیمت خرید (افغانی)", "Buy price (AFN)", "money"),
                     F("sell_price", "قیمت فروش (افغانی)", "Sell price (AFN)", "money"),
+                    F("opening_stock", "موجودی اول دوره", "Opening stock", "number"),
+                    StockField(),
                     F("note", "یادداشت", "Note")
                 },
                 Sample = Row("name", "نمونه جنس", "unit", "دانه",
-                             "buy_price", 80, "sell_price", 100)
+                             "buy_price", 80, "sell_price", 100,
+                             "opening_stock", 50)
             },
             new SkillPrimitive
             {
@@ -207,7 +287,7 @@ namespace OMNIX.Core.Agent.Database
                 TitleFa = "فروش", TitleEn = "Sales",
                 SheetFa = "فروش", SheetEn = "Sales",
                 When = "selling lines: qty x rate = total, paid, باقی‌مانده قرض",
-                Keywords = new[] { "فروش", "sale", "بل", "invoice", "فاکتور", "خرید مشتری" },
+                Keywords = new[] { "فروش", "sale", "بل", "invoice", "فاکتور", "خرید مشتری", "نانوایی", "قصابی", "زراعت", "مالداری" },
                 Forbidden = "total and balance are formulas; نرخ is a per-row snapshot so later price changes never rewrite old بل‌ها; برگشتی/لغو is a status, never erase the row",
                 Fields = new[]
                 {
@@ -217,7 +297,12 @@ namespace OMNIX.Core.Agent.Database
                     F("item", "جنس", "Item", "lookup",
                       lookupPrimitive: "product", lookupField: "name"),
                     F("qty", "مقدار", "Quantity", "number", total: true),
-                    F("rate", "نرخ فی واحد (افغانی)", "Rate (AFN)", "money"),
+                    F("rate", "نرخ ثابت هر فروش فی واحد (افغانی)",
+                      "Fixed rate for this sale (AFN)", "money",
+                      snapshotPrimitive: "product", snapshotMatchField: "name",
+                      snapshotValueField: "sell_price",
+                      snapshotCurrentFa: "نرخ فعلی جنس فی واحد (افغانی)",
+                      snapshotCurrentEn: "Current item rate (AFN)"),
                     F("total", "مجموع (افغانی)", "Total (AFN)", "formula",
                       total: true, formula: "{qty}*{rate}"),
                     F("paid", "پرداخت‌شده (افغانی)", "Paid (AFN)", "money", total: true),
@@ -237,7 +322,7 @@ namespace OMNIX.Core.Agent.Database
                 SheetFa = "خرید", SheetEn = "Purchases",
                 When = "buying from a supplier: qty x rate, paid, باقی‌مانده",
                 Keywords = new[] { "خرید", "purchase", "خریداری", "واردات" },
-                Forbidden = "supplier balance is a formula, never typed",
+                Forbidden = "supplier balance is a formula, never typed; نرخ خرید is a per-row snapshot so later buy-price changes never rewrite old purchases",
                 Fields = new[]
                 {
                     F("date", "تاریخ", "Date", "jalali-date", required: true),
@@ -246,15 +331,27 @@ namespace OMNIX.Core.Agent.Database
                     F("item", "جنس", "Item", "lookup",
                       lookupPrimitive: "product", lookupField: "name"),
                     F("qty", "مقدار", "Quantity", "number", total: true),
-                    F("rate", "نرخ فی واحد (افغانی)", "Rate (AFN)", "money"),
+                    F("rate", "نرخ ثابت هر خرید فی واحد (افغانی)",
+                      "Fixed rate for this purchase (AFN)", "money",
+                      snapshotPrimitive: "product", snapshotMatchField: "name",
+                      snapshotValueField: "buy_price",
+                      snapshotCurrentFa: "نرخ فعلی خرید فی واحد (افغانی)",
+                      snapshotCurrentEn: "Current buy rate (AFN)"),
                     F("total", "مجموع (افغانی)", "Total (AFN)", "formula",
                       total: true, formula: "{qty}*{rate}"),
                     F("paid", "پرداخت‌شده (افغانی)", "Paid (AFN)", "money", total: true),
                     F("balance", "باقی‌مانده (افغانی)", "Balance (AFN)", "formula",
-                      total: true, formula: "{total}-{paid}")
+                      total: true, formula: "{total}-{paid}"),
+                    // A purchase returned to the supplier (برگشتی) or
+                    // cancelled (لغو) stays as a row but must leave stock
+                    // and money totals — deleting it erases the audit trail.
+                    F("status", "حالت خرید", "Purchase status", "choice",
+                      choicesFa: new[] { "تکمیل", "برگشتی", "لغو" },
+                      choicesEn: new[] { "Completed", "Returned", "Cancelled" })
                 },
                 Sample = Row("date", "1403/07/15", "supplier", "شرکت تجارتی نور",
-                             "item", "نمونه جنس", "qty", 50, "rate", 80, "paid", 3000)
+                             "item", "نمونه جنس", "qty", 50, "rate", 80, "paid", 3000,
+                             "status", "تکمیل")
             },
             new SkillPrimitive
             {
@@ -262,16 +359,16 @@ namespace OMNIX.Core.Agent.Database
                 TitleFa = "پرداخت‌ها و قرض", TitleEn = "Payments & credit",
                 SheetFa = "پرداخت‌ها", SheetEn = "Payments",
                 When = "money in/out over time: قرض, پیش‌پرداخت, installments, باقی‌مانده",
-                Keywords = new[] { "قرض", "پرداخت", "payment", "باقی‌مانده", "پیش‌پرداخت", "قسط", "installment", "credit", "پول", "فیس", "fee" },
+                Keywords = new[] { "قرض", "پرداخت", "payment", "باقی‌مانده", "پیش‌پرداخت", "قسط", "installment", "credit", "پول", "فیس", "fee", "صرافی", "حواله", "sarafi", "hawala" },
                 Forbidden = "a system with money but no باقی‌مانده formula is wrong; never sum افغانی and دالر together",
                 Fields = new[]
                 {
                     F("date", "تاریخ", "Date", "jalali-date", required: true),
                     F("customer", "مشتری", "Customer", "lookup",
                       lookupPrimitive: "customer", lookupField: "name"),
-                    F("amount_due", "مبلغ قابل پرداخت (افغانی)", "Amount due (AFN)", "money", total: true),
-                    F("paid", "پرداخت‌شده (افغانی)", "Paid (AFN)", "money", total: true),
-                    F("balance", "باقی‌مانده (افغانی)", "Balance (AFN)", "formula",
+                    F("amount_due", "مبلغ قابل پرداخت (افغانی/دالر)", "Amount due (AFN/USD)", "money", total: true),
+                    F("paid", "پرداخت‌شده (افغانی/دالر)", "Paid (AFN/USD)", "money", total: true),
+                    F("balance", "باقی‌مانده (افغانی/دالر)", "Balance (AFN/USD)", "formula",
                       total: true, formula: "{amount_due}-{paid}"),
                     F("currency", "واحد پول", "Currency", "choice",
                       choicesFa: new[] { "افغانی", "دالر" },
@@ -318,7 +415,7 @@ namespace OMNIX.Core.Agent.Database
                     F("base_salary", "معاش پایه (افغانی)", "Base salary (AFN)", "money"),
                     F("hire_date", "تاریخ استخدام", "Hire date", "jalali-date")
                 },
-                Sample = Row("name", "محمد یوسف", "job", "کارگر",
+                Sample = Row("name", "محمد یوسف (نمونه)", "job", "کارگر",
                              "phone", "0788123456", "base_salary", 12000,
                              "hire_date", "1403/01/01")
             },
@@ -334,13 +431,14 @@ namespace OMNIX.Core.Agent.Database
                 {
                     F("date", "تاریخ", "Date", "jalali-date", required: true),
                     F("employee", "کارمند", "Employee", "lookup",
-                      lookupPrimitive: "employee", lookupField: "name"),
+                      lookupPrimitive: "employee", lookupField: "name",
+                      lookupAlternatives: new[] { "gov_employee" }),
                     F("status", "حالت", "Status", "choice",
                       choicesFa: new[] { "حاضر", "غیرحاضر", "رخصت", "نیمه‌روز" },
                       choicesEn: new[] { "Present", "Absent", "Leave", "Half day" }),
                     F("note", "یادداشت", "Note")
                 },
-                Sample = Row("date", "1403/07/15", "employee", "محمد یوسف",
+                Sample = Row("date", "1403/07/15", "employee", "محمد یوسف (نمونه)",
                              "status", "حاضر")
             },
             new SkillPrimitive
@@ -349,7 +447,7 @@ namespace OMNIX.Core.Agent.Database
                 TitleFa = "نوبت‌ها", TitleEn = "Appointments",
                 SheetFa = "نوبت‌ها", SheetEn = "Appointments",
                 When = "bookings by date/time: نوبت, رزرو, ملاقات",
-                Keywords = new[] { "نوبت", "رزرو", "appointment", "booking", "ملاقات", "سالون", "عروسی", "wedding", "hall" },
+                Keywords = new[] { "نوبت", "رزرو", "appointment", "booking", "ملاقات", "سالون", "عروسی", "wedding", "hall", "سلمانی", "آرایشگاه", "barber", "salon" },
                 Forbidden = "never double-book silently; status choice tracks لغو/تکمیل",
                 Fields = new[]
                 {
@@ -374,7 +472,7 @@ namespace OMNIX.Core.Agent.Database
                 TitleFa = "کرایه‌ها", TitleEn = "Rentals",
                 SheetFa = "کرایه‌ها", SheetEn = "Rentals",
                 When = "renting a thing/room/vehicle: days x daily rate, deposit, balance",
-                Keywords = new[] { "کرایه", "rental", "rent", "اجاره", "کرایه موتر", "car rental", "رهن" },
+                Keywords = new[] { "کرایه", "rental", "rent", "rented", "اجاره", "کرایه موتر", "car rental", "رهن" },
                 Forbidden = "days and rate are inputs; total/balance are formulas",
                 Fields = new[]
                 {
@@ -433,7 +531,7 @@ namespace OMNIX.Core.Agent.Database
                 TitleFa = "توزیع و تحویل", TitleEn = "Deliveries",
                 SheetFa = "تحویل‌ها", SheetEn = "Deliveries",
                 When = "goods sent/received: بار, توزیع, تحویل به مشتری",
-                Keywords = new[] { "تحویل", "توزیع", "delivery", "باربری", "ارسال", "حمل" },
+                Keywords = new[] { "توزیع", "تحویل به مشتری", "delivery", "باربری", "ارسال", "حمل" },
                 Forbidden = "delivered qty never exceeds ordered qty silently; status tracks it",
                 Fields = new[]
                 {
@@ -457,7 +555,7 @@ namespace OMNIX.Core.Agent.Database
                 TitleFa = "کارهای خدماتی", TitleEn = "Service jobs",
                 SheetFa = "کارها", SheetEn = "Jobs",
                 When = "repair/service work: ورکشاپ, ترمیم, labour + parts",
-                Keywords = new[] { "ترمیم", "ورکشاپ", "repair", "workshop", "خدمت", "service", "میکانیک" },
+                Keywords = new[] { "ترمیم", "ورکشاپ", "repair", "workshop", "خدمت", "service", "میکانیک", "مستری", "mechanic" },
                 Forbidden = "labour and parts are separate inputs; total is their formula sum",
                 Fields = new[]
                 {
@@ -507,7 +605,7 @@ namespace OMNIX.Core.Agent.Database
                 TitleFa = "اتاق‌ها و ملکیت‌ها", TitleEn = "Rooms & properties",
                 SheetFa = "اتاق‌ها", SheetEn = "Rooms",
                 When = "rooms/houses/shops for rent or sale: هوتل, رهنمای معاملات, خانه",
-                Keywords = new[] { "اتاق", "room", "خانه", "ملکیت", "رهنمای معاملات", "real estate", "هوتل", "hotel", "آپارتمان", "دکان کرایه" },
+                Keywords = new[] { "اتاق", "room", "کرایه خانه", "خانه کرایه", "ملکیت", "رهنمای معاملات", "real estate", "هوتل", "hotel", "آپارتمان", "دکان کرایه" },
                 Forbidden = "monthly rent and deposit are separate money fields",
                 Fields = new[]
                 {
@@ -529,18 +627,19 @@ namespace OMNIX.Core.Agent.Database
                 TitleFa = "کورس‌ها", TitleEn = "Courses",
                 SheetFa = "کورس‌ها", SheetEn = "Courses",
                 When = "training courses/classes with فیس and schedule",
-                Keywords = new[] { "کورس", "course", "آموزشی", "صنف", "class", "training", "انگلیسی", "کمپیوتر" },
+                Keywords = new[] { "کورس", "course", "آموزشی", "آموزشگاه", "صنف", "class", "training", "انگلیسی", "کمپیوتر" },
                 Forbidden = "فیس per student is an input; collected fees live in payment",
                 Fields = new[]
                 {
                     F("name", "نام کورس", "Course name", required: true),
                     F("teacher", "استاد", "Teacher", "lookup",
-                      lookupPrimitive: "employee", lookupField: "name"),
+                      lookupPrimitive: "employee", lookupField: "name",
+                      lookupAlternatives: new[] { "gov_employee" }),
                     F("start_date", "تاریخ شروع", "Start date", "jalali-date"),
                     F("fee", "فیس (افغانی)", "Fee (AFN)", "money"),
                     F("capacity", "ظرفیت شاگردان", "Capacity", "number")
                 },
-                Sample = Row("name", "کورس نمونه", "teacher", "محمد یوسف",
+                Sample = Row("name", "کورس نمونه", "teacher", "محمد یوسف (نمونه)",
                              "start_date", "1403/08/01", "fee", 2000,
                              "capacity", 25)
             },
@@ -550,7 +649,7 @@ namespace OMNIX.Core.Agent.Database
                 TitleFa = "سوابق مراجعین", TitleEn = "Client records",
                 SheetFa = "سوابق", SheetEn = "Records",
                 When = "person records with visits/tests: لابراتوار, کلینیک کوچک, معاینه",
-                Keywords = new[] { "مریض", "patient", "لابراتوار", "lab", "آزمایش", "معاینه", "سابقه" },
+                Keywords = new[] { "مریض", "مراجع", "patient", "لابراتوار", "lab", "آزمایش", "معاینه", "سابقه" },
                 Forbidden = "never invent a medical result; result fields stay user-entered",
                 Fields = new[]
                 {
@@ -607,14 +706,15 @@ namespace OMNIX.Core.Agent.Database
                 {
                     F("date", "تاریخ درخواست", "Request date", "jalali-date", required: true),
                     F("requester", "درخواست‌کننده", "Requester", "lookup",
-                      lookupPrimitive: "employee", lookupField: "name"),
+                      lookupPrimitive: "employee", lookupField: "name",
+                      lookupAlternatives: new[] { "gov_employee" }),
                     F("subject", "موضوع", "Subject"),
                     F("amount", "مبلغ (افغانی)", "Amount (AFN)", "money", total: true),
                     F("status", "حالت", "Status", "choice",
                       choicesFa: new[] { "در انتظار", "تأیید", "رد" },
                       choicesEn: new[] { "Pending", "Approved", "Rejected" })
                 },
-                Sample = Row("date", "1403/07/15", "requester", "محمد یوسف",
+                Sample = Row("date", "1403/07/15", "requester", "محمد یوسف (نمونه)",
                              "subject", "نمونه درخواست", "amount", 3000,
                              "status", "در انتظار")
             },
@@ -670,7 +770,8 @@ namespace OMNIX.Core.Agent.Database
                 {
                     F("id", "نمبر", "No.", "id"),
                     F("employee", "اسم کارمند", "Employee", "lookup",
-                      lookupPrimitive: "gov_employee", lookupField: "name"),
+                      lookupPrimitive: "gov_employee", lookupField: "name",
+                      lookupAlternatives: new[] { "employee" }),
                     F("month", "ماه", "Month", "choice",
                       choicesFa: JalaliCalendar.MonthNamesFa,
                       choicesEn: JalaliCalendar.MonthNamesEn),
@@ -687,8 +788,8 @@ namespace OMNIX.Core.Agent.Database
                       formula: "{gross}-{deductions}-{tax}-{pension}", total: true),
                     F("bank_account", "نمبر حساب بانکی", "Bank account no."),
                     F("status", "حالت پرداخت", "Payment status", "choice",
-                      choicesFa: new[] { "پرداخت‌شده", "پرداخت‌نشده" },
-                      choicesEn: new[] { "Paid", "Unpaid" }),
+                      choicesFa: new[] { "پرداخت‌شده", "پرداخت‌نشده", "لغو" },
+                      choicesEn: new[] { "Paid", "Unpaid", "Cancelled" }),
                     F("signature", "امضا", "Signature")
                 },
                 Sample = Row("employee", "محمد یوسف (نمونه)", "month", "میزان",
@@ -708,7 +809,8 @@ namespace OMNIX.Core.Agent.Database
                 {
                     F("id", "نمبر", "No.", "id"),
                     F("employee", "اسم کارمند", "Employee", "lookup",
-                      lookupPrimitive: "gov_employee", lookupField: "name"),
+                      lookupPrimitive: "gov_employee", lookupField: "name",
+                      lookupAlternatives: new[] { "employee" }),
                     F("leave_type", "نوع رخصتی", "Leave type", "choice",
                       choicesFa: new[] { "تفریحی", "مریضی", "ضروری", "بدون معاش", "حج", "ولادی" },
                       choicesEn: new[] { "Recreational", "Sick", "Urgent", "Unpaid", "Hajj", "Maternity" }),
@@ -716,8 +818,16 @@ namespace OMNIX.Core.Agent.Database
                     F("to_date", "تا تاریخ", "To", "jalali-date"),
                     F("days", "تعداد روز", "Days", "number", total: true),
                     F("entitlement", "استحقاق سالانه (روز)", "Annual entitlement (days)", "number"),
-                    F("remaining", "مانده رخصتی (روز)", "Leave remaining (days)", "formula",
-                      formula: "{entitlement}-{days}"),
+                    AggregateField("remaining", "مانده رخصتی (روز)",
+                      "Leave remaining (days)", "entitlement", "employee",
+                      new[]
+                      {
+                          new AggregateTerm { Entity = "leave",
+                              MatchField = "employee", ValueField = "days",
+                              Sign = -1, ExcludeField = "approved",
+                              ExcludeValues = new[] { "رد", "در انتظار",
+                                  "Rejected", "Pending" } }
+                      }),
                     F("approved", "منظور شده؟", "Approved?", "choice",
                       choicesFa: new[] { "منظور", "در انتظار", "رد" },
                       choicesEn: new[] { "Approved", "Pending", "Rejected" }),
@@ -837,12 +947,12 @@ namespace OMNIX.Core.Agent.Database
                     F("tender_no", "نمبر داوطلبی", "Tender no."),
                     F("contract_no", "نمبر قرارداد", "Contract no."),
                     F("status", "حالت", "Status", "choice",
-                      choicesFa: new[] { "اعلان", "ارزیابی", "منظور", "قرارداد", "تسلیم شده" },
-                      choicesEn: new[] { "Announced", "Evaluation", "Approved", "Contracted", "Delivered" }),
+                      choicesFa: new[] { "اعلان", "ارزیابی", "منظور", "قرارداد", "تسلیم شده", "لغو" },
+                      choicesEn: new[] { "Announced", "Evaluation", "Approved", "Contracted", "Delivered", "Cancelled" }),
                     F("remarks", "ملاحظات", "Remarks")
                 },
                 Sample = Row("date", "1403/07/12", "item", "قرطاسیه (نمونه)",
-                             "method", "درخواست نرخ‌گیری", "supplier", "تأمین‌کننده نمونه",
+                             "method", "درخواست نرخ‌گیری", "supplier", "شرکت تجارتی نور",
                              "amount", 45000, "status", "منظور")
             },
             new SkillPrimitive
@@ -861,12 +971,21 @@ namespace OMNIX.Core.Agent.Database
                     F("unit", "واحد", "Unit"),
                     F("qty_in", "تحویل گرفته‌شده", "Received in", "number", total: true),
                     F("qty_out", "تسلیم داده‌شده", "Issued out", "number", total: true),
-                    F("remaining", "موجودی", "On hand", "formula",
-                      formula: "{qty_in}-{qty_out}", total: true),
+                    AggregateField("remaining", "موجودی", "On hand", null,
+                      "item",
+                      new[]
+                      {
+                          new AggregateTerm { Entity = "warehouse_issue",
+                              MatchField = "item", ValueField = "qty_in",
+                              Sign = 1 },
+                          new AggregateTerm { Entity = "warehouse_issue",
+                              MatchField = "item", ValueField = "qty_out",
+                              Sign = -1 }
+                      }),
                     F("party", "از کی / به کی", "From / to"),
                     F("unit_price", "قیمت فی واحد (افغانی)", "Unit price (AFN)", "money"),
                     F("total_value", "مجموع قیمت (افغانی)", "Total value (AFN)", "formula",
-                      formula: "{remaining}*{unit_price}", total: true),
+                      formula: "{remaining}*{unit_price}"),
                     F("signature", "امضای معتمد", "Storekeeper signature"),
                     F("remarks", "ملاحظات", "Remarks")
                 },
@@ -886,7 +1005,8 @@ namespace OMNIX.Core.Agent.Database
                 {
                     F("id", "نمبر", "No.", "id"),
                     F("employee", "اسم کارمند", "Employee", "lookup",
-                      lookupPrimitive: "gov_employee", lookupField: "name"),
+                      lookupPrimitive: "gov_employee", lookupField: "name",
+                      lookupAlternatives: new[] { "employee" }),
                     F("destination", "مقصد", "Destination"),
                     F("from_date", "از تاریخ", "From", "jalali-date"),
                     F("to_date", "تا تاریخ", "To", "jalali-date"),
@@ -910,6 +1030,100 @@ namespace OMNIX.Core.Agent.Database
             },
             new SkillPrimitive
             {
+                Id = "cash_book", Category = "money",
+                TitleFa = "دفتر نقدی", TitleEn = "Cash book",
+                SheetFa = "دفتر نقدی", SheetEn = "Cash book",
+                When = "cash received/paid register: رسیدات, دفتر نقدی, مانده صندوق",
+                Keywords = new[] { "دفتر نقدی", "کتاب نقدی", "رسیدات", "cash book", "دفتر رسید" },
+                Forbidden = "مانده نقدی is a cumulative formula per صندوق, never typed; one دفتر per currency — افغانی and دالر never share a مانده",
+                Fields = new[]
+                {
+                    F("id", "نمبر", "No.", "id"),
+                    F("date", "تاریخ", "Date", "jalali-date", required: true),
+                    F("account", "صندوق / حساب", "Cash account", required: true),
+                    F("receipt_no", "نمبر رسید", "Receipt no."),
+                    F("description", "شرح", "Description"),
+                    F("received", "دریافت (افغانی)", "Received (AFN)", "money", total: true),
+                    F("paid_out", "پرداخت (افغانی)", "Paid out (AFN)", "money", total: true),
+                    AggregateField("balance", "مانده نقدی (افغانی)",
+                      "Cash balance (AFN)", null, "account",
+                      new[]
+                      {
+                          new AggregateTerm { Entity = "cash_book",
+                              MatchField = "account", ValueField = "received",
+                              Sign = 1 },
+                          new AggregateTerm { Entity = "cash_book",
+                              MatchField = "account", ValueField = "paid_out",
+                              Sign = -1 }
+                      }),
+                    F("registered_by", "ثبت‌کننده", "Registered by"),
+                    F("remarks", "ملاحظات", "Remarks")
+                },
+                Sample = Row("date", "1403/07/15", "account", "صندوق اصلی (نمونه)",
+                             "receipt_no", "۱۲۳", "description", "دریافت نمونه",
+                             "received", 10000, "paid_out", 2500)
+            },
+            new SkillPrimitive
+            {
+                Id = "asset_register", Category = "thing",
+                TitleFa = "ثبت دارایی‌های ثابت", TitleEn = "Fixed asset register",
+                SheetFa = "دارایی‌ها", SheetEn = "Assets",
+                When = "fixed assets register: دارایی ثابت, اموال دولتی, نمبر سریال, تحویل‌گیرنده",
+                Keywords = new[] { "دارایی ثابت", "ثبت دارایی", "اموال دولتی", "asset register", "fixed assets", "ثبت اموال" },
+                Forbidden = "never erase a دارایی row; حالت tracks فعال/در ترمیم/از کار افتاده/حذف‌شده and تحویل‌گیرنده is named",
+                Fields = new[]
+                {
+                    F("id", "نمبر", "No.", "id"),
+                    F("name", "نام دارایی", "Asset name", required: true),
+                    F("serial", "نمبر سریال", "Serial no."),
+                    F("kind", "نوع دارایی", "Asset type"),
+                    F("branch", "شعبه / محل", "Branch / location"),
+                    F("custodian", "تحویل‌گیرنده", "Custodian", "lookup",
+                      lookupPrimitive: "gov_employee", lookupField: "name",
+                      lookupAlternatives: new[] { "employee" }),
+                    F("acquired_date", "تاریخ خرید / تحویل", "Acquired date", "jalali-date"),
+                    F("value", "قیمت خرید (افغانی)", "Purchase value (AFN)", "money", total: true),
+                    F("status", "حالت", "Status", "choice",
+                      choicesFa: new[] { "فعال", "در ترمیم", "از کار افتاده", "حذف‌شده" },
+                      choicesEn: new[] { "Active", "In repair", "Written off", "Deleted" }),
+                    F("remarks", "ملاحظات", "Remarks")
+                },
+                Sample = Row("name", "کمپیوتر نمونه", "serial", "SN-نمونه",
+                             "kind", "تجهیزات دفتری", "branch", "شعبه اداری (نمونه)",
+                             "custodian", "محمد یوسف (نمونه)",
+                             "acquired_date", "1403/01/15", "value", 45000,
+                             "status", "فعال")
+            },
+            new SkillPrimitive
+            {
+                Id = "petition", Category = "transaction",
+                TitleFa = "عریضه‌ها", TitleEn = "Petitions",
+                SheetFa = "عریضه‌ها", SheetEn = "Petitions",
+                When = "citizen petitions register: عریضه, عارض, ارجاع به شعبه, اجراات",
+                Keywords = new[] { "عریضه", "عرایض", "petition", "petitions" },
+                Forbidden = "every عریضه keeps نمبر + تاریخ + عارض + اجراات; never delete a row, mark اجرا شد/رد",
+                Fields = new[]
+                {
+                    F("id", "نمبر", "No.", "id"),
+                    F("date", "تاریخ", "Date", "jalali-date", required: true),
+                    F("petitioner", "اسم عارض", "Petitioner", required: true),
+                    F("father", "ولد", "Father's name (ولد)"),
+                    F("phone", "شماره تماس", "Phone", "phone"),
+                    F("subject", "موضوع عریضه", "Petition subject"),
+                    F("branch", "شعبه ارجاع", "Referred to branch"),
+                    F("status", "اجراات", "Action status", "choice",
+                      choicesFa: new[] { "ثبت شد", "ارجاع به شعبه", "تحت اجرا", "اجرا شد", "رد" },
+                      choicesEn: new[] { "Registered", "Referred", "In progress", "Done", "Rejected" }),
+                    F("registered_by", "ثبت‌کننده", "Registered by"),
+                    F("remarks", "ملاحظات", "Remarks")
+                },
+                Sample = Row("date", "1403/07/15", "petitioner", "عارض نمونه",
+                             "father", "ولد نمونه", "phone", "0700 000 000",
+                             "subject", "موضوع نمونه", "branch", "شعبه اداری",
+                             "status", "ثبت شد", "registered_by", "ثبت‌کننده نمونه")
+            },
+            new SkillPrimitive
+            {
                 Id = "summary_metrics", Category = "summary",
                 TitleFa = "گزارش کلی", TitleEn = "Summary",
                 SheetFa = "گزارش", SheetEn = "Summary",
@@ -921,12 +1135,270 @@ namespace OMNIX.Core.Agent.Database
             }
         };
 
+        // Indexes over the compile-time catalogue, built once: ById was
+        // a linear scan called per compose token / completion companion,
+        // and Select re-lowered every keyword of every primitive on
+        // every request. Keywords are treated as immutable catalogue
+        // data (nothing mutates All after type initialization).
+        private static readonly Dictionary<string, SkillPrimitive> PrimitiveById;
+        private static readonly Dictionary<string, SkillPrimitive> PrimitiveAlias;
+        private static readonly string[][] NormalizedJoinedKeywords;
+        private static readonly AhoCorasick AsciiKeywordAutomaton;
+        private static readonly int[] AsciiKeywordPrimitive;
+        private static readonly int[] AsciiKeywordScore;
+        private static readonly AhoCorasick NonAsciiKeywordAutomaton;
+        private static readonly int[] NonAsciiKeywordPrimitive;
+        private static readonly int[] NonAsciiKeywordScore;
+        private static readonly string[][] WorkedExampleIds;
+        private static readonly string[][] WorkedExampleWords;
+
+        private static bool IsLowerAlnum(char c)
+        {
+            return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+        }
+
+        static CompositionPrimitives()
+        {
+            PrimitiveById = new Dictionary<string, SkillPrimitive>(
+                StringComparer.OrdinalIgnoreCase);
+            PrimitiveAlias = new Dictionary<string, SkillPrimitive>(
+                StringComparer.OrdinalIgnoreCase);
+            NormalizedJoinedKeywords = new string[All.Length][];
+            var asciiPatterns = new List<string>();
+            var asciiPrimitive = new List<int>();
+            var asciiScore = new List<int>();
+            var nonAsciiPatterns = new List<string>();
+            var nonAsciiPrimitive = new List<int>();
+            var nonAsciiScore = new List<int>();
+            for (int i = 0; i < All.Length; i++)
+            {
+                if (!PrimitiveById.ContainsKey(All[i].Id))
+                    PrimitiveById[All[i].Id] = All[i];
+                var keywords = All[i].Keywords ?? new string[0];
+                NormalizedJoinedKeywords[i] = new string[keywords.Length];
+                for (int k = 0; k < keywords.Length; k++)
+                {
+                    string normalized =
+                        SkillSelector.NormalizeText(keywords[k]);
+                    string joinedKw = normalized.Replace(" ", "");
+                    NormalizedJoinedKeywords[i][k] = joinedKw;
+                    if (joinedKw.Length == 0) continue;
+                    int score = joinedKw.Length >= 4 ? 3 : 2;
+                    if (normalized.All(c => c < 128))
+                    {
+                        asciiPatterns.Add(normalized);
+                        asciiPrimitive.Add(i); asciiScore.Add(score);
+                    }
+                    else
+                    {
+                        nonAsciiPatterns.Add(joinedKw);
+                        nonAsciiPrimitive.Add(i); nonAsciiScore.Add(score);
+                    }
+                }
+            }
+            // Weak-model aliases: plurals/synonyms/transliterations and
+            // exact Dari/English titles resolve to the canonical digit
+            // ("customers", "vendor", "مشتریان", "وارده و صادره") so a
+            // near-miss compose list builds instead of erroring. First
+            // primitive wins a shared title (کارمندان sheet).
+            foreach (var pair in PrimitiveAliases)
+            {
+                var target = PrimitiveById[pair[1]];
+                if (!PrimitiveAlias.ContainsKey(pair[0]))
+                    PrimitiveAlias[pair[0]] = target;
+            }
+            foreach (var primitive in All)
+            {
+                foreach (string title in new[]
+                    { primitive.TitleFa, primitive.SheetFa,
+                      primitive.TitleEn, primitive.SheetEn })
+                {
+                    if (string.IsNullOrWhiteSpace(title)) continue;
+                    string joinedTitle = SkillSelector.NormalizeText(title)
+                        .Replace(" ", "");
+                    if (joinedTitle.Length > 0 &&
+                        !PrimitiveAlias.ContainsKey(joinedTitle))
+                        PrimitiveAlias[joinedTitle] = primitive;
+                    string underscored = title.Trim().ToLowerInvariant()
+                        .Replace('-', '_').Replace(' ', '_');
+                    if (!PrimitiveAlias.ContainsKey(underscored))
+                        PrimitiveAlias[underscored] = primitive;
+                }
+            }
+            AsciiKeywordAutomaton = new AhoCorasick(asciiPatterns.ToArray());
+            AsciiKeywordPrimitive = asciiPrimitive.ToArray();
+            AsciiKeywordScore = asciiScore.ToArray();
+            NonAsciiKeywordAutomaton =
+                new AhoCorasick(nonAsciiPatterns.ToArray());
+            NonAsciiKeywordPrimitive = nonAsciiPrimitive.ToArray();
+            NonAsciiKeywordScore = nonAsciiScore.ToArray();
+            WorkedExampleIds = new string[WorkedCompositions.Length][];
+            WorkedExampleWords = new string[WorkedCompositions.Length][];
+            for (int i = 0; i < WorkedCompositions.Length; i++)
+            {
+                WorkedExampleIds[i] = WorkedCompositions[i][1].Split('+');
+                WorkedExampleWords[i] = WorkedCompositions[i][0].Split(' ')
+                    .Where(w => w.Length >= 3)
+                    .Select(w => SkillSelector.NormalizeText(w)
+                        .Replace(" ", ""))
+                    .Where(w => w.Length > 0).ToArray();
+            }
+        }
+
+        // alias -> canonical digit id (weak-model spellings only; the
+        // slice always teaches canonical ids).
+        private static readonly string[][] PrimitiveAliases =
+        {
+            new[] { "client", "customer" }, new[] { "clients", "customer" },
+            new[] { "vendor", "supplier" }, new[] { "vendors", "supplier" },
+            new[] { "item", "product" }, new[] { "items", "product" },
+            new[] { "goods", "product" }, new[] { "stock", "inventory" },
+            new[] { "invoice", "sale" }, new[] { "invoices", "sale" },
+            new[] { "staff", "employee" }, new[] { "worker", "employee" },
+            new[] { "workers", "employee" },
+            new[] { "govemployee", "gov_employee" },
+            new[] { "government_employee", "gov_employee" },
+            new[] { "civil_servant", "gov_employee" },
+            new[] { "payroll", "gov_payroll" },
+            new[] { "salary", "gov_payroll" },
+            new[] { "archive", "archive_file" },
+            new[] { "files", "archive_file" },
+            new[] { "budget", "budget_allotment" },
+            new[] { "tender", "procurement" },
+            new[] { "warehouse", "warehouse_issue" },
+            new[] { "store_register", "warehouse_issue" },
+            new[] { "travel", "travel_expense" },
+            new[] { "summary", "summary_metrics" },
+            new[] { "report", "summary_metrics" },
+            new[] { "cashbook", "cash_book" },
+            new[] { "assets", "asset_register" },
+            new[] { "fixed_assets", "asset_register" },
+            new[] { "petitions", "petition" },
+            new[] { "jobs", "service_job" },
+            new[] { "repairs", "service_job" },
+            new[] { "bookings", "appointment" },
+            new[] { "patients", "patient_record" },
+            new[] { "rooms", "property_room" },
+            new[] { "properties", "property_room" },
+            new[] { "books", "document" },
+            new[] { "library", "document" },
+            new[] { "credit", "payment" },
+            new[] { "qarz", "payment" }
+        };
+
         public static SkillPrimitive ById(string id)
         {
             if (string.IsNullOrWhiteSpace(id)) return null;
-            string key = id.Trim().ToLowerInvariant().Replace('-', '_').Replace(' ', '_');
-            return All.FirstOrDefault(p =>
-                string.Equals(p.Id, key, StringComparison.OrdinalIgnoreCase));
+            string key = id.Trim().ToLowerInvariant()
+                .Replace('-', '_').Replace(' ', '_');
+            SkillPrimitive primitive;
+            if (PrimitiveById.TryGetValue(key, out primitive))
+                return primitive;
+            if (PrimitiveAlias.TryGetValue(key, out primitive))
+                return primitive;
+            string joined = SkillSelector.NormalizeText(id)
+                .Replace(" ", "");
+            if (PrimitiveAlias.TryGetValue(joined, out primitive))
+                return primitive;
+            // Regular English plurals of canonical ids: customers,
+            // sales, deliveries, expenses, leaves...
+            foreach (string candidate in PluralForms(key))
+            {
+                if (PrimitiveById.TryGetValue(candidate, out primitive))
+                    return primitive;
+                if (PrimitiveAlias.TryGetValue(candidate, out primitive))
+                    return primitive;
+            }
+            return null;
+        }
+
+        private static IEnumerable<string> PluralForms(string key)
+        {
+            if (key.EndsWith("ies") && key.Length > 3)
+                yield return key.Substring(0, key.Length - 3) + "y";
+            if (key.EndsWith("es") && key.Length > 2)
+                yield return key.Substring(0, key.Length - 2);
+            if (key.EndsWith("s") && key.Length > 1)
+                yield return key.Substring(0, key.Length - 1);
+        }
+
+        /// <summary>Closest canonical digit for an unknown id (repair
+        /// hint), or null when nothing is within edit distance 2.</summary>
+        public static string SuggestId(string id)
+        {
+            if (string.IsNullOrWhiteSpace(id)) return null;
+            string key = id.Trim().ToLowerInvariant()
+                .Replace('-', '_').Replace(' ', '_');
+            string best = null;
+            int bestDistance = 3;
+            foreach (var primitive in All)
+            {
+                int limit = primitive.Id.Length >= 7 ? 2 : 1;
+                if (Math.Abs(key.Length - primitive.Id.Length) > limit)
+                    continue;
+                int d = SkillSelector.EditDistance(key, primitive.Id, limit);
+                if (d > 0 && d <= limit && d < bestDistance)
+                { bestDistance = d; best = primitive.Id; }
+            }
+            return best;
+        }
+
+        /// <summary>
+        /// Companion digits a composition needs to be a finished number:
+        /// the right actor per transaction (purchase -> supplier, never
+        /// customer; sale beside a supplier still needs its customer),
+        /// product for sale/purchase/delivery/inventory lookups, staff
+        /// for attendance/course/gov registers, and payment for قرض
+        /// tracking on commercial transactions. Government-only
+        /// compositions (وارده, عریضه, تحویلخانه...) get NO customer or
+        /// payment sheet — money/status lives in the register itself.
+        /// Shared by Select (slice) and the spec parser (weak-model
+        /// compose lists), so both complete identically.
+        /// </summary>
+        public static List<string> CompanionIds(IEnumerable<string> ids,
+            bool full = true)
+        {
+            var present = new HashSet<string>(
+                (ids ?? Enumerable.Empty<string>())
+                    .Where(i => i != null), StringComparer.OrdinalIgnoreCase);
+            bool Has(params string[] wanted)
+            { return wanted.Any(w => present.Contains(w)); }
+            bool govOnly = IsGovOnlyComposition(present);
+            var companions = new List<string>();
+            void Add(string id)
+            {
+                if (!present.Contains(id) && !companions.Contains(id))
+                    companions.Add(id);
+            }
+            bool customerWork = Has("sale", "rental", "order", "delivery",
+                "service_job", "appointment", "course") ||
+                (Has("document") && !govOnly) ||
+                (Has("payment") && !govOnly &&
+                 !Has("customer", "supplier", "employee", "gov_employee",
+                      "patient_record"));
+            if (customerWork) Add("customer");
+            // Parser completion (full:false) adds only core companions:
+            // staff/procurement-supplier sheets are slice-taught, and
+            // forcing them in the parser would reshape golden templates
+            // (correspondence = وارده+آرشیف+تأیید) and ministry specs.
+            if (Has("purchase") || (full && Has("procurement")))
+                Add("supplier");
+            if (!full) { /* staff companions are Select-only */ }
+            else if (Has("gov_payroll", "leave", "travel_expense") ||
+                (Has("attendance", "approval") &&
+                 present.Any(IsGovFamilyId)))
+                Add("gov_employee");
+            else if (Has("attendance", "approval", "course") &&
+                     !present.Contains("gov_employee"))
+                Add("employee");
+            if (Has("sale", "purchase", "delivery", "inventory"))
+                Add("product");
+            bool moneyWork = Has("sale", "purchase", "rental", "order",
+                    "delivery", "service_job", "appointment",
+                    "patient_record", "course") ||
+                (Has("document") && !govOnly);
+            if (moneyWork && !govOnly) Add("payment");
+            return companions;
         }
 
         public static string KnownIds
@@ -941,101 +1413,260 @@ namespace OMNIX.Core.Agent.Database
         /// pull in their actor + money companions so the composition is
         /// never missing قرض tracking.
         /// </summary>
+        /// <summary>Government-register digits: money lives in the register
+        /// itself (قابل تادیه/مانده تخصیص), so completion must not force a
+        /// customer payment sheet into correspondence/warehouse/payroll
+        /// compositions. A commercial transaction digit overrides this.</summary>
+        public static bool IsGovFamilyId(string id)
+        {
+            return id != null && (id.StartsWith("gov_") ||
+                id == "correspondence" || id == "archive_file" ||
+                id == "approval" || id == "warehouse_issue" ||
+                id == "leave" || id == "budget_allotment" ||
+                id == "procurement" || id == "travel_expense" ||
+                id == "cash_book" || id == "asset_register" ||
+                id == "petition");
+        }
+
+        public static bool IsGovOnlyComposition(IEnumerable<string> ids)
+        {
+            var list = ids.Where(i => i != null).ToList();
+            return list.Any(IsGovFamilyId) &&
+                   !list.Any(id => id == "sale" || id == "purchase" ||
+                                   id == "rental" || id == "order" ||
+                                   id == "service_job" || id == "delivery");
+        }
+
         public static List<SkillPrimitive> Select(string requestText, int max = 7)
         {
-            string request = (requestText ?? "").ToLowerInvariant();
-            var scored = new List<KeyValuePair<SkillPrimitive, int>>();
-            foreach (var primitive in All)
+            // Same normalization as skill triggers: Arabic-keyboard ي/ك,
+            // ZWNJ/space/no-space variants, آ/ئ folding and diacritics
+            // must select the same digits as canonical Dari. One
+            // Aho-Corasick pass per script class over pre-normalized
+            // keywords: non-ASCII joined-substring, ASCII word
+            // boundaries with optional plural (TriggerMatches rules).
+            string request = SkillSelector.NormalizeText(requestText);
+            string joined = request.Replace(" ", "");
+            var matched = new HashSet<int>();
+            var scores = new int[All.Length];
+            NonAsciiKeywordAutomaton.Scan(joined, (flat, end) =>
             {
-                if (!primitive.IsEntity) continue;
-                int score = 0;
-                foreach (string keyword in primitive.Keywords)
-                    if (KeywordMatches(keyword, request))
-                        score += keyword.Length >= 4 ? 3 : 2;
-                if (score > 0)
-                    scored.Add(new KeyValuePair<SkillPrimitive, int>(primitive, score));
+                if (!matched.Add(flat)) return;
+                scores[NonAsciiKeywordPrimitive[flat]] +=
+                    NonAsciiKeywordScore[flat];
+            });
+            var matchedAscii = new HashSet<int>();
+            AsciiKeywordAutomaton.Scan(request, (flat, end) =>
+            {
+                if (matchedAscii.Contains(flat)) return;
+                int start = end - AsciiKeywordAutomaton.PatternLength(flat) + 1;
+                bool leftOk = start == 0 || !IsLowerAlnum(request[start - 1]);
+                if (!leftOk) return;
+                int after = end + 1;
+                bool rightOk = after >= request.Length ||
+                    !IsLowerAlnum(request[after]) ||
+                    (request[after] == 's' &&
+                     (after + 1 >= request.Length ||
+                      !IsLowerAlnum(request[after + 1]))) ||
+                    (after + 1 < request.Length && request[after] == 'e' &&
+                     request[after + 1] == 's' &&
+                     (after + 2 >= request.Length ||
+                      !IsLowerAlnum(request[after + 2])));
+                if (!rightOk) return;
+                matchedAscii.Add(flat);
+                scores[AsciiKeywordPrimitive[flat]] += AsciiKeywordScore[flat];
+            });
+            var scored = new List<KeyValuePair<int, int>>();
+            for (int i = 0; i < All.Length; i++)
+                if (All[i].IsEntity && scores[i] > 0)
+                    scored.Add(new KeyValuePair<int, int>(i, scores[i]));
+            if (scored.Count == 0)
+            {
+                // Typo fallback (only when nothing matched exactly, so it
+                // can never outvote a real keyword): "خیاتی" / "لابراتور"
+                // / "rentl" still select their digit.
+                var tokens = System.Text.RegularExpressions.Regex
+                    .Split(request, "[^\\p{L}\\p{N}]+")
+                    .Where(tok => tok.Length >= 5).Take(24).ToArray();
+                for (int i = 0; i < All.Length; i++)
+                {
+                    if (!All[i].IsEntity) continue;
+                    int best = 3;
+                    foreach (string k in NormalizedJoinedKeywords[i])
+                    {
+                        if (k.Length < 5) continue;
+                        int limit = k.Length >= 7 ? 2 : 1;
+                        foreach (string token in tokens)
+                        {
+                            if (Math.Abs(token.Length - k.Length) > limit)
+                                continue;
+                            int d = SkillSelector.EditDistance(token, k, limit);
+                            if (d > 0 && d <= limit && d < best) best = d;
+                        }
+                    }
+                    if (best <= 2)
+                        scored.Add(new KeyValuePair<int, int>(i, 4 - best));
+                }
             }
             var selected = scored
                 .OrderByDescending(s => s.Value)
-                .ThenBy(s => Array.IndexOf(All, s.Key))
+                .ThenBy(s => s.Key)
                 .Take(Math.Max(1, max))
-                .Select(s => s.Key).ToList();
+                .Select(s => All[s.Key]).ToList();
 
-            // Composition completion: a transaction without its actor or
-            // without money tracking is an unfinished number.
-            bool hasTransaction = selected.Any(p => p.Category == "transaction" ||
-                                                   p.Id == "appointment" ||
-                                                   p.Id == "patient_record");
-            if (hasTransaction && selected.All(p => p.Id != "customer") &&
-                selected.All(p => p.Category != "actor"))
-                selected.Insert(0, ById("customer"));
-            if (selected.Any(p => p.Id == "inventory") &&
-                selected.All(p => p.Id != "product"))
-                selected.Insert(0, ById("product"));
-            if (selected.Any(p => p.Id == "gov_payroll" || p.Id == "leave" ||
-                                  p.Id == "travel_expense") &&
-                selected.All(p => p.Id != "gov_employee"))
-                selected.Insert(0, ById("gov_employee"));
-            if (selected.Any(p => p.Id == "attendance" || p.Id == "approval") &&
-                selected.All(p => p.Id != "employee"))
-                selected.Insert(0, ById("employee"));
-            if (hasTransaction && selected.All(p => p.Id != "payment"))
-                selected.Add(ById("payment"));
-            return selected.Take(Math.Max(1, max + 2)).ToList();
+            // employee and gov_employee share the کارمندان sheet: composing
+            // both is a duplicate-sheet spec error. The gov digit wins
+            // (attendance/approval/course lookups accept it as alternative).
+            if (selected.Any(p => p.Id == "gov_employee"))
+                selected.RemoveAll(p => p.Id == "employee");
+
+            // Composition completion via the shared companion rules:
+            // purchase pulls supplier+product (never a customer sheet),
+            // a sale beside a supplier still pulls its customer, and
+            // gov-only registers (وارده/عریضه/تحویلخانه) pull neither
+            // customer nor payment.
+            foreach (string companionId in
+                     CompanionIds(selected.Select(p => p.Id)))
+            {
+                var companion = ById(companionId);
+                if (companion != null &&
+                    selected.All(p => p.Id != companion.Id))
+                    selected.Add(companion);
+            }
+            // Completion companions are essential: truncation must drop the
+            // lowest-scored optional digits, never payment/customer/product/
+            // employee/gov_employee (payment used to be appended last and
+            // then cut by Take(max + 2)).
+            int cap = Math.Max(1, max + 2);
+            var essential = new HashSet<string>
+                { "payment", "customer", "supplier", "product",
+                  "employee", "gov_employee" };
+            while (selected.Count > cap)
+            {
+                int drop = -1;
+                for (int i = selected.Count - 1; i >= 0; i--)
+                    if (!essential.Contains(selected[i].Id) &&
+                        selected[i].Category != "transaction")
+                    { drop = i; break; }
+                if (drop < 0)
+                    for (int i = selected.Count - 1; i >= 0; i--)
+                        if (!essential.Contains(selected[i].Id)) { drop = i; break; }
+                if (drop < 0) break; // all essential: keep, slice is token-bounded
+                selected.RemoveAt(drop);
+            }
+            // Canonical digit order for the slice/compose skeleton:
+            // actors -> things -> time -> transactions -> money ->
+            // status, stable within a category, so lookups point
+            // backwards and a weak model copies a sane sheet order.
+            return selected
+                .Select((p, i) => new { Primitive = p, Index = i })
+                .OrderBy(x => CategoryRank(x.Primitive.Category))
+                .ThenBy(x => x.Index)
+                .Select(x => x.Primitive).ToList();
         }
 
-        internal static bool KeywordMatches(string keyword, string loweredRequest)
+        private static int CategoryRank(string category)
         {
-            if (string.IsNullOrEmpty(keyword) || loweredRequest.Length == 0)
-                return false;
-            string k = keyword.ToLowerInvariant();
-            if (k.Any(c => c >= 128)) return loweredRequest.Contains(k);
-            int at = 0;
-            while ((at = loweredRequest.IndexOf(k, at, StringComparison.Ordinal)) >= 0)
+            switch (category)
             {
-                bool leftOk = at == 0 || !char.IsLetterOrDigit(loweredRequest[at - 1]);
-                int end = at + k.Length;
-                bool rightOk = end >= loweredRequest.Length ||
-                               !char.IsLetterOrDigit(loweredRequest[end]);
-                if (leftOk && rightOk) return true;
-                at++;
+                case "actor": return 0;
+                case "thing": return 1;
+                case "time": return 2;
+                case "transaction": return 3;
+                case "money": return 4;
+                case "status": return 5;
+                default: return 6;
             }
-            return false;
+        }
+
+        internal static bool KeywordMatches(string keyword, string requestText)
+        {
+            // One matcher for triggers and primitive keywords: Persian
+            // substrings ignoring spaces/ZWNJ, ASCII word boundaries with
+            // optional plural ("rentals"/"customers" select their digit;
+            // the old boundary check rejected every English plural).
+            return SkillSelector.TriggerMatches(keyword,
+                SkillSelector.NormalizeText(requestText));
+        }
+
+        // Digits that name a domain by themselves: a noun-only request
+        // ("خیاطی", "رخصتی", "کتابخانه") is a composition, while generic
+        // money/actor nouns ("قرض", "فروش", "مشتری") stay with the
+        // afghan-business pack routing instead of stealing it.
+        private static readonly HashSet<string> DomainDigitIds =
+            new HashSet<string>
+            {
+                "rental", "order", "service_job", "appointment", "course",
+                "patient_record", "document", "property_room", "vehicle",
+                "leave", "correspondence", "archive_file",
+                "budget_allotment", "procurement", "warehouse_issue",
+                "travel_expense", "gov_payroll", "gov_employee",
+                "cash_book", "asset_register", "petition"
+            };
+
+        private static bool ContainsAny(string joined, params string[] words)
+        {
+            return words.Any(w => joined.Contains(
+                SkillSelector.NormalizeText(w).Replace(" ", "")));
         }
 
         /// <summary>
         /// True when the request names a domain with NO template (or a
         /// known word used in a novel sense, e.g. هوتل اتاق‌ها = hotel
-        /// rooms, not restaurant) but at least two primitives match —
-        /// load_skill then returns the composition slice instead of a
-        /// template skill.
+        /// rooms, not restaurant) — load_skill then returns the
+        /// composition slice instead of a template skill. One specific
+        /// digit is enough: "دیتابیس خیاطی بساز" and noun-only "خیاطی"
+        /// used to fall through to the generic excel slice with no
+        /// digits at all. A pure formula question ("فرمول مجموع فروش و
+        /// قرض") is not a database composition and must not steal the
+        /// excel-formulas routing.
         /// </summary>
         public static bool IsNovelDomain(string requestText)
         {
             if (string.IsNullOrWhiteSpace(requestText)) return false;
-            if (Select(requestText).Count < 2) return false;
+            var selected = Select(requestText);
+            if (selected.Count == 0) return false;
+            string joined = SkillSelector.NormalizeText(requestText)
+                .Replace(" ", "");
+            bool buildIntent = ContainsAny(joined,
+                "دیتابیس", "سیستم", "جدول", "لیست", "ثبت", "بساز", "ایجاد",
+                "دفتر", "database", "system", "table", "build", "create",
+                "register", "records");
+            bool formulaIntent = ContainsAny(joined,
+                "فرمول", "formula", "محاسبه", "calculate", "calculation",
+                "جمع کن", "اوسط", "average", "فیصد", "percentage");
+            if (formulaIntent && !buildIntent) return false;
+
             var intent = AfghanIntent.Detect(requestText);
-            if (intent.Template == null) return true;
-            string text = requestText.ToLowerInvariant();
-            // Known word, novel sense: rooms/booking beats restaurant,
-            // repair workshop beats mobile shop, library beats book shop.
-            if (intent.Template == "restaurant" &&
-                (text.Contains("اتاق") || text.Contains("room") ||
-                 text.Contains("رزرو")))
-                return true;
-            if (intent.Template == "clinic" &&
-                (text.Contains("لابراتوار") || text.Contains("آزمایش") ||
-                 text.Contains("lab")))
-                return true;
-            if ((intent.Template == "attendance_payroll" ||
-                 intent.Template == "school") &&
-                (text.Contains("کورس") || text.Contains("course")))
-                return true;
-            if (intent.Template == "mobile_shop" &&
-                (text.Contains("ورکشاپ") || text.Contains("ترمیم موتر") ||
-                 text.Contains("workshop")))
-                return true;
-            return false;
+            if (intent.Template != null)
+            {
+                // A whole ministry office (3+ gov registers) composes
+                // better than any single gov template.
+                int govRegisters = selected.Count(p =>
+                    p.Id == "correspondence" || p.Id == "warehouse_issue" ||
+                    p.Id == "procurement" || p.Id == "budget_allotment" ||
+                    p.Id == "archive_file" || p.Id == "leave" ||
+                    p.Id == "travel_expense" || p.Id == "gov_payroll");
+                if (govRegisters >= 3) return true;
+                // Known word, novel sense: rooms/booking beats restaurant,
+                // repair workshop beats mobile shop, lab beats clinic,
+                // course beats school, leave beats plain attendance.
+                bool novelSense =
+                    (intent.Template == "restaurant" &&
+                        ContainsAny(joined, "اتاق", "room", "رزرو", "عروسی")) ||
+                    (intent.Template == "clinic" &&
+                        ContainsAny(joined, "لابراتوار", "آزمایش", "lab")) ||
+                    ((intent.Template == "attendance_payroll" ||
+                      intent.Template == "school") &&
+                        ContainsAny(joined, "کورس", "course")) ||
+                    (intent.Template == "attendance_payroll" &&
+                        ContainsAny(joined, "رخصتی", "leave")) ||
+                    (intent.Template == "mobile_shop" &&
+                        ContainsAny(joined, "ورکشاپ", "ترمیم موتر", "workshop"));
+                if (!novelSense) return false;
+            }
+            if (buildIntent) return true;
+            return selected.Any(p => DomainDigitIds.Contains(p.Id));
         }
 
         /// <summary>Novel-domain worked compositions (none is a template):
@@ -1053,7 +1684,10 @@ namespace OMNIX.Core.Agent.Database
             new[] { "زراعت farm", "supplier+product+inventory+sale+expense" },
             new[] { "مالداری livestock", "product+inventory+sale+purchase+expense" },
             new[] { "کتابخانه library", "customer+document+payment" },
-            new[] { "ورکشاپ ترمیم repair workshop", "customer+vehicle+service_job+inventory+payment" }
+            new[] { "ورکشاپ ترمیم repair workshop", "customer+vehicle+service_job+inventory+payment" },
+            new[] { "دفتر نقدی cash book", "cash_book+expense" },
+            new[] { "ثبت دارایی ثابت asset register", "gov_employee+asset_register+warehouse_issue" },
+            new[] { "عریضه petition", "petition+archive_file+approval" }
         };
 
         /// <summary>
@@ -1061,7 +1695,10 @@ namespace OMNIX.Core.Agent.Database
         /// has no template: digits analogy, decomposition checklist, the
         /// selected primitives (fields/formulas/forbidden), 2-3 novel
         /// worked compositions and the compose-spec skeleton. Background,
-        /// model-only; never exceeds maxChars.
+        /// model-only; never exceeds maxChars. Budget cuts drop worked
+        /// examples first, then the least-scored primitive lines — never
+        /// the Build skeleton (a crowded request used to tail-truncate
+        /// exactly the compose instruction the weak model must copy).
         /// </summary>
         public static string RenderSlice(string requestText, bool persian,
             int maxChars = 2600)
@@ -1072,12 +1709,11 @@ namespace OMNIX.Core.Agent.Database
                 selected = new List<SkillPrimitive>
                     { ById("customer"), ById("sale"), ById("payment") };
 
-            var sb = new StringBuilder();
-            sb.AppendLine("SKILL LOADED [composition — no template for this domain; " +
+            string header = "SKILL LOADED [composition — no template for this domain; " +
                           "compose it from primitives like digits 0-9 make any number: " +
                           "pick the pieces, code builds the rest]. " +
-                          "مهارت ترکیبی بارگذاری شد؛ از بخش‌های آماده ترکیب بساز.");
-            sb.AppendLine("Decompose: 1) actors (who) 2) things (what) " +
+                          "مهارت ترکیبی بارگذاری شد؛ از بخش‌های آماده ترکیب بساز.";
+            string decompose = "Decompose: 1) actors (who) 2) things (what) " +
                           "3) transactions (sale/order/rental/job) 4) money " +
                           "(قرض/پیش‌پرداخت/باقی‌مانده formula) 5) time " +
                           "(Jalali dates) 6) status choice. Order: actors/things " +
@@ -1085,23 +1721,8 @@ namespace OMNIX.Core.Agent.Database
                           "Dari headings with units; money (افغانی); never invent " +
                           "prices/rates — نمونه sample rows only. Ask ONE question " +
                           "only if a price/rate or the core transaction is unknown; " +
-                          "otherwise proceed and state assumptions.");
-            sb.AppendLine("Primitives for this request:");
-            foreach (var p in selected)
-            {
-                string fields = string.Join(", ", p.Fields.Select(f =>
-                    f.Key + ":" + f.Type +
-                    (f.Formula != null ? "=" + f.Formula : "") +
-                    (f.LookupPrimitive != null ? "->" + f.LookupPrimitive : ""))
-                    .ToArray());
-                sb.AppendLine("- " + p.Id + " (" + (persian ? p.TitleFa : p.TitleEn) +
-                              "): " + fields + " | NEVER: " + p.Forbidden);
-            }
-            sb.AppendLine("Worked compositions (novel domains, copy the pattern):");
-            foreach (string[] example in PickExamples(requestText, selected))
-                sb.AppendLine("- " + example[0] + " -> compose [" +
-                              example[1].Replace("+", ", ") + "]");
-            sb.AppendLine("Build: call build_database ONCE with " +
+                          "otherwise proceed and state assumptions.";
+            string build = "Build: call build_database ONCE with " +
                           "{\"spec\":{\"title\":\"دیتابیس ...\",\"language\":\"" +
                           (persian ? "fa" : "en") + "\",\"compose\":[" +
                           string.Join(",", selected.Select(p => "\"" + p.Id + "\"").ToArray()) +
@@ -1109,28 +1730,77 @@ namespace OMNIX.Core.Agent.Database
                           "adding extra fields/rows per entity. Code expands " +
                           "headings, formulas, lookups, design and گزارش summary. " +
                           "On SPEC ERRORS fix exactly what each error names " +
-                          "(it quotes the primitive), max 3 retries.");
-            string result = sb.ToString().TrimEnd();
-            if (result.Length > maxChars)
+                          "(it quotes the primitive), max 3 retries.";
+            // Budget tiers: examples and field detail yield first; every
+            // selected digit, its NEVER rule and the build instruction are
+            // reserved and never truncated away (the old tail-cut dropped
+            // payment + the build line exactly on wide requests).
+            for (int tier = 0; tier < 5; tier++)
             {
-                int cut = result.LastIndexOf('\n', maxChars - 1);
-                result = result.Substring(0, cut > 200 ? cut : maxChars - 1).TrimEnd() + "…";
+                var sb = new StringBuilder();
+                sb.AppendLine(tier < 3 ? header
+                    : "SKILL LOADED [composition — compose from primitives like digits 0-9].");
+                if (tier < 2) sb.AppendLine(decompose);
+                sb.AppendLine("Primitives for this request:");
+                foreach (var p in selected)
+                {
+                    if (tier >= 3)
+                    {
+                        sb.AppendLine("- " + p.Id + " | NEVER: " + p.Forbidden);
+                        continue;
+                    }
+                    string fields = tier == 0
+                        ? string.Join(", ", p.Fields.Select(f =>
+                            f.Key + ":" + f.Type +
+                            (f.Formula != null ? "=" + f.Formula : "") +
+                            (f.LookupPrimitive != null ? "->" + f.LookupPrimitive : ""))
+                            .ToArray())
+                        : string.Join(", ", p.Fields.Select(f => f.Key).ToArray());
+                    sb.AppendLine("- " + p.Id + " (" +
+                                  (persian ? p.TitleFa : p.TitleEn) +
+                                  "): " + fields + " | NEVER: " + p.Forbidden);
+                }
+                if (tier == 0)
+                {
+                    sb.AppendLine("Worked compositions (novel domains, copy the pattern):");
+                    foreach (string[] example in PickExamples(requestText, selected))
+                        sb.AppendLine("- " + example[0] + " -> compose [" +
+                                      example[1].Replace("+", ", ") + "]");
+                }
+                sb.AppendLine(build);
+                string result = sb.ToString().TrimEnd();
+                if (result.Length <= maxChars) return result;
+                if (tier == 4)
+                {
+                    // Smallest budget: header + digit ids + Build skeleton
+                    // are reserved whole; NEVER lines yield, the compose
+                    // instruction a weak model must copy never truncates.
+                    string minimal = "SKILL LOADED [composition — compose from primitives like digits 0-9].\n" +
+                        "Primitives: " +
+                        string.Join(", ", selected.Select(p => p.Id).ToArray()) +
+                        "\n" + build;
+                    if (minimal.Length <= maxChars) return minimal;
+                    int cut = minimal.LastIndexOf('\n', maxChars - 1);
+                    return minimal.Substring(0,
+                        cut > 200 ? cut : maxChars - 1).TrimEnd() + "…";
+                }
             }
-            return result;
+            return "";
         }
 
         private static List<string[]> PickExamples(
             string requestText, List<SkillPrimitive> selected)
         {
-            string request = (requestText ?? "").ToLowerInvariant();
+            string joined = SkillSelector.NormalizeText(requestText)
+                .Replace(" ", "");
             var ids = new HashSet<string>(selected.Select(p => p.Id));
             return WorkedCompositions
-                .Select(e => new
+                .Select((e, i) => new
                 {
                     Example = e,
-                    Score = e[1].Split('+').Count(ids.Contains) +
-                            (e[0].Split(' ').Any(w => w.Length >= 3 &&
-                                request.Contains(w.ToLowerInvariant())) ? 3 : 0)
+                    Score = WorkedExampleIds[i].Count(ids.Contains) +
+                            (WorkedExampleWords[i].Any(w =>
+                                joined.Contains(w)) ? 3 : 0)
                 })
                 .OrderByDescending(x => x.Score)
                 .Take(3)

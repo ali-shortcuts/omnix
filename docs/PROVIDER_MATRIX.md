@@ -8,6 +8,27 @@ dynamically where supported, surfaces free models first, and never silently fall
 back from a free model to a paid one. A `429` stays a quota error; a `402` is
 reported as empty credit.
 
+Runtime policy (v0.1): provider health/circuit state is per provider+model
+(free quotas are per model). A `402` and a long-`Retry-After` `429` open that
+model's circuit immediately (capped 1 h) so the next send does not burn a
+counted free-tier attempt; a short-refill `429` earns one retry. After a
+failure OMNIX may *suggest* a usable alternative provider in a dialog —
+switching is always the user's explicit click, and auto-retry is offered
+only when nothing was written yet. Finish reasons are honored: `length`
+output is never executed as a tool call or presented as complete,
+content-filter/refusal stops get a clear message, and a clean plain-text
+EOF without a terminal marker is accepted flagged `eof_unverified`
+(tool calls stay strict). First run defaults to keyless Kilo
+(`kilo-auto/free`), including healed blank settings.
+Errors embedded in an HTTP-200 body or a mid-stream error chunk
+(`{"error":{"code":429}}`, Anthropic `overloaded_error`, Gemini
+`RESOURCE_EXHAUSTED`) keep their 402/429/503 category, circuit and
+retry decision instead of collapsing into a generic empty response;
+a `Retry-After` sent only inside the error body is honored the same
+way (header wins). Loopback/private-LAN endpoints bypass the system
+proxy (a proxy cannot reach the LAN box and must not see clear-text
+LAN keys); public cloud endpoints keep the system proxy.
+
 ## What changed in this review (Dec 2026)
 
 - **Mistral free API is gone** (Nov 2026): Free mode excludes API access; free-mode

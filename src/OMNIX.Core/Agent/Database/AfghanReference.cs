@@ -11,11 +11,13 @@ namespace OMNIX.Core.Agent.Database
     /// </summary>
     public static class AfghanReference
     {
-        // Excel number formats. AFN amounts stay numeric; the label is display-only.
-        public const string MoneyFormatFa = "#,##0\" افغانی\"";
-        public const string MoneyFormatEn = "#,##0\" AFN\"";
-        public const string NumberFormat = "#,##0";
-        public const string DecimalFormat = "#,##0.00";
+        // Excel number formats. AFN amounts stay numeric; the label is
+        // display-only. Negatives are red parentheses everywhere
+        // (kept identical to DesignSystem's formats; asserted in tests).
+        public const string MoneyFormatFa = "#,##0\" افغانی\";[Red](#,##0\" افغانی\")";
+        public const string MoneyFormatEn = "#,##0\" AFN\";[Red](#,##0\" AFN\")";
+        public const string NumberFormat = "#,##0;[Red](#,##0)";
+        public const string DecimalFormat = "#,##0.00;[Red](#,##0.00)";
         public const string DateFormat = "yyyy-mm-dd";
         public const string TextFormat = "@";
 
