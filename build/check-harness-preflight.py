@@ -25,11 +25,16 @@ future hang named, bounded and fast -- before push, without Windows:
     (no Start-Process -Wait to the 60-minute job timeout);
   * the quadratic-regex sites stay length-bounded.
 
-Cert-store / contract-gate class (PR209 a564b93): logical CurrentUser
-stores inherit LocalMachine copies, so dev-cert removal and smoke
-assertions must use the physical CurrentUser .Default store; contract
-needles are literal code text and must never be matched with PowerShell
--like wildcards ([$i] is a character class there).
+Cert-store / contract-gate class (PR209 a564b93, e676f89): logical
+CurrentUser TrustedPublisher/Root inherit LocalMachine copies, so
+dev-cert removal and smoke assertions must use the physical
+CurrentUser .Default store; CurrentUser My is file-based (no registry
+oracle, no LocalMachine inheritance), so My survival is the logical
+Cert: view + HasPrivateKey, baselined before install. Contract needles
+are literal code text: never matched with PowerShell -like wildcards
+([$i] is a character class there) and never interpolated -- a
+double-quoted needle containing an unset $variable throws under
+Set-StrictMode before any gate runs ($StoreName, e676f89).
 
 Worst-case phase budgets intentionally sum past the global cap (each
 budget is sized for a slow-but-healthy runner); the watchdog cap is
@@ -258,6 +263,132 @@ check("$store.Remove($found[$i])" in remove_cert
       and "[$i]" in "$store.Remove($found[$i])",
       "contract literal: [$i] needle present verbatim (wildcard would miss it)")
 
+
+
+# --- My file-based store + strict interpolation (e676f89) ---------------
+check(r"SystemCertificates\My\Certificates" not in smoke,
+      "smoke: no registry oracle for file-based CurrentUser My")
+check("signing certificate present in CurrentUser\\My with private key "
+      "before install" in smoke,
+      "smoke: My survival baselined before install")
+check("signing certificate was removed from CurrentUser\\My by uninstall"
+      in clean and "HasPrivateKey" in clean,
+      "smoke clean-removal: My signing key survival hard-asserted")
+check("foreign certificate was removed from CurrentUser\\My" in clean,
+      "smoke clean-removal: foreign My survival hard-asserted")
+contract_gates = (ROOT / "build/contract-gates.ps1").read_text(
+    encoding="utf-8-sig")
+check(r'"X509Store(`$StoreName,' in contract_gates,
+      "contract-gates: $StoreName needle escaped (strict interpolation)")
+
+# Strict-mode interpolation class: in every Set-StrictMode script under
+# build/ + tools/, a double-quoted string may only reference variables
+# the script assigns (assignment, foreach, param/function parameters)
+# or PowerShell automatics. An unassigned reference is either a literal
+# needle that must be backtick-escaped/single-quoted, or a real unset
+# variable that throws at runtime -- both burned CI in e676f89.
+_PS_AUTO = {
+    "true", "false", "null", "_", "args", "env", "LASTEXITCODE",
+    "PSScriptRoot", "PSCommandPath", "Matches", "Error", "Host", "PID",
+    "PWD", "HOME", "PROFILE", "PSVersionTable", "ExecutionContext",
+    "MyInvocation", "input", "foreach", "switch", "PSBoundParameters",
+    "PSCmdlet", "PSItem", "IsCoreCLR", "IsLinux", "IsMacOS", "IsWindows",
+    "NestedPromptLevel", "ConsoleFileName", "StackTrace", "Sender",
+    "Event", "EventArgs", "EventSubscriber", "SourceArgs",
+    "SourceEventArgs", "PSDebugContext",
+}
+
+
+def _balanced(text, start):
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return text[start:i + 1]
+    return text[start:]
+
+
+def _ps_assigned(text):
+    names = set(re.findall(
+        r"\$([A-Za-z_][A-Za-z0-9_]*)\s*(?:\+=|-=|\*=|/=|=)(?!=)", text))
+    names |= set(re.findall(
+        r"foreach\s*\(\s*\$([A-Za-z_][A-Za-z0-9_]*)", text))
+    names |= set(re.findall(r"\[ref\]\$([A-Za-z_][A-Za-z0-9_]*)", text))
+    for pat in (r"\bparam\s*\(", r"function\s+[\w-]+\s*\("):
+        for m in re.finditer(pat, text):
+            names |= set(re.findall(r"\$([A-Za-z_][A-Za-z0-9_]*)",
+                                    _balanced(text, m.end() - 1)))
+    return names
+
+
+def _ps_double_quoted(line):
+    out, i = [], 0
+    while i < len(line):
+        if line[i] == '"':
+            j, buf = i + 1, ""
+            while j < len(line):
+                if line[j] == "`":
+                    buf += line[j:j + 2]
+                    j += 2
+                    continue
+                if line[j] == '"':
+                    if j + 1 < len(line) and line[j + 1] == '"':
+                        buf += '""'
+                        j += 2
+                        continue
+                    break
+                buf += line[j]
+                j += 1
+            out.append(buf)
+            i = j + 1
+        elif line[i] == "'":
+            j = i + 1
+            while j < len(line):
+                if line[j] == "'":
+                    if j + 1 < len(line) and line[j + 1] == "'":
+                        j += 2
+                        continue
+                    break
+                j += 1
+            i = j + 1
+        else:
+            i += 1
+    return out
+
+
+strict_hits = []
+strict_files = 0
+for _base in ("build", "tools"):
+    for _ps1 in sorted((ROOT / _base).glob("*.ps1")):
+        _text = _ps1.read_text(encoding="utf-8-sig", errors="replace")
+        if "Set-StrictMode" not in _text:
+            continue
+        strict_files += 1
+        _assigned = _ps_assigned(_text)
+        _in_here = False
+        for _ln, _line in enumerate(_text.splitlines(), 1):
+            if _in_here:
+                if _line.strip() == '"@':
+                    _in_here = False
+                continue
+            if _line.rstrip().endswith('@"'):
+                _in_here = True
+                continue
+            if _line.lstrip().startswith("#"):
+                continue
+            for _s in _ps_double_quoted(_line):
+                _s = re.sub(r"`\$", "", _s)
+                for _m in re.finditer(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", _s):
+                    if _m.group(1) not in _assigned \
+                            and _m.group(1) not in _PS_AUTO:
+                        strict_hits.append("%s/%s:%d $%s" % (
+                            _base, _ps1.name, _ln, _m.group(1)))
+check(not strict_hits,
+      "strict interpolation: %d Set-StrictMode scripts, no unset "
+      "$variable in double-quoted strings %s" % (strict_files, strict_hits))
 
 print()
 if failures:

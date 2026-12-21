@@ -119,11 +119,20 @@ Require-Contains 'build/remove-dev-cert.ps1' '[IntPtr]14' 'Physical provider is 
 Require-Contains 'build/remove-dev-cert.ps1' '0x00014000' 'Physical removal flags: CurrentUser + open-existing, not read-only.'
 Require-Contains 'build/remove-dev-cert.ps1' '0x0001C000' 'Physical read-back flags: CurrentUser + open-existing + read-only.'
 Require-Contains 'build/remove-dev-cert.ps1' 'scope=physical-current-user-default' 'Removal evidence must state the physical .Default scope.'
-Require-NotContains 'build/remove-dev-cert.ps1' "X509Store($StoreName, 'CurrentUser')" 'Logical CurrentUser X509Store enumerates inherited LocalMachine copies; Access denied class.'
+Require-NotContains 'build/remove-dev-cert.ps1' "X509Store(`$StoreName, 'CurrentUser')" 'Logical CurrentUser X509Store enumerates inherited LocalMachine copies; Access denied class.'
 Require-Contains '.github/workflows/windows-smoke.yml' 'physical CurrentUser\$storeName .Default after uninstall' 'Smoke must assert physical CurrentUser absence, not logical absence.'
 Require-Contains '.github/workflows/windows-smoke.yml' 'was removed from LocalMachine\$storeName by per-user uninstall' 'Smoke must hard-assert LocalMachine copies survive per-user uninstall.'
 Require-Contains 'installer/installer.iss' 'last trust-store writer' 'Cert cleanup order after VSTO deployment removal is load bearing; keep the rationale.'
 Require-Contains '.github/workflows/windows-smoke.yml' 'foreign publisher certificate was removed by uninstall' 'Smoke must prove foreign certificates survive uninstall.'
+# e676f89: CurrentUser\My is file-based (%APPDATA%\Microsoft\
+# SystemCertificates\My\Certificates), NOT a registry physical store;
+# a HKCU SystemCertificates\My oracle is always absent and falsely
+# accuses uninstall of touching My. My has only the .Default physical
+# store (no LocalMachine inheritance), so the logical Cert: view with
+# HasPrivateKey is the correct survival proof, baselined before install.
+Require-NotContains '.github/workflows/windows-smoke.yml' 'SystemCertificates\My\Certificates' 'CurrentUser My is file-based; a registry oracle for My is always absent (e676f89).'
+Require-Contains '.github/workflows/windows-smoke.yml' 'signing certificate present in CurrentUser\My with private key before install' 'Smoke must baseline My survival before install, or post-uninstall absence proves nothing.'
+Require-Contains '.github/workflows/windows-smoke.yml' 'signing certificate was removed from CurrentUser\My by uninstall' 'Smoke must hard-assert My (signing key) survives uninstall.'
 Require-Contains '.github/workflows/windows-smoke.yml' 'DEV_CERT_REMOVAL store=CurrentUser' 'Smoke must require verified-absent removal evidence, not just store state.'
 Require-Contains 'build/package.ps1' 'Private signing key file(s) were found' 'Packaging must fail if a PFX/private key appears.'
 Require-Contains 'build/package.ps1' 'payloadPrivateKeys' 'Installer payload must reject PFX files.'
