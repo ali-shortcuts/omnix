@@ -1,4 +1,4 @@
-# ============================================================================
+﻿# ============================================================================
 # build-with-fallbacks.ps1
 #
 # OMNIX uses Ribbon XML through Office.IRibbonExtensibility in all three Office
@@ -242,7 +242,10 @@ function Stage-ValidatedArtifacts {
     }
     New-Item -ItemType Directory -Force -Path $handoffRoot | Out-Null
 
-    $allowedExtensions = @('.dll', '.vsto', '.manifest', '.config')
+    # .lic: VSTO manifest generation emits development-license.lic into
+    # bin\Release and lists it in the signed application manifest; dropping
+    # it breaks Inno/deployment (PR209 windows-smoke line 92).
+    $allowedExtensions = @('.dll', '.vsto', '.manifest', '.config', '.lic')
     # GAC/PIA assemblies must never enter the handoff (mirror of
     # Test-GacPayloadAssembly in build/package.ps1, whose PAYLOAD_GAC_GUARD
     # is the fail-closed backstop). Every such reference is explicitly

@@ -1,4 +1,4 @@
-# ============================================================================
+﻿# ============================================================================
 # package.ps1 -- stages the validated VSTO handoff into installer/payload/.
 #
 # The build step must first create build/compiled-payload/<host>. Packaging no
@@ -38,7 +38,10 @@ if (Test-Path $payload) { Remove-Item -Recurse -Force $payload }
 New-Item -ItemType Directory -Force -Path $payload | Out-Null
 
 $hosts = @('OMNIX.Excel', 'OMNIX.Word', 'OMNIX.PowerPoint')
-$allowedExtensions = @('.dll', '.vsto', '.manifest', '.config')
+# .lic: VSTO manifest generation emits development-license.lic into
+    # bin\Release and lists it in the signed application manifest; dropping
+    # it breaks Inno/deployment (PR209 windows-smoke line 92).
+    $allowedExtensions = @('.dll', '.vsto', '.manifest', '.config', '.lic')
 $copiedSources = New-Object System.Collections.Generic.HashSet[string]([StringComparer]::OrdinalIgnoreCase)
 # The payload is flat: a shared file (e.g. OMNIX.Core.dll, Newtonsoft.Json.dll)
 # arriving from all three host handoffs is staged once. That dedup is only
@@ -141,6 +144,19 @@ foreach ($manifestFile in @(Get-ChildItem -LiteralPath $payload -Filter '*.dll.m
     } | Where-Object { Test-GacPayloadAssembly $_ } | Sort-Object -Unique)
     if ($manifestGacFiles.Count -gt 0) {
         throw "PAYLOAD_GAC_GUARD: application manifest $($manifestFile.Name) lists GAC/PIA assemblie(s) as deployment file(s): $($manifestGacFiles -join ', '). Private=False was not honoured by the build; fix the reference instead of staging the assembly."
+    }
+    # Every file the signed manifest lists must actually be staged
+    # (PR209: development-license.lic was listed but dropped by the
+    # extension allowlist, surfacing only at Inno compile/deployment).
+    $manifestListed = @([regex]::Matches($manifestText, '(?:codebase|name)="([^"]+)"') | ForEach-Object {
+        (($_.Groups[1].Value -replace '\\', '/') -split '/')[-1]
+    } | Where-Object { $_ -match '\.(dll|lic|config|manifest)$' } | Sort-Object -Unique)
+    $manifestMissing = @($manifestListed | Where-Object {
+        -not (Test-GacPayloadAssembly $_) -and
+        -not (Test-Path -LiteralPath (Join-Path $payload $_) -PathType Leaf)
+    })
+    if ($manifestMissing.Count -gt 0) {
+        throw "PAYLOAD_MANIFEST_GUARD: application manifest $($manifestFile.Name) lists deployment file(s) not staged in payload: $($manifestMissing -join ', '). Stage them (check the extension allowlist) instead of shipping an undeployable payload."
     }
 }
 

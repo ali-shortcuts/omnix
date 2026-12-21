@@ -200,6 +200,20 @@ internal static class InstallerContractTests
               installer.Contains("#define VstoSha256 \"\"") &&
               installer.Contains("'{#VstoSha256}'"),
             "installer: hash-pin contract documented quoted, empty fallback + quoted use kept");
+        // PR209: development-license.lic generated + manifest-listed but
+        // dropped by staging allowlists; WPF harness STA deadlock/evidence.
+        string packagePs = Read(root, "build/package.ps1");
+        string fallbacksPs = Read(root, "build/build-with-fallbacks.ps1");
+        string harnessPs = Read(root, "build/workspace-startup-acceptance.ps1");
+        check(packagePs.Contains("'.lic'") && fallbacksPs.Contains("'.lic'") &&
+              packagePs.Contains("PAYLOAD_MANIFEST_GUARD"),
+            "payload: .lic staged both steps + manifest completeness guard");
+        check(System.IO.File.Exists(System.IO.Path.Combine(root, "build", "development-license.lic")),
+            "payload: build/development-license.lic exists for Inno LicenseFile reference");
+        check(harnessPs.Contains("WaitPumped(gateway.ChatAsync") &&
+              harnessPs.Contains("PHASE ") && harnessPs.Contains("240000") &&
+              harnessPs.Contains("last phase"),
+            "harness: pumped bounded gateway waits, phase markers, output preserved on timeout");
         check(buildWorkflow.Contains("deltaVsVsto") &&
               buildWorkflow.Contains("liteWarn"),
             "ci: Offline-Lite delta consistency gate and Lite warn threshold present");
