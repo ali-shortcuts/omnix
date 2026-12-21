@@ -918,7 +918,14 @@ jobs:
           }
           if ($problems.Count -gt 0) {
             # Annotation: step logs are not always readable, annotations are.
-            $detail = (($problems -join '; ') -replace '%','%25')
+            # Include the uninstall helper evidence tail so the next failure
+            # is diagnosable from the annotation alone (bec20c4 was not).
+            $evidence = @(($debugText -split "`r?`n") | Where-Object {
+              $_ -match 'DEV_CERT_REMOVAL|HELPER_START:.*remove-dev-cert|HELPER_EXIT|UNINSTALL_WARNING'
+            } | Select-Object -Last 12) -join ' | '
+            if (-not $evidence) { $evidence = '(no DEV_CERT/HELPER evidence lines in install-debug.log)' }
+            $detail = ((($problems -join '; ') + ' || evidence: ' + $evidence) -replace '%','%25')
+            if ($detail.Length -gt 1800) { $detail = $detail.Substring(0, 1800) }
             Write-Host "::error title=OMNIX clean-removal failure::$detail"
             throw "Clean-removal assertions failed: $($problems -join '; ')"
           }
