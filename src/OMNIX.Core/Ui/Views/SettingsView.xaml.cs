@@ -139,6 +139,7 @@ namespace OMNIX.Core.Ui
         private void OnStepDelayChanged(object sender,
             RoutedPropertyChangedEventArgs<double> e)
         {
+            RuntimeDiagnosticJournal.Ui("on_step_delay_changed");
             UpdateStepDelayValue();
         }
 
@@ -378,6 +379,10 @@ namespace OMNIX.Core.Ui
 
         private void OnModelChanged(object sender, SelectionChangedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Settings("settings_model_changed",
+                "selected", null,
+                "provider=" + (_displayedProviderId ?? "") +
+                "; model=" + EffectiveModelId);
             if (ManualModelBox == null) return;
             bool manual = IsCustomModelItem(ModelCombo.SelectedItem as string);
             ManualModelBox.Visibility = manual ? Visibility.Visible : Visibility.Collapsed;
@@ -386,6 +391,7 @@ namespace OMNIX.Core.Ui
 
         private void OnProvidersOpened(object sender, EventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_providers_opened");
             if (Dispatcher.HasShutdownStarted) return;
             try
             {
@@ -403,6 +409,9 @@ namespace OMNIX.Core.Ui
         {
             if (_loading) return;
             var info = ProviderCombo.SelectedItem as ProviderInfo;
+            RuntimeDiagnosticJournal.Settings("settings_provider_changed",
+                info != null ? "selected" : "none", null,
+                "provider=" + (info != null ? info.Id : ""));
             if (info == null) return;
 
             CancelProviderOperation();
@@ -483,6 +492,7 @@ namespace OMNIX.Core.Ui
 
         private void OnGetApiKey(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_get_api_key");
             var info = ProviderCombo.SelectedItem as ProviderInfo;
             if (info == null || string.IsNullOrWhiteSpace(info.ApiKeyUrl)) return;
             OpenVerifiedOfficialUrl(info.ApiKeyUrl, info.Id, "API key page");
@@ -521,6 +531,7 @@ namespace OMNIX.Core.Ui
 
         private async void OnLoadModels(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_load_models");
             try { await OfficeUi.RunAsync(Dispatcher, OnLoadModelsCore); }
             catch (Exception ex) { Logger.Error("ui", "Settings operation failed", ex); }
         }
@@ -612,6 +623,7 @@ namespace OMNIX.Core.Ui
 
         private async void OnTestModels(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_test_models");
             try { await OfficeUi.RunAsync(Dispatcher, OnTestModelsCore); }
             catch (Exception ex) { Logger.Error("ui", "Settings operation failed", ex); }
         }
@@ -742,6 +754,7 @@ namespace OMNIX.Core.Ui
 
         private void OnWorkingModelsFilterChanged(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_working_models_filter_changed");
             if (_loading) return;
             RefreshModelOptions(EffectiveModelId);
             RenderVerificationSummary(_modelVerification.Count, _modelVerification.Count);
@@ -806,8 +819,18 @@ namespace OMNIX.Core.Ui
                 List<string> saved;
                 keep.IsChecked = settings.SavedModels != null &&
                     settings.SavedModels.TryGetValue(_displayedProviderId ?? "", out saved) && saved.Contains(result.ModelId);
-                keep.Checked += (sender, args) => RememberModel(captured.ModelId, true);
-                keep.Unchecked += (sender, args) => RememberModel(captured.ModelId, false);
+                keep.Checked += (sender, args) =>
+                {
+                    RuntimeDiagnosticJournal.Settings("settings_model_keep",
+                        "kept", null, "model=" + captured.ModelId);
+                    RememberModel(captured.ModelId, true);
+                };
+                keep.Unchecked += (sender, args) =>
+                {
+                    RuntimeDiagnosticJournal.Settings("settings_model_keep",
+                        "unkept", null, "model=" + captured.ModelId);
+                    RememberModel(captured.ModelId, false);
+                };
                 var select = new Button { Content = result.ModelId, IsEnabled = selectable,
                     FlowDirection = FlowDirection.LeftToRight,
                     Padding = new Thickness(7, 2, 7, 3),
@@ -821,6 +844,10 @@ namespace OMNIX.Core.Ui
                 select.SetResourceReference(Control.BorderBrushProperty, "B.Border");
                 select.Click += (sender, args) =>
                 {
+                    RuntimeDiagnosticJournal.Settings("settings_model_selected",
+                        captured.Working ? "working" : "selected", null,
+                        "provider=" + (_displayedProviderId ?? "") +
+                        "; model=" + captured.ModelId);
                     RememberModel(captured.ModelId, true);
                     ModelCombo.Text = captured.ModelId;
                     ManualModelBox.Visibility = Visibility.Collapsed;
@@ -859,6 +886,7 @@ namespace OMNIX.Core.Ui
 
         private async void OnProbeLocal(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_probe_local");
             try { await OfficeUi.RunAsync(Dispatcher, OnProbeLocalCore); }
             catch (Exception ex) { Logger.Error("ui", "Settings operation failed", ex); }
         }
@@ -870,10 +898,23 @@ namespace OMNIX.Core.Ui
             if (!ProbeButton.IsEnabled) return; // queued double-click
             ProbeButton.IsEnabled = false;
             LocalStatusText.Text = Localization.Strings.T("S.Settings.ProbingLocal");
+            var probeWatch = Stopwatch.StartNew();
+            RuntimeDiagnosticJournal.Settings("probe_local", "start", null, null);
             try
             {
-                try { await gateway.ProbeLocalAsync(); }
-                catch (Exception ex) { Logger.Error("ui", "Local provider probe failed", ex); }
+                try
+                {
+                    await gateway.ProbeLocalAsync();
+                    RuntimeDiagnosticJournal.Settings("probe_local", "complete",
+                        probeWatch.ElapsedMilliseconds, null);
+                }
+                catch (Exception ex)
+                {
+                    RuntimeDiagnosticJournal.Settings("probe_local", "failed",
+                        probeWatch.ElapsedMilliseconds,
+                        "errorType=" + ex.GetType().Name);
+                    Logger.Error("ui", "Local provider probe failed", ex);
+                }
                 UpdateLocalStatusText();
             }
             finally { ProbeButton.IsEnabled = true; }
@@ -885,6 +926,8 @@ namespace OMNIX.Core.Ui
             var item = LanguageCombo.SelectedItem as ComboBoxItem;
             if (item == null) return;
             string lang = item.Tag as string ?? "en";
+            RuntimeDiagnosticJournal.Settings("settings_language_changed",
+                "selected", null, "language=" + lang);
             var settings = SettingsManager.Instance.Settings;
             settings.UiLanguage = lang;
             SettingsManager.Instance.QueueSave(); // routine toggle
@@ -902,6 +945,8 @@ namespace OMNIX.Core.Ui
             if (ThemeCombo.SelectedIndex < 0) return;
             var settings = SettingsManager.Instance.Settings;
             settings.Theme = (ThemeMode)ThemeCombo.SelectedIndex;
+            RuntimeDiagnosticJournal.Settings("settings_theme_changed",
+                "selected", null, "theme=" + settings.Theme);
             SettingsManager.Instance.QueueSave(); // routine toggle
             Theming.ThemeManager.Instance.ApplyTo(ParentWorkspace());
             Theming.ThemeManager.Instance.NotifySettingsChanged();
@@ -914,10 +959,11 @@ namespace OMNIX.Core.Ui
             return d as WorkspaceView;
         }
 
-        private void OnCancelTest(object sender, RoutedEventArgs e) { CancelProviderOperation(); TestResultText.Text = Localization.Strings.T("S.Settings.Cancelled"); }
+        private void OnCancelTest(object sender, RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("on_cancel_test"); CancelProviderOperation(); TestResultText.Text = Localization.Strings.T("S.Settings.Cancelled"); }
 
         private void OnSave(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_save");
             // If another host changed settings since this page loaded, the
             // controls are stale: refresh them (event handler) and let the
             // user review/re-apply instead of silently clobbering the
@@ -926,6 +972,8 @@ namespace OMNIX.Core.Ui
             try { remoteChanged = SettingsManager.Instance.ReloadIfChanged(); } catch { }
             if (remoteChanged)
             {
+                RuntimeDiagnosticJournal.Settings("settings_save",
+                    "remote_changed", null, null);
                 RefreshFromExternalChange();
                 TestResultText.Text = Localization.Strings.T("S.Settings.ChangedElsewhere");
                 return;
@@ -935,9 +983,18 @@ namespace OMNIX.Core.Ui
             SettingsManager.Instance.SaveExplicit();
             if (!SettingsManager.Instance.LastSaveSucceeded)
             {
+                RuntimeDiagnosticJournal.Settings("settings_save",
+                    "failed", null,
+                    "provider=" + (_displayedProviderId ?? ""));
                 TestResultText.Text = Localization.Strings.T("S.Settings.SaveFailed");
                 return;
             }
+            RuntimeDiagnosticJournal.Settings("settings_save", "saved", null,
+                "provider=" + (_displayedProviderId ?? "") +
+                "; model=" + EffectiveModelId +
+                "; privacy=" + SettingsManager.Instance.Settings.Privacy +
+                "; language=" + SettingsManager.Instance.Settings.UiLanguage +
+                "; theme=" + SettingsManager.Instance.Settings.Theme);
             if (_controller != null) _controller.SaveSettingsFromUi();
             var workspace = ParentWorkspace() as WorkspaceView;
             if (workspace != null) workspace.ShowChatTab();

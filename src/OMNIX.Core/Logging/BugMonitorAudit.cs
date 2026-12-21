@@ -107,6 +107,12 @@ namespace OMNIX.Core.Logging
                     list.Add(elapsedMs);
                     if (list.Count > 200) list.RemoveAt(0);
                 }
+                // Every timing is a timestamped monitor event too, not
+                // only an aggregate: summary slowest/wait phases need it.
+                BugMonitor.RecordStructured("info", "performance", op,
+                    "timed", "performance/" + op + " timed durationMs=" + elapsedMs,
+                    "host=" + (host ?? ""), elapsedMs, null, host,
+                    Logger.OfficeVersion, BugMonitor.CurrentTraceId, true);
                 long warn = op.IndexOf("startup", StringComparison.OrdinalIgnoreCase) >= 0
                     ? StartupWarnMs : UiBlockWarnMs;
                 long fail = op.IndexOf("startup", StringComparison.OrdinalIgnoreCase) >= 0
@@ -149,6 +155,14 @@ namespace OMNIX.Core.Logging
                     stats.LastStatus = httpStatus;
                     if (elapsedMs > stats.MaxMs) stats.MaxMs = elapsedMs;
                 }
+                BugMonitor.RecordStructured("info", "performance",
+                    "provider_sample", ok ? "ok" : "failed",
+                    "performance/provider_sample " + (ok ? "ok" : "failed") +
+                    " durationMs=" + elapsedMs,
+                    "provider=" + id + "; http=" + httpStatus +
+                    "; host=" + (host ?? ""),
+                    elapsedMs, null, host, Logger.OfficeVersion,
+                    BugMonitor.CurrentTraceId, true);
                 var findings = new List<JObject>();
                 if (elapsedMs > ProviderWarnMs)
                     Add(findings, elapsedMs > ProviderFailMs ? "error" : "warning", "provider",

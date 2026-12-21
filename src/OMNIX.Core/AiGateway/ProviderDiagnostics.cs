@@ -5,6 +5,8 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using OMNIX.Core.Errors;
+using OMNIX.Core.Logging;
+using OMNIX.Core.Storage;
 using OMNIX.Core.Tools;
 using Newtonsoft.Json.Linq;
 
@@ -33,10 +35,50 @@ namespace OMNIX.Core.AiGateway
         /// empty list, common for custom servers) report
         /// CatalogUnavailable so the UI offers honest manual entry.
         /// </summary>
-        public static async Task<ConnectionTestResult> DetectModelsAsync(
+        public static Task<ConnectionTestResult> DetectModelsAsync(
             string providerId, ProviderCredentials credentials, CancellationToken ct)
         {
-            var adapter = FreshAdapter(providerId);
+            return DetectModelsCoreAsync(FreshAdapter(providerId), credentials, ct);
+        }
+
+        // Adapter-injected core: the public entry point always builds a
+        // fresh registry adapter; acceptance harnesses reflect this core
+        // with a deterministic fake so no network/key is involved.
+        private static async Task<ConnectionTestResult> DetectModelsCoreAsync(
+            IProviderAdapter adapter, ProviderCredentials credentials, CancellationToken ct)
+        {
+            string providerId = adapter != null && adapter.Info != null
+                ? adapter.Info.Id : "unknown";
+            RuntimeDiagnosticJournal.Settings("detect_models", "start", null,
+                "provider=" + providerId);
+            var total = Stopwatch.StartNew();
+            try
+            {
+                var result = await DetectModelsCoreInnerAsync(adapter, credentials, ct)
+                    .ConfigureAwait(false);
+                RuntimeDiagnosticJournal.Settings("detect_models",
+                    result.State.ToString(), total.ElapsedMilliseconds,
+                    "provider=" + providerId +
+                    "; models=" + result.ModelCount +
+                    "; reachable=" + result.EndpointReachable +
+                    "; catalog=" + result.CatalogAvailable +
+                    (result.HttpStatus.HasValue
+                        ? "; http=" + result.HttpStatus.Value : "") +
+                    "; error=" + (result.ErrorCategory ?? "None"));
+                return result;
+            }
+            catch (OperationCanceledException)
+            {
+                RuntimeDiagnosticJournal.Settings("detect_models", "cancelled",
+                    total.ElapsedMilliseconds, "provider=" + providerId);
+                throw;
+            }
+        }
+
+        private static async Task<ConnectionTestResult> DetectModelsCoreInnerAsync(
+            IProviderAdapter adapter, ProviderCredentials credentials, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
             var sw = Stopwatch.StartNew();
             try
             {
@@ -85,7 +127,7 @@ namespace OMNIX.Core.AiGateway
         /// Each probe gets an isolated adapter instance because adapters
         /// mutate state on Configure and probes run concurrently.
         /// </summary>
-        public static Task<ModelTestRunResult> TestModelsAsync(
+        public static async Task<ModelTestRunResult> TestModelsAsync(
             string providerId,
             ProviderCredentials credentials,
             IEnumerable<string> detectedModels,
@@ -94,7 +136,15 @@ namespace OMNIX.Core.AiGateway
             Action<ModelVerificationResult, int, int> onResult,
             CancellationToken ct)
         {
-            return ModelTestPipeline.RunAsync(
+            RuntimeDiagnosticJournal.Settings("test_models", "start", null,
+                "provider=" + providerId +
+                "; detected=" + (detectedModels != null
+                    ? detectedModels.Count() : 0) +
+                "; selected=" + (selectedModel ?? ""));
+            var total = Stopwatch.StartNew();
+            try
+            {
+                var run = await ModelTestPipeline.RunAsync(
                 detectedModels,
                 selectedModel,
                 token => DetectModelsAsync(providerId, credentials, token),
@@ -110,7 +160,31 @@ namespace OMNIX.Core.AiGateway
                 onResult,
                 ModelTestPipeline.DefaultMaxConcurrency,
                 ModelTestPipeline.DefaultPerModelTimeout,
-                ct);
+                ct).ConfigureAwait(false);
+                int working = run.Results != null
+                    ? run.Results.Count(x => x.Working) : 0;
+                int textOnly = run.Results != null
+                    ? run.Results.Count(x =>
+                        x.State == ModelVerificationState.TextOnly) : 0;
+                RuntimeDiagnosticJournal.Settings("test_models",
+                    run.Cancelled ? "cancelled" : "complete",
+                    total.ElapsedMilliseconds,
+                    "provider=" + providerId +
+                    "; connection=" + (run.Connection != null
+                        ? run.Connection.State.ToString() : "unknown") +
+                    "; detected=" + run.DetectedCount +
+                    "; tested=" + (run.Results != null ? run.Results.Count : 0) +
+                    "; working=" + working +
+                    "; textOnly=" + textOnly +
+                    "; truncated=" + run.Truncated);
+                return run;
+            }
+            catch (OperationCanceledException)
+            {
+                RuntimeDiagnosticJournal.Settings("test_models", "cancelled",
+                    total.ElapsedMilliseconds, "provider=" + providerId);
+                throw;
+            }
         }
 
         private static IProviderAdapter FreshAdapter(string providerId)
@@ -132,13 +206,53 @@ namespace OMNIX.Core.AiGateway
         /// model that answers either way is verified without a second,
         /// duplicate paid call.
         /// </summary>
-        private static async Task<ModelVerificationResult> ProbeModelAsync(
+        private static Task<ModelVerificationResult> ProbeModelAsync(
             string providerId, ProviderCredentials credentials, string model, CancellationToken ct)
+        {
+            // Fresh adapter per model: probes run concurrently and
+            // adapters mutate state on Configure.
+            return ProbeModelCoreAsync(
+                FreshAdapter(providerId), credentials, model, ct);
+        }
+
+        // Adapter-injected core (see DetectModelsCoreAsync).
+        private static async Task<ModelVerificationResult> ProbeModelCoreAsync(
+            IProviderAdapter adapter, ProviderCredentials credentials, string model, CancellationToken ct)
+        {
+            string providerId = adapter != null && adapter.Info != null
+                ? adapter.Info.Id : "unknown";
+            RuntimeDiagnosticJournal.Settings("model_probe", "start", null,
+                "provider=" + providerId + "; model=" + model);
+            var total = Stopwatch.StartNew();
+            try
+            {
+                var result = await ProbeModelCoreInnerAsync(
+                    adapter, credentials, model, ct).ConfigureAwait(false);
+                RuntimeDiagnosticJournal.Settings("model_probe",
+                    result.State.ToString(), total.ElapsedMilliseconds,
+                    "provider=" + providerId + "; model=" + model +
+                    "; transport=" + (result.ToolTransport ?? "none") +
+                    "; error=" + (result.ErrorCategory ?? "None") +
+                    (result.HttpStatus.HasValue
+                        ? "; http=" + result.HttpStatus.Value : ""));
+                return result;
+            }
+            catch (OperationCanceledException)
+            {
+                RuntimeDiagnosticJournal.Settings("model_probe", "cancelled",
+                    total.ElapsedMilliseconds,
+                    "provider=" + providerId + "; model=" + model);
+                throw;
+            }
+        }
+
+        private static async Task<ModelVerificationResult> ProbeModelCoreInnerAsync(
+            IProviderAdapter adapter, ProviderCredentials credentials, string model, CancellationToken ct)
         {
             var sw = Stopwatch.StartNew();
             try
             {
-                var adapter = FreshAdapter(providerId);
+                ct.ThrowIfCancellationRequested();
                 adapter.Configure(CloneCredentials(credentials, model));
                 if (PrivacyBlocks(adapter))
                     throw OmnixException.PrivacyBlocked(

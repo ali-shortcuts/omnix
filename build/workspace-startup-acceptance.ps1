@@ -840,17 +840,20 @@ class WorkspaceStartupRegression {
         public Task<bool> TestConnectionAsync(CancellationToken ct) { return Task.FromResult(true); }
         public Task<ChatResponse> SendAsync(ChatRequest r,Action<string> delta,CancellationToken ct) {
             Calls++;
-            return Task.FromResult(new ChatResponse {Text=r.UseNativeTools ? "I cannot call native tools." : "<tool_call>omnix_tool {\"tool\":\"read_office_access\",\"args\":{}}</tool_call>"});
+            return Task.FromResult(new ChatResponse {Text="<tool_call>omnix_tool {\"tool\":\"read_office_access\",\"args\":{}}</tool_call>"});
         }
     }
 
     static void ModelEvidenceRegression() {
+        var probeSettings=SettingsManager.Instance.Settings;
+        var probeOldPrivacy=probeSettings.Privacy; probeSettings.Privacy=PrivacyMode.CloudAllowed;
         var probeProvider = new TextProtocolProvider();
-        var probeMethod = typeof(ProviderDiagnostics).GetMethod("ProbeOmnixToolCallingAsync",BindingFlags.Static|BindingFlags.NonPublic);
-        var probeTask = (Task)probeMethod.Invoke(null,new object[]{probeProvider,CancellationToken.None});
+        var probeMethod = typeof(ProviderDiagnostics).GetMethod("ProbeModelCoreAsync",BindingFlags.Static|BindingFlags.NonPublic);
+        var probeTask = (Task)probeMethod.Invoke(null,new object[]{probeProvider,new ProviderCredentials {Model="probe-model"}, "probe-model",CancellationToken.None});
         WaitPumpedTask(probeTask,30000,"tool-calling probe");
-        var probe = probeTask.GetType().GetProperty("Result").GetValue(probeTask,null);
-        Check(probeProvider.Calls==2 && (bool)probe.GetType().GetField("Verified").GetValue(probe),"Bounded text-protocol fallback was not verified");
+        var probe = (ModelVerificationResult)probeTask.GetType().GetProperty("Result").GetValue(probeTask,null);
+        Check(probeProvider.Calls==1 && probe.Working && probe.ToolTransport=="text-fallback","One-probe text-protocol fallback was not verified");
+        probeSettings.Privacy=probeOldPrivacy;
         var c=new ProviderCredentials { Model="CaseModel",BaseUrl="https://example.invalid/v1",ApiType="OpenAI",ApiKey="fixture-key" };
         var failed=new ModelVerificationResult { ModelId=c.Model,State=ModelVerificationState.TextOnly };
         ModelCapabilityEvidence.Record("custom",c,failed);

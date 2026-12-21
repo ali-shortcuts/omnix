@@ -1010,7 +1010,7 @@ namespace OMNIX.Core.Tools
                 var omnix = ex as OmnixException;
                 RuntimeDiagnosticJournal.Event("write_preview_end", call.Name, "error",
                     RuntimeDiagnosticJournal.ElapsedMs(previewTimer),
-                    omnix != null ? omnix.Code : null,
+                    omnix != null ? (ErrorCode?)omnix.Code : null,
                     "type=" + ex.GetType().Name);
                 return NotStarted("PREVIEW ERROR" +
                     (omnix != null ? " [" + omnix.Code + "]" : "") +
@@ -1780,7 +1780,10 @@ namespace OMNIX.Core.Tools
             using (var sha = System.Security.Cryptography.SHA256.Create())
             {
                 byte[] h = sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(value ?? ""));
-                return BitConverter.ToString(h).Replace("-", "").Substring(0, 16).ToLowerInvariant();
+                var sb = new System.Text.StringBuilder();
+                for (int i = 0; i < 8; i++)
+                    sb.Append(h[i].ToString("x2", System.Globalization.CultureInfo.InvariantCulture));
+                return sb.ToString();
             }
         }
         private static void Reveal(IHostAdapter adapter, ToolCall call, OfficeExecutionStage stage)

@@ -306,10 +306,18 @@ namespace OMNIX.Excel
                 if (_addIn.Panes == null)
                 {
                     OMNIX.Core.Logging.Logger.Startup("Ribbon: pane service unavailable (startup incomplete)");
+                    OMNIX.Core.Logging.RuntimeDiagnosticJournal.Event(
+                        "ribbon_click", null, "pane_unavailable", null, null,
+                        "host=Excel");
                     ShowUnsupportedOfficeIfNeeded();
                     return;
                 }
+                var ribbonWatch = System.Diagnostics.Stopwatch.StartNew();
                 _addIn.Panes.ToggleActive();
+                OMNIX.Core.Logging.RuntimeDiagnosticJournal.Event(
+                    "ribbon_open_workspace", null, "toggled",
+                    ribbonWatch.ElapsedMilliseconds, null,
+                    "host=Excel");
             }
             catch (Exception ex)
             {
@@ -325,10 +333,18 @@ namespace OMNIX.Excel
                 if (_addIn.Panes == null)
                 {
                     OMNIX.Core.Logging.Logger.Startup("Ribbon: pane service unavailable (startup incomplete)");
+                    OMNIX.Core.Logging.RuntimeDiagnosticJournal.Event(
+                        "ribbon_click", null, "pane_unavailable", null, null,
+                        "host=Excel");
                     ShowUnsupportedOfficeIfNeeded();
                     return;
                 }
+                var ribbonWatch = System.Diagnostics.Stopwatch.StartNew();
                 _addIn.Panes.ShowSettings();
+                OMNIX.Core.Logging.RuntimeDiagnosticJournal.Event(
+                    "ribbon_open_settings", null, "shown",
+                    ribbonWatch.ElapsedMilliseconds, null,
+                    "host=Excel");
             }
             catch (Exception ex)
             {

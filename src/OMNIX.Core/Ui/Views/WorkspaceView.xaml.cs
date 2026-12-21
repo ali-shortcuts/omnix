@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
+using OMNIX.Core.Logging;
 using OMNIX.Core.Storage;
 
 namespace OMNIX.Core.Ui
@@ -68,6 +69,7 @@ namespace OMNIX.Core.Ui
 
         private void OpenWorkspaceMenu(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("open_workspace_menu");
             var menu=ChatPage.ActionsMenu;
             // ContextMenu is a popup outside the visual tree: it does not
             // reliably inherit direction/language from the pane, so a
@@ -80,6 +82,7 @@ namespace OMNIX.Core.Ui
         }
         private void OpenTemplatesMenu(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("open_templates_menu");
             // Ready actions send into the chat: land there first so the
             // result is visible, then open the menu under its tab. Same
             // popup direction/language pinning as the workspace menu.
@@ -109,16 +112,18 @@ namespace OMNIX.Core.Ui
         private int _referenceOffset;
         private void ShowLearn(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("show_learn");
             if (!_ready) return;
             ChatPage.Visibility = SettingsPage.Visibility = AboutPage.Visibility = Visibility.Collapsed;
             LearnPage.Visibility = Visibility.Visible;
             UpdateReference();
         }
-        private void ReferenceChanged(object sender, RoutedEventArgs e) { _referenceOffset = 0; UpdateReference(); }
-        private void ReferencePrevious(object sender, RoutedEventArgs e) { _referenceOffset = Math.Max(0, _referenceOffset - 40); UpdateReference(); }
+        private void ReferenceChanged(object sender, RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("reference_changed"); _referenceOffset = 0; UpdateReference(); }
+        private void ReferencePrevious(object sender, RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("reference_previous"); _referenceOffset = Math.Max(0, _referenceOffset - 40); UpdateReference(); }
         private bool _referenceHasNext = true;
         private void ReferenceNext(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("reference_next");
             // Next past the last page used to walk into empty pages
             // forever (offset only ever grew).
             if (!_referenceHasNext) return;
@@ -162,8 +167,8 @@ namespace OMNIX.Core.Ui
             ReferencePreviousButton.IsEnabled = _referenceOffset > 0;
         }
 
-        private void ShowChat(object sender, RoutedEventArgs e) { if (!_ready) return; LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Visible; SettingsPage.Visibility = Visibility.Collapsed; AboutPage.Visibility = Visibility.Collapsed; }
-        private void ShowSettings(object sender, RoutedEventArgs e) { if (!_ready) return; LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Collapsed; SettingsPage.Visibility = Visibility.Visible; AboutPage.Visibility = Visibility.Collapsed; EnsureSettings().OnShown(); }
-        private void ShowAbout(object sender, RoutedEventArgs e) { if (!_ready) return; LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Collapsed; SettingsPage.Visibility = Visibility.Collapsed; AboutPage.Visibility = Visibility.Visible; EnsureAbout().OnShown(); }
+        private void ShowChat(object sender, RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("show_chat"); if (!_ready) return; LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Visible; SettingsPage.Visibility = Visibility.Collapsed; AboutPage.Visibility = Visibility.Collapsed; }
+        private void ShowSettings(object sender, RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("show_settings"); if (!_ready) return; LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Collapsed; SettingsPage.Visibility = Visibility.Visible; AboutPage.Visibility = Visibility.Collapsed; EnsureSettings().OnShown(); }
+        private void ShowAbout(object sender, RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("show_about"); if (!_ready) return; LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Collapsed; SettingsPage.Visibility = Visibility.Collapsed; AboutPage.Visibility = Visibility.Visible; EnsureAbout().OnShown(); }
     }
 }

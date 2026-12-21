@@ -14,7 +14,7 @@
 |---|---|
 | Release | v0.1 |
 | Main commit | `10c250e` |
-| Automated tests | 9,167 |
+| Automated tests | 9,257 |
 | UI language keys | 359 fa/en keys |
 | Capabilities | 323 total |
 | Excel capabilities | 161 |

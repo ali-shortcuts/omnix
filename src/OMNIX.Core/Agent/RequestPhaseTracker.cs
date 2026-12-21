@@ -59,7 +59,9 @@ namespace OMNIX.Core.Agent
         public static string NormalizePhase(string phase)
         {
             string p = (phase ?? "").Trim().ToLowerInvariant().Replace('-', '_').Replace(' ', '_');
-            foreach (string known in KnownPhases) if (p == known) return p;
+            // Return the allowlist constant itself, never input-derived
+            // text, so only known phase names can reach logs/UI.
+            foreach (string known in KnownPhases) if (p == known) return known;
             switch (p) {
                 case "preparing": case "processing": return "context_read";
                 case "waiting": return "provider_request_sent";
@@ -85,8 +87,10 @@ namespace OMNIX.Core.Agent
         public static string Safe(string value, int max)
         {
             if (string.IsNullOrWhiteSpace(value)) return "";
-            string s = Regex.Replace(value.Trim(), @"(?i)(api[_-]?key|token|secret|password|authorization)\s*[:=]\s*\S+", "$1=REDACTED");
-            s = Regex.Replace(s, @"https?://\S+", "URL_REDACTED");
+            // Canonical export-grade redaction (keys, bearer tokens,
+            // URLs, emails, paths) instead of a hand-rolled pattern:
+            // one sanitizer for every log-bound label.
+            string s = Logging.LogRedactor.RedactForExport(value.Trim());
             s = Regex.Replace(s, @"\s+", " ");
             return s.Length <= max ? s : s.Substring(0, max);
         }

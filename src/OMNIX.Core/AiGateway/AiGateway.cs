@@ -474,7 +474,7 @@ namespace OMNIX.Core.AiGateway
                     var rescuedProvider = await TryDeterministicTemplateBuildAsync(
                         request, hostAdapter, toolExecutor, agentMode,
                         mutationRequested, writeAttempted,
-                        ex.Code ?? "provider error", ct).ConfigureAwait(true);
+                        "provider error " + ex.Code, ct).ConfigureAwait(true);
                     if (rescuedProvider != null) return rescuedProvider;
                     RuntimeDiagnosticJournal.AbandonRequest("provider_error", ex.Code);
                     throw;

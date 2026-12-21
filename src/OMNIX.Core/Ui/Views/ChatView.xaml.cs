@@ -9,6 +9,7 @@ using System.Windows.Threading;
 using OMNIX.Core.Ui.Markdown;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using OMNIX.Core.Logging;
 using OMNIX.Core.Storage;
 
 namespace OMNIX.Core.Ui
@@ -244,6 +245,8 @@ namespace OMNIX.Core.Ui
                 System.Windows.Automation.AutomationProperties.SetHelpText(item, captured.Prompt);
                 item.Click += (sender, args) =>
                 {
+                    RuntimeDiagnosticJournal.Ui("template_selected",
+                        "templateId=" + captured.Id);
                     // Same send path as typing the prompt; the current draft and
                     // any pending image are left untouched for a manual send.
                     if (_controller == null || _busy) return;
@@ -299,6 +302,7 @@ namespace OMNIX.Core.Ui
         // Slow/slider value is shown as-is and never silently reset.
         private void OnSpeedCycle(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_speed_cycle");
             try
             {
                 _speedDelayMs = ExecutionSpeed.NextDelay(_speedDelayMs);
@@ -340,6 +344,7 @@ namespace OMNIX.Core.Ui
 
         private void OnModeSelected(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_mode_selected");
             try
             {
                 if (_busy) { SyncModeSelector(); return; }
@@ -438,6 +443,7 @@ namespace OMNIX.Core.Ui
 
         private void OnSkillMenuItem(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_skill_menu_item");
             if (_controller == null) return;
             try
             {
@@ -454,12 +460,14 @@ namespace OMNIX.Core.Ui
 
         private void OnShareContext(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_share_context");
             if (_controller == null || _busy) return;
             _controller.ShareCrossAppContext();
         }
 
         private void OnReceiveContext(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_receive_context");
             if (_controller == null || _busy) return;
             _controller.ReceiveCrossAppContext();
         }
@@ -468,6 +476,7 @@ namespace OMNIX.Core.Ui
 
         private void OnReviewToggle(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_review_toggle");
             if (ReviewBorder.Visibility == Visibility.Visible)
             {
                 ReviewBorder.Visibility = Visibility.Collapsed;
@@ -479,11 +488,13 @@ namespace OMNIX.Core.Ui
 
         private void OnReviewRefresh(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_review_refresh");
             RefreshReviewPanel();
         }
 
         private void OnReviewClose(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_review_close");
             ReviewBorder.Visibility = Visibility.Collapsed;
         }
 
@@ -586,7 +597,11 @@ namespace OMNIX.Core.Ui
             System.Windows.Automation.AutomationProperties.SetName(
                 button, button.Content + " " + rowText);
             button.Click += (sender, args) =>
+            {
+                RuntimeDiagnosticJournal.Ui("review_decision",
+                    "accept=" + accept);
                 DecideReviewRevision(revision, accept, rowText);
+            };
             return button;
         }
 
@@ -674,9 +689,9 @@ namespace OMNIX.Core.Ui
             while(node!=null && !(node is WorkspaceView)) node=VisualTreeHelper.GetParent(node);
             return node as WorkspaceView;
         }
-        private void OnMenuSettings(object sender,RoutedEventArgs e) { var view=Workspace();if(view!=null) view.ShowSettingsTab(); }
-        private void OnMenuAbout(object sender,RoutedEventArgs e) { var view=Workspace();if(view!=null) view.ShowAboutTab(); }
-        private void OnMenuLearn(object sender,RoutedEventArgs e) { var view=Workspace();if(view!=null) view.ShowLearnTab(); }
+        private void OnMenuSettings(object sender,RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("on_menu_settings"); var view=Workspace();if(view!=null) view.ShowSettingsTab(); }
+        private void OnMenuAbout(object sender,RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("on_menu_about"); var view=Workspace();if(view!=null) view.ShowAboutTab(); }
+        private void OnMenuLearn(object sender,RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("on_menu_learn"); var view=Workspace();if(view!=null) view.ShowLearnTab(); }
         // Pane actions (Close / dock) from OMNIX's own menu: the Office
         // title-bar dropdown and X cannot be hidden or merged through
         // any supported API, so the same actions live here too. The
@@ -689,10 +704,10 @@ namespace OMNIX.Core.Ui
         {
             if (_controller != null) _controller.RequestPaneChromeAction(action);
         }
-        private void OnMenuClosePane(object sender,RoutedEventArgs e) { RequestPaneChrome(PaneChromeAction.Close); }
-        private void OnMenuDockRight(object sender,RoutedEventArgs e) { RequestPaneChrome(PaneChromeAction.DockRight); }
-        private void OnMenuDockLeft(object sender,RoutedEventArgs e) { RequestPaneChrome(PaneChromeAction.DockLeft); }
-        private void OnMenuFloatPane(object sender,RoutedEventArgs e) { RequestPaneChrome(PaneChromeAction.Float); }
+        private void OnMenuClosePane(object sender,RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("on_menu_close_pane"); RequestPaneChrome(PaneChromeAction.Close); }
+        private void OnMenuDockRight(object sender,RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("on_menu_dock_right"); RequestPaneChrome(PaneChromeAction.DockRight); }
+        private void OnMenuDockLeft(object sender,RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("on_menu_dock_left"); RequestPaneChrome(PaneChromeAction.DockLeft); }
+        private void OnMenuFloatPane(object sender,RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("on_menu_float_pane"); RequestPaneChrome(PaneChromeAction.Float); }
 
         private bool TranscriptVisible { get { return ConversationBox.Visibility == Visibility.Visible; } }
 
@@ -885,6 +900,7 @@ namespace OMNIX.Core.Ui
 
         private void OnShowEarlier(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_show_earlier");
             if (_windowStart > _allTurns.Count) _windowStart = _allTurns.Count;
             if (_windowStart <= 0) return;
             int from = Math.Max(0, _windowStart - EarlierPage);
@@ -1097,6 +1113,7 @@ namespace OMNIX.Core.Ui
 
         private void OnJumpToBottom(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_jump_to_bottom");
             // Short eased glide instead of a jarring teleport; retargets each tick
             // so streaming growth during the glide is still landed on.
             if (_jumpTimer != null) { _jumpTimer.Stop(); _jumpTimer = null; }
@@ -1161,6 +1178,7 @@ namespace OMNIX.Core.Ui
 
         private void OnExecutionToggle(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_execution_toggle");
             ApplyExecutionDetails(ExecutionDetails.Visibility != Visibility.Visible);
             if (_pinned) QueueScrollToBottom();
         }
@@ -1450,11 +1468,13 @@ namespace OMNIX.Core.Ui
 
         private void OnInlineConfirmApply(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_inline_confirm_apply");
             CompleteInlineConfirm(true);
         }
 
         private void OnInlineConfirmCancel(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_inline_confirm_cancel");
             CompleteInlineConfirm(false);
         }
 
@@ -1517,6 +1537,7 @@ namespace OMNIX.Core.Ui
 
         private void OnStatusClose(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_status_close");
             SetStatus("");
         }
 
@@ -1566,6 +1587,7 @@ namespace OMNIX.Core.Ui
 
         private void OnRemovePendingImage(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_remove_pending_image");
             SetPendingImage(null);
         }
 
@@ -1578,21 +1600,25 @@ namespace OMNIX.Core.Ui
 
         private void OnSend(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_send");
             Send();
         }
 
         private void OnStop(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_stop");
             if (_controller != null) _controller.StopStreaming();
         }
 
         private void OnNewChat(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_new_chat");
             if (_controller != null) _controller.NewChat();
         }
 
         private void OnTranscript(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_transcript");
             bool toTranscript = !TranscriptVisible;
             ConversationBox.Visibility = toTranscript ? Visibility.Visible : Visibility.Collapsed;
             MessagesScroll.Visibility = toTranscript ? Visibility.Collapsed : Visibility.Visible;
@@ -1612,6 +1638,7 @@ namespace OMNIX.Core.Ui
 
         private void OnImportText(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_import_text");
             var picker = new Microsoft.Win32.OpenFileDialog { Title = Localization.Strings.T("S.Chat.ImportTxt", UiLanguage), Filter = Localization.Strings.T("S.Chat.TextFiles", UiLanguage) + " (*.txt)|*.txt", Multiselect = false };
             if (picker.ShowDialog() != true) return;
             try
@@ -1635,16 +1662,19 @@ namespace OMNIX.Core.Ui
 
         private void OnCopy(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_copy");
             if (_controller != null) _controller.CopyConversation();
         }
 
         private void OnRetry(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_retry");
             if (_controller != null) _controller.RetryLast();
         }
 
         private void OnClear(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_clear");
             if (_controller == null || _busy) return;
             // Clear deletes the stored history for this document; a
             // single menu click next to Retry must not do that silently.
@@ -1655,11 +1685,13 @@ namespace OMNIX.Core.Ui
 
         private void OnAttachFromDocument(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_attach_from_document");
             if (_controller != null) _controller.AttachImageFromDocument();
         }
 
         private void OnUploadImage(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("on_upload_image");
             if (_controller != null) _controller.AttachImageFromDisk();
         }
 

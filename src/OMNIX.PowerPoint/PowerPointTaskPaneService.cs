@@ -325,26 +325,15 @@ namespace OMNIX.PowerPoint
             }
         }
 
-        private void ClampPaneWidth(CustomTaskPane pane)
-        {
-            if (_clamping || pane == null) return;
-            try
-            {
-                if (pane.Width > MaxWidth)
-                {
-                    _clamping = true;
-                    pane.Width = MaxWidth;
-                }
-            }
-            catch { }
-            finally { _clamping = false; }
-        }
-
         private void OnPaneVisibleChanged(object sender, EventArgs e)
         {
             try
             {
             var pane = sender as CustomTaskPane;
+            if (pane != null)
+                RuntimeDiagnosticJournal.Event("pane_visibility", null,
+                    pane.Visible ? "shown" : "hidden", null, null,
+                    "host=PowerPoint; width=" + pane.Width);
             if (pane != null && !pane.Visible)
             {
                 // Resolve the controller first, call it AFTER the loop:

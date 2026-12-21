@@ -229,8 +229,19 @@ namespace OMNIX.Core.Ui
                 },
                 citation =>
                 {
-                    try { CitationNavigator.TryNavigate(_adapter, citation); }
-                    catch { /* navigation is UX only */ }
+                    try
+                    {
+                        bool navigated = CitationNavigator.TryNavigate(
+                            _adapter, citation);
+                        RuntimeDiagnosticJournal.Event("citation_navigate",
+                            null, navigated ? "navigated" : "not_navigated",
+                            null, null, null);
+                    }
+                    catch (Exception ex)
+                    {
+                        RuntimeDiagnosticJournal.ExceptionEvent(
+                            "citation_navigate", null, "failed", null, ex);
+                    }
                 });
         }
 
@@ -244,8 +255,19 @@ namespace OMNIX.Core.Ui
             bubble.SetCitations(citations, persian, citation =>
             {
                 // Chip clicks run on the Office UI thread, as TryNavigate requires.
-                try { CitationNavigator.TryNavigate(_adapter, citation); }
-                catch { /* navigation is UX only */ }
+                try
+                {
+                    bool navigated = CitationNavigator.TryNavigate(
+                        _adapter, citation);
+                    RuntimeDiagnosticJournal.Event("citation_navigate",
+                        null, navigated ? "navigated" : "not_navigated",
+                        null, null, null);
+                }
+                catch (Exception ex)
+                {
+                    RuntimeDiagnosticJournal.ExceptionEvent(
+                        "citation_navigate", null, "failed", null, ex);
+                }
             });
         }
 

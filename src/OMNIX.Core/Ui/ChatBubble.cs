@@ -426,8 +426,13 @@ namespace OMNIX.Core.Ui
                 System.Windows.Automation.AutomationProperties.SetName(chip, text);
                 chip.Click += (sender, args) =>
                 {
+                    RuntimeDiagnosticJournal.Ui("citation_click");
                     try { if (onNavigate != null) onNavigate(citation); }
-                    catch { /* navigation is UX only */ }
+                    catch (Exception ex)
+                    {
+                        RuntimeDiagnosticJournal.ExceptionEvent(
+                            "citation_navigate", null, "failed", null, ex);
+                    }
                 };
                 _citationsPanel.Children.Add(chip);
             }
@@ -555,12 +560,16 @@ namespace OMNIX.Core.Ui
                 };
                 accept.Click += (sender, args) =>
                 {
+                    RuntimeDiagnosticJournal.Ui("journal_accept",
+                        "tool=" + entry.ToolName);
                     try { if (onAccept != null) onAccept(entry); }
                     catch (Exception ex) { Logger.Error("ui", "Journal accept callback failed", ex); }
                     refresh();
                 };
                 reject.Click += (sender, args) =>
                 {
+                    RuntimeDiagnosticJournal.Ui("journal_reject",
+                        "tool=" + entry.ToolName);
                     try { if (onReject != null) onReject(entry); }
                     catch (Exception ex) { Logger.Error("ui", "Journal reject callback failed", ex); }
                     refresh();
@@ -598,6 +607,8 @@ namespace OMNIX.Core.Ui
 
         private void OnCopyClicked(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("copy_message",
+                "chars=" + (_rawText != null ? _rawText.Length : 0));
             // Nothing to copy: do not flash the Copied checkmark for a
             // clipboard write that never happened.
             if (string.IsNullOrEmpty(_rawText)) return;

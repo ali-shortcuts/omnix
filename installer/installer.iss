@@ -141,6 +141,7 @@ var
   InstallTrustPending: Boolean;
   VstoRestartNeeded: Boolean;
   MaintenanceTaskInstalled: Boolean;
+  InstallEventSeq: Integer;
 
 #include "runtime-policy.iss"
 
@@ -179,6 +180,21 @@ begin
   else Result := 'info';
 end;
 
+function BugCategory(const Line: String): String;
+begin
+  if Pos('UNINSTALL', Uppercase(Line)) > 0 then Result := 'uninstall'
+  else Result := 'install';
+end;
+
+function BugStatus(const Line: String): String;
+var Sev: String;
+begin
+  Sev := BugSeverity(Line);
+  if (Sev = 'error') or (Sev = 'fatal') then Result := 'failed'
+  else if Sev = 'warning' then Result := 'warning'
+  else Result := 'recorded';
+end;
+
 procedure EnsureBugMonitorFile(const LogDir: String);
 var BugFile: String;
 begin
@@ -191,17 +207,20 @@ begin
         '  "kind": "omnix-bug-monitor",' + #13#10 +
         '  "app": "OMNIX",' + #13#10 +
         '  "appVersion": "v{#MyAppVersionText}",' + #13#10 +
-        '  "createdLocal": "' + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') + '",' + #13#10 +
-        '  "updatedLocal": "' + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') + '",' + #13#10 +
+        '  "createdLocal": "' + GetDateTimeString('yyyy-mm-dd hh:nn:ss.zzz', '-', ':') + '",' + #13#10 +
+        '  "updatedLocal": "' + GetDateTimeString('yyyy-mm-dd hh:nn:ss.zzz', '-', ':') + '",' + #13#10 +
         '  "bugFile": "%LOCALAPPDATA%\\OMNIX\\logs\\omnix-bugs.json",' + #13#10 +
         '  "privacy": "Redacted. No API keys, prompts or document content intentionally stored.",' + #13#10 +
         '  "environment": {},' + #13#10 +
         '  "droppedEvents": 0,' + #13#10 +
         '  "summary": {"eventCount": 1},' + #13#10 +
         '  "events": [{' + #13#10 +
-        '    "tsLocal": "' + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') + '",' + #13#10 +
+        '    "tsLocal": "' + GetDateTimeString('yyyy-mm-dd hh:nn:ss.zzz', '-', ':') + '",' + #13#10 +
+        '    "seq": 0, "sessionId": "installer", "traceId": "no-trace",' + #13#10 +
         '    "severity": "info", "category": "install",' + #13#10 +
-        '    "operation": "installer_started",' + #13#10 +
+        '    "operation": "installer_started", "status": "start",' + #13#10 +
+        '    "summary": "install/installer_started start",' + #13#10 +
+        '    "durationMs": 0, "host": "", "officeVersion": "",' + #13#10 +
         '    "message": "OMNIX installer started; full installer events are in install-events.jsonl and merged into the About bug report."' + #13#10 +
         '  }]' + #13#10 +
         '}' + #13#10, False);
@@ -235,10 +254,17 @@ begin
       DeleteFile(EventsFile + '.1');
       RenameFile(EventsFile, EventsFile + '.1');
     end;
+    InstallEventSeq := InstallEventSeq + 1;
     SaveStringToFile(EventsFile,
-      '{"tsLocal":"' + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') +
+      '{"seq":' + IntToStr(InstallEventSeq) +
+      ',"sessionId":"installer","traceId":"no-trace","tsLocal":"' +
+      GetDateTimeString('yyyy-mm-dd hh:nn:ss.zzz', '-', ':') +
       '","severity":"' + BugSeverity(Line) +
-      '","category":"install","operation":"installer","host":"","message":"' +
+      '","category":"' + BugCategory(Line) +
+      '","operation":"' + BugCategory(Line) + 'er' +
+      '","status":"' + BugStatus(Line) +
+      '","summary":"' + BugJsonEscape(Copy(SafeLine, 1, 240)) +
+      '","durationMs":0,"host":"","officeVersion":"","message":"' +
       BugJsonEscape(SafeLine) + '"}' + #13#10, True);
   except
   end;
@@ -252,7 +278,7 @@ begin
     LogDir := ExpandConstant('{localappdata}') + '\OMNIX\logs';
     ForceDirectories(LogDir);
     Full := LogDir + '\install-debug.log';
-    SaveStringToFile(Full, GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') + '  ' + Line + #13#10, True);
+    SaveStringToFile(Full, GetDateTimeString('yyyy-mm-dd hh:nn:ss.zzz', '-', ':') + '  ' + Line + #13#10, True);
   except
   end;
   InstallBugEvent(Line);
@@ -378,7 +404,7 @@ begin
       '  "app": "OMNIX",' + #13#10 +
       '  "appVersion": "v{#MyAppVersionText}",' + #13#10 +
       '  "variant": "' + Copy('{#VariantSuffix}', 2, 20) + '",' + #13#10 +
-      '  "generatedLocal": "' + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') + '",' + #13#10 +
+      '  "generatedLocal": "' + GetDateTimeString('yyyy-mm-dd hh:nn:ss.zzz', '-', ':') + '",' + #13#10 +
       '  "outcome": "' + BugJsonEscape(Outcome) + '",' + #13#10 +
       '  "windowsBuild": ' + IntToStr(WindowsBuildDetected) + ',' + #13#10 +
       '  "highestOfficeMajor": ' + IntToStr(HighestOfficeMajor) + ',' + #13#10 +

@@ -21,11 +21,35 @@
   when the add-in never loads. Post-install verification, VSTO static-ctor/startup/shutdown,
   ribbon creation, task-pane lifecycle, environment snapshot + self-check,
   provider/tool stage failures (with trace id), COM failures, UI/dispatcher
-  and unhandled/unobserved exceptions. Each event carries timestamp,
-  session/sequence, severity, category, operation, host, Office version,
-  process/thread, error type, HRESULT (decimal + hex), redacted message and
-  capped stack, inner exceptions, a stable fingerprint, repeat count for
-  deduped repeats, and the last breadcrumbs before a failure.
+  and unhandled/unobserved exceptions. Coverage is exhaustive by design:
+  install/uninstall stages, startup/shutdown, ribbon clicks, pane
+  visibility/chrome, every UI click/selection (chat, workspace tabs,
+  templates, settings, About, bubble copy/citation/journal decisions),
+  settings save/provider/model changes, Detect models / Test model(s) /
+  per-model probe phases, provider/model request phases and wait phases,
+  skill/tool/plan, confirmation, staging, reveal, verification, undo
+  (change journal), errors and performance timings. Each event carries
+  `tsUtc` and `tsLocal` (both millisecond precision; local includes the
+  UTC offset), `seq`/`sessionId`/`traceId`, `durationMs` (measured where
+  known, 0 for instant events), severity, category, operation, status, a
+  concise redacted `summary` (≤240 chars), host, Office version,
+  process/thread, error type, HRESULT (decimal + hex), redacted
+  message/detail and capped stack, inner exceptions, a stable
+  fingerprint, repeat count for deduped repeats, and the last breadcrumbs
+  before a failure. The document `summary` counts events by
+  severity/category/operation/status/check, totals duration by category,
+  attributes wait phases (`waitPhaseMs`, e.g. provider vs confirmation),
+  lists the slowest events, and names the `lastFailure` with exact
+  timestamps. The same schema is used by `runtime-events.jsonl`
+  (structured journal; also merged into the sendable report),
+  `runtime-journey.log` (human timeline), `errors.jsonl` and the
+  installer's `install-events.jsonl` (local millisecond timestamps;
+  Setup has no UTC clock, so no `tsUtc` is invented there). Privacy:
+  prompts, document content, tool arguments, provider bodies, API keys
+  and custom endpoints are never recorded — ids, enums, counts,
+  booleans and durations only. Complete uninstall still deletes the
+  whole logs tree last and nothing logs after that sweep, so no monitor
+  file survives uninstall.
 - About tab → **Bug monitor / مانیتور باگ** (fa/en): shows the exact path,
   copies it, opens the folder, and **Save complete bug report (JSON)**
   exports one sendable file merging the bug monitor, installer events,
@@ -77,8 +101,11 @@
 - Every line passes through `LogRedactor` before disk: API keys, bearer
   tokens, password/secret assignments, user-profile paths, URL query strings
   and long opaque tokens are stripped. Document contents are never logged.
-- Structured errors: `errors.jsonl` — timestamp, host app, Office version,
-  operation, error type, HRESULT, redacted message + capped stack.
+- Structured errors: `errors.jsonl` — `tsUtc`/`tsLocal` (ms),
+  session/trace, category/status/summary/durationMs, host app, Office
+  version, operation, error type, HRESULT, redacted message + capped
+  stack. Plain log lines likewise carry UTC + local millisecond
+  timestamps.
 - Global capture in each add-in: `AppDomain.UnhandledException` and
   `TaskScheduler.UnobservedTaskException` are recorded, never silent.
 - About tab: **System** card + recent-error count + one-click diagnostic
