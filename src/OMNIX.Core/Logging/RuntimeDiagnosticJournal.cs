@@ -35,6 +35,7 @@ namespace OMNIX.Core.Logging
         private static int GetProcessId() { try { using(var process=Process.GetCurrentProcess()) return process.Id; } catch { return 0; } }
 
         private static readonly AsyncLocal<TraceState> Current = new AsyncLocal<TraceState>();
+        private static long _sequence;
 
         public static string CurrentTraceId
         {
@@ -51,6 +52,7 @@ namespace OMNIX.Core.Logging
                 StartedTicks = Stopwatch.GetTimestamp()
             };
             Current.Value = state;
+            BugMonitor.CurrentTraceId = state.TraceId;
             Event("request_start", null, "start", null, null,
                 "host=" + state.Host +
                 "; mutation=" + mutationRequested +
@@ -65,9 +67,15 @@ namespace OMNIX.Core.Logging
             try
             {
                 Current.Value = new TraceState { TraceId = SafeToken(traceId, 80) };
+                BugMonitor.CurrentTraceId = Current.Value.TraceId;
                 Event("ui_dispatcher_gap", operation, phase, gapMs, null, null);
             }
-            finally { Current.Value = previous; }
+            finally
+            {
+                Current.Value = previous;
+                BugMonitor.CurrentTraceId =
+                    previous != null ? previous.TraceId : null;
+            }
         }
 
         public static void SetProvider(string providerId, string modelId)
@@ -88,6 +96,7 @@ namespace OMNIX.Core.Logging
                 "; failedWrites=" + Math.Max(0, failedWrites) +
                 "; verified=" + verified);
             Current.Value = null;
+            BugMonitor.CurrentTraceId = null;
         }
 
         public static void AbandonRequest(string status, ErrorCode? errorCode)
@@ -96,6 +105,7 @@ namespace OMNIX.Core.Logging
             long elapsed = state != null ? ElapsedMs(state.StartedTicks) : 0;
             Event("request_abort", null, SafeToken(status, 40), elapsed, errorCode, null);
             Current.Value = null;
+            BugMonitor.CurrentTraceId = null;
         }
 
         public static void Event(
@@ -115,6 +125,23 @@ namespace OMNIX.Core.Logging
             WriteEvent(eventName, toolName, status, elapsedMs, null, null, exception != null ? (int?)exception.HResult : null);
         }
 
+        /// <summary>Record one user-interface action (click/selection).
+        /// Action is a stable token (send, stop, tab_settings, ...);
+        /// detail carries metadata only (mode, provider id, counts) —
+        /// never typed text, document content or keys.</summary>
+        public static void Ui(string action, string detail = null)
+        {
+            Event("ui_click", null, action, null, null, detail);
+        }
+
+        /// <summary>Record one settings/provider/model action with its
+        /// outcome and measured duration (ids/counts only).</summary>
+        public static void Settings(string operation, string status,
+            long? durationMs, string detail = null)
+        {
+            Event(operation, null, status, durationMs, null, detail);
+        }
+
         private static void WriteEvent(string eventName, string toolName, string status, long? elapsedMs,
             ErrorCode? errorCode, string detail, int? hresult)
         {
@@ -130,21 +157,36 @@ namespace OMNIX.Core.Logging
                 string safeTool = SafeToken(toolName, 100);
                 string safeStatus = SafeToken(status, 80);
                 string safeDetail = SafeDetail(detail, 900);
+                string category = CategoryOf(safeEvent);
+                long durationMs = elapsedMs.HasValue
+                    ? Math.Max(0, elapsedMs.Value) : 0;
+                string summary = SummaryOf(category, safeEvent, safeStatus,
+                    safeTool, durationMs, errorCode, hresult);
+                DateTime utc = DateTime.UtcNow;
+                long seq = Interlocked.Increment(ref _sequence);
 
                 var o = new JObject
                 {
-                    ["tsUtc"] = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture),
+                    ["seq"] = seq,
+                    ["sessionId"] = BugMonitor.CurrentSessionId,
+                    ["tsUtc"] = BugMonitor.FormatUtc(utc),
+                    ["tsLocal"] = BugMonitor.FormatLocal(utc),
                     ["traceId"] = traceId,
                     ["thread"] = Thread.CurrentThread.ManagedThreadId,
                     ["processId"] = ProcessId,
-                    ["event"] = safeEvent
+                    ["category"] = category,
+                    ["event"] = safeEvent,
+                    ["operation"] = safeEvent,
+                    ["status"] = safeStatus ?? "recorded",
+                    ["summary"] = summary,
+                    ["durationMs"] = durationMs,
+                    ["officeVersion"] = Logger.OfficeVersion ?? ""
                 };
                 if (!string.IsNullOrEmpty(host)) o["host"] = host;
                 if (!string.IsNullOrEmpty(provider)) o["provider"] = provider;
                 if (!string.IsNullOrEmpty(model)) o["model"] = model;
                 if (!string.IsNullOrEmpty(safeTool)) o["tool"] = safeTool;
-                if (!string.IsNullOrEmpty(safeStatus)) o["status"] = safeStatus;
-                if (elapsedMs.HasValue) o["elapsedMs"] = Math.Max(0, elapsedMs.Value);
+                if (elapsedMs.HasValue) o["elapsedMs"] = durationMs;
                 if (errorCode.HasValue) o["errorCode"] = errorCode.Value.ToString();
                 if (hresult.HasValue) o["hresult"] = hresult.Value;
                 if (!string.IsNullOrEmpty(safeDetail)) o["detail"] = safeDetail;
@@ -157,29 +199,38 @@ namespace OMNIX.Core.Logging
                 bool failure = hresult.HasValue || errorCode.HasValue ||
                     safeStatus == "failed" || safeStatus == "error" ||
                     safeStatus == "exception" || safeStatus == "blocked" ||
-                    safeStatus == "provider_error" || safeStatus == "provider_exception";
-                string category = safeEvent != null && safeEvent.StartsWith("provider", StringComparison.Ordinal)
-                    ? "provider"
-                    : safeEvent != null && (safeEvent.StartsWith("tool", StringComparison.Ordinal) ||
-                        safeEvent.StartsWith("executor", StringComparison.Ordinal) ||
-                        safeEvent.StartsWith("write", StringComparison.Ordinal))
-                        ? "tool" : "general";
-                BugMonitor.RecordEvent(failure ? "warning" : "info", category,
-                    safeEvent, "status=" + (safeStatus ?? "") +
+                    safeStatus == "provider_error" || safeStatus == "provider_exception" ||
+                    safeStatus == "rejected" || safeStatus == "incomplete" ||
+                    safeStatus == "handler_unavailable" || safeStatus == "timeout" ||
+                    safeStatus == "plan_mismatch" || safeStatus == "cancelled";
+                BugMonitor.RecordStructured(failure ? "warning" : "info",
+                    category, safeEvent, safeStatus, summary,
+                    "status=" + (safeStatus ?? "") +
                     (string.IsNullOrEmpty(safeTool) ? "" : "; tool=" + safeTool) +
-                    (elapsedMs.HasValue ? "; elapsedMs=" + Math.Max(0, elapsedMs.Value) : "") +
+                    (elapsedMs.HasValue ? "; elapsedMs=" + durationMs : "") +
                     (errorCode.HasValue ? "; errorCode=" + errorCode.Value : "") +
-                    (hresult.HasValue ? "; hresult=0x" + hresult.Value.ToString("X8") : ""),
-                    null, host, Logger.OfficeVersion, traceId, failure);
+                    (hresult.HasValue ? "; hresult=0x" + hresult.Value.ToString("X8") : "") +
+                    (string.IsNullOrEmpty(provider) ? "" : "; provider=" + provider) +
+                    (string.IsNullOrEmpty(model) ? "" : "; model=" + model) +
+                    (string.IsNullOrEmpty(safeDetail) ? "" : "; " + safeDetail),
+                    durationMs, null, host, Logger.OfficeVersion, traceId,
+                    // Persist every event (info coalesced by BugMonitor):
+                    // nothing relevant stays only in a breadcrumb, and
+                    // the summary counts/wait phases cover the whole run.
+                    true);
 
                 var line = new StringBuilder();
-                line.Append("trace=").Append(traceId)
+                line.Append("seq=").Append(seq)
+                    .Append(" tsLocal=").Append(BugMonitor.FormatLocal(utc))
+                    .Append(" trace=").Append(traceId)
+                    .Append(" category=").Append(category)
                     .Append(" event=").Append(safeEvent);
                 if (!string.IsNullOrEmpty(provider)) line.Append(" provider=").Append(provider);
                 if (!string.IsNullOrEmpty(model)) line.Append(" model=").Append(model);
                 if (!string.IsNullOrEmpty(safeTool)) line.Append(" tool=").Append(safeTool);
                 if (!string.IsNullOrEmpty(safeStatus)) line.Append(" status=").Append(safeStatus);
-                if (elapsedMs.HasValue) line.Append(" elapsedMs=").Append(Math.Max(0, elapsedMs.Value));
+                line.Append(" durationMs=").Append(durationMs);
+                if (elapsedMs.HasValue) line.Append(" elapsedMs=").Append(durationMs);
                 if (errorCode.HasValue) line.Append(" error=").Append(errorCode.Value);
                 if (!string.IsNullOrEmpty(safeDetail)) line.Append(" detail=").Append(safeDetail);
                 Logger.RuntimeJourney(line.ToString());
@@ -188,6 +239,80 @@ namespace OMNIX.Core.Logging
             {
                 // Journal failures must never interrupt Office or provider execution.
             }
+        }
+
+        /// <summary>Stable monitor category for every journal event, so
+        /// install/startup/ribbon/pane/UI/settings/provider/model/skill/
+        /// tool/plan/confirmation/stage/reveal/verify/undo/error/
+        /// performance/uninstall coverage is countable in the summary.</summary>
+        internal static string CategoryOf(string eventName)
+        {
+            string e = eventName ?? "";
+            if (e.StartsWith("install", StringComparison.Ordinal)) return "install";
+            if (e.StartsWith("uninstall", StringComparison.Ordinal)) return "uninstall";
+            if (e.StartsWith("startup", StringComparison.Ordinal) ||
+                e.StartsWith("shutdown", StringComparison.Ordinal) ||
+                e.StartsWith("vsto", StringComparison.Ordinal)) return "startup";
+            if (e.StartsWith("ribbon", StringComparison.Ordinal)) return "ribbon";
+            if (e.StartsWith("pane", StringComparison.Ordinal) ||
+                e.StartsWith("taskpane", StringComparison.Ordinal)) return "pane";
+            if (e.StartsWith("ui_", StringComparison.Ordinal) ||
+                e == "ui_click") return "ui";
+            if (e.StartsWith("settings", StringComparison.Ordinal)) return "settings";
+            if (e.StartsWith("provider", StringComparison.Ordinal) ||
+                e.StartsWith("privacy", StringComparison.Ordinal)) return "provider";
+            if (e.StartsWith("model", StringComparison.Ordinal) ||
+                e.StartsWith("detect_models", StringComparison.Ordinal) ||
+                e.StartsWith("test_models", StringComparison.Ordinal)) return "model";
+            if (e.StartsWith("skill", StringComparison.Ordinal)) return "skill";
+            if (e.StartsWith("plan", StringComparison.Ordinal) ||
+                e.StartsWith("execution_plan", StringComparison.Ordinal) ||
+                e.StartsWith("task_segment", StringComparison.Ordinal) ||
+                e.StartsWith("task_resume", StringComparison.Ordinal)) return "plan";
+            if (e.StartsWith("write_confirmation", StringComparison.Ordinal) ||
+                e.StartsWith("confirmation", StringComparison.Ordinal)) return "confirmation";
+            if (e.StartsWith("database_stage", StringComparison.Ordinal) ||
+                e.StartsWith("stage", StringComparison.Ordinal)) return "stage";
+            if (e.StartsWith("office_reveal", StringComparison.Ordinal) ||
+                e.StartsWith("reveal", StringComparison.Ordinal)) return "reveal";
+            if (e.StartsWith("write_verification", StringComparison.Ordinal) ||
+                e.StartsWith("verification", StringComparison.Ordinal) ||
+                e.StartsWith("postcondition", StringComparison.Ordinal) ||
+                e.StartsWith("visual", StringComparison.Ordinal)) return "verify";
+            if (e.StartsWith("change_journal", StringComparison.Ordinal) ||
+                e.StartsWith("undo", StringComparison.Ordinal)) return "undo";
+            if (e.StartsWith("request_phase", StringComparison.Ordinal) ||
+                e.StartsWith("ui_dispatcher_gap", StringComparison.Ordinal) ||
+                e.StartsWith("performance", StringComparison.Ordinal)) return "performance";
+            if (e.StartsWith("tool", StringComparison.Ordinal) ||
+                e.StartsWith("executor", StringComparison.Ordinal) ||
+                e.StartsWith("write", StringComparison.Ordinal) ||
+                e.StartsWith("database", StringComparison.Ordinal) ||
+                e.StartsWith("duplicate_breaker", StringComparison.Ordinal) ||
+                e.StartsWith("mutation_repair", StringComparison.Ordinal) ||
+                e.StartsWith("deterministic_fallback", StringComparison.Ordinal) ||
+                e.StartsWith("access_claim", StringComparison.Ordinal) ||
+                e.StartsWith("host_context", StringComparison.Ordinal) ||
+                e.StartsWith("preflight", StringComparison.Ordinal) ||
+                e.StartsWith("agent_mode", StringComparison.Ordinal)) return "tool";
+            if (e.StartsWith("request", StringComparison.Ordinal)) return "request";
+            return "general";
+        }
+
+        private static string SummaryOf(string category, string eventName,
+            string status, string tool, long durationMs,
+            ErrorCode? errorCode, int? hresult)
+        {
+            var sb = new StringBuilder();
+            sb.Append(category).Append('/').Append(eventName ?? "event");
+            if (!string.IsNullOrEmpty(status)) sb.Append(' ').Append(status);
+            if (!string.IsNullOrEmpty(tool)) sb.Append(" tool=").Append(tool);
+            if (durationMs > 0) sb.Append(" durationMs=").Append(durationMs);
+            if (errorCode.HasValue) sb.Append(" error=").Append(errorCode.Value);
+            if (hresult.HasValue)
+                sb.Append(" hresult=0x").Append(hresult.Value.ToString("X8"));
+            string s = sb.ToString();
+            return s.Length <= 240 ? s : s.Substring(0, 240);
         }
 
         public static long ElapsedMs(long startTicks)
@@ -225,13 +350,11 @@ namespace OMNIX.Core.Logging
         {
             if (string.IsNullOrWhiteSpace(value)) return null;
             string text = value.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ').Replace('\0', ' ');
-            // Redact common secret-bearing labels even though callers should never send them.
-            foreach (string marker in new[] { "api_key", "apikey", "authorization", "bearer", "password", "secret", "baseurl", "base_url" })
-            {
-                int ix = text.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
-                if (ix >= 0)
-                    text = text.Substring(0, ix) + marker + "=REDACTED";
-            }
+            // Canonical export-grade redaction even though callers
+            // should never send secret-bearing detail: keys, bearer
+            // tokens, URLs, emails and paths never reach the journal
+            // or the bug monitor in clear text.
+            text = LogRedactor.RedactForExport(text);
             if (text.Length > max) text = text.Substring(0, max);
             return text;
         }

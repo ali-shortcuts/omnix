@@ -5,8 +5,10 @@
     <!-- === General UI === -->
     <sys:String x:Key="S.AppName">OMNIX</sys:String>
     <sys:String x:Key="S.Tab.Chat">گفت‌وگو</sys:String>
+    <sys:String x:Key="S.Tab.Templates">قالب‌ها</sys:String>
     <sys:String x:Key="S.Tab.Settings">تنظیمات</sys:String>
     <sys:String x:Key="S.Tab.About">درباره</sys:String>
+    <sys:String x:Key="S.Templates.Tip">شروع‌های آماده — یکی را انتخاب کنید تا OMNIX آن را بفرستد</sys:String>
 
     <!-- === Ribbon === -->
     <sys:String x:Key="S.Ribbon.OpenWorkspace">باز کردن محیط کار</sys:String>
@@ -16,6 +18,7 @@
     <!-- === Chat === -->
     <sys:String x:Key="S.Chat.Send">ارسال</sys:String>
     <sys:String x:Key="S.Chat.Stop">توقف</sys:String>
+    <sys:String x:Key="S.Chat.SendHint">Enter برای ارسال، Shift+Enter برای خط جدید</sys:String>
     <sys:String x:Key="S.Chat.NewChat">گفت‌وگوی جدید</sys:String>
     <sys:String x:Key="S.Chat.Copy">کپی</sys:String>
     <sys:String x:Key="S.Chat.Retry">تلاش دوباره</sys:String>
@@ -27,7 +30,7 @@
     <sys:String x:Key="S.Chat.UploadImage">بارگذاری فایل تصویر…</sys:String>
     <sys:String x:Key="S.Chat.AttachedImage">تصویر پیوست شد</sys:String>
     <sys:String x:Key="S.Chat.ContextSee">هوش مصنوعی می‌بیند:</sys:String>
-    <sys:String x:Key="S.Skill.Picker">مهارت:</sys:String>
+    <sys:String x:Key="S.Skill.Menu">مهارت</sys:String>
     <sys:String x:Key="S.Skill.Auto">خودکار</sys:String>
     <sys:String x:Key="S.Skill.PickerTip">خودکار برای هر درخواست مهارت را انتخاب می‌کند. انتخاب دستی، آن مهارت را برای این پنجره ثابت می‌کند تا دوباره خودکار را انتخاب کنید.</sys:String>
     <sys:String x:Key="S.Review.Button">تغییرات ثبت‌شده</sys:String>
@@ -69,6 +72,8 @@
     <sys:String x:Key="S.Mode.Edit">ویرایش</sys:String>
     <sys:String x:Key="S.Mode.Tip">پرسش: فقط پاسخ، بدون تغییر. برنامه: پیش‌نمایش و تأیید هر تغییر. ویرایش: اعمال مستقیم تغییرات.</sys:String>
     <sys:String x:Key="S.Chat.Cancelled">(لغو شد)</sys:String>
+    <sys:String x:Key="S.Chat.EmptyResponse">(مدل پاسخ خالی داد — دوباره تلاش کنید یا مدل را در تنظیمات عوض کنید)</sys:String>
+    <sys:String x:Key="S.Chat.ScopeStopped">متوقف شد: سند فعال Office تغییر کرد، پس چیز دیگری اعمال نشد. به سند اصلی برگردید و دوباره بفرستید.</sys:String>
     <sys:String x:Key="S.Chat.Copied">در حافظه کپی شد</sys:String>
     <sys:String x:Key="S.Chat.NothingToCopy">چیزی برای کپی نیست</sys:String>
     <sys:String x:Key="S.Chat.RetryEmpty">هنوز چیزی برای تلاش دوباره نیست</sys:String>
@@ -92,14 +97,12 @@
 
     <!-- === Settings === -->
     <sys:String x:Key="S.Settings.Provider">ارائه‌دهندهٔ هوش مصنوعی</sys:String>
-    <sys:String x:Key="S.Settings.Model">مدل</sys:String>
+    <sys:String x:Key="S.Settings.Models">مدل‌ها</sys:String>
     <sys:String x:Key="S.Settings.ApiKey">کلید API</sys:String>
     <sys:String x:Key="S.Settings.ApiKeyStored">به‌صورت رمزگذاری‌شده ذخیره شده است (DPAPI)</sys:String>
     <sys:String x:Key="S.Settings.GetApiKey">دریافت کلید API</sys:String>
-    <sys:String x:Key="S.Settings.ProviderDocs">اسناد ارائه‌دهنده</sys:String>
     <sys:String x:Key="S.Settings.OfficialLinkOnly">وب‌سایت رسمی و تأییدشدهٔ ارائه‌دهنده را باز می‌کند.</sys:String>
     <sys:String x:Key="S.Settings.NoApiKeyRequired">این ارائه‌دهنده به کلید API نیاز ندارد.</sys:String>
-    <sys:String x:Key="S.Settings.TestConnection">آزمایش اتصال</sys:String>
     <sys:String x:Key="S.Settings.LocalStatus">وضعیت هوش مصنوعی محلی</sys:String>
     <sys:String x:Key="S.Settings.ProbeNow">بررسی کنونی</sys:String>
     <sys:String x:Key="S.Settings.Available">در دسترس</sys:String>
@@ -205,11 +208,11 @@
     <sys:String x:Key="S.Settings.AccountId">شناسهٔ حساب</sys:String>
     <sys:String x:Key="S.Settings.DetectModels">شناسایی مدل‌ها</sys:String>
     <sys:String x:Key="S.Settings.ExactModelId">شناسهٔ دقیق مدل</sys:String>
-    <sys:String x:Key="S.Settings.TestModel">آزمایش مدل</sys:String>
-    <sys:String x:Key="S.Settings.VerifyModels">بررسی مدل‌ها</sys:String>
+    <sys:String x:Key="S.Settings.TestModels">آزمایش مدل(ها)</sys:String>
+    <sys:String x:Key="S.Settings.TestModelsDisclosure">آزمایش برای هر مدل یک درخواست کوچک می‌فرستد. ممکن است محدودیت یا هزینهٔ ارائه‌دهنده اعمال شود.</sys:String>
     <sys:String x:Key="S.Stop">توقف</sys:String>
     <sys:String x:Key="S.Settings.CompatibleOnly">فقط مدل‌های سازگار با ابزار OMNIX</sys:String>
-    <sys:String x:Key="S.Settings.SearchVerified">جستجوی مدل‌های بررسی‌شده</sys:String>
+    <sys:String x:Key="S.Settings.SearchModels">جستجوی مدل‌ها</sys:String>
     <sys:String x:Key="S.Settings.General">تنظیمات عمومی</sys:String>
     <sys:String x:Key="S.Settings.Execution">اجرا</sys:String>
     <sys:String x:Key="S.Settings.VisibleSteps">مراحل قابل مشاهده</sys:String>
@@ -225,10 +228,13 @@
     <sys:String x:Key="S.Reference.SearchFunction">جستجوی نام تابع</sys:String>
     <sys:String x:Key="S.Previous">قبلی</sys:String>
     <sys:String x:Key="S.Next">بعدی</sys:String>
-    <sys:String x:Key="S.Settings.TestConnectionHint">فقط نشانی، احراز هویت و فهرست مدل‌ها آزمایش می‌شود؛ مدل انتخاب‌شده آزمایش نمی‌شود.</sys:String>
-    <sys:String x:Key="S.Settings.TestModelHint">آزمایش کوچک بدون سند روی مدل انتخاب‌شده. ممکن است محدودیت یا هزینهٔ ارائه‌دهنده اعمال شود.</sys:String>
-    <sys:String x:Key="S.Settings.VerifyModelsHint">مدل‌ها یکی‌یکی با آزمایش کوچک بدون سند بررسی می‌شوند. هر وقت خواستید توقف کنید.</sys:String>
+    <sys:String x:Key="S.Settings.TestModelsHint">نخست اتصال و سپس برای هر مدل شناسایی‌شده/انتخاب‌شده یک درخواست کوچک بدون سند فرستاده می‌شود و کارکردن یا نکردن هر مدل نشان داده می‌شود. هر وقت خواستید توقف کنید. ممکن است محدودیت یا هزینهٔ ارائه‌دهنده اعمال شود.</sys:String>
     <sys:String x:Key="S.Menu">منو</sys:String>
+    <sys:String x:Key="S.Pane.Menu">پنجره</sys:String>
+    <sys:String x:Key="S.Pane.Close">بستن پنجره</sys:String>
+    <sys:String x:Key="S.Pane.DockRight">چسباندن به راست</sys:String>
+    <sys:String x:Key="S.Pane.DockLeft">چسباندن به چپ</sys:String>
+    <sys:String x:Key="S.Pane.Float">شناور کردن (جدا کردن)</sys:String>
     <sys:String x:Key="S.Speed">سرعت اجرا</sys:String>
     <sys:String x:Key="S.Speed.Slow">آهسته</sys:String>
     <sys:String x:Key="S.Speed.Normal">عادی</sys:String>
@@ -248,22 +254,16 @@
     <sys:String x:Key="S.Settings.BlockedLink">پیوند تأییدنشدهٔ ارائه‌دهنده مسدود شد؛ صفحه‌ای باز نشد.</sys:String>
     <sys:String x:Key="S.Settings.OpenPageFailed">صفحهٔ رسمی ارائه‌دهنده باز نشد: {0}</sys:String>
     <sys:String x:Key="S.Settings.LoadingModels">در حال بارگذاری مدل‌ها…</sys:String>
-    <sys:String x:Key="S.Settings.NoCatalog">سرور فهرست مدل نداد. شناسهٔ دقیق مدل را وارد و «آزمایش مدل» را بزنید.</sys:String>
-    <sys:String x:Key="S.Settings.ModelsFound">{0} مدل یافت شد. پیش از استفاده بررسی کنید.</sys:String>
+    <sys:String x:Key="S.Settings.NoCatalog">این سرور فهرست مدل نمی‌دهد. شناسهٔ دقیق مدل را بالا بنویسید؛ باز هم آزمایش و انتخاب می‌شود.</sys:String>
+    <sys:String x:Key="S.Settings.ModelsFound">{0} مدل یافت شد. وضعیت تا آزمایش نامشخص است.</sys:String>
     <sys:String x:Key="S.Settings.EnterModelManually">شناسهٔ مدل را دستی وارد کنید.</sys:String>
     <sys:String x:Key="S.Settings.DiscoveryTimeout">یافتن مدل‌ها زمان‌بر شد؛ شناسهٔ مدل‌تان حفظ شد.</sys:String>
     <sys:String x:Key="S.Settings.LoadingModelsFailed">بارگذاری مدل‌ها ناموفق: {0}</sys:String>
-    <sys:String x:Key="S.Settings.TestingConnection">در حال آزمایش اتصال/احراز هویت ارائه‌دهنده بدون مدل…</sys:String>
-    <sys:String x:Key="S.Settings.ConnectionCancelled">آزمایش اتصال لغو یا زمان‌بر شد؛ مدلی آزمایش نشد.</sys:String>
-    <sys:String x:Key="S.Settings.SelectModelFirst">نخست مدلی انتخاب یا شناسه‌اش را وارد کنید.</sys:String>
-    <sys:String x:Key="S.Settings.TestingModel">در حال آزمایش مدل «{0}» با یک بررسی کوچک بدون سند…</sys:String>
-    <sys:String x:Key="S.Settings.ModelTestCancelled">آزمایش مدل لغو یا زمان‌بر شد.</sys:String>
-    <sys:String x:Key="S.Settings.DetectFirst">نخست مدل‌ها را شناسایی کنید.</sys:String>
-    <sys:String x:Key="S.Settings.AllModelsTested">همهٔ مدل‌های شناسایی‌شده آزمایش شدند؛ مدلی انتخاب یا دوباره آزمایش کنید.</sys:String>
+    <sys:String x:Key="S.Settings.SelectModelFirst">نخست مدل‌ها را شناسایی کنید یا شناسهٔ مدلی انتخاب/بنویسید.</sys:String>
     <sys:String x:Key="S.Settings.TestingModels">در حال آزمایش مدل‌ها…</sys:String>
-    <sys:String x:Key="S.Settings.VerificationComplete">بررسی کامل شد: {0} سازگار با ابزار، {1} فقط متن، {2} آزمایش‌شده.</sys:String>
+    <sys:String x:Key="S.Settings.TestModelsComplete">تمام شد: {0} کار می‌کند، {1} فقط متن، {2} آزمایش شد. یک مدلِ کارآمد انتخاب کنید.</sys:String>
     <sys:String x:Key="S.Settings.StoppedKept">متوقف شد؛ نتیجه‌ها حفظ شدند.</sys:String>
-    <sys:String x:Key="S.Settings.VerificationSummary">{0}/{1} · ابزار {2} · متن {3}</sys:String>
+    <sys:String x:Key="S.Settings.TestModelsSummary">{0}/{1} · کار می‌کند {2} · فقط متن {3}</sys:String>
     <sys:String x:Key="S.Settings.KeepModel">نگه‌داشتن این مدل</sys:String>
     <sys:String x:Key="S.Settings.NoVerifiedTools">ابزار تأییدشده ندارد</sys:String>
     <sys:String x:Key="S.Settings.SelectedModel">انتخاب شد: {0}</sys:String>
@@ -307,15 +307,16 @@
     <sys:String x:Key="S.Ribbon.SettingsSupertip">ارائه‌دهنده و مدل هوش مصنوعی، زبان برنامه، پوسته و حالت حریم خصوصی را انتخاب کنید.</sys:String>
     <sys:String x:Key="S.Settings.Theme">پوسته</sys:String>
     <sys:String x:Key="S.Dialog.Before">قبل:</sys:String>
-    <sys:String x:Key="S.Dialog.After">بعد:</sys:String>
     <sys:String x:Key="S.Dialog.AfterExact">بعد — تغییرات دقیق:</sys:String>
+    <sys:String x:Key="S.Dialog.Summary">خلاصه</sys:String>
+    <sys:String x:Key="S.Dialog.Details">جزئیات دقیق</sys:String>
+    <sys:String x:Key="S.Dialog.SafeNewSheets">فقط شیت‌های جدید — داده‌های موجود دست‌نخورده می‌مانند. بعداً می‌توانید این ساخت را برگردانید.</sys:String>
+    <sys:String x:Key="S.Dialog.ResultTitle">نتیجهٔ ساخت</sys:String>
     <sys:String x:Key="S.About.SystemFailed">شناسایی سیستم ناموفق بود</sys:String>
     <sys:String x:Key="S.About.NoRecentErrors">خطای تازه‌ای نیست ✅</sys:String>
     <sys:String x:Key="S.About.RecentErrors">آخرین خطاها: {0}</sys:String>
     <sys:String x:Key="S.About.PreparingReport">در حال ساخت گزارش…</sys:String>
     <sys:String x:Key="S.About.ReportSaved">گزارش ذخیره شد؛ {0} مسیر اجرا.</sys:String>
-    <sys:String x:Key="S.Execution.Preparing">در حال آماده‌سازی</sys:String>
-    <sys:String x:Key="S.Execution.RequestEnded">درخواست پایان یافت</sys:String>
     <sys:String x:Key="S.Execution.Phase.Preparing">آماده‌سازی</sys:String>
     <sys:String x:Key="S.Execution.Phase.Waiting">انتظار مدل</sys:String>
     <sys:String x:Key="S.Execution.Phase.Processing">پردازش</sys:String>
@@ -328,6 +329,7 @@
     <sys:String x:Key="S.Execution.Phase.Complete">ابزار اجرا شد</sys:String>
     <sys:String x:Key="S.Execution.Phase.Cancelled">متوقف شد</sys:String>
     <sys:String x:Key="S.Execution.Phase.Failed">خطای ابزار</sys:String>
+    <sys:String x:Key="S.Execution.StillWaiting">هنوز منتظر ارائه‌دهنده‌ایم — «توقف» در دسترس است؛ اگر زمانش تمام شد، مدل را در تنظیمات آزمایش یا عوض کنید.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Inspect">مقصد واقعی پیش از تغییر بررسی می‌شود.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Preview">محدوده و تغییر پیشنهادی آماده می‌شود.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Apply">ابزار واقعی Office تغییر را اجرا می‌کند.</sys:String>
@@ -335,6 +337,10 @@
     <sys:String x:Key="S.Execution.Lesson.Incomplete">معیارهای طرح هنوز کامل نیست؛ همان مقصد نیاز به اصلاح دارد.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Verified">همهٔ معیارهای ثبت‌شدهٔ طرح در این بررسی موفق شدند.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Complete">این ابزار پایان یافت؛ تکمیل کل درخواست جدا بررسی می‌شود.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Waiting">OMNIX منتظر پاسخ مدل انتخاب‌شده است.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Processing">OMNIX درخواست، skill و مقصد دقیق Office را آماده می‌کند.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Failed">این مرحله به‌صورت امن متوقف شد؛ پیش از تلاش دوباره علت ثبت‌شده را بررسی کنید.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Cancelled">این مرحله لغو شد؛ کار تکمیل و بررسی‌شده حفظ می‌شود.</sys:String>
     <sys:String x:Key="S.Chat.Interrupted">[قطع شد — پیش از کوشش دوباره، تغییرات اعمال‌شده را بررسی کنید.]</sys:String>
     <sys:String x:Key="S.Reference.SearchTopic">جستجوی نام تابع یا موضوع</sys:String>
     <sys:String x:Key="S.A11y.ChatView">گفت‌وگوی OMNIX</sys:String>
@@ -344,6 +350,8 @@
     <sys:String x:Key="S.A11y.RemoveImage">حذف تصویر پیوست‌شده</sys:String>
     <sys:String x:Key="S.A11y.ChatInput">ورودی گفت‌وگوی OMNIX</sys:String>
     <sys:String x:Key="S.A11y.Mode">حالت پرسش، برنامه یا ویرایش</sys:String>
+    <sys:String x:Key="S.A11y.Skill">مهارت</sys:String>
+    <sys:String x:Key="S.A11y.CloseReview">بستن تغییرات ثبت‌شده</sys:String>
     <sys:String x:Key="S.A11y.Workspace">محیط کار OMNIX</sys:String>
     <sys:String x:Key="S.A11y.ReferenceHost">برنامهٔ مرجع</sys:String>
     <sys:String x:Key="S.A11y.ReferenceLanguage">زبان مرجع</sys:String>
@@ -373,4 +381,11 @@
     <sys:String x:Key="S.Settings.ModelState.Incompatible">ناسازگار</sys:String>
     <sys:String x:Key="S.Settings.ModelState.PrivacyBlocked">حریم خصوصی مسدود کرد</sys:String>
     <sys:String x:Key="S.Settings.ModelState.Failed">ناموفق</sys:String>
+    <sys:String x:Key="S.Settings.ModelState.Unknown">نامشخص — هنوز آزمایش نشده</sys:String>
+    <sys:String x:Key="S.Settings.ModelState.Testing">در حال آزمایش…</sys:String>
+    <sys:String x:Key="S.Settings.ModelState.PaymentRequired">پرداخت/اعتبار لازم است</sys:String>
+    <sys:String x:Key="S.Settings.ModelState.Cancelled">متوقف شد</sys:String>
+    <sys:String x:Key="S.Settings.ModelState.NotWorking">کار نمی‌کند</sys:String>
+    <sys:String x:Key="S.Settings.ConnectionLabel">اتصال</sys:String>
+    <sys:String x:Key="S.Settings.ConnectionCatalogUnavailable">سرور فهرست مدل نمی‌دهد؛ ورود دستی مدل باز هم کار می‌کند</sys:String>
 </ResourceDictionary>

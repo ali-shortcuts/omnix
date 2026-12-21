@@ -237,12 +237,13 @@ class WorkspaceStartupRegression {
                 } finally { oldOperation.Dispose(); }
             }
 
-            var connectionButton=(Button)settings.FindName("TestButton");
-            var modelButton=(Button)settings.FindName("TestModelButton");
-            var verifyButton=(Button)settings.FindName("VerifyModelsButton");
-            Check(connectionButton!=null && (string)connectionButton.Content=="Test connection","Separate connection-test control missing");
-            Check(modelButton!=null && (string)modelButton.Content=="Test model","Separate model-test control missing");
-            Check(verifyButton!=null && (string)verifyButton.Content=="Verify models","Catalog verification control missing");
+            var testModelsButton=(Button)settings.FindName("TestModelsButton");
+            Check(testModelsButton!=null && (string)testModelsButton.Content=="Test model(s)","Single Test model(s) control missing");
+            Check(settings.FindName("TestButton")==null && settings.FindName("TestModelButton")==null &&
+                  settings.FindName("VerifyModelsButton")==null && settings.FindName("ProviderDocsButton")==null,
+                  "Removed Settings buttons must not exist");
+            Check(settings.FindName("LoadModelsButton")!=null && settings.FindName("GetApiKeyButton")!=null,
+                  "Detect models / Get API Key controls missing");
             Check(view.Chat.FindName("ActivityBorder")==null,"Chat live-activity panel must not exist; execution belongs in Office");
             view.UpdateLayout(); Snapshot(view,"settings-"+mode);
         }
@@ -293,7 +294,7 @@ class WorkspaceStartupRegression {
             Check(((RadioButton)view.FindName("TabSettings")).Visibility==Visibility.Collapsed,"Header still contains the settings tab row");
             Check(chat.ActionsMenu.Items.Count>=6,"Header menu is missing conversation actions");
             chat.SetBusy(true);chat.SetBusy(false);
-            Check(((FrameworkElement)chat.FindName("ExecutionBorder")).Visibility==Visibility.Collapsed,"Finished execution panel still occupies chat space");
+            Check(((FrameworkElement)chat.FindName("ComposerStatusRow")).Visibility==Visibility.Collapsed,"Finished composer status row still occupies chat space");
             view.UpdateLayout();Snapshot(view,"chat-compact-"+mode);
             // Toggle back to message cards: the next theme cycle reuses this
             // ChatView, and its first assertion is that cards are the default
@@ -636,8 +637,11 @@ class WorkspaceStartupRegression {
         try {
             teachingView.SetBusy(true);preferences.ExecutionTeachingMode=false;teachingView.ShowOperation("write_to_cell","inspect");
             var lesson=(TextBlock)teachingView.FindName("ExecutionLesson");Check(lesson.Visibility==Visibility.Collapsed,"Teaching details shown when disabled");
-            preferences.ExecutionTeachingMode=true;teachingView.ShowOperation("write_to_cell","inspect");
-            Check(lesson.Visibility==Visibility.Visible && lesson.Text.Length>0,"Teaching explanation absent for real stage");
+            preferences.ExecutionTeachingMode=true;
+            foreach(string phase in new[]{"inspect","preview","confirmation_wait","apply","stage_execution","repair","verify","stage_verify","visual","incomplete","verified","complete","waiting","provider_request_sent","first_token","streaming","retry","failover","preparing","processing","context_read","skill_load","provider_resolved","tool_call_received","plan_compile","timeout","failed","cancelled"}) {
+                teachingView.ShowOperation("write_to_cell",phase);
+                Check(lesson.Visibility==Visibility.Visible && lesson.Text.Length>0,"Teaching explanation absent for real stage "+phase);
+            }
             teachingView.SetBusy(false);Check(lesson.Visibility==Visibility.Collapsed,"Stale teaching stage remained after completion");
             var roundtrip=Newtonsoft.Json.JsonConvert.DeserializeObject<OMNIX.Core.Settings.OmnixSettings>(Newtonsoft.Json.JsonConvert.SerializeObject(preferences));
             Check(roundtrip.ExecutionTeachingMode,"Teaching preference did not persist");
@@ -839,17 +843,20 @@ class WorkspaceStartupRegression {
         public Task<bool> TestConnectionAsync(CancellationToken ct) { return Task.FromResult(true); }
         public Task<ChatResponse> SendAsync(ChatRequest r,Action<string> delta,CancellationToken ct) {
             Calls++;
-            return Task.FromResult(new ChatResponse {Text=r.UseNativeTools ? "I cannot call native tools." : "<tool_call>omnix_tool {\"tool\":\"read_office_access\",\"args\":{}}</tool_call>"});
+            return Task.FromResult(new ChatResponse {Text="<tool_call>omnix_tool {\"tool\":\"read_office_access\",\"args\":{}}</tool_call>"});
         }
     }
 
     static void ModelEvidenceRegression() {
+        var probeSettings=SettingsManager.Instance.Settings;
+        var probeOldPrivacy=probeSettings.Privacy; probeSettings.Privacy=PrivacyMode.CloudAllowed;
         var probeProvider = new TextProtocolProvider();
-        var probeMethod = typeof(ProviderDiagnostics).GetMethod("ProbeOmnixToolCallingAsync",BindingFlags.Static|BindingFlags.NonPublic);
-        var probeTask = (Task)probeMethod.Invoke(null,new object[]{probeProvider,CancellationToken.None});
+        var probeMethod = typeof(ProviderDiagnostics).GetMethod("ProbeModelCoreAsync",BindingFlags.Static|BindingFlags.NonPublic);
+        var probeTask = (Task)probeMethod.Invoke(null,new object[]{probeProvider,new ProviderCredentials {Model="probe-model"}, "probe-model",CancellationToken.None});
         WaitPumpedTask(probeTask,30000,"tool-calling probe");
-        var probe = probeTask.GetType().GetProperty("Result").GetValue(probeTask,null);
-        Check(probeProvider.Calls==2 && (bool)probe.GetType().GetField("Verified").GetValue(probe),"Bounded text-protocol fallback was not verified");
+        var probe = (ModelVerificationResult)probeTask.GetType().GetProperty("Result").GetValue(probeTask,null);
+        Check(probeProvider.Calls==1 && probe.Working && probe.ToolTransport=="text-fallback","One-probe text-protocol fallback was not verified");
+        probeSettings.Privacy=probeOldPrivacy;
         var c=new ProviderCredentials { Model="CaseModel",BaseUrl="https://example.invalid/v1",ApiType="OpenAI",ApiKey="fixture-key" };
         var failed=new ModelVerificationResult { ModelId=c.Model,State=ModelVerificationState.TextOnly };
         ModelCapabilityEvidence.Record("custom",c,failed);
@@ -971,9 +978,9 @@ class WorkspaceStartupRegression {
         string language=SettingsManager.Instance.Settings.UiLanguage;
         SettingsManager.Instance.Settings.UiLanguage="en";
         var view=new OMNIX.Core.Ui.ChatView(); view.SetBusy(true);
-        for(int i=0;i<100;i++) view.ShowOperation("read_selection","inspect");
+        for(int i=0;i<500;i++) view.ShowOperation("read_selection","inspect");
         var history=(System.Windows.Controls.TextBox)view.FindName("ExecutionHistory");
-        Check(history.Text.Split(new[]{Environment.NewLine},StringSplitOptions.None).Length==80,"Operation history must be bounded");
+        Check(history.Text.Split(new[]{Environment.NewLine},StringSplitOptions.None).Length==400,"Operation history must be bounded at 400");
         view.ShowOperation("read_selection","failed");
         Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Contains("failed"),"Failed tool state not visible");
         view.SetBusy(false); string ended=history.Text; view.ShowOperation("late","apply");
@@ -981,6 +988,27 @@ class WorkspaceStartupRegression {
         view.SetBusy(true); Check(history.Text.Length==0,"New request retained old operation history");
         view.ShowOperation("request","waiting"); view.SetBusy(false);
         Check(!((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Contains("Waiting"),"Completed request still displayed waiting for model");
+        // Whole terminal-state class: every ending erases waiting,
+        // provider, elapsed and still-waiting from the composer, and
+        // late progress/provider updates cannot resurrect them.
+        foreach(string terminal in new[]{"complete","failed","cancelled","timeout","incomplete"}) {
+            view.SetBusy(true);
+            view.SetExecutionProvider("Kilo Gateway","model-x");
+            view.ShowOperation("request","provider_request_sent");
+            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Contains("Kilo Gateway"),"Provider label missing while waiting: "+terminal);
+            view.ShowOperation("request",terminal);
+            Check(!((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Contains("Waiting"),"Terminal phase still displayed waiting: "+terminal);
+            Check(!((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Contains("Kilo Gateway"),"Terminal phase kept provider label: "+terminal);
+            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionElapsed")).Text.Length==0,"Terminal phase kept elapsed clock: "+terminal);
+            view.SetBusy(false);
+            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Length==0,"Request end kept status text: "+terminal);
+            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionElapsed")).Text.Length==0,"Request end kept elapsed text: "+terminal);
+            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionStillWaiting")).Text.Length==0,"Request end kept still-waiting: "+terminal);
+            Check(((System.Windows.Controls.Grid)view.FindName("ComposerStatusRow")).Visibility==Visibility.Collapsed,"Request end kept status row visible: "+terminal);
+            view.ShowOperation("request","waiting");
+            view.SetExecutionProvider("Kilo Gateway","model-x");
+            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Length==0,"Late progress resurrected waiting: "+terminal);
+        }
         SettingsManager.Instance.Settings.UiLanguage=language;
     }
     static void CapabilityRegression() {

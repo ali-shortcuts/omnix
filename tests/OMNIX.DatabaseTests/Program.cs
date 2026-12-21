@@ -113,6 +113,7 @@ internal static class Program
         Round3HostTests.Run(Check, Eq);
         BugMonitorTests.Run((ok, name) => Check(ok, name), Eq);
         BugMonitorAuditTests.Run((ok, name) => Check(ok, name));
+        MonitorCoverageTests.Run((ok, name) => Check(ok, name));
         NightDatabaseTests.Run(Check, Eq);
         InstallerContractTests.Run((ok, name) => Check(ok, name));
         LaneInstallerTests.Run((ok, name) => Check(ok, name));
@@ -138,6 +139,13 @@ internal static class Program
         LaneCompatTests.Run(Check, Eq);
         LaneDbSkillTests.Run(Check, Eq);
         SalvageTests.Run((ok, name) => Check(ok, name));
+        TemplatesComposerTests.Run((ok, name) => Check(ok, name));
+        PaneWidthTests.Run((ok, name) => Check(ok, name), Eq);
+        PaneChromeTests.Run((ok, name) => Check(ok, name));
+        SettingsModelTests.Run((ok, name) => Check(ok, name));
+        ModeSelectorTests.Run((ok, name) => Check(ok, name), Eq);
+        ComposerStatusTests.Run((ok, name) => Check(ok, name));
+        RequestPhaseTests.Run((ok, name) => Check(ok, name));
         Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
         return _failed == 0 ? 0 : 1;
     }

@@ -76,14 +76,13 @@ namespace OMNIX.Core.AiGateway
             // dedicated ones. All access claims re-checked 2026-12-19; see
             // docs/PROVIDER_MATRIX.md for limits, card and geo evidence.
             SetMetadata("cloudflare", "https://developers.cloudflare.com/workers-ai/",
-                "https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/", "https://dash.cloudflare.com/",
+                "https://dash.cloudflare.com/",
                 "@cf/openai/gpt-oss-120b",
                 ProviderAccessProfile.FreeTierAvailable,
                 "10,000 Neurons/day free on the Workers Free plan (resets 00:00 UTC); requests fail past the cap instead of billing. Some newer models are Workers Paid only. Account ID and API token required, no card for the free plan.",
                 "https://developers.cloudflare.com/workers-ai/platform/pricing/", AccessVerifiedDate);
             SetMetadata("gemini",
                 "https://ai.google.dev/gemini-api/docs",
-                "https://ai.google.dev/gemini-api/docs/get-started",
                 "https://aistudio.google.com/apikey",
                 "gemini-3.8-flash",
                 ProviderAccessProfile.FreeTierAvailable,
@@ -93,7 +92,6 @@ namespace OMNIX.Core.AiGateway
 
             SetMetadata("groq",
                 "https://groq.com/",
-                "https://console.groq.com/docs/quickstart",
                 "https://console.groq.com/keys",
                 "openai/gpt-oss-120b",
                 ProviderAccessProfile.FreeTierAvailable,
@@ -103,7 +101,6 @@ namespace OMNIX.Core.AiGateway
 
             SetMetadata("openrouter",
                 "https://openrouter.ai/",
-                "https://openrouter.ai/docs",
                 "https://openrouter.ai/settings/keys",
                 "openrouter/free",
                 ProviderAccessProfile.FreeModelsAvailable,
@@ -113,7 +110,6 @@ namespace OMNIX.Core.AiGateway
 
             SetMetadata("mistral",
                 "https://mistral.ai/",
-                "https://docs.mistral.ai/getting-started/quickstarts/studio/activate-and-generate-api-key",
                 "https://console.mistral.ai/",
                 "mistral-small-latest",
                 ProviderAccessProfile.AccountDependent,
@@ -123,7 +119,6 @@ namespace OMNIX.Core.AiGateway
 
             SetMetadata("huggingface",
                 "https://huggingface.co/",
-                "https://huggingface.co/docs/inference-providers/index",
                 "https://huggingface.co/settings/tokens",
                 "openai/gpt-oss-120b:fastest",
                 ProviderAccessProfile.AccountDependent,
@@ -133,7 +128,6 @@ namespace OMNIX.Core.AiGateway
 
             SetMetadata("cerebras",
                 "https://www.cerebras.ai/",
-                "https://inference-docs.cerebras.ai/",
                 "https://cloud.cerebras.ai/",
                 "gpt-oss-120b",
                 ProviderAccessProfile.AccountDependent,
@@ -143,7 +137,6 @@ namespace OMNIX.Core.AiGateway
 
             SetMetadata("ollama",
                 "https://ollama.com/",
-                "https://docs.ollama.com/",
                 null,
                 null,
                 ProviderAccessProfile.LocalNoCost,
@@ -153,7 +146,6 @@ namespace OMNIX.Core.AiGateway
 
             SetMetadata("lmstudio",
                 "https://lmstudio.ai/",
-                "https://lmstudio.ai/docs",
                 null,
                 null,
                 ProviderAccessProfile.LocalNoCost,
@@ -186,7 +178,6 @@ namespace OMNIX.Core.AiGateway
         private void SetMetadata(
             string id,
             string website,
-            string docs,
             string apiKey,
             string defaultModel,
             ProviderAccessProfile accessProfile,
@@ -197,7 +188,6 @@ namespace OMNIX.Core.AiGateway
             var provider = Get(id);
             if (provider == null) return;
             provider.Info.OfficialWebsiteUrl = website;
-            provider.Info.DocumentationUrl = docs;
             provider.Info.ApiKeyUrl = apiKey;
             provider.Info.AccessProfile = accessProfile;
             provider.Info.AccessNotes = accessNotes;

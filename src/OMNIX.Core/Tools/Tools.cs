@@ -1257,6 +1257,15 @@ namespace OMNIX.Core.Tools
         // Undo-journal entry for this applied write (accept/reject review in
         // the pane); null for reads and writes that never applied.
         public JournalEntry JournalEntry { get; set; }
+        // Final result-card summary (sheets/formulas/checks) in both UI
+        // languages; rendered after the live build, never before it.
+        public string ResultSummaryFa { get; set; }
+        public string ResultSummaryEn { get; set; }
+        // Short user-facing failure text fa/en. ContentForModel keeps
+        // the full diagnostic (stage ids, plan status) for repair;
+        // the user must never see that dump.
+        public string UserTextFa { get; set; }
+        public string UserTextEn { get; set; }
 
         public static ToolResult Ok(string contentForModel, string uiNote = null)
         {
@@ -1269,6 +1278,45 @@ namespace OMNIX.Core.Tools
         }
     }
 
+    /// <summary>How a write confirmation may be presented. Safe new-sheet
+    /// database builds and routine writes confirm compactly INSIDE the
+    /// bottom composer (never a modal preview wall); destructive or
+    /// existing-data changes keep an explicit modal confirmation.</summary>
+    public enum WriteSafety
+    {
+        Routine = 0,
+        SafeNewSheets = 1,
+        DestructiveExisting = 2
+    }
+
+    public static class ConfirmationPresentation
+    {
+        public static bool UseInlineComposer(WritePreview preview)
+        {
+            if (preview == null) return false;
+            if (preview.Safety == WriteSafety.DestructiveExisting) return false;
+            // High-risk capability writes stay explicit-modal even if a
+            // preview forgot to classify itself.
+            if (AgentModePolicy.IsHighRisk(preview.ToolName, preview.ArgumentsJson))
+                return false;
+            return true;
+        }
+    }
+
+    /// <summary>Deterministic template rescue eligibility: only a clear
+    /// known-template Excel request, never Ask mode, never after a write
+    /// was attempted (no duplicates), never ambiguous.</summary>
+    public static class DeterministicFallback
+    {
+        public static bool Eligible(AgentMode mode, string host,
+            bool mutationRequested, bool writeAttempted, string template)
+        {
+            return mode != AgentMode.Ask && mutationRequested &&
+                   !writeAttempted && !string.IsNullOrWhiteSpace(template) &&
+                   string.Equals(host, "Excel", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     public sealed class WritePreview
     {
         public string ToolName { get; set; }
@@ -1276,6 +1324,14 @@ namespace OMNIX.Core.Tools
         public string Before { get; set; }
         public string After { get; set; }
         public string ArgumentsJson { get; set; }
+        public WriteSafety Safety { get; set; }
+        // Compact summary first, exact details behind an expander; both
+        // languages so labels/summary follow the selected UI language
+        // even when sheet names were authored in the other language.
+        public string SummaryFa { get; set; }
+        public string SummaryEn { get; set; }
+        public string DetailsFa { get; set; }
+        public string DetailsEn { get; set; }
         // Exact preview-diff model for database builds (already rendered into
         // After as text); UI may render entries structurally. Null otherwise.
         public Agent.Database.BuildPreviewDiff Diff { get; set; }

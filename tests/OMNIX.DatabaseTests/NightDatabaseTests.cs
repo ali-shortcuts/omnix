@@ -145,40 +145,248 @@ internal static class NightDatabaseTests
 
     // ---------- duplicate circuit breaker ----------
 
+    // One gateway round: Check, then report the outcome if allowed.
+    private static DuplicateCallDecision RunCall(DuplicateCallBreaker b,
+        string name, string args, bool isWrite, ToolCallOutcome outcome)
+    {
+        var decision = b.Check(name, args, isWrite);
+        if (decision == DuplicateCallDecision.Allow)
+            b.NoteOutcome(name, args, isWrite, outcome);
+        return decision;
+    }
+
     private static void DuplicateBreaker()
     {
+        // Successful write: identical repeat warn-blocked (canonical
+        // args), intervening read does not legitimize re-applying it,
+        // repeat after warning trips (a write has succeeded).
         var b = new DuplicateCallBreaker();
         Eq(DuplicateCallDecision.Allow,
-            b.Check("build_database", "{\"template\":\"shop\"}", true),
-            "breaker: first write allowed");
+            RunCall(b, "build_database", "{\"template\":\"shop\"}", true,
+                ToolCallOutcome.ExecutedSuccess),
+            "breaker: first write allowed and executed");
+        Eq(DuplicateCallDecision.Allow,
+            RunCall(b, "read_document_map", "{\"offset\":0}", false,
+                ToolCallOutcome.ExecutedSuccess),
+            "breaker: intervening read allowed");
         Eq(DuplicateCallDecision.WarnBlock,
             b.Check("build_database", "{ \"template\" : \"shop\" }", true),
-            "breaker: identical write blocked (key order/space canonical)");
+            "breaker: identical successful write blocked after read");
         Eq(DuplicateCallDecision.Trip,
             b.Check("build_database", "{\"template\":\"shop\"}", true),
-            "breaker: repeat after warning trips");
+            "breaker: repeat after warning trips when a write succeeded");
 
+        // A different successful write clears the protection (revert).
         b = new DuplicateCallBreaker();
-        Eq(DuplicateCallDecision.Allow, b.Check("read_document_map", "{\"offset\":0}", false), "breaker: read 1");
-        Eq(DuplicateCallDecision.Allow, b.Check("read_document_map", "{\"offset\":0}", false), "breaker: read 2");
-        Eq(DuplicateCallDecision.WarnBlock, b.Check("read_document_map", "{\"offset\":0}", false),
-            "breaker: third identical read blocked");
-        // Different call clears the warning.
-        Eq(DuplicateCallDecision.Allow, b.Check("read_selection", "{}", false),
+        RunCall(b, "write_to_cell", "{\"address\":\"A1\",\"value\":1}", true,
+            ToolCallOutcome.ExecutedSuccess);
+        RunCall(b, "write_to_cell", "{\"address\":\"A1\",\"value\":2}", true,
+            ToolCallOutcome.ExecutedSuccess);
+        Eq(DuplicateCallDecision.Allow,
+            RunCall(b, "write_to_cell", "{\"address\":\"A1\",\"value\":1}", true,
+                ToolCallOutcome.ExecutedSuccess),
+            "breaker: identical write allowed after different successful write");
+
+        // Regression (Ali's Excel photo, 0 writes): first attempt never
+        // started (skill gate / plan / approval block), so the identical
+        // retry the rejection asks for must execute, not warn-block.
+        b = new DuplicateCallBreaker();
+        Eq(DuplicateCallDecision.Allow,
+            RunCall(b, "build_database", "{\"template\":\"shop\"}", true,
+                ToolCallOutcome.NotStarted),
+            "breaker: not-started first attempt allowed");
+        Eq(DuplicateCallDecision.Allow,
+            RunCall(b, "build_database", "{\"template\":\"shop\"}", true,
+                ToolCallOutcome.ExecutedSuccess),
+            "breaker: identical retry after not-started executes");
+        Eq(DuplicateCallDecision.WarnBlock,
+            b.Check("build_database", "{\"template\":\"shop\"}", true),
+            "breaker: identical repeat after that success blocked");
+
+        // Ignoring a not-started rejection forever still cannot loop:
+        // two identical not-started attempts, third warn-blocked, repeat
+        // recovers (0 writes), repeat again trips.
+        b = new DuplicateCallBreaker();
+        RunCall(b, "build_database", "{\"template\":\"shop\"}", true,
+            ToolCallOutcome.NotStarted);
+        RunCall(b, "build_database", "{\"template\":\"shop\"}", true,
+            ToolCallOutcome.NotStarted);
+        Eq(DuplicateCallDecision.WarnBlock,
+            b.Check("build_database", "{\"template\":\"shop\"}", true),
+            "breaker: third identical not-started attempt blocked");
+        Eq(DuplicateCallDecision.Recover,
+            b.Check("build_database", "{\"template\":\"shop\"}", true),
+            "breaker: repeat after warning recovers when 0 writes");
+        Eq(DuplicateCallDecision.Trip,
+            b.Check("build_database", "{\"template\":\"shop\"}", true),
+            "breaker: repeat after recovery trips");
+
+        // Executed failure: one identical retry allowed, second failure
+        // warn-blocks the next identical attempt, then recover, then trip.
+        b = new DuplicateCallBreaker();
+        Eq(DuplicateCallDecision.Allow,
+            RunCall(b, "build_database", "{\"template\":\"shop\"}", true,
+                ToolCallOutcome.ExecutedFailure),
+            "breaker: failed first attempt allowed");
+        Eq(DuplicateCallDecision.Allow,
+            RunCall(b, "build_database", "{\"template\":\"shop\"}", true,
+                ToolCallOutcome.ExecutedFailure),
+            "breaker: identical retry after executed failure allowed");
+        Eq(DuplicateCallDecision.WarnBlock,
+            b.Check("build_database", "{\"template\":\"shop\"}", true),
+            "breaker: third identical attempt after two failures blocked");
+        Eq(DuplicateCallDecision.Recover,
+            b.Check("build_database", "{\"template\":\"shop\"}", true),
+            "breaker: failed-loop repeat recovers when 0 writes succeeded");
+        Eq(DuplicateCallDecision.Trip,
+            b.Check("build_database", "{\"template\":\"shop\"}", true),
+            "breaker: failed-loop repeat after recovery trips");
+
+        // User-cancelled write: identical retry warn-blocked (never
+        // re-pop the confirmation), then recover, then trip.
+        b = new DuplicateCallBreaker();
+        RunCall(b, "write_to_cell", "{\"address\":\"A1\",\"value\":1}", true,
+            ToolCallOutcome.CancelledByUser);
+        Eq(DuplicateCallDecision.WarnBlock,
+            b.Check("write_to_cell", "{\"address\":\"A1\",\"value\":1}", true),
+            "breaker: identical retry after user cancel blocked");
+        Eq(DuplicateCallDecision.Recover,
+            b.Check("write_to_cell", "{\"address\":\"A1\",\"value\":1}", true),
+            "breaker: cancelled-loop repeat recovers when 0 writes");
+
+        // load_skill -> build sequence: load, build blocked by skill
+        // gate, load again, build executes. load_skill is idempotent
+        // and must not be treated like a write.
+        b = new DuplicateCallBreaker();
+        Eq(DuplicateCallDecision.Allow,
+            RunCall(b, "load_skill", "{\"domain\":\"excel-database\"}", false,
+                ToolCallOutcome.ExecutedSuccess),
+            "breaker: load_skill allowed");
+        Eq(DuplicateCallDecision.Allow,
+            RunCall(b, "build_database", "{\"template\":\"shop\"}", true,
+                ToolCallOutcome.NotStarted),
+            "breaker: build blocked by gate not counted");
+        Eq(DuplicateCallDecision.Allow,
+            RunCall(b, "load_skill", "{\"domain\":\"excel-database\"}", false,
+                ToolCallOutcome.ExecutedSuccess),
+            "breaker: identical load_skill after blocked build allowed");
+        Eq(DuplicateCallDecision.Allow,
+            RunCall(b, "build_database", "{\"template\":\"shop\"}", true,
+                ToolCallOutcome.ExecutedSuccess),
+            "breaker: build executes after load_skill sequence");
+        Eq(DuplicateCallDecision.Allow,
+            RunCall(b, "load_skill", "{\"domain\":\"excel-database\"}", false,
+                ToolCallOutcome.ExecutedSuccess),
+            "breaker: load_skill again after build allowed");
+
+        // Consecutive identical load_skill: 3 allowed, 4th blocked.
+        b = new DuplicateCallBreaker();
+        for (int i = 0; i < 3; i++)
+            Eq(DuplicateCallDecision.Allow,
+                RunCall(b, "load_skill", "{\"domain\":\"excel-database\"}", false,
+                    ToolCallOutcome.ExecutedSuccess),
+                "breaker: consecutive load_skill " + (i + 1));
+        Eq(DuplicateCallDecision.WarnBlock,
+            b.Check("load_skill", "{\"domain\":\"excel-database\"}", false),
+            "breaker: fourth identical load_skill blocked");
+
+        // Identical reads: 3 executed allowed, 4th warn-blocked;
+        // different executed call clears the warning; identical read
+        // after a write (state changed) allowed.
+        b = new DuplicateCallBreaker();
+        for (int i = 0; i < 3; i++)
+            Eq(DuplicateCallDecision.Allow,
+                RunCall(b, "read_document_map", "{\"offset\":0}", false,
+                    ToolCallOutcome.ExecutedSuccess),
+                "breaker: identical read " + (i + 1));
+        Eq(DuplicateCallDecision.WarnBlock,
+            b.Check("read_document_map", "{\"offset\":0}", false),
+            "breaker: fourth identical read blocked");
+        Eq(DuplicateCallDecision.Allow,
+            RunCall(b, "read_selection", "{}", false,
+                ToolCallOutcome.ExecutedSuccess),
             "breaker: different call after warning allowed");
-        b.NoteExecuted("read_selection", "{}");
-        Eq(DuplicateCallDecision.Allow, b.Check("read_document_map", "{\"offset\":0}", false),
-            "breaker: warning cleared by different call");
-
-        // Alternating cycle A-B-A-B-A-B.
+        Eq(DuplicateCallDecision.Allow,
+            RunCall(b, "read_document_map", "{\"offset\":0}", false,
+                ToolCallOutcome.ExecutedSuccess),
+            "breaker: warning cleared by different executed call");
         b = new DuplicateCallBreaker();
-        DuplicateCallDecision last = DuplicateCallDecision.Allow;
-        for (int i = 0; i < 6; i++)
-            last = b.Check(i % 2 == 0 ? "read_document_map" : "read_selection",
-                i % 2 == 0 ? "{\"offset\":0}" : "{}", false);
-        Eq(DuplicateCallDecision.WarnBlock, last, "breaker: A-B cycle blocked at 6");
-        Eq(DuplicateCallDecision.Trip, b.Check("read_document_map", "{\"offset\":0}", false),
-            "breaker: continuing the cycle trips");
+        RunCall(b, "read_document_map", "{\"offset\":0}", false,
+            ToolCallOutcome.ExecutedSuccess);
+        RunCall(b, "write_to_cell", "{\"address\":\"A1\",\"value\":1}", true,
+            ToolCallOutcome.ExecutedSuccess);
+        Eq(DuplicateCallDecision.Allow,
+            RunCall(b, "read_document_map", "{\"offset\":0}", false,
+                ToolCallOutcome.ExecutedSuccess),
+            "breaker: identical read after write allowed");
+
+        // Recovery path works: read loop warns, repeat recovers (0
+        // writes), model changes approach and the build succeeds.
+        b = new DuplicateCallBreaker();
+        for (int i = 0; i < 3; i++)
+            RunCall(b, "read_document_map", "{\"offset\":0}", false,
+                ToolCallOutcome.ExecutedSuccess);
+        Eq(DuplicateCallDecision.WarnBlock,
+            b.Check("read_document_map", "{\"offset\":0}", false),
+            "breaker: read loop warned before recovery");
+        Eq(DuplicateCallDecision.Recover,
+            b.Check("read_document_map", "{\"offset\":0}", false),
+            "breaker: read loop recovers instead of tripping at 0 writes");
+        Eq(DuplicateCallDecision.Allow,
+            RunCall(b, "load_skill", "{\"domain\":\"excel-database\"}", false,
+                ToolCallOutcome.ExecutedSuccess),
+            "breaker: changed approach after recovery allowed");
+        Eq(DuplicateCallDecision.Allow,
+            RunCall(b, "build_database", "{\"template\":\"shop\"}", true,
+                ToolCallOutcome.ExecutedSuccess),
+            "breaker: build succeeds after recovery");
+        Check(b.Recoveries == 1 && b.Trips == 0,
+            "breaker: recovery counted, no trip");
+
+        // Duplicate inside one batch: second identical Check before the
+        // first outcome is warn-blocked; after the write succeeds an
+        // identical repeat trips.
+        b = new DuplicateCallBreaker();
+        Eq(DuplicateCallDecision.Allow,
+            b.Check("build_database", "{\"template\":\"shop\"}", true),
+            "breaker: batch first write allowed");
+        Eq(DuplicateCallDecision.WarnBlock,
+            b.Check("build_database", "{\"template\":\"shop\"}", true),
+            "breaker: duplicate batch write blocked");
+        b.NoteOutcome("build_database", "{\"template\":\"shop\"}", true,
+            ToolCallOutcome.ExecutedSuccess);
+        Eq(DuplicateCallDecision.Trip,
+            b.Check("build_database", "{\"template\":\"shop\"}", true),
+            "breaker: batch duplicate repeat trips after success");
+        b = new DuplicateCallBreaker();
+        Eq(DuplicateCallDecision.Allow,
+            b.Check("read_document_map", "{\"offset\":0}", false),
+            "breaker: batch first read allowed");
+        Eq(DuplicateCallDecision.WarnBlock,
+            b.Check("read_document_map", "{\"offset\":0}", false),
+            "breaker: duplicate batch read blocked");
+        b.NoteOutcome("read_document_map", "{\"offset\":0}", false,
+            ToolCallOutcome.ExecutedSuccess);
+        Eq(DuplicateCallDecision.Recover,
+            b.Check("read_document_map", "{\"offset\":0}", false),
+            "breaker: batch read repeat recovers at 0 writes");
+
+        // Alternating executed cycle A-B-A-B-A, candidate B blocked;
+        // continuing recovers at 0 writes, then trips.
+        b = new DuplicateCallBreaker();
+        for (int i = 0; i < 5; i++)
+            RunCall(b, i % 2 == 0 ? "read_document_map" : "read_selection",
+                i % 2 == 0 ? "{\"offset\":0}" : "{}", false,
+                ToolCallOutcome.ExecutedSuccess);
+        Eq(DuplicateCallDecision.WarnBlock,
+            b.Check("read_selection", "{}", false),
+            "breaker: A-B cycle blocked at 6");
+        Eq(DuplicateCallDecision.Recover,
+            b.Check("read_selection", "{}", false),
+            "breaker: continuing cycle recovers at 0 writes");
+        Eq(DuplicateCallDecision.Trip,
+            b.Check("read_document_map", "{\"offset\":0}", false),
+            "breaker: continuing cycle after recovery trips");
 
         // Verify exempt; verified progress resets.
         b = new DuplicateCallBreaker();
@@ -187,15 +395,39 @@ internal static class NightDatabaseTests
                 b.Check("verify_execution_plan", "{}", false),
                 "breaker: verify exempt " + i);
         b = new DuplicateCallBreaker();
-        b.Check("write_to_cell", "{\"address\":\"A1\",\"value\":1}", true, 0);
+        RunCall(b, "write_to_cell", "{\"address\":\"A1\",\"value\":1}", true,
+            ToolCallOutcome.ExecutedSuccess);
         Eq(DuplicateCallDecision.Allow,
             b.Check("write_to_cell", "{\"address\":\"A1\",\"value\":1}", true, 3),
             "breaker: verified progress resets duplicate count");
         Check(DuplicateCallBreaker.Fingerprint("x", "{\"b\":1,\"a\":2}") ==
               DuplicateCallBreaker.Fingerprint("x", "{\"a\":2,\"b\":1}"),
             "breaker: fingerprint canonical key order");
-        Check(DuplicateCallBreaker.WarningText("build_database").Contains("NOT executed"),
-            "breaker: warning says not executed");
+
+        // fa/en texts: selected language, clear next step, no mixing.
+        string warnEn = DuplicateCallBreaker.WarningText("build_database");
+        Check(warnEn.Contains("NOT executed") && warnEn.Contains("Next step:"),
+            "breaker: en warning says not executed + next step");
+        string warnFa = DuplicateCallBreaker.WarningText("build_database", true);
+        Check(warnFa.Contains("اجرا نشد") && warnFa.Contains("گام بعدی") &&
+              !warnFa.Contains("Next step"),
+            "breaker: fa warning says not executed + next step");
+        string recEn = DuplicateCallBreaker.RecoveryText("build_database");
+        Check(recEn.Contains("NOT executed") && recEn.Contains("Next step:") &&
+              recEn.Contains("load_skill"),
+            "breaker: en recovery guided next step");
+        string recFa = DuplicateCallBreaker.RecoveryText("build_database", true);
+        Check(recFa.Contains("اجرا نشد") && recFa.Contains("گام بعدی") &&
+              recFa.Contains("load_skill") && !recFa.Contains("Next step"),
+            "breaker: fa recovery guided next step");
+        string tripEn = DuplicateCallBreaker.TripText("build_database", 2, 1);
+        Check(tripEn.Contains("2 write(s) succeeded") &&
+              tripEn.Contains("Next step:"),
+            "breaker: en trip counts + next step");
+        string tripFa = DuplicateCallBreaker.TripText("build_database", 2, 1, true);
+        Check(tripFa.Contains("۲") && tripFa.Contains("۱") &&
+              tripFa.Contains("گام بعدی") && !tripFa.Contains("Next step"),
+            "breaker: fa trip Persian-digit counts + next step");
     }
 
     // ---------- composition completion ----------

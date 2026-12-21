@@ -372,42 +372,51 @@ namespace OMNIX.Core.Ui.Dialogs
                     string.Format(Localization.Strings.T("S.Journal.Target", lang),
                         Localization.BidiText.ForUi(targetLabel, fa)), 11.5, dim: true));
 
-            panel.Children.Add(new ThemeText(Localization.Strings.T("S.Dialog.Before", lang), 12, bold: true));
-            var before = new TextBox
-            {
-                FlowDirection = Markdown.MarkdownRenderer.DetectFlowDirection(preview.Before),
-                Text = Localization.BidiText.StripSpoofingControls(preview.Before),
-                IsReadOnly = true,
-                FontSize = 11.5,
-                TextWrapping = TextWrapping.Wrap,
-                MaxHeight = 80,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                Background = Safe("B.Surface"),
-                Foreground = Safe("B.Foreground", Brushes.Black),
-                CaretBrush = Safe("B.Foreground", Brushes.Black),
-                Style = PreviewBoxStyle(),
-                Padding = new Thickness(8, 6, 8, 6)
-            };
-            System.Windows.Automation.AutomationProperties.SetAutomationId(before, "OMNIX.WritePreviewBefore");
-            System.Windows.Automation.AutomationProperties.SetName(
-                before, Localization.Strings.T("S.Dialog.Before", lang));
-            panel.Children.Add(before);
+            // Compact summary first; exact Before/After details live in a
+            // collapsed, scrollable expander — never a modal text wall.
+            // Summary/details render in the selected UI language even when
+            // sheet names were authored in the other language.
+            panel.Children.Add(new ThemeText(
+                Localization.Strings.T("S.Dialog.Summary", lang), 12, bold: true));
+            string summary = fa ? preview.SummaryFa : preview.SummaryEn;
+            if (string.IsNullOrEmpty(summary) && hasDiff)
+                summary = preview.Diff.SummaryText(fa);
+            if (string.IsNullOrEmpty(summary))
+                summary = !string.IsNullOrEmpty(targetLabel)
+                    ? targetLabel : (preview.After ?? "");
+            var summaryText = new ThemeText(
+                Localization.BidiText.ForUi(
+                    Localization.BidiText.StripSpoofingControls(summary), fa), 12);
+            System.Windows.Automation.AutomationProperties.SetAutomationId(
+                summaryText, "OMNIX.WritePreviewSummary");
+            panel.Children.Add(summaryText);
 
+            bool journalled = preview.JournalSnapshot != null &&
+                              !preview.JournalSnapshot.Truncated &&
+                              preview.JournalSnapshot.Kind != Tools.JournalRevertKind.None;
             panel.Children.Add(new ThemeText(Localization.Strings.T(
-                hasDiff ? "S.Dialog.AfterExact" : "S.Dialog.After", lang), 12, bold: true));
-            // preview.After already ends with the exact preview-diff text
-            // (DatabaseCompiler.PreviewText); give it a tall, scrollable area
-            // so every change can be read before confirming.
+                preview.Safety == Tools.WriteSafety.SafeNewSheets
+                    ? "S.Dialog.SafeNewSheets"
+                    : journalled ? "S.Journal.WillJournal"
+                    : preview.ToolName == Tools.ToolNames.CreateDataTable
+                        ? "S.Tools.UndoSheet" : "S.Tools.UndoDepends", lang), 10.5, dim: true));
+
+            string details = fa ? preview.DetailsFa : preview.DetailsEn;
+            if (string.IsNullOrEmpty(details) && hasDiff)
+                details = preview.Diff.ToText(fa);
+            if (string.IsNullOrEmpty(details))
+                details = Localization.Strings.T("S.Dialog.Before", lang) + " " +
+                          (preview.Before ?? "") + "\n" +
+                          Localization.Strings.T("S.Dialog.AfterExact", lang) + "\n" +
+                          (preview.After ?? "");
             var after = new TextBox
             {
-                FlowDirection = Markdown.MarkdownRenderer.DetectFlowDirection(preview.After),
-                Text = Localization.BidiText.StripSpoofingControls(preview.After),
+                FlowDirection = fa ? FlowDirection.RightToLeft : FlowDirection.LeftToRight,
+                Text = Localization.BidiText.StripSpoofingControls(details),
                 IsReadOnly = true,
-                FontSize = 11.5,
+                FontSize = 11,
                 TextWrapping = TextWrapping.Wrap,
-                MaxHeight = hasDiff ? 300 : 140,
-                MinHeight = hasDiff ? 120 : 0,
+                MaxHeight = 160,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 Background = Safe("B.Surface"),
@@ -418,16 +427,19 @@ namespace OMNIX.Core.Ui.Dialogs
             };
             System.Windows.Automation.AutomationProperties.SetAutomationId(after, "OMNIX.WritePreviewAfter");
             System.Windows.Automation.AutomationProperties.SetName(
-                after, Localization.Strings.T("S.Dialog.After", lang));
-            panel.Children.Add(after);
-
-            bool journalled = preview.JournalSnapshot != null &&
-                              !preview.JournalSnapshot.Truncated &&
-                              preview.JournalSnapshot.Kind != Tools.JournalRevertKind.None;
-            panel.Children.Add(new ThemeText(Localization.Strings.T(
-                journalled ? "S.Journal.WillJournal"
-                : preview.ToolName == Tools.ToolNames.CreateDataTable
-                    ? "S.Tools.UndoSheet" : "S.Tools.UndoDepends", lang), 10.5, dim: true));
+                after, Localization.Strings.T("S.Dialog.Details", lang));
+            var expander = new Expander
+            {
+                Header = Localization.Strings.T("S.Dialog.Details", lang),
+                FontSize = 11.5,
+                Foreground = Safe("B.ForegroundDim", Brushes.Gray),
+                Margin = new Thickness(0, 6, 0, 0),
+                IsExpanded = false,
+                Content = after
+            };
+            System.Windows.Automation.AutomationProperties.SetAutomationId(
+                expander, "OMNIX.WritePreviewDetails");
+            panel.Children.Add(expander);
 
             var buttons = new StackPanel
             {

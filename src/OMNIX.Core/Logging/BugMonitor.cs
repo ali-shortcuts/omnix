@@ -170,6 +170,17 @@ namespace OMNIX.Core.Logging
         public static string PreManagedEvidencePath { get { return Path.Combine(LogsDir, PreManagedEvidenceFileName); } }
         public static string CurrentSessionId { get { return SessionId; } }
 
+        // Async-local mirror of the journal's current trace so Logger /
+        // structured errors can stamp traceId without a journal dependency.
+        private static readonly AsyncLocal<string> _currentTraceId =
+            new AsyncLocal<string>();
+        public static string CurrentTraceId
+        {
+            get { return string.IsNullOrEmpty(_currentTraceId.Value)
+                ? "no-trace" : _currentTraceId.Value; }
+            set { _currentTraceId.Value = value; }
+        }
+
         public static bool RecordError(string source, string message, Exception exception,
             string host, string officeVersion)
         {
@@ -181,7 +192,7 @@ namespace OMNIX.Core.Logging
                 string category = InferCategory(source, message, exception);
                 string severity = IsFatal(exception) || Contains(message, "FATAL") ? "fatal" : "error";
                 return RecordEvent(severity, category, CleanToken(source, 80), message,
-                    exception, host, officeVersion, null, true);
+                    exception, host, officeVersion, CurrentTraceId, true);
             }
             catch { return false; }
         }
@@ -278,10 +289,30 @@ namespace OMNIX.Core.Logging
             string message, Exception exception, string host, string officeVersion,
             string traceId, bool persist)
         {
+            return RecordStructured(severity, category, operation, null, message,
+                null, 0, exception, host, officeVersion, traceId, persist);
+        }
+
+        /// <summary>One monitor event with the full diagnostic schema:
+        /// seq/session/trace, tsUtc + tsLocal (millisecond precision),
+        /// category/operation/status, a concise redacted summary,
+        /// durationMs, host and Office version. Summary/detail/message
+        /// are export-redacted and bounded before disk; prompts,
+        /// document content and keys are never accepted here.</summary>
+        public static bool RecordStructured(string severity, string category,
+            string operation, string status, string summary, string detail,
+            long durationMs, Exception exception, string host,
+            string officeVersion, string traceId, bool persist)
+        {
             try
             {
-                JObject ev = BuildEvent(severity, category, operation, message,
+                JObject ev = BuildEvent(severity, category, operation, summary,
                     exception, host, officeVersion, traceId);
+                ev["status"] = string.IsNullOrWhiteSpace(status) ? "recorded" : CleanToken(status, 64);
+                ev["summary"] = CleanText(summary, 240);
+                if (!string.IsNullOrWhiteSpace(detail))
+                    ev["detail"] = CleanText(detail, 900);
+                ev["durationMs"] = Math.Max(0, durationMs);
                 lock (Gate)
                 {
                     Breadcrumbs.Enqueue((JObject)ev.DeepClone());
@@ -437,6 +468,7 @@ namespace OMNIX.Core.Logging
                 ["app"] = "OMNIX",
                 ["appVersion"] = "v0.1",
                 ["generatedUtc"] = UtcNow(),
+                ["generatedLocal"] = FormatLocal(DateTime.UtcNow),
                 ["bugFile"] = "%LOCALAPPDATA%\\OMNIX\\logs\\" + FileName,
                 ["howToSendFa"] = "همین فایل JSON را کامل برای پشتیبانی بفرستید؛ کلید API و محتوای سند در آن نیست.",
                 ["howToSendEn"] = "Send this complete JSON file to support; it contains no API keys or document content.",
@@ -465,6 +497,8 @@ namespace OMNIX.Core.Logging
                     ["registrationMaintenance"] = ReadLogTail("office-registration-maintenance.json", 200),
                     ["maintenanceTask"] = ReadLogTail("office-maintenance-task.json", 200),
                     ["runtimeJourney"] = ReadLogTail("runtime-journey.log", 200),
+                    ["runtimeEvents"] = ReadJsonLines(
+                        Path.Combine(LogsDir, "runtime-events.jsonl"), 500),
                     ["ui"] = ReadLogTail("ui-debug.log", 200),
                     ["gateway"] = ReadLogTail("gateway-debug.log", 200)
                 }
@@ -491,8 +525,15 @@ namespace OMNIX.Core.Logging
                     if (severity == "error" || severity == "fatal") errors++;
                     events.Add(new JObject
                     {
-                        ["ts"] = CleanText((string)line["tsUtc"] ?? (string)line["tsLocal"], 40),
+                        ["tsUtc"] = CleanText((string)line["tsUtc"], 40),
+                        ["tsLocal"] = CleanText((string)line["tsLocal"], 40),
                         ["severity"] = severity,
+                        ["category"] = CleanToken((string)line["category"], 32),
+                        ["operation"] = CleanToken((string)line["operation"], 80),
+                        ["status"] = CleanToken((string)line["status"], 64),
+                        ["summary"] = CleanText(
+                            (string)line["summary"] ?? (string)line["message"], 240),
+                        ["durationMs"] = Math.Max(0, (long?)line["durationMs"] ?? 0),
                         ["message"] = CleanText((string)line["message"], 500)
                     });
                 }
@@ -617,22 +658,28 @@ namespace OMNIX.Core.Logging
             string message, Exception exception, string host, string officeVersion, string traceId)
         {
             long seq = Interlocked.Increment(ref _sequence);
+            DateTime utc = DateTime.UtcNow;
             var ev = new JObject
             {
                 ["id"] = SessionId + "-" + seq.ToString(CultureInfo.InvariantCulture),
                 ["seq"] = seq,
                 ["sessionId"] = SessionId,
-                ["tsUtc"] = UtcNow(),
+                ["traceId"] = CleanToken(
+                    string.IsNullOrWhiteSpace(traceId) ? "no-trace" : traceId, 80),
+                ["tsUtc"] = FormatUtc(utc),
+                ["tsLocal"] = FormatLocal(utc),
                 ["severity"] = CleanToken(severity, 16),
                 ["category"] = CleanToken(category, 32),
                 ["operation"] = CleanToken(operation, 80),
+                ["status"] = "recorded",
+                ["summary"] = CleanText(message, 240),
+                ["durationMs"] = 0,
                 ["host"] = CleanToken(FirstNonEmpty(host, InferHost(message), Logger.HostName), 32),
                 ["officeVersion"] = CleanText(FirstNonEmpty(officeVersion, Logger.OfficeVersion), 40),
                 ["processId"] = SafeProcessId(),
                 ["threadId"] = Thread.CurrentThread.ManagedThreadId,
                 ["message"] = CleanText(message, 1000)
             };
-            if (!string.IsNullOrEmpty(traceId)) ev["traceId"] = CleanToken(traceId, 80);
             if (exception != null)
             {
                 ev["errorType"] = CleanText(exception.GetType().FullName, 160);
@@ -766,6 +813,7 @@ namespace OMNIX.Core.Logging
                     foreach (JObject ev in batch) AppendEventLocked(events, ev);
                     Trim(doc, priorBytes, batch, environment);
                     doc["updatedUtc"] = UtcNow();
+                    doc["updatedLocal"] = FormatLocal(DateTime.UtcNow);
                     doc["summary"] = Summary(events);
                     // Serialize once (indented, the written form). The
                     // byte cap was defined on the compact form, and
@@ -843,13 +891,16 @@ namespace OMNIX.Core.Logging
                     DateTime.UtcNow - lastSeen.ToUniversalTime() < TimeSpan.FromMinutes(10))
                 {
                     last["repeatCount"] = ((int?)last["repeatCount"] ?? 1) + 1;
-                    last["lastSeenUtc"] = UtcNow();
+                    DateTime seenUtc = DateTime.UtcNow;
+                    last["lastSeenUtc"] = FormatUtc(seenUtc);
+                    last["lastSeenLocal"] = FormatLocal(seenUtc);
                     deduped = true;
                 }
             }
             if (!deduped)
             {
                 ev["lastSeenUtc"] = ev["tsUtc"];
+                ev["lastSeenLocal"] = ev["tsLocal"];
                 events.Add(ev.DeepClone());
             }
         }
@@ -950,23 +1001,129 @@ namespace OMNIX.Core.Logging
         {
             var bySeverity = new JObject();
             var byCategory = new JObject();
+            var byOperation = new JObject();
+            var byStatus = new JObject();
             var byCheck = new JObject();
+            var durationByCategory = new JObject();
+            var waitPhaseMs = new JObject();
+            var slowest = new List<JObject>();
+            JObject lastFailure = null;
+            string firstTsUtc = null, lastTsUtc = null;
+            long totalDurationMs = 0;
+            int failureCount = 0;
             foreach (JToken token in events)
             {
                 var ev = token as JObject;
                 if (ev == null) continue;
-                Increment(bySeverity, (string)ev["severity"] ?? "unknown");
-                Increment(byCategory, (string)ev["category"] ?? "unknown");
+                string severity = (string)ev["severity"] ?? "unknown";
+                string category = (string)ev["category"] ?? "unknown";
+                string operation = (string)ev["operation"] ?? "unknown";
+                string status = (string)ev["status"] ?? "recorded";
+                Increment(bySeverity, severity);
+                Increment(byCategory, category);
+                Increment(byOperation, operation);
+                Increment(byStatus, status);
                 string checkId = (string)ev["checkId"];
                 if (!string.IsNullOrEmpty(checkId)) Increment(byCheck, checkId);
+                string tsUtc = (string)ev["tsUtc"];
+                if (firstTsUtc == null) firstTsUtc = tsUtc;
+                if (tsUtc != null) lastTsUtc = tsUtc;
+                long duration = Math.Max(0, (long?)ev["durationMs"] ?? 0);
+                totalDurationMs += duration;
+                if (duration > 0)
+                {
+                    string catKey = CleanToken(category, 64);
+                    durationByCategory[catKey] =
+                        ((long?)durationByCategory[catKey] ?? 0) + duration;
+                    slowest.Add(new JObject
+                    {
+                        ["operation"] = CleanToken(operation, 80),
+                        ["category"] = CleanToken(category, 32),
+                        ["status"] = CleanToken(status, 64),
+                        ["durationMs"] = duration,
+                        ["tsUtc"] = tsUtc,
+                        ["tsLocal"] = (string)ev["tsLocal"]
+                    });
+                }
+                // Wait-phase attribution: request_phase diagnostics carry
+                // waitingFor=<phase> and the phase elapsed time, so the
+                // summary can say where wall-clock time actually went.
+                string detail = (string)ev["detail"] ?? (string)ev["message"] ?? "";
+                string waitingFor = ExtractToken(detail, "waitingFor=");
+                if (waitingFor != null && duration > 0)
+                {
+                    string waitKey = CleanToken(waitingFor, 64);
+                    waitPhaseMs[waitKey] =
+                        ((long?)waitPhaseMs[waitKey] ?? 0) + duration;
+                }
+                bool failure = severity == "error" || severity == "fatal" ||
+                    severity == "warning" || status == "failed" ||
+                    status == "error" || status == "exception" ||
+                    status == "blocked" || status == "provider_error" ||
+                    status == "rejected" || status == "timeout" ||
+                    status == "plan_mismatch" || status == "cancelled" ||
+                    status == "revert_failed" || status == "handler_unavailable";
+                if (failure)
+                {
+                    failureCount++;
+                    lastFailure = new JObject
+                    {
+                        ["tsUtc"] = tsUtc,
+                        ["tsLocal"] = (string)ev["tsLocal"],
+                        ["seq"] = ev["seq"],
+                        ["sessionId"] = (string)ev["sessionId"],
+                        ["traceId"] = (string)ev["traceId"],
+                        ["severity"] = CleanToken(severity, 16),
+                        ["category"] = CleanToken(category, 32),
+                        ["operation"] = CleanToken(operation, 80),
+                        ["status"] = CleanToken(status, 64),
+                        ["summary"] = CleanText(
+                            (string)ev["summary"] ?? (string)ev["message"], 240),
+                        ["durationMs"] = duration,
+                        ["host"] = (string)ev["host"],
+                        ["officeVersion"] = (string)ev["officeVersion"]
+                    };
+                }
             }
-            return new JObject
+            slowest.Sort(delegate(JObject a, JObject b)
+            {
+                return ((long?)b["durationMs"] ?? 0)
+                    .CompareTo((long?)a["durationMs"] ?? 0);
+            });
+            var slowestTop = new JArray();
+            for (int i = 0; i < slowest.Count && i < 5; i++)
+                slowestTop.Add(slowest[i]);
+            var summary = new JObject
             {
                 ["eventCount"] = events.Count,
+                ["failureCount"] = failureCount,
+                ["totalDurationMs"] = totalDurationMs,
                 ["bySeverity"] = bySeverity,
                 ["byCategory"] = byCategory,
-                ["byCheck"] = byCheck
+                ["byOperation"] = byOperation,
+                ["byStatus"] = byStatus,
+                ["byCheck"] = byCheck,
+                ["durationMsByCategory"] = durationByCategory,
+                ["waitPhaseMs"] = waitPhaseMs,
+                ["slowestEvents"] = slowestTop
             };
+            if (firstTsUtc != null) summary["firstTsUtc"] = firstTsUtc;
+            if (lastTsUtc != null) summary["lastTsUtc"] = lastTsUtc;
+            if (lastFailure != null) summary["lastFailure"] = lastFailure;
+            return summary;
+        }
+
+        private static string ExtractToken(string text, string marker)
+        {
+            if (string.IsNullOrEmpty(text)) return null;
+            int at = text.IndexOf(marker, StringComparison.Ordinal);
+            if (at < 0) return null;
+            int start = at + marker.Length, end = start;
+            while (end < text.Length &&
+                   (char.IsLetterOrDigit(text[end]) || text[end] == '_' ||
+                    text[end] == '-' || text[end] == '.'))
+                end++;
+            return end > start ? text.Substring(start, end - start) : null;
         }
 
         private static void Increment(JObject obj, string key)
@@ -987,7 +1144,9 @@ namespace OMNIX.Core.Logging
                 ["app"] = "OMNIX",
                 ["appVersion"] = "v0.1",
                 ["createdUtc"] = UtcNow(),
+                ["createdLocal"] = FormatLocal(DateTime.UtcNow),
                 ["updatedUtc"] = UtcNow(),
+                ["updatedLocal"] = FormatLocal(DateTime.UtcNow),
                 ["bugFile"] = "%LOCALAPPDATA%\\OMNIX\\logs\\" + FileName,
                 ["privacy"] = "Redacted. No API keys, prompts or document content intentionally stored.",
                 ["environment"] = new JObject(),
@@ -1383,7 +1542,21 @@ namespace OMNIX.Core.Logging
 
         private static string UtcNow()
         {
-            return DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
+            return FormatUtc(DateTime.UtcNow);
+        }
+
+        internal static string FormatUtc(DateTime utc)
+        {
+            return utc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ",
+                CultureInfo.InvariantCulture);
+        }
+
+        internal static string FormatLocal(DateTime utc)
+        {
+            // Millisecond precision with the local UTC offset, e.g.
+            // 2026-12-21T17:12:38.123+04:30 (Asia/Kabul).
+            return utc.ToLocalTime().ToString(
+                "yyyy-MM-ddTHH:mm:ss.fffzzz", CultureInfo.InvariantCulture);
         }
 
         private static string StableHash(string value)

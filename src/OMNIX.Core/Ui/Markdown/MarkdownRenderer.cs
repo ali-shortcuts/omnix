@@ -10,7 +10,7 @@ using System.Linq;
 namespace OMNIX.Core.Ui.Markdown
 {
     /// <summary>
-    /// Lightweight WPF Markdown renderer tuned for a 360px docked panel (spec Section 5):
+    /// Lightweight WPF Markdown renderer tuned for a docked panel, 560 DIP by default and user-resizable (spec Section 5):
     /// headings, bold/italic, inline code, fenced code blocks with simple syntax highlighting,
     /// real tables (not raw text), bullet/numbered lists, links, blockquotes and horizontal rules.
     /// Excel formulas (lines starting with "=" or ```excel blocks) render in monospace.

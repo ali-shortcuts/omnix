@@ -185,15 +185,26 @@ namespace OMNIX.Core.Logging
         public static string StructuredError(string host, string officeVersion, string operation,
             string errorType, int hresult, string message, string stack)
         {
+            DateTime utc = DateTime.UtcNow;
+            string cleanMessage = Clean(message, 500);
             var obj = new Newtonsoft.Json.Linq.JObject
             {
-                ["tsUtc"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"),
+                ["tsUtc"] = BugMonitor.FormatUtc(utc),
+                ["tsLocal"] = BugMonitor.FormatLocal(utc),
+                ["sessionId"] = BugMonitor.CurrentSessionId,
+                ["traceId"] = BugMonitor.CurrentTraceId,
+                ["category"] = "error",
+                ["severity"] = "error",
+                ["status"] = "failed",
+                ["summary"] = Clean(operation, 80) + " failed: " +
+                    Clean(cleanMessage, 160),
+                ["durationMs"] = 0,
                 ["host"] = Clean(host, 32),
                 ["officeVersion"] = Clean(officeVersion, 32),
                 ["operation"] = Clean(operation, 80),
                 ["errorType"] = Clean(errorType, 120),
                 ["hresult"] = hresult,
-                ["message"] = Clean(message, 500),
+                ["message"] = cleanMessage,
                 ["stack"] = Clean(stack, 3000)
             };
             return obj.ToString(Newtonsoft.Json.Formatting.None);

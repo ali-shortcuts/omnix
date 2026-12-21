@@ -14,8 +14,8 @@
 |---|---|
 | Release | v0.1 |
 | Main commit | `10c250e` |
-| Automated tests | 8,803 |
-| UI language keys | 348 fa/en keys |
+| Automated tests | 9,372 |
+| UI language keys | 363 fa/en keys |
 | Capabilities | 323 total |
 | Excel capabilities | 161 |
 | Word capabilities | 83 |
@@ -90,7 +90,7 @@ government offices (بست/قدم, وارده/صادره, تحویلخانه, ت
 A lexicon of 130+ canonical headings is enforced in code: forbidden
 substitutes are rejected in generated output. Persian UI is fully RTL
 and English fully LTR, selected never mixed, with bidi isolation;
-348 fa/en keys are kept in exact parity by a localization gate.
+363 fa/en keys are kept in exact parity by a localization gate.
 Unverified official rates are never invented; they stay configurable.
 
 ### 1.5 Parallel lanes plus integration
@@ -276,6 +276,55 @@ tool-result continuation bug that stopped website models completing
 one tool round — each fixed with typed schemas, classification,
 redaction, and mocked-model integration tests. Live provider proof
 remains separate from mocked proof.
+
+### 2.13 Task-pane chrome is Office-owned (dropdown arrow + X)
+
+Real-Excel feedback (v0.1) asked to remove the task-pane title-bar
+dropdown arrow (Move / Resize / Close) and keep only one button.
+Investigated against Microsoft's own documentation; the honest
+answer is that Office owns that chrome and there is **no supported**
+way for an add-in to hide the dropdown, hide the X, or merge them:
+
+- The VSTO surface, `Microsoft.Office.Tools.CustomTaskPane`, exposes
+  only `Control`, `DockPosition`, `DockPositionRestrict`, `Height`,
+  `Title`, `Visible`, `Width`, `Window` plus `DockPositionChanged` /
+  `VisibleChanged`
+  (<https://learn.microsoft.com/en-us/dotnet/api/microsoft.office.tools.customtaskpane>).
+- The underlying COM `_CustomTaskPane` adds only `Application`,
+  `ContentControl` and `Delete()`
+  (<https://learn.microsoft.com/en-us/dotnet/api/microsoft.office.core._customtaskpane>),
+  and `ICTPFactory.CreateCTP` takes only a ProgID, a title and an
+  optional parent window
+  (<https://learn.microsoft.com/en-us/office/vba/api/office.ictpfactory.createctp>).
+- `DockPositionRestrict` (including `...RestrictNoChange`) only
+  restricts where the pane may dock; it does not hide chrome, and
+  using it would break Move/docking and keyboard access, so OMNIX
+  deliberately does not set it.
+- Microsoft's own pane guidance treats the downward arrow + Move and
+  the X as standard Office behaviour in Word, Excel and PowerPoint
+  (<https://support.microsoft.com/en-au/office/manage-pane-layout-in-office-apps>),
+  and the VSTO guidance says users close the pane with the X while
+  the add-in must provide its own way to show/hide it again.
+- No registry value or group policy for hiding the pane-options
+  dropdown was found in Microsoft documentation; OMNIX does not
+  write user registry/policy settings for cosmetics anyway.
+
+Rejected: Win32 subclassing / `SetWindowLong` on Office's chrome
+windows to paint over or swallow the arrow. That is unsupported,
+version- and DPI-fragile, risks Office stability and accessibility
+(the dropdown is the keyboard/screen-reader path to Move/Resize),
+and a contract test now pins its absence from all three hosts.
+
+Implemented instead, entirely within OMNIX's control: the in-pane
+menu gained a localized **Pane** submenu — **Close pane**, **Dock
+right**, **Dock left**, **Float (undock)** (fa/en) — applied by the
+Excel, Word and PowerPoint task-pane services through the supported
+`Visible` / `DockPosition` properties only (`Ui/PaneChrome.cs`,
+`PaneChromeTests`). Close takes the exact `Visible = false` path
+the Office X takes, so a running request is cancelled the same way
+and the ribbon button reopens the pane; the Office X and dropdown
+keep working unchanged, and Resize stays the standard pane-edge
+drag. Real-Office proof of the menu actions is still issue #53.
 
 ---
 

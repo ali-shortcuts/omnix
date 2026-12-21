@@ -10,12 +10,15 @@ $dependency = Join-Path (Split-Path -Parent $core) 'Newtonsoft.Json.dll'
 if (Test-Path $dependency) { [void][Reflection.Assembly]::LoadFrom($dependency) }
 [void][Reflection.Assembly]::LoadFrom($core)
 
-# Exercises the compiled production diagnostic path with deterministic adapters.
-# No cloud request, API key or Office application is involved.
+# Exercises the compiled production diagnostic path (the single
+# Detect models / Test model(s) flow) with deterministic adapters via
+# the adapter-injected private cores. No cloud request, API key or
+# Office application is involved.
 $source = @'
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using OMNIX.Core.AiGateway;
@@ -29,6 +32,7 @@ public sealed class DiagnosticAdapter : IProviderAdapter
     public int Sends;
     public int CatalogReads;
     public bool Empty;
+    public bool TextOnly;
     public bool FailAuth;
     public bool CatalogWorks;
     public bool CatalogAuthFailure;
@@ -58,14 +62,37 @@ public sealed class DiagnosticAdapter : IProviderAdapter
         Sends++; Request = request;
         ct.ThrowIfCancellationRequested();
         if (FailAuth) throw OmnixException.Auth("Synthetic authentication failure.");
-        return Task.FromResult(new ChatResponse { Text = Empty ? "   " : "OK" });
+        if (Empty) return Task.FromResult(new ChatResponse { Text = "   " });
+        if (TextOnly) return Task.FromResult(new ChatResponse { Text = "OK" });
+        // Answer the one probe with the text-protocol tool block the
+        // prompt itself offers when native calling is unavailable.
+        return Task.FromResult(new ChatResponse
+        {
+            Text = "<tool_call>omnix_tool {\"tool\":\"read_office_access\",\"args\":{}}</tool_call>"
+        });
     }
 }
 
 public static class ProviderDiagnosticsHarness
 {
-    private static void Probe(DiagnosticAdapter adapter, PrivacyGate gate, CancellationToken ct)
-    { ProviderDiagnostics.TestModelAsync(adapter, new ProviderCredentials { Model = "private/manual-model" }, gate, ct).GetAwaiter().GetResult(); }
+    private static readonly MethodInfo DetectCore = typeof(ProviderDiagnostics).GetMethod(
+        "DetectModelsCoreAsync", BindingFlags.Static | BindingFlags.NonPublic);
+    private static readonly MethodInfo ProbeCore = typeof(ProviderDiagnostics).GetMethod(
+        "ProbeModelCoreAsync", BindingFlags.Static | BindingFlags.NonPublic);
+
+    private static ConnectionTestResult Detect(DiagnosticAdapter adapter, ProviderCredentials credentials)
+    {
+        return ((Task<ConnectionTestResult>)DetectCore.Invoke(
+            null, new object[] { adapter, credentials, CancellationToken.None }))
+            .GetAwaiter().GetResult();
+    }
+
+    private static ModelVerificationResult Probe(DiagnosticAdapter adapter, string model, CancellationToken ct)
+    {
+        return ((Task<ModelVerificationResult>)ProbeCore.Invoke(
+            null, new object[] { adapter, new ProviderCredentials(), model, ct }))
+            .GetAwaiter().GetResult();
+    }
 
     public static Dictionary<string, bool> Run()
     {
@@ -75,80 +102,95 @@ public static class ProviderDiagnosticsHarness
         try
         {
             settings.Privacy = PrivacyMode.CloudAllowed;
-            var gate = new PrivacyGate();
             var adapter = new DiagnosticAdapter(ProviderKind.Cloud);
-            Probe(adapter, gate, CancellationToken.None);
-            checks["ManualModelWorksWithoutCatalog"] = adapter.Sends == 1 && adapter.CatalogReads == 0 &&
+            var probe = Probe(adapter, "private/manual-model", CancellationToken.None);
+            checks["ManualModelWorksWithoutCatalog"] = probe.Working &&
+                probe.ToolTransport == "text-fallback" &&
+                adapter.Sends == 1 && adapter.CatalogReads == 0 &&
                 adapter.Credentials.Model == "private/manual-model";
-            checks["ProbeContainsOnlySyntheticText"] = adapter.Request.History == null && adapter.Request.SystemPrompt == null &&
-                adapter.Request.UserTurn.Text == "Reply with OK." && !adapter.Request.UserTurn.HasImages;
+            checks["ProbeContainsOnlySyntheticText"] = adapter.Request.History == null &&
+                adapter.Request.UseNativeTools &&
+                adapter.Request.SystemPrompt != null &&
+                adapter.Request.SystemPrompt.IndexOf("OMNIX PROVIDER CAPABILITY TEST", StringComparison.Ordinal) >= 0 &&
+                adapter.Request.UserTurn.Text == "Run the safe OMNIX read_office_access capability probe now." &&
+                !adapter.Request.UserTurn.HasImages && !adapter.Request.HasImages;
+
+            adapter = new DiagnosticAdapter(ProviderKind.Cloud) { TextOnly = true };
+            probe = Probe(adapter, "manual-model", CancellationToken.None);
+            checks["TextOnlyIsNotWorking"] = probe.State == ModelVerificationState.TextOnly &&
+                !probe.Working && !probe.ToolCallingVerified && adapter.Sends == 1;
 
             adapter = new DiagnosticAdapter(ProviderKind.Cloud) { Empty = true };
-            try { Probe(adapter, gate, CancellationToken.None); checks["EmptyResponseFails"] = false; }
-            catch (OmnixException ex) { checks["EmptyResponseFails"] = ex.Code == ErrorCode.PROVIDER_ERROR; }
+            probe = Probe(adapter, "manual-model", CancellationToken.None);
+            checks["EmptyResponseFails"] = probe.State == ModelVerificationState.Incompatible &&
+                probe.ErrorCategory == ErrorCode.PROVIDER_ERROR.ToString() && !probe.Working;
 
             adapter = new DiagnosticAdapter(ProviderKind.Cloud) { FailAuth = true };
-            try { Probe(adapter, gate, CancellationToken.None); checks["AuthFailurePreserved"] = false; }
-            catch (OmnixException ex) { checks["AuthFailurePreserved"] = ex.Code == ErrorCode.AUTH_ERROR; }
+            probe = Probe(adapter, "manual-model", CancellationToken.None);
+            checks["AuthFailurePreserved"] = probe.State == ModelVerificationState.AccessDenied &&
+                probe.ErrorCategory == ErrorCode.AUTH_ERROR.ToString();
 
             settings.Privacy = PrivacyMode.LocalOnly;
             adapter = new DiagnosticAdapter(ProviderKind.Cloud);
-            try { Probe(adapter, gate, CancellationToken.None); checks["LocalOnlyBlocksCloudBeforeSend"] = false; }
-            catch (OmnixException ex) { checks["LocalOnlyBlocksCloudBeforeSend"] = ex.Code == ErrorCode.PRIVACY_BLOCKED && adapter.Sends == 0; }
+            probe = Probe(adapter, "manual-model", CancellationToken.None);
+            checks["LocalOnlyBlocksCloudBeforeSend"] =
+                probe.State == ModelVerificationState.PrivacyBlocked && adapter.Sends == 0;
 
             adapter = new DiagnosticAdapter(ProviderKind.Local);
-            Probe(adapter, gate, CancellationToken.None);
-            checks["LocalOnlyAllowsLocalTest"] = adapter.Sends == 1;
+            probe = Probe(adapter, "manual-model", CancellationToken.None);
+            checks["LocalOnlyAllowsLocalTest"] = probe.Working && adapter.Sends == 1;
 
+            // The explicit Test model(s) action is the consent; Ask mode
+            // must not add a document-consent prompt to a document-free
+            // synthetic probe.
             settings.Privacy = PrivacyMode.AskBeforeSending;
             adapter = new DiagnosticAdapter(ProviderKind.Cloud);
-            gate.CloudConfirmationCallback = name => Task.FromResult(Tuple.Create(false, false));
-            try { Probe(adapter, gate, CancellationToken.None); checks["DeclinedConsentBlocksSend"] = false; }
-            catch (OmnixException ex) { checks["DeclinedConsentBlocksSend"] = ex.Code == ErrorCode.PRIVACY_BLOCKED && adapter.Sends == 0; }
+            probe = Probe(adapter, "manual-model", CancellationToken.None);
+            checks["ExplicitDiagnosticDoesNotAskDocumentConsent"] = probe.Working &&
+                adapter.Sends == 1 && adapter.Request.History == null && !adapter.Request.HasImages;
 
-            adapter = new DiagnosticAdapter(ProviderKind.Cloud);
-            ProviderDiagnostics.TestSyntheticModelAsync(adapter, new ProviderCredentials { Model="manual-model" }, CancellationToken.None).GetAwaiter().GetResult();
-            checks["ExplicitDiagnosticDoesNotAskDocumentConsent"] = adapter.Sends == 1 && adapter.Request.History == null && adapter.Request.SystemPrompt == null && !adapter.Request.HasImages && adapter.Request.UserTurn.Text == "Reply with OK.";
+            settings.Privacy = PrivacyMode.CloudAllowed;
             adapter = new DiagnosticAdapter(ProviderKind.Cloud) { CatalogWorks = true };
-            var connection = ProviderDiagnostics.TestConnectionOnlyAsync(
-                adapter,
-                new ProviderCredentials { Model = "must-not-be-used" },
-                CancellationToken.None).GetAwaiter().GetResult();
-            checks["ConnectionTestDoesNotSendInference"] = connection.State == ConnectionDiagnosticState.Connected &&
-                connection.ModelCount == 2 && adapter.CatalogReads == 1 && adapter.Sends == 0 &&
+            var connection = Detect(adapter, new ProviderCredentials { Model = "must-not-be-used" });
+            checks["ConnectionTestDoesNotSendInference"] = connection.State == ConnectionTestState.Connected &&
+                connection.ModelCount == 2 && connection.CatalogAvailable &&
+                adapter.CatalogReads == 1 && adapter.Sends == 0 &&
                 adapter.Credentials != null && string.IsNullOrEmpty(adapter.Credentials.Model);
 
             adapter = new DiagnosticAdapter(ProviderKind.Cloud) { CatalogAuthFailure = true };
-            connection = ProviderDiagnostics.TestConnectionOnlyAsync(
-                adapter, new ProviderCredentials(), CancellationToken.None).GetAwaiter().GetResult();
-            checks["ConnectionAuthFailureClassified"] = connection.State == ConnectionDiagnosticState.AuthenticationFailed &&
-                connection.EndpointReachable && !connection.AuthenticationProven && adapter.Sends == 0;
+            connection = Detect(adapter, new ProviderCredentials());
+            checks["ConnectionAuthFailureClassified"] = connection.State == ConnectionTestState.AuthenticationFailed &&
+                connection.EndpointReachable && !connection.CatalogAvailable &&
+                connection.BlocksModelProbes && adapter.Sends == 0;
 
             adapter = new DiagnosticAdapter(ProviderKind.Cloud) { CatalogNotFound = true };
-            connection = ProviderDiagnostics.TestConnectionOnlyAsync(
-                adapter, new ProviderCredentials(), CancellationToken.None).GetAwaiter().GetResult();
+            connection = Detect(adapter, new ProviderCredentials());
             checks["ConnectionCatalog404SeparatedFromModelTest"] =
-                connection.State == ConnectionDiagnosticState.ReachableCatalogUnavailable &&
-                connection.EndpointReachable && !connection.ModelCatalogAvailable && adapter.Sends == 0;
+                connection.State == ConnectionTestState.CatalogUnavailable &&
+                connection.EndpointReachable && !connection.CatalogAvailable &&
+                !connection.BlocksModelProbes && adapter.Sends == 0;
+
             settings.Privacy = PrivacyMode.LocalOnly;
-            adapter = new DiagnosticAdapter(ProviderKind.Cloud);
-            try { ProviderDiagnostics.TestSyntheticModelAsync(adapter, new ProviderCredentials(), CancellationToken.None).GetAwaiter().GetResult(); checks["ExplicitDiagnosticRespectsLocalOnly"]=false; }
-            catch(OmnixException ex) { checks["ExplicitDiagnosticRespectsLocalOnly"]=ex.Code==ErrorCode.PRIVACY_BLOCKED && adapter.Sends==0; }
+            adapter = new DiagnosticAdapter(ProviderKind.Cloud) { CatalogWorks = true };
+            connection = Detect(adapter, new ProviderCredentials());
+            checks["ExplicitDiagnosticRespectsLocalOnly"] =
+                connection.State == ConnectionTestState.PrivacyBlocked &&
+                adapter.CatalogReads == 0 && adapter.Sends == 0;
             settings.Privacy = PrivacyMode.AskBeforeSending;
 
             using (var cts = new CancellationTokenSource())
             {
                 cts.Cancel();
                 adapter = new DiagnosticAdapter(ProviderKind.Local);
-                try { Probe(adapter, gate, cts.Token); checks["CancellationBlocksSend"] = false; }
+                try { Probe(adapter, "manual-model", cts.Token); checks["CancellationBlocksSend"] = false; }
                 catch (OperationCanceledException) { checks["CancellationBlocksSend"] = adapter.Sends == 0; }
             }
 
             var models = Enumerable.Range(0, 750).Select(i => "model-" + i).ToList();
-            var options = ProviderDiagnostics.ModelOptions(models, "private/manual-model");
+            var options = ModelTestPipeline.ModelOptions(models, "private/manual-model");
             checks["CatalogBeyond300AndManualModelKept"] = options.Contains("model-749") && options.Contains("private/manual-model") && options.Count == 751;
-            checks["EmptyCatalogKeepsManualModel"] = ProviderDiagnostics.ModelOptions(null, "manual").SequenceEqual(new[] { "manual" });
-            checks["DuplicateModelsRemoved"] = ProviderDiagnostics.ModelOptions(new[] { "a", "a", "", null, "b" }, "a").SequenceEqual(new[] { "a", "b" });
+            checks["EmptyCatalogKeepsManualModel"] = ModelTestPipeline.ModelOptions(null, "manual").SequenceEqual(new[] { "manual" });
+            checks["DuplicateModelsRemoved"] = ModelTestPipeline.ModelOptions(new[] { "a", "a", "", null, "b" }, "a").SequenceEqual(new[] { "a", "b" });
 
             checks["CompletionUrlNormalized"] = CustomOpenAiCompatibleAdapter.NormalizeBaseUrl("https://example.invalid/gateway/v1/chat/completions/") == "https://example.invalid/gateway/v1";
             checks["ModelUrlNormalized"] = CustomOpenAiCompatibleAdapter.NormalizeBaseUrl("https://example.invalid/api/v1/models") == "https://example.invalid/api/v1";

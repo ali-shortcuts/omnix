@@ -133,6 +133,13 @@ namespace OMNIX.Core.Settings
             set { _contextMaxTokens = value; }
         }
         public bool PreferLocalWhenAvailable { get; set; }
+        /// <summary>User-resized task pane width in device-independent
+        /// pixels (Ui.TaskPaneWidth), shared by Excel/Word/PowerPoint.
+        /// 0 = never resized: the responsive default applies. Settings
+        /// files written before this field existed deserialize as 0, so
+        /// existing users get the new wider default on first open and
+        /// their own width from then on. ClampLimits sanitizes.</summary>
+        public int TaskPaneWidthDip { get; set; }
 
         /// <summary>
         /// Floors AND ceilings for every numeric limit. Only floors existed,
@@ -151,6 +158,11 @@ namespace OMNIX.Core.Settings
             changed |= Clamp(ref _contextMaxChars, 6000, 500, 128 * 1024);
             changed |= Clamp(ref _contextMaxTokens, 3000, 100, 128 * 1024);
             changed |= Clamp(ref _executionStepDelayMs, 800, 0, 5000);
+            // Pane width: 0 (never resized) is a real value and must
+            // survive; only out-of-range hand-edited values are clamped.
+            int paneWidthDip = Ui.TaskPaneWidth.SanitizeSavedDip(TaskPaneWidthDip);
+            if (paneWidthDip != TaskPaneWidthDip)
+            { TaskPaneWidthDip = paneWidthDip; changed = true; }
             // Out-of-range enum values from a hand-edited/corrupt file
             // fail SAFE, never open: an unknown AgentMode was neither
             // Ask (blocked) nor Plan (confirm), so writes auto-applied

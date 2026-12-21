@@ -140,14 +140,15 @@
             <TextBlock x:Name="KeyStateText" Text="{DynamicResource S.Settings.ApiKeyStored}"
                        FontSize="10.5" Foreground="{DynamicResource B.Success}" Margin="0,2,0,0" />
 
-            <TextBlock Text="{DynamicResource S.Settings.Model}" Style="{StaticResource FieldLabel}" />
+            <TextBlock Text="{DynamicResource S.Settings.Models}" Style="{StaticResource FieldLabel}" />
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <ComboBox x:Name="ModelCombo" FlowDirection="LeftToRight" AutomationProperties.Name="{DynamicResource S.Settings.Model}" Style="{StaticResource OmnixCombo}" IsEditable="True" SelectionChanged="OnModelChanged" />
+                <ComboBox x:Name="ModelCombo" FlowDirection="LeftToRight" AutomationProperties.Name="{DynamicResource S.Settings.Models}" Style="{StaticResource OmnixCombo}" IsEditable="True" SelectionChanged="OnModelChanged" />
                 <Button x:Name="LoadModelsButton" Grid.Column="1" Style="{StaticResource SetButton}"
+                        AutomationProperties.Name="{DynamicResource S.Settings.DetectModels}"
                         Content="{DynamicResource S.Settings.DetectModels}" Margin="4,0,0,0" Click="OnLoadModels" />
             </Grid>
 
@@ -155,36 +156,38 @@
 
             <StackPanel x:Name="ProviderLinksPanel" Orientation="Horizontal" Margin="0,7,0,0">
                 <Button x:Name="GetApiKeyButton" Style="{StaticResource SetButton}"
+                        AutomationProperties.Name="{DynamicResource S.Settings.GetApiKey}"
                         Content="{DynamicResource S.Settings.GetApiKey}" Click="OnGetApiKey" Visibility="Collapsed" />
-                <Button x:Name="ProviderDocsButton" Style="{StaticResource SetButton}" Margin="5,0,0,0"
-                        Content="{DynamicResource S.Settings.ProviderDocs}" Click="OnProviderDocs" Visibility="Collapsed" />
             </StackPanel>
             <TextBlock x:Name="ProviderLinkNote" Text="{DynamicResource S.Settings.OfficialLinkOnly}"
                        FontSize="10.5" Foreground="{DynamicResource B.ForegroundDim}" Margin="0,3,0,0"
                        TextWrapping="Wrap" Visibility="Collapsed" />
 
+            <!-- One action for presets and Custom alike: connection +
+                 selected model + every detected model, one small probe
+                 each; results list below, user selects a working one. -->
             <WrapPanel Margin="0,8,0,0">
-                <Button x:Name="TestButton" Style="{StaticResource SetAccent}"
-                        ToolTip="{DynamicResource S.Settings.TestConnectionHint}"
-                        Content="{DynamicResource S.Settings.TestConnection}" Click="OnTestConnection" />
-                <Button x:Name="TestModelButton" Style="{StaticResource SetButton}" Margin="6,0,0,0"
-                        ToolTip="{DynamicResource S.Settings.TestModelHint}"
-                        Content="{DynamicResource S.Settings.TestModel}" Click="OnTestModel" />
-                <Button x:Name="VerifyModelsButton" Style="{StaticResource SetButton}" Margin="6,0,0,0"
-                        ToolTip="{DynamicResource S.Settings.VerifyModelsHint}"
-                        Content="{DynamicResource S.Settings.VerifyModels}" Click="OnVerifyModels" />
-                <Button x:Name="CancelTestButton" Content="{DynamicResource S.Stop}" Click="OnCancelTest" Style="{StaticResource SetButton}" Visibility="Collapsed" Margin="6,4,0,0" />
+                <Button x:Name="TestModelsButton" Style="{StaticResource SetAccent}"
+                        AutomationProperties.Name="{DynamicResource S.Settings.TestModels}"
+                        ToolTip="{DynamicResource S.Settings.TestModelsHint}"
+                        Content="{DynamicResource S.Settings.TestModels}" Click="OnTestModels" />
+                <Button x:Name="CancelTestButton" Content="{DynamicResource S.Stop}"
+                        AutomationProperties.Name="{DynamicResource S.Stop}"
+                        Click="OnCancelTest" Style="{StaticResource SetButton}" Visibility="Collapsed" Margin="6,0,0,0" />
             </WrapPanel>
+            <TextBlock x:Name="TestModelsDisclosure" Text="{DynamicResource S.Settings.TestModelsDisclosure}"
+                       FontSize="10.5" Foreground="{DynamicResource B.ForegroundDim}" Margin="0,3,0,0"
+                       TextWrapping="Wrap" />
             <CheckBox x:Name="WorkingModelsOnlyCheck" Visibility="Collapsed" Margin="0,6,0,0"
                       Foreground="{DynamicResource B.Foreground}" Content="{DynamicResource S.Settings.CompatibleOnly}"
                       Checked="OnWorkingModelsFilterChanged" Unchecked="OnWorkingModelsFilterChanged" />
             <TextBlock x:Name="TestResultText" AutomationProperties.LiveSetting="Polite" FontSize="11" Margin="0,6,0,0"
                        Foreground="{DynamicResource B.ForegroundDim}" TextWrapping="Wrap" />
-            <TextBox x:Name="VerifiedModelSearch" FlowDirection="LeftToRight" TextAlignment="Left" AutomationProperties.Name="{DynamicResource S.Settings.SearchVerified}" Style="{StaticResource Input}" ToolTip="{DynamicResource S.Settings.SearchVerified}" TextChanged="OnVerifiedModelSearch" Margin="0,4,0,0" />
+            <TextBox x:Name="VerifiedModelSearch" FlowDirection="LeftToRight" TextAlignment="Left" AutomationProperties.Name="{DynamicResource S.Settings.SearchModels}" Style="{StaticResource Input}" ToolTip="{DynamicResource S.Settings.SearchModels}" TextChanged="OnVerifiedModelSearch" Margin="0,4,0,0" />
             <ScrollViewer x:Name="ModelVerificationScroll" Visibility="Collapsed" MaxHeight="220" HorizontalScrollBarVisibility="Auto"
                           VerticalScrollBarVisibility="Auto" Margin="0,4,0,0">
                 <StackPanel>
-                    <TextBlock x:Name="ModelVerificationText" FontSize="10.5" TextWrapping="Wrap"
+                    <TextBlock x:Name="ModelVerificationText" AutomationProperties.LiveSetting="Polite" FontSize="10.5" TextWrapping="Wrap"
                                Foreground="{DynamicResource B.ForegroundDim}" />
                     <StackPanel x:Name="VerifiedModelsPanel" />
                 </StackPanel>

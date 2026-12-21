@@ -60,7 +60,7 @@ internal static class LaneInstallerTests
 
         // Uninstall clean removal: installer-owned setup state and the
         // Uri-encoded manifest form maintenance writes.
-        check(installer.Contains("RegDeleteKeyIncludingSubkeys(HKCU, 'Software\\OMNIX\\Setup')"),
+        check(installer.Contains("RegDeleteKeyIncludingSubkeys(HKCU, 'Software\\OMNIX')"),
             "lane-installer: uninstall removes stale RuntimeRecoveryRequested state");
         check(installer.Contains("ManifestUriEncoded") &&
               installer.Contains("CompareText(Actual, EncodedExpected)"),

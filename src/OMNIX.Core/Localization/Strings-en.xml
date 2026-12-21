@@ -5,10 +5,17 @@
     <!-- === General UI === -->
     <sys:String x:Key="S.AppName">OMNIX</sys:String>
     <sys:String x:Key="S.Tab.Chat">Chat</sys:String>
+    <sys:String x:Key="S.Tab.Templates">Templates</sys:String>
     <sys:String x:Key="S.Tab.Settings">Settings</sys:String>
     <sys:String x:Key="S.Tab.About">About</sys:String>
     <sys:String x:Key="S.Tab.Learn">Learn</sys:String>
+    <sys:String x:Key="S.Templates.Tip">Ready-made starters — pick one and OMNIX sends it</sys:String>
     <sys:String x:Key="S.Menu">Menu</sys:String>
+    <sys:String x:Key="S.Pane.Menu">Pane</sys:String>
+    <sys:String x:Key="S.Pane.Close">Close pane</sys:String>
+    <sys:String x:Key="S.Pane.DockRight">Dock right</sys:String>
+    <sys:String x:Key="S.Pane.DockLeft">Dock left</sys:String>
+    <sys:String x:Key="S.Pane.Float">Float (undock)</sys:String>
 
     <!-- === Ribbon === -->
     <sys:String x:Key="S.Ribbon.OpenWorkspace">Open Workspace</sys:String>
@@ -18,6 +25,7 @@
     <!-- === Chat === -->
     <sys:String x:Key="S.Chat.Send">Send</sys:String>
     <sys:String x:Key="S.Chat.Stop">Stop</sys:String>
+    <sys:String x:Key="S.Chat.SendHint">Enter to send, Shift+Enter for a new line</sys:String>
     <sys:String x:Key="S.Chat.NewChat">New Chat</sys:String>
     <sys:String x:Key="S.Chat.Copy">Copy</sys:String>
     <sys:String x:Key="S.Chat.Retry">Retry</sys:String>
@@ -29,7 +37,7 @@
     <sys:String x:Key="S.Chat.UploadImage">Upload image file…</sys:String>
     <sys:String x:Key="S.Chat.AttachedImage">Image attached</sys:String>
     <sys:String x:Key="S.Chat.ContextSee">AI sees:</sys:String>
-    <sys:String x:Key="S.Skill.Picker">Skill:</sys:String>
+    <sys:String x:Key="S.Skill.Menu">Skill</sys:String>
     <sys:String x:Key="S.Skill.Auto">Auto</sys:String>
     <sys:String x:Key="S.Skill.PickerTip">Auto picks the skill for each request. Picking one pins it for this pane until you change it back to Auto.</sys:String>
     <sys:String x:Key="S.Review.Button">Tracked changes</sys:String>
@@ -71,6 +79,8 @@
     <sys:String x:Key="S.Mode.Edit">Edit</sys:String>
     <sys:String x:Key="S.Mode.Tip">Ask: answers only, no changes. Plan: preview and approve each change. Edit: apply changes directly.</sys:String>
     <sys:String x:Key="S.Chat.Cancelled">(cancelled)</sys:String>
+    <sys:String x:Key="S.Chat.EmptyResponse">(the model returned an empty response — try again or switch model in Settings)</sys:String>
+    <sys:String x:Key="S.Chat.ScopeStopped">Stopped: the active Office document changed, so nothing more was applied. Return to the original document and send again.</sys:String>
     <sys:String x:Key="S.Chat.Copied">Copied to clipboard</sys:String>
     <sys:String x:Key="S.Chat.NothingToCopy">Nothing to copy</sys:String>
     <sys:String x:Key="S.Chat.RetryEmpty">Nothing to retry yet</sys:String>
@@ -94,14 +104,12 @@
 
     <!-- === Settings === -->
     <sys:String x:Key="S.Settings.Provider">AI Provider</sys:String>
-    <sys:String x:Key="S.Settings.Model">Model</sys:String>
+    <sys:String x:Key="S.Settings.Models">Models</sys:String>
     <sys:String x:Key="S.Settings.ApiKey">API Key</sys:String>
     <sys:String x:Key="S.Settings.ApiKeyStored">Stored encrypted (DPAPI)</sys:String>
     <sys:String x:Key="S.Settings.GetApiKey">Get API Key</sys:String>
-    <sys:String x:Key="S.Settings.ProviderDocs">Provider docs</sys:String>
     <sys:String x:Key="S.Settings.OfficialLinkOnly">Opens the provider's verified official website.</sys:String>
     <sys:String x:Key="S.Settings.NoApiKeyRequired">No API key required for this provider.</sys:String>
-    <sys:String x:Key="S.Settings.TestConnection">Test connection</sys:String>
     <sys:String x:Key="S.Settings.LocalStatus">Local AI status</sys:String>
     <sys:String x:Key="S.Settings.ProbeNow">Probe now</sys:String>
     <sys:String x:Key="S.Settings.Available">Available</sys:String>
@@ -206,11 +214,11 @@
     <sys:String x:Key="S.Settings.AccountId">Account ID</sys:String>
     <sys:String x:Key="S.Settings.DetectModels">Detect models</sys:String>
     <sys:String x:Key="S.Settings.ExactModelId">Exact model ID</sys:String>
-    <sys:String x:Key="S.Settings.TestModel">Test model</sys:String>
-    <sys:String x:Key="S.Settings.VerifyModels">Verify models</sys:String>
+    <sys:String x:Key="S.Settings.TestModels">Test model(s)</sys:String>
+    <sys:String x:Key="S.Settings.TestModelsDisclosure">Testing sends one small request to each model. Provider limits/charges may apply.</sys:String>
     <sys:String x:Key="S.Stop">Stop</sys:String>
     <sys:String x:Key="S.Settings.CompatibleOnly">Show OMNIX tool-compatible models only</sys:String>
-    <sys:String x:Key="S.Settings.SearchVerified">Search verified models</sys:String>
+    <sys:String x:Key="S.Settings.SearchModels">Search models</sys:String>
     <sys:String x:Key="S.Settings.General">General settings</sys:String>
     <sys:String x:Key="S.Settings.Execution">Execution</sys:String>
     <sys:String x:Key="S.Settings.VisibleSteps">Visible steps</sys:String>
@@ -226,9 +234,7 @@
     <sys:String x:Key="S.Reference.SearchFunction">Search function name</sys:String>
     <sys:String x:Key="S.Previous">Previous</sys:String>
     <sys:String x:Key="S.Next">Next</sys:String>
-    <sys:String x:Key="S.Settings.TestConnectionHint">Tests provider endpoint/authentication/model catalog only. It does not test the selected model.</sys:String>
-    <sys:String x:Key="S.Settings.TestModelHint">Runs a tiny document-free OMNIX tool-calling probe against only the selected model. Provider usage limits and charges may apply.</sys:String>
-    <sys:String x:Key="S.Settings.VerifyModelsHint">Verifies detected models one at a time for actual OMNIX tool calling with a bounded document-free probe. Stop at any time. Provider usage limits and charges may apply.</sys:String>
+    <sys:String x:Key="S.Settings.TestModelsHint">Tests the connection, then sends one small document-free request to each detected/selected model and marks every model working or not working. Stop at any time. Provider limits/charges may apply.</sys:String>
     <sys:String x:Key="S.Speed">Speed</sys:String>
     <sys:String x:Key="S.Speed.Slow">Slow</sys:String>
     <sys:String x:Key="S.Speed.Normal">Normal</sys:String>
@@ -248,22 +254,16 @@
     <sys:String x:Key="S.Settings.BlockedLink">Blocked an unverified provider link. No page was opened.</sys:String>
     <sys:String x:Key="S.Settings.OpenPageFailed">Could not open the provider's official page: {0}</sys:String>
     <sys:String x:Key="S.Settings.LoadingModels">Loading models…</sys:String>
-    <sys:String x:Key="S.Settings.NoCatalog">The server returned no model catalog. Enter an exact model ID and use Test model.</sys:String>
-    <sys:String x:Key="S.Settings.ModelsFound">{0} models found. Verify before use.</sys:String>
+    <sys:String x:Key="S.Settings.NoCatalog">This endpoint does not list models. Type an exact model ID above — it can still be tested and selected.</sys:String>
+    <sys:String x:Key="S.Settings.ModelsFound">{0} models found. Status is unknown until you test them.</sys:String>
     <sys:String x:Key="S.Settings.EnterModelManually">Enter a model ID manually.</sys:String>
     <sys:String x:Key="S.Settings.DiscoveryTimeout">Model discovery timed out. Your model ID was kept.</sys:String>
     <sys:String x:Key="S.Settings.LoadingModelsFailed">Loading models failed: {0}</sys:String>
-    <sys:String x:Key="S.Settings.TestingConnection">Testing provider connection/authentication without a model…</sys:String>
-    <sys:String x:Key="S.Settings.ConnectionCancelled">Connection test cancelled or timed out. No model was tested.</sys:String>
-    <sys:String x:Key="S.Settings.SelectModelFirst">Select or enter a model ID first.</sys:String>
-    <sys:String x:Key="S.Settings.TestingModel">Testing model '{0}' with a tiny document-free probe…</sys:String>
-    <sys:String x:Key="S.Settings.ModelTestCancelled">Model test cancelled or timed out.</sys:String>
-    <sys:String x:Key="S.Settings.DetectFirst">Detect models first.</sys:String>
-    <sys:String x:Key="S.Settings.AllModelsTested">All detected models tested. Select a model or test it again.</sys:String>
+    <sys:String x:Key="S.Settings.SelectModelFirst">Detect models first, or select/type a model ID.</sys:String>
     <sys:String x:Key="S.Settings.TestingModels">Testing models…</sys:String>
-    <sys:String x:Key="S.Settings.VerificationComplete">Verification complete: {0} tool-compatible, {1} text-only, {2} tested.</sys:String>
+    <sys:String x:Key="S.Settings.TestModelsComplete">Done: {0} working, {1} text-only, {2} tested. Select a working model.</sys:String>
     <sys:String x:Key="S.Settings.StoppedKept">Stopped. Results kept.</sys:String>
-    <sys:String x:Key="S.Settings.VerificationSummary">{0}/{1} · tools {2} · text {3}</sys:String>
+    <sys:String x:Key="S.Settings.TestModelsSummary">{0}/{1} · working {2} · text-only {3}</sys:String>
     <sys:String x:Key="S.Settings.KeepModel">Keep this model</sys:String>
     <sys:String x:Key="S.Settings.NoVerifiedTools">no verified tools</sys:String>
     <sys:String x:Key="S.Settings.SelectedModel">Selected: {0}</sys:String>
@@ -307,15 +307,16 @@
     <sys:String x:Key="S.Ribbon.SettingsSupertip">Choose the AI provider and model, interface language, theme and privacy mode.</sys:String>
     <sys:String x:Key="S.Settings.Theme">Theme</sys:String>
     <sys:String x:Key="S.Dialog.Before">Before:</sys:String>
-    <sys:String x:Key="S.Dialog.After">After:</sys:String>
     <sys:String x:Key="S.Dialog.AfterExact">After — exact changes:</sys:String>
+    <sys:String x:Key="S.Dialog.Summary">Summary</sys:String>
+    <sys:String x:Key="S.Dialog.Details">Exact details</sys:String>
+    <sys:String x:Key="S.Dialog.SafeNewSheets">New sheets only — existing data stays untouched. You can undo this build afterwards.</sys:String>
+    <sys:String x:Key="S.Dialog.ResultTitle">Build result</sys:String>
     <sys:String x:Key="S.About.SystemFailed">System detection failed</sys:String>
     <sys:String x:Key="S.About.NoRecentErrors">No recent errors ✅</sys:String>
     <sys:String x:Key="S.About.RecentErrors">Recent errors: {0}</sys:String>
     <sys:String x:Key="S.About.PreparingReport">Preparing report…</sys:String>
     <sys:String x:Key="S.About.ReportSaved">Report saved: {0} traces.</sys:String>
-    <sys:String x:Key="S.Execution.Preparing">Preparing</sys:String>
-    <sys:String x:Key="S.Execution.RequestEnded">Request ended</sys:String>
     <sys:String x:Key="S.Execution.Phase.Preparing">Preparing</sys:String>
     <sys:String x:Key="S.Execution.Phase.Waiting">Waiting for model</sys:String>
     <sys:String x:Key="S.Execution.Phase.Processing">Processing</sys:String>
@@ -328,6 +329,7 @@
     <sys:String x:Key="S.Execution.Phase.Complete">Tool completed</sys:String>
     <sys:String x:Key="S.Execution.Phase.Cancelled">Stopped</sys:String>
     <sys:String x:Key="S.Execution.Phase.Failed">Tool failed</sys:String>
+    <sys:String x:Key="S.Execution.StillWaiting">Still waiting for the provider — Stop is available; if it times out, test or switch the model in Settings.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Inspect">Inspect the actual target before changing it.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Preview">Prepare the target range and proposed change.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Apply">The actual Office tool applies the change.</sys:String>
@@ -335,6 +337,10 @@
     <sys:String x:Key="S.Execution.Lesson.Incomplete">Some plan criteria still fail; inspect and repair the existing target.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Verified">All recorded plan criteria passed this check.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Complete">This tool ended; completion of the whole request is checked separately.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Waiting">OMNIX is waiting for the selected model to respond.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Processing">OMNIX is preparing the request, skill, and exact Office target.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Failed">This stage stopped safely; inspect the recorded reason before retrying.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Cancelled">This stage was cancelled; completed and verified work is kept.</sys:String>
     <sys:String x:Key="S.Chat.Interrupted">[Interrupted — check applied changes before retrying.]</sys:String>
     <sys:String x:Key="S.Reference.SearchTopic">Search function name or topic</sys:String>
     <sys:String x:Key="S.A11y.ChatView">OMNIX Chat</sys:String>
@@ -344,6 +350,8 @@
     <sys:String x:Key="S.A11y.RemoveImage">Remove attached image</sys:String>
     <sys:String x:Key="S.A11y.ChatInput">OMNIX chat input</sys:String>
     <sys:String x:Key="S.A11y.Mode">Ask Plan Edit mode</sys:String>
+    <sys:String x:Key="S.A11y.Skill">Skill</sys:String>
+    <sys:String x:Key="S.A11y.CloseReview">Close tracked changes</sys:String>
     <sys:String x:Key="S.A11y.Workspace">OMNIX Workspace</sys:String>
     <sys:String x:Key="S.A11y.ReferenceHost">Reference host</sys:String>
     <sys:String x:Key="S.A11y.ReferenceLanguage">Reference language</sys:String>
@@ -373,4 +381,11 @@
     <sys:String x:Key="S.Settings.ModelState.Incompatible">Incompatible</sys:String>
     <sys:String x:Key="S.Settings.ModelState.PrivacyBlocked">Privacy blocked</sys:String>
     <sys:String x:Key="S.Settings.ModelState.Failed">Failed</sys:String>
+    <sys:String x:Key="S.Settings.ModelState.Unknown">Unknown — not tested yet</sys:String>
+    <sys:String x:Key="S.Settings.ModelState.Testing">Testing…</sys:String>
+    <sys:String x:Key="S.Settings.ModelState.PaymentRequired">Payment/credit required</sys:String>
+    <sys:String x:Key="S.Settings.ModelState.Cancelled">Stopped</sys:String>
+    <sys:String x:Key="S.Settings.ModelState.NotWorking">Not working</sys:String>
+    <sys:String x:Key="S.Settings.ConnectionLabel">Connection</sys:String>
+    <sys:String x:Key="S.Settings.ConnectionCatalogUnavailable">endpoint lists no models; manual model entry still works</sys:String>
 </ResourceDictionary>

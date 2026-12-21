@@ -52,8 +52,8 @@ namespace OMNIX.Core.AiGateway
         }
         public static string Explain(bool persian)
         {
-            return persian ? "این مدل در آخرین تست، اجرای ابزارهای Office را تأیید نکرد. تغییری در فایل انجام نشد. در Verify models یک مدل با وضعیت Working انتخاب کن، یا همین مدل را با Test model دوباره بررسی کن. گفت‌وگوی متنی همچنان ممکن است." :
-                "This model did not pass the latest Office tool test. No document changes were made. Select a Working model in Verify models, or run Test model again. Text chat remains available.";
+            return persian ? "این مدل در آخرین تست، اجرای ابزارهای Office را تأیید نکرد. تغییری در فایل انجام نشد. در تنظیمات با «آزمایش مدل(ها)» یک مدل با وضعیت «کار می‌کند» انتخاب کن. گفت‌وگوی متنی همچنان ممکن است." :
+                "This model did not pass the latest Office tool test. No document changes were made. Use Test model(s) in Settings and select a Working model. Text chat remains available.";
         }
     }
 }

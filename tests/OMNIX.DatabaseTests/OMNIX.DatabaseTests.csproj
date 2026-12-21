@@ -49,6 +49,7 @@
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\StageRunner.cs" Link="Database\StageRunner.cs" />
     <Compile Include="..\..\src\OMNIX.Core\AiGateway\ProviderPresets.cs" Link="AiGateway\ProviderPresets.cs" />
     <Compile Include="..\..\src\OMNIX.Core\AiGateway\FailoverPolicy.cs" Link="AiGateway\FailoverPolicy.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\ModelTestPipeline.cs" Link="AiGateway\ModelTestPipeline.cs" />
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_school.json" LogicalName="OMNIX.Agent.db_school.json" />
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_clinic.json" LogicalName="OMNIX.Agent.db_clinic.json" />
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_attendance_payroll.json" LogicalName="OMNIX.Agent.db_attendance_payroll.json" />
@@ -57,6 +58,7 @@
     <Compile Include="..\..\src\OMNIX.Core\Context\CrossAppHandoff.cs" Link="Context\CrossAppHandoff.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\ReadOnlyCitations.cs" Link="Tools\ReadOnlyCitations.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\VisualLoop.cs" Link="Tools\VisualLoop.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Ui\ExecutionSpeed.cs" Link="Ui\ExecutionSpeed.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Security\OfficeWriteSafety.cs" Link="Security\OfficeWriteSafety.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Security\SecurityPolicy.cs" Link="Security\SecurityPolicy.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\Tools.cs" Link="Tools\Tools.cs" />
@@ -69,9 +71,13 @@
     <Compile Include="..\..\src\OMNIX.Core\Context\PowerPointFidelity.cs" Link="Context\PowerPointFidelity.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Context\ExcelCapabilityPlan.cs" Link="Context\ExcelCapabilityPlan.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\DocumentCompiler.cs" Link="Agent\DocumentCompiler.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\PlanStepIdentity.cs" Link="Agent\PlanStepIdentity.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\RequestPhaseTracker.cs" Link="Agent\RequestPhaseTracker.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Ui\SystemCardCache.cs" Link="Ui\SystemCardCache.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Ui\RibbonLabels.cs" Link="Ui\RibbonLabels.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Ui\PaneChrome.cs" Link="Ui\PaneChrome.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Ui\SettingsInput.cs" Link="Ui\SettingsInput.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Ui\TaskPaneWidth.cs" Link="Ui\TaskPaneWidth.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Settings\OmnixSettings.cs" Link="Settings\OmnixSettings.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Settings\SettingsMerge.cs" Link="Settings\SettingsMerge.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Settings\SettingsManager.cs" Link="Settings\SettingsManager.cs" />

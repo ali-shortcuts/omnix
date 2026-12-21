@@ -32,6 +32,7 @@ namespace OMNIX.Core.Agent
         private readonly Dictionary<string,int> _attempts = new Dictionary<string,int>(StringComparer.Ordinal);
         public string OriginalRequest { get; private set; }
         public bool Required { get; private set; }
+        public string LastPlanRejectionDetail { get; private set; }
         public int VerifiedStepCount { get { return _passed.Count; } }
         public bool Complete { get { return _plan != null && Steps.All(s => _passed.Contains((string)s["id"])); } }
         public string PreviousCheckpoint { get; set; }
@@ -185,7 +186,15 @@ namespace OMNIX.Core.Agent
                             ". Existing data was not overwritten. Call build_database again with a different title or sheetSuffix.");
                 }
             }
-            _plan = new JObject { ["steps"] = steps.DeepClone() };
+            // Store the JSON round-trip, not the authored JTokens:
+            // execution serializes stage.Args and parses it back, so
+            // pending identity must be the parsed form (18.0 -> 18,
+            // authored nulls, property order). PlanStepIdentity also
+            // canonicalizes, belt and braces against db-lists rejecting
+            // itself at 0/109 stages.
+            _plan = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(
+                new JObject { ["steps"] = steps.DeepClone() }
+                    .ToString(Formatting.None));
             _host = host.ToString();
             _started.Clear(); _applied.Clear(); _passed.Clear(); _attempts.Clear();
             Checkpoint();
@@ -329,8 +338,16 @@ namespace OMNIX.Core.Agent
             if (step == null) return "Plan already completed. Do not repeat writes. In Word/PowerPoint a further segment may be submitted as a new 1-12 step plan.";
             JObject args;
             try { args = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(call.ArgumentsJson ?? "{}"); } catch { return "Invalid write arguments."; }
-            if ((string)step["tool"] != call.Name || !JToken.DeepEquals(step["args"],args))
-                return "Write differs from the next pending plan step. Inspect the current state, then revise the pending operation if needed. " + Summary();
+            if (!PlanStepIdentity.Matches((string)step["tool"], step["args"],
+                    call.Name, args))
+            {
+                LastPlanRejectionDetail = "stage=" + (string)step["id"] + ";" +
+                    PlanStepIdentity.DifferenceDetail((string)step["tool"],
+                        step["args"], call.Name, args);
+                return "Write differs from the next pending plan step (" +
+                    (string)step["id"] + "). Inspect the current state, then revise the pending operation if needed.";
+            }
+            LastPlanRejectionDetail = null;
             string id = (string)step["id"];
             int attempts; _attempts.TryGetValue(id,out attempts);
             if (attempts >= 3) return "Step exhausted its three execution attempts. Stop and report incomplete; do not create a duplicate deliverable.";

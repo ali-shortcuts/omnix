@@ -340,7 +340,7 @@ namespace OMNIX.Core.Agent.Database
                     ["alignment"] = AlignmentFor(f, fa),
                     ["verticalAlignment"] = "center",
                     ["wrapText"] = WrapFor(f),
-                    ["numberFormat"] = NumberFormatFor(spec, fields, f),
+                    ["numberFormat"] = (JToken)NumberFormatFor(spec, fields, f) ?? JValue.CreateNull(),
                     ["derived"] = f.IsComputed,
                     ["total"] = f.Total && f.IsNumeric
                 });
@@ -397,7 +397,7 @@ namespace OMNIX.Core.Agent.Database
                         ["row"] = totalsRow + r,
                         ["label"] = totalsRows[r].Key,
                         ["formula"] = formula,
-                        ["numberFormat"] = format
+                        ["numberFormat"] = (JToken)format ?? JValue.CreateNull()
                     });
                 }
             // Notes sit below every totals row (a 3-currency sheet has

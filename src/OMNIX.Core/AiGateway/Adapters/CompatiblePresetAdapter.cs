@@ -36,7 +36,6 @@ namespace OMNIX.Core.AiGateway.Adapters
                 AccessProfile = preset.AccessProfile,
                 AccessNotes = preset.AccessNotes,
                 OfficialWebsiteUrl = preset.WebsiteUrl,
-                DocumentationUrl = preset.DocumentationUrl,
                 ApiKeyUrl = preset.ApiKeyUrl,
                 AccessVerificationUrl = preset.AccessVerificationUrl,
                 AccessVerifiedUtc = preset.AccessVerifiedUtc

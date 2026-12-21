@@ -49,12 +49,7 @@ name: windows-smoke
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
-    paths:
-      - 'installer/**'
-      - 'build/**'
-      - 'src/**/*.csproj'
-      - '.github/workflows/windows-smoke.yml'
+    branches: [main]
   pull_request:
     branches: [ main ]
     paths:
@@ -802,7 +797,7 @@ jobs:
           if (-not $exited) {
             try { $proc.Kill($true) } catch { try { $proc.Kill() } catch {} }
             Copy-Item -LiteralPath $log -Destination 'build\artifact\smoke\phase-b-uninstall.log' -Force -ErrorAction SilentlyContinue
-            Write-Host '::error::Silent uninstall did not exit within 180 seconds and was killed. Likely cause: a non-suppressible prompt in installer.iss uninstall code (the delete-settings prompt must stay SuppressibleMsgBox with IDNO default); do not mask this in CI.'
+            Write-Host '::error::Silent uninstall did not exit within 180 seconds and was killed. Complete uninstall has no prompt; likely cause: a non-suppressible prompt or a locked-tree retry loop in installer.iss uninstall code; do not mask this in CI.'
             "hung=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
             throw 'Silent uninstall hung (see error above). Clean-removal assertions run next.'
           }
@@ -930,39 +925,38 @@ jobs:
               Where-Object { $_.Thumbprint -eq $foreignThumb -and $_.HasPrivateKey })
             if ($foreignMyAfter.Count -ne 1) { $problems += 'foreign certificate was removed from CurrentUser\My by uninstall (ownership boundary broken)' }
           }
-          # Read-back evidence: the removal helper must have logged a
-          # verified-absent line for both current-user stores. Without
-          # this, a silently skipped cleanup looks identical to success
-          # until the store assertion above fires with no diagnosis.
-          $debugLog = Join-Path $env:LOCALAPPDATA 'OMNIX\logs\install-debug.log'
-          $debugText = if (Test-Path -LiteralPath $debugLog) { Get-Content -LiteralPath $debugLog -Raw } else { '' }
-          foreach ($storeName in @('TrustedPublisher','Root')) {
-            if ($debugText -notmatch ('DEV_CERT_REMOVAL store=CurrentUser\\' + $storeName + ' .*verifiedAbsent=yes')) {
-              $problems += "no DEV_CERT_REMOVAL verifiedAbsent=yes evidence for CurrentUser\$storeName in install-debug.log"
+          # Complete removal (2026-12-21): uninstall deletes EVERYTHING
+          # OMNIX created, including the logs tree that held the
+          # DEV_CERT_REMOVAL read-back lines, so post-uninstall evidence
+          # is the physical store state asserted above plus total
+          # absence of every OMNIX data tree. Demanding the log after
+          # uninstall contradicts complete removal (the log must be
+          # gone); a silently skipped cert cleanup is still caught by
+          # the physical CurrentUser absence assertions above.
+          foreach ($dataDir in @(
+            (Join-Path $env:LOCALAPPDATA 'OMNIX'),
+            (Join-Path $env:APPDATA 'OMNIX'),
+            (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\OMNIX'),
+            (Join-Path $env:TEMP 'OMNIX')
+          )) {
+            if (Test-Path -LiteralPath $dataDir) {
+              $problems += "complete-removal data directory remains after uninstall: $dataDir"
             }
           }
-          # Reported only: settings/logs under %LOCALAPPDATA%\OMNIX are
-          # removed only if the user answers Yes to the uninstall prompt.
-          $settingsDir = Join-Path $env:LOCALAPPDATA 'OMNIX'
-          Write-Host "Settings/logs directory still present after uninstall: $(Test-Path -LiteralPath $settingsDir) ($settingsDir)"
+          Write-Host 'Complete-removal data directories absent: LocalAppData/Roaming/StartMenu/TEMP OMNIX trees.'
           foreach ($store in @('TrustedPublisher','Root')) {
             $lmPhysicalKey = "HKLM:\Software\Microsoft\SystemCertificates\$store\Certificates\${{ steps.cert.outputs.thumbprint }}"
             Write-Host "Development certificate still in LocalMachine\${store} after uninstall: $(Test-Path -LiteralPath $lmPhysicalKey) (required; harness cleanup removes it, the product removes only physical CurrentUser .Default copies)."
           }
           if ($problems.Count -gt 0) {
             # Annotation: step logs are not always readable, annotations are.
-            # Include the uninstall helper evidence tail so the next failure
-            # is diagnosable from the annotation alone (bec20c4 was not).
-            $evidence = @(($debugText -split "`r?`n") | Where-Object {
-              $_ -match 'DEV_CERT_REMOVAL|HELPER_START:.*remove-dev-cert|HELPER_EXIT|UNINSTALL_WARNING'
-            } | Select-Object -Last 12) -join ' | '
-            if (-not $evidence) { $evidence = '(no DEV_CERT/HELPER evidence lines in install-debug.log)' }
+            $evidence = 'physical-store + complete-removal assertions above (install-debug.log is deleted by complete uninstall)'
             $detail = ((($problems -join '; ') + ' || evidence: ' + $evidence) -replace '%','%25')
             if ($detail.Length -gt 1800) { $detail = $detail.Substring(0, 1800) }
             Write-Host "::error title=OMNIX clean-removal failure::$detail"
             throw "Clean-removal assertions failed: $($problems -join '; ')"
           }
-          Write-Host 'Clean-removal assertions PASS: payload, canonical/legacy registry, uninstall entry and maintenance task removed; simulated Office untouched.'
+          Write-Host 'Clean-removal assertions PASS: payload, canonical/legacy registry, uninstall entry, maintenance task and every OMNIX data tree removed; simulated Office untouched.'
 
       - name: Collect smoke logs and write job summary
         if: always()

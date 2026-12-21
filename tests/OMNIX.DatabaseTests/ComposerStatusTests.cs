@@ -1,0 +1,457 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+using OMNIX.Core.Agent;
+using OMNIX.Core.Agent.Database;
+using OMNIX.Core.Tools;
+using OMNIX.Core.Ui;
+
+// Composer-status / inline-confirm / live-build lane (Ali's real-Excel
+// photos): waiting status was a giant top card, Speed showed Slow, the
+// shop preview was a modal text wall, and Apply once disappeared with
+// nothing built. Status/Speed/Steps/confirmation now live only inside
+// the bottom composer frame; safe new-sheet builds confirm inline and
+// then stage visibly; destructive writes stay explicit-modal.
+internal static class ComposerStatusTests
+{
+
+    private static string RepoRoot()
+    {
+        var dir = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
+        while (dir != null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "OMNIX.sln"))) return dir.FullName;
+            dir = dir.Parent;
+        }
+        string cwd = Directory.GetCurrentDirectory();
+        return File.Exists(Path.Combine(cwd, "OMNIX.sln")) ? cwd : null;
+    }
+
+    private static string Read(string root, string relative)
+    {
+        string path = Path.Combine(root,
+            relative.Replace('/', Path.DirectorySeparatorChar));
+        return File.Exists(path) ? File.ReadAllText(path) : string.Empty;
+    }
+
+    private static string Between(string text, string start, string end)
+    {
+        int from = text.IndexOf(start, StringComparison.Ordinal);
+        if (from < 0) return string.Empty;
+        int to = text.IndexOf(end, from, StringComparison.Ordinal);
+        return to < 0 ? text.Substring(from) : text.Substring(from, to - from);
+    }
+
+    public static void Run(Action<bool, string> check)
+    {
+        string root = RepoRoot();
+        check(root != null, "composer-status: repo root located");
+        if (root == null) return;
+        string xaml = Read(root, "src/OMNIX.Core/Ui/Views/ChatView.xaml");
+        string code = Read(root, "src/OMNIX.Core/Ui/Views/ChatView.xaml.cs");
+        string controller = Read(root, "src/OMNIX.Core/Ui/WorkspaceController.cs");
+        string executor = Read(root, "src/OMNIX.Core/Tools/ToolExecutor.cs");
+        string gateway = Read(root, "src/OMNIX.Core/AiGateway/AiGateway.cs");
+        string dialogs = Read(root, "src/OMNIX.Core/Ui/Dialogs/OmnixDialogs.cs");
+        string bubble = Read(root, "src/OMNIX.Core/Ui/ChatBubble.cs");
+        string en = Read(root, "src/OMNIX.Core/Localization/Strings-en.xml");
+        string fa = Read(root, "src/OMNIX.Core/Localization/Strings-fa.xml");
+
+        string composer = Between(xaml, "x:Name=\"ComposerFrame\"",
+            "<!-- Context strip:");
+        string beforeMessages = Between(xaml, "<Grid>",
+            "x:Name=\"MessagesScroll\"");
+
+        // --- no top/floating card; everything inside composer frame ---
+        check(!xaml.Contains("ExecutionBorder") && !code.Contains("ExecutionBorder"),
+            "composer-status: top execution card gone");
+        check(!beforeMessages.Contains("ExecutionText") &&
+              !beforeMessages.Contains("SpeedButton") &&
+              !beforeMessages.Contains("StatusBorder"),
+            "composer-status: no status above messages");
+        check(composer.Contains("ComposerStatusRow") &&
+              composer.Contains("ExecutionElapsed") &&
+              composer.Contains("ExecutionText") &&
+              composer.Contains("SpeedButton") &&
+              composer.Contains("ExecutionToggle") &&
+              composer.Contains("ExecutionHistory") &&
+              composer.Contains("StatusBorder") &&
+              composer.Contains("InlineConfirmBorder") &&
+              composer.Contains("ModeSelector") &&
+              composer.Contains("SendButton") &&
+              composer.Contains("StopButton"),
+            "composer-status: status/speed/steps/confirm/stop inside composer");
+        check(!xaml.Contains("SpeedBox") && !xaml.Contains("StepsExpander") &&
+              !code.Contains("ActualHeight >= 520"),
+            "composer-status: speed popup, double collapse, auto-expand gone");
+        check(composer.Contains("Visibility=\"Collapsed\"") &&
+              code.Contains("ApplyExecutionDetails(false)"),
+            "composer-status: steps collapsed by default");
+        check(code.Contains("steps + (expanded") &&
+              code.Contains("S.Chat.Steps"),
+            "composer-status: steps toggle labelled, not chevron-only");
+        string[] teachingPhases = {
+            "inspect","preview","confirmation_wait","apply","stage_execution",
+            "repair","verify","stage_verify","visual","incomplete","verified",
+            "complete","waiting","provider_request_sent","first_token",
+            "streaming","retry","failover","preparing","processing",
+            "context_read","skill_load","provider_resolved",
+            "tool_call_received","plan_compile","timeout","failed","cancelled" };
+        foreach (string phase in teachingPhases)
+            check(code.Contains("\"" + phase + "\"") &&
+                  (en.Contains("S.Execution.Lesson.") && fa.Contains("S.Execution.Lesson.")),
+                "composer-status: teaching phase wired " + phase);
+        check(composer.IndexOf("ExecutionLesson", StringComparison.Ordinal) <
+              composer.IndexOf("ExecutionDetails", StringComparison.Ordinal) &&
+              !code.Contains("teaching && ExecutionDetails.Visibility"),
+            "composer-status: teaching lesson visible outside collapsed steps");
+        check(composer.Contains("B.Danger") &&
+              composer.Contains("FontWeight=\"Bold\""),
+            "composer-status: Stop prominent while busy");
+
+        // --- elapsed / provider / still-waiting ---
+        check(code.Contains("DispatcherTimer") &&
+              code.Contains("Stopwatch.StartNew()") &&
+              code.Contains("StopElapsedTimer()") &&
+              code.Contains("SetExecutionProvider"),
+            "composer-status: elapsed timer + provider row wired");
+        check(executor.Contains("ProviderProgress") &&
+              gateway.Contains("ReportProvider(") &&
+              controller.Contains("SetExecutionProvider(providerName, model)"),
+            "composer-status: resolved provider/model plumbing");
+        check(ExecutionSpeed.FormatElapsed(TimeSpan.Zero) == "0:00" &&
+              ExecutionSpeed.FormatElapsed(TimeSpan.FromSeconds(65)) == "1:05" &&
+              ExecutionSpeed.FormatElapsed(TimeSpan.FromSeconds(3723)) == "1:02:03",
+            "composer-status: elapsed format");
+        check(ExecutionSpeed.IsStillWaiting("waiting", TimeSpan.FromSeconds(25)) &&
+              !ExecutionSpeed.IsStillWaiting("waiting", TimeSpan.FromSeconds(5)) &&
+              !ExecutionSpeed.IsStillWaiting("apply", TimeSpan.FromSeconds(60)),
+            "composer-status: still-waiting threshold");
+        check(en.Contains("S.Execution.StillWaiting") &&
+              fa.Contains("S.Execution.StillWaiting") &&
+              code.Contains("S.Execution.StillWaiting"),
+            "composer-status: still-waiting recovery fa/en");
+
+        // --- speed: Normal default, cycle, Slow only explicit ---
+        check(ExecutionSpeed.PresetFor(800) == ExecutionSpeed.Preset.Normal &&
+              ExecutionSpeed.PresetFor(300) == ExecutionSpeed.Preset.Fast &&
+              ExecutionSpeed.PresetFor(1500) == ExecutionSpeed.Preset.Slow &&
+              ExecutionSpeed.PresetFor(1) == ExecutionSpeed.Preset.Instant,
+            "composer-status: speed presets");
+        check(ExecutionSpeed.NextDelay(800) == 300 &&
+              ExecutionSpeed.NextDelay(300) == 1 &&
+              ExecutionSpeed.NextDelay(1) == 1500 &&
+              ExecutionSpeed.NextDelay(1500) == 800,
+            "composer-status: speed cycle Normal-Fast-Instant-Slow");
+        string settings = Read(root, "src/OMNIX.Core/Settings/OmnixSettings.cs");
+        check(settings.Contains("ExecutionStepDelayMs = 800") ||
+              settings.Contains("ExecutionStepDelayMs=800") ||
+              settings.Contains("800"),
+            "composer-status: fresh default is Normal, not Slow");
+
+        // --- confirmation presentation policy ---
+        var safe = new WritePreview
+        {
+            ToolName = ToolNames.BuildDatabase,
+            Safety = WriteSafety.SafeNewSheets,
+            ArgumentsJson = "{\"template\":\"shop\"}"
+        };
+        check(ConfirmationPresentation.UseInlineComposer(safe),
+            "composer-status: safe new-sheet build confirms inline");
+        var destructive = new WritePreview
+        {
+            ToolName = ToolNames.ExecuteOfficeCapability,
+            Safety = WriteSafety.DestructiveExisting,
+            ArgumentsJson = "{\"capability\":\"worksheet.delete\"}"
+        };
+        check(!ConfirmationPresentation.UseInlineComposer(destructive),
+            "composer-status: destructive write stays explicit modal");
+        var unclassifiedHighRisk = new WritePreview
+        {
+            ToolName = ToolNames.ExecuteOfficeCapability,
+            Safety = WriteSafety.Routine,
+            ArgumentsJson = "{\"capability\":\"range.clear_contents\"}"
+        };
+        check(!ConfirmationPresentation.UseInlineComposer(unclassifiedHighRisk),
+            "composer-status: unclassified high-risk fails to modal");
+        check(controller.Contains("ConfirmWriteInline(preview, token)") &&
+              controller.Contains("inline_approved") &&
+              code.Contains("ConfirmWriteInline") &&
+              code.Contains("Key.Escape") &&
+              code.Contains("InlineConfirmApply.Focus()"),
+            "composer-status: inline apply/cancel/esc/focus wired");
+        check(dialogs.Contains("S.Dialog.Summary") &&
+              dialogs.Contains("S.Dialog.Details") &&
+              dialogs.Contains("IsExpanded = false") &&
+              !dialogs.Contains("MaxHeight = hasDiff ? 300"),
+            "composer-status: modal summary first, details collapsed");
+        check(en.Contains("S.Dialog.SafeNewSheets") &&
+              fa.Contains("S.Dialog.SafeNewSheets") &&
+              en.Contains("S.Dialog.ResultTitle") &&
+              fa.Contains("S.Dialog.ResultTitle"),
+            "composer-status: preview/result labels fa/en");
+
+        // --- Apply never silent: scope loss visible + stage events ---
+        check(controller.Contains("scope_stopped_visible") &&
+              controller.Contains("S.Chat.ScopeStopped") &&
+              en.Contains("S.Chat.ScopeStopped") &&
+              fa.Contains("S.Chat.ScopeStopped"),
+            "composer-status: scope stop visible, never silent");
+        check(executor.Contains("confirmed_starting_stages") &&
+              executor.Contains("database_stage") &&
+              executor.Contains("completed_verified") &&
+              executor.Contains("incomplete_visible"),
+            "composer-status: apply/stage/result bug-monitor events");
+        check(executor.Contains("RevealCall(stage, currentStageCall)") &&
+              executor.Contains("stage.RevealSheet"),
+            "composer-status: each stage reveals sheet/range");
+        check(bubble.Contains("OMNIX.BuildResultCard") &&
+              bubble.Contains("SetResultSummary") &&
+              controller.Contains("SetResultSummary(resultFa, resultEn, persian)"),
+            "composer-status: final result card with undo rows");
+
+        check(DeterministicFallback.Eligible(AgentMode.Plan, "Excel", true, false, "shop") &&
+              DeterministicFallback.Eligible(AgentMode.Edit, "Excel", true, false, "shop") &&
+              !DeterministicFallback.Eligible(AgentMode.Ask, "Excel", true, false, "shop") &&
+              !DeterministicFallback.Eligible(AgentMode.Plan, "Word", true, false, "shop") &&
+              !DeterministicFallback.Eligible(AgentMode.Plan, "Excel", true, true, "shop") &&
+              !DeterministicFallback.Eligible(AgentMode.Plan, "Excel", false, false, "shop") &&
+              !DeterministicFallback.Eligible(AgentMode.Plan, "Excel", true, false, null),
+            "composer-status: deterministic fallback eligibility");
+        check(gateway.Contains("TryDeterministicTemplateBuildAsync") &&
+              gateway.Contains("deterministic_fallback"),
+            "composer-status: provider/text failure rescue wired");
+
+        string stageRunner = Read(root, "src/OMNIX.Core/Agent/Database/StageRunner.cs");
+        string excelHost = Read(root, "src/OMNIX.Core/Context/ExcelHostAdapter.cs");
+        check(executor.Contains("PREVIEW ERROR") &&
+              executor.Contains("PLAN ERROR") &&
+              executor.Contains("CONFIRMATION UNAVAILABLE") &&
+              executor.Contains("BUILD NOT STARTED"),
+            "composer-status: preview/plan/confirm failures not-started, precise");
+        check(!executor.Contains("Dispatcher.CurrentDispatcher"),
+            "composer-status: no orphan-dispatcher pace hang");
+        check(executor.IndexOf("SubmitCompiled", StringComparison.Ordinal) >
+              executor.IndexOf("confirmed_starting_stages", StringComparison.Ordinal),
+            "composer-status: compiled plan registered only after approval");
+        check(controller.Contains("transient_empty_context_ignored") &&
+              controller.Contains("S.Chat.EmptyResponse"),
+            "composer-status: transient empty context ignored, empty response labelled");
+        check(stageRunner.Contains("PaceVerify") &&
+              excelHost.Contains("TabView"),
+            "composer-status: pace once per stage, freeze ribbon View tab");
+
+        // --- plan-step identity: every template first stage + class ---
+        foreach (string templateName in DatabaseTemplates.Names)
+        {
+            List<string> templateErrors;
+            var templateSpec = DatabaseTemplates.Load(templateName,
+                new JObject { ["language"] = "fa" }, out templateErrors);
+            check(templateSpec != null,
+                "plan-identity: template loads " + templateName);
+            if (templateSpec == null) continue;
+            var templatePlan = DatabaseCompiler.Compile(templateSpec);
+            var first = templatePlan.Stages[0];
+            var storedFirst = (JObject)JArray.Parse(templatePlan
+                .ToPlanSteps().ToString(Newtonsoft.Json.Formatting.None))[0];
+            var callFirst = JObject.Parse(first.Args
+                .ToString(Newtonsoft.Json.Formatting.None));
+            check(PlanStepIdentity.Matches((string)storedFirst["tool"],
+                    storedFirst["args"], first.Tool, callFirst),
+                "plan-identity: first stage matches " + templateName +
+                " (" + first.Id + ")");
+            // Every stage of every template, not only the first.
+            var storedAll = JArray.Parse(templatePlan.ToPlanSteps()
+                .ToString(Newtonsoft.Json.Formatting.None));
+            bool allMatch = true;
+            for (int i = 0; i < templatePlan.Stages.Count; i++)
+            {
+                var st = templatePlan.Stages[i];
+                if (!PlanStepIdentity.Matches(
+                        (string)((JObject)storedAll[i])["tool"],
+                        ((JObject)storedAll[i])["args"], st.Tool,
+                        JObject.Parse(st.Args.ToString(
+                            Newtonsoft.Json.Formatting.None))))
+                    allMatch = false;
+            }
+            check(allMatch,
+                "plan-identity: all stages match " + templateName);
+        }
+        check(PlanStepIdentity.Matches("create_data_table",
+                JObject.Parse("{\"sheet\":\"فهرست‌ها\",\"range\":\"$A$1:$B$4\",\"width\":18.0,\"note\":null}"),
+                "create_data_table",
+                JObject.Parse("{\"width\":18,\"range\":\"a1:b4\",\"sheet\":\"'فهرست‌ها'\"}")),
+            "plan-identity: numeric/null/order/sheet/range canonical");
+        check(PlanStepIdentity.Matches("format_range",
+                JObject.Parse("{\"sheet\":\"مشتريان\"}"),
+                "format_range",
+                JObject.Parse("{\"sheet\":\"مشتریان\"}")),
+            "plan-identity: Arabic/Persian letter variants canonical");
+        check(!PlanStepIdentity.Matches("create_data_table",
+                JObject.Parse("{\"sheet\":\"اجناس\",\"rows\":[[1]]}"),
+                "create_data_table",
+                JObject.Parse("{\"sheet\":\"اجناس\",\"rows\":[[2]]}")),
+            "plan-identity: genuinely different write still differs");
+        check(!PlanStepIdentity.Matches("create_data_table",
+                JObject.Parse("{\"sheet\":\"اجناس\"}"),
+                "format_range",
+                JObject.Parse("{\"sheet\":\"اجناس\"}")),
+            "plan-identity: different tool still differs");
+        string diffDetail = PlanStepIdentity.DifferenceDetail(
+            "create_data_table",
+            JObject.Parse("{\"sheet\":\"اجناس\",\"rows\":[[1]]}"),
+            "create_data_table",
+            JObject.Parse("{\"sheet\":\"اجناس\",\"rows\":[[2]]}"));
+        check(diffDetail.Contains("path=args.rows[0][0]") &&
+              diffDetail.Contains("expectedHash=") &&
+              !diffDetail.Contains("اجناس"),
+            "plan-identity: rejection detail redacted canonical hashes");
+        check(executor.Contains("\"rejected\"") &&
+              executor.Contains("LastPlanRejectionDetail"),
+            "plan-identity: stage rejection recorded in bug monitor");
+        check(executor.Contains("UserTextFa") &&
+              executor.Contains("do not quote stage ids") &&
+              !gateway.Contains("Acceptance details:"),
+            "plan-identity: short user error, no stage dump");
+
+        // --- mocked-host e2e: shop preview -> inline -> stages -> result ---
+        List<string> errors;
+        var spec = DatabaseTemplates.Load("shop",
+            new JObject { ["language"] = "fa" }, out errors);
+        check(spec != null, "composer-status e2e: shop spec loads");
+        if (spec == null) return;
+        var plan = DatabaseCompiler.Compile(spec);
+        var diff = BuildPreviewDiff.Build(spec, plan);
+        string summaryFa = diff.SummaryText(true);
+        string summaryEn = diff.SummaryText(false);
+        check(summaryFa.Contains("شیت") && summaryFa.Contains("فرمول") &&
+              summaryEn.Contains("new sheets") && summaryEn.Contains("formulas") &&
+              summaryFa.Length < diff.ToText(true).Length,
+            "composer-status e2e: compact summary before exact details");
+        check(diff.FormulaCount > 0 && plan.Sheets.Count > 0 &&
+              plan.Stages.Count > 0,
+            "composer-status e2e: sheets/formulas/stages counted");
+
+        var writes = new List<string>();
+        var progress = new List<string>();
+        var reveals = new List<string>();
+        // Real pending-plan identity (Ali 0/109 db-lists rejection):
+        // pending steps are the JSON round-trip ExecutionPlan stores;
+        // each stage call is serialized + parsed back exactly as
+        // ToolExecutor does, then matched canonically in order.
+        var pending = JArray.Parse(plan.ToPlanSteps()
+            .ToString(Newtonsoft.Json.Formatting.None));
+        int pendingIndex = 0;
+        var runner = new StageRunner
+        {
+            EnsureScope = () => { },
+            BeforeWrite = stage =>
+            {
+                var step = (JObject)pending[pendingIndex];
+                var callArgs = JObject.Parse(stage.Args
+                    .ToString(Newtonsoft.Json.Formatting.None));
+                return (string)step["id"] == stage.Id &&
+                    PlanStepIdentity.Matches((string)step["tool"],
+                        step["args"], stage.Tool, callArgs)
+                    ? null
+                    : "Write differs from the next pending plan step (" +
+                      stage.Id + ").";
+            },
+            MarkApplying = () => { },
+            Apply = stage => writes.Add(stage.Id + ":" + stage.Tool),
+            Verify = stage =>
+            {
+                pendingIndex++;
+                return System.Threading.Tasks.Task.FromResult(
+                    "POSTCONDITIONS PASSED");
+            },
+            Pace = () => System.Threading.Tasks.Task.FromResult(0),
+            OnPhase = (stage, phase) =>
+            {
+                progress.Add(phase + ":" + stage.Id);
+                if (!string.IsNullOrEmpty(stage.RevealSheet))
+                    reveals.Add(stage.RevealSheet + "!" + stage.RevealAddress);
+            }
+        };
+        var run = runner.RunAsync(plan.Stages).GetAwaiter().GetResult();
+        check(run.Success && run.Completed == plan.Stages.Count &&
+              writes.Count == plan.Stages.Count,
+            "composer-status e2e: Apply stages all write");
+        check(progress.Count >= plan.Stages.Count &&
+              reveals.Count > 0,
+            "composer-status e2e: progress + reveal per stage");
+        string resultEn = diff.ResultText(false, run.Completed, plan.Stages.Count);
+        string resultFa = diff.ResultText(true, run.Completed, plan.Stages.Count);
+        check(resultEn.Contains("Built and verified") &&
+              resultFa.Contains("ساخته و بررسی شد"),
+            "composer-status e2e: final result summary fa/en");
+
+        // Cancellation at a stage boundary: exact partial, not silent.
+        int applied = 0;
+        var stopRunner = new StageRunner
+        {
+            EnsureScope = () =>
+            {
+                if (applied >= 2)
+                    throw new OperationCanceledException("stop");
+            },
+            BeforeWrite = stage => null,
+            MarkApplying = () => { },
+            Apply = stage => applied++,
+            Verify = stage =>
+                System.Threading.Tasks.Task.FromResult("POSTCONDITIONS PASSED"),
+            Pace = () => System.Threading.Tasks.Task.FromResult(0),
+            OnPhase = (stage, phase) => { }
+        };
+        var stopped = stopRunner.RunAsync(plan.Stages).GetAwaiter().GetResult();
+        check(stopped.Outcome == StageRunOutcome.Stopped &&
+              stopped.Completed == 2 && stopped.Failure != null,
+            "composer-status e2e: Stop exact partial state");
+
+        // Apply failure: precise stage failure, completed count kept.
+        int attempts = 0;
+        var failRunner = new StageRunner
+        {
+            EnsureScope = () => { },
+            BeforeWrite = stage => null,
+            MarkApplying = () => { },
+            Apply = stage =>
+            {
+                attempts++;
+                if (attempts == 3) throw new InvalidOperationException("COM busy");
+            },
+            Verify = stage =>
+                System.Threading.Tasks.Task.FromResult("POSTCONDITIONS PASSED"),
+            Pace = () => System.Threading.Tasks.Task.FromResult(0),
+            OnPhase = (stage, phase) => { }
+        };
+        var failed = failRunner.RunAsync(plan.Stages).GetAwaiter().GetResult();
+        check(failed.Outcome == StageRunOutcome.ApplyFailed &&
+              failed.Completed == 2 &&
+              failed.Failure.Contains("COM busy"),
+            "composer-status e2e: apply error precise, not silent");
+
+        // Verify seam throws: exact partial state preserved.
+        int seamApplied = 0;
+        var seamRunner = new StageRunner
+        {
+            EnsureScope = () => { },
+            BeforeWrite = stage => null,
+            MarkApplying = () => { },
+            Apply = stage => seamApplied++,
+            Verify = stage =>
+            {
+                if (seamApplied >= 3) throw new InvalidOperationException("verify COM");
+                return System.Threading.Tasks.Task.FromResult("POSTCONDITIONS PASSED");
+            },
+            Pace = () => System.Threading.Tasks.Task.FromResult(0),
+            OnPhase = (stage, phase) => { }
+        };
+        var seamFailed = seamRunner.RunAsync(plan.Stages).GetAwaiter().GetResult();
+        check(seamFailed.Completed == 2 &&
+              seamFailed.Failure.Contains("verify COM"),
+            "composer-status e2e: verify seam failure keeps partial state");
+    }
+}

@@ -52,24 +52,27 @@ Windows build/runtime acceptance must pass before publishing an installer. GitHu
   only; installer and provider/settings behavior are unchanged.
 
 
-## Provider/model diagnostics separation
+## Provider/model diagnostics
 
-Settings now treats provider connectivity and model inference as different facts:
+Settings has one simplified model flow for preset and Custom
+(OpenAI/Anthropic/Gemini-compatible) providers alike:
 
-- **Test connection** performs a model-independent authenticated catalog/endpoint check. It never
-  sends a chat request and never fails merely because the selected model is unavailable.
-- **Detect models** retrieves the provider-advertised catalog only; discovery is not presented as
-  proof that inference works.
-- **Test model** sends one tiny document-free OMNIX tool-calling probe to the exact selected model.
-  A model that can chat but does not return a valid OMNIX tool call is reported as **TextOnly**, not
-  as fully working for Office execution.
-- **Verify models** tests detected models sequentially with an isolated adapter and per-model timeout,
-  classifying OMNIX-tool-compatible, text-only, access-denied, unavailable, rate/quota-limited,
-  incompatible, timeout and network failures. The user can stop verification and filter the dropdown
-  to models whose OMNIX tool path was actually verified.
-- Custom-provider 404 on `/models` is reported as a reachable endpoint with unavailable catalog,
-  rather than being mislabeled as failure of the selected model.
-
+- **Detect models** retrieves the provider-advertised catalog into the
+  **Models** selector and lists every model below it with status
+  **Unknown**; discovery alone is not proof that inference works. An
+  endpoint that lists no models (404/405/501 or empty, common for custom
+  servers) says so honestly — a typed exact model ID stays testable and
+  selectable.
+- **Test model(s)** is the only test action: it checks the
+  connection/catalog, then sends exactly one tiny document-free OMNIX
+  tool-calling probe to the selected model and every detected model
+  (bounded concurrency, per-model timeout, Stop keeps finished rows;
+  the disclosure under the button states one small request per model).
+  A hard connection failure (401/402/429/network/timeout) marks every
+  row without spending a request per model. Each model is then listed
+  as **Working**, **Text only**, or **Not working** with a concise
+  reason; the selection is never auto-switched — the user selects a
+  working model.
 
 ## Broad Office capability engine
 

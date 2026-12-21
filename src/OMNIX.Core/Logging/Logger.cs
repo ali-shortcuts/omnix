@@ -52,11 +52,44 @@ namespace OMNIX.Core.Logging
             try { BugMonitor.RecordLifecycle("startup", message, HostName, OfficeVersion); }
             catch { /* logging must never crash the add-in */ }
         }
-        public static void Ui(string message) { Write("ui-debug", message); }
-        public static void Gateway(string message) { Write("gateway-debug", message); }
+        public static void Ui(string message)
+        {
+            Write("ui-debug", message);
+            try
+            {
+                BugMonitor.RecordStructured("info", "ui", "ui_log",
+                    "recorded", message, null, 0, null,
+                    HostName, OfficeVersion,
+                    BugMonitor.CurrentTraceId, true);
+            }
+            catch { }
+        }
+        public static void Gateway(string message)
+        {
+            Write("gateway-debug", message);
+            try
+            {
+                BugMonitor.RecordStructured("info", "provider", "gateway_log",
+                    "recorded", message, null, 0, null,
+                    HostName, OfficeVersion,
+                    BugMonitor.CurrentTraceId, true);
+            }
+            catch { }
+        }
         public static void RuntimeJourney(string message) { Write("runtime-journey", message); }
         public static void RuntimeEventJson(string json) { WriteRawJsonLine("runtime-events", json); }
-        public static void Install(string message) { Write("install-debug", message); }
+        public static void Install(string message)
+        {
+            Write("install-debug", message);
+            try
+            {
+                BugMonitor.RecordStructured("info", "install", "install_log",
+                    "recorded", message, null, 0, null,
+                    HostName, OfficeVersion,
+                    BugMonitor.CurrentTraceId, true);
+            }
+            catch { }
+        }
         public static void Error(string source, string message, Exception ex)
         {
             Write(source, message + (ex == null ? "" : " | " + ex.GetType().Name + ": " + ex.Message + " | stack: " + ex.StackTrace));
@@ -145,9 +178,12 @@ namespace OMNIX.Core.Logging
         {
             try
             {
+                DateTime utc = DateTime.UtcNow;
                 var line = new StringBuilder();
-                line.Append(DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss.fff")).Append("Z [")
-                    .Append(Thread.CurrentThread.ManagedThreadId).Append("] ")
+                line.Append(BugMonitor.FormatUtc(utc))
+                    .Append(" local=").Append(BugMonitor.FormatLocal(utc))
+                    .Append(" [").Append(Thread.CurrentThread.ManagedThreadId)
+                    .Append("] ")
                     .Append(LogRedactor.Redact(Cap(message))).Append(Environment.NewLine);
                 lock (Gate)
                     LogFileWriter.TryAppend(Path.Combine(LogsDir, SafeStreamName(streamName) + ".log"),

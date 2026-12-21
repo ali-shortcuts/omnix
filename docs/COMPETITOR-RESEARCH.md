@@ -244,7 +244,7 @@ OMNIX already beats competitors on: deterministic database building with preview
 ### P9. Persistent per-app instructions + prompt gallery (localized)
 - **Who does it:** Claude per-app Instructions in Settings ([Claude for Office](https://www.weloveclaude.com/features/claude-for-office)); Copilot Prompt Lab by role/function ([Microsoft Learn](https://learn.microsoft.com/en-us/training/modules/draft-impactful-documents-using-ai/2-get-started-word-copilot)); Claude Skills via `/` ([Claude guide](https://flowveo.com/blog/claude-for-excel/)).
 - **OMNIX version:** per-app instruction box (fa/en) + a gallery of ready, tested Afghan-context prompts/templates (school, clinic, shop, NGO reporting) — aligning with the user's "ready samples tested" requirement. `/` command palette in the input for capabilities/templates mirrors Claude/Copilot muscle memory.
-- **Feasibility:** High. Mostly content + settings persistence (survives uninstall, per user requirement).
+- **Feasibility:** High. Mostly content + settings persistence (survives restart/update; complete uninstall removes everything, per user requirement 2026-12-21).
 
 ### P10. Chat view depth: structured message rendering and scroll discipline
 - **Evidence is thin** in text sources for competitors' exact rendering; what is documented: step checklists during agent work (Copilot), edits-next-to-chat expanded sidebar (Claude Word), auto-compaction of long sessions (Claude). Sources: [Office Watch](https://office-watch.com/2026/copilot-agent-mode-word-excel-powerpoint/), [WindowsForum](https://windowsforum.com/news/claude-for-microsoft-365-word-gets-edit-review-powerpoint-builds-slides-in-parallel.457273/), [Claude history/summary](https://claude.vi.ki/claude-for-excel/history/3).
@@ -340,8 +340,8 @@ gate, and a hard daily call cap. Each step needs real-Office proof on
 ## 12. Re-check against proven products (2026-12-20)
 
 Web re-check of the four reference products named for OMNIX hardening.
-OMNIX status is from the code at v0.1 (8,803 tests, 323 capabilities,
-348 fa/en keys; ranks 1+4 implemented 2026-12-21, see §13); real Windows/Office behaviour remains unproven, which is
+OMNIX status is from the code at v0.1 (9,372 tests, 323 capabilities,
+363 fa/en keys; ranks 1+4 implemented 2026-12-21, see §13); real Windows/Office behaviour remains unproven, which is
 itself the largest gap versus every product below — they are all generally
 available and field-proven, OMNIX is not yet.
 
@@ -372,8 +372,8 @@ scripts — the stage OMNIX deliberately omits).
 ## 13. Implemented 2026-12-21 — review list, standing instructions, @skill
 
 Feasible gaps from §12 ranks 1+4 (P3/P9), implemented locally at v0.1
-(8,803 tests, 323 capabilities — Excel 161 / Word 83 / PowerPoint 79 —
-348 fa/en keys, after the capabilities integration). Real Windows/Office behaviour remains unproven.
+(9,372 tests, 323 capabilities — Excel 161 / Word 83 / PowerPoint 79 —
+363 fa/en keys, after the capabilities integration). Real Windows/Office behaviour remains unproven.
 
 - **Tracked-changes review list (Word pane).** A "Tracked changes" button
   (Word only) opens a bounded list beside the chat: total count, Track

@@ -187,7 +187,13 @@ namespace OMNIX.Core.Context
         private void ActivateCapabilityRibbonTab(string capability)
         {
             if (_ribbonUi == null || string.IsNullOrWhiteSpace(capability)) return;
-            string tab = capability.StartsWith("chart.", StringComparison.OrdinalIgnoreCase) ||
+            string tab = capability.StartsWith("window.freeze", StringComparison.OrdinalIgnoreCase) ||
+                         capability.StartsWith("freeze", StringComparison.OrdinalIgnoreCase)
+                ? "TabView"
+                : capability.StartsWith("formula", StringComparison.OrdinalIgnoreCase) ||
+                  capability.Contains(".formula")
+                ? "TabFormulas"
+                : capability.StartsWith("chart.", StringComparison.OrdinalIgnoreCase) ||
                          capability.StartsWith("table.", StringComparison.OrdinalIgnoreCase) ||
                          capability.StartsWith("hyperlink.", StringComparison.OrdinalIgnoreCase)
                 ? "TabInsert"
@@ -213,6 +219,7 @@ namespace OMNIX.Core.Context
                 case ToolNames.ReadDocumentMap:
                 case ToolNames.ReadDocumentSection: tab = "TabData"; break;
                 case ToolNames.CaptureChartAsImage: tab = "TabInsert"; break;
+                case ToolNames.FormatRange:
                 case ToolNames.WriteToCell:
                 case ToolNames.HighlightRange:
                 case ToolNames.SearchDocument:

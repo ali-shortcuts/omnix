@@ -174,6 +174,7 @@ namespace OMNIX.Core.Ui
 
         private async void ExportDiagnostics(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("export_diagnostics");
             try { await OfficeUi.RunAsync(Dispatcher, ExportDiagnosticsCore); }
             catch (Exception ex) { Logger.Error("ui", "Diagnostics export failed", ex); }
         }
@@ -255,6 +256,7 @@ namespace OMNIX.Core.Ui
 
         private void CopyBugFilePath(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("copy_bug_file_path");
             try
             {
                 Clipboard.SetText(BugMonitor.BugFilePath);
@@ -265,6 +267,7 @@ namespace OMNIX.Core.Ui
 
         private void OpenBugFileFolder(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("open_bug_file_folder");
             try
             {
                 Directory.CreateDirectory(BugMonitor.LogsDir);
@@ -322,6 +325,7 @@ namespace OMNIX.Core.Ui
 
         private async void UpdateKnowledge(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("update_knowledge");
             try { await OfficeUi.RunAsync(Dispatcher, () => UpdateKnowledgeCore(sender, e)); }
             catch (Exception ex) { Logger.Error("ui", "About UpdateKnowledge failed", ex); }
         }
@@ -361,6 +365,7 @@ namespace OMNIX.Core.Ui
 
         private async void ShareRecipe(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("share_recipe");
             try { await OfficeUi.RunAsync(Dispatcher, () => ShareRecipeCore(sender, e)); }
             catch (Exception ex) { Logger.Error("ui", "About ShareRecipe failed", ex); }
         }
@@ -392,6 +397,7 @@ namespace OMNIX.Core.Ui
 
         private async void ExportRecipes(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("export_recipes");
             try { await OfficeUi.RunAsync(Dispatcher, () => ExportRecipesCore(sender, e)); }
             catch (Exception ex) { Logger.Error("ui", "About ExportRecipes failed", ex); }
         }
@@ -442,6 +448,7 @@ namespace OMNIX.Core.Ui
 
         private async void ImportRecipes(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("import_recipes");
             try { await OfficeUi.RunAsync(Dispatcher, () => ImportRecipesCore(sender, e)); }
             catch (Exception ex) { Logger.Error("ui", "About ImportRecipes failed", ex); }
         }
@@ -485,6 +492,7 @@ namespace OMNIX.Core.Ui
 
         private async void ToggleLearningPause(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("toggle_learning_pause");
             try { await OfficeUi.RunAsync(Dispatcher, () => ToggleLearningPauseCore(sender, e)); }
             catch (Exception ex) { Logger.Error("ui", "About ToggleLearningPause failed", ex); }
         }
@@ -521,6 +529,7 @@ namespace OMNIX.Core.Ui
 
         private async void DeleteLearningMemory(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("delete_learning_memory");
             try { await OfficeUi.RunAsync(Dispatcher, () => DeleteLearningMemoryCore(sender, e)); }
             catch (Exception ex) { Logger.Error("ui", "About DeleteLearningMemory failed", ex); }
         }
@@ -572,6 +581,16 @@ namespace OMNIX.Core.Ui
 
         private static void Open(string url)
         {
+            // Host/scheme only: the exact link target is not monitor data.
+            string detail = "scheme=unknown";
+            try
+            {
+                var uri = new Uri(url);
+                detail = "scheme=" + uri.Scheme +
+                    (string.IsNullOrEmpty(uri.Host) ? "" : "; host=" + uri.Host);
+            }
+            catch { }
+            RuntimeDiagnosticJournal.Ui("open_link", detail);
             Util.ProcessLauncher.Open(url);
         }
 

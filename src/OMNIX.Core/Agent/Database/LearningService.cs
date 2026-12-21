@@ -22,7 +22,7 @@ namespace OMNIX.Core.Agent.Database
     /// pack in the GitHub repo (no account, no credentials, nothing uploaded);
     /// sharing only builds a prefilled GitHub issue URL / export JSON that the
     /// user reviews and sends themselves. A fetched pack is persisted next to
-    /// the recipes in %AppData%\OMNIX\memory\ so it survives restart/uninstall;
+    /// the recipes in %AppData%\OMNIX\memory\ so it survives restart/update; complete uninstall removes it;
     /// a missing/corrupt/tampered file falls back to the bundled pack.
     /// Pure logic apart from file/HTTP IO; the fetcher is injectable for tests.
     /// </summary>

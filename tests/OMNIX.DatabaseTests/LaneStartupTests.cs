@@ -99,9 +99,17 @@ internal static class LaneStartupTests
                 "startup: error + deferred info = 1 rewrite, not 3");
             _eq(0, BugMonitor.DeferredInfoCount,
                 "startup: error flushes deferred info ahead of itself");
-            string text = File.ReadAllText(BugMonitor.BugFilePath);
-            int info = text.IndexOf("pane created marker", StringComparison.Ordinal);
-            int error = text.IndexOf("pane boom marker", StringComparison.Ordinal);
+            // Order inside the events array (the summary block above it
+            // legitimately names the last failure first).
+            var docEvents = (JArray)JObject.Parse(
+                File.ReadAllText(BugMonitor.BugFilePath))["events"];
+            int info = -1, error = -1;
+            for (int i = 0; i < docEvents.Count; i++)
+            {
+                string message = (string)docEvents[i]["message"] ?? "";
+                if (info < 0 && message.Contains("pane created marker")) info = i;
+                if (error < 0 && message.Contains("pane boom marker")) error = i;
+            }
             Check(info >= 0 && error > info,
                 "startup: deferred info precedes the error in the document");
             // Warning is synchronous too (self-check hints, slow ops).

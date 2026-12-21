@@ -200,7 +200,7 @@ namespace OMNIX.Core.AiGateway
                 throw new OmnixException(ErrorCode.MODEL_ERROR,
                     "The selected localhost Custom provider has not been verified as Vision-capable.",
                     "ProviderRouter.Resolve: custom loopback endpoint selected; needsVision=true; SupportsVisionNow=false.",
-                    "Use Test Connection in Settings to probe Vision support, choose a multimodal local model, or send text-only context.");
+                    "Choose a multimodal local model in Settings (Detect models, then Test model(s)), or send text-only context.");
 
             Logger.Gateway("ProviderRouter: LocalOnly accepted selected loopback Custom endpoint.");
             return custom;

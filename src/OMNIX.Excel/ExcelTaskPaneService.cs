@@ -11,18 +11,16 @@ namespace OMNIX.Excel
     /// <summary>
     /// Per-window task pane management for Excel (spec Section 5):
     /// every open workbook window gets its OWN pane + its own chat/context.
-    /// Docked RIGHT (msoCTPDockPositionRight), default width 360px, user-resizable.
+    /// Docked RIGHT (msoCTPDockPositionRight), responsive default width
+    /// (560 DIP, host/DPI aware; see OMNIX.Core.Ui.TaskPaneWidth),
+    /// user-resizable with the chosen width remembered across sessions.
     /// </summary>
     public sealed class ExcelTaskPaneService
     {
-        private const int DefaultWidth = 360;
-        private const int MaxWidth = 640;
-
         private readonly ThisAddIn _addIn;
         private readonly IHostAdapter _adapter;
         private readonly Dictionary<IntPtr, CustomTaskPane> _panes = new Dictionary<IntPtr, CustomTaskPane>();
         private readonly Dictionary<IntPtr, WorkspaceController> _controllers = new Dictionary<IntPtr, WorkspaceController>();
-        private bool _clamping;
         private bool _disposed;
         private bool _attached;
         private int _startupTicks;
@@ -209,14 +207,30 @@ namespace OMNIX.Excel
             ThisAddIn.EnsureSharedServices();
             var controller = new WorkspaceController(_adapter, ThisAddIn.SharedHistory);
             _controllers[key] = controller;
+            // In-pane Close/dock menu (see PaneChrome): the Office
+            // title-bar dropdown/X cannot be hidden or merged through
+            // any supported API, so OMNIX mirrors the actions in its
+            // own menu and applies them here, via the supported
+            // CustomTaskPane Visible / DockPosition properties only.
+            // The handler looks the pane up by key at click time, so
+            // it is safe before Add finishes and after release.
+            controller.PaneChromeActionRequested +=
+                delegate(PaneChromeAction action) { ApplyPaneChromeAction(key, action); };
 
             TaskPaneHostControl hostControl = null;
+            int initialWidthPx = TaskPaneWidth.DefaultWidthDip;
             try
             {
                 hostControl = new TaskPaneHostControl(controller.View);
-                pane = _addIn.CustomTaskPanes.Add(hostControl, "OMNIX", window);
+                // Blank pane title: Office chrome would repeat a large
+                // "OMNIX" above the pane's own compact header row
+                // (brand + Chat + Templates + menu). One title only.
+                pane = _addIn.CustomTaskPanes.Add(hostControl, "", window);
                 pane.DockPosition = Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionRight;
-                try { pane.Width = DefaultWidth; } catch { }
+                // Saved user width, else the responsive 560 DIP default,
+                // clamped to this host window and scaled for its DPI.
+                initialWidthPx = TaskPaneWidthHost.InitialWidthPx(hostControl, (IntPtr)key);
+                try { pane.Width = initialWidthPx; } catch { }
                 pane.VisibleChanged += OnPaneVisibleChanged;
                 if (hostControl.IsDisposed)
                 {
@@ -255,14 +269,19 @@ namespace OMNIX.Excel
             // can still cancel it, so cleanup there would be wrong.
             // This post-teardown Disposed signal is the release point.
             CustomTaskPane capturedPane = pane;
-            hostControl.SizeChanged += delegate { ClampPaneWidth(capturedPane); };
+            // Clamp live resizes to the host window and remember the
+            // user's chosen width (shared settings, all three hosts).
+            TaskPaneWidthHost.TrackResize(hostControl, (IntPtr)key,
+                delegate { return capturedPane.Width; },
+                delegate(int widthPx) { capturedPane.Width = widthPx; },
+                initialWidthPx);
             hostControl.Disposed += delegate
             {
                 if (!_disposed)
                     ReleaseWindow(key, capturedPane, "task-pane host disposed");
             };
 
-            Logger.Startup("Excel task pane created for window " + key + " (width " + DefaultWidth + ", docked right)");
+            Logger.Startup("Excel task pane created for window " + key + " (width " + initialWidthPx + "px, docked right)");
             return pane;
         }
 
@@ -272,19 +291,42 @@ namespace OMNIX.Excel
             catch { return null; }
         }
 
-        private void ClampPaneWidth(CustomTaskPane pane)
+        // Apply an in-pane Close/dock request through the supported
+        // CustomTaskPane surface only. Close sets Visible=false, the
+        // exact path the Office X button takes (VisibleChanged ->
+        // OnPaneClosing cancels any running request; the ribbon
+        // button reopens the pane). Never throws into Office.
+        private void ApplyPaneChromeAction(IntPtr key, PaneChromeAction action)
         {
-            if (_clamping || pane == null) return;
+            if (_disposed) return;
+            CustomTaskPane pane;
+            if (!_panes.TryGetValue(key, out pane) || pane == null) return;
             try
             {
-                if (pane.Width > MaxWidth)
+                switch (action)
                 {
-                    _clamping = true;
-                    pane.Width = MaxWidth;
+                    case PaneChromeAction.Close:
+                        pane.Visible = false;
+                        break;
+                    case PaneChromeAction.DockRight:
+                        pane.DockPosition = Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionRight;
+                        pane.Visible = true;
+                        break;
+                    case PaneChromeAction.DockLeft:
+                        pane.DockPosition = Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionLeft;
+                        pane.Visible = true;
+                        break;
+                    case PaneChromeAction.Float:
+                        pane.DockPosition = Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionFloating;
+                        pane.Visible = true;
+                        break;
                 }
+                Logger.Startup("Excel pane chrome action applied: " + action);
             }
-            catch { }
-            finally { _clamping = false; }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Excel pane chrome action failed: " + action, ex);
+            }
         }
 
         private void OnPaneVisibleChanged(object sender, EventArgs e)
@@ -292,6 +334,10 @@ namespace OMNIX.Excel
             try
             {
             var pane = sender as CustomTaskPane;
+            if (pane != null)
+                RuntimeDiagnosticJournal.Event("pane_visibility", null,
+                    pane.Visible ? "shown" : "hidden", null, null,
+                    "host=Excel; width=" + pane.Width);
             if (pane != null && !pane.Visible)
             {
                 // Resolve the controller first, call it AFTER the loop:
@@ -359,7 +405,8 @@ namespace OMNIX.Excel
             if (key == IntPtr.Zero) return;
             CustomTaskPane pane = EnsurePane(key);
             if (pane == null) return;
-            // Open Workspace is idempotent; closing uses the pane close button.
+            // Open Workspace is idempotent; closing uses the Office X
+            // or the in-pane menu's Close pane action.
             pane.Visible = true;
             BugMonitorAudit.RecordTiming("pane_open", paneClock.ElapsedMilliseconds, "Excel");
         }

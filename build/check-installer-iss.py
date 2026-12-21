@@ -288,7 +288,7 @@ def check_scenario(label, cli, version, suffix, hash_in_code):
 # name -> (arg_count, {var_arg_index: exact_type})
 SUPPORT = {
     "addbackslash": (1, {}), "comparetext": (2, {}), "copy": (3, {}),
-    "custommessage": (1, {}), "deltree": (4, {}), "deletefile": (1, {}),
+    "custommessage": (1, {}), "deltree": (4, {}), "deletefile": (1, {}), "direxists": (1, {}), "sleep": (1, {}),
     "downloadtemporaryfile": (4, {}),
     "exec": (6, {5: "Integer"}), "execandlogoutput": (7, {5: "Integer"}),
     "expandconstant": (1, {}), "extracttemporaryfile": (1, {}),
@@ -332,8 +332,11 @@ ROPS_SPECIALS = {"high", "low", "sizeof", "succ", "pred", "inc", "dec",
                  "include", "exclude", "chr", "ord", "exit", "result"}
 # ExpandConstant names this script may use (renamed pf32/pf64 aliases
 # are deprecated in Inno 6; commonpf32/commonpf64 are canonical).
+# NOTE: {appdata} is NOT an Inno constant (ISCC: Unknown constant);
+# the roaming profile constant is {userappdata}.
 ALLOWED_CONSTANTS = {"app", "tmp", "sys", "cmd", "localappdata",
-                     "commonpf32", "commonpf64"}
+                     "commonpf32", "commonpf64", "userappdata",
+                     "userprograms", "group", "uninstallexe"}
 KEYWORDS = {"if", "then", "else", "while", "for", "to", "downto", "do",
             "and", "or", "not", "div", "mod", "shr", "shl", "begin",
             "end", "var", "const", "function", "procedure", "exit",
@@ -564,11 +567,16 @@ def check_code(lines, label):
     for name in sorted(declared & (ROPS_SPECIALS | set(SUPPORT))):
         fail("[%s] declaration shadows Inno/ROPS identifier %s -- rename it"
              % (label, name))
-    # ExpandConstant('{...}') names must be canonical Inno constants.
-    for where, text in code:
-        for cm in re.finditer(r"ExpandConstant\(\s*'\{([A-Za-z0-9_]+)\}'", text):
+    # Every {...} constant anywhere in the script (sections such as
+    # [UninstallDelete] included, not only ExpandConstant in [Code])
+    # must be a canonical Inno constant. This is the class that let
+    # {appdata} reach ISCC on CI while local preflight stayed green.
+    for where, text in lines:
+        if text.lstrip().startswith(";"):
+            continue
+        for cm in re.finditer(r"\{([A-Za-z][A-Za-z0-9_]*)\}", text):
             if cm.group(1).lower() not in ALLOWED_CONSTANTS:
-                fail("[%s] %s: ExpandConstant('{%s}') is not an allowed "
+                fail("[%s] %s: {%s} is not an allowed "
                      "canonical Inno constant" % (label, where, cm.group(1)))
     # CustomMessage('Name') must exist in [CustomMessages].
     defined_msgs = set()

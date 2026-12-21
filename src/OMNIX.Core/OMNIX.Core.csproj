@@ -132,6 +132,8 @@
     <Compile Include="AiGateway\Adapters\OpenRouterAdapter.cs" />
     <Compile Include="Tools\WordParagraphWriter.cs" />
     <Compile Include="Agent\ExecutionPlan.cs" />
+    <Compile Include="Agent\PlanStepIdentity.cs" />
+    <Compile Include="Agent\RequestPhaseTracker.cs" />
     <Compile Include="Agent\DocumentCompiler.cs" />
     <Compile Include="Agent\Database\JalaliCalendar.cs" />
     <Compile Include="Agent\Database\AfghanReference.cs" />
@@ -169,6 +171,7 @@
     <Compile Include="AiGateway\Models\Models.cs" />
     <Compile Include="AiGateway\PrivacyGate.cs" />
     <Compile Include="AiGateway\ProviderContracts.cs" />
+    <Compile Include="AiGateway\ModelTestPipeline.cs" />
     <Compile Include="AiGateway\ProviderDiagnostics.cs" />
     <Compile Include="AiGateway\ModelCapabilityEvidence.cs" />
     <Compile Include="AiGateway\ProviderHealth.cs" />
@@ -228,11 +231,15 @@
     <Compile Include="Tools\VisualLoop.cs" />
     <Compile Include="Tools\DuplicateCallBreaker.cs" />
     <Compile Include="Ui\ChatBubble.cs" />
+    <Compile Include="Ui\ExecutionSpeed.cs" />
     <Compile Include="Ui\FlatButton.cs" />
     <Compile Include="Ui\SettingsInput.cs" />
     <Compile Include="Ui\Dialogs\OmnixDialogs.cs" />
     <Compile Include="Ui\Markdown\MarkdownRenderer.cs" />
     <Compile Include="Ui\TaskPaneHostControl.cs" />
+    <Compile Include="Ui\TaskPaneWidth.cs" />
+    <Compile Include="Ui\TaskPaneWidthHost.cs" />
+    <Compile Include="Ui\PaneChrome.cs" />
     <Compile Include="Ui\SystemCardCache.cs" />
     <Compile Include="Ui\RibbonLabels.cs" />
     <Compile Include="Ui\RibbonImage.cs" />

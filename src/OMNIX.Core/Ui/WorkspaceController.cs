@@ -136,6 +136,8 @@ namespace OMNIX.Core.Ui
         // request, for per-change accept/reject under the assistant bubble.
         private readonly List<Tools.JournalEntry> _pendingJournal =
             new List<Tools.JournalEntry>();
+        private string _pendingResultFa;
+        private string _pendingResultEn;
 
         public void NoteToolJournal(Tools.JournalEntry entry)
         {
@@ -164,10 +166,20 @@ namespace OMNIX.Core.Ui
         private void AttachPendingCitations(ChatBubble bubble)
         {
             List<Agent.Database.CellCitation> citations;
+            string resultFa, resultEn;
             lock (_citationGate)
             {
                 citations = new List<Agent.Database.CellCitation>(_pendingCitations);
                 _pendingCitations.Clear();
+                resultFa = _pendingResultFa; resultEn = _pendingResultEn;
+                _pendingResultFa = null; _pendingResultEn = null;
+            }
+            if (bubble != null &&
+                (!string.IsNullOrEmpty(resultFa) || !string.IsNullOrEmpty(resultEn)))
+            {
+                bool persian = Localization.Strings.IsPersian(
+                    SettingsManager.Instance.Settings.UiLanguage);
+                bubble.SetResultSummary(resultFa, resultEn, persian);
             }
             AttachCitations(bubble, citations);
             AttachPendingJournal(bubble);
@@ -217,8 +229,19 @@ namespace OMNIX.Core.Ui
                 },
                 citation =>
                 {
-                    try { CitationNavigator.TryNavigate(_adapter, citation); }
-                    catch { /* navigation is UX only */ }
+                    try
+                    {
+                        bool navigated = CitationNavigator.TryNavigate(
+                            _adapter, citation);
+                        RuntimeDiagnosticJournal.Event("citation_navigate",
+                            null, navigated ? "navigated" : "not_navigated",
+                            null, null, null);
+                    }
+                    catch (Exception ex)
+                    {
+                        RuntimeDiagnosticJournal.ExceptionEvent(
+                            "citation_navigate", null, "failed", null, ex);
+                    }
                 });
         }
 
@@ -232,8 +255,19 @@ namespace OMNIX.Core.Ui
             bubble.SetCitations(citations, persian, citation =>
             {
                 // Chip clicks run on the Office UI thread, as TryNavigate requires.
-                try { CitationNavigator.TryNavigate(_adapter, citation); }
-                catch { /* navigation is UX only */ }
+                try
+                {
+                    bool navigated = CitationNavigator.TryNavigate(
+                        _adapter, citation);
+                    RuntimeDiagnosticJournal.Event("citation_navigate",
+                        null, navigated ? "navigated" : "not_navigated",
+                        null, null, null);
+                }
+                catch (Exception ex)
+                {
+                    RuntimeDiagnosticJournal.ExceptionEvent(
+                        "citation_navigate", null, "failed", null, ex);
+                }
             });
         }
 
@@ -287,6 +321,36 @@ namespace OMNIX.Core.Ui
         private string _pendingHandoffText;
 
         public WorkspaceView View { get; private set; }
+
+        /// <summary>
+        /// Raised when the user picks a pane action (Close / dock) in
+        /// OMNIX's own menu. The host task-pane service subscribes and
+        /// applies it through the supported CustomTaskPane Visible /
+        /// DockPosition properties; Core never touches Office chrome
+        /// directly. See PaneChrome for why the Office title-bar
+        /// dropdown itself cannot be hidden or merged.
+        /// </summary>
+        public event Action<PaneChromeAction> PaneChromeActionRequested;
+
+        /// <summary>
+        /// Forward a pane-menu action to the host. Returns false when
+        /// no host is attached (startup harness) or this controller is
+        /// disposed, so the menu degrades to a no-op instead of
+        /// faulting. A throwing host handler is logged, never
+        /// propagated into the Office UI thread.
+        /// </summary>
+        public bool RequestPaneChromeAction(PaneChromeAction action)
+        {
+            if (_disposed) return false;
+            var handler = PaneChromeActionRequested;
+            if (handler == null) return false;
+            try { handler(action); return true; }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Pane chrome action failed: " + action, ex);
+                return false;
+            }
+        }
         public AiGateway.AiGateway Gateway { get { return _gateway; } }
         public ProviderRegistry GatewayRegistry { get { return _gateway.Registry; } }
 
@@ -308,6 +372,15 @@ namespace OMNIX.Core.Ui
                 if (r == null) return;
                 NoteToolCitations(r.Citations);
                 NoteToolJournal(r.JournalEntry);
+                if (!string.IsNullOrEmpty(r.ResultSummaryFa) ||
+                    !string.IsNullOrEmpty(r.ResultSummaryEn))
+                {
+                    lock (_citationGate)
+                    {
+                        _pendingResultFa = r.ResultSummaryFa;
+                        _pendingResultEn = r.ResultSummaryEn;
+                    }
+                }
             };
             _toolExecutor.OperationProgress = (operation, phase) =>
             {
@@ -315,6 +388,11 @@ namespace OMNIX.Core.Ui
                 string trace = RuntimeDiagnosticJournal.CurrentTraceId;
                 if (trace != "no-trace") _requestTraceId = trace;
                 if (!_disposed && View != null) View.Chat.ShowOperation(operation, phase);
+            };
+            _toolExecutor.ProviderProgress = (providerName, model) =>
+            {
+                if (!_disposed && View != null)
+                    View.Chat.SetExecutionProvider(providerName, model);
             };
             _toolExecutor.ConversationSearch = query =>
             {
@@ -327,21 +405,37 @@ namespace OMNIX.Core.Ui
                     "; showing at most 10 most recent matches, 1200 characters each.\n" +
                     string.Join("\n\n", recent.Select(t => t.Role + ": " + (t.Text.Length > 1200 ? t.Text.Substring(0, 1200) + " [excerpt]" : t.Text)));
             };
-            _toolExecutor.WriteConfirmation = preview =>
+            _toolExecutor.WriteConfirmation = async preview =>
             {
-                // Ask/Plan/Edit mode governs confirmation (supersedes the
-                // legacy ConfirmEveryWrite/routine-auto-apply policy):
-                // Plan previews and asks before every write, Edit applies
-                // directly, Ask never reaches here (executor blocks writes).
+                // Ask/Plan/Edit governs whether confirmation is required;
+                // presentation: safe new-sheet/routine writes confirm
+                // compactly INSIDE the composer, destructive/existing-data
+                // writes keep the explicit modal. Apply resumes the staged
+                // executor immediately — never a silent disappearance.
                 var mode = SettingsManager.Instance.Settings.AgentMode;
                 if (!AgentModePolicy.RequiresConfirmation(mode, preview.ToolName, preview.ArgumentsJson))
                 {
                     RuntimeDiagnosticJournal.Event("write_policy", preview.ToolName,
                         mode == AgentMode.Edit ? "edit_mode_auto_apply" : "ask_mode_blocked",
                         null, null, "mode=" + mode.ToString().ToLowerInvariant());
-                    return Task.FromResult(mode == AgentMode.Edit);
+                    return mode == AgentMode.Edit;
                 }
-                return RunOnUiThread(() => OmnixDialogs.ConfirmWritePreview(preview));
+                var token = _cts != null ? _cts.Token : CancellationToken.None;
+                if (ConfirmationPresentation.UseInlineComposer(preview))
+                {
+                    RuntimeDiagnosticJournal.Event("write_confirmation", preview.ToolName,
+                        "inline_shown", null, null, null);
+                    bool inlineConfirmed = await View.Chat.ConfirmWriteInline(preview, token)
+                        .ConfigureAwait(true);
+                    RuntimeDiagnosticJournal.Event("write_confirmation", preview.ToolName,
+                        inlineConfirmed ? "inline_approved" : "inline_cancelled",
+                        null, null, null);
+                    return inlineConfirmed;
+                }
+                RuntimeDiagnosticJournal.Event("write_confirmation", preview.ToolName,
+                    "modal_shown", null, null, null);
+                return await RunOnUiThread(() => OmnixDialogs.ConfirmWritePreview(preview))
+                    .ConfigureAwait(true);
             };
 
             // This callback now belongs only to THIS workspace's PrivacyGate, so "remember for this
@@ -399,7 +493,7 @@ namespace OMNIX.Core.Ui
                 Localization.Strings.IsPersian(lang) ? "fa-AF" : "en-US");
             if (View.Chat != null)
             {
-                View.Chat.RefreshQuickActions(); // chip labels follow language
+                View.Chat.RefreshQuickActions(); // template labels follow language
                 View.Chat.RefreshLanguage();     // code-set labels (bubble headers, pill)
             }
             if (View.About != null) View.About.RefreshLanguage(); // cached card re-keys by language
@@ -453,6 +547,18 @@ namespace OMNIX.Core.Ui
             {
                 var ctx = _adapter.ReadContext();
                 if (ctx == null) return;
+                // Transient empty identity (ActiveWorkbook null / COM
+                // rejection while a modal/focus change pumps events) is
+                // NOT a document change: treating it as one cancelled
+                // approved builds silently during confirmation.
+                if (_busy && string.IsNullOrWhiteSpace(ctx.DocumentName) &&
+                    string.IsNullOrWhiteSpace(ctx.DocumentPath))
+                {
+                    RuntimeDiagnosticJournal.Event("request_scope", _activeOperation,
+                        "transient_empty_context_ignored", null, null,
+                        "phase=" + _activePhase);
+                    return;
+                }
                 string newKey = StableDocumentKey(ctx);
                 bool docChanged = !string.Equals(newKey, _docKey, StringComparison.OrdinalIgnoreCase);
 
@@ -525,8 +631,12 @@ namespace OMNIX.Core.Ui
             // retained gateway/executor cannot call into a disposed pane.
             _toolExecutor.ResultObserver = null;
             _toolExecutor.OperationProgress = null;
+            _toolExecutor.ProviderProgress = null;
             _toolExecutor.ConversationSearch = null;
             _toolExecutor.WriteConfirmation = null;
+            // Drop the host pane-chrome handler (it captures the host
+            // service and window key) with the rest of the callbacks.
+            PaneChromeActionRequested = null;
             Theming.ThemeManager.Instance.ThemeChanged -= OnThemeChanged;
             Localization.Strings.LanguageChanged -= OnLanguageChanged;
             SettingsManager.Instance.SettingsChanged -= OnSettingsChanged;
@@ -799,7 +909,7 @@ namespace OMNIX.Core.Ui
                 // via disposal/document-switch must not attach (accept/
                 // reject!) to the next request's bubble, possibly in
                 // another document.
-                lock (_citationGate) { _pendingCitations.Clear(); _pendingJournal.Clear(); }
+                lock (_citationGate) { _pendingCitations.Clear(); _pendingJournal.Clear(); _pendingResultFa = null; _pendingResultEn = null; }
                 View.Chat.SetBusy(true);
 
                 userTurn = new ChatTurn
@@ -896,11 +1006,13 @@ namespace OMNIX.Core.Ui
                 if (ReferenceEquals(_cts, requestCts)) _cts = null;
                 try { if (requestCts != null) requestCts.Dispose(); } catch { }
                 _busy = false;
+                try { _toolExecutor.ReportRequestPhase("failed", "request_setup"); } catch { }
                 try { if (!_disposed) View.Chat.SetBusy(false); } catch { }
                 try { View.Chat.ShowError(ErrorPresenter.Format(ex)); } catch { }
                 return;
             }
 
+            string terminalPhase = "failed";
             try
             {
                 var checkpointKey = requestDocKey + "|execution-plan";
@@ -956,7 +1068,9 @@ namespace OMNIX.Core.Ui
                     sb.Append(response.Text);
                 }
 
-                assistantTurn.Text = sb.Length > 0 ? sb.ToString() : Localization.Strings.T("S.Chat.Cancelled");
+                terminalPhase = _toolExecutor.Execution.Required &&
+                    !_toolExecutor.Execution.Complete ? "incomplete" : "complete";
+                assistantTurn.Text = sb.Length > 0 ? sb.ToString() : Localization.Strings.T("S.Chat.EmptyResponse");
                 bubble.ReplaceText(assistantTurn.Text);
                 bool failoverWritesApplied = WritesAppliedThisRequest();
                 AttachPendingCitations(bubble);
@@ -966,9 +1080,24 @@ namespace OMNIX.Core.Ui
             }
             catch (OperationCanceledException)
             {
-                // Pane disposal or document switching invalidates this request completely. Do not
-                // write a late cancellation bubble/history entry into a closed or different doc.
-                if (_disposed || !ValidateCurrentOfficeDocumentScope(requestDocKey, requestScopeVersion)) return;
+                terminalPhase = "cancelled";
+                if (_disposed) return;
+                if (!ValidateCurrentOfficeDocumentScope(requestDocKey, requestScopeVersion))
+                {
+                    // Never silent: Apply/dialog/scope loss must leave a
+                    // precise visible reason in the composer + bug monitor,
+                    // even though history is not written to another document.
+                    RuntimeDiagnosticJournal.Event("request_scope", _activeOperation,
+                        "scope_stopped_visible", null, null, "phase=" + _activePhase);
+                    lock (deltaGate) { acceptDeltas = false; }
+                    streamTimer.Stop(); flushDeltas();
+                    assistantTurn.Text = sb.ToString() + Environment.NewLine +
+                        Localization.Strings.T("S.Chat.Interrupted");
+                    bubble.ReplaceText(assistantTurn.Text);
+                    AttachPendingCitations(bubble);
+                    View.Chat.ShowError(Localization.Strings.T("S.Chat.ScopeStopped"));
+                    return;
+                }
 
                 lock (deltaGate) { acceptDeltas = false; }
                 streamTimer.Stop();
@@ -982,7 +1111,16 @@ namespace OMNIX.Core.Ui
             }
             catch (OmnixException ex)
             {
-                if (_disposed || !ValidateCurrentOfficeDocumentScope(requestDocKey, requestScopeVersion)) return;
+                terminalPhase = ex.Code == ErrorCode.TIMEOUT ? "timeout" : "failed";
+                if (_disposed) return;
+                if (!ValidateCurrentOfficeDocumentScope(requestDocKey, requestScopeVersion))
+                {
+                    RuntimeDiagnosticJournal.ExceptionEvent("request_scope", _activeOperation,
+                        "scope_error_visible", null, ex);
+                    View.Chat.ShowError(Localization.Strings.T("S.Chat.ScopeStopped") +
+                        " " + ErrorPresenter.Format(ex));
+                    return;
+                }
                 lock (deltaGate) { acceptDeltas = false; }
                 streamTimer.Stop();
                 flushDeltas();
@@ -999,7 +1137,15 @@ Localization.Strings.T("S.Chat.Interrupted");
             catch (Exception ex)
             {
                 Logger.Error("ui", "SendMessage failed", ex);
-                if (_disposed || !ValidateCurrentOfficeDocumentScope(requestDocKey, requestScopeVersion)) return;
+                if (_disposed) return;
+                if (!ValidateCurrentOfficeDocumentScope(requestDocKey, requestScopeVersion))
+                {
+                    RuntimeDiagnosticJournal.ExceptionEvent("request_scope", _activeOperation,
+                        "scope_error_visible", null, ex);
+                    View.Chat.ShowError(Localization.Strings.T("S.Chat.ScopeStopped") +
+                        " " + ErrorPresenter.Format(ex));
+                    return;
+                }
                 lock (deltaGate) { acceptDeltas = false; }
                 streamTimer.Stop();
                 flushDeltas();
@@ -1028,6 +1174,10 @@ Localization.Strings.T("S.Chat.Interrupted");
                 _toolExecutor.RequestScopeValidator = null;
                 try { requestCts.Dispose(); } catch { }
 
+                // Terminal phase first (tracker/monitor/history), then
+                // SetBusy(false) erases waiting/provider/elapsed from
+                // the composer for every outcome and host/mode.
+                try { _toolExecutor.ReportRequestPhase(terminalPhase, "request_end"); } catch { }
                 if (!_disposed)
                 {
                     View.Chat.SetBusy(false);

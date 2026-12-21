@@ -133,7 +133,7 @@ Require-Contains '.github/workflows/windows-smoke.yml' 'foreign publisher certif
 Require-NotContains '.github/workflows/windows-smoke.yml' 'SystemCertificates\My\Certificates' 'CurrentUser My is file-based; a registry oracle for My is always absent (e676f89).'
 Require-Contains '.github/workflows/windows-smoke.yml' 'signing certificate present in CurrentUser\My with private key before install' 'Smoke must baseline My survival before install, or post-uninstall absence proves nothing.'
 Require-Contains '.github/workflows/windows-smoke.yml' 'signing certificate was removed from CurrentUser\My by uninstall' 'Smoke must hard-assert My (signing key) survives uninstall.'
-Require-Contains '.github/workflows/windows-smoke.yml' 'DEV_CERT_REMOVAL store=CurrentUser' 'Smoke must require verified-absent removal evidence, not just store state.'
+Require-Contains '.github/workflows/windows-smoke.yml' 'complete-removal data directory remains after uninstall' 'Smoke must hard-assert complete removal of every OMNIX data tree (the DEV_CERT log is deleted with the logs tree).'
 Require-Contains 'build/package.ps1' 'Private signing key file(s) were found' 'Packaging must fail if a PFX/private key appears.'
 Require-Contains 'build/package.ps1' 'payloadPrivateKeys' 'Installer payload must reject PFX files.'
 

@@ -55,7 +55,8 @@ Require $ppt 'StartNewUndoEntry' 'PowerPoint should create an undo boundary when
 Require $ppt 'range.Characters(1, Math.Min(length, remaining))' 'shape text must be bounded before full materialization where possible.'
 
 # Per-window task-pane lifecycle: Office window teardown must release the controller promptly,
-# and the compact width cap must actually be wired to a real WinForms resize event.
+# and the responsive width policy (560 DIP default, host/DPI clamp, remembered
+# user width) must actually be wired into every host.
 $taskPaneServices = @(
     'src/OMNIX.Excel/ExcelTaskPaneService.cs',
     'src/OMNIX.Word/WordTaskPaneService.cs',
@@ -66,10 +67,21 @@ foreach ($service in $taskPaneServices) {
     Require $service 'ReleaseWindow(' 'each host needs an idempotent/stale-safe per-window cleanup path.'
     Require $service 'controller.OnPaneClosing()' 'active streaming/request state should be cancelled before controller disposal.'
     Require $service 'controller.Dispose()' 'per-window controller resources must be disposed on real Office window teardown.'
-    Require $service 'hostControl.SizeChanged += delegate' 'the compact task-pane width cap must be wired to an event that actually exists.'
-    Require $service 'ClampPaneWidth' 'oversized task panes should be clamped without relying on a nonexistent CustomTaskPane WidthChanged event.'
+    Require $service 'TaskPaneWidthHost.InitialWidthPx(hostControl, (IntPtr)key)' 'initial pane width must come from the shared responsive policy (saved width or 560 DIP default, host/DPI clamped).'
+    Require $service 'TaskPaneWidthHost.TrackResize(hostControl, (IntPtr)key,' 'pane resizes must be clamped and remembered without relying on a nonexistent CustomTaskPane WidthChanged event.'
+    Forbid $service 'DefaultWidth = 360' 'the old fixed 360px pane width was too narrow in real Office.'
+    Forbid $service 'MaxWidth = 640' 'the old fixed 640px pane cap prevented a wider pane.'
     Forbid $service 'pane.WidthChanged +=' 'CustomTaskPane exposes no WidthChanged event; this would not compile against the VSTO API.'
 }
+$paneWidth = 'src/OMNIX.Core/Ui/TaskPaneWidth.cs'
+Require $paneWidth 'public const int DefaultWidthDip = 560;' 'default pane width is 560 DIP.'
+Require $paneWidth 'ResolveInitialWidthPx' 'initial width must be host/DPI responsive.'
+Require $paneWidth 'ClampResizeWidthPx' 'live resizes must stay clamped to the host window.'
+$paneWidthHost = 'src/OMNIX.Core/Ui/TaskPaneWidthHost.cs'
+Require $paneWidthHost 'hostControl.SizeChanged += OnSizeChanged' 'the width tracker must be wired to a WinForms resize event that actually exists.'
+Require $paneWidthHost 'GetDpiForWindow' 'pane width must scale with the host window DPI.'
+Require $paneWidthHost 'TaskPaneWidthDip' 'the user-resized width must persist in shared settings.'
+Require $paneWidthHost 'QueueSave()' 'width persistence must use the debounced cross-process settings save.'
 
 # Internal tool protocol must never be exposed as raw JSON in normal streaming UI.
 $gateway = 'src/OMNIX.Core/AiGateway/AiGateway.cs'

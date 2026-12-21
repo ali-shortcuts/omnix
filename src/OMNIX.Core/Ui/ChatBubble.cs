@@ -31,6 +31,7 @@ namespace OMNIX.Core.Ui
         internal const double BodyLineHeight = 17.5; // ~1.35 x body size
 
         private readonly RichTextBox _body;
+        private readonly StackPanel _resultPanel;
         private readonly WrapPanel _citationsPanel;
         private readonly StackPanel _journalPanel;
         private readonly TextBlock _header;
@@ -48,6 +49,8 @@ namespace OMNIX.Core.Ui
         // re-label those rows instead of leaving them in the old language.
         private IList<Agent.Database.CellCitation> _lastCitations;
         private Action<Agent.Database.CellCitation> _lastNavigate;
+        private string _resultSummaryFa;
+        private string _resultSummaryEn;
         private IList<Tools.JournalEntry> _lastJournal;
         private Action<Tools.JournalEntry> _lastAccept;
         private Func<Tools.JournalEntry, bool> _lastReject;
@@ -107,6 +110,9 @@ namespace OMNIX.Core.Ui
                 System.Windows.Automation.AutomationProperties.SetName(
                     _image, Localization.Strings.T("S.Chat.AttachedImage", lang));
             bool persian = Localization.Strings.IsPersian(lang);
+            if (!string.IsNullOrEmpty(_resultSummaryFa) ||
+                !string.IsNullOrEmpty(_resultSummaryEn))
+                SetResultSummary(_resultSummaryFa, _resultSummaryEn, persian);
             if (_lastCitations != null && _lastCitations.Count > 0)
                 SetCitations(_lastCitations, persian, _lastNavigate);
             if (_lastJournal != null && _lastJournal.Count > 0)
@@ -227,6 +233,17 @@ namespace OMNIX.Core.Ui
             _body.IsDocumentEnabled = true;
             stack.Children.Add(_body);
 
+            // Final result card (sheets/formulas/checks) after a live build;
+            // filled by SetResultSummary. Undo rows follow below it.
+            _resultPanel = new StackPanel
+            {
+                Margin = new Thickness(0, 6, 0, 0),
+                Visibility = Visibility.Collapsed
+            };
+            System.Windows.Automation.AutomationProperties.SetAutomationId(
+                _resultPanel, "OMNIX.BuildResultCard");
+            stack.Children.Add(_resultPanel);
+
             // Citation chips (build report locations); filled by SetCitations.
             _citationsPanel = new WrapPanel
             {
@@ -303,6 +320,61 @@ namespace OMNIX.Core.Ui
             };
         }
 
+        /// <summary>Final verification/result card: deterministic
+        /// sheets/formulas/checks summary in the selected UI language.
+        /// Shown after the live build completes, never before it.</summary>
+        public void SetResultSummary(string summaryFa, string summaryEn, bool persian)
+        {
+            if (!Dispatcher.CheckAccess())
+            {
+                PostToUi(() => SetResultSummary(summaryFa, summaryEn, persian));
+                return;
+            }
+            _resultSummaryFa = summaryFa;
+            _resultSummaryEn = summaryEn;
+            _resultPanel.Children.Clear();
+            string summary = persian ? summaryFa : summaryEn;
+            if (string.IsNullOrEmpty(summary))
+            {
+                _resultPanel.Visibility = Visibility.Collapsed;
+                return;
+            }
+            var card = new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(8, 6, 8, 6),
+                BorderThickness = new Thickness(1)
+            };
+            card.SetResourceReference(Border.BackgroundProperty, "B.Surface");
+            card.SetResourceReference(Border.BorderBrushProperty, "B.Success");
+            var stack = new StackPanel();
+            var title = new TextBlock
+            {
+                Text = Localization.Strings.T("S.Dialog.ResultTitle",
+                    persian ? "fa" : "en"),
+                FontSize = 11.5,
+                FontWeight = FontWeights.Bold
+            };
+            title.SetResourceReference(TextBlock.ForegroundProperty, "B.Foreground");
+            stack.Children.Add(title);
+            var body = new TextBlock
+            {
+                Text = Localization.BidiText.ForUi(summary, persian),
+                FontSize = 11.5,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 0)
+            };
+            body.SetResourceReference(TextBlock.ForegroundProperty, "B.Foreground");
+            System.Windows.Automation.AutomationProperties.SetAutomationId(
+                body, "OMNIX.BuildResultSummary");
+            System.Windows.Automation.AutomationProperties.SetLiveSetting(
+                body, System.Windows.Automation.AutomationLiveSetting.Polite);
+            stack.Children.Add(body);
+            card.Child = stack;
+            _resultPanel.Children.Add(card);
+            _resultPanel.Visibility = Visibility.Visible;
+        }
+
         /// <summary>
         /// Small clickable location chips under the bubble (label + exact
         /// sheet/range). Clicking one asks the controller to navigate there.
@@ -354,8 +426,13 @@ namespace OMNIX.Core.Ui
                 System.Windows.Automation.AutomationProperties.SetName(chip, text);
                 chip.Click += (sender, args) =>
                 {
+                    RuntimeDiagnosticJournal.Ui("citation_click");
                     try { if (onNavigate != null) onNavigate(citation); }
-                    catch { /* navigation is UX only */ }
+                    catch (Exception ex)
+                    {
+                        RuntimeDiagnosticJournal.ExceptionEvent(
+                            "citation_navigate", null, "failed", null, ex);
+                    }
                 };
                 _citationsPanel.Children.Add(chip);
             }
@@ -483,12 +560,16 @@ namespace OMNIX.Core.Ui
                 };
                 accept.Click += (sender, args) =>
                 {
+                    RuntimeDiagnosticJournal.Ui("journal_accept",
+                        "tool=" + entry.ToolName);
                     try { if (onAccept != null) onAccept(entry); }
                     catch (Exception ex) { Logger.Error("ui", "Journal accept callback failed", ex); }
                     refresh();
                 };
                 reject.Click += (sender, args) =>
                 {
+                    RuntimeDiagnosticJournal.Ui("journal_reject",
+                        "tool=" + entry.ToolName);
                     try { if (onReject != null) onReject(entry); }
                     catch (Exception ex) { Logger.Error("ui", "Journal reject callback failed", ex); }
                     refresh();
@@ -526,6 +607,8 @@ namespace OMNIX.Core.Ui
 
         private void OnCopyClicked(object sender, RoutedEventArgs e)
         {
+            RuntimeDiagnosticJournal.Ui("copy_message",
+                "chars=" + (_rawText != null ? _rawText.Length : 0));
             // Nothing to copy: do not flash the Copied checkmark for a
             // clipboard write that never happened.
             if (string.IsNullOrEmpty(_rawText)) return;

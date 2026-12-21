@@ -158,7 +158,7 @@ graphics, footer, slide number and notes direction slide-state;
 notes append text-guarded. Group/ungroup, merge/split, section
 rename/delete, transition apply-to-all and animation.set have no
 faithful snapshot and keep Reject honestly disabled. Localization keys
-348 fa+en after the capabilities integration (competitor + UI lanes
+363 fa+en after the capabilities integration (competitor + UI lanes
 added the new UI strings); fa/en behaviour is also in the direction
 capabilities and bilingual previews.
 

@@ -32,7 +32,6 @@ namespace OMNIX.Core.AiGateway
         public string DisplayName;
         public string BaseUrl;
         public string WebsiteUrl;
-        public string DocumentationUrl;
         public string ApiKeyUrl;
         public string DefaultModel;
         /// <summary>Known free model ids, best first. Live catalogs are reordered to surface these first.</summary>
@@ -62,7 +61,6 @@ namespace OMNIX.Core.AiGateway
                 Id = "kilo", DisplayName = "Kilo Gateway",
                 BaseUrl = "https://ai-gateway.kilo.ai/api/v1",
                 WebsiteUrl = "https://kilo.ai/gateway",
-                DocumentationUrl = "https://kilo.ai/docs/gateway",
                 ApiKeyUrl = "https://kilo.ai/gateway",
                 DefaultModel = "kilo-auto/free",
                 FreeModels = new[] { "kilo-auto/free" },
@@ -79,7 +77,6 @@ namespace OMNIX.Core.AiGateway
                 Id = "zai", DisplayName = "Z.ai (GLM)",
                 BaseUrl = "https://api.z.ai/api/paas/v4",
                 WebsiteUrl = "https://z.ai/",
-                DocumentationUrl = "https://docs.z.ai/guides/overview/pricing",
                 ApiKeyUrl = "https://z.ai/manage-apikey/apikey-list",
                 DefaultModel = "glm-4.7-flash",
                 FreeModels = new[] { "glm-4.7-flash", "glm-4.5-flash", "glm-4.6v-flash" },
@@ -95,7 +92,6 @@ namespace OMNIX.Core.AiGateway
                 Id = "cohere", DisplayName = "Cohere",
                 BaseUrl = "https://api.cohere.ai/compatibility/v1",
                 WebsiteUrl = "https://cohere.com/",
-                DocumentationUrl = "https://docs.cohere.com/docs/compatibility-api",
                 ApiKeyUrl = "https://dashboard.cohere.com/api-keys",
                 DefaultModel = "command-a-plus-05-2026",
                 FreeModels = new[] { "command-a-plus-05-2026" },
@@ -110,7 +106,6 @@ namespace OMNIX.Core.AiGateway
                 Id = "qwen", DisplayName = "Qwen (Alibaba)",
                 BaseUrl = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
                 WebsiteUrl = "https://www.alibabacloud.com/product/modelstudio",
-                DocumentationUrl = "https://www.alibabacloud.com/help/en/model-studio/get-api-key",
                 ApiKeyUrl = "https://modelstudio.console.alibabacloud.com/",
                 DefaultModel = "qwen3.8-flash",
                 FreeModels = new[] { "qwen3.8-flash", "qwen-flash", "qwen-plus" },
@@ -126,7 +121,6 @@ namespace OMNIX.Core.AiGateway
                 Id = "sambanova", DisplayName = "SambaNova",
                 BaseUrl = "https://api.sambanova.ai/v1",
                 WebsiteUrl = "https://sambanova.ai/",
-                DocumentationUrl = "https://docs.sambanova.ai/docs/en/get-started/api-keys-urls",
                 ApiKeyUrl = "https://cloud.sambanova.ai/",
                 DefaultModel = "gpt-oss-120b",
                 FreeModels = new[] { "gpt-oss-120b", "gemma-4-31B-it" },
@@ -141,7 +135,6 @@ namespace OMNIX.Core.AiGateway
                 Id = "nvidia", DisplayName = "NVIDIA",
                 BaseUrl = "https://integrate.api.nvidia.com/v1",
                 WebsiteUrl = "https://build.nvidia.com/",
-                DocumentationUrl = "https://docs.api.nvidia.com/nim/reference/llm-apis",
                 ApiKeyUrl = "https://build.nvidia.com/",
                 DefaultModel = "nvidia/nemotron-3.5-lightning-30b-a3b",
                 FreeModels = new string[0],
@@ -157,7 +150,6 @@ namespace OMNIX.Core.AiGateway
                 Id = "siliconflow", DisplayName = "SiliconFlow",
                 BaseUrl = "https://api.siliconflow.com/v1",
                 WebsiteUrl = "https://www.siliconflow.com/",
-                DocumentationUrl = "https://docs.siliconflow.com/en/userguide/quickstart",
                 ApiKeyUrl = "https://cloud.siliconflow.com/",
                 DefaultModel = "deepseek-ai/DeepSeek-V4-Flash",
                 FreeModels = new[] { "deepseek-ai/DeepSeek-V4-Flash", "Qwen/Qwen3.6-35B-A3B" },
