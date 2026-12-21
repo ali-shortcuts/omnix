@@ -48,21 +48,45 @@ namespace OMNIX.Core.Tools
             catch (Exception ex) { Logger.Error("ui", "Provider progress display failed", ex); }
         }
 
-        public void ReportRequestPhase(string phase, string detail = null)
+        private string _lastActivityLabel = "";
+
+        /// <summary>Single live-activity path: every section/tool/
+        /// instruction/database-stage step the user must see as it
+        /// happens goes through here — composer activity box AND a
+        /// bug-monitor "activity" event (label/phase only, never
+        /// arguments, document values or skill content).</summary>
+        public void EmitActivity(string label, string phase)
+        {
+            if (!string.IsNullOrEmpty(label)) _lastActivityLabel = label;
+            // Monitor gets the activity KIND only (first label
+            // segment: tool/skill/stage i/N/thinking); sheet names,
+            // titles and ranges stay in the local pane, matching
+            // the database_stage targetHash privacy rule.
+            string kind = (_lastActivityLabel ?? "").Split(
+                new[] { " · " }, StringSplitOptions.None)[0];
+            RuntimeDiagnosticJournal.Event("activity", null,
+                phase ?? "", null, null, "kind=" + kind);
+            try { OperationProgress?.Invoke(_lastActivityLabel, phase); }
+            catch (Exception ex) { Logger.Error("ui", "Activity display failed", ex); }
+        }
+
+        public void ReportRequestPhase(string phase, string detail = null,
+            string activityLabel = null)
         {
             string diagnostic = PhaseTracker.Transition(phase, detail);
             RuntimeDiagnosticJournal.Event("request_phase", null,
                 PhaseTracker.Phase, null, null, diagnostic);
             // Detail is monitor-only diagnostic text (round=/nativeTools=…);
-            // never show it in the composer activity box.
-            try { OperationProgress?.Invoke("", PhaseTracker.Phase); } catch { }
+            // the activity box gets the explicit safe label, or keeps
+            // the previous tool/stage label when none is given.
+            EmitActivity(activityLabel, PhaseTracker.Phase);
         }
         public void ReportPhaseHeartbeat()
         {
             if (!PhaseTracker.HeartbeatDue()) return;
             RuntimeDiagnosticJournal.Event("request_phase", null, "heartbeat",
                 PhaseTracker.PhaseElapsedMs, null, PhaseTracker.Diagnostic());
-            try { OperationProgress?.Invoke("", PhaseTracker.Phase); } catch { }
+            EmitActivity(null, PhaseTracker.Phase);
         }
 
         private void NotifyOperation(ToolCall call, string phase)
@@ -72,7 +96,7 @@ namespace OMNIX.Core.Tools
             try
             {
                 string target = TargetDetail(call);
-                OperationProgress?.Invoke(
+                EmitActivity(
                     call.Name + CapabilityDetail(call) + (target.Length > 0 ? " · " + target : ""), phase);
             }
             catch (Exception ex) { Logger.Error("ui", "Operation progress display failed", ex); }
@@ -172,6 +196,7 @@ namespace OMNIX.Core.Tools
                     RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,
                         "auto_loaded_pinned", null, null,
                         "skill=" + pinned.Id + "; version=" + pinned.DisplayVersion);
+                    EmitActivity("load_skill · " + pinned.Id, "skill_load");
                     string pinnedPrefix = "OMNIX USER-PINNED SKILL (the user picked this skill in the "
                         + "picker; already loaded for this request; follow it exactly "
                         + "and call load_skill again only if the domain or host changes):\n";
@@ -192,6 +217,7 @@ namespace OMNIX.Core.Tools
                     RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,
                         "auto_loaded_composition", null, null,
                         "skill=composition; version=1");
+                    EmitActivity("load_skill · composition", "skill_load");
                     return AutoLoadedPrefix +
                            CompositionPrimitives.RenderSlice(requestText,
                                persian,
@@ -207,6 +233,8 @@ namespace OMNIX.Core.Tools
                     "auto_loaded", null, null,
                     "skill=" + string.Join("+", ordered.Select(o => o.Id)) +
                     "; version=" + pack.Version);
+                EmitActivity("load_skill · " +
+                    string.Join("+", ordered.Select(o => o.Id)), "skill_load");
                 return AutoLoadedPrefix +
                        SkillGate.RenderOrderedSlices(ordered, requestText,
                            persian,
@@ -1428,7 +1456,10 @@ namespace OMNIX.Core.Tools
             ReportRequestPhase("confirmation_wait",
                 "template=" + (template ?? "custom") +
                 ";stages=" + plan.Stages.Count + ";inline=" +
-                ConfirmationPresentation.UseInlineComposer(preview));
+                ConfirmationPresentation.UseInlineComposer(preview),
+                "build_database · " + (template ?? "custom") + " · " +
+                plan.Stages.Count + " stages · " +
+                string.Join(", ", plan.Sheets));
             try { confirmed = await WriteConfirmation(preview).ConfigureAwait(true); }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
@@ -1449,8 +1480,8 @@ namespace OMNIX.Core.Tools
             RuntimeDiagnosticJournal.Event("database_apply", ToolNames.BuildDatabase,
                 "confirmed_starting_stages", null, null,
                 "stages=" + plan.Stages.Count);
-            try { OperationProgress?.Invoke(
-                "0/" + plan.Stages.Count + " · " + spec.Title, "apply"); } catch { }
+            EmitActivity(
+                "0/" + plan.Stages.Count + " · " + spec.Title, "apply");
             EnsureRequestScope(ct);
             try
             {
@@ -1467,7 +1498,8 @@ namespace OMNIX.Core.Tools
                     " Nothing was built; fix the cause and retry.");
             }
 
-            ReportRequestPhase("plan_compile", "stages=" + plan.Stages.Count + ";template=" + (template ?? "custom"));
+            ReportRequestPhase("plan_compile", "stages=" + plan.Stages.Count + ";template=" + (template ?? "custom"),
+                "plan · " + plan.Stages.Count + " stages · " + (template ?? "custom"));
             var verifier = adapter as Agent.IPlanVerificationHost;
             // Staged loop lives in the pure StageRunner so COM failure,
             // verification failure and Stop at every stage type are
@@ -1508,19 +1540,19 @@ namespace OMNIX.Core.Tools
                     if (phase == "apply")
                     {
                         _lastBuiltStageCall = currentStageCall;
-                        try { OperationProgress?.Invoke(label, "stage_execution"); } catch { }
+                        EmitActivity(label, "stage_execution");
                         Reveal(adapter, RevealCall(stage, currentStageCall),
                             OfficeExecutionStage.Apply);
                     }
                     else if (phase == "verify")
                     {
-                        try { OperationProgress?.Invoke(label, "stage_verify"); } catch { }
+                        EmitActivity(label, "stage_verify");
                         Reveal(adapter, RevealCall(stage, currentStageCall),
                             OfficeExecutionStage.Verify);
                     }
                     else if (phase == "repair")
                     {
-                        try { OperationProgress?.Invoke(label, "stage_verify"); } catch { }
+                        EmitActivity(label, "stage_verify");
                         Reveal(adapter, RevealCall(stage, currentStageCall),
                             OfficeExecutionStage.Apply);
                     }

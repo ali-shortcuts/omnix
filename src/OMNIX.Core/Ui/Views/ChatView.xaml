@@ -545,7 +545,7 @@
                       <StackPanel>
                         <TextBlock x:Name="ExecutionStillWaiting" Visibility="Collapsed" FontSize="10.5" TextWrapping="Wrap" Foreground="{DynamicResource B.ForegroundDim}" Margin="0,2,0,0" AutomationProperties.AutomationId="OMNIX.ExecutionStillWaiting" AutomationProperties.LiveSetting="Polite" />
                         <TextBox x:Name="ExecutionHistory" IsReadOnly="True" TextWrapping="Wrap"
-                                 MaxHeight="40" VerticalScrollBarVisibility="Auto" FontSize="10.5"
+                                 MaxHeight="64" VerticalScrollBarVisibility="Auto" FontSize="10.5"
                                  Background="Transparent" Foreground="{DynamicResource B.Foreground}"
                                  BorderThickness="0" AutomationProperties.AutomationId="OMNIX.ExecutionHistory" AutomationProperties.Name="{DynamicResource S.A11y.ExecutionHistory}" />
                       </StackPanel>

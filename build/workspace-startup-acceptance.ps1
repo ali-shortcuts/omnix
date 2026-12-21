@@ -244,7 +244,30 @@ class WorkspaceStartupRegression {
                   "Removed Settings buttons must not exist");
             Check(settings.FindName("LoadModelsButton")!=null && settings.FindName("GetApiKeyButton")!=null,
                   "Detect models / Get API Key controls missing");
-            Check(view.Chat.FindName("ActivityBorder")==null,"Chat live-activity panel must not exist; execution belongs in Office");
+            // Live activity (Ali): sections/tools/instructions/database
+            // stages must show in the composer activity box as they
+            // happen, open by default while busy.
+            view.ShowChatTab();
+            var liveChat=view.Chat;
+            liveChat.SetBusy(true);
+            liveChat.ShowOperation("load_skill · excel-database","skill_load");
+            liveChat.ShowOperation("3/12 · Headers · Sales!A1:F1 · tool=create_data_table · ribbon=Home · action=apply","stage_execution");
+            // Heartbeat/phase-only report must not wipe the stage label.
+            liveChat.ShowOperation("","stage_execution");
+            view.UpdateLayout();
+            Check(((FrameworkElement)liveChat.FindName("ComposerStatusRow")).Visibility==Visibility.Visible,"Live activity status row not visible while busy");
+            Check(((FrameworkElement)liveChat.FindName("ExecutionDetails")).Visibility==Visibility.Visible,"Live activity details not open while busy");
+            var liveText=(TextBlock)liveChat.FindName("ExecutionText");
+            Check(liveText.Text.Contains("3/12"),"Live activity lost database stage label: "+liveText.Text);
+            var liveHistory=(TextBox)liveChat.FindName("ExecutionHistory");
+            Check(liveHistory.Text.Contains("load_skill") && liveHistory.Text.Contains("3/12"),"Live activity history missing skill/stage lines: "+liveHistory.Text);
+            liveChat.SetBusy(false);
+            Check(((FrameworkElement)liveChat.FindName("ComposerStatusRow")).Visibility==Visibility.Collapsed,"Live activity row survived request end");
+            // All chats item lives in the resource ContextMenu: it must
+            // resolve by name (no generated code-behind field exists).
+            bool allChatsFound=false;
+            foreach(var mi in liveChat.ActionsMenu.Items.OfType<MenuItem>()) if(mi.Name=="AllChatsMenuItem") allChatsFound=true;
+            Check(allChatsFound,"All chats menu item missing from actions menu");
             view.UpdateLayout(); Snapshot(view,"settings-"+mode);
         }
     }

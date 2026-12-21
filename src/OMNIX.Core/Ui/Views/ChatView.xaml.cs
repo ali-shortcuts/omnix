@@ -42,6 +42,7 @@ namespace OMNIX.Core.Ui
         private bool _reloading;
         private bool _busy;
         private string _lastOperationPhase;
+        private bool _activityUserCollapsed;
         private readonly Queue<string> _operationHistory = new Queue<string>();
 
         // Rendered-window model: _allTurns is the full history; _bubbles/_parts are
@@ -1135,7 +1136,9 @@ namespace OMNIX.Core.Ui
         private void OnExecutionToggle(object sender, RoutedEventArgs e)
         {
             RuntimeDiagnosticJournal.Ui("on_execution_toggle");
-            ApplyExecutionDetails(ExecutionDetails.Visibility != Visibility.Visible);
+            bool expand = ExecutionDetails.Visibility != Visibility.Visible;
+            _activityUserCollapsed = !expand;
+            ApplyExecutionDetails(expand);
             if (_pinned) QueueScrollToBottom();
         }
 
@@ -1162,6 +1165,7 @@ namespace OMNIX.Core.Ui
                 _executionProviderLabel = "";
                 _operationHistory.Clear();
                 ExecutionHistory.Clear();
+                _activityUserCollapsed = false;
                 // Live activity box open by default while busy
                 // (DeepSeek-style): thinking/current step/tool/target.
                 ApplyExecutionDetails(true);
@@ -1403,7 +1407,17 @@ namespace OMNIX.Core.Ui
             }
             if (!_busy || generation != _executionGeneration) return;
             _lastOperationPhase = phase;
-            _executionOperation = operation ?? "";
+            // Heartbeat/phase-only reports carry no operation text:
+            // keep the last tool/stage/skill label instead of wiping
+            // the activity box back to a generic line (Ali: live
+            // activity not shown at all).
+            if (!string.IsNullOrEmpty(operation))
+                _executionOperation = operation;
+            // Live activity stays open while busy unless the user
+            // collapsed it themselves this request.
+            if (!_activityUserCollapsed &&
+                ExecutionDetails.Visibility != Visibility.Visible)
+                ApplyExecutionDetails(true);
             bool terminal = IsTerminalExecutionPhase(phase);
             if (terminal)
             {
@@ -1715,13 +1729,20 @@ namespace OMNIX.Core.Ui
 
         private void OnAllChatsOpened(object sender, RoutedEventArgs e)
         {
-            AllChatsMenuItem.Items.Clear();
+            // AllChatsMenuItem lives in the resource ContextMenu, so
+            // markup compilation generates NO code-behind field for
+            // it (same rule FindActionsItem documents); referencing
+            // it as a field is a Windows-only CS0103 that broke the
+            // whole Build+package/installer CI. Resolve by name.
+            var allChats = FindActionsItem("AllChatsMenuItem");
+            if (allChats == null) return;
+            allChats.Items.Clear();
             var sessions = _controller != null
                 ? _controller.ChatSessions()
                 : new System.Collections.Generic.List<Storage.ChatSession>();
             if (sessions.Count == 0)
             {
-                AllChatsMenuItem.Items.Add(new MenuItem
+                allChats.Items.Add(new MenuItem
                 {
                     Header = Localization.Strings.T("S.Chat.NoChats", UiLanguage),
                     IsEnabled = false
@@ -1745,9 +1766,9 @@ namespace OMNIX.Core.Ui
                     RuntimeDiagnosticJournal.Ui("on_open_chat");
                     if (_controller != null) _controller.OpenChat((string)((MenuItem)s2).Tag);
                 };
-                AllChatsMenuItem.Items.Add(item);
+                allChats.Items.Add(item);
             }
-            AllChatsMenuItem.Items.Add(new Separator());
+            allChats.Items.Add(new Separator());
             var deleteMenu = new MenuItem
             {
                 Header = Localization.Strings.T("S.Chat.DeleteChat", UiLanguage)
@@ -1764,7 +1785,7 @@ namespace OMNIX.Core.Ui
                 };
                 deleteMenu.Items.Add(del);
             }
-            AllChatsMenuItem.Items.Add(deleteMenu);
+            allChats.Items.Add(deleteMenu);
             var clearAll = new MenuItem
             {
                 Header = Localization.Strings.T("S.Chat.ClearAllChats", UiLanguage)
@@ -1777,7 +1798,7 @@ namespace OMNIX.Core.Ui
                         "S.Chat.ClearAllChats", "S.Chat.ClearAllChats")) return;
                 _controller.ClearAllChats();
             };
-            AllChatsMenuItem.Items.Add(clearAll);
+            allChats.Items.Add(clearAll);
         }
 
         private void OnNewChat(object sender, RoutedEventArgs e)

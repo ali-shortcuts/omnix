@@ -113,7 +113,7 @@ internal static class ComposerStatusTests
         // thinking/to-do/activity + Stop, composer never rises.
         check(code.Contains("InputBox.Visibility = busy") &&
               code.Contains("ComposerToolbarLeft.Visibility = busy") &&
-              xaml.Contains("MaxHeight=\"40\"") &&
+              xaml.Contains("MaxHeight=\"64\"") &&
               code.Contains("Math.Min(190, ActualHeight * 0.30)") &&
               code.Contains("ApplyExecutionDetails(false);\n                InlineConfirmBorder.Visibility"),
             "composer-status: busy bottom only activity summary + Stop, compact");
@@ -548,5 +548,57 @@ internal static class ComposerStatusTests
         check(seamFailed.Completed == 2 &&
               seamFailed.Failure.Contains("verify COM"),
             "composer-status e2e: verify seam failure keeps partial state");
+
+        // --- Windows markup-compile root cause (PR #217 CI): menu
+        // items inside the resource ContextMenu have NO generated
+        // code-behind field; AllChatsMenuItem must resolve by name
+        // via FindActionsItem, never as a field (CS0103 on Windows,
+        // invisible to the Linux subset build). ---
+        check(code.Contains("FindActionsItem(\"AllChatsMenuItem\")") &&
+              !code.Contains("AllChatsMenuItem.Items"),
+            "windows-compile: AllChatsMenuItem resolved by name, not field");
+        // Every x:Name inside UserControl.Resources is field-less:
+        // none may be referenced as a bare identifier in code-behind.
+        string resources = Between(xaml, "<UserControl.Resources>",
+            "</UserControl.Resources>");
+        foreach (System.Text.RegularExpressions.Match m in
+            System.Text.RegularExpressions.Regex.Matches(resources,
+                "x:Name=\"(\\w+)\""))
+        {
+            string name = m.Groups[1].Value;
+            if (name == "bd" || name == "focusRing" || name == "check" ||
+                name == "arrow" || name == "PART_Popup" ||
+                name == "SubmenuBorder") continue;
+            check(!System.Text.RegularExpressions.Regex.IsMatch(code,
+                    "(?<![\\w\".])" + name + "\\s*\\."),
+                "windows-compile: resource name " + name +
+                " not used as code-behind field");
+        }
+
+        // --- Live activity (Ali: not shown at all): one EmitActivity
+        // path feeds composer box + bug-monitor event; heartbeat and
+        // phase-only reports keep the last tool/stage label; gateway
+        // phases carry explicit safe labels. ---
+        check(executor.Contains("public void EmitActivity") &&
+              executor.Contains("RuntimeDiagnosticJournal.Event(\"activity\"") &&
+              executor.Contains("EmitActivity(label, \"stage_execution\")") &&
+              executor.Contains("EmitActivity(label, \"stage_verify\")"),
+            "live-activity: single EmitActivity path with monitor event");
+        check(!executor.Contains("OperationProgress?.Invoke(\"\""),
+            "live-activity: no empty-label progress wipe");
+        check(code.Contains("if (!string.IsNullOrEmpty(operation))") &&
+              code.Contains("_activityUserCollapsed"),
+            "live-activity: heartbeat keeps label, box stays open");
+        check(gateway.Contains("\"thinking · round \"") &&
+              gateway.Contains("\"tool · \"") &&
+              gateway.Contains("\"load_skill · \"") &&
+              executor.Contains("\"load_skill · \" + pinned.Id") &&
+              executor.Contains("plan.Stages.Count + \" stages"),
+            "live-activity: skill/thinking/tool/stage labels present");
+        string harness = Read(root,
+            "build/workspace-startup-acceptance.ps1");
+        check(harness.Contains("Live activity details not open") &&
+              !harness.Contains("live-activity panel must not exist"),
+            "live-activity: Windows harness asserts visible activity");
     }
 }

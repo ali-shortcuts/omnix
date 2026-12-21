@@ -145,7 +145,8 @@ namespace OMNIX.Core.AiGateway
                 request.UserTurn != null && request.UserTurn.Text != null ? request.UserTurn.Text.Length : 0,
                 request.History != null ? request.History.Count : 0,
                 request.HasImages);
-            toolExecutor?.ReportRequestPhase("context_read", "host=" + (hostAdapter != null ? hostAdapter.HostDisplayName : "none"));
+            toolExecutor?.ReportRequestPhase("context_read", "host=" + (hostAdapter != null ? hostAdapter.HostDisplayName : "none"),
+                "context · " + (hostAdapter != null ? hostAdapter.HostDisplayName : "none"));
             bool resumed = toolExecutor != null && toolExecutor.Execution.Required &&
                 toolExecutor.Execution.TryResume(request.UserTurn != null ? request.UserTurn.Text : "", hostAdapter.Host, hostAdapter as Agent.IPlanVerificationHost, false);
             if (resumed)
@@ -194,7 +195,8 @@ namespace OMNIX.Core.AiGateway
                 string skillRequestText = resumed
                     ? toolExecutor.Execution.OriginalRequest
                     : (request.UserTurn != null ? request.UserTurn.Text : "");
-                toolExecutor.ReportRequestPhase("skill_load", "pinned=" + (!string.IsNullOrWhiteSpace(effectivePinnedSkillId)));
+                toolExecutor.ReportRequestPhase("skill_load", "pinned=" + (!string.IsNullOrWhiteSpace(effectivePinnedSkillId)),
+                    "load_skill · " + (string.IsNullOrWhiteSpace(effectivePinnedSkillId) ? "auto" : effectivePinnedSkillId));
                 autoLoadedSkillSection = toolExecutor.AutoLoadSkillForRequest(
                     hostAdapter.Host.ToString(), skillRequestText,
                     ContainsPersian(skillRequestText), effectivePinnedSkillId);
@@ -436,11 +438,13 @@ namespace OMNIX.Core.AiGateway
                     }
                 }
 
-                toolExecutor?.ReportRequestPhase("provider_resolved", "round=" + (round + 1) + ";nativeTools=" + req.UseNativeTools);
+                toolExecutor?.ReportRequestPhase("provider_resolved", "round=" + (round + 1) + ";nativeTools=" + req.UseNativeTools,
+                    "provider · round " + (round + 1));
                 ChatResponse response;
                 var visibleDelta = new ToolProtocolDeltaFilter(onDelta);
                 var sw = Stopwatch.StartNew();
-                toolExecutor?.ReportRequestPhase("provider_request_sent", "round=" + (round + 1));
+                toolExecutor?.ReportRequestPhase("provider_request_sent", "round=" + (round + 1),
+                    "waiting for model · round " + (round + 1));
                 RuntimeDiagnosticJournal.Event("provider_call_start", null, "start", null, null,
                     "round=" + (round + 1) + "; historyTurns=" + history.Count +
                     "; currentChars=" + (current != null && current.Text != null ? current.Text.Length : 0));
@@ -462,7 +466,8 @@ namespace OMNIX.Core.AiGateway
                                     Interlocked.Exchange(ref lastDeltaTicks,
                                         DateTime.UtcNow.Ticks);
                                     if (Interlocked.Exchange(ref sawDelta, 1) == 0)
-                                        toolExecutor?.ReportRequestPhase("first_token", "round=" + (round + 1));
+                                        toolExecutor?.ReportRequestPhase("first_token", "round=" + (round + 1),
+                                            "thinking · round " + (round + 1));
                                     else toolExecutor?.ReportPhaseHeartbeat();
                                     if (Volatile.Read(ref deltasOpen) == 1 && !roundToken.IsCancellationRequested)
                                         visibleDelta.OnDelta(part);
@@ -629,7 +634,8 @@ namespace OMNIX.Core.AiGateway
                 {
                     visibleDelta.Complete(true, response.Text);
                     responseKind = "native_tool_call";
-                    toolExecutor?.ReportRequestPhase("tool_call_received", "count=" + response.ToolCalls.Count + ";tool=" + (response.ToolCalls.Count > 0 ? response.ToolCalls[0].Name : "none"));
+                    toolExecutor?.ReportRequestPhase("tool_call_received", "count=" + response.ToolCalls.Count + ";tool=" + (response.ToolCalls.Count > 0 ? response.ToolCalls[0].Name : "none"),
+                        "tool · " + string.Join(", ", response.ToolCalls.Select(c => c.Name)));
                     Logger.Gateway("Provider response_kind=native_tool_call; count=" + response.ToolCalls.Count);
                     RuntimeDiagnosticJournal.Event("provider_response", null, "native_tool_call", null, null,
                         "count=" + response.ToolCalls.Count);
@@ -827,7 +833,8 @@ namespace OMNIX.Core.AiGateway
                         {
                             toolExecutor?.ReportRequestPhase(
                                 "skill_loaded_waiting_build",
-                                "model_returned_text_without_build");
+                                "model_returned_text_without_build",
+                                "skill loaded · building database");
                             var rescuedAfterSkill =
                                 await TryDeterministicTemplateBuildAsync(
                                     request, hostAdapter, toolExecutor,
@@ -1100,7 +1107,8 @@ namespace OMNIX.Core.AiGateway
                     toolExecutor?.ReportRequestPhase(
                         "skill_loaded_waiting_build",
                         "loadSkillCalls=" + skillLoadCalls +
-                        ";waitingFor=build_database");
+                        ";waitingFor=build_database",
+                        "load_skill ✓ · next build_database");
                     RuntimeDiagnosticJournal.Event("skill_gate",
                         ToolNames.LoadSkill, "loaded_waiting_build",
                         null, null, "loadSkillCalls=" + skillLoadCalls);
@@ -1272,7 +1280,8 @@ namespace OMNIX.Core.AiGateway
                     "template=" + template + ";source=" + templateSource +
                     ";reason=" + reason);
                 toolExecutor.ReportRequestPhase("deterministic_rescue",
-                    "template=" + template + ";source=" + templateSource);
+                    "template=" + template + ";source=" + templateSource,
+                    "build_database · " + template);
                 bool persianRequest = ContainsPersian(text) ||
                     (request != null && request.History != null &&
                      request.History.Any(t => t != null &&
