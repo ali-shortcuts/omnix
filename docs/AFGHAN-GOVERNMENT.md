@@ -10,7 +10,9 @@ they are configurable fields the office fills per حکم/منظوری.
 Government digits (see `docs/COMPOSITIONAL-SKILL.md`):
 `gov_employee`, `gov_payroll`, `leave`, `correspondence`,
 `archive_file`, `budget_allotment`, `procurement`,
-`warehouse_issue`, `travel_expense` — composable into any office
+`warehouse_issue`, `travel_expense`, `cash_book` (دفتر نقدی),
+`asset_register` (ثبت دارایی‌های ثابت), `petition` (عریضه‌ها) —
+composable into any office
 system, plus a template family:
 
 | Template | Dari | Composes |
@@ -57,6 +59,14 @@ Aliases: شعبه، ریاست، وزارت، بست، قدم، معاش دول�
 - **سفر**: مقرره کرایه، سفریه و جیب خرچ; کرایه ترانسپورت + اقامت +
   سفریه/خوراکه + سایر = مجموع; پیشکی − مجموع = مانده/قابل بازگشت;
   منظوری. Daily rates **not** encoded (dated/unverified).
+- **عریضه‌ها**: نمبر/تاریخ/اسم عارض/ولد/شماره تماس/موضوع/شعبه
+  ارجاع/اجراات (ثبت شد → ارجاع → تحت اجرا → اجرا شد/رد)/ثبت‌کننده.
+- **دفتر نقدی**: تاریخ/صندوق/نمبر رسید/شرح/دریافت/پرداخت/مانده
+  نقدی cumulative formula per صندوق; one دفتر per currency
+  (افغانی and دالر never share a مانده).
+- **ثبت دارایی‌های ثابت**: نام دارایی/نمبر سریال/نوع/شعبه/تحویل‌گیرنده
+  (lookup to gov_employee)/تاریخ تحویل/قیمت خرید/حالت
+  (فعال/در ترمیم/از کار افتاده/حذف‌شده, soft-delete).
 - **گزارش‌دهی ولایتی**: ماهوار/ربعوار/شش‌ماهه/سالانه cycle
   (جمع‌آوری → توحید → ارسال مرکز → فیدبک) — composable from
   correspondence + approval + summary; no dedicated template yet.

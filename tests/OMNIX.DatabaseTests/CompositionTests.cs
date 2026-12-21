@@ -61,10 +61,10 @@ internal static class CompositionTests
             Compose = new[] { "customer", "employee", "course", "payment", "attendance" },
             SliceMustContain = new[] { "course", "payment" } },
         new Novel { Name = "farm", Request = "دیتابیس زراعت فروش محصول و انبار و مصارف",
-            Compose = new[] { "customer", "supplier", "product", "inventory", "sale", "expense" },
+            Compose = new[] { "customer", "supplier", "product", "inventory", "sale", "payment", "expense" },
             SliceMustContain = new[] { "inventory", "sale", "expense" } },
         new Novel { Name = "livestock", Request = "دیتابیس مالداری خرید و فروش مواشی و موجودی",
-            Compose = new[] { "customer", "supplier", "product", "inventory", "sale", "purchase", "expense" },
+            Compose = new[] { "customer", "supplier", "product", "inventory", "sale", "purchase", "payment" },
             SliceMustContain = new[] { "inventory", "sale", "purchase" } },
         new Novel { Name = "library", Request = "دیتابیس کتابخانه امانت کتاب",
             Compose = new[] { "customer", "document", "payment" },
@@ -87,7 +87,7 @@ internal static class CompositionTests
 
     private static void CatalogueTests()
     {
-        Eq(31, CompositionPrimitives.All.Length, "compose: 31 primitives (digits)");
+        Eq(34, CompositionPrimitives.All.Length, "compose: 34 primitives (digits)");
         foreach (var p in CompositionPrimitives.All)
         {
             Check(!string.IsNullOrWhiteSpace(p.TitleFa) &&
@@ -231,8 +231,9 @@ internal static class CompositionTests
         spec = DatabaseSpecParser.Parse(
             "{\"title\":\"کتابخانه\",\"language\":\"fa\",\"compose\":[\"customer\",\"document\",\"summary_metrics\"]}",
             out errors);
-        Check(spec != null && spec.Entities.Count == 2,
-            "compose-weak: summary digit adds no sheet",
+        Check(spec != null && spec.Entities.Count == 3 &&
+              spec.Entities.Any(e => e.Primitive == "payment"),
+            "compose-weak: summary digit adds no sheet (payment companion does)",
             string.Join("; ", errors));
 
         // Model extends a digit with an extra field + overrides a label.

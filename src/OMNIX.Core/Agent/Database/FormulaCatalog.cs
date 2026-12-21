@@ -21,8 +21,13 @@ namespace OMNIX.Core.Agent.Database
         /// Excel displays them localized. Never write FormulaLocal.</summary>
         public const int MinOfficeMajor = OfficeCompatibility.MinimumSupportedMajor;
 
+        // Name/space bounded: unbounded, a long uppercase token with no
+        // '(' retries at every offset and rescans to the token end each
+        // time (quadratic). Real Excel names (incl. _xlfn. prefixes)
+        // are far under 64 chars; an over-long name still fails closed
+        // as unknown in IsCompatibleWith.
         private static readonly Regex FunctionName =
-            new Regex(@"([A-Z][A-Z0-9\.]*)\s*\(", RegexOptions.Compiled);
+            new Regex(@"([A-Z][A-Z0-9\.]{0,63})\s{0,4}\(", RegexOptions.Compiled);
 
         /// <summary>Function names used by a formula, upper-case, distinct.</summary>
         public static List<string> FunctionsUsed(string formula)
@@ -60,13 +65,31 @@ namespace OMNIX.Core.Agent.Database
         /// </summary>
         public static string GuardedArithmetic(string body, IList<string> inputCells)
         {
-            // Division gets an IFERROR guard so a zero denominator shows blank,
-            // never #DIV/0! in a finished database.
-            string safeBody = body != null && body.Contains("/")
+            // Division and multiplication get an IFERROR guard so a zero
+            // denominator shows blank (never #DIV/0!) and an overflowing
+            // product (chained qty*price*… past Excel's ~1e308) shows
+            // blank instead of #NUM! in a finished database. Plain
+            // addition/subtraction of bounded inputs cannot overflow.
+            string safeBody = body != null &&
+                              (body.Contains("/") || body.Contains("*"))
                 ? "IFERROR(" + body + ",\"\")" : body;
             if (inputCells == null || inputCells.Count == 0) return "=" + safeBody;
             return "=IF(COUNT(" + string.Join(",", inputCells) + ")<" + inputCells.Count +
                    ",\"\"," + safeBody + ")";
+        }
+
+        /// <summary>
+        /// A cell's text as an exact MATCH/SUMIFS criteria. Excel treats
+        /// * and ? in a text criteria as wildcards even when the criteria
+        /// comes from a cell, so a جنس named e.g. "روغن 10*40" would pull
+        /// the first "روغن 10…40" row and aggregate other items' stock.
+        /// Escaping ~ * ? (in that order) makes the match literal, which
+        /// is what the code-side expected-value evaluator assumes.
+        /// </summary>
+        public static string ExactTextCriteria(string cell)
+        {
+            return "SUBSTITUTE(SUBSTITUTE(SUBSTITUTE(" + cell +
+                   ",\"~\",\"~~\"),\"*\",\"~*\"),\"?\",\"~?\")";
         }
 
         /// <summary>Lookup pull: value from another sheet where match column equals this row's key.</summary>
@@ -75,7 +98,8 @@ namespace OMNIX.Core.Agent.Database
         {
             string sheet = DatabaseCompiler.SheetRef(targetSheet);
             return "=IF(" + keyCell + "=\"\",\"\",IFERROR(INDEX(" + sheet + "!$" + valueColumn + "$" +
-                   dataStartRow + ":$" + valueColumn + "$" + dataEndRow + ",MATCH(" + keyCell + "," +
+                   dataStartRow + ":$" + valueColumn + "$" + dataEndRow + ",MATCH(" +
+                   ExactTextCriteria(keyCell) + "," +
                    sheet + "!$" + matchColumn + "$" + dataStartRow + ":$" + matchColumn + "$" +
                    dataEndRow + ",0)),\"\"))";
         }
@@ -110,6 +134,91 @@ namespace OMNIX.Core.Agent.Database
         {
             return "=SUMIF(" + Range(sheet, criteriaColumn, dataStartRow, dataEndRow) + "," + Quote(criteria) +
                    "," + Range(sheet, sumColumn, dataStartRow, dataEndRow) + ")";
+        }
+
+        /// <summary>
+        /// SUMIFS over criteria (column -> literal, "<>لغو" excludes).
+        /// Derived stock and accounting totals share this: cancelled rows
+        /// and other currencies never enter a sum. Excel 2007+.
+        /// </summary>
+        public static string SumIfs(string sheet, string sumColumn,
+            int dataStartRow, int dataEndRow,
+            IList<KeyValuePair<string, string>> criteria)
+        {
+            return "=SUMIFS(" + Range(sheet, sumColumn, dataStartRow, dataEndRow) +
+                   CriteriaArgs(sheet, dataStartRow, dataEndRow, criteria) + ")";
+        }
+
+        public static string CountIfs(string sheet,
+            int dataStartRow, int dataEndRow,
+            IList<KeyValuePair<string, string>> criteria)
+        {
+            return "=COUNTIFS(" +
+                   CriteriaArgs(sheet, dataStartRow, dataEndRow, criteria).TrimStart(',') + ")";
+        }
+
+        public static string AverageIfs(string sheet, string averageColumn,
+            int dataStartRow, int dataEndRow,
+            IList<KeyValuePair<string, string>> criteria)
+        {
+            string range = Range(sheet, averageColumn, dataStartRow, dataEndRow);
+            // The guard must count numeric cells that meet the criteria,
+            // not rows: COUNTIFS(status,"<>لغو") counts the blank capacity
+            // rows too, so an emptied table passed the guard and
+            // AVERAGEIFS showed #DIV/0! in the finished گزارش. An "="
+            // comparison is literal (no wildcards), unlike criteria text.
+            var guard = new System.Text.StringBuilder("SUMPRODUCT(ISNUMBER(" + range + ")");
+            if (criteria != null)
+                foreach (var pair in criteria)
+                {
+                    string value = pair.Value ?? "";
+                    bool exclude = value.StartsWith("<>");
+                    if (exclude) value = value.Substring(2);
+                    guard.Append("*(").Append(Range(sheet, pair.Key, dataStartRow, dataEndRow))
+                         .Append(exclude ? "<>" : "=")
+                         .Append("\"").Append(value.Replace("\"", "\"\"")).Append("\")");
+                }
+            guard.Append(')');
+            return "=IF(" + guard + "=0,\"\",AVERAGEIFS(" + range +
+                   CriteriaArgs(sheet, dataStartRow, dataEndRow, criteria) + "))";
+        }
+
+        /// <summary>SUMIFS on the same sheet (design-contract totals row):
+        /// same accounting criteria as SumIfs, without a sheet prefix.</summary>
+        public static string SumIfsLocal(string sumColumn,
+            int dataStartRow, int dataEndRow,
+            IList<KeyValuePair<string, string>> criteria)
+        {
+            return "=SUMIFS(" + LocalRange(sumColumn, dataStartRow, dataEndRow) +
+                   CriteriaArgs(null, dataStartRow, dataEndRow, criteria) + ")";
+        }
+
+        public static string LocalRange(string column, int dataStartRow, int dataEndRow)
+        {
+            return "$" + column + "$" + dataStartRow + ":$" + column + "$" + dataEndRow;
+        }
+
+        private static string CriteriaArgs(string sheet, int start, int end,
+            IList<KeyValuePair<string, string>> criteria)
+        {
+            var sb = new System.Text.StringBuilder();
+            if (criteria != null)
+                foreach (var pair in criteria)
+                    sb.Append(',').Append(sheet == null
+                            ? LocalRange(pair.Key, start, end)
+                            : Range(sheet, pair.Key, start, end))
+                      .Append(',').Append(QuoteCriteria(pair.Value));
+            return sb.ToString();
+        }
+
+        private static string QuoteCriteria(string criteria)
+        {
+            criteria = criteria ?? "";
+            string prefix = "";
+            if (criteria.StartsWith("<>")) { prefix = "<>"; criteria = criteria.Substring(2); }
+            string literal = criteria
+                .Replace("~", "~~").Replace("*", "~*").Replace("?", "~?");
+            return "\"" + prefix + literal.Replace("\"", "\"\"") + "\"";
         }
 
         public static string Range(string sheet, string column, int dataStartRow, int dataEndRow)

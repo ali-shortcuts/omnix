@@ -191,7 +191,7 @@ function Open-Workspace($app, [string]$hostName) {
     }
 
     $button = Find-UiElementByExactName $root 'Open Workspace'
-    if ($null -eq $button) { $button = Find-UiElementByNameFragment $root @('Open Workspace') }
+    if ($null -eq $button) { $button = Find-UiElementByNameFragment $root @('Open Workspace', (-join @([char]0x628,[char]0x627,[char]0x632,[char]0x20,[char]0x6a9,[char]0x631,[char]0x62f,[char]0x646,[char]0x20,[char]0x645,[char]0x62d,[char]0x6cc,[char]0x637,[char]0x20,[char]0x6a9,[char]0x627,[char]0x631))) }
     $evidence.OpenWorkspaceButtonFound = ($null -ne $button)
     if ($button) {
         $evidence.OpenWorkspaceInvoked = Activate-UiElement $button

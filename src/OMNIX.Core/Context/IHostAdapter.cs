@@ -85,6 +85,19 @@ namespace OMNIX.Core.Context
         bool TryRevertChange(JournalEntry entry, out string error);
     }
 
+    /// <summary>Optional Word tracked-changes review list for the pane:
+    /// read the bounded revision list, then accept/reject ONE revision
+    /// guarded by its identity key (WordReview.RevisionKey). Deciding is
+    /// destructive (revision history is consumed), so the UI confirms
+    /// first; the adapter must fail rather than decide a shifted index.
+    /// Called on the Office UI thread, like all adapter calls.</summary>
+    public interface IWordReviewHost
+    {
+        WordReviewSnapshot ReadTrackedChanges();
+        bool TryDecideRevision(int index, string expectedKey, bool accept,
+            out string error);
+    }
+
     public interface IHostAdapter
     {
         HostType Host { get; }

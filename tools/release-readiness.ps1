@@ -46,7 +46,7 @@ function Read-JsonFile([string]$path, [string]$label) {
     try {
         return Get-Content -Raw -LiteralPath $path | ConvertFrom-Json
     } catch {
-        throw "$label report is not valid JSON: $path — $($_.Exception.Message)"
+        throw "$label report is not valid JSON: $path -- $($_.Exception.Message)"
     }
 }
 

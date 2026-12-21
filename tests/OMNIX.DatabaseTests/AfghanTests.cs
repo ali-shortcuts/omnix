@@ -107,8 +107,8 @@ internal static class AfghanTests
             "afghan grocery units کیلو/سیر/کارتن");
         _eq("jalali-date", grocery.Entity("goods").Field("expiry").Type,
             "afghan grocery تاریخ انقضا jalali");
-        _eq("sell_price", grocery.Entity("sales").Field("unit_price").AutoFromValueField,
-            "afghan grocery price auto-pulled");
+        _eq("sell_price", grocery.Entity("sales").Field("unit_price").SnapshotFromValueField,
+            "afghan grocery نرخ ثابت هر فروش snapshot");
         _eq(28000.0, Eval(grocery, "purchases", "total", 0), "afghan grocery purchase total");
         _eq("{total}-{paid}", grocery.Entity("purchases").Field("balance").Formula, "afghan grocery supplier balance formula"); // 28000-20000
 

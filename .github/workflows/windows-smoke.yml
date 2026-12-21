@@ -24,9 +24,15 @@
 #     SmartScreen/Defender consumer behaviour, or the interactive VSTO
 #     trust-prompt flow. The stubs are never executed and are not Office.
 #   * Because the hosts are simulated, the installer's own post-install
-#     COM verification is EXPECTED to fail: setup exit code 10 with
-#     post-install-verify exit 21 in install-debug.log. Any other result
-#     fails this workflow so the change is reviewed deliberately.
+#     COM verification is EXPECTED to fail (post-install-verify exit 21).
+#     Setup then reports exactly one coherent outcome: exit 10 /
+#     verified=no when Microsoft VSTO deployment completed, or exit 11 /
+#     verified=yes trustPending=yes when deployment did not complete
+#     (silent VSTOInstaller refusal of the self-signed development
+#     publisher, observed in CI) and the not-connected result is the
+#     pending first-load trust prompt, not a failed install. Any other
+#     combination fails this workflow so the change is reviewed
+#     deliberately.
 #
 # Silent uninstall: installer.iss asks about deleting settings with
 #   SuppressibleMsgBox(..., MB_YESNO, IDNO), so /SUPPRESSMSGBOXES keeps
@@ -67,7 +73,7 @@ concurrency:
 env:
   SOLUTION: OMNIX.sln
   CONFIGURATION: Release
-  SMOKE_VERSION: 0.0.0-smoke
+  SMOKE_VERSION: 0.1-smoke
   # AppId from installer/installer.iss; Inno writes <AppId>_is1 uninstall keys.
   OMNIX_APP_ID: '{D5F28A04-617E-4C29-8F5D-A014E8C6B537}'
 
@@ -192,6 +198,11 @@ jobs:
           if (-not (Test-Path build/nuget.exe)) {
             $ProgressPreference = 'SilentlyContinue'
             Invoke-WebRequest 'https://dist.nuget.org/win-x86-commandline/latest/nuget.exe' -OutFile build/nuget.exe
+            $nugetSig = Get-AuthenticodeSignature build/nuget.exe
+            if ($nugetSig.Status -ne 'Valid' -or $nugetSig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+              Remove-Item build/nuget.exe -Force
+              throw 'Downloaded nuget.exe failed Microsoft signature verification and was deleted.'
+            }
           }
           ./build/nuget.exe restore $env:SOLUTION
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -213,7 +224,7 @@ jobs:
             'OMNIX.PowerPoint.dll','OMNIX.PowerPoint.dll.manifest','OMNIX.PowerPoint.vsto',
             'OMNIX.Core.dll','OMNIX-build-identity.json','OMNIX.cer',
             'post-install-verify.ps1','install-vsto-trust.ps1',
-            'office-registration-maintenance.ps1','install-maintenance-task.ps1'
+            'office-registration-maintenance.ps1','install-maintenance-task.ps1','remove-dev-cert.ps1','OMNIX-Diagnose.bat'
           )
           foreach ($name in $required) {
             $path = Join-Path 'installer\payload' $name
@@ -266,6 +277,9 @@ jobs:
           $vstoSha256 = '${{ steps.vsto.outputs.sha256 }}'
           if ($vstoSha256 -notmatch '^[0-9a-f]{64}$') { throw "VSTO SHA-256 pin is missing or malformed." }
 
+          # ISCC /D values are raw strings (see build.yml): pass them
+          # BARE, never quoted -- quotes would become part of the
+          # value and break [Code] emissions (PR209 line 187).
           $variants = @(
             @{ Name = 'Lite';    Defines = @("/DMyAppVersion=$ver", "/DVstoSha256=$vstoSha256"); Log = 'build\artifact\smoke\inno-compile-lite.log' },
             @{ Name = 'Offline'; Defines = @("/DMyAppVersion=$ver", '/DOfflineBundle');         Log = 'build\artifact\smoke\inno-compile-offline.log' }
@@ -281,6 +295,12 @@ jobs:
             if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) { throw "$($variant.Name) installer output missing: $exePath" }
             $exe = Get-Item -LiteralPath $exePath
             if ($exe.Length -lt 512KB) { throw "$($variant.Name) installer unexpectedly small ($($exe.Length) bytes)." }
+            if ($variant.Name -eq 'Lite' -and $exe.Length -gt 10MB) {
+              throw "SIZE_GUARD: Lite installer is $($exe.Length) bytes, above the 10485760-byte (10 MB) limit (docs/SIZE-AUDIT.md)."
+            }
+            if ($variant.Name -eq 'Offline' -and $exe.Length -gt 48MB) {
+              Write-Host "::warning::Offline installer is $($exe.Length) bytes, above the 50331648-byte warning threshold."
+            }
             $compileText = Get-Content $variant.Log -Raw
             foreach ($requiredFile in @('OMNIX.Excel.dll','OMNIX.Word.dll','OMNIX.PowerPoint.dll','OMNIX.Core.dll')) {
               if ($compileText -notmatch [Regex]::Escape($requiredFile)) { throw "HOLLOW_INSTALLER_GUARD: $($variant.Name) Inno compile log does not contain $requiredFile." }
@@ -303,6 +323,46 @@ jobs:
           } catch {
             Write-Host "Could not remove exclusion (it may never have been added): $_"
           }
+
+      # The VSTO build registers development add-ins
+      # (HKCU\...\Office\<Host>\Addins\OMNIX.<Host>) for all three
+      # hosts. That stale registration must be removed by the product
+      # maintenance repair path (no Office installed) before Phase A,
+      # or Phase A would start from a polluted registry and could not
+      # prove the installer refusal created nothing. The installer
+      # refusal itself must not clean it: refusal preserves any
+      # existing installation untouched.
+      - name: 'Phase A prep: remove stale build registration (maintenance repair, no Office)'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          $script = (Resolve-Path 'installer\payload\office-registration-maintenance.ps1').Path
+          $reportPath = Join-Path $PWD 'build\artifact\smoke\office-registration-maintenance-stale-removal.json'
+          & $ps51 -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $script `
+            -InstallDir (Resolve-Path 'installer\payload').Path -OutputPath $reportPath
+          if ($LASTEXITCODE -ne 0) { throw "Stale build registration removal failed with exit $LASTEXITCODE." }
+          $removal = Get-Content $reportPath -Raw | ConvertFrom-Json
+          if (-not [bool]$removal.OverallPass -or [int]$removal.InstalledHostCount -ne 0) {
+            throw "Stale removal unexpected result: OverallPass=$($removal.OverallPass) InstalledHostCount=$($removal.InstalledHostCount)."
+          }
+          Write-Host "Stale build registration removed: staleRemoved=$($removal.StaleRemovedCount) removed=$($removal.RemovedCount) machineKeys=$($removal.MachineRegistrationCount)."
+          foreach ($hostName in @('Excel','Word','PowerPoint')) {
+            foreach ($root in @(
+              "HKCU:\Software\Microsoft\Office\$hostName\Addins",
+              "HKCU:\Software\Microsoft\Office\16.0\$hostName\Addins",
+              "HKCU:\Software\Microsoft\Office\15.0\$hostName\Addins",
+              "HKCU:\Software\WOW6432Node\Microsoft\Office\$hostName\Addins")) {
+              if (Test-Path -LiteralPath $root) {
+                $remaining = @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue |
+                  ForEach-Object { $_.PSChildName } | Where-Object { $_ -like 'OMNIX*' })
+                if ($remaining.Count -gt 0) { throw "[$hostName] stale OMNIX Addins keys remain under ${root}: $($remaining -join ', ')" }
+              }
+            }
+          }
+          Write-Host 'Stale-removal PASS: no OMNIX Addins key remains for Excel/Word/PowerPoint.'
+          exit 0
 
       # Phase A: real Office-less behaviour. The installer must refuse at
       # PrepareToInstall, before any VSTO download and before touching an
@@ -346,6 +406,21 @@ jobs:
             )) {
               if (Test-Path -LiteralPath $key) { throw "Phase A: unexpected add-in registry key created: $key" }
             }
+            # Any OMNIX-shaped key (canonical, legacy, duplicate
+            # OMNIX.<Host>, WOW6432Node residue): Phase A prep proved
+            # the registry clean, so anything present was created by
+            # the refused installer.
+            foreach ($root in @(
+              "HKCU:\Software\Microsoft\Office\$hostName\Addins",
+              "HKCU:\Software\Microsoft\Office\16.0\$hostName\Addins",
+              "HKCU:\Software\Microsoft\Office\15.0\$hostName\Addins",
+              "HKCU:\Software\WOW6432Node\Microsoft\Office\$hostName\Addins")) {
+              if (Test-Path -LiteralPath $root) {
+                $created = @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue |
+                  ForEach-Object { $_.PSChildName } | Where-Object { $_ -like 'OMNIX*' })
+                if ($created.Count -gt 0) { throw "Phase A: unexpected OMNIX Addins keys created under ${root}: $($created -join ', ')" }
+              }
+            }
           }
           $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\${env:OMNIX_APP_ID}_is1"
           if (Test-Path -LiteralPath $uninstallKey) { throw "Phase A: unexpected uninstall entry created: $uninstallKey" }
@@ -365,6 +440,7 @@ jobs:
       # only this ephemeral test harness does, and cleanup removes it.
       # This phase does not prove the interactive trust-prompt flow.
       - name: 'Phase B prep: pre-trust development publisher certificate (test harness only)'
+        id: pretrust
         # Import-Certificate into CurrentUser\Root raises the interactive
         # Windows certificate-install security dialog, which hangs a
         # non-interactive runner until the job timeout (observed: two
@@ -384,8 +460,11 @@ jobs:
           # CurrentUser Root, which must never be touched here).
           $cuStore = New-Object System.Security.Cryptography.X509Certificates.X509Store('TrustedPublisher', 'CurrentUser')
           try { $cuStore.Open('ReadWrite'); $cuStore.Add($cert) } finally { $cuStore.Close() }
-          $cuPresent = Get-ChildItem 'Cert:\CurrentUser\TrustedPublisher' | Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' }
-          if (-not $cuPresent) { throw 'Development certificate was not imported into CurrentUser\TrustedPublisher.' }
+          # Physical .Default oracle: logical CurrentUser stores inherit
+          # LocalMachine copies, so Cert:\CurrentUser cannot prove which
+          # physical copy exists (PR209 a564b93 root cause).
+          $cuPhysicalKey = 'HKCU:\Software\Microsoft\SystemCertificates\TrustedPublisher\Certificates\${{ steps.cert.outputs.thumbprint }}'
+          if (-not (Test-Path -LiteralPath $cuPhysicalKey)) { throw 'Development certificate was not imported into physical CurrentUser TrustedPublisher .Default.' }
           Write-Host 'Development publisher certificate pre-trusted in CurrentUser\TrustedPublisher by the smoke harness (ephemeral runner only).'
           foreach ($storeName in @('TrustedPublisher','Root')) {
             $store = New-Object System.Security.Cryptography.X509Certificates.X509Store($storeName, 'LocalMachine')
@@ -393,10 +472,44 @@ jobs:
               $store.Open('ReadWrite')
               $store.Add($cert)
             } finally { $store.Close() }
-            $present = Get-ChildItem "Cert:\LocalMachine\$storeName" | Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' }
-            if (-not $present) { throw "Development certificate was not imported into LocalMachine\$storeName." }
+            $lmPhysicalKey = "HKLM:\Software\Microsoft\SystemCertificates\$storeName\Certificates\${{ steps.cert.outputs.thumbprint }}"
+            if (-not (Test-Path -LiteralPath $lmPhysicalKey)) { throw "Development certificate was not imported into LocalMachine\$storeName." }
             Write-Host "Development publisher certificate pre-trusted in LocalMachine\$storeName by the smoke harness (ephemeral runner only)."
           }
+          # Foreign pre-existing publisher certificate: uninstall must
+          # remove ONLY the exact OMNIX development thumbprint, never a
+          # different publisher's certificate that was already trusted.
+          # The clean-removal step asserts this one survives; cleanup
+          # removes it. Public copy only into TrustedPublisher.
+          $foreign = New-SelfSignedCertificate -Type CodeSigningCert `
+            -Subject 'CN=OMNIX Foreign Test Publisher' `
+            -KeyUsage DigitalSignature -KeyExportPolicy NonExportable `
+            -HashAlgorithm SHA256 -KeyLength 2048 `
+            -NotAfter (Get-Date).AddDays(2) `
+            -CertStoreLocation Cert:\CurrentUser\My
+          $foreignPublic = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (
+            ,$foreign.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+          $foreignStore = New-Object System.Security.Cryptography.X509Certificates.X509Store('TrustedPublisher', 'CurrentUser')
+          try { $foreignStore.Open('ReadWrite'); $foreignStore.Add($foreignPublic) } finally { $foreignStore.Close() }
+          $foreignPhysicalKey = 'HKCU:\Software\Microsoft\SystemCertificates\TrustedPublisher\Certificates\' + $foreign.Thumbprint
+          if (-not (Test-Path -LiteralPath $foreignPhysicalKey)) { throw 'Foreign test certificate was not imported into physical CurrentUser TrustedPublisher .Default.' }
+          # Baseline My survival BEFORE install (e676f89): CurrentUser\My
+          # is file-based under %APPDATA%\Microsoft\SystemCertificates
+          # (My\Certificates files), not a registry physical store, so a
+          # HKCU registry oracle for My is always absent and falsely
+          # accuses uninstall of touching My. My has only the .Default
+          # physical store (no LocalMachine inheritance), so the logical
+          # Cert: view is exact here. Without this baseline, a
+          # post-uninstall absence would prove nothing.
+          $devMy = @(Get-ChildItem 'Cert:\CurrentUser\My' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' -and $_.HasPrivateKey })
+          if ($devMy.Count -ne 1) { throw 'Development signing certificate not present in CurrentUser\My with private key before install; My-survival assertion would be meaningless.' }
+          Write-Host 'Development signing certificate present in CurrentUser\My with private key before install (baseline).'
+          $foreignMy = @(Get-ChildItem 'Cert:\CurrentUser\My' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Thumbprint -eq $foreign.Thumbprint -and $_.HasPrivateKey })
+          if ($foreignMy.Count -ne 1) { throw 'Foreign test certificate not present in CurrentUser\My with private key before install.' }
+          "foreignThumbprint=$($foreign.Thumbprint)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
+          Write-Host 'Foreign publisher certificate pre-trusted in CurrentUser\TrustedPublisher; uninstall must preserve it.'
 
       # If the runner image has no VSTO Runtime, the Lite installer would
       # download it in PrepareToInstall and abort for a restart (exit 3010
@@ -505,13 +618,27 @@ jobs:
           $lastStage = if ($stages.Count -gt 0) { $stages[-1] } else { '(no stage marker; setup died before InitializeSetup logging)' }
           Write-Host "Phase B last setup stage: $lastStage"
 
-          # Expected contract with simulated hosts: files, VSTO deployment,
-          # registration and maintenance succeed; post-install COM
-          # verification fails because no real Office COM servers exist.
-          # installer.iss maps that to setup exit code 10.
-          if ($exitCode -ne 10) {
-            Write-Host "::error title=OMNIX Phase B failure::setup exit=$exitCode (expected 10); last stage: $lastStage"
-            throw "Phase B: expected setup exit code 10 (InstallVerificationFailed from simulated-host COM verification), got $exitCode; last stage: $lastStage. If the installer contract changed deliberately, update this workflow and docs/LIVE-TEST-PLAN.md together."
+          # Expected contract with simulated hosts: files, registration
+          # and maintenance succeed; post-install COM verification fails
+          # (exit 21) because no real Office COM servers exist. Exactly
+          # one coherent setup outcome is accepted, keyed on whether the
+          # Microsoft VSTO deployment step completed:
+          #   deploymentOk=yes -> exit 10, verified=no, trustPending=no
+          #     (verification FAILED despite completed deployment/trust)
+          #   deploymentOk=no  -> exit 11, verified=yes, trustPending=yes
+          #     (silent VSTOInstaller refusal of the self-signed dev
+          #     publisher; not-connected is the pending trust prompt)
+          # Any other combination is a contract break.
+          $deploymentOk = $debug -match 'deploymentOk=yes'
+          $expectedExit = if ($deploymentOk) { 10 } else { 11 }
+          if ($exitCode -ne $expectedExit) {
+            Write-Host "::error title=OMNIX Phase B failure::setup exit=$exitCode (expected $expectedExit, deploymentOk=$deploymentOk); last stage: $lastStage"
+            throw "Phase B: expected setup exit code $expectedExit for deploymentOk=$deploymentOk (10=verification failed after completed deployment, 11=trust-pending after refused deployment), got $exitCode; last stage: $lastStage. If the installer contract changed deliberately, update this workflow and docs/LIVE-TEST-PLAN.md together."
+          }
+          $endPattern = if ($deploymentOk) {
+            'OMNIX install end verified=no trustPending=no deploymentOk=yes'
+          } else {
+            'OMNIX install end verified=yes trustPending=yes deploymentOk=no'
           }
           foreach ($pattern in @(
             'Detected supported Office hosts: Excel, Word, PowerPoint',
@@ -520,14 +647,14 @@ jobs:
             'Canonical VSTO registration \[PowerPoint\].*pass=yes',
             'Immediate registration maintenance exit=0',
             'post-install-verify exit=21',
-            'OMNIX install end verified=no'
+            $endPattern
           )) {
             if ($debug -notmatch $pattern) {
               Write-Host "::error title=OMNIX Phase B failure::missing pattern '$pattern'; last stage: $lastStage"
               throw "Phase B: install-debug.log does not contain expected pattern: $pattern (last stage: $lastStage)"
             }
           }
-          Write-Host 'Phase B install PASS (simulated hosts): deployment + registration + maintenance succeeded; COM verification failed exactly as expected without real Office.'
+          Write-Host "Phase B install PASS (simulated hosts): registration + maintenance succeeded; COM verification failed exactly as expected without real Office (deploymentOk=$deploymentOk, setup exit=$exitCode)."
 
       - name: 'Phase B: assert installed files, registry, uninstall entry and task'
         shell: pwsh
@@ -543,7 +670,7 @@ jobs:
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Installed file missing: $($entry.Name)" }
             if ((Get-Item -LiteralPath $path).Length -le 0) { throw "Installed file empty: $($entry.Name)" }
           }
-          foreach ($name in @('unins000.exe','README-first.txt','OMNIX.cer','post-install-verify.ps1','install-vsto-trust.ps1','office-registration-maintenance.ps1','install-maintenance-task.ps1')) {
+          foreach ($name in @('unins000.exe','README-first.txt','OMNIX.cer','dev-cert-thumbprint.txt','post-install-verify.ps1','install-vsto-trust.ps1','office-registration-maintenance.ps1','install-maintenance-task.ps1','remove-dev-cert.ps1','OMNIX-Diagnose.bat')) {
             if (-not (Test-Path -LiteralPath (Join-Path $installDir $name) -PathType Leaf)) { throw "Installed support file missing: $name" }
           }
           if (Test-Path -LiteralPath (Join-Path $installDir 'vstor_redist.exe')) {
@@ -572,7 +699,10 @@ jobs:
             $key = "HKCU:\Software\Microsoft\Office\$hostName\Addins\OMNIX"
             if (-not (Test-Path -LiteralPath $key)) { throw "Canonical add-in registry key missing: $key" }
             $props = Get-ItemProperty -LiteralPath $key
-            $expectedManifest = 'file:///' + ((Join-Path $installDir "OMNIX.$hostName.vsto") -replace '\\','/') + '|vstolocal'
+            # System.Uri form (percent-encoded), exactly what the installer
+            # and maintenance write; naive concatenation mismatches any
+            # install path containing a space, %, # or non-ASCII folder.
+            $expectedManifest = ((New-Object System.Uri -ArgumentList ([IO.Path]::GetFullPath((Join-Path $installDir "OMNIX.$hostName.vsto")))).AbsoluteUri + '|vstolocal')
             if ([string]$props.Manifest -ne $expectedManifest) { throw "[$hostName] Manifest mismatch: '$($props.Manifest)' vs '$expectedManifest'." }
             if ([int]$props.LoadBehavior -ne 3) { throw "[$hostName] LoadBehavior must be 3, got $($props.LoadBehavior)." }
             if ([string]$props.FriendlyName -ne 'OMNIX') { throw "[$hostName] FriendlyName mismatch: '$($props.FriendlyName)'." }
@@ -591,7 +721,7 @@ jobs:
             $children = if (Test-Path -LiteralPath $addinsRoot) { @(Get-ChildItem -LiteralPath $addinsRoot -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName }) } else { @() }
             Write-Host "[$hostName] Addins subkeys present: $($children -join ', ')"
             $extra = @($children | Where-Object { $_ -like 'OMNIX*' -and $_ -ne 'OMNIX' })
-            if ($extra.Count -gt 0) { Write-Host "::warning title=OMNIX duplicate add-in keys::[$hostName] extra OMNIX Addins subkeys from VSTOInstaller deployment: $($extra -join ', ') (real Office would load these alongside canonical OMNIX)" }
+            if ($extra.Count -gt 0) { throw "[$hostName] duplicate OMNIX Addins subkeys remain after install: $($extra -join ', ') (real Office would load OMNIX twice; installer must remove the VSTOInstaller duplicate)" }
           }
           $task = Get-ScheduledTask -TaskName 'OMNIX Office Registration Maintenance' -ErrorAction SilentlyContinue
           if (-not $task) {
@@ -677,6 +807,36 @@ jobs:
             throw 'Silent uninstall hung (see error above). Clean-removal assertions run next.'
           }
           Write-Host "Silent uninstall exit code: $($proc.ExitCode)"
+          # Inno Setup uninstall runs from a temporary clone (unins000.exe
+          # copies itself to %TEMP%\_iu*.tmp and the original exits first);
+          # the clone finishes file/registry removal afterwards. Asserting
+          # clean removal the instant the launcher exits races that clone,
+          # so wait (bounded) until no _iu*.tmp uninstaller process remains.
+          # The clone may surface under the product/setup image name
+          # (OMNIX*) rather than _iu*.tmp/unins000, and a helper may still
+          # run from the install dir; match all three shapes by name/path.
+          $cloneDeadline = (Get-Date).AddSeconds(120)
+          while ((Get-Date) -lt $cloneDeadline) {
+            $clones = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+              $_.ProcessName -like '_iu*.tmp' -or $_.ProcessName -eq 'unins000' -or
+              $_.ProcessName -like 'OMNIX*' -or
+              ($_.Path -and $_.Path.StartsWith($installDir, [StringComparison]::OrdinalIgnoreCase))
+            })
+            $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\${env:OMNIX_APP_ID}_is1"
+            if ($clones.Count -eq 0 -and -not (Test-Path -LiteralPath $uninstallKey) -and
+                -not (Test-Path -LiteralPath $uninstaller)) { break }
+            Start-Sleep -Milliseconds 500
+          }
+          $clonesLeft = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+            $_.ProcessName -like '_iu*.tmp' -or $_.ProcessName -eq 'unins000' -or
+            $_.ProcessName -like 'OMNIX*' -or
+            ($_.Path -and $_.Path.StartsWith($installDir, [StringComparison]::OrdinalIgnoreCase))
+          })
+          if ($clonesLeft.Count -gt 0) {
+            $detail = ($clonesLeft | ForEach-Object { "$($_.ProcessName) pid=$($_.Id) path=$($_.Path)" }) -join '; '
+            Write-Host "::error title=OMNIX uninstall process remains::$detail"
+            throw "OMNIX/uninstall process still running 120s after uninstall: $detail"
+          }
           Copy-Item -LiteralPath $log -Destination 'build\artifact\smoke\phase-b-uninstall.log' -Force -ErrorAction SilentlyContinue
           "hung=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
           if ($proc.ExitCode -ne 0) { throw "Silent uninstall failed with exit code $($proc.ExitCode)." }
@@ -690,6 +850,15 @@ jobs:
           $problems = @()
           foreach ($name in @('OMNIX.Core.dll','OMNIX.Excel.dll','OMNIX.Word.dll','OMNIX.PowerPoint.dll','OMNIX.Excel.vsto','OMNIX.Word.vsto','OMNIX.PowerPoint.vsto')) {
             if (Test-Path -LiteralPath (Join-Path $installDir $name)) { $problems += "installed file remains: $name" }
+          }
+          # Recursive: ANY file left under the install dir is residue,
+          # not only the named payload files above.
+          if (Test-Path -LiteralPath $installDir) {
+            $leftovers = @(Get-ChildItem -LiteralPath $installDir -Recurse -File -ErrorAction SilentlyContinue |
+              ForEach-Object { $_.FullName.Substring($installDir.Length).TrimStart('\') })
+            if ($leftovers.Count -gt 0) {
+              $problems += "install directory not empty after uninstall: $($leftovers -join ', ')"
+            }
           }
           foreach ($hostName in @('Excel','Word','PowerPoint')) {
             foreach ($key in @(
@@ -711,17 +880,86 @@ jobs:
               $problems += "simulated Office host file was removed by uninstall: $exe"
             }
           }
+          # No OMNIX Addins key of any shape may remain (canonical, legacy
+          # or VSTOInstaller duplicate), and the development certificate
+          # the harness pre-trusted in CurrentUser\TrustedPublisher must
+          # have been removed by the uninstaller's exact-thumbprint
+          # cleanup (dev-cert-thumbprint.txt staged by package.ps1).
+          foreach ($hostName in @('Excel','Word','PowerPoint')) {
+            $addinsRoot = "HKCU:\Software\Microsoft\Office\$hostName\Addins"
+            if (Test-Path -LiteralPath $addinsRoot) {
+              $remaining = @(Get-ChildItem -LiteralPath $addinsRoot -ErrorAction SilentlyContinue |
+                ForEach-Object { $_.PSChildName } | Where-Object { $_ -like 'OMNIX*' })
+              if ($remaining.Count -gt 0) { $problems += "[$hostName] OMNIX Addins keys remain after uninstall: $($remaining -join ', ')" }
+            }
+          }
+          # Physical-store assertions only. Logical CurrentUser
+          # TrustedPublisher/Root inherit the LocalMachine copies seeded
+          # above, so they will still enumerate the dev certificate after
+          # a correct per-user uninstall; demanding logical absence plus
+          # LocalMachine survival is a contradiction (a564b93).
+          $devThumb = '${{ steps.cert.outputs.thumbprint }}'
+          foreach ($storeName in @('TrustedPublisher','Root')) {
+            $cuPhysicalKey = "HKCU:\Software\Microsoft\SystemCertificates\$storeName\Certificates\$devThumb"
+            if (Test-Path -LiteralPath $cuPhysicalKey) {
+              $problems += "development certificate remains in physical CurrentUser\$storeName .Default after uninstall"
+            }
+            $lmPhysicalKey = "HKLM:\Software\Microsoft\SystemCertificates\$storeName\Certificates\$devThumb"
+            if (-not (Test-Path -LiteralPath $lmPhysicalKey)) {
+              $problems += "development certificate was removed from LocalMachine\$storeName by per-user uninstall (ownership boundary broken)"
+            }
+          }
+          # Ownership boundaries: the foreign pre-existing publisher
+          # certificate must survive in physical CurrentUser
+          # TrustedPublisher, and CurrentUser\My (signing key) must be
+          # untouched by uninstall.
+          $foreignThumb = '${{ steps.pretrust.outputs.foreignThumbprint }}'
+          if ($foreignThumb) {
+            $foreignPhysicalKey = "HKCU:\Software\Microsoft\SystemCertificates\TrustedPublisher\Certificates\$foreignThumb"
+            if (-not (Test-Path -LiteralPath $foreignPhysicalKey)) { $problems += 'foreign publisher certificate was removed by uninstall (ownership boundary broken)' }
+          }
+          # My survival: file-based store, logical Cert: view only (see
+          # pretrust baseline; a registry oracle here is always absent).
+          # HasPrivateKey proves the signing key itself survived, not
+          # just a public copy re-imported into My.
+          $devMyAfter = @(Get-ChildItem 'Cert:\CurrentUser\My' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Thumbprint -eq $devThumb -and $_.HasPrivateKey })
+          if ($devMyAfter.Count -ne 1) { $problems += 'signing certificate was removed from CurrentUser\My by uninstall (must never touch My)' }
+          if ($foreignThumb) {
+            $foreignMyAfter = @(Get-ChildItem 'Cert:\CurrentUser\My' -ErrorAction SilentlyContinue |
+              Where-Object { $_.Thumbprint -eq $foreignThumb -and $_.HasPrivateKey })
+            if ($foreignMyAfter.Count -ne 1) { $problems += 'foreign certificate was removed from CurrentUser\My by uninstall (ownership boundary broken)' }
+          }
+          # Read-back evidence: the removal helper must have logged a
+          # verified-absent line for both current-user stores. Without
+          # this, a silently skipped cleanup looks identical to success
+          # until the store assertion above fires with no diagnosis.
+          $debugLog = Join-Path $env:LOCALAPPDATA 'OMNIX\logs\install-debug.log'
+          $debugText = if (Test-Path -LiteralPath $debugLog) { Get-Content -LiteralPath $debugLog -Raw } else { '' }
+          foreach ($storeName in @('TrustedPublisher','Root')) {
+            if ($debugText -notmatch ('DEV_CERT_REMOVAL store=CurrentUser\\' + $storeName + ' .*verifiedAbsent=yes')) {
+              $problems += "no DEV_CERT_REMOVAL verifiedAbsent=yes evidence for CurrentUser\$storeName in install-debug.log"
+            }
+          }
           # Reported only: settings/logs under %LOCALAPPDATA%\OMNIX are
-          # removed only if the user answers Yes to the uninstall prompt,
-          # and development-certificate store cleanup depends on
-          # dev-cert-thumbprint.txt being staged in {app}.
+          # removed only if the user answers Yes to the uninstall prompt.
           $settingsDir = Join-Path $env:LOCALAPPDATA 'OMNIX'
           Write-Host "Settings/logs directory still present after uninstall: $(Test-Path -LiteralPath $settingsDir) ($settingsDir)"
           foreach ($store in @('TrustedPublisher','Root')) {
-            $certPresent = [bool](Get-ChildItem "Cert:\LocalMachine\$store" -ErrorAction SilentlyContinue | Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' })
-            Write-Host "Development certificate still in LocalMachine\${store} after uninstall: $certPresent (harness cleanup removes it; product removal requires dev-cert-thumbprint.txt in {app})."
+            $lmPhysicalKey = "HKLM:\Software\Microsoft\SystemCertificates\$store\Certificates\${{ steps.cert.outputs.thumbprint }}"
+            Write-Host "Development certificate still in LocalMachine\${store} after uninstall: $(Test-Path -LiteralPath $lmPhysicalKey) (required; harness cleanup removes it, the product removes only physical CurrentUser .Default copies)."
           }
           if ($problems.Count -gt 0) {
+            # Annotation: step logs are not always readable, annotations are.
+            # Include the uninstall helper evidence tail so the next failure
+            # is diagnosable from the annotation alone (bec20c4 was not).
+            $evidence = @(($debugText -split "`r?`n") | Where-Object {
+              $_ -match 'DEV_CERT_REMOVAL|HELPER_START:.*remove-dev-cert|HELPER_EXIT|UNINSTALL_WARNING'
+            } | Select-Object -Last 12) -join ' | '
+            if (-not $evidence) { $evidence = '(no DEV_CERT/HELPER evidence lines in install-debug.log)' }
+            $detail = ((($problems -join '; ') + ' || evidence: ' + $evidence) -replace '%','%25')
+            if ($detail.Length -gt 1800) { $detail = $detail.Substring(0, 1800) }
+            Write-Host "::error title=OMNIX clean-removal failure::$detail"
             throw "Clean-removal assertions failed: $($problems -join '; ')"
           }
           Write-Host 'Clean-removal assertions PASS: payload, canonical/legacy registry, uninstall entry and maintenance task removed; simulated Office untouched.'
@@ -781,18 +1019,30 @@ jobs:
           }
           $thumb = '${{ steps.cert.outputs.thumbprint }}'
           if ($thumb) {
-            Get-ChildItem 'Cert:\CurrentUser\TrustedPublisher' -ErrorAction SilentlyContinue |
-              Where-Object { $_.Thumbprint -eq $thumb } |
-              ForEach-Object { Remove-Item -LiteralPath $_.PSPath -Force -ErrorAction SilentlyContinue }
+            # LocalMachine first: logical CurrentUser enumeration inherits
+            # those copies, so removing CurrentUser first can target an
+            # inherited copy instead of the physical .Default copy.
             foreach ($store in @('TrustedPublisher','Root')) {
               Get-ChildItem "Cert:\LocalMachine\$store" -ErrorAction SilentlyContinue |
                 Where-Object { $_.Thumbprint -eq $thumb } |
                 ForEach-Object { Remove-Item -LiteralPath $_.PSPath -Force -ErrorAction SilentlyContinue }
             }
+            Get-ChildItem 'Cert:\CurrentUser\TrustedPublisher' -ErrorAction SilentlyContinue |
+              Where-Object { $_.Thumbprint -eq $thumb } |
+              ForEach-Object { Remove-Item -LiteralPath $_.PSPath -Force -ErrorAction SilentlyContinue }
             Get-ChildItem "Cert:\CurrentUser\My" -ErrorAction SilentlyContinue |
               Where-Object { $_.Thumbprint -eq $thumb } |
               ForEach-Object { Remove-Item -LiteralPath $_.PSPath -Force -ErrorAction SilentlyContinue }
             Write-Host 'Development test certificate removed from LocalMachine trust stores and CurrentUser My.'
+          }
+          $foreignThumb = '${{ steps.pretrust.outputs.foreignThumbprint }}'
+          if ($foreignThumb) {
+            foreach ($store in @('TrustedPublisher','My')) {
+              Get-ChildItem "Cert:\CurrentUser\$store" -ErrorAction SilentlyContinue |
+                Where-Object { $_.Thumbprint -eq $foreignThumb } |
+                ForEach-Object { Remove-Item -LiteralPath $_.PSPath -Force -ErrorAction SilentlyContinue }
+            }
+            Write-Host 'Foreign test certificate removed from CurrentUser TrustedPublisher and My.'
           }
           try { Remove-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE" -ErrorAction Stop } catch {}
 

@@ -515,7 +515,7 @@ Vision یعنی توانایی AI در دیدن و تحلیل محتوای بص�
 **فاز ۲۲ 🔵 Milestone — Release نهایی**
 ```
 ۲۲.۱ (در صورت وجود گواهی واقعی) امضای Authenticode
-۲۲.۲ Release نهایی نسخهٔ ۱.۰.۰ عمومی
+۲۲.۲ Release نهایی نسخهٔ ۱.۰ عمومی
 ```
 
 ---
@@ -538,6 +538,7 @@ Facebook          → https://www.facebook.com/AliShortcuts
 TikTok            → https://www.tiktok.com/@ali_shortcuts
 Instagram         → https://www.instagram.com/ali_shortcuts
 YouTube           → https://www.youtube.com/@Ali_Shortcuts
+GitHub            → https://github.com/ali-shortcuts
 ```
 
 الزامات UI:

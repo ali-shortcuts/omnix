@@ -14,6 +14,16 @@ namespace OMNIX.Core.Ui
     {
         private readonly WorkspaceController _controller;
         private bool _ready;
+        // Settings/About are constructed on first show, not at pane
+        // creation: their BAML trees (20 KB + 17 KB) and About's
+        // system-card/learning-status loads used to run for every pane
+        // even though Chat is the only page shown at startup. The
+        // Settings/About properties stay null until then; callers
+        // (WorkspaceController language/external-change refresh) already
+        // null-check, and a not-yet-built page picks up current
+        // language/theme/settings when it is first shown.
+        private SettingsView _settings;
+        private AboutView _about;
 
         public WorkspaceView(WorkspaceController controller)
         {
@@ -25,18 +35,45 @@ namespace OMNIX.Core.Ui
             InitializeComponent();
             _controller = controller;
             ChatPage.Initialize(controller);
-            SettingsPage.Initialize(controller);
             _ready = true;
             TabChat.IsChecked = true;
         }
 
         public ChatView Chat { get { return ChatPage; } }
-        public SettingsView Settings { get { return SettingsPage; } }
-        public AboutView About { get { return AboutPage; } }
+        /// <summary>Null until Settings is first shown (lazy page).</summary>
+        public SettingsView Settings { get { return _settings; } }
+        /// <summary>Null until About is first shown (lazy page).</summary>
+        public AboutView About { get { return _about; } }
+
+        private SettingsView EnsureSettings()
+        {
+            if (_settings == null)
+            {
+                _settings = new SettingsView();
+                _settings.Initialize(_controller);
+                SettingsPage.Content = _settings;
+            }
+            return _settings;
+        }
+
+        private AboutView EnsureAbout()
+        {
+            if (_about == null)
+            {
+                _about = new AboutView();
+                AboutPage.Content = _about;
+            }
+            return _about;
+        }
 
         private void OpenWorkspaceMenu(object sender, RoutedEventArgs e)
         {
             var menu=ChatPage.ActionsMenu;
+            // ContextMenu is a popup outside the visual tree: it does not
+            // reliably inherit direction/language from the pane, so a
+            // Persian pane could open an LTR menu. Pin both explicitly.
+            menu.FlowDirection=FlowDirection;
+            menu.Language=Language;
             menu.PlacementTarget=WorkspaceMenuButton;
             menu.Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom;
             menu.IsOpen=true;
@@ -66,7 +103,15 @@ namespace OMNIX.Core.Ui
         }
         private void ReferenceChanged(object sender, RoutedEventArgs e) { _referenceOffset = 0; UpdateReference(); }
         private void ReferencePrevious(object sender, RoutedEventArgs e) { _referenceOffset = Math.Max(0, _referenceOffset - 40); UpdateReference(); }
-        private void ReferenceNext(object sender, RoutedEventArgs e) { _referenceOffset += 40; UpdateReference(); }
+        private bool _referenceHasNext = true;
+        private void ReferenceNext(object sender, RoutedEventArgs e)
+        {
+            // Next past the last page used to walk into empty pages
+            // forever (offset only ever grew).
+            if (!_referenceHasNext) return;
+            _referenceOffset += 40;
+            UpdateReference();
+        }
         private void UpdateReference()
         {
             if (!_ready || ReferenceText == null) return;
@@ -79,21 +124,33 @@ namespace OMNIX.Core.Ui
 
             ReferenceText.FlowDirection = persian ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
             ReferenceQuery.FlowDirection = persian ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
-            ReferenceQuery.ToolTip = persian ? "جستجوی نام تابع یا موضوع" : "Search function name or topic";
-            ReferencePreviousButton.Content = persian ? "قبلی" : "Previous";
-            ReferenceNextButton.Content = persian ? "بعدی" : "Next";
-            // Tab label stays on the selected UI language (DynamicResource
-            // S.Tab.Learn); only the reference content follows this picker.
+            // Chrome (tab, Previous/Next, tooltips) stays on the selected
+            // UI language via DynamicResource; only the reference content
+            // and the query box direction follow this picker. Relabelling
+            // the buttons in the reference language made a half-RTL page.
 
             ReferenceText.Text = Reference.OfficeReference.Search(
                 host != null && host.Content != null ? host.Content.ToString() : "Excel",
                 ReferenceQuery.Text,
                 _referenceOffset,
                 language);
+            // Both paged sections must be exhausted before Next stops:
+            // the capability catalog ("nextOffset=none", always English)
+            // and, for Excel, the function list ("nextOffset: none" /
+            // fa end marker). Previous is dead at the first page.
+            bool catalogDone = ReferenceText.Text.Contains("nextOffset=none");
+            bool functionsDone = host == null
+                || !string.Equals(host.Content as string, "Excel",
+                        StringComparison.OrdinalIgnoreCase)
+                || ReferenceText.Text.Contains("nextOffset: none")
+                || ReferenceText.Text.Contains("\u067E\u0627\u06CC\u0627\u0646");
+            _referenceHasNext = !(catalogDone && functionsDone);
+            ReferenceNextButton.IsEnabled = _referenceHasNext;
+            ReferencePreviousButton.IsEnabled = _referenceOffset > 0;
         }
 
         private void ShowChat(object sender, RoutedEventArgs e) { if (!_ready) return; LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Visible; SettingsPage.Visibility = Visibility.Collapsed; AboutPage.Visibility = Visibility.Collapsed; }
-        private void ShowSettings(object sender, RoutedEventArgs e) { if (!_ready) return; LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Collapsed; SettingsPage.Visibility = Visibility.Visible; AboutPage.Visibility = Visibility.Collapsed; SettingsPage.OnShown(); }
-        private void ShowAbout(object sender, RoutedEventArgs e) { if (!_ready) return; LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Collapsed; SettingsPage.Visibility = Visibility.Collapsed; AboutPage.Visibility = Visibility.Visible; }
+        private void ShowSettings(object sender, RoutedEventArgs e) { if (!_ready) return; LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Collapsed; SettingsPage.Visibility = Visibility.Visible; AboutPage.Visibility = Visibility.Collapsed; EnsureSettings().OnShown(); }
+        private void ShowAbout(object sender, RoutedEventArgs e) { if (!_ready) return; LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Collapsed; SettingsPage.Visibility = Visibility.Collapsed; AboutPage.Visibility = Visibility.Visible; EnsureAbout().OnShown(); }
     }
 }

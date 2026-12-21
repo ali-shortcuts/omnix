@@ -30,60 +30,80 @@ namespace OMNIX.Core.Agent
             if(options==null) throw new ArgumentException("Template options are required.");
             string name=(string)options["name"];
             if(host==HostType.Excel) return Template(name,(string)options["sheet"],host);
+            bool rtl=true;
+            if(options["rtl"]!=null) { if(options["rtl"].Type!=JTokenType.Boolean) throw new ArgumentException("rtl must be boolean."); rtl=(bool)options["rtl"]; }
+            // Deterministic compiler path: the model supplies its own
+            // content and code compiles exact steps+checks, instead of
+            // the model hand-authoring plan JSON (DocumentCompiler).
+            // Canned templates below are the same compiler fed with
+            // sample content.
+            JArray steps;
+            if(host==HostType.Word && options["paragraphs"] is JArray)
+            {
+                steps=DocumentCompiler.CompileWordParagraphs((JArray)options["paragraphs"],rtl);
+                return CompiledPlan(steps,host);
+            }
+            if(host==HostType.Word && options["sections"] is JArray)
+            {
+                string customTitle=(string)options["title"];
+                if(string.IsNullOrWhiteSpace(customTitle) || customTitle.Length>200 || customTitle.Any(char.IsControl))
+                    throw new ArgumentException("A document title requires 1–200 characters without control characters.");
+                steps=DocumentCompiler.CompileWordSections(customTitle,(JArray)options["sections"],rtl);
+                return CompiledPlan(steps,host);
+            }
+            if(host==HostType.PowerPoint && options["slides"] is JArray)
+            {
+                steps=DocumentCompiler.CompileDeck((JArray)options["slides"],StartIndex(options));
+                return CompiledPlan(steps,host);
+            }
             var catalog=JObject.Parse(Read("office_documents.json"));
             var template=catalog[host.ToString()]?[name??""] as JObject;
-            if(template==null) throw new ArgumentException(host==HostType.Word?"Word templates: report, letter, meeting.":"PowerPoint templates: briefing, training, sales.");
+            if(template==null) throw new ArgumentException(host==HostType.Word
+                ?"Word templates: report, letter, meeting — or supply {title, sections:[{heading,body}]} / {paragraphs:[{text,role}]} for a compiled document."
+                :"PowerPoint templates: briefing, training, sales — or supply {startIndex, slides:[{title,body,notes?}]} for a compiled deck.");
             string title=(string)options["title"]??(string)template["title"];
             if(string.IsNullOrWhiteSpace(title) || title.Length>200 || title.Any(char.IsControl))
                 throw new ArgumentException("A template title requires 1–200 characters without control characters.");
-            bool rtl=true;
-            if(options["rtl"]!=null) { if(options["rtl"].Type!=JTokenType.Boolean) throw new ArgumentException("rtl must be boolean."); rtl=(bool)options["rtl"]; }
-            var steps=new JArray();
             if(host==HostType.Word)
             {
-                AddParagraph(steps,1,title,"title",rtl,true);
-                int paragraph=2;
-                foreach(JObject section in (JArray)template["sections"])
-                {
-                    AddParagraph(steps,paragraph++,(string)section["heading"],"heading",rtl,false);
-                    AddParagraph(steps,paragraph++,(string)section["body"],"body",rtl,false);
-                }
+                steps=DocumentCompiler.CompileWordSections(title,(JArray)template["sections"],rtl);
             }
             else
             {
-                if(options["startIndex"]==null || options["startIndex"].Type!=JTokenType.Integer || (int)options["startIndex"]<1 || (int)options["startIndex"]>9997)
-                    throw new ArgumentException("PowerPoint templates require an inspected startIndex between 1 and 9997.");
-                int index=(int)options["startIndex"], ordinal=0;
-                foreach(JObject slide in (JArray)template["slides"])
-                {
-                    string slideTitle=ordinal++==0?title:(string)slide["title"], body=(string)slide["body"];
-                    steps.Add(new JObject { ["id"]="slide-"+index, ["tool"]="insert_slide",
-                        ["args"]=new JObject { ["index"]=index.ToString(System.Globalization.CultureInfo.InvariantCulture), ["title"]=slideTitle, ["body"]=body },
-                        ["checks"]=new JArray(new JObject { ["kind"]="text",["slide"]=index,["shape"]=1,["text"]=slideTitle,["exact"]=true },
-                            new JObject { ["kind"]="text",["slide"]=index,["shape"]=2,["text"]=body,["exact"]=true },
-                            new JObject { ["kind"]="shape_bounds",["slide"]=index,["shape"]=1 },
-                            new JObject { ["kind"]="shape_bounds",["slide"]=index,["shape"]=2 }) });
-                    for(int shape=1;shape<=2;shape++)
-                        steps.Add(new JObject { ["id"]="align-"+index+"-"+shape,["tool"]="execute_office_capability",
-                            ["args"]=new JObject { ["capability"]="text.paragraph",["args"]=new JObject { ["slide"]=index,["shape"]=shape,["alignment"]=rtl?"right":"left" } },
-                            ["checks"]=new JArray(new JObject { ["kind"]="text_alignment",["slide"]=index,["shape"]=shape,["alignment"]=rtl?"right":"left" }) });
-                    index++;
-                }
+                // First canned slide takes the requested title.
+                var slides=(JArray)template["slides"].DeepClone();
+                if(slides.Count>0 && slides[0] is JObject) ((JObject)slides[0])["title"]=title;
+                steps=DocumentCompiler.CompileDeck(slides,StartIndex(options));
             }
-            var plan=new JObject { ["steps"]=steps };
-            var validator=new ExecutionPlan(); validator.Begin("template sample",true); validator.Submit(plan.ToString(),host);
-            return plan.ToString(Newtonsoft.Json.Formatting.None);
+            return CompiledPlan(steps,host);
         }
-        private static void AddParagraph(JArray steps,int index,string text,string role,bool rtl,bool blank)
+        private static int StartIndex(JObject options)
         {
-            var args=new JObject { ["paragraph"]=index,["text"]=text,["expectedBefore"]="",["role"]=role,["rtl"]=rtl,["requireBlankDocument"]=blank };
-            Tools.WordParagraphWriter.Validate(args);
-            steps.Add(new JObject { ["id"]="paragraph-"+index,["tool"]="execute_office_capability",
-                ["args"]=new JObject { ["capability"]="paragraph.write",["args"]=args },
-                ["checks"]=new JArray(new JObject { ["kind"]="text",["paragraph"]=index,["text"]=text,["exact"]=true },
-                    new JObject { ["kind"]="paragraph_style",["paragraph"]=index,["styleId"]=Tools.WordParagraphWriter.StyleId(role) },
-                    new JObject { ["kind"]="paragraph_format",["paragraph"]=index,["fontSize"]=Database.DesignSystem.Word.PlanFor(role,rtl).FontSize,
-                        ["bold"]=role!="body",["rtl"]=rtl,["alignment"]=role=="title"?"center":rtl?"right":"left" }) });
+            if(options["startIndex"]==null || options["startIndex"].Type!=JTokenType.Integer || (int)options["startIndex"]<1 || (int)options["startIndex"]>9997)
+                throw new ArgumentException("PowerPoint templates/decks require an inspected startIndex between 1 and 9997.");
+            return (int)options["startIndex"];
+        }
+        // Validate compiled steps exactly as submit_execution_plan will:
+        // full Submit for an initial-size plan; per-check validation
+        // plus a submit hint for a longer one (submit the first 12,
+        // then append:true in segments of at most 12).
+        private static string CompiledPlan(JArray steps,HostType host)
+        {
+            var plan=new JObject { ["steps"]=steps };
+            if(steps.Count<=Tools.PlanLimits.MaxInitialModelSteps)
+            {
+                var validator=new ExecutionPlan(); validator.Begin("template sample",true); validator.Submit(plan.ToString(),host);
+            }
+            else
+            {
+                foreach(JObject step in steps)
+                    foreach(JObject check in (JArray)step["checks"])
+                        ExecutionPlan.ValidateCheck(check,host);
+                plan["submitHint"]="This compiled plan has "+steps.Count+" steps: submit_execution_plan with the first "+
+                    Tools.PlanLimits.MaxInitialModelSteps+" steps, then append:true with the next at most "+
+                    Tools.PlanLimits.MaxInitialModelSteps+" at a time, retaining every step id and check exactly.";
+            }
+            return plan.ToString(Newtonsoft.Json.Formatting.None);
         }
         public static string Template(string name,string sheet,HostType host)
         {

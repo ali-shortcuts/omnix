@@ -47,7 +47,7 @@ internal static class BugMonitorAuditTests
             var badEnv = new EnvironmentInfo
             {
                 CurrentHost = "Excel", OfficeVersionRaw = "14.0", OfficePlatform = "x86",
-                WindowsBuild = 9600, ExcelInstalled = true,
+                WindowsBuild = 9600, ExcelInstalled = true, WordInstalled = true,
                 DotNet48OrLater = false, VstoRuntimePresent = false
             };
             badEnv.AddinLoadBehavior["Excel"] = 0;
@@ -155,6 +155,14 @@ internal static class BugMonitorAuditTests
             BugMonitorAudit.RecordProviderSample("test-provider", 100, false, 500, "Excel");
             BugMonitorAudit.RecordProviderSample("test-provider", 100, false, 500, "Excel");
             BugMonitorAudit.RecordProviderSample("test-provider", 100, true, 200, "Excel");
+
+            JObject perf = BugMonitorAudit.PerformanceSnapshot();
+            check((int)perf["operations"]["pane_open"]["count"] >= 1 &&
+                  (long)perf["operations"]["pane_open"]["maxMs"] >= 2500,
+                "audit: timing aggregates in performance snapshot");
+            check((int)perf["providers"]["test-provider"]["count"] == 4 &&
+                  (int)perf["providers"]["test-provider"]["errors"] == 3,
+                "audit: provider aggregates in performance snapshot");
 
             // Full audit persists findings + summary into omnix-bugs.json.
             var goodEnv = new EnvironmentInfo

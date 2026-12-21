@@ -16,7 +16,11 @@ namespace OMNIX.Core.Agent.Database
         ReferenceList,
         /// <summary>Deterministic target of a general (non-database) write:
         /// sheet/range, slide/shape or paragraph, from validated arguments.</summary>
-        GeneralTarget
+        GeneralTarget,
+        /// <summary>Source of content the model only read
+        /// (read_document_section). Chip click reveals it read-only.
+        /// Appended last: journal files store the numeric value.</summary>
+        ReadOnlySource
     }
 
     /// <summary>

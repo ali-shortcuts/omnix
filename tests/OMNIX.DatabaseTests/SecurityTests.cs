@@ -204,7 +204,7 @@ internal static class SecurityTests
             "{\"version\":\"1..0\",\"recipes\":[]}",
             "{\"version\":\"1.0.0\",\"recipes\":[" + new string('[', 200) + new string(']', 200) + "]}",
             good.Substring(0, good.Length / 2),
-            good.Replace("\"1.0.0\"", "\"1.0.1\"")
+            good.Replace("\"1.2.0\"", "\"1.2.1\"")
         };
         foreach (string input in fuzz)
         {
@@ -217,9 +217,9 @@ internal static class SecurityTests
                 (input.Length <= 40 ? input : input.Substring(0, 40) + "..."));
         }
 
-        // Huge counts clamp instead of throwing/overflowing merge sums.
+        // Huge counts clamp instead of throwing/overflowing merges.
         var huge = KnowledgePack.Parse(
-            "{\"version\":\"2.0.0\",\"recipes\":[{\"hash\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"successCount\":9999999999}]}");
+            "{\"version\":\"2.0.0\",\"generatedUtc\":\"2026-12-21T00:00:00Z\",\"recipes\":[{\"hash\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"successCount\":9999999999,\"entities\":[{\"key\":\"items\",\"fields\":[{\"key\":\"id\",\"type\":\"id\"}]}]}]}");
         Check(huge != null && huge.Recipes[0].SuccessCount == 1000000,
             "sec: huge recipe count clamped");
 

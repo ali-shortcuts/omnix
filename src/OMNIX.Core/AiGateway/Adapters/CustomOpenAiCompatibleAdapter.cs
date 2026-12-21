@@ -54,8 +54,10 @@ namespace OMNIX.Core.AiGateway.Adapters
             var cp = SettingsManager.Instance.Settings.EndpointConfig(Info.Id);
             if (string.IsNullOrWhiteSpace(url) && cp != null) url = cp.BaseUrl;
 
-            var mode = ProviderProtocol.ParseMode(creds.ApiType ?? (cp != null ? cp.ApiType : null));
-            Uri parsed = new Uri(NormalizeBaseUrl(url));
+            var mode = ProviderProtocol.ParseMode(
+                !string.IsNullOrWhiteSpace(creds.ApiType) ? creds.ApiType
+                : cp != null ? cp.ApiType : null);
+            Uri parsed = new Uri(NormalizeBaseUrl(url, mode));
             string baseUrl = parsed.AbsoluteUri.TrimEnd('/');
             var kind = IsLoopbackEndpoint(parsed) ? ProviderKind.Local : ProviderKind.Cloud;
             string notes = kind == ProviderKind.Local
@@ -121,8 +123,8 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         private static bool IsLoopbackEndpoint(Uri uri)
         {
-            return uri != null && (uri.IsLoopback ||
-                string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase));
+            return uri != null &&
+                EndpointPolicy.Classify(uri.Host) == EndpointClass.Loopback;
         }
 
         private static Uri ValidateEndpoint(string raw)
@@ -144,6 +146,16 @@ namespace OMNIX.Core.AiGateway.Adapters
                 throw OmnixException.Provider(Localization.Strings.T(key));
             }
             return parsed;
+        }
+
+        /// <summary>Mode-aware normalization used by Configure: only the
+        /// selected dialect's suffixes are stripped and a bare host gets
+        /// that dialect's version segment (ProviderProtocol).</summary>
+        public static string NormalizeBaseUrl(string raw, CustomApiMode mode)
+        {
+            var parsed = ValidateEndpoint(raw);
+            return ProviderProtocol.NormalizeBaseUrlForMode(
+                parsed.GetLeftPart(UriPartial.Path), mode);
         }
 
         public static string NormalizeBaseUrl(string raw)
@@ -175,10 +187,13 @@ namespace OMNIX.Core.AiGateway.Adapters
         {
             if (string.IsNullOrWhiteSpace(_baseUrl))
             {
+                var cp = SettingsManager.Instance.Settings.EndpointConfig(Info.Id);
                 string raw = _creds != null ? _creds.BaseUrl : null;
-                if (string.IsNullOrWhiteSpace(raw) && SettingsManager.Instance.Settings.EndpointConfig(Info.Id) != null)
-                    raw = SettingsManager.Instance.Settings.EndpointConfig(Info.Id).BaseUrl;
-                Uri parsed = new Uri(NormalizeBaseUrl(raw));
+                if (string.IsNullOrWhiteSpace(raw) && cp != null)
+                    raw = cp.BaseUrl;
+                if ((_creds == null || string.IsNullOrWhiteSpace(_creds.ApiType)) && cp != null)
+                    _mode = ProviderProtocol.ParseMode(cp.ApiType);
+                Uri parsed = new Uri(NormalizeBaseUrl(raw, _mode));
                 _baseUrl = parsed.AbsoluteUri.TrimEnd('/');
                 Info.Kind = IsLoopbackEndpoint(parsed) ? ProviderKind.Local : ProviderKind.Cloud;
             }

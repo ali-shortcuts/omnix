@@ -271,8 +271,11 @@ internal static class GovLexiconTests
             "detail: negative stock visible, not MAX-hidden");
         var whRemaining = CompositionPrimitives.ById("warehouse_issue")
             .Fields.First(f => f.Key == "remaining");
-        Check(whRemaining.Formula == "{qty_in}-{qty_out}",
-            "detail: warehouse موجودی can expose negative");
+        Check(whRemaining.AggregateTerms != null &&
+              whRemaining.AggregateTerms.Length == 2 &&
+              whRemaining.AggregateTerms[0].Sign == 1 &&
+              whRemaining.AggregateTerms[1].Sign == -1,
+            "detail: warehouse موجودی cumulative in-out, can expose negative");
 
         // Jalali leap year + month lengths + year rollover.
         Check(JalaliCalendar.IsValid(1403, 12, 30),

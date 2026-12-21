@@ -28,6 +28,16 @@ namespace OMNIX.Core.AiGateway
         /// </summary>
         public bool UseNativeTools { get; set; }
 
+        /// <summary>Skill id the user pinned in the picker for this pane, or
+        /// null for Auto routing. Validated against host-compatible packs by
+        /// SkillPicker.Resolve before anything loads; never widens tools.</summary>
+        public string PinnedSkillId { get; set; }
+
+        /// <summary>Rendered cross-app handoff block the user explicitly
+        /// attached to this one message (untrusted-data fenced), or null.
+        /// One-shot: the controller clears it after the send.</summary>
+        public string CrossAppHandoffText { get; set; }
+
         public bool HasImages
         {
             get
@@ -53,6 +63,13 @@ namespace OMNIX.Core.AiGateway
         public string Model { get; set; }
         public bool WasCancelled { get; set; }
         public List<ProviderToolCall> ToolCalls { get; set; }
+
+        /// <summary>Normalized provider finish reason
+        /// (Http.ProviderProtocol.Finish*: stop / tool_calls / length /
+        /// content_filter / error / eof_unverified), or null when the
+        /// provider sent none. The gateway must not present a "length"
+        /// response as complete or a "content_filter" one as an answer.</summary>
+        public string FinishReason { get; set; }
 
         public bool HasToolCalls
         {
@@ -131,7 +148,10 @@ namespace OMNIX.Core.AiGateway
                 History = BuildBoundedHistory(source.History, maxTurns, maxHistoryChars,
                     source.UserTurn != null ? source.UserTurn.Text : null),
                 UserTurn = CloneCurrentTurn(source.UserTurn),
-                UseNativeTools = source.UseNativeTools
+                UseNativeTools = source.UseNativeTools,
+                PinnedSkillId = source.PinnedSkillId,
+                CrossAppHandoffText = source.CrossAppHandoffText == null ? null
+                    : TruncatePreservingEnds(source.CrossAppHandoffText, 6000)
             };
             return result;
         }

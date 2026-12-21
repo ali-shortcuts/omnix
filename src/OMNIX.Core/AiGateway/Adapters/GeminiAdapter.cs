@@ -81,42 +81,22 @@ namespace OMNIX.Core.AiGateway.Adapters
                     });
                 }
             }
-            if (parts.Count == 0) parts.Add(new JObject { { "text", "" } });
+            // Gemini rejects empty text parts; signal "nothing sendable"
+            // with null and let the caller drop the turn.
+            if (parts.Count == 0) return null;
             return new JObject { { "parts", parts } };
         }
 
-        private static JObject BuildNativeFunctionDeclaration()
+        // Validated key for the x-goog-api-key header: a pasted key with
+        // CR/LF or spaces is an auth error, never header injection.
+        private string CleanApiKey()
         {
-            var names = new JArray();
-            foreach (string name in ToolNames.AllWhitelisted) names.Add(name);
-            return new JObject
-            {
-                { "name", "omnix_tool" },
-                { "description", "Execute exactly one approved OMNIX Office tool. Use one tool call per turn." },
-                { "parameters", new JObject
-                    {
-                        { "type", "OBJECT" },
-                        { "properties", new JObject
-                            {
-                                { "tool", new JObject
-                                    {
-                                        { "type", "STRING" },
-                                        { "enum", names },
-                                        { "description", "Exact OMNIX tool name from the hard whitelist." }
-                                    }
-                                },
-                                { "args_json", new JObject
-                                    {
-                                        { "type", "STRING" },
-                                        { "description", "Compact valid JSON object containing the arguments for the selected OMNIX tool." }
-                                    }
-                                }
-                            }
-                        },
-                        { "required", new JArray("tool", "args_json") }
-                    }
-                }
-            };
+            string key;
+            if (!ProviderProtocol.TryCleanApiKey(_creds != null ? _creds.ApiKey : null, out key) ||
+                key == null)
+                throw OmnixException.Auth("Gemini API key contains invalid characters (spaces or line breaks). Re-enter the key in Settings." +
+                    "; category=invalid_api_key_format");
+            return key;
         }
 
         private static ProviderToolCall DecodeGeminiFunctionCall(JObject call)
@@ -165,6 +145,7 @@ namespace OMNIX.Core.AiGateway.Adapters
             {
                 if (t == null || t.Role == ChatRole.System) continue;
                 var part = BuildPart(t);
+                if (part == null) continue;
                 string role = t.Role == ChatRole.Assistant ? "model" : "user";
                 part["role"] = role;
                 // Gemini contents must alternate and start with user; a
@@ -186,7 +167,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                 });
 
             var payload = new JObject { { "contents", contents } };
-            if (!string.IsNullOrEmpty(request.SystemPrompt))
+            if (!string.IsNullOrWhiteSpace(request.SystemPrompt))
                 payload["systemInstruction"] = new JObject
                 {
                     { "parts", new JArray { new JObject { { "text", request.SystemPrompt } } } }
@@ -198,7 +179,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                 {
                     new JObject
                     {
-                        { "functionDeclarations", new JArray(BuildNativeFunctionDeclaration()) }
+                        { "functionDeclarations", ToolSchemas.BuildGeminiTools() }
                     }
                 };
                 payload["toolConfig"] = new JObject
@@ -245,10 +226,8 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         private static bool IsNativeToolSchemaRejection(OmnixException ex)
         {
-            if (ex == null || ex.Code != ErrorCode.PROVIDER_ERROR) return false;
-            string details = ex.TechnicalDetails ?? "";
-            return details.IndexOf("HTTP=400", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   details.IndexOf("HTTP=422", StringComparison.OrdinalIgnoreCase) >= 0;
+            return ex != null && ex.Code == ErrorCode.PROVIDER_ERROR &&
+                   ProviderProtocol.IsNativeToolRejectionDetails(ex.TechnicalDetails);
         }
 
         private async Task<ChatResponse> SendOnceAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
@@ -258,10 +237,10 @@ namespace OMNIX.Core.AiGateway.Adapters
 
             try
             {
-                using (var client = HttpClientFactory.Create())
+                using (var client = HttpClientFactory.Create(null, url))
                 using (var req = new HttpRequestMessage(HttpMethod.Post, url))
                 {
-                    req.Headers.TryAddWithoutValidation("x-goog-api-key", _creds.ApiKey);
+                    req.Headers.TryAddWithoutValidation("x-goog-api-key", CleanApiKey());
                     req.Content = new StringContent(BuildPayload(request, onDelta != null), Encoding.UTF8, "application/json");
                     using (var response = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
                     {
@@ -275,10 +254,17 @@ namespace OMNIX.Core.AiGateway.Adapters
                         var sb = new StringBuilder();
                         var nativeCalls = new List<ProviderToolCall>();
                         bool streamComplete = false;
+                        string finishReason = null;
                         if (onDelta == null)
                         {
                             string full = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
                             var root = ProviderProtocol.ParseObjectBounded(full);
+                            int? embeddedStatus = ProviderProtocol.EmbeddedErrorStatus(root);
+                            if (embeddedStatus.HasValue)
+                                throw HttpStatusMapper.Map(embeddedStatus.Value,
+                                    root["error"] != null ? root["error"].ToString(Newtonsoft.Json.Formatting.None) : "",
+                                    "Gemini", ProviderProtocol.EmbeddedRetryAfterSeconds(root));
+                            finishReason = ProviderProtocol.ExtractFinishReason(root);
                             foreach (JObject part in root.SelectTokens("candidates[0].content.parts[*]").OfType<JObject>())
                             {
                                 if (ProviderProtocol.SafeBool(part["thought"]) == true) continue;
@@ -314,7 +300,15 @@ namespace OMNIX.Core.AiGateway.Adapters
                                     var streamEvent = tracker.Observe(data, out chunk);
                                     if (streamEvent == ProviderStreamEvent.Error ||
                                         streamEvent == ProviderStreamEvent.Malformed)
-                                        throw OmnixException.Provider("Gemini: " + tracker.LastError + ".");
+                                    {
+                                        if (tracker.LastErrorStatus.HasValue)
+                                            throw HttpStatusMapper.Map(tracker.LastErrorStatus.Value,
+                                                "", "Gemini", tracker.LastRetryAfterSeconds);
+                                        throw OmnixException.Provider("Gemini: " + tracker.LastError + "." +
+                                            "; category=" + (streamEvent == ProviderStreamEvent.Error
+                                                ? "stream_error" : "stream_malformed") +
+                                            "; provider_response_body=REDACTED");
+                                    }
                                     if (chunk == null) break; // [DONE]
 
                                     foreach (JObject part in chunk.SelectTokens("candidates[0].content.parts[*]").OfType<JObject>())
@@ -346,13 +340,19 @@ namespace OMNIX.Core.AiGateway.Adapters
                                 }
                             }
                             streamComplete = tracker.IsComplete;
+                            finishReason = tracker.FinishReason;
                         }
 
                         if (onDelta != null && !streamComplete)
-                            throw OmnixException.Provider("Gemini stream ended before completion (truncated response).");
-                        if (sb.Length == 0 && nativeCalls.Count == 0)
+                            throw OmnixException.Provider("Gemini stream ended before completion (truncated response)." +
+                                "; category=stream_truncated; provider_response_body=REDACTED");
+                        if (sb.Length == 0 && nativeCalls.Count == 0 &&
+                            finishReason != ProviderProtocol.FinishContentFilter &&
+                            finishReason != ProviderProtocol.FinishLength &&
+                            finishReason != ProviderProtocol.FinishError)
                             throw OmnixException.Provider(
-                                "Gemini returned no assistant text or tool calls (possible safety block). Check the model and prompt.");
+                                "Gemini returned no assistant text or tool calls (possible safety block). Check the model and prompt." +
+                                "; category=empty_response; provider_response_body=REDACTED");
                         if (nativeCalls.Count > 0)
                             Logger.Gateway("Gemini response contains native tool call(s): count=" + nativeCalls.Count);
 
@@ -360,6 +360,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                         {
                             Text = sb.ToString(),
                             Model = Model,
+                            FinishReason = finishReason,
                             ToolCalls = nativeCalls.Count > 0 ? nativeCalls : null
                         };
                     }
@@ -371,9 +372,11 @@ namespace OMNIX.Core.AiGateway.Adapters
                     throw OmnixException.Timeout("Gemini request timed out.");
                 throw;
             }
-            catch (HttpRequestException ex) { throw OmnixException.Network("Gemini: " + ex.Message); }
+            catch (HttpRequestException ex)
+            { throw OmnixException.Network(ProviderProtocol.TransportErrorDetails("Gemini", ex.GetType().Name)); }
             catch (OmnixException) { throw; }
-            catch (Exception ex) { throw OmnixException.Provider("Gemini transport failure: " + ex.Message); }
+            catch (Exception ex)
+            { throw OmnixException.Provider(ProviderProtocol.TransportErrorDetails("Gemini", ex.GetType().Name)); }
         }
 
         public async Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct)
@@ -388,7 +391,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                 string pageToken = null;
                 int pages = 0;
 
-                using (var client = HttpClientFactory.Create(TimeSpan.FromSeconds(20)))
+                using (var client = HttpClientFactory.Create(TimeSpan.FromSeconds(20), Base))
                 {
                     do
                     {
@@ -397,7 +400,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                                      (string.IsNullOrEmpty(pageToken) ? "" : "&pageToken=" + Uri.EscapeDataString(pageToken));
                         using (var req = new HttpRequestMessage(HttpMethod.Get, url))
                         {
-                            req.Headers.TryAddWithoutValidation("x-goog-api-key", _creds.ApiKey);
+                            req.Headers.TryAddWithoutValidation("x-goog-api-key", CleanApiKey());
                             using (var response = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
                             {
                                 if (!response.IsSuccessStatusCode)
@@ -443,9 +446,11 @@ namespace OMNIX.Core.AiGateway.Adapters
                     throw OmnixException.Timeout("Gemini model discovery timed out.");
                 throw;
             }
-            catch (HttpRequestException ex) { throw OmnixException.Network("Gemini models: " + ex.Message); }
+            catch (HttpRequestException ex)
+            { throw OmnixException.Network(ProviderProtocol.TransportErrorDetails("Gemini", ex.GetType().Name)); }
             catch (OmnixException) { throw; }
-            catch (Exception ex) { throw OmnixException.Provider("Gemini model discovery failure: " + ex.Message); }
+            catch (Exception ex)
+            { throw OmnixException.Provider(ProviderProtocol.TransportErrorDetails("Gemini", ex.GetType().Name)); }
         }
 
         public async Task<bool> TestConnectionAsync(CancellationToken ct)

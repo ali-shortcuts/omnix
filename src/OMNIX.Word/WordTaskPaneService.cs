@@ -38,25 +38,43 @@ namespace OMNIX.Word
         public void AttachEvents()
         {
             if (_disposed || _attached) return;
-            _addIn.Application.WindowActivate += OnWindowActivate;
-            _addIn.Application.WindowSelectionChange += OnWindowSelectionChange;
-            _startupTimer = new System.Windows.Forms.Timer { Interval = 1500 };
-            _startupTimer.Tick += OnStartupTick;
-            _startupTimer.Start();
-            _attached = true; // only once fully attached
-            Logger.Startup("WordTaskPaneService events attached");
+            try
+            {
+                _addIn.Application.WindowActivate += OnWindowActivate;
+                _addIn.Application.WindowSelectionChange += OnWindowSelectionChange;
+                _startupTimer = new System.Windows.Forms.Timer { Interval = 1500 };
+                _startupTimer.Tick += OnStartupTick;
+                _startupTimer.Start();
+                _attached = true; // only once fully attached
+                Logger.Startup("WordTaskPaneService events attached");
+            }
+            catch
+            {
+                // Partial attach (an event/timer step threw midway):
+                // roll back what did subscribe so no handler leaks
+                // into a service startup is about to discard.
+                DetachEvents();
+                throw;
+            }
         }
 
         public void DetachEvents()
         {
             _attached = false;
-            if (_startupTimer != null)
+            // DetachEvents must never throw: callers sequence it before
+            // DisposeAll, and a timer failure must not skip disposing
+            // controllers/panes or unsubscribing the Office events.
+            try
             {
-                _startupTimer.Stop();
-                _startupTimer.Tick -= OnStartupTick;
-                _startupTimer.Dispose();
-                _startupTimer = null;
+                if (_startupTimer != null)
+                {
+                    _startupTimer.Stop();
+                    _startupTimer.Tick -= OnStartupTick;
+                    _startupTimer.Dispose();
+                    _startupTimer = null;
+                }
             }
+            catch { _startupTimer = null; }
             try
             {
                 _addIn.Application.WindowActivate -= OnWindowActivate;
@@ -110,13 +128,19 @@ namespace OMNIX.Word
                 var window = _addIn.Application.ActiveWindow;
                 IntPtr key = KeyOf(window);
                 if (key == IntPtr.Zero) return;
-                _startupTimer.Stop(); // Stop before construction, including its failure path.
                 ShowNewWindow(key, window);
+                // Stop only once the pane exists. A transient failure
+                // (COM busy) keeps the bounded tick retry alive instead
+                // of leaving the already-active window pane-less until
+                // the user switches windows or clicks the ribbon.
+                if (_panes.ContainsKey(key) && _startupTimer != null)
+                    _startupTimer.Stop();
             } catch (Exception ex) { Logger.Error("ui", "Deferred startup workspace failed", ex); }
         }
 
         private void ShowNewWindow(IntPtr key, object window)
         {
+            var paneClock = System.Diagnostics.Stopwatch.StartNew();
             if (_disposed || key == IntPtr.Zero || _panes.ContainsKey(key)) return;
             if (!_automaticAttempts.Add(key)) return; // One automatic attempt per window.
             try
@@ -131,6 +155,7 @@ namespace OMNIX.Word
                     return;
                 }
                 pane.Visible = true;
+                BugMonitorAudit.RecordTiming("pane_open_auto", paneClock.ElapsedMilliseconds, "Word");
             }
             catch
             {
@@ -198,6 +223,18 @@ namespace OMNIX.Word
                 pane.DockPosition = Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionRight;
                 try { pane.Width = DefaultWidth; } catch { }
                 pane.VisibleChanged += OnPaneVisibleChanged;
+                if (hostControl.IsDisposed)
+                {
+                    // Window torn down during Add: do not resurrect a
+                    // dead pane/controller pair into _panes (every later
+                    // ribbon click would throw on it). Returning null
+                    // lets the automatic/ribbon path retry cleanly.
+                    _controllers.Remove(key);
+                    try { controller.Dispose(); } catch { }
+                    try { pane.VisibleChanged -= OnPaneVisibleChanged; } catch { }
+                    try { _addIn.CustomTaskPanes.Remove(pane); } catch { }
+                    return null;
+                }
             }
             catch
             {
@@ -252,16 +289,19 @@ namespace OMNIX.Word
             var pane = sender as CustomTaskPane;
             if (pane != null && !pane.Visible)
             {
+                // Resolve the controller first, call it AFTER the loop:
+                // OnPaneClosing can re-enter (pane/host teardown ->
+                // ReleaseWindow) and mutating _panes mid-foreach throws.
+                WorkspaceController closing = null;
                 foreach (var kv in _panes)
                 {
                     if (ReferenceEquals(kv.Value, pane))
                     {
-                        WorkspaceController controller;
-                        if (_controllers.TryGetValue(kv.Key, out controller) && controller != null)
-                            controller.OnPaneClosing();
+                        _controllers.TryGetValue(kv.Key, out closing);
                         break;
                     }
                 }
+                if (closing != null) closing.OnPaneClosing();
             }
             }
             catch (Exception ex)
@@ -308,6 +348,7 @@ namespace OMNIX.Word
 
         public void ToggleActive()
         {
+            var paneClock = System.Diagnostics.Stopwatch.StartNew();
             if (_disposed) return;
             IntPtr key = ActiveWindowKey();
             if (key == IntPtr.Zero) return;
@@ -315,6 +356,7 @@ namespace OMNIX.Word
             if (pane == null) return;
             // Open Workspace is idempotent; closing uses the pane close button.
             pane.Visible = true;
+            BugMonitorAudit.RecordTiming("pane_open", paneClock.ElapsedMilliseconds, "Word");
         }
 
         public void ShowSettings()
@@ -334,7 +376,8 @@ namespace OMNIX.Word
         {
             if (_disposed) return;
             _disposed = true;
-            DetachEvents();
+            try { DetachEvents(); }
+            catch (Exception ex) { Logger.Error("ui", "Detach during DisposeAll failed", ex); }
 
             foreach (var controller in _controllers.Values)
             {

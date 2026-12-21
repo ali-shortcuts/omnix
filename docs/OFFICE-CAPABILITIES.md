@@ -58,9 +58,9 @@ key or Office desktop is available in the hosted build to prove that end to end.
 ## Still needed for a mature business-system builder
 
 Relational schema/validation and relationships; resumable multi-sheet transaction
-plans; formula dependency/error audits; reliable reversible multi-step edits; pivot
-tables, chart/report builders; richer Word/PPT creation; arbitrary Ribbon automation;
-and actual business acceptance fixtures. Do not describe these as implemented by the
+plans; formula dependency/error audits; reliable reversible multi-step edits;
+richer Word/PPT creation beyond the current capability catalog; arbitrary Ribbon
+automation; and actual business acceptance fixtures. Do not describe these as implemented by the
 current table/object-model tools.
 
 ## Compatibility and evidence
@@ -87,8 +87,11 @@ Sources:
 
 OMNIX now exposes a queryable, host-specific Object Model capability catalog through
 `list_office_capabilities` and a single validated mutation boundary
-`execute_office_capability`. The catalog now contains **200 implemented operations**:
-**85 Excel**, **64 Word**, and **51 PowerPoint**, in addition to the existing bounded read,
+`execute_office_capability`. The catalog now contains **323 implemented operations**:
+**161 Excel**, **83 Word**, and **79 PowerPoint** (including picture insertion in all
+three hosts, Excel pivot tables/sparklines/paper setup, Word/PowerPoint native charts,
+Word style creation, and PowerPoint sections/transitions; see
+`docs/CAPABILITY-COVERAGE.md`), in addition to the existing bounded read,
 Vision, table-building, formula, formatting, notes, and slide tools.
 
 The capability engine covers major professional surfaces including worksheet/range/data validation, conditional formatting, workbook/worksheet protection, calculation, outline/grouping,

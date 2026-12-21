@@ -19,7 +19,7 @@ until Windows CI measures it.
 
 | Variant | File | VSTO Runtime behaviour |
 | --- | --- | --- |
-| **Lite** (default) | `OMNIX-Setup-<ver>-Lite.exe` | Not bundled. If — and only if — the runtime check fails during `PrepareToInstall`, Setup asks for consent (non-silent installs) and downloads `vstor_redist.exe` (~39.9 MB) from the same official Microsoft URL CI uses, via Inno `DownloadTemporaryFile`. CI pins the expected SHA-256 with `/DVstoSha256=` (computed from CI's signature-verified copy); the downloaded file is additionally Authenticode-checked for a valid Microsoft signer via PowerShell before it is launched elevated (`runas`, as before). Declining, a download failure, a hash mismatch, or a signature failure aborts in `PrepareToInstall` — before any existing OMNIX installation is touched — with a message pointing to the Offline installer. Silent installs skip the consent prompt (the admin running `/SILENT` is the consent) but keep every verification and the same abort behaviour. |
+| **Lite** (default) | `OMNIX-Setup-<ver>-Lite.exe` | Not bundled. If — and only if — the runtime check fails during `PrepareToInstall`, Setup asks for consent (non-silent installs) and downloads `vstor_redist.exe` (~39.9 MB) from the same official Microsoft URL CI uses, via Inno `DownloadTemporaryFile`. CI pins the expected SHA-256 with `/DVstoSha256=<hex>` (bare: an ISCC `/D` value is stored as a raw string, so quoting it would make the quote characters part of the hash) (computed from CI's signature-verified copy); the downloaded file is additionally Authenticode-checked for a valid Microsoft signer via PowerShell before it is launched elevated (`runas`, as before). Declining, a download failure, a hash mismatch, or a signature failure aborts in `PrepareToInstall` — before any existing OMNIX installation is touched — with a message pointing to the Offline installer. Silent installs skip the consent prompt (the admin running `/SILENT` is the consent) but keep every verification and the same abort behaviour. |
 | **Offline** (`/DOfflineBundle`) | `OMNIX-Setup-<ver>-Offline.exe` | Today's bundled behaviour, unchanged detection/registration. The redistributable entry gains `nocompression` (it is already compressed; recompressing gains ~nothing). Building Offline without `payload\vstor_redist.exe` is a compile-time `#error`, so a mislabelled "Offline" installer cannot be produced. |
 
 Everything else — Office host detection, .NET 4.8 check, VSTO registry
@@ -80,12 +80,70 @@ around offline; Lite is for direct downloads. Both are published side by side
 so the choice is the user's, and the Lite failure message names the Offline
 file explicitly.
 
+## Measured audit (v0.1, base `be606a7`)
+
+Exact bytes measured from the repo; compiled-assembly and final-installer
+sizes exist only in Windows CI (`size-report.json`). Released v0.1 assets for
+scale: Lite 3,316,255 bytes, Offline 44,965,475 bytes — the difference,
+41,649,220 bytes (39.72 MiB), is the stored `vstor_redist.exe`.
+
+| Component | Exact bytes | Ships in installer? |
+| --- | ---: | --- |
+| `vstor_redist.exe` (Microsoft, stored `nocompression`) | ~41,649,220 | Offline only; Lite downloads on demand |
+| `Newtonsoft.Json.dll` 13.0.3 net45 (only third-party DLL, staged once) | 711,952 | Yes, both |
+| Embedded resources in `OMNIX.Core.dll` (source size): XAML pages 102,333; Strings en+fa 71,415; playbooks 66,400; `ExcelFunctions.json` 44,169; skills 24,511 | 308,828 (+ ribbon XML 5,353 across host DLLs) | Yes, inside DLLs (LZMA-compresses to ~49 KB total) |
+| Staged helper scripts (4 after this audit) | 53,074 (was 54,381) | Yes, both |
+| `build/omni.ico` (7 PNG entries; PE resource, **not** LZMA-compressed) | 20,007 (was 20,835) | Yes, in Setup exe |
+| `knowledge/knowledge-pack.json` | 74,061 | **No** — fetched on user-triggered update only |
+| Office PIAs / VSTO tool assemblies / WPF framework DLLs | — | **No** — PIA interop types embedded (`EmbedInteropTypes=True`, no GAC dependency); VSTO/WPF bind from GAC |
+| Fonts | 0 | None shipped; icons are vector XAML (`Icons.xaml` 6,418 source bytes) |
+| Whole tracked repo (369 files) | 5,645,586 | Source zip only, not the installer |
+
+### Changes from this audit
+
+- **Dead payload removed:** `classify-dev-cert.ps1` (1,307 bytes) was staged
+  into every install but nothing at install/uninstall/runtime executes the
+  staged copy — it runs at packaging time and only its
+  `dev-cert-thumbprint.txt` marker ships. Removed from `$requiredScripts`.
+- **Icon recompressed losslessly:** all 7 PNG entries in `omni.ico`
+  re-encoded (pixel-identical, verified per entry), 20,835 → 20,007 bytes
+  (−828) in both Setup exes, where the icon resource is uncompressed.
+- **GAC/PIA leak gate** (`PAYLOAD_GAC_GUARD` in `build/package.ps1`): every
+  PIA/VSTO/WPF/`System.*` reference is explicitly `Private=False` in the
+  `.csproj` files (with `Private` unspecified, MSBuild copy-localled
+  `Microsoft.Office.Tools.*.dll` on a CI runner resolving them outside the
+  GAC), both staging steps (`build/build-with-fallbacks.ps1` handoff and
+  `build/package.ps1` payload) exclude GAC assemblies by name, packaging
+  fails if a signed application manifest still lists one as a deployment
+  file, and the final guard fails if one reaches the payload by any other
+  path instead of silently adding megabytes (PIA types are embedded;
+  VSTO/WPF bind from the GAC). Sole exception:
+  `Microsoft.Office.Tools.Common.v4.0.Utilities.dll` (`Private=True` in all
+  three hosts, deduplicated to one copy).
+- **Lite download size sanity:** a downloaded redistributable under
+  10,000,000 bytes is rejected before the Authenticode check, mirroring the
+  CI fetch gate (real file ~41.6 MB). Consent prompt (non-silent), pinned
+  SHA-256 via `DownloadTemporaryFile`, Microsoft-signer Authenticode check,
+  and abort-before-touching-existing-install in `PrepareToInstall` were
+  re-audited and are correct as-is; all compat/host/.NET gates run before
+  any download is offered. The Offline bundled copy is not re-verified at
+  install time by design: CI signature-verifies it before bundling, and
+  anyone who can alter bytes inside the Setup exe can alter Setup itself.
+- **CI size gates tightened without blind hard-fail risk:** Lite now warns
+  above 5 MB (hard limit stays 10 MB), and a new consistency gate fails if
+  |(Offline − Lite) − vstor size| > 1 MB, catching double-bundling/leaks
+  the compile-log grep cannot see. `size-report.json` gains
+  `Lite.WarnAboveBytes`/`AboveWarnThreshold` and a `Consistency` block.
+
+Net proven saving: −1,307 bytes uncompressed payload + −828 bytes Setup exe
+per variant. Everything else measured is needed, deduplicated, or already
+download-on-demand; no capability was traded for size.
+
 ## Deferred / rejected
 
-- **`Strings.xaml` double-embed** (KB-scale): `OMNIX.Core.csproj` includes
-  `Localization\Strings.xaml` as both `EmbeddedResource` and `Page`, so it is
-  embedded twice. Real but tiny next to 39.9 MB; it is `src/`-owned and left
-  for the UI/localization work.
+- **`Strings.xaml` double-embed**: resolved since the first audit — the file
+  no longer exists; `Strings-en.xml`/`Strings-fa.xml` are `EmbeddedResource`
+  only (71,415 source bytes total).
 - **Extracting sub-installers from `vstor_redist.exe`** to bundle only the
   needed pieces: rejected. It would break Microsoft's Authenticode signature,
   raise redistribution/licensing questions, and create an unsupported runtime

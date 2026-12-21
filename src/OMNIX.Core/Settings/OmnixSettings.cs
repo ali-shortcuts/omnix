@@ -56,6 +56,11 @@ namespace OMNIX.Core.Settings
         /// Default Auto; old settings files deserialize as Auto.</summary>
         public Tools.VisionOverride VisionOverride { get; set; }
         public string BusinessLocale { get; set; }
+        /// <summary>Per-app standing instructions (competitor P9): keys
+        /// excel/word/powerpoint, each a short user-written block injected
+        /// into every request in that app only. Null in settings files
+        /// written before the feature existed; ClampLimits sanitizes.</summary>
+        public Dictionary<string, string> StandingInstructions { get; set; }
         public string CloudflareAccountId { get; set; }
         /// <summary>LEGACY, read-only for migration: the old "confirm every
         /// edit" checkbox was removed (Ask/Plan/Edit supersede it). The
@@ -158,6 +163,11 @@ namespace OMNIX.Core.Settings
             { AgentMode = Tools.AgentMode.Plan; changed = true; }
             if (!Enum.IsDefined(typeof(Tools.VisionOverride), VisionOverride))
             { VisionOverride = Tools.VisionOverride.Auto; changed = true; }
+            // Standing instructions: only the three app keys, each capped
+            // (Agent.StandingInstructions.MaxChars). A hand-edited file
+            // must not smuggle an unbounded prompt block or a fourth app.
+            if (StandingInstructions != null)
+                changed |= Agent.StandingInstructions.Sanitize(StandingInstructions);
             if (Models != null && Models.Count > 100)
             {
                 var excess = new List<string>();
@@ -198,6 +208,7 @@ namespace OMNIX.Core.Settings
             s.SavedModels = new Dictionary<string, List<string>>();
             s.ExecutionStepDelayMs = 800;
             s.BusinessLocale = "Afghanistan; Dari; currency AFN";
+            s.StandingInstructions = new Dictionary<string, string>();
             s.Theme = ThemeMode.System;
             s.UiLanguage = "en";
             s.SelectedProviderId = "kilo"; // keyless free-first: works on first run without an API key

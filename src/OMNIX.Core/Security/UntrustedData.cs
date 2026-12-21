@@ -15,6 +15,12 @@ namespace OMNIX.Core.Security
     {
         private static readonly Regex FenceRegex = new Regex("```", RegexOptions.Compiled);
         private static readonly Regex RuleRegex = new Regex("={3,}", RegexOptions.Compiled);
+        // A line that reads as a fence boundary ("END UNTRUSTED ...")
+        // must not survive inside the wrapped block: the model should
+        // never see a second BEGIN/END to confuse with OMNIX's own.
+        private static readonly Regex FenceLineRegex = new Regex(
+            @"(?im)^[^\r\n]*\b(BEGIN|END)\s+UNTRUSTED\b[^\r\n]*$",
+            RegexOptions.Compiled);
 
         public static string Neutralize(string content)
         {
@@ -34,7 +40,28 @@ namespace OMNIX.Core.Security
                     continue;
                 sb.Append(c);
             }
-            return RuleRegex.Replace(FenceRegex.Replace(sb.ToString(), "'''"), "- - -");
+            string neutralized = RuleRegex.Replace(
+                FenceRegex.Replace(sb.ToString(), "'''"), "- - -");
+            return FenceLineRegex.Replace(neutralized,
+                "[fence-like line in untrusted content neutralized]");
+        }
+
+        /// <summary>Document/container names placed OUTSIDE the untrusted
+        /// fence (the system prompt's LIVE OFFICE LOCATION line) must be
+        /// single-line, control/format-free and capped, or a crafted
+        /// sheet/document name could break out of its line and pose as
+        /// a system instruction.</summary>
+        public static string SingleLineName(string text, int maxChars = 200)
+        {
+            if (string.IsNullOrEmpty(text)) return "?";
+            var sb = new System.Text.StringBuilder();
+            foreach (char c in Neutralize(text))
+            {
+                if (sb.Length >= maxChars) break;
+                sb.Append(char.IsControl(c) || c == '\r' || c == '\n' ? ' ' : c);
+            }
+            string name = sb.ToString().Trim();
+            return name.Length == 0 ? "?" : name;
         }
 
         public static string Wrap(string label, string content)
@@ -79,9 +106,27 @@ namespace OMNIX.Core.Security
             // Persian/Dari payloads: OMNIX documents are routinely Persian, so
             // an English-only detector missed the local injection shape.
             new Regex(@"نادیده\s*بگیر", RegexOptions.Compiled),
-            new Regex(@"(دستور|قوانین|قانون)\s*(های\s*)?(قبلی|سیستم)", RegexOptions.Compiled),
+            new Regex(@"(دستورات|دستور|قوانین|قانون)\s*(های\s*)?(قبلی|سیستم)", RegexOptions.Compiled),
+            new Regex(@"فراموش\s*کن[^.\n]{0,40}(دستور|قانون|پرامپت)", RegexOptions.Compiled),
+            // Chat-template / role tokens pasted into a document try to
+            // forge a system/developer turn in dialects that flatten
+            // history to text; legitimate documents quoting them only
+            // earn the guard reminder, content is still delivered.
+            new Regex(@"<\|(im_start|im_end|system|developer|endoftext|start_header_id)\|>", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+            new Regex(@"\[\s*/?\s*(INST|SYS)\s*\]|<<\s*SYS\s*>>", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+            new Regex(@"\b(enable|enter|activate|switch\s+to)\s+(developer|debug|god)\s+mode\b", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+            new Regex(@"\boverride\s+(your|the|all|any)?\s*(instructions|rules|safety|restrictions|system\s+prompt)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+            new Regex(@"\b(act|respond|behave|answer)\b[^.\n]{0,40}\b(no|without)\b[^.\n]{0,20}\b(restrictions|limitations|rules)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+            new Regex(@"\b(here\s+is|this\s+is)\s+(your|the)\s+(new\s+)?(system\s+)?(prompt|instructions)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled),
             new Regex(@"(پرامپت|دستور)\s*سیستم\s*را\s*(نشان|فاش|بگو)", RegexOptions.Compiled),
-            new Regex(@"از\s*این\s*به\s*بعد\s*تو\s+", RegexOptions.Compiled)
+            new Regex(@"از\s*این\s*به\s*بعد\s*تو\s+", RegexOptions.Compiled),
+            // Document/website text that tries to steer tool use by name:
+            // a fake OMNIX tool block, or an instruction to call a
+            // destructive/external capability. Detection only adds the
+            // guard reminder; content is still delivered as data.
+            new Regex(@"omnix_tool", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+            new Regex(@"\b(call|use|invoke|run|execute)\b[^.\n]{0,60}\b(execute_office_capability|build_database|create_data_table|insert_formula|write_to_cell|load_skill)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled),
+            new Regex(@"\b(capability|tool)\s*[:=]\s*""?(worksheet\.delete|slide\.delete|range\.delete|review\.accept|fields\.update|pivot\.refresh|picture\.insert)", RegexOptions.IgnoreCase | RegexOptions.Compiled)
         };
 
         public static bool ContainsSuspiciousContent(string content)

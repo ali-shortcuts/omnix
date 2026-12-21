@@ -24,7 +24,7 @@ foreach ($scriptPath in @($preflightPath,$validatorPath)) {
     }
 }
 
-$preflight = Get-Content -LiteralPath $preflightPath -Raw
+$preflight = Get-Content -LiteralPath $preflightPath -Raw -Encoding UTF8
 foreach ($needle in @(
     'REAL-MACHINE-PREFLIGHT-001',
     'SessionId',
@@ -43,7 +43,7 @@ foreach ($needle in @(
     }
 }
 
-$validator = Get-Content -LiteralPath $validatorPath -Raw
+$validator = Get-Content -LiteralPath $validatorPath -Raw -Encoding UTF8
 foreach ($needle in @(
     'BOUND-OFFICE-EVIDENCE-SET-001',
     'Test-OmnixEvidenceBinding',
@@ -92,7 +92,7 @@ foreach ($scriptPath in @($preflightPath,$validatorPath)) {
     }
 }
 
-$workflow = Get-Content -LiteralPath $workflowPath -Raw
+$workflow = Get-Content -LiteralPath $workflowPath -Raw -Encoding UTF8
 foreach ($needle in @(
     'workflow_dispatch',
     'self-hosted',

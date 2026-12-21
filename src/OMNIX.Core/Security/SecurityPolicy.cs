@@ -35,8 +35,12 @@ namespace OMNIX.Core.Security
     /// (Ollama / LM Studio / a LAN box) are an explicit user intent and keep
     /// working over HTTP. What is never a legitimate AI endpoint is a cloud
     /// instance-metadata service, so metadata hostnames and link-local /
-    /// metadata IP literals (including integer/hex/octal encodings and
-    /// IPv4-mapped IPv6) are blocked for every scheme. Public hosts must use
+    /// metadata IP literals (including integer/hex/octal encodings,
+    /// IPv4-mapped IPv6 and IPv4 embedded in NAT64/6to4/Teredo/compatible/
+    /// translated transition forms) are blocked for every scheme. A
+    /// transition form embedding a private address classifies PrivateLan,
+    /// never Loopback: traffic still leaves via a translator/relay.
+    /// Public hosts must use
     /// HTTPS. Redirects are disabled globally (HttpClientFactory), so an
     /// allowed endpoint cannot bounce OMNIX (with its Authorization header)
     /// to a blocked one. A public hostname that DNS-resolves to a private or
@@ -104,18 +108,24 @@ namespace OMNIX.Core.Security
             if (TryParseIpLiteral(h, out ip))
             {
                 byte[] b = IPv4Bytes(ip);
-                if (b != null)
-                {
-                    if (b[0] == 127) return EndpointClass.Loopback;
-                    if (b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
-                        (b[0] == 192 && b[1] == 168) ||
-                        (b[0] == 100 && b[1] >= 64 && b[1] <= 127)) // CGNAT incl. Tailscale
-                        return EndpointClass.PrivateLan;
-                    return EndpointClass.Public;
-                }
+                if (b != null) return ClassifyIPv4(b);
                 if (IPAddress.IPv6Loopback.Equals(ip)) return EndpointClass.Loopback;
                 byte[] b6 = ip.GetAddressBytes();
                 if ((b6[0] & 0xfe) == 0xfc) return EndpointClass.PrivateLan; // fc00::/7 ULA
+                if (b6[0] == 0xfe && (b6[1] & 0xc0) == 0xc0)
+                    return EndpointClass.PrivateLan; // fec0::/10 site-local (deprecated LAN)
+                // Transition forms (NAT64/6to4/Teredo/compatible/translated)
+                // embed an IPv4 target: classify by that target so an
+                // embedded private address is not treated as public (HTTPS
+                // demand + cloud notes), but never as Loopback — traffic
+                // still leaves via a translator/relay, so privacy rules for
+                // a local endpoint must not apply.
+                foreach (byte[] embedded in EmbeddedIPv4Candidates(b6))
+                {
+                    EndpointClass embeddedClass = ClassifyIPv4(embedded);
+                    if (embeddedClass != EndpointClass.Public)
+                        return EndpointClass.PrivateLan;
+                }
                 return EndpointClass.Public;
             }
             // mDNS / intranet single-label names only resolve on the LAN.
@@ -131,35 +141,28 @@ namespace OMNIX.Core.Security
             if (h.Length == 0) return true;
             foreach (string name in MetadataNames)
                 if (h == name || h.EndsWith("." + name, StringComparison.Ordinal)) return true;
+            // Wildcard-DNS names that embed the target IPv4 in the hostname
+            // itself (169.254.169.254.nip.io, 169-254-169-254.sslip.io):
+            // the name is "public" but resolves to the embedded address, so
+            // an embedded metadata/link-local quad is blocked exactly like
+            // the literal. Embedded private/loopback quads stay Public
+            // (HTTPS + cloud privacy, fail-safe) — never upgraded to Local.
+            byte[] embeddedQuad;
+            if (TryEmbeddedHostnameQuad(h, out embeddedQuad) &&
+                IsBlockedIPv4(embeddedQuad)) return true;
             IPAddress ip;
             if (!TryParseIpLiteral(h, out ip)) return false;
             byte[] b = IPv4Bytes(ip);
-            if (b != null)
-            {
-                if (b[0] == 169 && b[1] == 254) return true;        // link-local + AWS/GCP/Azure IMDS
-                if (b[0] == 100 && b[1] == 100 && b[2] == 100 && b[3] == 200) return true; // Alibaba
-                if (b[0] == 0) return true;                          // 0.0.0.0/8 "this host"
-                return false;
-            }
+            if (b != null) return IsBlockedIPv4(b);
             if (ip.Equals(IPAddress.IPv6Any)) return true;
             byte[] b6 = ip.GetAddressBytes();
-            // Transition mechanisms embedding an IPv4 target: NAT64
-            // 64:ff9b::/96, 6to4 2002::/16, Teredo 2001:0000::/32
-            // (server IPv4 in bytes 4-7). The embedded address gets the
-            // same metadata/link-local verdict as a plain IPv4 literal.
-            byte[] embedded = null;
-            if (b6[0] == 0x00 && b6[1] == 0x64 && b6[2] == 0xff && b6[3] == 0x9b &&
-                b6[4] == 0 && b6[5] == 0 && b6[6] == 0 && b6[7] == 0 &&
-                b6[8] == 0 && b6[9] == 0 && b6[10] == 0 && b6[11] == 0)
-                embedded = new[] { b6[12], b6[13], b6[14], b6[15] };
-            else if (b6[0] == 0x20 && b6[1] == 0x02)
-                embedded = new[] { b6[2], b6[3], b6[4], b6[5] };
-            else if (b6[0] == 0x20 && b6[1] == 0x01 && b6[2] == 0 && b6[3] == 0)
-                embedded = new[] { b6[4], b6[5], b6[6], b6[7] };
-            if (embedded != null &&
-                ((embedded[0] == 169 && embedded[1] == 254) || embedded[0] == 0 ||
-                 (embedded[0] == 100 && embedded[1] == 100 && embedded[2] == 100 && embedded[3] == 200)))
-                return true;
+            if (b6[0] == 0xff) return true; // ff00::/8 multicast: never an AI endpoint
+            // Every IPv4 address a transition form embeds (NAT64 well-known
+            // and local-use, 6to4, Teredo server + obfuscated client,
+            // IPv4-compatible, IPv4-translated) gets the same
+            // metadata/link-local verdict as a plain IPv4 literal.
+            foreach (byte[] embedded in EmbeddedIPv4Candidates(b6))
+                if (IsBlockedIPv4(embedded)) return true;
             if (b6[0] == 0xfe && (b6[1] & 0xc0) == 0x80) return true; // fe80::/10 link-local
             // fd00:ec2::254 (AWS IMDS over IPv6)
             bool ec2 = b6[0] == 0xfd && b6[1] == 0x00 && b6[2] == 0x0e && b6[3] == 0xc2 &&
@@ -172,9 +175,62 @@ namespace OMNIX.Core.Security
             return false;
         }
 
+        /// <summary>Leading dotted quad (169.254.169.254.example) or dashed
+        /// quad label (169-254-169-254.example) of a hostname, if any.
+        /// Only plain decimal octets: wildcard-DNS services use exactly
+        /// that shape, and looser parsing would false-block real names.</summary>
+        private static bool TryEmbeddedHostnameQuad(string host, out byte[] quad)
+        {
+            quad = null;
+            string[] labels = host.Split('.');
+            if (labels.Length >= 5)
+            {
+                var dotted = new byte[4];
+                bool ok = true;
+                for (int i = 0; i < 4; i++)
+                    if (!TryDecimalOctet(labels[i], out dotted[i])) { ok = false; break; }
+                if (ok) { quad = dotted; return true; }
+            }
+            if (labels.Length >= 2)
+            {
+                string[] parts = labels[0].Split('-');
+                if (parts.Length == 4)
+                {
+                    var dashed = new byte[4];
+                    bool ok = true;
+                    for (int i = 0; i < 4; i++)
+                        if (!TryDecimalOctet(parts[i], out dashed[i])) { ok = false; break; }
+                    if (ok) { quad = dashed; return true; }
+                }
+            }
+            return false;
+        }
+
+        private static bool TryDecimalOctet(string label, out byte value)
+        {
+            value = 0;
+            if (string.IsNullOrEmpty(label) || label.Length > 3) return false;
+            int parsed = 0;
+            foreach (char c in label)
+            {
+                if (c < '0' || c > '9') return false;
+                parsed = parsed * 10 + (c - '0');
+            }
+            if (parsed > 255) return false;
+            // Leading-zero labels ("0169") are not the wildcard-DNS shape.
+            if (label.Length > 1 && label[0] == '0') return false;
+            value = (byte)parsed;
+            return true;
+        }
+
         private static string NormalizeHost(string host)
         {
             string h = (host ?? "").Trim().Trim('[', ']').ToLowerInvariant();
+            // IPv6 zone id ([fe80::1%25eth0] / fe80::1%eth0): classify by
+            // the address itself, or the zone suffix hides link-local /
+            // metadata literals from IP parsing.
+            int zone = h.IndexOf('%');
+            if (zone > 0) h = h.Substring(0, zone);
             while (h.EndsWith(".", StringComparison.Ordinal)) h = h.Substring(0, h.Length - 1);
             return h;
         }
@@ -235,6 +291,93 @@ namespace OMNIX.Core.Security
             if (ip.AddressFamily == AddressFamily.InterNetwork) return ip.GetAddressBytes();
             if (ip.IsIPv4MappedToIPv6) return ip.MapToIPv4().GetAddressBytes();
             return null;
+        }
+
+        private static EndpointClass ClassifyIPv4(byte[] b)
+        {
+            if (b[0] == 127) return EndpointClass.Loopback;
+            if (b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+                (b[0] == 192 && b[1] == 168) ||
+                (b[0] == 100 && b[1] >= 64 && b[1] <= 127)) // CGNAT incl. Tailscale
+                return EndpointClass.PrivateLan;
+            return EndpointClass.Public;
+        }
+
+        private static bool IsBlockedIPv4(byte[] b)
+        {
+            if (b[0] == 169 && b[1] == 254) return true;        // link-local + AWS/GCP/Azure IMDS
+            if (b[0] == 100 && b[1] == 100 && b[2] == 100 && b[3] == 200) return true; // Alibaba
+            if (b[0] == 0) return true;                          // 0.0.0.0/8 "this host"
+            if (b[0] >= 224 && b[0] <= 239) return true;         // multicast: never an endpoint
+            if (b[0] >= 240) return true;                        // 240/4 reserved + 255.255.255.255 broadcast
+            if (b[0] == 192 && b[1] == 0 && b[2] == 0) return true; // 192.0.0.0/24 IETF special-purpose
+            return false;
+        }
+
+        /// <summary>
+        /// IPv4 addresses embedded in IPv6 transition forms. Teredo carries
+        /// two (server in bytes 4-7, client XOR-obfuscated in the last 4);
+        /// local-use NAT64 (64:ff9b:1::/48, RFC 6052 /48 embedding) is
+        /// checked under both its /48 layout and the trailing-32 layout so
+        /// a metadata target cannot hide in either reading.
+        /// </summary>
+        private static List<byte[]> EmbeddedIPv4Candidates(byte[] b6)
+        {
+            var result = new List<byte[]>();
+            if (b6 == null || b6.Length != 16) return result;
+            bool headZero = true;
+            for (int i = 0; i < 10; i++) if (b6[i] != 0) { headZero = false; break; }
+            if (headZero && b6[10] == 0 && b6[11] == 0)
+            {
+                // IPv4-compatible ::a.b.c.d (excluding :: and ::1, handled
+                // by callers as any/loopback before this point).
+                if (!(b6[12] == 0 && b6[13] == 0 && b6[14] == 0 && b6[15] <= 1))
+                    result.Add(new[] { b6[12], b6[13], b6[14], b6[15] });
+            }
+            else if (headZero && b6[10] == 0xff && b6[11] == 0xff)
+            {
+                // IPv4-mapped ::ffff:a.b.c.d is unwrapped by IPv4Bytes
+                // before reaching here; nothing more to add.
+            }
+            else if (b6[0] == 0 && b6[1] == 0 && b6[2] == 0 && b6[3] == 0 &&
+                     b6[4] == 0 && b6[5] == 0 && b6[6] == 0 && b6[7] == 0 &&
+                     b6[8] == 0xff && b6[9] == 0xff && b6[10] == 0 && b6[11] == 0)
+            {
+                // IPv4-translated ::ffff:0:a.b.c.d (SIIT).
+                result.Add(new[] { b6[12], b6[13], b6[14], b6[15] });
+            }
+            else if (b6[0] == 0x00 && b6[1] == 0x64 && b6[2] == 0xff && b6[3] == 0x9b)
+            {
+                if (b6[4] == 0 && b6[5] == 0 && b6[6] == 0 && b6[7] == 0 &&
+                    b6[8] == 0 && b6[9] == 0 && b6[10] == 0 && b6[11] == 0)
+                    // NAT64 well-known 64:ff9b::/96.
+                    result.Add(new[] { b6[12], b6[13], b6[14], b6[15] });
+                else if (b6[4] == 0x00 && b6[5] == 0x01)
+                {
+                    // NAT64 local-use 64:ff9b:1::/48: /48 embedding puts
+                    // IPv4 bytes at 6,7,9,10 (byte 8 is the u octet);
+                    // also check the trailing 32 bits.
+                    result.Add(new[] { b6[6], b6[7], b6[9], b6[10] });
+                    result.Add(new[] { b6[12], b6[13], b6[14], b6[15] });
+                }
+            }
+            else if (b6[0] == 0x20 && b6[1] == 0x02)
+            {
+                // 6to4 2002::/16.
+                result.Add(new[] { b6[2], b6[3], b6[4], b6[5] });
+            }
+            else if (b6[0] == 0x20 && b6[1] == 0x01 && b6[2] == 0 && b6[3] == 0)
+            {
+                // Teredo 2001:0000::/32: server IPv4 plain, client IPv4
+                // XOR-obfuscated with FFFFFFFF in the last 32 bits.
+                result.Add(new[] { b6[4], b6[5], b6[6], b6[7] });
+                result.Add(new[]
+                {
+                    (byte)(b6[12] ^ 0xff), (byte)(b6[13] ^ 0xff),
+                    (byte)(b6[14] ^ 0xff), (byte)(b6[15] ^ 0xff)
+                });
+            }
+            return result;
         }
 
         private static bool HasControlOrSpace(string value)
@@ -332,10 +475,25 @@ namespace OMNIX.Core.Security
         {
             if (string.IsNullOrWhiteSpace(directory) || string.IsNullOrWhiteSpace(candidate))
                 return false;
+            // Both sides must be rooted (drive or UNC): a relative
+            // "temp\a.png" is not proven inside "temp" once the process
+            // working directory is taken into account.
+            if (!IsRootedForCompare(directory) || !IsRootedForCompare(candidate))
+                return false;
             string dir = NormalizeForCompare(directory);
             string cand = NormalizeForCompare(candidate);
             if (dir.Length == 0 || cand.Length <= dir.Length) return false;
             return cand.StartsWith(dir + "\\", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsRootedForCompare(string path)
+        {
+            string p = path.Trim();
+            if (p.StartsWith("\\\\", StringComparison.Ordinal) ||
+                p.StartsWith("//", StringComparison.Ordinal))
+                return true;
+            return p.Length >= 3 && IsDriveLetter(p[0]) && p[1] == ':' &&
+                   (p[2] == '\\' || p[2] == '/');
         }
 
         private static string NormalizeForCompare(string path)
@@ -432,7 +590,114 @@ namespace OMNIX.Core.Security
                 ScanEndpoint(ChildObject(settings, "customProvider"), "custom", result, ref foundPlaintextField);
                 ScanEndpoint(ChildObject(settings, "agentRouter"), "agentrouter", result, ref foundPlaintextField);
             }
+            // Hand-edited/foreign shapes nest keys where the targeted scans
+            // above never look ({"providers":[{"id":"groq","apiKey":...}]},
+            // {"settings":{"groq":{"accessToken":...}}}). A bounded
+            // recursive sweep flags every secret-named string field for
+            // purge (the re-save drops unknown fields) and attributes it
+            // when a sibling id names the provider. protectedKeys is the
+            // DPAPI store itself and is never swept.
+            int budget = 4096;
+            ScanRecursive(root, null, 0, result, ref foundPlaintextField, ref budget);
             return result;
+        }
+
+        private static readonly string[] SecretFieldNames =
+        {
+            "apiKey", "api_key", "apikey", "key", "accessToken", "access_token",
+            "authToken", "auth_token", "bearerToken", "refreshToken",
+            "refresh_token", "x-api-key", "x-goog-api-key", "authorization",
+            "clientSecret", "client_secret", "password"
+        };
+
+        private static void ScanRecursive(JToken token, string parentName, int depth,
+            Dictionary<string, string> result, ref bool found, ref int budget)
+        {
+            if (token == null || depth > 8 || budget-- <= 0) return;
+            var obj = token as JObject;
+            if (obj != null)
+            {
+                // Parent property name attributes {"groq":{...}} shapes,
+                // but structural containers are not provider ids: a bare
+                // key under "settings"/"CustomProvider" was already
+                // handled (or deliberately left unattributed) above.
+                string providerId = SiblingProviderId(obj) ??
+                    (IsStructuralName(parentName) ? null : parentName);
+                foreach (JProperty prop in obj.Properties())
+                {
+                    if (string.Equals(prop.Name, "protectedKeys",
+                            StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (IsSecretFieldName(prop.Name))
+                    {
+                        found = true;
+                        string value = prop.Value != null &&
+                                       prop.Value.Type == JTokenType.String
+                            ? ((string)prop.Value).Trim() : "";
+                        // "Bearer <key>" / "ApiKey <key>" header shapes:
+                        // keep only the credential half for the DPAPI store.
+                        int space = value.IndexOf(' ');
+                        if (space > 0 && space < 16)
+                            value = value.Substring(space + 1).Trim();
+                        if (providerId != null && providerId.Length <= 64 &&
+                            value.Length > 0 && value.Length <= 8192 &&
+                            !result.ContainsKey(providerId))
+                            result[providerId] = value;
+                        continue;
+                    }
+                    ScanRecursive(prop.Value, prop.Name, depth + 1,
+                        result, ref found, ref budget);
+                }
+                return;
+            }
+            var array = token as JArray;
+            if (array != null)
+                foreach (JToken item in array)
+                    ScanRecursive(item, parentName, depth + 1,
+                        result, ref found, ref budget);
+        }
+
+        private static bool IsStructuralName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return true;
+            switch (name.ToLowerInvariant())
+            {
+                case "settings":
+                case "customprovider":
+                case "agentrouter":
+                case "providers":
+                case "models":
+                case "savedmodels":
+                case "protectedkeys":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static bool IsSecretFieldName(string name)
+        {
+            foreach (string field in SecretFieldNames)
+                if (string.Equals(name, field, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
+        }
+
+        private static string SiblingProviderId(JObject obj)
+        {
+            foreach (string nameField in new[]
+                     { "id", "providerId", "provider", "selectedProviderId" })
+            {
+                JProperty prop = FindProperty(obj, nameField);
+                if (prop != null && prop.Value != null &&
+                    prop.Value.Type == JTokenType.String)
+                {
+                    string candidate = ((string)prop.Value).Trim();
+                    if (candidate.Length > 0 && candidate.Length <= 64)
+                        return candidate;
+                }
+            }
+            return null;
         }
 
         private static void ScanContainer(JObject obj, Dictionary<string, string> result,

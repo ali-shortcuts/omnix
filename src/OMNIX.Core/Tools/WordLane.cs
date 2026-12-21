@@ -1,0 +1,688 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+
+namespace OMNIX.Core.Tools
+{
+    /// <summary>One paragraph of a generated Word template (Afghan official
+    /// letter / meeting minutes). Role drives the native Word style the COM
+    /// layer applies (title|heading|body); Bold is an explicit override for
+    /// lines such as موضوع that are body-styled but emphasised.</summary>
+    public sealed class WordTemplateParagraph
+    {
+        public string Text;
+        public string Role;
+        public bool Bold;
+    }
+
+    public sealed class WordTemplatePlan
+    {
+        public string CapabilityId;
+        public bool Persian;
+        public List<WordTemplateParagraph> Paragraphs =
+            new List<WordTemplateParagraph>();
+        /// <summary>Bracketed gaps the caller did not supply (letter number,
+        /// date, names...). OMNIX never invents them; the preview and the
+        /// reply must list every placeholder left in the document.</summary>
+        public List<string> Placeholders = new List<string>();
+        public string JoinedText
+        {
+            get
+            {
+                return string.Join("\r",
+                    Paragraphs.Select(p => p.Text).ToArray());
+            }
+        }
+    }
+
+    public sealed class WordDirectionPlan
+    {
+        public bool Persian;          // fa => RTL, en => LTR
+        public string Alignment;      // start|justify|center|keep
+        public string FontName;       // null = keep current font
+        public int LanguageId;        // 1065 fa-IR, 1033 en-US
+    }
+
+    /// <summary>
+    /// Pure validation/planning for the Word-lane capabilities added on top
+    /// of the original 69 (templates, direction, single-revision/comment
+    /// review, even-page header/footer, table delete, style modify,
+    /// bookmark hyperlink, footnote/endnote delete, content-control text).
+    /// Everything here is deterministic and COM-free so it is proven by the
+    /// database test suite on any OS; the COM layer
+    /// (OfficeCapabilityWordLane) only executes a validated plan, reads the
+    /// result back, and removes its own partial work on failure. Every
+    /// capability stays behind the existing execute_office_capability
+    /// whitelist + preview/confirmation + document-scope checks: an id not
+    /// in <see cref="Ids"/> (and not in the older registry) never runs.
+    /// </summary>
+    public static class WordLane
+    {
+        public const int MaxFieldChars = 500;
+        public const int MaxBodyChars = 20000;
+        public const int MaxListItems = 100;
+        public const int MaxTemplateParagraphs = 200;
+        public const int MaxDirectionParagraphs = 500;
+
+        public static readonly string[] Ids =
+        {
+            "document.template_letter",
+            "document.template_minutes",
+            "selection.direction",
+            "comment.delete_one",
+            "table.delete",
+            "style.modify",
+            "header.even_page",
+            "footer.even_page",
+            "hyperlink.bookmark",
+            "footnote.delete",
+            "endnote.delete",
+            "content_control.set_text"
+        };
+
+        public static bool IsLaneCapability(string id)
+        {
+            if (string.IsNullOrWhiteSpace(id)) return false;
+            string normalized = id.Trim().ToLowerInvariant();
+            return Ids.Contains(normalized);
+        }
+
+        /// <summary>True when a faithful journal before-snapshot exists, so
+        /// the preview may promise Journal Reject. Everything else must say
+        /// plainly that only Word's own Undo can step back.</summary>
+        public static bool JournalReversible(string id)
+        {
+            switch ((id ?? "").Trim().ToLowerInvariant())
+            {
+                case "document.template_letter":
+                case "document.template_minutes":
+                case "header.even_page":
+                case "footer.even_page":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        // ------------------------------------------------------------ text
+        /// <summary>Reject control characters and bidi override/isolate
+        /// controls in template fields: an official letter must not carry
+        /// invisible direction spoofing. ZWNJ/ZWJ (می‌شود) stay legal.</summary>
+        public static string CleanField(string value, string key,
+            int maxChars, bool required)
+        {
+            string text = (value ?? "").Trim();
+            if (required && text.Length == 0)
+                throw new ArgumentException(key + " is required.");
+            if (text.Length > maxChars)
+                throw new ArgumentException(
+                    key + " must be at most " + maxChars + " characters.");
+            foreach (char c in text)
+            {
+                if (char.IsControl(c) || IsBidiSpoof(c))
+                    throw new ArgumentException(key +
+                        " must not contain control or bidi-override characters.");
+            }
+            return text;
+        }
+
+        public static bool IsBidiSpoof(char c)
+        {
+            return (c >= '\u202A' && c <= '\u202E') ||
+                   (c >= '\u2066' && c <= '\u2069') ||
+                   c == '\u200E' || c == '\u200F' || c == '\uFEFF';
+        }
+
+        private static string S(JObject a, string key)
+        {
+            var token = a == null ? null : a[key];
+            if (token == null || token.Type == JTokenType.Null) return "";
+            if (token.Type != JTokenType.String)
+                throw new ArgumentException(key + " must be a string.");
+            return (string)token;
+        }
+
+        private static List<string> StringList(JObject a, string key,
+            int maxItemChars)
+        {
+            var result = new List<string>();
+            var token = a == null ? null : a[key];
+            if (token == null || token.Type == JTokenType.Null) return result;
+            var array = token as JArray;
+            if (array == null)
+            {
+                string single = CleanField(S(a, key), key, maxItemChars, false);
+                if (single.Length > 0) result.Add(single);
+                return result;
+            }
+            if (array.Count > MaxListItems)
+                throw new ArgumentException(key + " must have at most " +
+                    MaxListItems + " items.");
+            foreach (var item in array)
+            {
+                if (item.Type != JTokenType.String)
+                    throw new ArgumentException(
+                        key + " items must be strings.");
+                string text = CleanField((string)item, key, maxItemChars, true);
+                result.Add(text);
+            }
+            return result;
+        }
+
+        private static bool Persian(JObject a)
+        {
+            string language = S(a, "language").Trim().ToLowerInvariant();
+            if (language.Length == 0 || language == "fa" ||
+                language == "fa-ir" || language == "dari" ||
+                language == "persian")
+                return true;
+            if (language == "en" || language == "en-us" ||
+                language == "english")
+                return false;
+            throw new ArgumentException(
+                "language must be fa (Dari/Persian, RTL) or en (English, LTR).");
+        }
+
+        private static string Number(int index, bool persian)
+        {
+            string digits = index.ToString(
+                System.Globalization.CultureInfo.InvariantCulture);
+            if (!persian) return digits;
+            const string fa = "۰۱۲۳۴۵۶۷۸۹";
+            return new string(digits.Select(
+                c => c >= '0' && c <= '9' ? fa[c - '0'] : c).ToArray());
+        }
+
+        private static void Add(WordTemplatePlan plan, string text,
+            string role, bool bold)
+        {
+            plan.Paragraphs.Add(new WordTemplateParagraph
+            { Text = text, Role = role, Bold = bold });
+        }
+
+        private static string OrPlaceholder(WordTemplatePlan plan,
+            string value, string placeholder)
+        {
+            if (value.Length > 0) return value;
+            if (!plan.Placeholders.Contains(placeholder))
+                plan.Placeholders.Add(placeholder);
+            return placeholder;
+        }
+
+        // -------------------------------------------------------- templates
+        /// <summary>Afghan official letter (مکتوب رسمی) or its English
+        /// counterpart. Structure follows skills/word-document: سربرگ,
+        /// نمبر مکتوب, تاریخ جلالی, مرسل‌الیه, موضوع, body, با احترام,
+        /// نام/وظیفه, امضا و مهر, ضمایم. Letter number, date and names are
+        /// never invented — missing values become listed placeholders.</summary>
+        public static WordTemplatePlan PlanLetter(JObject a)
+        {
+            bool fa = Persian(a);
+            var plan = new WordTemplatePlan
+            { CapabilityId = "document.template_letter", Persian = fa };
+            string subject = CleanField(S(a, "subject"), "subject",
+                MaxFieldChars, true);
+            string body = S(a, "body");
+            if (body.Trim().Length == 0)
+                throw new ArgumentException("body is required.");
+            if (body.Length > MaxBodyChars)
+                throw new ArgumentException(
+                    "body must be at most " + MaxBodyChars + " characters.");
+            var bodyParagraphs = body
+                .Replace("\r\n", "\n").Replace('\r', '\n')
+                .Split('\n')
+                .Select(p => CleanField(p, "body", 4000, false))
+                .Where(p => p.Length > 0).ToList();
+            if (bodyParagraphs.Count == 0)
+                throw new ArgumentException("body is required.");
+
+            string organization = OrPlaceholder(plan,
+                CleanField(S(a, "organization"), "organization",
+                    MaxFieldChars, false),
+                fa ? "[نام اداره]" : "[Organization]");
+            string letterNumber = OrPlaceholder(plan,
+                CleanField(S(a, "letterNumber"), "letterNumber", 100, false),
+                fa ? "[نمبر مکتوب]" : "[Letter number]");
+            string date = OrPlaceholder(plan,
+                CleanField(S(a, "date"), "date", 100, false),
+                fa ? "[تاریخ جلالی]" : "[Date]");
+            string to = OrPlaceholder(plan,
+                CleanField(S(a, "to"), "to", MaxFieldChars, false),
+                fa ? "[مرسل‌الیه]" : "[Recipient]");
+            string from = OrPlaceholder(plan,
+                CleanField(S(a, "from"), "from", MaxFieldChars, false),
+                fa ? "[نام و وظیفهٔ مرسل]" : "[Sender name and title]");
+            var attachments = StringList(a, "attachments", MaxFieldChars);
+
+            Add(plan, organization, "title", true);
+            Add(plan, (fa ? "نمبر مکتوب: " : "Letter number: ") +
+                letterNumber, "body", false);
+            Add(plan, (fa ? "تاریخ: " : "Date: ") + date, "body", false);
+            Add(plan, (fa ? "به: " : "To: ") + to, "body", false);
+            Add(plan, (fa ? "موضوع: " : "Subject: ") + subject, "body", true);
+            foreach (string paragraph in bodyParagraphs)
+                Add(plan, paragraph, "body", false);
+            Add(plan, fa ? "با احترام" : "Respectfully,", "body", false);
+            Add(plan, from, "body", false);
+            Add(plan, fa ? "[امضا و مهر]" : "[Signature and stamp]",
+                "body", false);
+            if (!plan.Placeholders.Contains(fa ? "[امضا و مهر]" :
+                    "[Signature and stamp]"))
+                plan.Placeholders.Add(fa ? "[امضا و مهر]" :
+                    "[Signature and stamp]");
+            if (attachments.Count > 0)
+            {
+                Add(plan, fa ? "ضمایم:" : "Attachments:", "heading", true);
+                for (int i = 0; i < attachments.Count; i++)
+                    Add(plan, Number(i + 1, fa) + ". " + attachments[i],
+                        "body", false);
+            }
+            CheckParagraphBudget(plan);
+            return plan;
+        }
+
+        /// <summary>Meeting minutes (صورت‌جلسه): تاریخ/ساعت/مکان, حاضرین,
+        /// اجندا, فیصله‌ها (each مسئول + مهلت when supplied), ملاحظات,
+        /// امضای رئیس و ثبت‌کننده. Attendees/decisions are never invented.</summary>
+        public static WordTemplatePlan PlanMinutes(JObject a)
+        {
+            bool fa = Persian(a);
+            var plan = new WordTemplatePlan
+            { CapabilityId = "document.template_minutes", Persian = fa };
+            string title = CleanField(S(a, "title"), "title",
+                MaxFieldChars, false);
+            if (title.Length == 0) title = fa ? "صورت‌جلسه" : "Meeting minutes";
+            string date = OrPlaceholder(plan,
+                CleanField(S(a, "date"), "date", 100, false),
+                fa ? "[تاریخ جلالی]" : "[Date]");
+            string time = CleanField(S(a, "time"), "time", 100, false);
+            string place = OrPlaceholder(plan,
+                CleanField(S(a, "place"), "place", MaxFieldChars, false),
+                fa ? "[مکان جلسه]" : "[Place]");
+            var attendees = StringList(a, "attendees", MaxFieldChars);
+            var agenda = StringList(a, "agenda", MaxFieldChars);
+            var notes = StringList(a, "notes", 2000);
+            var decisions = DecisionList(a, fa);
+            if (agenda.Count == 0 && decisions.Count == 0)
+                throw new ArgumentException(
+                    "agenda or decisions must contain at least one item; " +
+                    "minutes are never invented.");
+            string chair = OrPlaceholder(plan,
+                CleanField(S(a, "chair"), "chair", MaxFieldChars, false),
+                fa ? "[رئیس جلسه]" : "[Chair]");
+            string recorder = OrPlaceholder(plan,
+                CleanField(S(a, "recorder"), "recorder", MaxFieldChars, false),
+                fa ? "[ثبت‌کننده]" : "[Recorder]");
+
+            Add(plan, title, "title", true);
+            string when = (fa ? "تاریخ: " : "Date: ") + date;
+            if (time.Length > 0)
+                when += (fa ? "، ساعت: " : ", time: ") + time;
+            when += (fa ? "، مکان: " : ", place: ") + place;
+            Add(plan, when, "body", false);
+            Add(plan, fa ? "حاضرین:" : "Attendees:", "heading", true);
+            if (attendees.Count == 0)
+                Add(plan, OrPlaceholder(plan, "",
+                    fa ? "[حاضرین]" : "[Attendees]"), "body", false);
+            for (int i = 0; i < attendees.Count; i++)
+                Add(plan, Number(i + 1, fa) + ". " + attendees[i],
+                    "body", false);
+            if (agenda.Count > 0)
+            {
+                Add(plan, fa ? "اجندا:" : "Agenda:", "heading", true);
+                for (int i = 0; i < agenda.Count; i++)
+                    Add(plan, Number(i + 1, fa) + ". " + agenda[i],
+                        "body", false);
+            }
+            if (decisions.Count > 0)
+            {
+                Add(plan, fa ? "فیصله‌ها:" : "Decisions:", "heading", true);
+                for (int i = 0; i < decisions.Count; i++)
+                    Add(plan, Number(i + 1, fa) + ". " + decisions[i],
+                        "body", false);
+            }
+            if (notes.Count > 0)
+            {
+                Add(plan, fa ? "ملاحظات:" : "Notes:", "heading", true);
+                foreach (string note in notes) Add(plan, note, "body", false);
+            }
+            Add(plan, (fa ? "رئیس جلسه: " : "Chair: ") + chair +
+                (fa ? " — امضا: [امضا]" : " — signature: [Signature]"),
+                "body", false);
+            Add(plan, (fa ? "ثبت‌کننده: " : "Recorder: ") + recorder +
+                (fa ? " — امضا: [امضا]" : " — signature: [Signature]"),
+                "body", false);
+            CheckParagraphBudget(plan);
+            return plan;
+        }
+
+        private static List<string> DecisionList(JObject a, bool fa)
+        {
+            var result = new List<string>();
+            var token = a == null ? null : a["decisions"];
+            if (token == null || token.Type == JTokenType.Null) return result;
+            var array = token as JArray;
+            if (array == null)
+                throw new ArgumentException(
+                    "decisions must be an array of strings or " +
+                    "{text,owner,due} objects.");
+            if (array.Count > MaxListItems)
+                throw new ArgumentException("decisions must have at most " +
+                    MaxListItems + " items.");
+            foreach (var item in array)
+            {
+                if (item.Type == JTokenType.String)
+                {
+                    result.Add(CleanField((string)item, "decisions",
+                        2000, true));
+                    continue;
+                }
+                var obj = item as JObject;
+                if (obj == null)
+                    throw new ArgumentException(
+                        "decisions items must be strings or objects.");
+                string text = CleanField(S(obj, "text"), "decisions.text",
+                    2000, true);
+                string owner = CleanField(S(obj, "owner"),
+                    "decisions.owner", MaxFieldChars, false);
+                string due = CleanField(S(obj, "due"), "decisions.due",
+                    100, false);
+                if (owner.Length > 0)
+                    text += (fa ? " مسئول: " : " Owner: ") + owner + ".";
+                if (due.Length > 0)
+                    text += (fa ? " مهلت: " : " Due: ") + due + ".";
+                result.Add(text);
+            }
+            return result;
+        }
+
+        private static void CheckParagraphBudget(WordTemplatePlan plan)
+        {
+            if (plan.Paragraphs.Count > MaxTemplateParagraphs)
+                throw new ArgumentException("Template exceeds " +
+                    MaxTemplateParagraphs + " paragraphs.");
+            if (plan.JoinedText.Length > MaxBodyChars + 10000)
+                throw new ArgumentException("Template text is too large.");
+        }
+
+        public static WordTemplatePlan PlanTemplate(string id, JObject a)
+        {
+            switch ((id ?? "").Trim().ToLowerInvariant())
+            {
+                case "document.template_letter": return PlanLetter(a);
+                case "document.template_minutes": return PlanMinutes(a);
+                default:
+                    throw new ArgumentException("Not a template capability: " + id);
+            }
+        }
+
+        // -------------------------------------------------------- direction
+        public static WordDirectionPlan PlanDirection(JObject a)
+        {
+            string direction = S(a, "direction").Trim().ToLowerInvariant();
+            bool? rtl = null;
+            if (direction.Length > 0)
+            {
+                if (direction == "rtl" || direction == "right-to-left")
+                    rtl = true;
+                else if (direction == "ltr" || direction == "left-to-right")
+                    rtl = false;
+                else
+                    throw new ArgumentException(
+                        "direction must be rtl or ltr.");
+            }
+            string language = S(a, "language").Trim().ToLowerInvariant();
+            bool persian;
+            if (language.Length > 0)
+            {
+                persian = Persian(a);
+                if (rtl.HasValue && rtl.Value != persian)
+                    throw new ArgumentException(
+                        "language and direction disagree: fa is RTL, en is LTR.");
+            }
+            else if (rtl.HasValue) persian = rtl.Value;
+            else
+                throw new ArgumentException(
+                    "language (fa|en) or direction (rtl|ltr) is required.");
+            string alignment = S(a, "alignment").Trim().ToLowerInvariant();
+            if (alignment.Length == 0) alignment = "start";
+            if (alignment != "start" && alignment != "justify" &&
+                alignment != "center" && alignment != "keep")
+                throw new ArgumentException(
+                    "alignment must be start, justify, center or keep.");
+            string font = CleanField(S(a, "fontName"), "fontName", 100, false);
+            return new WordDirectionPlan
+            {
+                Persian = persian,
+                Alignment = alignment,
+                FontName = font.Length == 0 ? null : font,
+                LanguageId = persian ? 1065 : 1033
+            };
+        }
+
+        // --------------------------------------------------- review guards
+        public static int GuardIndex(JObject a, string key)
+        {
+            var token = a == null ? null : a[key];
+            int index;
+            if (token == null ||
+                !int.TryParse(token.ToString(),
+                    System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out index) || index < 1 || index > 10000)
+                throw new ArgumentException(
+                    key + " must be a one-based index between 1 and 10000 " +
+                    "(from read_document_map).");
+            return index;
+        }
+
+        /// <summary>Single-revision accept/reject must name the revision it
+        /// consumes: the index from read_document_map plus, when supplied,
+        /// the expected author/type/text. A mismatch refuses instead of
+        /// consuming whatever revision shifted into that index.</summary>
+        public static void CheckRevisionGuard(JObject a,
+            WordRevisionInfo actual)
+        {
+            if (actual == null)
+                throw new InvalidOperationException(
+                    "That revision no longer exists; re-read the document map.");
+            string author = CleanField(S(a, "expectedAuthor"),
+                "expectedAuthor", MaxFieldChars, false);
+            if (author.Length > 0 && !string.Equals(
+                    (actual.Author ?? "").Trim(), author,
+                    StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(
+                    "Revision author changed since inspection (now '" +
+                    (actual.Author ?? "") + "'); nothing was consumed.");
+            string type = S(a, "expectedType").Trim().ToLowerInvariant();
+            if (type.Length > 0 && !string.Equals(
+                    actual.Type ?? "", type, StringComparison.Ordinal))
+                throw new InvalidOperationException(
+                    "Revision type changed since inspection (now '" +
+                    (actual.Type ?? "") + "'); nothing was consumed.");
+            string text = CleanField(S(a, "expectedText"), "expectedText",
+                400, false);
+            if (text.Length > 0 &&
+                (actual.Text ?? "").IndexOf(text,
+                    StringComparison.Ordinal) < 0)
+                throw new InvalidOperationException(
+                    "Revision text changed since inspection; " +
+                    "nothing was consumed.");
+        }
+
+        public static void CheckCommentGuard(JObject a, string actualAuthor,
+            string actualText)
+        {
+            string author = CleanField(S(a, "expectedAuthor"),
+                "expectedAuthor", MaxFieldChars, false);
+            if (author.Length > 0 && !string.Equals(
+                    (actualAuthor ?? "").Trim(), author,
+                    StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(
+                    "Comment author changed since inspection; not deleting.");
+            string text = CleanField(S(a, "expectedText"), "expectedText",
+                400, false);
+            if (text.Length > 0 &&
+                (actualText ?? "").IndexOf(text,
+                    StringComparison.Ordinal) < 0)
+                throw new InvalidOperationException(
+                    "Comment text changed since inspection; not deleting.");
+        }
+
+        /// <summary>Word bookmark names: start with a letter, then letters,
+        /// digits or underscores, at most 40 characters.</summary>
+        public static string ValidateBookmarkName(string raw)
+        {
+            string name = (raw ?? "").Trim();
+            if (name.Length == 0 || name.Length > 40 ||
+                !char.IsLetter(name[0]) ||
+                name.Any(c => !char.IsLetterOrDigit(c) && c != '_'))
+                throw new ArgumentException(
+                    "bookmark must start with a letter and contain only " +
+                    "letters, digits or underscores (max 40).");
+            return name;
+        }
+
+        // --------------------------------------------------------- preview
+        /// <summary>Concrete, argument-validated preview text for every
+        /// lane capability. Throws before confirmation on bad input; the
+        /// COM layer appends live document state (counts, current text).</summary>
+        public static string PreviewText(string id, JObject a)
+        {
+            a = a ?? new JObject();
+            switch ((id ?? "").Trim().ToLowerInvariant())
+            {
+                case "document.template_letter":
+                case "document.template_minutes":
+                {
+                    var plan = PlanTemplate(id, a);
+                    string preview = "Append a " +
+                        (plan.Persian ? "Dari/Persian RTL" : "English LTR") +
+                        (id.EndsWith("letter", StringComparison.Ordinal)
+                            ? " Afghan official letter (مکتوب رسمی)"
+                            : " meeting minutes (صورت‌جلسه)") +
+                        " (" + plan.Paragraphs.Count +
+                        " paragraphs) at the end of the document:\n" +
+                        WordReview.OneLine(plan.JoinedText, 1200);
+                    if (plan.Placeholders.Count > 0)
+                        preview += "\nPlaceholders left for you (never " +
+                            "invented): " +
+                            string.Join(", ", plan.Placeholders.ToArray());
+                    return preview + "\nJournal Reject can remove the " +
+                        "appended template while it is unchanged.";
+                }
+                case "selection.direction":
+                {
+                    var plan = PlanDirection(a);
+                    return "Set the selected paragraphs to " +
+                        (plan.Persian
+                            ? "Persian/Dari right-to-left (reading order RTL, " +
+                              "proofing fa-IR)"
+                            : "English left-to-right (reading order LTR, " +
+                              "proofing en-US)") +
+                        ", alignment=" + plan.Alignment +
+                        (plan.FontName == null ? ""
+                            : ", font=" + plan.FontName) +
+                        ". Text itself is not changed. Journal Reject is " +
+                        "not available for formatting; Word Undo steps back.";
+                }
+                case "comment.delete_one":
+                    return "Delete comment #" + GuardIndex(a, "index") +
+                        " only. This cannot be journal-reverted.";
+                case "table.delete":
+                    return "Delete the whole table containing the selection, " +
+                        "including its text. This cannot be journal-reverted.";
+                case "style.modify":
+                {
+                    string name = CleanField(S(a, "name"), "name", 255, true);
+                    ValidateStyleChanges(a);
+                    return "Modify the existing custom paragraph style '" +
+                        name + "' (every paragraph using it changes). " +
+                        "Built-in styles are refused. Journal Reject is " +
+                        "not available; Word Undo steps back.";
+                }
+                case "header.even_page":
+                case "footer.even_page":
+                {
+                    string text = CleanField(S(a, "text"), "text", 2000, false);
+                    return "Set the even-page " +
+                        (id.StartsWith("header", StringComparison.Ordinal)
+                            ? "header" : "footer") +
+                        " of the current section to \"" +
+                        WordReview.OneLine(text, 300) +
+                        "\" (also enables different odd/even headers; that " +
+                        "setting is not journal-reverted, the text is).";
+                }
+                case "hyperlink.bookmark":
+                {
+                    string bookmark = ValidateBookmarkName(S(a, "bookmark"));
+                    return "Link the current selection to bookmark '" +
+                        bookmark + "' inside this document (no external URL).";
+                }
+                case "footnote.delete":
+                case "endnote.delete":
+                    return "Delete the first " +
+                        (id.StartsWith("footnote", StringComparison.Ordinal)
+                            ? "footnote" : "endnote") +
+                        " in the current selection, including its text. " +
+                        "This cannot be journal-reverted.";
+                case "content_control.set_text":
+                {
+                    string key = CleanField(S(a, "titleOrTag"),
+                        "titleOrTag", 255, true);
+                    string text = CleanField(S(a, "text"), "text", 4000, false);
+                    return "Set content control '" + key + "' text to \"" +
+                        WordReview.OneLine(text, 300) + "\".";
+                }
+                default:
+                    throw new ArgumentException(
+                        "Unsupported Word lane capability: " + id);
+            }
+        }
+
+        public static void ValidateStyleChanges(JObject a)
+        {
+            bool any = false;
+            string font = CleanField(S(a, "fontName"), "fontName", 100, false);
+            if (font.Length > 0) any = true;
+            foreach (string key in new[] { "fontSize", "spaceAfter" })
+            {
+                var token = a == null ? null : a[key];
+                if (token == null) continue;
+                double value;
+                if (!double.TryParse(token.ToString(),
+                        System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        out value) || double.IsNaN(value) ||
+                    double.IsInfinity(value))
+                    throw new ArgumentException(key + " must be a number.");
+                double max = key == "fontSize" ? 96 : 500;
+                double min = key == "fontSize" ? 6 : 0;
+                if (value < min || value > max)
+                    throw new ArgumentException(key + " must be between " +
+                        min + " and " + max + ".");
+                any = true;
+            }
+            if (a != null && a["bold"] != null)
+            {
+                bool ignored;
+                if (!bool.TryParse(a["bold"].ToString(), out ignored))
+                    throw new ArgumentException("bold must be true or false.");
+                any = true;
+            }
+            string color = S(a, "color").Trim();
+            if (color.Length > 0)
+            {
+                if (color.Length != 7 || color[0] != '#' ||
+                    color.Substring(1).Any(c => !Uri.IsHexDigit(c)))
+                    throw new ArgumentException("color must be #RRGGBB.");
+                any = true;
+            }
+            if (!any)
+                throw new ArgumentException(
+                    "style.modify needs at least one of fontName, fontSize, " +
+                    "bold, color, spaceAfter.");
+        }
+    }
+}

@@ -6,6 +6,9 @@ contact_links:
   - name: Installation and usage help
     url: https://github.com/ali-shortcuts/omnix/blob/main/docs/INSTALL.md
     about: Check the install guide first if OMNIX does not appear in Office.
+  - name: Learning & memory / sharing a build recipe
+    url: https://github.com/ali-shortcuts/omnix/blob/main/docs/LEARNING.md
+    about: How local recipes, pause/delete/import and opt-in recipe sharing work. Use the recipe form only for a recipe OMNIX prefilled.
   - name: Diagnostics guide
     url: https://github.com/ali-shortcuts/omnix/blob/main/docs/DIAGNOSTICS.md
     about: How to find and share omnix-bugs.json when reporting a problem.

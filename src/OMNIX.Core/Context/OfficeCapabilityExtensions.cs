@@ -94,10 +94,10 @@ namespace OMNIX.Core.Context
             Add(x,HostType.Word,"toc.update","References","Update all tables of contents.","");
             Add(x,HostType.Word,"fields.update","Fields","Update all document fields.","");
             Add(x,HostType.Word,"comment.delete_all","Review","Delete all comments in document.","");
-            Add(x,HostType.Word,"review.accept_selection","Review","Accept revisions in current selection.","");
-            Add(x,HostType.Word,"review.reject_selection","Review","Reject revisions in current selection.","");
-            Add(x,HostType.Word,"header.first_page","Headers/Footers","Set first-page header text in current section.","text");
-            Add(x,HostType.Word,"footer.first_page","Headers/Footers","Set first-page footer text in current section.","text");
+            Add(x,HostType.Word,"review.accept_selection","Review","Accept revisions in current selection. Preview lists them first; cannot be journal-reverted.","");
+            Add(x,HostType.Word,"review.reject_selection","Review","Reject revisions in current selection. Preview lists them first; cannot be journal-reverted.","");
+            Add(x,HostType.Word,"header.first_page","Headers/Footers","Set first-page header text in current section (enables Different First Page). Preview shows current text; text-only headers are journal-reversible.","text");
+            Add(x,HostType.Word,"footer.first_page","Headers/Footers","Set first-page footer text in current section (enables Different First Page). Preview shows current text; text-only footers are journal-reversible.","text");
             Add(x,HostType.Word,"page.first_page_different","Page Layout","Enable/disable different first-page header/footer.","enabled=true|false");
             Add(x,HostType.Word,"page.odd_even_headers","Page Layout","Enable/disable different odd/even headers.","enabled=true|false");
             Add(x,HostType.Word,"page.numbers","Headers/Footers","Add page numbers to primary footer.","alignment=left|center|right");
@@ -138,7 +138,9 @@ namespace OMNIX.Core.Context
             Add(x,HostType.PowerPoint,"shape.visible","Shapes","Show/hide a shape.","slide,shape,visible=true|false");
             Add(x,HostType.PowerPoint,"shape.flip_horizontal","Shapes","Flip shape horizontally.","slide,shape");
             Add(x,HostType.PowerPoint,"shape.flip_vertical","Shapes","Flip shape vertically.","slide,shape");
+            x.AddRange(OfficeCapabilityExcel.Descriptors());
             x.AddRange(OfficeCapabilityMedia.Descriptors());
+            x.AddRange(OfficeCapabilityPowerPoint.Descriptors());
             return x;
         }
 
@@ -253,7 +255,7 @@ namespace OMNIX.Core.Context
                     v=CapabilityArgs.S(a,"lineColor","");if(v.Length>0)sh.Line.ForeColor.RGB=CapabilityArgs.ColorOle(v);
                     if(sh.TextFrame2!=null){var f=sh.TextFrame2.TextRange.Font;v=CapabilityArgs.S(a,"fontColor","");if(v.Length>0)f.Fill.ForeColor.RGB=CapabilityArgs.ColorOle(v);if(a["fontSize"]!=null)f.Size=(float)CapabilityArgs.D(a,"fontSize",11,6,96);if(a["bold"]!=null)f.Bold=CapabilityArgs.B(a,"bold")?Office.MsoTriState.msoTrue:Office.MsoTriState.msoFalse;} return true; }
                 case "page.margins": { var p=sheet().PageSetup;p.TopMargin=CapabilityArgs.D(a,"top",54,0,1000);p.BottomMargin=CapabilityArgs.D(a,"bottom",54,0,1000);p.LeftMargin=CapabilityArgs.D(a,"left",54,0,1000);p.RightMargin=CapabilityArgs.D(a,"right",54,0,1000);return true; }
-                case "page.header_footer": { var p=sheet().PageSetup;p.CenterHeader=CapabilityArgs.S(a,"header","");p.CenterFooter=CapabilityArgs.S(a,"footer","");return true; }
+                case "page.header_footer": { string hdr=OMNIX.Core.Security.OfficeWriteSafety.ValidateExcelHeaderFooterText(CapabilityArgs.S(a,"header","")); string ftr=OMNIX.Core.Security.OfficeWriteSafety.ValidateExcelHeaderFooterText(CapabilityArgs.S(a,"footer","")); var p=sheet().PageSetup;p.CenterHeader=hdr;p.CenterFooter=ftr;return true; }
                 case "page.center": { var p=sheet().PageSetup;p.CenterHorizontally=CapabilityArgs.B(a,"horizontal",false);p.CenterVertically=CapabilityArgs.B(a,"vertical",false);return true; }
                 case "print_titles.rows": sheet().PageSetup.PrintTitleRows=sheet().Range[CapabilityArgs.RangeAddress(a)].EntireRow.Address; return true;
                 case "print_titles.columns": sheet().PageSetup.PrintTitleColumns=sheet().Range[CapabilityArgs.RangeAddress(a)].EntireColumn.Address; return true;
@@ -263,7 +265,7 @@ namespace OMNIX.Core.Context
                     if(!Convert.ToBoolean(formula.HasFormula))throw new InvalidOperationException("formulaCell must contain a formula.");
                     if(Convert.ToBoolean(changing.HasFormula))throw new InvalidOperationException("changingCell must be an input cell without a formula.");
                     if(!formula.GoalSeek(CapabilityArgs.D(a,"goal",0,-1e15,1e15),changing))throw new InvalidOperationException("Goal Seek could not reach the goal by changing that cell.");return true; }
-                default: return OfficeCapabilityMedia.TryApplyExcel(app,id,a);
+                default: return OfficeCapabilityExcel.TryApply(app,id,a) || OfficeCapabilityMedia.TryApplyExcel(app,id,a);
             }
         }
 
@@ -310,7 +312,7 @@ namespace OMNIX.Core.Context
                     return true; }
                 case "table.delete_row": { var t=table(); Word.Row cur=null; try{cur=sel.Rows.Count>0?sel.Rows[1]:null;}catch{} if(cur==null) throw new InvalidOperationException("Selection is not inside a single table row."); cur.Delete(); return true; }
                 case "table.delete_column": { var t=table(); Word.Column cur=null; try{cur=sel.Columns.Count>0?sel.Columns[1]:null;}catch{} if(cur==null) throw new InvalidOperationException("Selection is not inside a single table column."); cur.Delete(); return true; }
-                case "table.cell_text": { var t=table();t.Cell(CapabilityArgs.I(a,"row",1,1,t.Rows.Count),CapabilityArgs.I(a,"column",1,1,t.Columns.Count)).Range.Text=CapabilityArgs.S(a,"text","");return true; }
+                case "table.cell_text": { var t=table();var cell=t.Cell(CapabilityArgs.I(a,"row",1,1,t.Rows.Count),CapabilityArgs.I(a,"column",1,1,t.Columns.Count));string text=CapabilityArgs.S(a,"text","");cell.Range.Text=text;if(!string.Equals((cell.Range.Text??"").TrimEnd('\r','\a'),text.TrimEnd('\r','\a'),StringComparison.Ordinal))throw new InvalidOperationException("Table cell text read-back verification failed; inspect the cell before retrying.");return true; }
                 case "table.cell_shading": { var t=table();t.Cell(CapabilityArgs.I(a,"row",1,1,t.Rows.Count),CapabilityArgs.I(a,"column",1,1,t.Columns.Count)).Shading.BackgroundPatternColor=(Word.WdColor)CapabilityArgs.ColorOle(CapabilityArgs.S(a,"color",""));return true; }
                 case "table.cell_alignment": { var t=table();var c=t.Cell(CapabilityArgs.I(a,"row",1,1,t.Rows.Count),CapabilityArgs.I(a,"column",1,1,t.Columns.Count));string v=CapabilityArgs.S(a,"alignment","top");c.VerticalAlignment=v=="center"?Word.WdCellVerticalAlignment.wdCellAlignVerticalCenter:v=="bottom"?Word.WdCellVerticalAlignment.wdCellAlignVerticalBottom:Word.WdCellVerticalAlignment.wdCellAlignVerticalTop;return true; }
                 case "table.repeat_header": table().Rows[1].HeadingFormat=CapabilityArgs.B(a,"enabled",true)?-1:0;return true;
@@ -332,9 +334,9 @@ namespace OMNIX.Core.Context
                 case "page.odd_even_headers": sel.Sections[1].PageSetup.OddAndEvenPagesHeaderFooter=CapabilityArgs.B(a,"enabled",true)?-1:0;return true;
                 case "page.numbers": { string al=CapabilityArgs.S(a,"alignment","center");sel.Sections[1].Footers[Word.WdHeaderFooterIndex.wdHeaderFooterPrimary].PageNumbers.Add(al=="left"?Word.WdPageNumberAlignment.wdAlignPageNumberLeft:al=="right"?Word.WdPageNumberAlignment.wdAlignPageNumberRight:Word.WdPageNumberAlignment.wdAlignPageNumberCenter,true);return true; }
                 case "page.size": {var p=sel.Sections[1].PageSetup;p.PageWidth=(float)CapabilityArgs.D(a,"width",612,100,2000);p.PageHeight=(float)CapabilityArgs.D(a,"height",792,100,3000);return true;}
-                case "caption.insert": { string label=CapabilityArgs.S(a,"label","Figure");sel.InsertCaption(label,CapabilityArgs.S(a,"title",""),Type.Missing,Word.WdCaptionPosition.wdCaptionPositionBelow);return true; }
+                case "caption.insert": { string label=CapabilityArgs.S(a,"label","Figure").Trim(); if(label!="Figure"&&label!="Table"&&label!="Equation") throw new ArgumentException("label must be Figure, Table or Equation."); sel.InsertCaption(label,CapabilityArgs.S(a,"title",""),Type.Missing,Word.WdCaptionPosition.wdCaptionPositionBelow);return true; }
                 case "textbox.add": { var sh=doc.Shapes.AddTextbox(Office.MsoTextOrientation.msoTextOrientationHorizontal,(float)CapabilityArgs.D(a,"left",50,0,5000),(float)CapabilityArgs.D(a,"top",50,0,5000),(float)CapabilityArgs.D(a,"width",250,1,5000),(float)CapabilityArgs.D(a,"height",80,1,5000),sel.Range);sh.TextFrame.TextRange.Text=CapabilityArgs.S(a,"text","");return true; }
-                default:return OfficeCapabilityMedia.TryApplyWord(app,id,a);
+                default:return OfficeCapabilityWordLane.TryApplyWord(app,id,a)||OfficeCapabilityMedia.TryApplyWord(app,id,a);
             }
         }
 
@@ -384,7 +386,7 @@ namespace OMNIX.Core.Context
                 case "shape.visible": shape().Visible=CapabilityArgs.B(a,"visible",true)?Office.MsoTriState.msoTrue:Office.MsoTriState.msoFalse;return true;
                 case "shape.flip_horizontal": shape().Flip(Office.MsoFlipCmd.msoFlipHorizontal);return true;
                 case "shape.flip_vertical": shape().Flip(Office.MsoFlipCmd.msoFlipVertical);return true;
-                default:return OfficeCapabilityMedia.TryApplyPowerPoint(app,id,a);
+                default:return OfficeCapabilityMedia.TryApplyPowerPoint(app,id,a)||OfficeCapabilityPowerPoint.TryApplyPowerPoint(app,id,a);
             }
         }
     }

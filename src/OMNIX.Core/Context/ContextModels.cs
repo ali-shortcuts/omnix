@@ -49,24 +49,39 @@ namespace OMNIX.Core.Context
         /// <summary>Compact one-line summary for the context bar (spec Section 5).</summary>
         public string ContextBarText
         {
-            get
+            get { return ContextBarTextFor(null, false); }
+        }
+
+        /// <summary>
+        /// Context-bar text with the one non-brand word ("Slide") in the
+        /// selected UI language: <paramref name="slideTemplate"/> is the
+        /// localized "Slide {0}" / "اسلاید {0}" format (null = English).
+        /// Host/document/sheet/address stay verbatim; the caller bidi-
+        /// isolates the composed line for display.
+        /// </summary>
+        public string ContextBarTextFor(string slideTemplate, bool persianDigits)
+        {
+            if (IsEmpty) return "—";
+            switch (Host)
             {
-                if (IsEmpty) return "—";
-                switch (Host)
-                {
-                    case HostType.Excel:
-                        return "Excel: " + DocumentName + " / " + (ContainerName ?? "?")
-                             + (string.IsNullOrEmpty(SelectionAddress) ? "" : " / " + SelectionAddress);
-                    case HostType.Word:
-                        return "Word: " + DocumentName
-                             + (string.IsNullOrEmpty(SelectionAddress) ? "" : " / " + SelectionAddress);
-                    case HostType.PowerPoint:
-                        return "PowerPoint: " + DocumentName
-                             + (CurrentSlideIndex > 0 ? " / Slide " + CurrentSlideIndex : "")
-                             + (string.IsNullOrEmpty(SelectionAddress) ? "" : " / " + SelectionAddress);
-                    default:
-                        return DocumentName;
-                }
+                case HostType.Excel:
+                    return "Excel: " + DocumentName + " / " + (ContainerName ?? "?")
+                         + (string.IsNullOrEmpty(SelectionAddress) ? "" : " / " + SelectionAddress);
+                case HostType.Word:
+                    return "Word: " + DocumentName
+                         + (string.IsNullOrEmpty(SelectionAddress) ? "" : " / " + SelectionAddress);
+                case HostType.PowerPoint:
+                    string slide = CurrentSlideIndex > 0
+                        ? " / " + (string.IsNullOrEmpty(slideTemplate)
+                            ? "Slide " + CurrentSlideIndex
+                            : Localization.BidiText.LocalizeDigits(
+                                string.Format(slideTemplate, CurrentSlideIndex),
+                                persianDigits))
+                        : "";
+                    return "PowerPoint: " + DocumentName + slide
+                         + (string.IsNullOrEmpty(SelectionAddress) ? "" : " / " + SelectionAddress);
+                default:
+                    return DocumentName;
             }
         }
     }

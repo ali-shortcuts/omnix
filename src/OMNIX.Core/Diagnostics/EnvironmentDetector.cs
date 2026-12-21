@@ -41,20 +41,61 @@ namespace OMNIX.Core.Diagnostics
             }
         }
 
+
+        // Both registry views, always: a 32-bit Office process on 64-bit
+        // Windows reads HKLM through WOW6432Node by default and can miss
+        // the native Click-to-Run configuration (platform, version,
+        // ProductReleaseIds), while a 64-bit process can miss the 32-bit
+        // MSI/App Paths entries of a side-by-side 32-bit Office. The
+        // installer and the registration-maintenance script already probe
+        // both views; detection must not be narrower than they are.
+        private static RegistryKey OpenHklm(string subKey)
+        {
+            foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
+            {
+                try
+                {
+                    using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view))
+                    {
+                        var key = baseKey.OpenSubKey(subKey);
+                        if (key != null) return key;
+                    }
+                }
+                catch { /* view unavailable on this Windows bitness */ }
+            }
+            return null;
+        }
+
+        private static string HklmString(string subKey, string valueName)
+        {
+            foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
+            {
+                try
+                {
+                    using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view))
+                    using (var key = baseKey.OpenSubKey(subKey))
+                    {
+                        string value = key == null ? null : key.GetValue(valueName) as string;
+                        if (!string.IsNullOrEmpty(value)) return value;
+                    }
+                }
+                catch { /* view unavailable on this Windows bitness */ }
+            }
+            return null;
+        }
+
         private static void ProbeOffice(EnvironmentInfo info)
         {
-            // Click-to-Run (Microsoft 365 / 2016+): authoritative platform + version.
-            using (var key = Registry.LocalMachine.OpenSubKey(
-                @"SOFTWARE\Microsoft\Office\ClickToRun\Configuration"))
-            {
-                if (key != null)
-                {
-                    info.OfficePlatform = Cap(key.GetValue("Platform") as string, 16);
-                    info.OfficeVersionRaw = Cap(key.GetValue("VersionToReport") as string, 32);
-                    string products = (key.GetValue("ProductReleaseIds") as string) ?? "";
-                    info.OfficeProduct = products.Length > 80 ? products.Substring(0, 80) : products;
-                }
-            }
+            // Click-to-Run (Microsoft 365 / 2016+): authoritative platform,
+            // version and product ids (the only reliable way to tell
+            // 2016/2019/2021/2024/365 apart -- all report major 16).
+            const string c2r = @"SOFTWARE\Microsoft\Office\ClickToRun\Configuration";
+            info.OfficePlatform = Cap(HklmString(c2r, "Platform"), 16);
+            info.OfficeVersionRaw = Cap(
+                HklmString(c2r, "VersionToReport") ??
+                HklmString(c2r, "ClientVersionToReport"), 32);
+            string products = HklmString(c2r, "ProductReleaseIds") ?? "";
+            info.OfficeProduct = products.Length > 80 ? products.Substring(0, 80) : products;
             // App Paths: which hosts are actually installed (any install type).
             info.ExcelInstalled = AppPathExists("EXCEL.EXE");
             info.WordInstalled = AppPathExists("WINWORD.EXE");
@@ -64,17 +105,16 @@ namespace OMNIX.Core.Diagnostics
             {
                 foreach (string version in new[] { "16.0", "15.0", "14.0", "12.0" })
                 {
-                    using (var key = Registry.LocalMachine.OpenSubKey(
-                        @"SOFTWARE\Microsoft\Office\" + version + @"\Common\InstallRoot"))
+                    if (HklmString(@"SOFTWARE\Microsoft\Office\" + version +
+                            @"\Common\InstallRoot", "Path") != null)
                     {
-                        if (key != null && key.GetValue("Path") is string)
-                        {
-                            info.OfficeVersionRaw = version;
-                            break;
-                        }
+                        info.OfficeVersionRaw = version;
+                        break;
                     }
                 }
             }
+            // In-process add-in: the process bitness IS the Office
+            // bitness, so this fallback is exact, not a guess.
             if (info.OfficePlatform.Length == 0)
                 info.OfficePlatform = Environment.Is64BitProcess ? "x64" : "x86";
         }
@@ -87,47 +127,50 @@ namespace OMNIX.Core.Diagnostics
 
         private static bool AppPathExists(string exe)
         {
-            foreach (var hive in new[] { Registry.LocalMachine, Registry.CurrentUser })
+            string subKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + exe;
+            string path = HklmString(subKey, null);
+            if (path != null && File.Exists(path.Trim('"'))) return true;
+            using (var key = Registry.CurrentUser.OpenSubKey(subKey))
             {
-                using (var key = hive.OpenSubKey(
-                    @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + exe))
-                {
-                    if (key != null && key.GetValue(null) is string path && path.Length > 0 && File.Exists(path.Trim('"')))
-                        return true;
-                }
+                return key != null && key.GetValue(null) is string userPath &&
+                    userPath.Length > 0 && File.Exists(userPath.Trim('"'));
             }
-            return false;
         }
 
         private static void ProbeWindows(EnvironmentInfo info)
         {
-            using (var key = Registry.LocalMachine.OpenSubKey(
-                @"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
-            {
-                if (key == null) return;
-                int build;
-                if (int.TryParse((key.GetValue("CurrentBuildNumber") as string) ?? "", out build))
-                    info.WindowsBuild = build;
-                info.WindowsDisplay = Cap(key.GetValue("DisplayVersion") as string, 16);
-            }
+            const string winKey = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+            int build;
+            if (int.TryParse(HklmString(winKey, "CurrentBuildNumber") ?? "", out build))
+                info.WindowsBuild = build;
+            info.WindowsDisplay = Cap(HklmString(winKey, "DisplayVersion"), 16);
             if (info.WindowsBuild == 0)
                 info.WindowsBuild = Environment.OSVersion.Version.Build;
         }
 
         private static void ProbeRuntimes(EnvironmentInfo info)
         {
-            // .NET Framework 4.8 = Release >= 528040.
-            using (var key = Registry.LocalMachine.OpenSubKey(
-                @"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full"))
+            // .NET Framework 4.8 = Release >= 528040 (DWORD, either view).
+            foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
             {
-                if (key != null && key.GetValue("Release") is int release)
-                    info.DotNet48OrLater = release >= 528040;
+                try
+                {
+                    using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view))
+                    using (var key = baseKey.OpenSubKey(
+                        @"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full"))
+                    {
+                        if (key != null && key.GetValue("Release") is int release &&
+                            release >= 528040)
+                            info.DotNet48OrLater = true;
+                    }
+                }
+                catch { /* view unavailable on this Windows bitness */ }
             }
-            // VSTO runtime: registry key or the runtime folder.
+            // VSTO runtime: registry key (either view) or the runtime folder.
             foreach (string vstoKey in new[] { @"SOFTWARE\Microsoft\VSTO Runtime Setup\v4R",
                                                @"SOFTWARE\Microsoft\VSTO Runtime Setup\v4" })
             {
-                using (var key = Registry.LocalMachine.OpenSubKey(vstoKey))
+                using (var key = OpenHklm(vstoKey))
                 {
                     if (key != null) { info.VstoRuntimePresent = true; break; }
                 }
@@ -145,23 +188,49 @@ namespace OMNIX.Core.Diagnostics
             foreach (string host in new[] { "Excel", "Word", "PowerPoint" })
             {
                 string basePath = @"Software\Microsoft\Office\" + host + @"\Addins";
-                foreach (var hive in new[] { Registry.CurrentUser, Registry.LocalMachine })
+                // HKCU is shared across bitnesses; HKLM needs both views
+                // (a 32-bit Office reads the WOW6432 view). Prefer a
+                // healthy LoadBehavior 3 over a disabled duplicate key:
+                // enumeration order must not decide the self-check.
+                foreach (var root in AddinRoots(basePath))
                 {
-                    using (var addins = hive.OpenSubKey(basePath))
+                    using (root)
                     {
-                        if (addins == null) continue;
-                        foreach (string name in addins.GetSubKeyNames())
+                        if (root == null) continue;
+                        foreach (string name in root.GetSubKeyNames())
                         {
                             if (name.IndexOf("OMNIX", StringComparison.OrdinalIgnoreCase) < 0) continue;
-                            using (var addin = addins.OpenSubKey(name))
+                            using (var addin = root.OpenSubKey(name))
                             {
                                 object value = addin == null ? null : addin.GetValue("LoadBehavior");
-                                if (!info.AddinLoadBehavior.ContainsKey(host))
-                                    info.AddinLoadBehavior[host] = value is int ? (int)value : -1;
+                                int behavior = value is int ? (int)value : -1;
+                                int existing;
+                                if (!info.AddinLoadBehavior.TryGetValue(host, out existing) ||
+                                    (existing != 3 && behavior == 3))
+                                    info.AddinLoadBehavior[host] = behavior;
                             }
                         }
                     }
                 }
+            }
+        }
+
+        private static System.Collections.Generic.IEnumerable<RegistryKey> AddinRoots(
+            string basePath)
+        {
+            RegistryKey hkcu = null;
+            try { hkcu = Registry.CurrentUser.OpenSubKey(basePath); } catch { }
+            yield return hkcu;
+            foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
+            {
+                RegistryKey key = null;
+                try
+                {
+                    using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view))
+                        key = baseKey.OpenSubKey(basePath);
+                }
+                catch { /* view unavailable on this Windows bitness */ }
+                yield return key;
             }
         }
     }

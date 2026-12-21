@@ -48,7 +48,21 @@ namespace OMNIX.Core.Agent
 
         public string Submit(string json, HostType host, Func<string,bool> targetExists)
         {
-            if (json == null || json.Length > 60000) throw new ArgumentException("Plan exceeds 60,000 characters.");
+            return SubmitCore(json, host, targetExists,
+                PlanLimits.MaxModelPlanSteps, PlanLimits.MaxModelPlanChars);
+        }
+
+        // maxSteps/maxChars differ only for checkpoint resume: a
+        // checkpoint OMNIX itself wrote may hold a compiled plan
+        // (up to PlanLimits.MaxCompiledPlanSteps stages), and
+        // re-imposing the model-plan bounds there made every
+        // interrupted build over 36 stages unresumable. All other
+        // validation (ids, tools, checks, coverage, destinations)
+        // is identical, so a tampered checkpoint gains nothing.
+        private string SubmitCore(string json, HostType host, Func<string,bool> targetExists,
+            int maxSteps, int maxChars)
+        {
+            if (json == null || json.Length > maxChars) throw new ArgumentException("Plan exceeds " + maxChars + " characters.");
             var plan = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(json);
             var steps = plan["steps"] as JArray;
             bool append = (bool?)plan["append"] == true;
@@ -60,7 +74,20 @@ namespace OMNIX.Core.Agent
                 foreach (var step in steps) merged.Add(step.DeepClone());
                 plan = new JObject { ["steps"] = merged }; steps = merged;
             }
-            if (steps == null || steps.Count < 1 || steps.Count > (append ? 36 : _plan != null ? 36 : 12)) throw new ArgumentException("Initial plan requires 1–12 steps; append at most 12 per segment, 36 total.");
+            // Fresh segment: a fully verified Word/PowerPoint plan may
+            // be followed by a new 1–12 step plan in the same request
+            // (a 40-paragraph document or 20-slide deck otherwise hit
+            // the 36-step wall with no way forward but a new request).
+            // Excel is excluded: its request-coverage obligations
+            // (heading/formula/named sheets) are whole-request, and
+            // compiled database plans never segment this way. Nothing
+            // unverified can be dropped: Complete means every step
+            // passed its native checks.
+            bool freshSegment = !append && _plan != null && Complete &&
+                (host == HostType.Word || host == HostType.PowerPoint) &&
+                steps != null && steps.Count >= 1 &&
+                steps.Count <= PlanLimits.MaxInitialModelSteps;
+            if (steps == null || steps.Count < 1 || steps.Count > (append ? maxSteps : _plan != null && !freshSegment ? maxSteps : PlanLimits.MaxInitialModelSteps)) throw new ArgumentException("Initial plan requires 1–12 steps; append at most 12 per segment, " + maxSteps + " total.");
             var ids = new HashSet<string>(StringComparer.Ordinal);
             var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var token in steps)
@@ -88,6 +115,13 @@ namespace OMNIX.Core.Agent
             }
             string coverage = RequestCoverage.Validate(OriginalRequest, steps, host);
             if (coverage != null) throw new ArgumentException(coverage);
+            if (freshSegment)
+            {
+                // Previous segment is fully verified; its checkpoint is
+                // superseded by this segment's. Tracking resets so the
+                // retain-old-steps guard below cannot block continuation.
+                _started.Clear(); _applied.Clear(); _passed.Clear(); _attempts.Clear();
+            }
             // A model cannot erase already-executed goals or weaken checks to declare success.
             if (_plan != null && (_applied.Count > 0 || _started.Count > 0))
             {
@@ -100,7 +134,7 @@ namespace OMNIX.Core.Agent
                         throw new ArgumentException("Do not change an already verified step.");
                 }
             }
-            if (plan.ToString(Formatting.None).Length > 60000) throw new ArgumentException("Combined plan exceeds 60,000 characters.");
+            if (plan.ToString(Formatting.None).Length > maxChars) throw new ArgumentException("Combined plan exceeds " + maxChars + " characters.");
             _plan = plan;
             _host = host.ToString();
             Checkpoint();
@@ -123,8 +157,8 @@ namespace OMNIX.Core.Agent
             // Bound mirrors DatabaseCompiler.MaxCompiledStages. It was 80,
             // which silently rejected 5 of the 10 shipped Afghan templates
             // (83-113 base stages) before any write started.
-            if (steps == null || steps.Count < 1 || steps.Count > 160)
-                throw new ArgumentException("Compiled plan requires 1-160 steps.");
+            if (steps == null || steps.Count < 1 || steps.Count > PlanLimits.MaxCompiledPlanSteps)
+                throw new ArgumentException("Compiled plan requires 1-" + PlanLimits.MaxCompiledPlanSteps + " steps.");
             var ids = new HashSet<string>(StringComparer.Ordinal);
             var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var token in steps)
@@ -217,7 +251,15 @@ namespace OMNIX.Core.Agent
                     !new[]{"top","center","bottom"}.Contains((string)c["verticalAlignment"]))
                     throw new ArgumentException("verticalAlignment must be top, center or bottom.");
             }
-            if (kind == "shape_bounds" &&
+            // PowerPoint text/shape_bounds checks may name the title/body
+            // placeholder instead of a shape index (compiled decks do:
+            // placeholder order/count is the master's, not shape 1/2).
+            if (host == HostType.PowerPoint && c["placeholder"] != null &&
+                (c["placeholder"].Type != JTokenType.String ||
+                 ((string)c["placeholder"] != "title" && (string)c["placeholder"] != "body") ||
+                 c["slide"] == null || c["slide"].Type != JTokenType.Integer || (int)c["slide"] < 1))
+                throw new ArgumentException("Placeholder checks require placeholder title|body and an exact positive slide index.");
+            if (kind == "shape_bounds" && c["placeholder"] == null &&
                 (c["slide"] == null || c["slide"].Type != JTokenType.Integer || (int)c["slide"] < 1 ||
                  c["shape"] == null || c["shape"].Type != JTokenType.Integer || (int)c["shape"] < 1))
                 throw new ArgumentException("Shape bounds require exact positive slide and shape indices.");
@@ -242,8 +284,19 @@ namespace OMNIX.Core.Agent
                 throw new ArgumentException("Formula checks require the exact formula and expected result.");
             if (kind == "text")
             {
-                if (c["text"].Type != JTokenType.String || ((string)c["text"]).Length > 10000)
+                if (c["text"] == null || c["text"].Type != JTokenType.String || ((string)c["text"]).Length > 10000)
                     throw new ArgumentException("Text checks require at most 10000 characters.");
+                // No silent slide 1 / shape 1 / paragraph 1 fallback: a
+                // check without its exact target would verify (and pass)
+                // against unrelated content.
+                if (host == HostType.PowerPoint &&
+                    (c["slide"] == null || c["slide"].Type != JTokenType.Integer || (int)c["slide"] < 1 ||
+                     (c["placeholder"] == null &&
+                      (c["shape"] == null || c["shape"].Type != JTokenType.Integer || (int)c["shape"] < 1))))
+                    throw new ArgumentException("PowerPoint text checks require an exact slide and shape index or title/body placeholder.");
+                if (host == HostType.Word &&
+                    (c["paragraph"] == null || c["paragraph"].Type != JTokenType.Integer || (int)c["paragraph"] < 1))
+                    throw new ArgumentException("Word text checks require an exact positive paragraph index.");
                 if (c["exact"] != null && c["exact"].Type != JTokenType.Boolean)
                     throw new ArgumentException("exact must be a boolean.");
             }
@@ -273,7 +326,7 @@ namespace OMNIX.Core.Agent
             if (!Required) return null;
             if (_plan == null) return "PLAN REQUIRED: submit_execution_plan before any write. Include exact tool arguments and native postconditions.";
             var step = Steps.FirstOrDefault(s => !_passed.Contains((string)s["id"]));
-            if (step == null) return "Plan already completed. Do not repeat writes.";
+            if (step == null) return "Plan already completed. Do not repeat writes. In Word/PowerPoint a further segment may be submitted as a new 1-12 step plan.";
             JObject args;
             try { args = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(call.ArgumentsJson ?? "{}"); } catch { return "Invalid write arguments."; }
             if ((string)step["tool"] != call.Name || !JToken.DeepEquals(step["args"],args))
@@ -324,7 +377,7 @@ namespace OMNIX.Core.Agent
         {
             string command = (request ?? "").Trim().TrimEnd('.', '!', '؟', '?');
             if (!(command == "ادامه" || command == "ادامه بده" || command.Equals("continue", StringComparison.OrdinalIgnoreCase))) return false;
-            if (string.IsNullOrWhiteSpace(PreviousCheckpoint) || PreviousCheckpoint.Length > 250000 || verifier == null) return false;
+            if (string.IsNullOrWhiteSpace(PreviousCheckpoint) || PreviousCheckpoint.Length > PlanLimits.MaxCheckpointChars || verifier == null) return false;
             var checkpointWriter = SaveCheckpoint;
             try
             {
@@ -335,9 +388,13 @@ namespace OMNIX.Core.Agent
                 var candidate = saved["plan"] as JObject;
                 if (string.IsNullOrWhiteSpace(original) || candidate == null) return false;
                 OriginalRequest = original;
-                // Validate in segments so a checkpoint cannot bypass the 36-step bound.
+                // A checkpoint may hold a compiled plan (database
+                // stages up to the compiled bound); the model-plan
+                // 36-step bound must not be re-imposed here or Stop
+                // during a large build can never resume. Full
+                // validation below still applies to every step.
                 var all = candidate["steps"] as JArray;
-                if (all == null || all.Count < 1 || all.Count > 36) throw new ArgumentException("Invalid checkpoint steps.");
+                if (all == null || !PlanLimits.IsResumableStepCount(all.Count)) throw new ArgumentException("Invalid checkpoint steps.");
                 // Full request coverage is checked against the complete restored plan.
                 foreach (var step in all.OfType<JObject>())
                     foreach (var check in (JArray)step["checks"]) ValidateCheck((JObject)check, host);
@@ -345,7 +402,8 @@ namespace OMNIX.Core.Agent
                 if (coverage != null) throw new ArgumentException(coverage);
                 // Submit's normal validation also guards duplicate IDs/tools/arguments.
                 _plan = new JObject { ["steps"] = new JArray() };
-                Submit(candidate.ToString(Formatting.None), host);
+                SubmitCore(candidate.ToString(Formatting.None), host, null,
+                    PlanLimits.MaxCheckpointSteps, PlanLimits.MaxCheckpointChars);
                 var ids = new HashSet<string>(Steps.Select(s => (string)s["id"]));
                 foreach (string id in (saved["applied"] as JArray ?? new JArray()).Values<string>())
                     if (ids.Contains(id)) _applied.Add(id);
@@ -488,7 +546,7 @@ namespace OMNIX.Core.Agent
             if (_plan == null)
                 return "NEXT ACTION: call submit_execution_plan BEFORE any write. Its args is a JSON object with a steps array. Each step requires id (unique text), tool (exact write tool), args (documented JSON object) and checks (nonempty array of host-specific native postcondition objects). You may inspect the target or get_office_template first; retrieving a template does NOT submit its plan. Do not send the write until submission is accepted.";
             var step = Steps.FirstOrDefault(s => !_passed.Contains((string)s["id"]));
-            if (step == null) return "NEXT ACTION: all planned steps passed native checks. Report the verified result without repeating writes.";
+            if (step == null) return "NEXT ACTION: all planned steps passed native checks. Report the verified result without repeating writes" + (_host == "Word" || _host == "PowerPoint" ? ", or submit a new 1-12 step plan for the next segment of a longer document/deck." : ".");
             string id = (string)step["id"];
             if (_started.Contains(id) || _applied.Contains(id))
                 return "NEXT ACTION: inspect the target and verify_execution_plan before repairing step " + id + ". It may already have applied. Retain the original checks; do not replay additive creation.";

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 
 namespace OMNIX.Core.Agent
@@ -28,7 +29,7 @@ namespace OMNIX.Core.Agent
             IEnumerable<SkillPack> packs, SkillHost host, string requestText,
             string taskType = null)
         {
-            string request = NormalizeText(requestText);
+            var request = PrepareRequest(requestText);
             var scored = new List<Scored>();
             foreach (var pack in packs ?? Enumerable.Empty<SkillPack>())
             {
@@ -37,9 +38,10 @@ namespace OMNIX.Core.Agent
                 // as "skill system failed" and the gate fails open.
                 if (pack == null) continue;
                 if (pack.Host != SkillHost.Any && pack.Host != host) continue;
-                var matched = (pack.Triggers ?? new string[0])
-                    .Where(t => TriggerMatches(t, request)).ToArray();
-                int score = matched.Length * 10;
+                int matched = 0;
+                foreach (var trigger in PreparedTriggers(pack))
+                    if (TriggerMatchesPrepared(trigger, request)) matched++;
+                int score = matched * 10;
                 if (!string.IsNullOrEmpty(taskType) &&
                     (pack.TaskTypes ?? new string[0]).Any(t => string.Equals(
                         t, taskType, StringComparison.OrdinalIgnoreCase)))
@@ -63,6 +65,18 @@ namespace OMNIX.Core.Agent
                 .Where(p => p != null).ToList();
             var selected = ScoreAll(packList, host, requestText, taskType)
                 .Take(maxSkills).Select(s => s.Pack).ToList();
+            // A specific concept phrase ("دفتر حساب" = ledger) outranks a
+            // weak exact trigger inside it ("حساب" alone routes to
+            // excel-formulas): semantic selection used to run only when
+            // nothing matched exactly, so the ledger request loaded the
+            // formula skill and the build gate then rejected it.
+            var concept = ConceptSelect(packList, host, requestText);
+            if (concept != null)
+            {
+                var ordered = new List<SkillPack> { concept };
+                ordered.AddRange(selected.Where(p => p.Id != concept.Id));
+                return ordered.Take(maxSkills).ToList();
+            }
             if (selected.Count > 0) return selected;
             // Semantic fallback (deterministic, local): concept synonyms +
             // typo-tolerant trigger matching for ambiguous/misspelled
@@ -77,11 +91,11 @@ namespace OMNIX.Core.Agent
             // a loop. Suppressed when the request names another host's
             // domain ("اسلاید بساز" typed in Excel is not an Excel build).
             if (!HasBuildVerb(requestText)) return selected;
-            string request = NormalizeText(requestText);
+            var request = PrepareRequest(requestText);
             bool otherHostDomain = packList.Any(p =>
                 p.Host != SkillHost.Any && p.Host != host &&
-                (p.Triggers ?? new string[0])
-                    .Any(t => TriggerMatches(t, request)));
+                PreparedTriggers(p).Any(
+                    trigger => TriggerMatchesPrepared(trigger, request)));
             if (otherHostDomain) return selected;
             var fallback = HostDefault(packList, host);
             if (fallback != null) selected.Add(fallback);
@@ -102,52 +116,122 @@ namespace OMNIX.Core.Agent
         private static readonly string[] ConceptTargets =
             { "word-document", "word-document", "powerpoint-deck",
               "excel-database", "afghan-business", "afghan-business" };
+        // Normalized once: SemanticSelect/HasBuildVerb used to re-normalize
+        // every concept/verb string on every request.
+        private static readonly string[][] ConceptsJoined = Concepts
+            .Select(group => group
+                .Select(c => NormalizeText(c).Replace(" ", "")).ToArray())
+            .ToArray();
 
-        internal static SkillPack SemanticSelect(
+        internal static SkillPack ConceptSelect(
             List<SkillPack> packs, SkillHost host, string requestText)
         {
             string request = NormalizeText(requestText);
-            if (request.Length < 3) return null;
             string joined = request.Replace(" ", "");
-            for (int i = 0; i < Concepts.Length; i++)
-                if (Concepts[i].Any(c => joined.Contains(
-                        NormalizeText(c).Replace(" ", ""))))
+            if (joined.Length < 3) return null;
+            for (int i = 0; i < ConceptsJoined.Length; i++)
+                if (ConceptsJoined[i].Any(c => joined.Contains(c)))
                 {
                     var target = packs.FirstOrDefault(p =>
                         p.Id == ConceptTargets[i] &&
                         (p.Host == SkillHost.Any || p.Host == host));
                     if (target != null) return target;
                 }
+            return null;
+        }
+
+        internal static SkillPack SemanticSelect(
+            List<SkillPack> packs, SkillHost host, string requestText)
+        {
+            var concept = ConceptSelect(packs, host, requestText);
+            if (concept != null) return concept;
+            string request = NormalizeText(requestText);
+            if (request.Length < 3) return null;
             // Typo tolerance: a request token within edit distance 1 of a
             // trigger token (len>=5) or distance 2 (len>=8). Bounded work.
-            var tokens = request.Split(' ')
+            // Tokens split on punctuation too: "presentaton," used to
+            // carry its comma into the edit distance and miss.
+            var tokens = Regex.Split(request, "[^\\p{L}\\p{N}]+")
                 .Where(t => t.Length >= 5).Take(24).ToArray();
             if (tokens.Length == 0) return null;
             SkillPack best = null; int bestDist = 3;
+            // Two DP rows reused for every comparison (the old code
+            // allocated both rows per token pair).
+            int maxLen = tokens.Max(token => token.Length);
+            var prev = new int[maxLen + 1];
+            var cur = new int[maxLen + 1];
             foreach (var pack in packs)
             {
                 if (pack.Host != SkillHost.Any && pack.Host != host) continue;
-                foreach (string trigger in pack.Triggers ?? new string[0])
-                foreach (string tt in NormalizeText(trigger).Split(' '))
+                foreach (var trigger in PreparedTriggers(pack))
+                foreach (string tt in trigger.Tokens)
                 {
                     if (tt.Length < 5) continue;
+                    if (tt.Length + 1 > prev.Length)
+                    {
+                        prev = new int[tt.Length + 1];
+                        cur = new int[tt.Length + 1];
+                    }
                     foreach (string token in tokens)
                     {
-                        int limit = tt.Length >= 8 ? 2 : 1;
+                        // دیتابیس (7) typed دیتابس is distance 2.
+                        int limit = tt.Length >= 7 ? 2 : 1;
                         if (Math.Abs(token.Length - tt.Length) > limit) continue;
-                        int d = EditDistance(token, tt, limit);
+                        // Distance-1 is a linear two-pointer check, not
+                        // an O(n*m) DP table per token pair.
+                        int d = token == tt ? 0
+                            : limit == 1
+                            ? (WithinOneEdit(token, tt) ? 1 : 2)
+                            : EditDistance(token, tt, limit, prev, cur);
                         if (d > 0 && d <= limit && d < bestDist)
-                        { bestDist = d; best = pack; }
+                        {
+                            bestDist = d; best = pack;
+                            // Nothing can beat distance 1, and ties keep
+                            // the earlier pack: stop scanning.
+                            if (bestDist == 1) return best;
+                        }
                     }
                 }
             }
             return best;
         }
 
+        /// <summary>True when a and b are within one insertion,
+        /// deletion or substitution (Levenshtein distance &lt;= 1;
+        /// a transposition is distance 2 and correctly excluded).</summary>
+        private static bool WithinOneEdit(string a, string b)
+        {
+            if (a.Length == b.Length)
+            {
+                int mismatches = 0;
+                for (int i = 0; i < a.Length; i++)
+                    if (a[i] != b[i] && ++mismatches > 1) return false;
+                return true;
+            }
+            string shorter = a.Length < b.Length ? a : b;
+            string longer = a.Length < b.Length ? b : a;
+            if (longer.Length - shorter.Length != 1) return false;
+            int s = 0, l = 0;
+            bool skipped = false;
+            while (s < shorter.Length && l < longer.Length)
+            {
+                if (shorter[s] == longer[l]) { s++; l++; continue; }
+                if (skipped) return false;
+                skipped = true;
+                l++;
+            }
+            return true;
+        }
+
         internal static int EditDistance(string a, string b, int limit)
         {
-            var prev = new int[b.Length + 1];
-            var cur = new int[b.Length + 1];
+            return EditDistance(a, b, limit,
+                new int[b.Length + 1], new int[b.Length + 1]);
+        }
+
+        private static int EditDistance(string a, string b, int limit,
+            int[] prev, int[] cur)
+        {
             for (int j = 0; j <= b.Length; j++) prev[j] = j;
             for (int i = 1; i <= a.Length; i++)
             {
@@ -210,18 +294,22 @@ namespace OMNIX.Core.Agent
             { "بساز", "ایجاد", "درست کن", "تهیه کن", "آماده کن", "طراحی کن" };
         private static readonly string[] BuildVerbsEn =
             { "build", "create", "make", "generate", "design", "prepare" };
+        private static readonly string[] BuildVerbsFaJoined = BuildVerbsFa
+            .Select(v => NormalizeText(v).Replace(" ", "")).ToArray();
 
         internal static bool HasBuildVerb(string requestText)
         {
             string request = NormalizeText(requestText);
             if (request.Length == 0) return false;
             string joined = request.Replace(" ", "");
-            // Normalize the verbs too: آماده کن folds to اماده کن, so an
-            // un-normalized verb list stopped matching its own spelling.
-            if (BuildVerbsFa.Any(v => joined.Contains(
-                    NormalizeText(v).Replace(" ", ""))))
+            // Verbs are pre-normalized (آماده کن folds to اماده کن, so an
+            // un-normalized verb list stopped matching its own spelling).
+            if (BuildVerbsFaJoined.Any(v => joined.Contains(v)))
                 return true;
-            return BuildVerbsEn.Any(v => TriggerMatches(v, request));
+            var prepared = new PreparedRequest
+                { Normalized = request, Joined = joined };
+            return BuildVerbsEnPrepared.Any(
+                v => TriggerMatchesPrepared(v, prepared));
         }
 
         /// <summary>ASCII triggers match on word boundaries ("sum" must not
@@ -231,18 +319,183 @@ namespace OMNIX.Core.Agent
         /// suffixes), ignoring spaces/ZWNJ so "صورت جلسه", "صورت‌جلسه" and
         /// "صورتجلسه" all match. Callers pass NormalizeText output; the
         /// trigger is normalized here so pack authors cannot drift.</summary>
+        // Bounded cache of per-trigger match forms. TriggerMatches runs
+        // for every trigger of every pack on every request (plus tool
+        // routing); re-normalizing the trigger, rebuilding its regex and
+        // re-stripping spaces from the whole request each time was pure
+        // repeated allocation. Cap + clear mirrors ModelCapabilityEvidence.
+        private sealed class TriggerForm
+        {
+            public string Normalized;
+            public string Joined;
+            public Regex Pattern; // null for non-ASCII (substring match)
+        }
+        private const int MaxCachedTriggers = 512;
+        private static readonly object TriggerCacheGate = new object();
+        private static readonly Dictionary<string, TriggerForm> TriggerFormCache =
+            new Dictionary<string, TriggerForm>(StringComparer.Ordinal);
+
+        internal static int CachedTriggerCount
+        {
+            get { lock (TriggerCacheGate) return TriggerFormCache.Count; }
+        }
+
+        private static TriggerForm FormFor(string trigger)
+        {
+            lock (TriggerCacheGate)
+            {
+                TriggerForm form;
+                if (TriggerFormCache.TryGetValue(trigger, out form)) return form;
+                string t = NormalizeText(trigger);
+                bool ascii = t.All(c => c < 128);
+                form = new TriggerForm
+                {
+                    Normalized = t,
+                    Joined = t.Replace(" ", ""),
+                    Pattern = ascii
+                        ? new Regex("(?<![a-z0-9])" + Regex.Escape(t) +
+                                    "(?:e?s)?(?![a-z0-9])",
+                                    RegexOptions.Compiled)
+                        : null
+                };
+                if (TriggerFormCache.Count >= MaxCachedTriggers) TriggerFormCache.Clear();
+                TriggerFormCache[trigger] = form;
+                return form;
+            }
+        }
+
         internal static bool TriggerMatches(string trigger, string loweredRequest)
+        {
+            return TriggerMatches(trigger, loweredRequest, null);
+        }
+
+        /// <param name="joinedRequest">loweredRequest with spaces removed,
+        /// computed once by the caller when matching many triggers.</param>
+        internal static bool TriggerMatches(string trigger, string loweredRequest,
+            string joinedRequest)
         {
             if (string.IsNullOrEmpty(trigger) ||
                 string.IsNullOrEmpty(loweredRequest)) return false;
-            string t = NormalizeText(trigger);
-            bool ascii = t.All(c => c < 128);
-            if (!ascii)
-                return loweredRequest.Replace(" ", "")
-                    .Contains(t.Replace(" ", ""));
-            return Regex.IsMatch(loweredRequest,
-                "(?<![a-z0-9])" + Regex.Escape(t) + "(?:e?s)?(?![a-z0-9])");
+            TriggerForm form = FormFor(trigger);
+            if (form.Pattern == null)
+                return (joinedRequest ?? loweredRequest.Replace(" ", ""))
+                    .Contains(form.Joined);
+            return form.Pattern.IsMatch(loweredRequest);
         }
+
+        // ---- prepared trigger/request matching ----
+        // ScoreAll runs per request over every pack trigger. The old
+        // path re-normalized each trigger, re-joined the request for
+        // every Persian trigger, and compiled a fresh Regex per ASCII
+        // trigger (pattern cache churn) — ~144 triggers per call.
+        // Prepared forms are cached per trigger-array identity: loader
+        // packs are immutable, and replacing pack.Triggers installs a
+        // new array, which naturally misses the cache. Weak keys mean
+        // retired user packs do not leak.
+        internal sealed class PreparedTrigger
+        {
+            public string Normalized;
+            public string Joined;
+            public string[] Tokens;
+            public bool Ascii;
+            public int OriginalLength;
+        }
+
+        internal sealed class PreparedRequest
+        {
+            public string Normalized;
+            public string Joined;
+        }
+
+        private static readonly ConditionalWeakTable<string[], PreparedTrigger[]>
+            TriggerCache = new ConditionalWeakTable<string[], PreparedTrigger[]>();
+
+        internal static PreparedTrigger[] PreparedTriggers(SkillPack pack)
+        {
+            if (pack == null || pack.Triggers == null)
+                return new PreparedTrigger[0];
+            return TriggerCache.GetValue(pack.Triggers, triggers =>
+            {
+                var prepared = new PreparedTrigger[triggers.Length];
+                for (int i = 0; i < triggers.Length; i++)
+                    prepared[i] = PrepareTrigger(triggers[i]);
+                return prepared;
+            });
+        }
+
+        internal static PreparedTrigger PrepareTrigger(string trigger)
+        {
+            string t = NormalizeText(trigger);
+            return new PreparedTrigger
+            {
+                Normalized = t,
+                Joined = t.Replace(" ", ""),
+                Tokens = Regex.Split(t, "[^\\p{L}\\p{N}]+")
+                    .Where(tok => tok.Length > 0).ToArray(),
+                Ascii = t.All(c => c < 128),
+                OriginalLength = (trigger ?? "").Length
+            };
+        }
+
+        internal static PreparedRequest PrepareRequest(string requestText)
+        {
+            string normalized = NormalizeText(requestText);
+            return new PreparedRequest
+            {
+                Normalized = normalized,
+                Joined = normalized.Replace(" ", "")
+            };
+        }
+
+        internal static bool TriggerMatchesPrepared(
+            PreparedTrigger trigger, PreparedRequest request)
+        {
+            if (trigger == null || request == null ||
+                request.Normalized.Length == 0) return false;
+            string t = trigger.Normalized;
+            if (t.Length == 0)
+                // Degenerate whitespace-only trigger: preserve the old
+                // regex behaviour exactly (rare, never in shipped packs).
+                return Regex.IsMatch(request.Normalized,
+                    "(?<![a-z0-9])(?:e?s)?(?![a-z0-9])");
+            if (!trigger.Ascii)
+                return request.Joined.Contains(trigger.Joined);
+            // Manual equivalent of (?<![a-z0-9])T(?:e?s)?(?![a-z0-9]):
+            // literal scan, no regex compile per trigger.
+            string hay = request.Normalized;
+            int at = 0;
+            while ((at = hay.IndexOf(t, at, StringComparison.Ordinal)) >= 0)
+            {
+                bool leftOk = at == 0 || !IsLowerAlnum(hay[at - 1]);
+                if (leftOk)
+                {
+                    int end = at + t.Length;
+                    if (RightOk(hay, end)) return true;
+                    if (end < hay.Length && hay[end] == 's' &&
+                        RightOk(hay, end + 1)) return true;
+                    if (end + 1 < hay.Length && hay[end] == 'e' &&
+                        hay[end + 1] == 's' && RightOk(hay, end + 2))
+                        return true;
+                }
+                at++;
+            }
+            return false;
+        }
+
+        private static bool IsLowerAlnum(char c)
+        {
+            return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+        }
+
+        private static bool RightOk(string hay, int end)
+        {
+            return end >= hay.Length || !IsLowerAlnum(hay[end]);
+        }
+
+        // Pre-normalized concept/verb tables (compile-time constants;
+        // normalizing them per call was repeated work).
+        private static readonly PreparedTrigger[] BuildVerbsEnPrepared =
+            BuildVerbsEn.Select(PrepareTrigger).ToArray();
 
         /// <summary>Lowercases and folds Arabic-keyboard variants onto the
         /// Persian forms used in pack triggers (ي/ك/ى/ة -> ی/ک/ی/ه), drops

@@ -17,6 +17,9 @@ OMNIX یک افزونهٔ هوش مصنوعی برای Microsoft Office (اکس�
   مشکل را بازسازی کنیم.
 - پیش از ارسال، کلید API، رمز عبور و اطلاعات شخصی یا محرمانهٔ سند خود را از
   متن گزارش و فایل‌ها حذف کنید. هرگز کلید API خود را در Issue عمومی نگذارید.
+- دستورهای یادگیری (`recipes.json`) فقط در کامپیوتر شما هستند و برای گزارش
+  خطا لازم نیستند؛ آن‌ها را ضمیمه نکنید مگر خودتان بخواهید ساختار یک دستور
+  را از راه فرم اشتراک‌گذاری در About بفرستید.
 
 **مشکل امنیتی:** آن را در Issue عمومی ننویسید. به‌صورت خصوصی از راه گزارش
 خصوصی گیت‌هاب بفرستید:
@@ -44,6 +47,9 @@ current version **v0.1**. Support happens on GitHub, in Persian or English:
 - Before sending, remove API keys, passwords, and personal or confidential
   document content from your report and attachments. Never post your API key
   in a public issue.
+- Learning recipes (`recipes.json`) stay on your PC and are not needed for a
+  bug report; do not attach them unless you choose to share one recipe's
+  structure through the About share form.
 
 **Security problems:** do not post them in a public issue. Report them
 privately through GitHub's private vulnerability reporting:

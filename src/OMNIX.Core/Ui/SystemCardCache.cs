@@ -42,9 +42,18 @@ namespace OMNIX.Core.Ui
         public static string KeyFor(string language, string hostName)
         {
             string raw = (language ?? "").Trim();
+            // Same tag forms Strings.Normalize accepts (fa/prs/per with
+            // - or _ suffixes), so the cache key can never split one
+            // Persian UI into two entries.
             string lang = string.Equals(raw, "fa", StringComparison.OrdinalIgnoreCase) ||
                           raw.StartsWith("fa-", StringComparison.OrdinalIgnoreCase) ||
-                          raw.StartsWith("fa_", StringComparison.OrdinalIgnoreCase)
+                          raw.StartsWith("fa_", StringComparison.OrdinalIgnoreCase) ||
+                          string.Equals(raw, "prs", StringComparison.OrdinalIgnoreCase) ||
+                          raw.StartsWith("prs-", StringComparison.OrdinalIgnoreCase) ||
+                          raw.StartsWith("prs_", StringComparison.OrdinalIgnoreCase) ||
+                          string.Equals(raw, "per", StringComparison.OrdinalIgnoreCase) ||
+                          raw.StartsWith("per-", StringComparison.OrdinalIgnoreCase) ||
+                          raw.StartsWith("per_", StringComparison.OrdinalIgnoreCase)
                 ? "fa" : "en";
             return lang + "|" + (hostName ?? "").Trim().ToLowerInvariant();
         }

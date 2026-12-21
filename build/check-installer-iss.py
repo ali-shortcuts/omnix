@@ -1,0 +1,713 @@
+#!/usr/bin/env python3
+"""Local preflight for installer/installer.iss (+ runtime-policy.iss).
+
+Why this exists: PR209 CI failed on installer.iss one line at a time
+(ISPP define quoting, "comma expected" lines 175/187, FileSize vs
+FileSize64 type mismatch line 223), each failure costing a full
+Windows CI cycle because nothing locally simulated what ISCC does.
+This gate simulates the two ISCC stages that produced those failures:
+
+1. ISPP preprocessing: command-line /D defines are RAW strings (a
+   quoted value keeps its quote characters), #define/#ifndef/#ifdef,
+   StringChange normalization into the *Text forms, {#...} emission,
+   #include of runtime-policy.iss. Expanded for Lite/Offline x
+   release 0.1 / smoke 0.1-smoke, plus the quoted-caller regression
+   and the no-defines default, and the expanded [Setup]/[Code] lines
+   are checked for stray quotes and exact expected values.
+
+2. Pascal Script compile shape: every support-function and user
+   function call is checked against its Inno Setup 6.7.1 signature
+   (argument count; var parameters must be plain variables of the
+   EXACT declared type -- Integer/Int64/Cardinal/String/
+   TArrayOfString/AnsiString/Boolean/TWindowsVersion), string
+   concatenation operands must not be numeric/Boolean variables
+   (IntToStr/B2S required), IntToStr/StrToIntDef argument types,
+   begin/end/try balance, brace-comment nesting (a {constant} inside
+   a { } comment ends it early), line-initial '#' (ISPP directive),
+   non-ASCII [Code] string literals (SaveStringToFile is AnsiString),
+   unknown (typo'd) support functions, and use-before-declaration
+   (Pascal Script has no forward declarations here).
+
+What this can NOT prove (only ISCC on Windows can): the real ISPP/
+Pascal Script compiler accepting every construct, [Setup]/[Files]
+directive validity, payload/icon/language file presence, compression,
+signing, and any runtime behaviour. It exists so the next ISCC run
+is a confirmation, not a discovery mechanism.
+
+Usage: python3 build/check-installer-iss.py [repo-root]
+"""
+import pathlib
+import re
+import sys
+
+ROOT = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else \
+    pathlib.Path(__file__).resolve().parent.parent
+INSTALLER = ROOT / "installer" / "installer.iss"
+RUNTIME = ROOT / "installer" / "runtime-policy.iss"
+
+FAILURES = []
+
+
+def fail(msg):
+    FAILURES.append(msg)
+
+
+# ---------------------------------------------------------------- ISPP sim
+
+class IsppError(Exception):
+    pass
+
+
+def eval_ispp_expr(expr, defines):
+    """Evaluate the small ISPP expression subset installer.iss uses:
+    string literals ('..' with '' escape, ".."), identifiers,
+    StringChange(a, b, c), and '+' concatenation."""
+    pos = 0
+    n = len(expr)
+
+    def skip():
+        nonlocal pos
+        while pos < n and expr[pos] in " \t":
+            pos += 1
+
+    def parse():
+        nonlocal pos
+        skip()
+        if pos >= n:
+            raise IsppError("empty ISPP expression in %r" % expr)
+        ch = expr[pos]
+        if ch in "'\"":
+            quote = ch
+            pos += 1
+            out = []
+            while pos < n:
+                if expr[pos] == quote:
+                    if quote == "'" and pos + 1 < n and expr[pos + 1] == "'":
+                        out.append("'")
+                        pos += 2
+                        continue
+                    pos += 1
+                    return "".join(out)
+                out.append(expr[pos])
+                pos += 1
+            raise IsppError("unterminated ISPP string in %r" % expr)
+        m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", expr[pos:])
+        if not m:
+            raise IsppError("unexpected ISPP token at %r" % expr[pos:])
+        name = m.group(0)
+        pos += len(name)
+        skip()
+        if pos < n and expr[pos] == "(":
+            if name != "StringChange":
+                raise IsppError("unsupported ISPP function %s" % name)
+            pos += 1
+            args = []
+            for i in range(3):
+                args.append(parse())
+                skip()
+                want = "," if i < 2 else ")"
+                if pos >= n or expr[pos] != want:
+                    raise IsppError("StringChange: expected %r in %r" % (want, expr))
+                pos += 1
+            return args[0].replace(args[1], args[2]) if args[1] else args[0]
+        if name not in defines or defines[name] is None:
+            raise IsppError("ISPP identifier %s is not a string define" % name)
+        return defines[name]
+
+    value = parse()
+    while True:
+        skip()
+        if pos < n and expr[pos] == "+":
+            pos += 1
+            value += parse()
+        else:
+            break
+    skip()
+    if pos != n:
+        raise IsppError("trailing ISPP text %r in %r" % (expr[pos:], expr))
+    return value
+
+
+KNOWN_DIRECTIVES = {"define", "ifndef", "ifdef", "else", "endif",
+                    "include", "if", "error", "undef"}
+
+
+def expand(cli_defines, label):
+    """Expand installer.iss under cli_defines {name: raw-string-or-None}.
+    Returns list of (source_label, lineno, text) for emitted lines."""
+    defines = dict(cli_defines)
+    out = []
+    # stack frames: [parent_active, branch_taken, active]
+    stack = []
+
+    def active():
+        return all(frame[2] for frame in stack)
+
+    def process(path, depth=0):
+        if depth > 4:
+            raise IsppError("include depth exceeded at %s" % path)
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+        for lineno, raw in enumerate(lines, 1):
+            stripped = raw.strip()
+            where = "%s:%d" % (path.name, lineno)
+            if stripped.startswith("#"):
+                m = re.match(r"#\s*([A-Za-z]+)\s*(.*)$", stripped)
+                if not m or m.group(1).lower() not in KNOWN_DIRECTIVES:
+                    fail("%s [%s]: line-initial '#' is not a known ISPP "
+                         "directive (a #13#10 continuation here aborts ISCC): %s"
+                         % (where, label, stripped))
+                    continue
+                directive, rest = m.group(1).lower(), m.group(2).strip()
+                if directive in ("ifdef", "ifndef"):
+                    cond = rest.split()[0] in defines
+                    if directive == "ifndef":
+                        cond = not cond
+                    parent = active()
+                    stack.append([parent, cond, parent and cond])
+                elif directive == "if":
+                    # Only #if in this script guards the staged Offline
+                    # payload; model the CI-staged tree (payload present).
+                    # A missing payload is an ISCC-time #error by design.
+                    if "FileExists" not in rest:
+                        fail("%s [%s]: unsupported #if expression %r; extend "
+                             "the simulator instead of guessing" % (where, label, rest))
+                    cond = not rest.startswith("!")
+                    parent = active()
+                    stack.append([parent, cond, parent and cond])
+                elif directive == "else":
+                    if not stack:
+                        fail("%s [%s]: #else without #if" % (where, label))
+                    else:
+                        frame = stack[-1]
+                        frame[2] = frame[0] and not frame[1]
+                        frame[1] = True
+                elif directive == "endif":
+                    if not stack:
+                        fail("%s [%s]: #endif without #if" % (where, label))
+                    else:
+                        stack.pop()
+                elif not active():
+                    continue
+                elif directive == "define":
+                    m2 = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\s*(.*)$", rest)
+                    name, rhs = m2.group(1), m2.group(2).strip()
+                    defines[name] = eval_ispp_expr(rhs, defines) if rhs else None
+                elif directive == "undef":
+                    defines.pop(rest.split()[0], None)
+                elif directive == "include":
+                    inc = rest.strip("\"'")
+                    process(path.parent / inc, depth + 1)
+                elif directive == "error":
+                    fail("%s [%s]: #error reached during expansion: %s"
+                         % (where, label, rest))
+                continue
+            if not active():
+                continue
+            if stripped.startswith(";"):
+                continue  # Inno comment: ISPP does not emit inside it
+            # {#Name} emission: raw define value, quotes and all.
+            def emit(m):
+                name = m.group(1)
+                if name in ("MyAppVersion", "VstoSha256"):
+                    fail("%s [%s]: raw command-line define {#%s} emitted; "
+                         "only the quote-stripped *Text form may be used"
+                         % (where, label, name))
+                if name not in defines or defines[name] is None:
+                    fail("%s [%s]: emission of undefined/void define {#%s}"
+                         % (where, label, name))
+                    return m.group(0)
+                return defines[name]
+            out.append((where, re.sub(r"\{#([A-Za-z_][A-Za-z0-9_]*)\}", emit, raw)))
+
+    try:
+        process(INSTALLER)
+    except IsppError as exc:
+        fail("[%s] ISPP simulation error: %s" % (label, exc))
+    if stack:
+        fail("[%s] unbalanced #if/#ifdef (%d unclosed)" % (label, len(stack)))
+    return out, defines
+
+
+HASH = "0123456789abcdef" * 4
+SCENARIOS = [
+    # label, cli defines, version, suffix, hash-in-code (None = not in Lite code path check)
+    ("lite-release", {"MyAppVersion": "0.1", "VstoSha256": HASH}, "0.1", "-Lite", HASH),
+    ("lite-smoke", {"MyAppVersion": "0.1-smoke", "VstoSha256": HASH}, "0.1-smoke", "-Lite", HASH),
+    ("offline-release", {"MyAppVersion": "0.1", "OfflineBundle": None}, "0.1", "-Offline", None),
+    ("offline-smoke", {"MyAppVersion": "0.1-smoke", "OfflineBundle": None}, "0.1-smoke", "-Offline", None),
+    ("default-no-defines", {}, "0.1", "-Lite", ""),
+    # Regression: a caller that quotes the /D values anyway. The quote
+    # characters become part of the raw value; *Text must strip them.
+    ("lite-quoted-caller", {"MyAppVersion": "'0.1-smoke'", "VstoSha256": "'" + HASH + "'"},
+     "0.1-smoke", "-Lite", HASH),
+]
+
+
+def check_scenario(label, cli, version, suffix, hash_in_code):
+    lines, _ = expand(cli, label)
+    text = "\n".join(t for _, t in lines)
+    if "{#" in text:
+        fail("[%s] unexpanded {#...} emission remains" % label)
+    for needle, what in [
+        ("AppVersion=%s" % version, "[Setup] AppVersion"),
+        ("AppVerName=OMNIX %s" % version, "[Setup] AppVerName"),
+        ("OutputBaseFilename=OMNIX-Setup-%s%s" % (version, suffix),
+         "[Setup] OutputBaseFilename"),
+        ('"appVersion": "v%s",' % version, "[Code] appVersion JSON"),
+        ("setup initialized (%s%s)" % (version, suffix), "[Code] init log"),
+    ]:
+        if needle not in text:
+            fail("[%s] %s: expected %r in expanded script" % (label, what, needle))
+    # The line 175/187 class: a quote leaking into a Pascal string.
+    for where, line in lines:
+        if re.search(r"\"v'|'\"|\"v\"|v''", line) and "appVersion" in line:
+            fail("[%s] %s stray quote in appVersion line: %s" % (label, where, line.strip()))
+    if suffix == "-Lite":
+        if "DownloadTemporaryFile(" not in text:
+            fail("[%s] Lite expansion lost the VSTO download path" % label)
+        if "ExtractTemporaryFile(" in text:
+            fail("[%s] Lite expansion references the bundled redistributable" % label)
+        if hash_in_code is not None and ("'%s'" % hash_in_code) not in text:
+            fail("[%s] pinned VSTO hash not emitted bare inside its Pascal "
+                 "string (expected '%s')" % (label, hash_in_code))
+        if "OMNIX-Setup-%s-Offline.exe" % version in text and version not in ("0.1",):
+            pass  # error messages name the Offline file; expected
+    else:
+        if "ExtractTemporaryFile('vstor_redist.exe')" not in text:
+            fail("[%s] Offline expansion lost the bundled redistributable" % label)
+        if "DownloadTemporaryFile(" in text:
+            fail("[%s] Offline expansion still contains the download path" % label)
+        if 'Source: "payload\\vstor_redist.exe"' not in text:
+            fail("[%s] Offline expansion lost the [Files] redistributable" % label)
+    return lines
+
+
+# ------------------------------------------------------- Pascal Script shape
+
+# Inno Setup 6.7.1 support functions used by this script:
+# name -> (arg_count, {var_arg_index: exact_type})
+SUPPORT = {
+    "addbackslash": (1, {}), "comparetext": (2, {}), "copy": (3, {}),
+    "custommessage": (1, {}), "deltree": (4, {}), "deletefile": (1, {}),
+    "downloadtemporaryfile": (4, {}),
+    "exec": (6, {5: "Integer"}), "execandlogoutput": (7, {5: "Integer"}),
+    "expandconstant": (1, {}), "extracttemporaryfile": (1, {}),
+    "fileexists": (1, {}), "filesize64": (2, {1: "Int64"}),
+    "forcedirectories": (1, {}), "format": (2, {}),
+    "getarraylength": (1, {0: "TArrayOfString"}), "getdatetimestring": (3, {}),
+    "getexceptionmessage": (0, {}),
+    "getwindowsversionex": (1, {0: "TWindowsVersion"}),
+    "inttostr": (1, {}),
+    "isdotnetinstalled": (2, {}), "length": (1, {}), "log": (1, {}),
+    "loadstringfromfile": (2, {1: "AnsiString"}),
+    "lowercase": (1, {}), "msgbox": (3, {}), "ord": (1, {}),
+    "pos": (2, {}),
+    "regdeletekeyincludingsubkeys": (2, {}), "regdeletevalue": (3, {}),
+    "reggetsubkeynames": (3, {2: "TArrayOfString"}),
+    "regkeyexists": (2, {}),
+    "regquerydwordvalue": (4, {3: "Cardinal"}),
+    "regquerystringvalue": (4, {3: "String"}),
+    "regwritedwordvalue": (4, {}), "regwritestringvalue": (4, {}),
+    "removequotes": (1, {}), "renamefile": (2, {}),
+    "savestringtofile": (3, {}), "shellexec": (7, {6: "Integer"}),
+    "strtointdef": (2, {}), "stringchange": (3, {0: "String"}),
+    "suppressiblemsgbox": (4, {}), "trim": (1, {}), "uppercase": (1, {}),
+}
+# Forbidden outright: 32-bit FileSize (var Integer) -- line 223 class;
+# Delphi SysUtils identifiers Inno Pascal Script never registers
+# (IntToHex aborted ISCC 6.7.1 at installer.iss:840 -- the SUPPORT
+# table above must only contain names verified against the pinned
+# Inno 6.7.1 surface, never Delphi-from-memory names).
+FORBIDDEN_CALLS = {
+    "filesize": "use FileSize64 with an Int64 variable",
+    "inttohex": "not registered in Inno Pascal Script; use Format('%.2x', [B])",
+    "showmessage": "Delphi VCL, not registered in Inno Pascal Script; use MsgBox",
+    "formatdatetime": "Delphi SysUtils, not registered in Inno Pascal Script; use GetDateTimeString",
+    "inttohex64": "not registered in Inno Pascal Script; use Format",
+    "strtoint": "not registered in Inno Pascal Script; use StrToIntDef",
+}
+# ROPS special identifiers: user declarations must never shadow these
+# (a local named High was unproven past the line-840 abort).
+ROPS_SPECIALS = {"high", "low", "sizeof", "succ", "pred", "inc", "dec",
+                 "include", "exclude", "chr", "ord", "exit", "result"}
+# ExpandConstant names this script may use (renamed pf32/pf64 aliases
+# are deprecated in Inno 6; commonpf32/commonpf64 are canonical).
+ALLOWED_CONSTANTS = {"app", "tmp", "sys", "cmd", "localappdata",
+                     "commonpf32", "commonpf64"}
+KEYWORDS = {"if", "then", "else", "while", "for", "to", "downto", "do",
+            "and", "or", "not", "div", "mod", "shr", "shl", "begin",
+            "end", "var", "const", "function", "procedure", "exit",
+            "try", "except", "finally", "case", "of", "in", "is"}
+EVENT_SIGNATURES = [
+    "function InitializeSetup(): Boolean;",
+    "function PrepareToInstall(var NeedsRestart: Boolean): String;",
+    "function GetCustomSetupExitCode(): Integer;",
+    "procedure CurStepChanged(CurStep: TSetupStep);",
+    "function InitializeUninstall(): Boolean;",
+    "procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);",
+    # UpdateReadyMemo spans two lines in the source; checked by regex below.
+]
+TYPES = ("String|AnsiString|Integer|Int64|Cardinal|Boolean|Char|"
+         "TStringList|TArrayOfString|TWindowsVersion|TSetupStep|TUninstallStep")
+
+
+def strip_code(lines):
+    """Blank out Pascal string literals (-> __STR__), char literals and
+    comments, preserving line structure. Flags brace-comment nesting and
+    non-ASCII string literals. Input: [(where, text)] of [Code] only."""
+    out = []
+    in_brace = False
+    brace_where = None
+    for where, line in lines:
+        buf = []
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if in_brace:
+                if ch == "{":
+                    fail("%s: '{' inside a { } comment (a {constant} here ends "
+                         "the comment early and aborts ISCC): %s"
+                         % (where, line.strip()))
+                    buf.append(" ")
+                elif ch == "}":
+                    in_brace = False
+                    buf.append(" ")
+                else:
+                    buf.append(" ")
+                i += 1
+                continue
+            if ch == "{":
+                in_brace = True
+                brace_where = where
+                buf.append(" ")
+                i += 1
+            elif line.startswith("(*", i):
+                end = line.find("*)", i + 2)
+                if end < 0:
+                    fail("%s: unterminated (* *) comment" % where)
+                    i = len(line)
+                else:
+                    buf.append(" " * (end + 2 - i))
+                    i = end + 2
+            elif line.startswith("//", i):
+                buf.append(" " * (len(line) - i))
+                i = len(line)
+            elif ch == "'":
+                j = i + 1
+                literal = []
+                closed = False
+                while j < len(line):
+                    if line[j] == "'":
+                        if j + 1 < len(line) and line[j + 1] == "'":
+                            literal.append("'")
+                            j += 2
+                            continue
+                        closed = True
+                        j += 1
+                        break
+                    literal.append(line[j])
+                    j += 1
+                if not closed:
+                    fail("%s: unterminated Pascal string literal: %s"
+                         % (where, line.strip()))
+                if any(ord(c) > 127 for c in literal):
+                    fail("%s: non-ASCII [Code] string literal %r -- "
+                         "SaveStringToFile takes AnsiString and mangles it "
+                         "on non-matching codepages; use JSON \\u escapes "
+                         "or [CustomMessages]" % (where, "".join(literal)[:40]))
+                buf.append("__STR__")
+                i = j
+            elif ch == "#" and i + 1 < len(line) and (line[i + 1].isdigit() or line[i + 1] == "$"):
+                m = re.match(r"#\$?[0-9A-Fa-f]+", line[i:])
+                buf.append("__STR__")
+                i += len(m.group(0))
+            else:
+                buf.append(ch)
+                i += 1
+        out.append((where, "".join(buf)))
+    if in_brace:
+        fail("%s: unterminated { } comment" % brace_where)
+    return out
+
+
+def split_args(text, open_paren):
+    """Split a call argument list starting at text[open_paren] == '('.
+    Returns (args, index_after_close) or (None, None)."""
+    depth = 0
+    args = []
+    start = open_paren + 1
+    i = open_paren
+    while i < len(text):
+        ch = text[i]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                tail = text[start:i].strip()
+                if tail or args:
+                    args.append(tail)
+                return args, i + 1
+        elif ch == "," and depth == 1:
+            args.append(text[start:i].strip())
+            start = i + 1
+        i += 1
+    return None, None
+
+
+def check_code(lines, label):
+    # [Code] section of the expanded script.
+    code = []
+    in_code = False
+    for where, text in lines:
+        if re.match(r"\s*\[.+\]\s*$", text):
+            in_code = text.strip().lower() == "[code]"
+            continue
+        if in_code:
+            code.append((where, text))
+    if not code:
+        fail("[%s] no [Code] section after expansion" % label)
+        return
+    stripped = strip_code(code)
+    flat = "\n".join(t for _, t in stripped)
+    wheres = [w for w, _ in stripped]
+    line_starts = []
+    offset = 0
+    for _, t in stripped:
+        line_starts.append(offset)
+        offset += len(t) + 1
+
+    def where_at(idx):
+        lo = 0
+        for k, start in enumerate(line_starts):
+            if start <= idx:
+                lo = k
+            else:
+                break
+        return wheres[lo]
+
+    # begin/end/try balance (end closes begin, try, case, record).
+    tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", flat.lower())
+    opens = sum(tokens.count(w) for w in ("begin", "try", "case", "record"))
+    ends = tokens.count("end")
+    if opens != ends:
+        fail("[%s] begin/try/case/record (%d) != end (%d)" % (label, opens, ends))
+    if tokens.count("except") + tokens.count("finally") > tokens.count("try"):
+        fail("[%s] except/finally without try" % label)
+
+    # Declarations: user functions/procedures with parameter shapes.
+    decl_re = re.compile(
+        r"^[ \t]*(function|procedure)[ \t]+([A-Za-z_][A-Za-z0-9_]*)"
+        r"[ \t]*(\((.*?)\))?[ \t]*(:[ \t]*([A-Za-z_][A-Za-z0-9_]*))?[ \t]*;",
+        re.M | re.S)
+    functions = {}   # lower name -> dict(name, params=[(name,type,is_var)], start, decl_end)
+    decl_spans = []
+    for m in decl_re.finditer(flat):
+        name = m.group(2)
+        params = []
+        if m.group(4):
+            for group in m.group(4).split(";"):
+                group = group.strip()
+                if not group:
+                    continue
+                gm = re.match(r"(const\s+|var\s+)?(.+?)\s*:\s*(\w+)$", group, re.S)
+                if not gm:
+                    fail("[%s] %s: unparsable parameter group %r in %s"
+                         % (label, where_at(m.start()), group, name))
+                    continue
+                is_var = bool(gm.group(1) and gm.group(1).strip() == "var")
+                for pname in gm.group(2).split(","):
+                    params.append((pname.strip(), gm.group(3), is_var))
+        functions[name.lower()] = {
+            "name": name, "params": params, "start": m.start(),
+            "ret": m.group(6),
+        }
+        decl_spans.append((m.start(), m.end(), name.lower()))
+
+    # Variable types per scope: globals (before first function) + each
+    # function's params and local var declarations.
+    var_decl_re = re.compile(
+        r"\b([A-Za-z_][A-Za-z0-9_]*(?:[ \t]*,[ \t]*[A-Za-z_][A-Za-z0-9_]*)*)"
+        r"[ \t]*:[ \t]*(" + TYPES + r")\b")
+    ordered = sorted(functions.values(), key=lambda f: f["start"])
+    scopes = []  # (start, end, {lower_name: type})
+    global_types = {}
+    first_start = ordered[0]["start"] if ordered else len(flat)
+    for m in var_decl_re.finditer(flat[:first_start]):
+        for vname in m.group(1).split(","):
+            global_types[vname.strip().lower()] = m.group(2)
+    for idx, fn in enumerate(ordered):
+        end = ordered[idx + 1]["start"] if idx + 1 < len(ordered) else len(flat)
+        types = dict(global_types)
+        for pname, ptype, _ in fn["params"]:
+            types[pname.lower()] = ptype
+        for m in var_decl_re.finditer(flat[fn["start"]:end]):
+            for vname in m.group(1).split(","):
+                types[vname.strip().lower()] = m.group(2)
+        scopes.append((fn["start"], end, types, fn["name"].lower()))
+
+    def scope_at(idx):
+        for start, end, types, fname in scopes:
+            if start <= idx < end:
+                return types, fname
+        return global_types, None
+
+    def in_decl(idx):
+        return any(s <= idx < e for s, e, _ in decl_spans)
+
+    # No user declaration (function, parameter, variable) may shadow a
+    # ROPS special or a support function: Pascal Script resolves the
+    # special first, so e.g. a local named High is unproven behaviour.
+    declared = set(functions)
+    for _, _, types, _ in scopes:
+        declared.update(types)
+    for name in sorted(declared & (ROPS_SPECIALS | set(SUPPORT))):
+        fail("[%s] declaration shadows Inno/ROPS identifier %s -- rename it"
+             % (label, name))
+    # ExpandConstant('{...}') names must be canonical Inno constants.
+    for where, text in code:
+        for cm in re.finditer(r"ExpandConstant\(\s*'\{([A-Za-z0-9_]+)\}'", text):
+            if cm.group(1).lower() not in ALLOWED_CONSTANTS:
+                fail("[%s] %s: ExpandConstant('{%s}') is not an allowed "
+                     "canonical Inno constant" % (label, where, cm.group(1)))
+    # CustomMessage('Name') must exist in [CustomMessages].
+    defined_msgs = set()
+    in_msgs = False
+    for _, text in lines:
+        if re.match(r"\s*\[.+\]\s*$", text):
+            in_msgs = text.strip().lower() == "[custommessages]"
+            continue
+        if in_msgs:
+            mm = re.match(r"\s*(?:[A-Za-z_]+\.)?([A-Za-z_][A-Za-z0-9_]*)\s*=", text)
+            if mm:
+                defined_msgs.add(mm.group(1).lower())
+    for where, text in code:
+        for cm in re.finditer(r"CustomMessage\(\s*'([A-Za-z_][A-Za-z0-9_]*)'", text):
+            if cm.group(1).lower() not in defined_msgs:
+                fail("[%s] %s: CustomMessage('%s') has no [CustomMessages] entry"
+                     % (label, where, cm.group(1)))
+
+    # Every call site.
+    call_re = re.compile(r"(?<![\w.])([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(")
+    for m in call_re.finditer(flat):
+        name = m.group(1)
+        lower = name.lower()
+        if lower in KEYWORDS or in_decl(m.start()):
+            continue
+        where = where_at(m.start())
+        args, _ = split_args(flat, m.end() - 1)
+        if args is None:
+            fail("[%s] %s: unbalanced parentheses in call to %s" % (label, where, name))
+            continue
+        if lower in FORBIDDEN_CALLS:
+            fail("[%s] %s: forbidden call %s( -- %s" % (label, where, name, FORBIDDEN_CALLS[lower]))
+            continue
+        if lower in SUPPORT:
+            want_count, var_args = SUPPORT[lower]
+            if len(args) != want_count:
+                fail("[%s] %s: %s takes %d argument(s), got %d: %s"
+                     % (label, where, name, want_count, len(args), args))
+                continue
+            types, _ = scope_at(m.start())
+            for arg_idx, want_type in var_args.items():
+                arg = args[arg_idx].strip()
+                if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", arg):
+                    fail("[%s] %s: %s var argument %d must be a plain variable, "
+                         "got %r" % (label, where, name, arg_idx + 1, arg))
+                elif types.get(arg.lower()) != want_type:
+                    fail("[%s] %s: %s var argument %d must be exactly %s, "
+                         "but %s is declared %s (var parameters do not convert)"
+                         % (label, where, name, arg_idx + 1, want_type, arg,
+                            types.get(arg.lower(), "undeclared")))
+            # IntToStr(Int64) / StrToIntDef(String, Integer) argument types.
+            types, _ = scope_at(m.start())
+            if lower == "inttostr" and args:
+                arg = args[0].strip()
+                if arg == "__STR__" or types.get(arg.lower()) in ("String", "AnsiString", "Boolean"):
+                    fail("[%s] %s: IntToStr argument %r is not numeric" % (label, where, arg))
+            if lower == "strtointdef" and args:
+                arg = args[0].strip()
+                if types.get(arg.lower()) in ("Integer", "Int64", "Cardinal", "Boolean"):
+                    fail("[%s] %s: StrToIntDef argument %r is not a string" % (label, where, arg))
+        elif lower in functions:
+            fn = functions[lower]
+            if len(args) != len(fn["params"]):
+                fail("[%s] %s: %s takes %d argument(s), got %d"
+                     % (label, where, name, len(fn["params"]), len(args)))
+                continue
+            types, caller = scope_at(m.start())
+            if m.start() < fn["start"] and caller != lower:
+                fail("[%s] %s: %s called before its declaration "
+                     "(Pascal Script needs declaration before use)" % (label, where, name))
+            for (pname, ptype, is_var), arg in zip(fn["params"], args):
+                if not is_var:
+                    continue
+                arg = arg.strip()
+                if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", arg):
+                    fail("[%s] %s: %s var parameter %s must get a plain variable, got %r"
+                         % (label, where, name, pname, arg))
+                elif types.get(arg.lower()) != ptype:
+                    fail("[%s] %s: %s var parameter %s must be exactly %s, but %s is %s"
+                         % (label, where, name, pname, ptype, arg,
+                            types.get(arg.lower(), "undeclared")))
+        else:
+            fail("[%s] %s: unknown function %s( -- not an Inno Setup 6.7.1 "
+                 "support function and not declared in the script (typo?)"
+                 % (label, where, name))
+
+    # String concatenation with a numeric/Boolean variable (must convert).
+    concat_re = re.compile(
+        r"__STR__[ \t]*\+[ \t]*([A-Za-z_][A-Za-z0-9_]*)(?![\w(\[])")
+    concat_re2 = re.compile(
+        r"(?<![\w.])([A-Za-z_][A-Za-z0-9_]*)(?![\w(\[])[ \t]*\+[ \t]*__STR__")
+    for regex in (concat_re, concat_re2):
+        for m in regex.finditer(flat):
+            types, _ = scope_at(m.start())
+            vtype = types.get(m.group(1).lower())
+            if vtype in ("Integer", "Int64", "Cardinal", "Boolean"):
+                fail("[%s] %s: string concatenation with %s variable %s -- "
+                     "wrap in IntToStr/B2S" % (label, where_at(m.start()), vtype, m.group(1)))
+
+    # Event-function signatures (exact, Inno Setup event reference).
+    original = "\n".join(t for _, t in code)
+    for sig in EVENT_SIGNATURES:
+        if sig not in original:
+            fail("[%s] event signature missing/changed: %s" % (label, sig))
+    if not re.search(r"function UpdateReadyMemo\(const Space, NewLine, "
+                     r"MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,\s*"
+                     r"MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String\): String;",
+                     original):
+        fail("[%s] UpdateReadyMemo signature changed" % label)
+    # Download-progress callback shape (TOnDownloadProgress).
+    if ("function OnVstoDownloadProgress(const Url, FileName: String; "
+            "const Progress, ProgressMax: Int64): Boolean;") not in original:
+        fail("[%s] OnVstoDownloadProgress callback signature changed" % label)
+    # ExecAndLogOutput callback shape.
+    if ("procedure LogHelperOutput(const S: String; "
+            "const Error, FirstLine: Boolean);") not in original:
+        fail("[%s] LogHelperOutput callback signature changed" % label)
+
+
+def main():
+    if not INSTALLER.exists() or not RUNTIME.exists():
+        print("FAIL: installer.iss / runtime-policy.iss not found under %s" % ROOT)
+        return 1
+    expanded = {}
+    for label, cli, version, suffix, hash_in_code in SCENARIOS:
+        expanded[label] = check_scenario(label, cli, version, suffix, hash_in_code)
+    # Full Pascal-shape check on one Lite and one Offline expansion
+    # (the #ifdef branches differ; both must compile-shape cleanly).
+    check_code(expanded["lite-smoke"], "lite-smoke")
+    check_code(expanded["offline-release"], "offline-release")
+    if FAILURES:
+        print("FAIL: installer.iss preflight (%d problem(s))" % len(FAILURES))
+        for problem in FAILURES:
+            print(" -", problem)
+        return 1
+    print("OK: installer.iss ISPP expansion (Lite/Offline x 0.1/0.1-smoke, "
+          "quoted-caller, defaults) + Pascal Script signature/type shape")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -35,8 +35,11 @@ The test project lives in `tests/OMNIX.DatabaseTests`. Run it before opening
 a pull request and make sure it passes:
 
 ```text
-dotnet test tests/OMNIX.DatabaseTests
+dotnet run --project tests/OMNIX.DatabaseTests/OMNIX.DatabaseTests.csproj -c Release
 ```
+
+(The suite is a console runner, not a `dotnet test` project; it prints
+one PASS/FAIL line per check and exits non-zero on any failure.)
 
 Rules for tests:
 
@@ -54,8 +57,10 @@ Rules for tests:
 
 - **Version numbers are always two numbers** (for example `v0.1`), everywhere
   user-visible: release names, docs, in-program text, and changelogs. Never
-  write a three-number form such as `v0.1.0`. Do not bump the version in a
-  pull request; version changes are the maintainer's decision.
+  add a third number segment. A docs guard test enforces this (third-party
+  and internal-schema versions are allowlisted there with a reason). Do not
+  bump the version in a pull request; version changes are the maintainer's
+  decision.
 - **Localization:** user-facing text exists in Persian (`fa`) and English
   (`en`). When you add or change a string, update both languages, and keep
   Persian text correct in right-to-left layout while English stays
@@ -63,6 +68,9 @@ Rules for tests:
 - **Privacy first:** OMNIX sends only the minimum Office context a request
   needs, and only according to the user's privacy mode. Do not add telemetry,
   tracking, or new data collection, and do not weaken the privacy gate.
+  Learning recipes stay local and structure-only; sharing/fetching the
+  knowledge pack is explicit-click and user-reviewed (docs/LEARNING.md) —
+  never make either automatic.
 - **No secrets:** never commit API keys, tokens, passwords, or private
   documents. If you find one committed, tell the maintainer privately (see
   Security below) instead of quoting it in a public issue.

@@ -75,8 +75,11 @@ Settings now treats provider connectivity and model inference as different facts
 
 OMNIX now exposes a queryable, host-specific Object Model capability catalog through
 `list_office_capabilities` and a single validated mutation boundary
-`execute_office_capability`. The catalog now contains **200 implemented operations**:
-**85 Excel**, **64 Word**, and **51 PowerPoint**, in addition to the existing bounded read,
+`execute_office_capability`. The catalog now contains **323 implemented operations**:
+**161 Excel**, **83 Word**, and **79 PowerPoint** (including picture insertion in all
+three hosts, Excel pivot tables/sparklines/paper setup, Word/PowerPoint native charts,
+Word style creation, and PowerPoint sections/transitions; see
+`docs/CAPABILITY-COVERAGE.md`), in addition to the existing bounded read,
 Vision, table-building, formula, formatting, notes, and slide tools.
 
 The capability engine covers major professional surfaces including worksheet/range/data validation, conditional formatting, workbook/worksheet protection, calculation, outline/grouping,
@@ -95,10 +98,13 @@ preview, explicit user confirmation, real Office Object Model execution, and vis
 
 OMNIX no longer relies only on models reproducing a textual `omnix_tool` block correctly.
 
-- OpenAI-compatible providers receive a real `tools` schema for a single `omnix_tool` function.
-- Anthropic-compatible custom endpoints receive an Anthropic `tools/input_schema` definition.
-- Gemini receives `functionDeclarations` and native `functionCall` responses are parsed.
-- Ollama receives a native tool definition when the local model/runtime supports tools.
+- OpenAI-compatible providers, Anthropic-compatible custom endpoints and Ollama receive
+  per-tool typed `tools` schemas (one function per whitelisted tool, `Tools/ToolSchemas.cs`;
+  parallel calls disabled where the dialect supports it). The legacy single `omnix_tool`
+  wrapper is still decoded for compatibility.
+- Gemini keeps the single `omnix_tool` wrapper declaration: its schema dialect has no
+  "any" type, so typed cell values would be forced to strings; the wrapper's `args_json`
+  preserves JSON types exactly. Native `functionCall` responses are parsed.
 - If a compatible endpoint explicitly rejects the native tool-schema fields with a request-shape
   error, OMNIX retries that provider turn once using the legacy textual protocol. The whitelist,
   document scope and write confirmation boundaries do not change.

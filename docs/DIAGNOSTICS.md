@@ -7,9 +7,18 @@
   capped at 500 events / ~2 MB, cross-process mutex, corrupt-file recovery
   (original preserved as `omnix-bugs.json.corrupt-<timestamp>`).
 - Recorded automatically: installer stages/errors
-  (`install-events.jsonl`, merged on export; the installer also creates
-  `omnix-bugs.json` if absent so it exists even when the add-in never
-  loads), post-install verification, VSTO static-ctor/startup/shutdown,
+  (`install-events.jsonl`, path-redacted, rotated at 1 MB, local timestamps
+  labelled `tsLocal`; imported into `omnix-bugs.json` itself on first
+  managed load, fingerprint-deduped) and the installer's
+  `pre-managed-evidence.json` snapshot (outcome
+  in-progress/verified/trust-pending/failed/blocked, detected
+  Windows/Office, helper exit codes, per-host canonical registration
+  read-back — LoadBehavior + manifest kind/file only, never profile paths;
+  written by Setup even when managed code never loads, imported the same
+  way, and printed by `tools/OMNIX-Diagnose.bat`, which queries the
+  canonical `Office\<Host>\Addins\OMNIX` keys for all three hosts).
+  The installer also creates `omnix-bugs.json` if absent so it exists even
+  when the add-in never loads. Post-install verification, VSTO static-ctor/startup/shutdown,
   ribbon creation, task-pane lifecycle, environment snapshot + self-check,
   provider/tool stage failures (with trace id), COM failures, UI/dispatcher
   and unhandled/unobserved exceptions. Each event carries timestamp,
@@ -25,7 +34,8 @@
 - How Ali sends it: About → Save complete bug report (JSON), then send that
   file complete; if the pane never appears, send
   `%LOCALAPPDATA%\OMNIX\logs\omnix-bugs.json` plus
-  `install-events.jsonl` from the same folder.
+  `pre-managed-evidence.json` and `install-events.jsonl` from the same
+  folder (the latter two are the pre-managed evidence).
 
 - **Proactive self-audit (doctor):** the monitor does not wait for a crash.
   Once per session (from the host self-check) and in full on bug-report
@@ -44,6 +54,22 @@
   operations and provider latency/error-rate budgets; memory pressure.
   Patterns: Sentry fingerprint/breadcrumb/scrub, VS Code doctor
   pass/warn/fail, health-check startup/readiness — offline, no upload.
+- **Timing/provider samples (wired in production):** host startup,
+  ribbon load and pane open are timed against the startup/UI budgets;
+  every gateway provider round records a latency sample (success/failure;
+  user cancellation is not an error sample, unknown HTTP status stays 0).
+  Over-budget samples become findings immediately; normal samples aggregate
+  into the report's `performance` section (count/last/min/max/avg/p95 per
+  operation, count/errors/error-rate/max/last per provider).
+- **Persistence under contention:** bug-monitor writes are batched (audit
+  findings and snapshot imports rewrite the document once) and a batch
+  that cannot take the cross-process mutex is queued (bounded) and retried
+  in the background, flushed on export/shutdown — never silently dropped.
+  Routine settings toggles (mode/speed/language/theme/failover switch)
+  persist through a debounced queued save (caller-thread snapshot, same
+  mutex/three-way-merge/atomic-write path off the UI thread; a stale
+  queued snapshot can never revert a newer explicit save, and
+  privacy/provider/API-key saves stay synchronous).
 
 ## Error logging
 
@@ -83,7 +109,7 @@ COM `Range.Formula` (canonical en-US, locale-safe; never `FormulaLocal`).
   provider names, numbers, codes and paths inside Persian text stay
   readable left-to-right, and vice versa.
 - Gate: `python3 build/check-localization.py` (CI) — fa/en key parity
-  (234 keys), no empty values, no hard-coded visible XAML strings outside
+  (348 keys), no empty values, no hard-coded visible XAML strings outside
   the allowlist (brand/host names, compatibility mode names, spec-mandated
   About content).
 - Known limit: the custom ComboBox template keeps its chevron on the right

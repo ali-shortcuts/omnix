@@ -23,8 +23,8 @@ namespace OMNIX.Core.Localization
         // its creating thread, so a shared/cached instance merged into a
         // pane on another UI thread throws "The calling thread cannot
         // access this object because a different thread owns it."
-        // DictionaryFor therefore builds a fresh instance per call (228
-        // entries; negligible) from the thread-safe plain value tables.
+        // DictionaryFor therefore builds a fresh instance per call (every
+        // fa/en entry; negligible) from the thread-safe plain value tables.
 
         public static string Normalize(string language)
         {
@@ -38,7 +38,10 @@ namespace OMNIX.Core.Localization
                 // Dari (prs) and bibliographic Persian (per) are the same UI.
                 string.Equals(tag, "prs", StringComparison.OrdinalIgnoreCase) ||
                 tag.StartsWith("prs-", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(tag, "per", StringComparison.OrdinalIgnoreCase))
+                tag.StartsWith("prs_", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(tag, "per", StringComparison.OrdinalIgnoreCase) ||
+                tag.StartsWith("per-", StringComparison.OrdinalIgnoreCase) ||
+                tag.StartsWith("per_", StringComparison.OrdinalIgnoreCase))
                 return Persian;
             return English;
         }
@@ -58,9 +61,29 @@ namespace OMNIX.Core.Localization
 
         public static string CurrentLanguage { get { return _currentLanguage; } }
 
+        /// <summary>Raised only on an actual fa/en change, after
+        /// CurrentLanguage already holds the new value. Ribbon hosts
+        /// subscribe to Invalidate() their cached getLabel values and
+        /// every open pane re-applies the language, so a switch in one
+        /// document window relabels the ribbon and the other panes
+        /// immediately instead of waiting for a restart. Handlers run
+        /// on the caller's thread (the Settings UI thread for a user
+        /// switch) and are isolated: one faulty handler cannot block
+        /// the rest or the switch itself.</summary>
+        public static event Action<string> LanguageChanged;
+
         public static void SetCurrentLanguage(string language)
         {
-            _currentLanguage = Normalize(language);
+            string normalized = Normalize(language);
+            if (normalized == _currentLanguage) return;
+            _currentLanguage = normalized;
+            Action<string> handlers = LanguageChanged;
+            if (handlers == null) return;
+            foreach (Action<string> handler in handlers.GetInvocationList())
+            {
+                try { handler(normalized); }
+                catch { /* a listener must never break the language switch */ }
+            }
         }
 
         private static Dictionary<string, string> LoadValues(string resourceName)

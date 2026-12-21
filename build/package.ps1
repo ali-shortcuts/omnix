@@ -1,5 +1,5 @@
-# ============================================================================
-# package.ps1 — stages the validated VSTO handoff into installer/payload/.
+﻿# ============================================================================
+# package.ps1 -- stages the validated VSTO handoff into installer/payload/.
 #
 # The build step must first create build/compiled-payload/<host>. Packaging no
 # longer reads transient src/<host>/bin/Release folders directly. This creates
@@ -28,17 +28,57 @@ if (-not (Test-Path -LiteralPath $handoffRoot -PathType Container)) {
     throw "COMPILED_HANDOFF_GUARD: validated build handoff is missing: $handoffRoot"
 }
 
+# Fail closed before any recursive delete: the payload path must be exactly
+# <repo>/installer/payload, never a misresolved relative/root path.
+$expectedPayload = [IO.Path]::GetFullPath((Join-Path $root 'installer\payload'))
+if ([IO.Path]::GetFullPath($payload) -ne $expectedPayload) {
+    throw "PAYLOAD_PATH_GUARD: refusing to clear unexpected payload path: $payload"
+}
 if (Test-Path $payload) { Remove-Item -Recurse -Force $payload }
 New-Item -ItemType Directory -Force -Path $payload | Out-Null
 
 $hosts = @('OMNIX.Excel', 'OMNIX.Word', 'OMNIX.PowerPoint')
-$allowedExtensions = @('.dll', '.vsto', '.manifest', '.config')
+# .lic: VSTO manifest generation emits development-license.lic into
+    # bin\Release and lists it in the signed application manifest; dropping
+    # it breaks Inno/deployment (PR209 windows-smoke line 92).
+    $allowedExtensions = @('.dll', '.vsto', '.manifest', '.config', '.lic')
 $copiedSources = New-Object System.Collections.Generic.HashSet[string]([StringComparer]::OrdinalIgnoreCase)
 # The payload is flat: a shared file (e.g. OMNIX.Core.dll, Newtonsoft.Json.dll)
 # arriving from all three host handoffs is staged once. That dedup is only
 # safe if every copy is byte-identical, so remember the first hash per name
 # and fail closed on any mismatch instead of silently keeping the last copy.
 $stagedHashes = @{}
+
+# GAC/PIA assemblies that must never ship: Office PIA interop types are
+# embedded (EmbedInteropTypes=True) and VSTO/WPF/.NET Framework assemblies
+# bind from the GAC/framework directory. Every such reference is explicitly
+# Private=False in the .csproj files, but staging also excludes them by name
+# (defense in depth: a build machine that resolves a reference outside the
+# GAC, or a transitive dependency of the one copy-local VSTO assembly, must
+# not leak Microsoft.Office.Tools.*.dll into the payload). The sole
+# intentional exception is Microsoft.Office.Tools.Common.v4.0.Utilities.dll
+# (Private=True in all three host projects). The final PAYLOAD_GAC_GUARD
+# below remains as the fail-closed backstop over the finished payload.
+$forbiddenPayloadPatterns = @(
+    'Microsoft.Office.Interop.*.dll',
+    'Office.dll',
+    'stdole.dll',
+    'Microsoft.Office.Tools.dll',
+    'Microsoft.Office.Tools.*.dll',
+    'Microsoft.VisualStudio.Tools.*.dll',
+    'PresentationCore.dll',
+    'PresentationFramework.dll',
+    'WindowsBase.dll',
+    'System.dll',
+    'System.*.dll'
+)
+function Test-GacPayloadAssembly([string]$name) {
+    if ($name -eq 'Microsoft.Office.Tools.Common.v4.0.Utilities.dll') { return $false }
+    foreach ($pattern in $forbiddenPayloadPatterns) {
+        if ($name -like $pattern) { return $true }
+    }
+    return $false
+}
 
 function Copy-PayloadFile([string]$sourcePath) {
     if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
@@ -77,11 +117,46 @@ foreach ($hostProject in $hosts) {
     $runtimeFiles = @(Get-ChildItem -LiteralPath $sourceDir -File -ErrorAction Stop | Where-Object {
         $allowedExtensions -contains $_.Extension
     })
+    $gacExcluded = @($runtimeFiles | Where-Object { Test-GacPayloadAssembly $_.Name })
+    foreach ($file in $gacExcluded) {
+        Write-Host "Excluded GAC/VSTO runtime assembly from payload staging: $($file.Name) ($hostProject handoff; Private=False, binds from the GAC)."
+    }
+    $runtimeFiles = @($runtimeFiles | Where-Object { -not (Test-GacPayloadAssembly $_.Name) })
     if ($runtimeFiles.Count -lt 3) {
         throw "COMPILED_HANDOFF_GUARD: too few runtime files for $hostProject ($($runtimeFiles.Count))."
     }
     foreach ($file in $runtimeFiles) {
         Copy-PayloadFile $file.FullName
+    }
+}
+
+# Excluding a GAC assembly from staging is only safe if the signed VSTO
+# application manifest does not list it as a deployment file; otherwise
+# VSTOInstaller would fail on the missing file at install time. With
+# Private=False honoured, manifests list only OMNIX assemblies,
+# Newtonsoft.Json and Microsoft.Office.Tools.Common.v4.0.Utilities. If a
+# manifest still names a GAC assembly, fail here instead of shipping a
+# payload that cannot deploy.
+foreach ($manifestFile in @(Get-ChildItem -LiteralPath $payload -Filter '*.dll.manifest' -File)) {
+    $manifestText = Get-Content -LiteralPath $manifestFile.FullName -Raw
+    $manifestGacFiles = @([regex]::Matches($manifestText, 'codebase="([^"]+)"') | ForEach-Object {
+        (($_.Groups[1].Value -replace '\\', '/') -split '/')[-1]
+    } | Where-Object { Test-GacPayloadAssembly $_ } | Sort-Object -Unique)
+    if ($manifestGacFiles.Count -gt 0) {
+        throw "PAYLOAD_GAC_GUARD: application manifest $($manifestFile.Name) lists GAC/PIA assemblie(s) as deployment file(s): $($manifestGacFiles -join ', '). Private=False was not honoured by the build; fix the reference instead of staging the assembly."
+    }
+    # Every file the signed manifest lists must actually be staged
+    # (PR209: development-license.lic was listed but dropped by the
+    # extension allowlist, surfacing only at Inno compile/deployment).
+    $manifestListed = @([regex]::Matches($manifestText, '(?:codebase|name)="([^"]+)"') | ForEach-Object {
+        (($_.Groups[1].Value -replace '\\', '/') -split '/')[-1]
+    } | Where-Object { $_ -match '\.(dll|lic|config|manifest)$' } | Sort-Object -Unique)
+    $manifestMissing = @($manifestListed | Where-Object {
+        -not (Test-GacPayloadAssembly $_) -and
+        -not (Test-Path -LiteralPath (Join-Path $payload $_) -PathType Leaf)
+    })
+    if ($manifestMissing.Count -gt 0) {
+        throw "PAYLOAD_MANIFEST_GUARD: application manifest $($manifestFile.Name) lists deployment file(s) not staged in payload: $($manifestMissing -join ', '). Stage them (check the extension allowlist) instead of shipping an undeployable payload."
     }
 }
 
@@ -116,16 +191,51 @@ $cert = Join-Path $root 'build\cert\OMNIX.cer'
 if (Test-Path -LiteralPath $cert -PathType Leaf) {
     Copy-Item -LiteralPath $cert -Destination $payload -Force
     Write-Host 'OMNIX.cer staged (public certificate only).'
+    # Stage the exact-thumbprint marker the uninstaller needs to remove a
+    # DEVELOPMENT certificate from the current-user stores. Without this
+    # the uninstaller's cert cleanup is dead code. classify-dev-cert.ps1
+    # writes the marker only for a self-signed development certificate
+    # (exit 0); a CA/production publisher certificate exits 2 and gets no
+    # marker, so uninstall never touches its trust. It runs in a child
+    # process because the classifier exits with its classification code.
+    $classifyScript = Join-Path $root 'build\classify-dev-cert.ps1'
+    $thumbprintMarker = Join-Path $payload 'dev-cert-thumbprint.txt'
+    $powerShellExe = (Get-Process -Id $PID).Path
+    & $powerShellExe -NoProfile -NonInteractive -File $classifyScript `
+        -CertPath (Join-Path $payload 'OMNIX.cer') -OutputPath $thumbprintMarker
+    $classifyExit = $LASTEXITCODE
+    if ($classifyExit -eq 0) {
+        $thumbprint = (Get-Content -LiteralPath $thumbprintMarker -Raw).Trim()
+        if ($thumbprint -notmatch '^[0-9A-Fa-f]{40}$') {
+            throw 'CERT_MARKER_GUARD: dev-cert-thumbprint.txt does not contain a valid hex thumbprint.'
+        }
+        Write-Host 'dev-cert-thumbprint.txt staged (self-signed development certificate; uninstall removes its physical CurrentUser .Default copies).'
+    } elseif ($classifyExit -eq 2) {
+        if (Test-Path -LiteralPath $thumbprintMarker) { Remove-Item -LiteralPath $thumbprintMarker -Force }
+        Write-Host 'Publisher certificate is not self-signed; no dev-cert marker staged (uninstall will not touch certificate stores).'
+    } else {
+        throw "CERT_MARKER_GUARD: classify-dev-cert.ps1 failed with exit $classifyExit; refusing to package an unclassified publisher certificate."
+    }
 } else {
-    Write-Warning 'No OMNIX.cer found — the installer will run without the development certificate trust helper.'
+    Write-Warning 'No OMNIX.cer found -- the installer will run without the development certificate trust helper.'
 }
 
+# Only scripts the installer/uninstaller or the user actually run from the
+# install folder. classify-dev-cert.ps1 is deliberately NOT staged: it runs
+# at packaging time (above, from build\) and only its output marker
+# (dev-cert-thumbprint.txt) ships; nothing at install/uninstall/runtime
+# executes a staged copy, so shipping it was dead payload (1,307 bytes).
+# See docs/SIZE-AUDIT.md.
 $requiredScripts = @(
     'post-install-verify.ps1',
     'install-vsto-trust.ps1',
-    'classify-dev-cert.ps1',
     'office-registration-maintenance.ps1',
-    'install-maintenance-task.ps1'
+    'install-maintenance-task.ps1',
+    # Uninstall-time development-certificate removal (X509Store, verified
+    # read-back). Without staging it, the uninstaller falls back to raw
+    # certutil -- the exact unverified path that left the certificate in
+    # CurrentUser\TrustedPublisher in PR209 windows-smoke.
+    'remove-dev-cert.ps1'
 )
 foreach ($scriptName in $requiredScripts) {
     $scriptPath = Join-Path $root ("build\" + $scriptName)
@@ -136,6 +246,15 @@ foreach ($scriptName in $requiredScripts) {
     Write-Host "$scriptName staged."
 }
 
+# The one-click diagnostic the docs/support flow tell the user to run must
+# actually ship in the install folder; previously it lived only in the repo.
+$diagnosePath = Join-Path $root 'tools\OMNIX-Diagnose.bat'
+if (-not (Test-Path -LiteralPath $diagnosePath -PathType Leaf)) {
+    throw 'OMNIX-Diagnose.bat is required for installed diagnostics.'
+}
+Copy-Item -LiteralPath $diagnosePath -Destination $payload -Force
+Write-Host 'OMNIX-Diagnose.bat staged.'
+
 $payloadPrivateKeys = @(Get-ChildItem $payload -Recurse -Filter '*.pfx' -File -ErrorAction SilentlyContinue)
 if ($payloadPrivateKeys.Count -gt 0) {
     throw 'Private key detected in installer payload. Packaging aborted.'
@@ -143,10 +262,35 @@ if ($payloadPrivateKeys.Count -gt 0) {
 
 # Create a deterministic, installed build identity BEFORE the payload inventory is generated.
 # This is the cryptographic source -> installed-payload bridge used by real-machine release evidence.
-$sourceCommit = (& git -C $root rev-parse HEAD 2>$null).Trim().ToLowerInvariant()
-if ($LASTEXITCODE -ne 0 -or $sourceCommit -notmatch '^[0-9a-f]{40}$') {
+$sourceCommit = ''
+try {
+    $candidate = (& git -C $root rev-parse HEAD 2>$null | Select-Object -First 1)
+    if ($LASTEXITCODE -eq 0 -and [string]$candidate -match '^[0-9a-fA-F]{40}$') {
+        $sourceCommit = ([string]$candidate).Trim().ToLowerInvariant()
+    }
+} catch { }
+if ($sourceCommit -notmatch '^[0-9a-f]{40}$') {
     throw 'PAYLOAD_IDENTITY_GUARD: could not resolve the exact Git source commit.'
 }
+$porcelain = @(& git -C $root status --porcelain --untracked-files=no 2>$null)
+$sourceDirty = ($LASTEXITCODE -ne 0 -or $porcelain.Count -gt 0)
+if ($sourceDirty) {
+    Write-Warning 'Working tree is dirty: payload identity is stamped SourceDirty=true and must not be used as release evidence.'
+}
+
+# Refuse a stale compiled-payload handoff: build-with-fallbacks.ps1 stamps
+# handoff.json with the commit it built; packaging a different HEAD would
+# bind old binaries to a new commit identity.
+$handoffPath = Join-Path $handoffRoot 'handoff.json'
+if (-not (Test-Path -LiteralPath $handoffPath -PathType Leaf)) {
+    throw 'COMPILED_HANDOFF_GUARD: handoff.json is missing; rebuild with build/build-with-fallbacks.ps1 instead of packaging a stale compiled-payload.'
+}
+$handoff = Get-Content -LiteralPath $handoffPath -Raw -Encoding UTF8 | ConvertFrom-Json
+if ([string]$handoff.TestId -ne 'OMNIX-COMPILED-HANDOFF-001' -or
+    [string]$handoff.SourceCommit -ne $sourceCommit) {
+    throw "COMPILED_HANDOFF_GUARD: handoff was built from '$($handoff.SourceCommit)', not HEAD '$sourceCommit'; rebuild before packaging."
+}
+if ([bool]$handoff.SourceDirty) { $sourceDirty = $true }
 
 function Payload-Hash([string]$name) {
     $path = Join-Path $payload $name
@@ -160,6 +304,7 @@ $buildIdentity = [ordered]@{
     TestId = 'OMNIX-BUILD-IDENTITY-001'
     EvidenceSchema = 1
     SourceCommit = $sourceCommit
+    SourceDirty = [bool]$sourceDirty
     CoreSha256 = Payload-Hash 'OMNIX.Core.dll'
     ExcelSha256 = Payload-Hash 'OMNIX.Excel.dll'
     WordSha256 = Payload-Hash 'OMNIX.Word.dll'
@@ -172,17 +317,20 @@ $identityCheck = Get-Content -LiteralPath $buildIdentityPath -Raw | ConvertFrom-
 if ($identityCheck.TestId -ne 'OMNIX-BUILD-IDENTITY-001' -or
     [int]$identityCheck.EvidenceSchema -lt 1 -or
     [string]$identityCheck.SourceCommit -ne $sourceCommit -or
-    [string]$identityCheck.CoreSha256 -ne (Payload-Hash 'OMNIX.Core.dll')) {
+    [string]$identityCheck.CoreSha256 -ne (Payload-Hash 'OMNIX.Core.dll') -or
+    [string]$identityCheck.CoreSha256 -ne [string]$handoff.CoreSha256) {
     throw 'PAYLOAD_IDENTITY_GUARD: generated build identity did not round-trip correctly.'
 }
 Write-Host "Installed payload identity created for source $sourceCommit."
 
 $readmeFirst = Join-Path $payload 'README-first.txt'
 @'
-OMNIX — what to do next
+OMNIX -- what to do next
 =======================
 1) Close and reopen Excel / Word / PowerPoint.
-2) Look for the OMNIX ribbon entry supported by your Office host/version.
+2) If Office asks whether to trust/install OMNIX the first time, choose
+   Install. The OMNIX ribbon tab (right after Home) then loads and is
+   selected automatically.
 3) Click "Open Workspace" - the panel opens docked to the right of your document.
 4) Open Settings inside the panel, choose a provider, paste your API key
    (it is stored encrypted with Windows DPAPI) and press "Test connection".
@@ -196,10 +344,13 @@ can receive the OMNIX registration without reinstalling OMNIX. The task never cl
 Resiliency/DisabledItems, never changes Trust Center, never elevates, and never reads documents.
 You can also run office-registration-maintenance.ps1 manually for repair/audit.
 
-Privacy Mode default is "Ask before sending": before any request goes to a
-cloud provider, OMNIX asks you once. "Local Only" keeps data on this PC.
+Privacy Mode default on a fresh install is "Cloud Allowed". Change it in
+Settings to "Ask before sending" (OMNIX asks once before cloud requests)
+or "Local Only" (data stays on this PC). Existing choices survive upgrades.
 
 Logs: %LOCALAPPDATA%\OMNIX\logs\
+If the OMNIX tab does not appear, double-click OMNIX-Diagnose.bat in this
+folder and send a screenshot of its window plus omnix-bugs.json.
 '@ | Set-Content -Path $readmeFirst -Encoding UTF8
 
 # Size/secret hygiene gate over the FINAL staged payload (after cert, scripts,
@@ -207,7 +358,7 @@ Logs: %LOCALAPPDATA%\OMNIX\logs\
 # documents must never reach the installer. README-first.txt is the one
 # intentional text file and stays allowed. vstor_redist.exe is added later by
 # CI for the Offline variant only and is not present at this point.
-$forbiddenExtensions = @('.pdb', '.pfx', '.snk', '.key', '.pem',
+$forbiddenExtensions = @('.iss', '.pdb', '.pfx', '.snk', '.key', '.pem',
     '.md', '.doc', '.docx', '.pdf', '.rtf', '.chm', '.odt')
 $forbiddenFiles = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Where-Object {
     $forbiddenExtensions -contains $_.Extension.ToLowerInvariant()
@@ -216,11 +367,26 @@ if ($forbiddenFiles.Count -gt 0) {
     throw "PAYLOAD_HYGIENE_GUARD: forbidden file(s) staged in payload: $(($forbiddenFiles | ForEach-Object { $_.Name }) -join ', '). Debug symbols, private keys and documents must not ship."
 }
 
-$payloadFiles = @(Get-ChildItem -LiteralPath $payload -File | Sort-Object Name)
+# GAC/PIA leak gate (backstop): staging above excludes GAC assemblies by
+# name and every such reference is Private=False in the .csproj files, so
+# none may ever be present here. If one still reaches the final payload by
+# any other path, fail packaging loudly instead of silently adding
+# megabytes (the Excel PIA alone is ~1.4 MB) for assemblies that must
+# never ship. The one intentional exception is
+# Microsoft.Office.Tools.Common.v4.0.Utilities.dll (Private=True in all
+# three host projects, deduplicated to a single staged copy).
+$gacLeaks = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Where-Object {
+    Test-GacPayloadAssembly $_.Name
+})
+if ($gacLeaks.Count -gt 0) {
+    throw "PAYLOAD_GAC_GUARD: GAC/PIA assemblie(s) staged in payload: $(($gacLeaks | ForEach-Object { $_.Name }) -join ', '). PIA types are embedded and VSTO/WPF bind from the GAC (Private=False); these must not ship; see docs/SIZE-AUDIT.md."
+}
+
+$payloadFiles = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Sort-Object FullName)
 $payloadTotalBytes = [int64](($payloadFiles | Measure-Object -Property Length -Sum).Sum)
 Write-Host "Staged $($copiedSources.Count) validated runtime files; payload contains $($payloadFiles.Count) files."
 foreach ($file in $payloadFiles) {
-    Write-Host ("  {0,-55} {1,12} bytes" -f $file.Name, $file.Length)
+    Write-Host ("  {0,-55} {1,12} bytes" -f $file.FullName.Substring($payload.Length + 1), $file.Length)
 }
 Write-Host ("Payload total: {0} bytes ({1:N2} MB) before Inno compression; VSTO redistributable not included." -f `
     $payloadTotalBytes, ($payloadTotalBytes / 1MB))
@@ -229,11 +395,11 @@ $inventoryDir = Join-Path $root 'build\artifact'
 New-Item -ItemType Directory -Force -Path $inventoryDir | Out-Null
 $inventory = foreach ($file in $payloadFiles) {
     [ordered]@{
-        Name = $file.Name
+        Name = $file.FullName.Substring($payload.Length + 1)
         SizeBytes = [int64]$file.Length
         Sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
     }
 }
 $inventory | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $inventoryDir 'payload-inventory.json') -Encoding UTF8
 
-Write-Host 'OMNIX PAYLOAD GATE: PASS — all three Office hosts, OMNIX.Core, installed build identity and maintenance helpers are present.'
+Write-Host 'OMNIX PAYLOAD GATE: PASS -- all three Office hosts, OMNIX.Core, installed build identity and maintenance helpers are present.'

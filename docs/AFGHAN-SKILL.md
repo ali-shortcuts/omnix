@@ -4,7 +4,7 @@ Goal: even a weak/free model produces clean Afghan business systems. The
 model only picks a template (or fills a small spec); deterministic code does
 terms, units, formulas, قرض tracking and validation. Three layers:
 
-1. **Skill pack** `skills/afghan-business/SKILL.md` (v2.0.0) — strict
+1. **Skill pack** `skills/afghan-business/SKILL.md` (content version 2.6) — strict
    step checklist, mandatory Dari terms, forbidden-mistakes list, fill-in
    spec skeleton, few-shot Persian examples. Selected deterministically by
    trigger words (تانگ تیل، طلا، خوراکه، دواخانه، رستورانت، قرض …).
@@ -40,6 +40,9 @@ Conventions in every template: Dari headings with units
 («نرخ فی لیتر/کیلو (افغانی)», «وزن خالص طلا (گرام)»), money in افغانی,
 Jalali dates, phones 07xx, ولایت drop-down (34 provinces) + ولسوالی,
 قرض قبلی / پرداخت‌شده / باقی‌مانده formulas on every sale and purchase,
+حالت فروش/حالت خرید (تکمیل/برگشتی/لغو) on sale and purchase sheets —
+returned/cancelled rows stay for audit but leave stock, totals and
+گزارش sums,
 پیش‌پرداخت on orders/repairs, summary sheet (گزارش) with domain metrics,
 sample rows clearly labelled (نمونه).
 
@@ -53,7 +56,9 @@ rejects `{weight}*{rate}*{purity}`-style custom specs).
 
 ## Wiring
 
-- `DatabaseTemplates.Names` now lists all 10 templates;
+- `DatabaseTemplates.Names` lists all 13 templates (the 10 Afghan/business
+  templates plus the government family `gov_payroll`, `correspondence`,
+  `warehouse`);
   `DatabaseTemplates.Load` resolves Dari/transliterated/English template
   names via `AfghanIntent.ResolveTemplateName` (تانگ تیل, `tang_tel`,
   `gold shop`) and returns a domain-aware hint for known-but-template-less
@@ -62,8 +67,8 @@ rejects `{weight}*{rate}*{purity}`-style custom specs).
 - `DatabaseTemplates.PromptSection()` (injected by the gateway) carries
   the domain→template map and the mandatory-terms rule.
 - `KnowledgePack.BundledPack()` seeds recipes for all templates, so
-  `knowledge/knowledge-pack.json` was regenerated (10 recipes, checksum
-  updated in tests).
+  `knowledge/knowledge-pack.json` carries 13 recipes (one seed per
+  template), checksum pinned in tests.
 - Not wired (needs parent/other-owner change): free-text intent
   pre-routing in the gateway before the model call. `AfghanIntent.Detect`
   is ready for it: call it on the user request; if `Template` is set,

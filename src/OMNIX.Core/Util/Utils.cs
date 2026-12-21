@@ -18,11 +18,26 @@ namespace OMNIX.Core.Util
             // credentials disguising the real host.
             Uri uri;
             string trimmed = url.Trim();
-            if (!Uri.TryCreate(trimmed, UriKind.Absolute, out uri) ||
-                !(string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
-                  string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
-                  string.Equals(uri.Scheme, Uri.UriSchemeMailto, StringComparison.OrdinalIgnoreCase)) ||
-                !string.IsNullOrEmpty(uri.UserInfo))
+            bool allowed = Uri.TryCreate(trimmed, UriKind.Absolute, out uri) &&
+                string.IsNullOrEmpty(uri.UserInfo) &&
+                !HasControlOrSpace(trimmed);
+            if (allowed && string.Equals(uri.Scheme, Uri.UriSchemeMailto,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                // One plain address only: model links must not prefill
+                // subject/body/cc in the user's mail client.
+                allowed = System.Text.RegularExpressions.Regex.IsMatch(
+                    trimmed.Substring(uri.Scheme.Length + 1),
+                    @"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$");
+            }
+            else if (allowed)
+            {
+                allowed = (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) &&
+                          uri.Host.Length > 0 &&
+                          !Security.EndpointPolicy.IsMetadataHost(uri.Host);
+            }
+            if (!allowed)
             {
                 Logging.Logger.Error("ui", "Refused to open non-web link.", null);
                 return;
@@ -40,6 +55,13 @@ namespace OMNIX.Core.Util
             {
                 Logging.Logger.Error("ui", "Could not open link: " + trimmed, ex);
             }
+        }
+
+        private static bool HasControlOrSpace(string value)
+        {
+            foreach (char c in value)
+                if (c <= ' ' || c == 0x7f) return true;
+            return false;
         }
     }
 

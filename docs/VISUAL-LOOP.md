@@ -20,7 +20,18 @@ after capture, and before any repair write, exactly as for every other tool.
      the partial state it must repair, not a duplicate rebuild.
    - Layout-sensitive writes (`create_data_table`, `format_range`,
      `insert_slide`, `rewrite_selected_text`, and `execute_office_capability`
-     chart/table/textbox/shape/picture creation) success or failure → capture.
+     chart/table/textbox/shape/picture/pivot/sparkline creation, slide
+     add/duplicate/layout/background, TOC/caption/content-control,
+     header/footer set) success or failure → capture. The id list is
+     registry-checked (dead id `image.insert` removed; real
+     `shape.textbox`/`table.add`/`chart.insert`/`pivot.create` added).
+     `paragraph.write`/`shape.text`/`table.cell_text` are deliberately
+     excluded: document/deck builds repeat them per paragraph/slide,
+     and the finished result is captured once at `verify_execution_plan`.
+   - The last capture of the budget is reserved for the finished
+     result or a failure (`capture_reserved_for_final`): per-slide
+     layout captures can no longer spend all 3 before the completed
+     deck/document is looked at.
    - `verify_execution_plan` success → capture (`FinalResult`): one
      screenshot of the finished result after a multi-step job verifies,
      not per-step captures. Failure → capture of the state to repair.

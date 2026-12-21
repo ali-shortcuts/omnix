@@ -35,6 +35,108 @@ using OMNIX.Core.Theming;
 using OMNIX.Core.AiGateway;
 class WorkspaceStartupRegression {
     static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
+    // PR209: gateway continuations capture the dispatcher (ConfigureAwait(true));
+    // blocking the STA thread in GetResult() can deadlock permanently. Pump the
+    // dispatcher with a deadline instead, so a stuck round fails named + fast.
+    // The deadline must be enforced from OUTSIDE PushFrame: a frame-exit item
+    // posted at Background priority is starved forever by continuous
+    // Normal/Render/DataBind work (layout passes, timers, async continuations
+    // from the lazy Settings/About pages), PushFrame then never returns, and
+    // a deadline checked only outside PushFrame is unreachable -- that is how
+    // the tail after VerificationEnforcementRegression hung to the 240s outer
+    // kill. A timer thread therefore posts the frame exit at Send priority
+    // (highest, cannot be starved) when the deadline expires; the normal exit
+    // still drains the dispatcher to Background first, so no check is weakened.
+    static void PushFrameBounded(int timeoutMs, Task completion) {
+        var dispatcher=Dispatcher.CurrentDispatcher;
+        var frame=new DispatcherFrame();
+        Action exitFrame=()=>{ frame.Continue=false; };
+        using(var deadline=new System.Threading.Timer(state=>{
+            try { dispatcher.BeginInvoke(DispatcherPriority.Send,exitFrame); } catch {}
+        },null,Math.Max(1,timeoutMs),System.Threading.Timeout.Infinite)) {
+            if(completion!=null) {
+                // Wake the pump as soon as the awaited work finishes instead
+                // of waiting for a Background drain that may be starved.
+                completion.ContinueWith(t=>{
+                    try { dispatcher.BeginInvoke(DispatcherPriority.Send,exitFrame); } catch {}
+                },System.Threading.Tasks.TaskContinuationOptions.ExecuteSynchronously);
+            }
+            dispatcher.BeginInvoke(DispatcherPriority.Background,exitFrame);
+            Dispatcher.PushFrame(frame);
+        }
+    }
+    static T WaitPumped<T>(Task<T> task, int timeoutMs, string what) {
+        var deadline=Stopwatch.StartNew();
+        while(!task.IsCompleted && deadline.ElapsedMilliseconds<timeoutMs) {
+            PushFrameBounded((int)Math.Max(1,timeoutMs-deadline.ElapsedMilliseconds),task);
+            // Dispatcher drained but the task is still running elsewhere:
+            // yield briefly instead of hot-spinning PushFrame on a shared
+            // runner; queued continuations run on the next pump.
+            if(!task.IsCompleted) System.Threading.Thread.Sleep(5);
+        }
+        Check(task.IsCompleted, what+" timed out after "+timeoutMs+"ms (dispatcher pumped)");
+        return task.GetAwaiter().GetResult();
+    }
+    static void PumpDispatcher(int timeoutMs, string what) {
+        bool done=false;
+        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>done=true));
+        PushFrameBounded(timeoutMs,null);
+        Check(done, what+" dispatcher starved after "+timeoutMs+"ms");
+    }
+    // One short pump for deadline loops: PumpDispatcher throws when
+    // Background work is starved for its whole slice, which made the
+    // 5s deadline loops below fail on the first starved 1s slice instead
+    // of retrying until their own deadline. PumpBriefly never throws on
+    // starvation (the timer-enforced Send exit still bounds the slice);
+    // the caller's deadline + completion check decide pass/fail.
+    static void PumpBriefly() {
+        PushFrameBounded(50,null);
+        System.Threading.Thread.Sleep(5);
+    }
+    static void WaitPumpedTask(Task task, int timeoutMs, string what) {
+        WaitPumped(task.ContinueWith(t=>{ t.GetAwaiter().GetResult(); return true; },
+            System.Threading.Tasks.TaskContinuationOptions.ExecuteSynchronously),timeoutMs,what);
+    }
+    // Watchdog for synchronous steps no pumped wait can interrupt (WPF
+    // construction, ElementHost CreateControl, layout, dropdown popups,
+    // snapshots, dispose): a background timer names the step and exits
+    // instead of hanging anonymously to the outer 240s kill. Every phase
+    // is PhaseBounded with an explicit budget (inside the outer bound, so
+    // a slow-but-healthy gateway phase is never false-failed).
+    static readonly Stopwatch Clock=Stopwatch.StartNew();
+    static volatile string WatchdogStep;
+    static long WatchdogDeadlineMs;
+    static int WatchdogBudgetMs;
+    static System.Threading.Timer WatchdogTimer;
+    static void ArmWatchdog(string name,int budgetMs) {
+        WatchdogStep=name; WatchdogBudgetMs=budgetMs;
+        System.Threading.Interlocked.Exchange(ref WatchdogDeadlineMs,
+            Math.Min(Clock.ElapsedMilliseconds+budgetMs,235000));
+        if(WatchdogTimer==null) {
+            WatchdogTimer=new System.Threading.Timer(state=>{
+                string step=WatchdogStep;
+                if(step==null) return;
+                if(Clock.ElapsedMilliseconds<System.Threading.Interlocked.Read(ref WatchdogDeadlineMs)) return;
+                string line="PHASE "+step+" TIMEOUT budget "+WatchdogBudgetMs+"ms elapsed "+Clock.ElapsedMilliseconds+"ms (watchdog; synchronous step did not return)";
+                Console.WriteLine(line); Console.Out.Flush();
+                Console.Error.WriteLine(line); Console.Error.Flush();
+                Environment.Exit(2);
+            },null,1000,1000);
+        }
+    }
+    // No unbounded Phase(): every phase carries an explicit budget sized
+    // from its inner waits (gateway phases hold one/two 60s WaitPumped
+    // rounds; sync phases must return in seconds even on a slow runner).
+    // ArmWatchdog still caps every deadline at the 235s global bound, so
+    // the sum of budgets may exceed the global cap -- a late phase gets
+    // only the remaining global time and fails named, never anonymous.
+    static void PhaseBounded(string name, int budgetMs, Action action) {
+        Console.WriteLine("PHASE "+name+" start"); Console.Out.Flush();
+        ArmWatchdog(name,budgetMs);
+        var watch=Stopwatch.StartNew();
+        try { action(); } finally { WatchdogStep=null; }
+        Console.WriteLine("PHASE "+name+" done "+watch.ElapsedMilliseconds+"ms"); Console.Out.Flush();
+    }
     static double Luminance(Color c) {
         Func<byte,double> f = b => { double v=b/255.0; return v<=0.04045 ? v/12.92 : Math.Pow((v+0.055)/1.055,2.4); };
         return 0.2126*f(c.R)+0.7152*f(c.G)+0.0722*f(c.B);
@@ -71,9 +173,7 @@ class WorkspaceStartupRegression {
             foreach (string name in new[]{"ProviderCombo","ModelCombo","ThemeCombo","LanguageCombo"}) {
                 var combo=(ComboBox)settings.FindName(name); combo.ApplyTemplate();
                 combo.IsDropDownOpen=true; combo.UpdateLayout();
-                var frame=new DispatcherFrame();
-                Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>frame.Continue=false));
-                Dispatcher.PushFrame(frame);
+                PumpDispatcher(10000,"settings dropdown");
                 var border=(Border)combo.Template.FindName("DropDownBorder",combo);
                 Contrast(combo.Foreground,combo.Background); Contrast(combo.Foreground,border.Background);
                 var item=(ComboBoxItem)combo.ItemContainerGenerator.ContainerFromIndex(0);
@@ -149,6 +249,11 @@ class WorkspaceStartupRegression {
     }
     static void CompactChatRegression(WorkspaceView view) {
         foreach(ThemeMode mode in new[]{ThemeMode.Dark,ThemeMode.Light}) {
+            // Sub-step markers: this regression once timed out anonymously
+            // inside the 90s phase budget (per-chunk direction detection
+            // backtracked quadratically on the 51,200-char token below);
+            // name the stage so any future stall is identified in the log.
+            Console.WriteLine("PHASE CompactChatRegression "+mode+" start"); Console.Out.Flush();
             SettingsManager.Instance.Settings.Theme=mode;ThemeManager.Instance.ApplyTo(view);view.ShowChatTab();
             var chat=view.Chat;chat.ReloadMessages(new ChatTurn[0]);
             var first=chat.AppendTurn(new ChatTurn {Role=ChatRole.User,Text="First message",TimestampUtc=DateTime.UtcNow});
@@ -172,6 +277,7 @@ class WorkspaceStartupRegression {
             Check(selectedPrefix.Length>0,"Streaming selection fixture has no text");
             string chunk=new string('x',512);
             for(int n=0;n<100;n++) second.AppendStreamingText(chunk);
+            Console.WriteLine("PHASE CompactChatRegression "+mode+" streaming-done"); Console.Out.Flush();
             Check(Object.ReferenceEquals(streamingParagraph,streamingSection.Blocks.FirstBlock),"Streaming rebuilt the existing paragraph on every batch");
             Check(conversation.Selection.Text==selectedPrefix,"Streaming discarded a selection in previously rendered text");
             text=new System.Windows.Documents.TextRange(conversation.Document.ContentStart,conversation.Document.ContentEnd).Text;
@@ -408,19 +514,53 @@ class WorkspaceStartupRegression {
                 var options=new Newtonsoft.Json.Linq.JObject();options["name"]=name;options["title"]="Exact title";options["startIndex"]=4;options["rtl"]=true;
                 var result=Newtonsoft.Json.Linq.JObject.Parse(OMNIX.Core.Agent.OfficePlaybooks.Template(options,host));
                 var steps=(Newtonsoft.Json.Linq.JArray)result["steps"];
-                Check(steps.Count==(host==HostType.Word?5:9),"Host template lost ordered creation/formatting steps");
+                // Canned templates are DocumentCompiler output, not the old
+                // hand-authored plans: Word is title + two heading/body
+                // pairs (5 paragraph.write steps); PowerPoint is one
+                // insert_slide per slide (3 steps). Slide formatting and
+                // script-aware alignment live inside insert_slide itself
+                // (ApplyTextDesign), so separate alignment steps would
+                // fight it. Pin tool, order, targets and native
+                // postconditions below, not only the step count.
+                Check(steps.Count==(host==HostType.Word?5:3),"Host template lost ordered creation/formatting steps: "+host+"/"+name+" has "+steps.Count);
                 Check(OMNIX.Core.Agent.RequestCoverage.Validate("create",steps,host)==null,"Host template acceptance is incomplete");
                 if(host==HostType.Word) {
-                    var firstTemplateStep=(Newtonsoft.Json.Linq.JObject)steps[0];
-                    Check((bool)firstTemplateStep["args"]["args"]["requireBlankDocument"],"Word template would overwrite an existing document");
-                    foreach(Newtonsoft.Json.Linq.JObject step in steps) {
-                        WordParagraphWriter.Validate((Newtonsoft.Json.Linq.JObject)step["args"]["args"]);
-                        Check(((Newtonsoft.Json.Linq.JArray)step["checks"]).Count==3,"Word template lacks native role/text/format checks");
+                    string[] roles=new[]{"title","heading","body","heading","body"};
+                    for(int i=0;i<steps.Count;i++) {
+                        var step=(Newtonsoft.Json.Linq.JObject)steps[i];
+                        var args=(Newtonsoft.Json.Linq.JObject)step["args"]["args"];
+                        Check((string)step["id"]=="paragraph-"+(i+1),"Word template step order/id changed at "+i);
+                        Check((string)step["tool"]=="execute_office_capability" && (string)step["args"]["capability"]=="paragraph.write","Word template step tool changed at "+i);
+                        Check((int)args["paragraph"]==i+1 && (string)args["role"]==roles[i],"Word template paragraph/role order changed at "+i);
+                        Check(!string.IsNullOrWhiteSpace((string)args["text"]),"Word template paragraph text empty at "+i);
+                        Check((bool)args["requireBlankDocument"]==(i==0),"Word template blank-document guard misplaced at "+i);
+                        WordParagraphWriter.Validate(args);
+                        var checks=(Newtonsoft.Json.Linq.JArray)step["checks"];
+                        Check(checks.Count==3 && (string)checks[0]["kind"]=="text" && (string)checks[1]["kind"]=="paragraph_style" && (string)checks[2]["kind"]=="paragraph_format","Word template lacks ordered native text/role/format checks at "+i);
+                        Check((int)checks[0]["paragraph"]==i+1 && (int)checks[1]["paragraph"]==i+1 && (int)checks[2]["paragraph"]==i+1 && (bool)checks[0]["exact"] && (string)checks[0]["text"]==(string)args["text"],"Word template checks target wrong paragraph/text at "+i);
                     }
-                    ((Newtonsoft.Json.Linq.JArray)firstTemplateStep["checks"]).RemoveAt(2);
-                    Check(OMNIX.Core.Agent.RequestCoverage.Validate("create",steps,host)!=null,"Weak Word formatting criteria passed");
+                    Check((string)steps[0]["args"]["args"]["text"]=="Exact title","Word template lost requested title");
+                    var weakened=(Newtonsoft.Json.Linq.JArray)steps.DeepClone();
+                    ((Newtonsoft.Json.Linq.JArray)weakened[0]["checks"]).RemoveAt(2);
+                    Check(OMNIX.Core.Agent.RequestCoverage.Validate("create",weakened,host)!=null,"Weak Word formatting criteria passed");
                 } else {
-                    Check((string)steps[0]["args"]["index"]=="4" && (int)steps[0]["checks"][0]["slide"]==4,"Slide template lost exact insertion target");
+                    for(int i=0;i<steps.Count;i++) {
+                        var step=(Newtonsoft.Json.Linq.JObject)steps[i];
+                        int slide=4+i;
+                        Check((string)step["id"]=="slide-"+slide,"Slide template step order/id changed at "+i);
+                        Check((string)step["tool"]=="insert_slide","Slide template must create and format each slide in one insert_slide step at "+i);
+                        Check((string)step["args"]["index"]==slide.ToString(),"Slide template lost exact insertion target at "+i);
+                        Check(!string.IsNullOrWhiteSpace((string)step["args"]["title"]) && !string.IsNullOrWhiteSpace((string)step["args"]["body"]),"Slide template title/body empty at "+i);
+                        var checks=(Newtonsoft.Json.Linq.JArray)step["checks"];
+                        Check(checks.Count==4 && (string)checks[0]["kind"]=="text" && (string)checks[0]["placeholder"]=="title" && (string)checks[1]["kind"]=="shape_bounds" && (string)checks[1]["placeholder"]=="title" && (string)checks[2]["kind"]=="text" && (string)checks[2]["placeholder"]=="body" && (string)checks[3]["kind"]=="shape_bounds" && (string)checks[3]["placeholder"]=="body","Slide template lacks ordered title/body text+bounds checks at "+i);
+                        foreach(Newtonsoft.Json.Linq.JObject check in checks)
+                            Check((int)check["slide"]==slide && check["shape"]==null,"Slide template check targets wrong slide or a shape index at "+i);
+                        Check((bool)checks[0]["exact"] && (string)checks[0]["text"]==(string)step["args"]["title"] && (bool)checks[2]["exact"] && (string)checks[2]["text"]==(string)step["args"]["body"],"Slide template exact checks do not match slide content at "+i);
+                    }
+                    Check((string)steps[0]["args"]["title"]=="Exact title","Slide template lost requested title");
+                    var weakened=(Newtonsoft.Json.Linq.JArray)steps.DeepClone();
+                    ((Newtonsoft.Json.Linq.JArray)weakened[0]["checks"]).RemoveAt(2);
+                    Check(OMNIX.Core.Agent.RequestCoverage.Validate("create",weakened,host)!=null,"Weak slide body criteria passed");
                     options.Remove("startIndex");bool rejectedIndex=false;
                     try{OMNIX.Core.Agent.OfficePlaybooks.Template(options,host);}catch(ArgumentException){rejectedIndex=true;}
                     Check(rejectedIndex,"Uninspected PowerPoint append target accepted");
@@ -550,11 +690,11 @@ class WorkspaceStartupRegression {
         cancellable.Submit(PlanEnvelope(new Newtonsoft.Json.Linq.JArray(PlanStep("check"))).ToString(),HostType.Excel);
         probe.Accept=true; int beforeChecks=probe.Reads;
         using(var cts=new CancellationTokenSource()) {
-            try { cancellable.AfterWriteAsync(probe,cts.Token,()=>cts.Cancel()).GetAwaiter().GetResult(); throw new Exception("Cancelled native verification continued"); }
+            try { WaitPumped(cancellable.AfterWriteAsync(probe,cts.Token,()=>cts.Cancel()),30000,"cancelled native verification"); throw new Exception("Cancelled native verification continued"); }
             catch(OperationCanceledException) {}
         }
         Check(probe.Reads==beforeChecks,"Cancellation during scope validation crossed native boundary");
-        Check(cancellable.AfterWriteAsync(probe,CancellationToken.None,()=>{}).GetAwaiter().GetResult().Contains("PASSED") && cancellable.Complete,"Asynchronous native verification failed");
+        Check(WaitPumped(cancellable.AfterWriteAsync(probe,CancellationToken.None,()=>{}),30000,"native verification").Contains("PASSED") && cancellable.Complete,"Asynchronous native verification failed");
     }
 
     sealed class ContractHost : FakeHost, OMNIX.Core.Agent.IPlanVerificationHost {
@@ -622,10 +762,10 @@ class WorkspaceStartupRegression {
             var budgeted=ChatRequestBudgeter.Apply(new ChatRequest {SystemPrompt=executor.Execution.Envelope(),UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write one into A1"}});
             Check(budgeted.SystemPrompt.Length<=32768 && budgeted.SystemPrompt.Contains("submit_execution_plan BEFORE any write"),"Bounded system context dropped the required next action");
             executor.Execution.PreviousCheckpoint=null;
-            var rejected=executor.ExecuteAsync(new ToolCall {Name=ToolNames.WriteToCell,ArgumentsJson=PlanStep("recovery")["args"].ToString()},host).GetAwaiter().GetResult();
+            var rejected=WaitPumped(executor.ExecuteAsync(new ToolCall {Name=ToolNames.WriteToCell,ArgumentsJson=PlanStep("recovery")["args"].ToString()},host),30000,"unplanned write rejection");
             Check(!rejected.Success && rejected.WriteNotStarted && host.Writes==0 && previews==0,"Unplanned write reached preview or was counted as a native failure");
             var gateway=new OMNIX.Core.AiGateway.AiGateway(registry);
-            var result=gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write one into A1"}},host,part=>{},executor,CancellationToken.None).GetAwaiter().GetResult();
+            var result=WaitPumped(gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write one into A1"}},host,part=>{},executor,CancellationToken.None),60000,"gateway round");
             Check(provider.Calls==6 && provider.ProtocolHint && provider.PlanHint && provider.AcceptedStepHint,"Contract recovery skipped the state-specific next action");
             Check(host.Writes==1 && previews==1 && executor.Execution.Complete && result.Text=="Recovered and verified.","Malformed protocol or premature write prevented verified recovery, or repeated a write");
         } finally {settings.SelectedProviderId=providerId;settings.Privacy=privacy;settings.PreferLocalWhenAvailable=local;}
@@ -642,7 +782,7 @@ class WorkspaceStartupRegression {
                 var gateway=new OMNIX.Core.AiGateway.AiGateway(registry);
                 var host=new ContractHost { AllowWrites=true,Accept=accept };
                 var executor=new ToolExecutor { WriteConfirmation=preview=>Task.FromResult(true) };
-                var result=gateway.ChatAsync(new ChatRequest { UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write one into A1"}},host,part=>{},executor,CancellationToken.None).GetAwaiter().GetResult();
+                var result=WaitPumped(gateway.ChatAsync(new ChatRequest { UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write one into A1"}},host,part=>{},executor,CancellationToken.None),60000,"gateway round");
                 Check(host.Writes==1,"Contract path repeated or skipped mutation");
                 Check(executor.Execution.Complete==accept,"Gateway ignored native acceptance state");
                 Check((result.Text=="Everything is complete.")==accept,"Unrelated document read falsely verified the execution plan");
@@ -657,7 +797,13 @@ class WorkspaceStartupRegression {
         public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct){return Task.FromResult<IReadOnlyList<string>>(new string[0]);}
         public Task<bool> TestConnectionAsync(CancellationToken ct){return Task.FromResult(true);}
         public Task<ChatResponse> SendAsync(ChatRequest request,Action<string> delta,CancellationToken ct) {
-            Calls++; string tool=ToolNames.ReadDocumentMap, args="{}";
+            // Page the document map with a distinct offset per round: this
+            // fixture isolates the 24-round segment gate, so its filler
+            // reads must not be identical calls. Identical reads are the
+            // DuplicateCallBreaker's job (warn on the 3rd, trip on the 4th,
+            // unit-tested) and would end the request long before round 24
+            // in both arms, masking the segment boundary under test.
+            Calls++; string tool=ToolNames.ReadDocumentMap, args="{\"offset\":"+Calls+"}";
             if(Progress && Calls==1) {tool=ToolNames.SubmitExecutionPlan;args=PlanEnvelope(new Newtonsoft.Json.Linq.JArray(PlanStep("one"))).ToString();}
             else if(Progress && Calls==2){tool=ToolNames.WriteToCell;args=PlanStep("one")["args"].ToString();}
             if(Progress && Calls==26)return Task.FromResult(new ChatResponse {Text="Finished after checkpoint."});
@@ -676,10 +822,10 @@ class WorkspaceStartupRegression {
                 var gateway=new OMNIX.Core.AiGateway.AiGateway(registry);
                 var host=new ContractHost {AllowWrites=true,Accept=true};
                 var executor=new ToolExecutor {WriteConfirmation=preview=>Task.FromResult(true)};
-                var result=gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write one into A1"}},host,part=>{},executor,CancellationToken.None).GetAwaiter().GetResult();
-                Check(provider.Calls==(progress?26:24),"Segments must continue only with native verified progress");
-                Check(host.Writes==(progress?1:0),"Segment continuation repeated a write");
-                Check((result.Text=="Finished after checkpoint.")==progress,"No-progress loop falsely completed");
+                var result=WaitPumped(gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write one into A1"}},host,part=>{},executor,CancellationToken.None),60000,"gateway round");
+                Check(provider.Calls==(progress?26:24),"Segments must continue only with native verified progress: progress="+progress+" calls="+provider.Calls+" expected="+(progress?26:24)+" verified="+executor.Execution.VerifiedStepCount+" writes="+host.Writes+" text="+(result.Text??""));
+                Check(host.Writes==(progress?1:0),"Segment continuation repeated a write: progress="+progress+" writes="+host.Writes+" calls="+provider.Calls);
+                Check((result.Text=="Finished after checkpoint.")==progress,"No-progress loop falsely completed: progress="+progress+" calls="+provider.Calls+" text="+(result.Text??""));
             }
         } finally {settings.SelectedProviderId=providerId;settings.Privacy=privacy;settings.PreferLocalWhenAvailable=local;}
     }
@@ -701,7 +847,7 @@ class WorkspaceStartupRegression {
         var probeProvider = new TextProtocolProvider();
         var probeMethod = typeof(ProviderDiagnostics).GetMethod("ProbeOmnixToolCallingAsync",BindingFlags.Static|BindingFlags.NonPublic);
         var probeTask = (Task)probeMethod.Invoke(null,new object[]{probeProvider,CancellationToken.None});
-        probeTask.GetAwaiter().GetResult();
+        WaitPumpedTask(probeTask,30000,"tool-calling probe");
         var probe = probeTask.GetType().GetProperty("Result").GetValue(probeTask,null);
         Check(probeProvider.Calls==2 && (bool)probe.GetType().GetField("Verified").GetValue(probe),"Bounded text-protocol fallback was not verified");
         var c=new ProviderCredentials { Model="CaseModel",BaseUrl="https://example.invalid/v1",ApiType="OpenAI",ApiKey="fixture-key" };
@@ -731,9 +877,9 @@ class WorkspaceStartupRegression {
             ModelCapabilityEvidence.Record("custom",credentials,new ModelVerificationResult {ModelId=credentials.Model,State=ModelVerificationState.TextOnly});
             var host=new FakeHost {AllowWrites=true};
             var executor=new ToolExecutor {WriteConfirmation=preview=>Task.FromResult(true)};
-            var response=gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write a table into Excel"}},host,part=>{},executor,CancellationToken.None).GetAwaiter().GetResult();
+            var response=WaitPumped(gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write a table into Excel"}},host,part=>{},executor,CancellationToken.None),60000,"gateway round");
             Check(provider.Calls==0 && host.Writes==0 && response.Text.Contains("Test model"),"Negative evidence did not block mutation before provider call");
-            response=gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Hello"}},host,part=>{},executor,CancellationToken.None).GetAwaiter().GetResult();
+            response=WaitPumped(gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Hello"}},host,part=>{},executor,CancellationToken.None),60000,"gateway round");
             Check(host.Writes==0,"Text chat response bypassed action guard with an unsolicited write");
             ModelCapabilityEvidence.Record("custom",credentials,new ModelVerificationResult {ModelId=credentials.Model,State=ModelVerificationState.Working,ToolCallingVerified=true});
         } finally {settings.SelectedProviderId=oldProvider;settings.Privacy=oldPrivacy;settings.PreferLocalWhenAvailable=oldLocal;}
@@ -754,8 +900,8 @@ class WorkspaceStartupRegression {
             var host=new FakeHost { AllowWrites=true };
             int confirmations=0;
             var executor=new ToolExecutor { WriteConfirmation=preview=> { confirmations++; return Task.FromResult(true); } };
-            var result=gateway.ChatAsync(new ChatRequest { UserTurn=new ChatTurn { Role=ChatRole.User,Text="Create a test table" } },
-                host,part=>{},executor,CancellationToken.None).GetAwaiter().GetResult();
+            var result=WaitPumped(gateway.ChatAsync(new ChatRequest { UserTurn=new ChatTurn { Role=ChatRole.User,Text="Create a test table" } },
+                host,part=>{},executor,CancellationToken.None),60000,"gateway round");
             Check(provider.Calls==3,"Native tool response did not require read-back before final provider turn");
             Check(confirmations==1 && host.Writes==1,"Native tool call with empty text was not executed through confirmation: confirmations="+confirmations+" writes="+host.Writes+" calls="+provider.Calls+" result="+(result.Text??""));
             Check(host.Reads>=2,"Latest write was not read back after execution");
@@ -774,7 +920,7 @@ class WorkspaceStartupRegression {
             var gateway=new OMNIX.Core.AiGateway.AiGateway(registry);
             var host=new FakeHost { AllowWrites=true }; int confirmations=0;
             var executor=new ToolExecutor { WriteConfirmation=preview=> { confirmations++; return Task.FromResult(true); } };
-            var result=gateway.ChatAsync(new ChatRequest { UserTurn=new ChatTurn { Role=ChatRole.User,Text="Write done into A1 in this Excel file" } },host,part=>{},executor,CancellationToken.None).GetAwaiter().GetResult();
+            var result=WaitPumped(gateway.ChatAsync(new ChatRequest { UserTurn=new ChatTurn { Role=ChatRole.User,Text="Write done into A1 in this Excel file" } },host,part=>{},executor,CancellationToken.None),60000,"gateway round");
             Check(confirmations==1 && host.Writes==1,"Verification enforcement repeated or skipped the approved write");
             Check(provider.Calls==4,"Verification enforcement did not perform bounded repair attempts");
             Check(result.Text.Contains("could not be verified") || result.Text.Contains("runtime stopped safely"),"Unverified write was incorrectly reported as completed");
@@ -793,7 +939,7 @@ class WorkspaceStartupRegression {
                 var gateway=new OMNIX.Core.AiGateway.AiGateway(registry);
                 var host=new FakeHost { AllowWrites=true }; int confirmations=0;
                 var executor=new ToolExecutor { WriteConfirmation=preview=> { confirmations++; return Task.FromResult(!cancel); } };
-                var result=gateway.ChatAsync(new ChatRequest { UserTurn=new ChatTurn { Role=ChatRole.User,Text="Create a test table" } },host,part=>{},executor,CancellationToken.None).GetAwaiter().GetResult();
+                var result=WaitPumped(gateway.ChatAsync(new ChatRequest { UserTurn=new ChatTurn { Role=ChatRole.User,Text="Create a test table" } },host,part=>{},executor,CancellationToken.None),60000,"gateway round");
                 Check(confirmations==1 && host.Writes==(cancel ? 0 : 1),"Recovery bypassed confirmation or failed to execute approved write: cancel="+cancel+" confirmations="+confirmations+" writes="+host.Writes+" calls="+provider.Calls+" result="+(result.Text??""));
                 Check(provider.Calls==(cancel ? 2 : 4),"Recovery retried cancelled write or skipped required read-back");
                 if(!cancel) {
@@ -807,21 +953,21 @@ class WorkspaceStartupRegression {
         var phases=new List<string>(); var host=new FakeHost();
         var executor=new ToolExecutor { OperationProgress=(operation,phase)=>phases.Add(phase) };
         var call=new ToolCall {Name=ToolNames.ReadDocumentMap,ArgumentsJson="{}"};
-        Check(executor.ExecuteAsync(call,host).GetAwaiter().GetResult().Success,"Read failed with progress observer");
+        Check(WaitPumped(executor.ExecuteAsync(call,host),30000,"progress read").Success,"Read failed with progress observer");
         Check(string.Join(",",phases)=="inspect,complete","Read progress must follow actual execution");
         phases.Clear(); call.ArgumentsJson="{\"offset\":-1}";
-        Check(!executor.ExecuteAsync(call,host).GetAwaiter().GetResult().Success,"Invalid read accepted");
+        Check(!WaitPumped(executor.ExecuteAsync(call,host),30000,"invalid progress read").Success,"Invalid read accepted");
         Check(string.Join(",",phases)=="inspect,failed","Failure was displayed as successful");
         int reads=host.Reads;
         using(var cts=new CancellationTokenSource()) {
             executor.OperationProgress=(operation,phase)=>{ if(phase=="inspect") cts.Cancel(); };
             call.ArgumentsJson="{}";
-            try { executor.ExecuteAsync(call,host,cts.Token).GetAwaiter().GetResult(); throw new Exception("Cancelled operation ran"); }
+            try { WaitPumped(executor.ExecuteAsync(call,host,cts.Token),30000,"cancelled operation"); throw new Exception("Cancelled operation ran"); }
             catch(OperationCanceledException) {}
         }
         Check(host.Reads==reads,"Cancellation after progress crossed host boundary");
         executor.OperationProgress=(operation,phase)=>{ throw new InvalidOperationException("UI observer unavailable"); };
-        Check(executor.ExecuteAsync(call,host).GetAwaiter().GetResult().Success,"UI observer failure broke real operation");
+        Check(WaitPumped(executor.ExecuteAsync(call,host),30000,"observer-failure read").Success,"UI observer failure broke real operation");
         string language=SettingsManager.Instance.Settings.UiLanguage;
         SettingsManager.Instance.Settings.UiLanguage="en";
         var view=new OMNIX.Core.Ui.ChatView(); view.SetBusy(true);
@@ -840,12 +986,12 @@ class WorkspaceStartupRegression {
     static void CapabilityRegression() {
         var host=new FakeHost(); var executor=new ToolExecutor();
         var accessCall = new ToolCall { Name=ToolNames.ReadOfficeAccess, ArgumentsJson="{}" };
-        var accessResult = executor.ExecuteAsync(accessCall,host).GetAwaiter().GetResult();
+        var accessResult = WaitPumped(executor.ExecuteAsync(accessCall,host),30000,"access probe");
         Check(accessResult.Success && accessResult.ContentForModel.Contains("confirmationHandlerAvailable=False") && host.AccessReads==1,"Access probe must disclose missing confirmation handler");
         executor.WriteConfirmation = preview => Task.FromResult(true);
-        Check(executor.ExecuteAsync(accessCall,host).GetAwaiter().GetResult().ContentForModel.Contains("confirmationHandlerAvailable=True"),"Access probe did not reflect available confirmation");
+        Check(WaitPumped(executor.ExecuteAsync(accessCall,host),30000,"access probe with confirmation").ContentForModel.Contains("confirmationHandlerAvailable=True"),"Access probe did not reflect available confirmation");
         executor.RequestScopeValidator = () => false;
-        try { executor.ExecuteAsync(accessCall,host).GetAwaiter().GetResult(); throw new Exception("Stale access probe allowed"); } catch(OperationCanceledException) {}
+        try { WaitPumped(executor.ExecuteAsync(accessCall,host),30000,"stale access probe"); throw new Exception("Stale access probe allowed"); } catch(OperationCanceledException) {}
         Check(host.AccessReads==2,"Access probe crossed stale document boundary");
         executor.RequestScopeValidator = () => true;
         var claim = typeof(OMNIX.Core.AiGateway.AiGateway).GetMethod("IsUnsupportedAccessClaim",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static);
@@ -858,16 +1004,16 @@ class WorkspaceStartupRegression {
         Check(!(bool)detect.Invoke(null,new object[]{"فقط بررسی کن، هیچ تغییری نده"}),"Read-only Persian request misclassified as mutation");
         Check(ToolNames.Normalize("omnix.write_to_cell")==ToolNames.WriteToCell && ToolNames.Normalize("write-to-cell")==ToolNames.WriteToCell,"Tool namespace normalization failed");
         var map=new ToolCall { Name=ToolNames.ReadDocumentMap,ArgumentsJson="{\"offset\":20}" };
-        Check(executor.ExecuteAsync(map,host).GetAwaiter().GetResult().Success && host.Reads==1,"Map navigation failed");
+        Check(WaitPumped(executor.ExecuteAsync(map,host),30000,"map navigation").Success && host.Reads==1,"Map navigation failed");
         var section=new ToolCall { Name=ToolNames.ReadDocumentSection,ArgumentsJson="{}" };
-        Check(executor.ExecuteAsync(section,host).GetAwaiter().GetResult().Success && host.Reads==2,"Section navigation failed");
+        Check(WaitPumped(executor.ExecuteAsync(section,host),30000,"section navigation").Success && host.Reads==2,"Section navigation failed");
         executor.RequestScopeValidator=()=>false;
-        try { executor.ExecuteAsync(section,host).GetAwaiter().GetResult(); throw new Exception("Stale navigation was allowed"); }
+        try { WaitPumped(executor.ExecuteAsync(section,host),30000,"stale navigation"); throw new Exception("Stale navigation was allowed"); }
         catch(OperationCanceledException) {}
         Check(host.Reads==2,"Stale request read another document");
         executor.RequestScopeValidator=()=>true;
         map.ArgumentsJson="{\"offset\":-1}";
-        Check(!executor.ExecuteAsync(map,host).GetAwaiter().GetResult().Success && host.Reads==2,"Invalid offset crossed host boundary");
+        Check(!WaitPumped(executor.ExecuteAsync(map,host),30000,"invalid offset").Success && host.Reads==2,"Invalid offset crossed host boundary");
         string valid="{\"sheet\":\"Products\",\"headers\":[\"ID\",\"Price\"],\"rows\":[[\"001\",12.5]]}";
         Check(ExcelTableBuilder.ValidatePlan(valid)!=null,"Valid table rejected");
         string typed="{\"sheet\":\"Report\",\"uniqueName\":true,\"headers\":[\"Formula\",\"Date\"],\"rows\":[[{\"formula\":\"=1+1\",\"numberFormat\":\"0\"},{\"date\":\"2026-09-21\"}]]}";
@@ -929,16 +1075,27 @@ class WorkspaceStartupRegression {
             int uiThread=Thread.CurrentThread.ManagedThreadId;
             Func<bool> action=()=>Thread.CurrentThread.ManagedThreadId==uiThread;
             var same=(Task<bool>)method.Invoke(controller,new object[]{action});
-            Check(same.GetAwaiter().GetResult(),"Office pane UI callback failed without Application.Current");
+            Check(WaitPumped(same,10000,"pane UI callback"),"Office pane UI callback failed without Application.Current");
             var background=Task.Run(async ()=> await (Task<bool>)method.Invoke(controller,new object[]{action}));
             var deadline=Stopwatch.StartNew();
             while(!background.IsCompleted && deadline.ElapsedMilliseconds<5000) {
-                var frame=new DispatcherFrame();
-                Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>frame.Continue=false));
-                Dispatcher.PushFrame(frame);
+                PumpBriefly();
             }
-            Check(background.IsCompleted && background.GetAwaiter().GetResult(),"Background callback missed pane dispatcher");
+            Check(background.IsCompleted && WaitPumped(background,10000,"background pane callback"),"Background callback missed pane dispatcher");
         }
+    }
+    static void FixtureServerError(HttpListenerContext context,Exception ex) {
+        // A fixture assertion must fail fast with its real message, not
+        // leave the client hanging until its timeout cancels the request.
+        // Synchronous on purpose: the harness is compiled by the .NET
+        // Framework csc.exe (C# 5), where await inside a catch block is
+        // CS1985; callers invoke this from catch and must not await.
+        try {
+            if(context==null) return;
+            byte[] b=Encoding.UTF8.GetBytes("fixture server assertion: "+ex.Message);
+            context.Response.StatusCode=500; context.Response.ContentLength64=b.Length;
+            context.Response.OutputStream.Write(b,0,b.Length); context.Response.Close();
+        } catch { }
     }
     static void TransportRegression() {
         // Actual HTTP transport against a loopback fixture: no provider account or secret.
@@ -947,10 +1104,12 @@ class WorkspaceStartupRegression {
             bool serverStreams=responseMode == 1;
             var portPicker=new TcpListener(IPAddress.Loopback,0); portPicker.Start();
             int port=((IPEndPoint)portPicker.LocalEndpoint).Port; portPicker.Stop();
-            using(var server=new HttpListener()) using(var timeout=new CancellationTokenSource(5000)) {
+            using(var server=new HttpListener()) using(var timeout=new CancellationTokenSource(30000)) {
                 string origin="http://127.0.0.1:"+port; server.Prefixes.Add(origin+"/"); server.Start();
                 var serving=Task.Run(async ()=> {
-                    var context=await server.GetContextAsync();
+                    HttpListenerContext context=null;
+                    try {
+                    context=await server.GetContextAsync();
                     Check(context.Request.Url.AbsolutePath==(anthropic?"/v1/messages":"/v1/chat/completions"),"Wrong chat route");
                     Check(anthropic ? context.Request.Headers["x-api-key"]=="fixture-key" && context.Request.Headers["anthropic-version"]=="2023-06-01" : context.Request.Headers["Authorization"]=="Bearer fixture-key","Wrong provider auth headers");
                     using(var reader=new StreamReader(context.Request.InputStream)) {
@@ -961,13 +1120,15 @@ class WorkspaceStartupRegression {
                         : (anthropic ? "{\"content\":[{\"type\":\"text\",\"text\":\"OK\"}]}" : "{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}");
                     byte[] bytes=Encoding.UTF8.GetBytes(reply); context.Response.ContentType=serverStreams?"text/event-stream":"application/json";
                     context.Response.ContentLength64=bytes.Length; await context.Response.OutputStream.WriteAsync(bytes,0,bytes.Length); context.Response.Close();
+                    } catch(Exception ex) { FixtureServerError(context,ex); throw; }
                 });
+                Console.WriteLine("TransportRegression plain anthropic="+anthropic+" mode="+responseMode);
                 var client=new CustomOpenAiCompatibleAdapter();
                 SettingsManager.Instance.Settings.EndpointConfig("custom").ApiType=anthropic?"OpenAI":"Anthropic";
                 client.Configure(new ProviderCredentials {BaseUrl=origin+"/v1",ApiKey="fixture-key",Model="fixture-model",ApiType=anthropic?"Anthropic":"OpenAI"});
                 var text=new StringBuilder(); Action<string> delta=streaming ? new Action<string>(x=>text.Append(x)) : null;
-                var answer=client.SendAsync(new ChatRequest{UserTurn=new ChatTurn{Role=ChatRole.User,Text="Reply with OK."}},delta,timeout.Token).GetAwaiter().GetResult();
-                serving.GetAwaiter().GetResult();
+                var answer=WaitPumped(client.SendAsync(new ChatRequest{UserTurn=new ChatTurn{Role=ChatRole.User,Text="Reply with OK."}},delta,timeout.Token),35000,"transport send");
+                WaitPumpedTask(serving,10000,"transport fixture server");
                 Check(answer.Text=="OK" && (!streaming || text.ToString()=="OK"),"Protocol response parsing failed");
             }
         }
@@ -979,38 +1140,42 @@ class WorkspaceStartupRegression {
             bool serverStreams=responseMode == 1;
             var portPicker=new TcpListener(IPAddress.Loopback,0); portPicker.Start();
             int port=((IPEndPoint)portPicker.LocalEndpoint).Port; portPicker.Stop();
-            using(var server=new HttpListener()) using(var timeout=new CancellationTokenSource(5000)) {
+            using(var server=new HttpListener()) using(var timeout=new CancellationTokenSource(30000)) {
                 string origin="http://127.0.0.1:"+port; server.Prefixes.Add(origin+"/"); server.Start();
                 var serving=Task.Run(async ()=> {
-                    var context=await server.GetContextAsync();
+                    HttpListenerContext context=null;
+                    try {
+                    context=await server.GetContextAsync();
                     using(var reader=new StreamReader(context.Request.InputStream)) {
                         string body=await reader.ReadToEndAsync();
-                        Check(body.Contains("\"tools\"") && body.Contains("omnix_tool") && body.Contains("write_to_cell"),"Native tool schema missing from provider request");
+                        Check(body.Contains("\"tools\"") && body.Contains("\"name\":\"write_to_cell\"") && !body.Contains("omnix_tool"),"Native per-tool schema missing from provider request");
                     }
 
                     string reply;
                     if(!serverStreams && !anthropic)
-                        reply="{\"choices\":[{\"message\":{\"content\":null,\"tool_calls\":[{\"id\":\"call1\",\"type\":\"function\",\"function\":{\"name\":\"omnix_tool\",\"arguments\":\"{\\\"tool\\\":\\\"write_to_cell\\\",\\\"args\\\":{\\\"sheet\\\":\\\"Sheet1\\\",\\\"address\\\":\\\"B2\\\",\\\"value\\\":42}}\"}}]}}]}";
+                        reply="{\"choices\":[{\"message\":{\"content\":null,\"tool_calls\":[{\"id\":\"call1\",\"type\":\"function\",\"function\":{\"name\":\"write_to_cell\",\"arguments\":\"{\\\"sheet\\\":\\\"Sheet1\\\",\\\"address\\\":\\\"B2\\\",\\\"value\\\":42}\"}}]}}]}";
                     else if(serverStreams && !anthropic)
-                        reply="data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call1\",\"function\":{\"name\":\"omnix_tool\",\"arguments\":\"{\\\"tool\\\":\\\"write_to_cell\\\",\\\"args\\\":{\\\"sheet\\\":\\\"Sheet1\\\",\\\"address\\\":\\\"B2\\\",\\\"value\\\":42}}\"}}]}}]}\n\ndata: [DONE]\n\n";
+                        reply="data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call1\",\"function\":{\"name\":\"write_to_cell\",\"arguments\":\"{\\\"sheet\\\":\\\"Sheet1\\\",\\\"address\\\":\\\"B2\\\",\\\"value\\\":42}\"}}]}}]}\n\ndata: [DONE]\n\n";
                     else if(!serverStreams)
-                        reply="{\"content\":[{\"type\":\"tool_use\",\"id\":\"tool1\",\"name\":\"omnix_tool\",\"input\":{\"tool\":\"write_to_cell\",\"args\":{\"sheet\":\"Sheet1\",\"address\":\"B2\",\"value\":42}}}]}";
+                        reply="{\"content\":[{\"type\":\"tool_use\",\"id\":\"tool1\",\"name\":\"write_to_cell\",\"input\":{\"sheet\":\"Sheet1\",\"address\":\"B2\",\"value\":42}}]}";
                     else
-                        reply="data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tool1\",\"name\":\"omnix_tool\",\"input\":{}}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"tool\\\":\\\"write_to_cell\\\",\\\"args\\\":{\\\"sheet\\\":\\\"Sheet1\\\",\\\"address\\\":\\\"B2\\\",\\\"value\\\":42}}\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n";
+                        reply="data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tool1\",\"name\":\"write_to_cell\",\"input\":{}}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"sheet\\\":\\\"Sheet1\\\",\\\"address\\\":\\\"B2\\\",\\\"value\\\":42}\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n";
 
                     byte[] bytes=Encoding.UTF8.GetBytes(reply);
                     context.Response.ContentType=serverStreams?"text/event-stream":"application/json";
                     context.Response.ContentLength64=bytes.Length;
                     await context.Response.OutputStream.WriteAsync(bytes,0,bytes.Length);
                     context.Response.Close();
+                    } catch(Exception ex) { FixtureServerError(context,ex); throw; }
                 });
 
+                Console.WriteLine("TransportRegression native anthropic="+anthropic+" mode="+responseMode);
                 var client=new OpenAiCompatibleClient(origin+"/v1","Fixture",null,anthropic);
                 Action<string> delta=streaming ? new Action<string>(x=>{}) : null;
-                var answer=client.SendAsync(
+                var answer=WaitPumped(client.SendAsync(
                     new ChatRequest{UseNativeTools=true,UserTurn=new ChatTurn{Role=ChatRole.User,Text="Create it."}},
-                    "fixture-key","fixture-model",delta,timeout.Token).GetAwaiter().GetResult();
-                serving.GetAwaiter().GetResult();
+                    "fixture-key","fixture-model",delta,timeout.Token),35000,"native transport send");
+                WaitPumpedTask(serving,10000,"native transport fixture server");
                 Check(answer.HasToolCalls && answer.ToolCalls.Count==1,"Native provider tool call was not materialized");
                 Check(answer.ToolCalls[0].Name=="write_to_cell" && answer.ToolCalls[0].ArgumentsJson.Contains("\"value\":42"),"Native tool call decoded incorrectly");
             }
@@ -1056,22 +1221,22 @@ class WorkspaceStartupRegression {
             using(var cancel=new CancellationTokenSource()) {
                 var request=gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Create a table"}},host,part=>Interlocked.Increment(ref deltas),new ToolExecutor(),cancel.Token);
                 var clock=Stopwatch.StartNew();
-                while(Volatile.Read(ref provider.Calls)==0 && clock.ElapsedMilliseconds<2000) Thread.Sleep(5);
+                while(Volatile.Read(ref provider.Calls)==0 && clock.ElapsedMilliseconds<2000) PumpBriefly();
                 Check(provider.Calls==1,"Cancellation fixture did not reach the provider");
                 cancel.Cancel(); clock.Restart();
-                while(!request.IsCompleted && clock.ElapsedMilliseconds<2000) Thread.Sleep(5);
+                while(!request.IsCompleted && clock.ElapsedMilliseconds<2000) PumpBriefly();
                 Check(request.IsCompleted,"Stop still waits for a provider that ignores cancellation");
-                bool cancelled=false;try{request.GetAwaiter().GetResult();}catch(OperationCanceledException){cancelled=true;}
+                bool cancelled=false;try{WaitPumped(request,10000,"cancelled gateway request");}catch(OperationCanceledException){cancelled=true;}
                 Check(cancelled && !provider.Pending.Task.IsCompleted,"Cancellation waited for or consumed an abandoned provider response");
                 provider.LateDelta("Late answer from the old request");
                 provider.Pending.TrySetResult(new ChatResponse {ToolCalls=new List<ProviderToolCall>{new ProviderToolCall {Name=ToolNames.WriteToCell,ArgumentsJson="{\"address\":\"A1\",\"value\":42}"}}});
-                var fresh=gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Hello"}},host,part=>{},new ToolExecutor(),CancellationToken.None).GetAwaiter().GetResult();
+                var fresh=WaitPumped(gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Hello"}},host,part=>{},new ToolExecutor(),CancellationToken.None),60000,"gateway round");
                 Check(fresh.Text=="Fresh answer" && host.Writes==0 && deltas==0,"Abandoned response reached the document or a new request");
             }
             // Exercise the same wait primitive used by the 120-second gateway deadline quickly.
             var stalled=new TaskCompletionSource<int>();
             using(var deadline=new CancellationTokenSource(40)) {
-                bool expired=false;try{RetryPolicy.WaitWithCancellationAsync(stalled.Task,deadline.Token).GetAwaiter().GetResult();}catch(OperationCanceledException){expired=true;}
+                bool expired=false;try{WaitPumped(RetryPolicy.WaitWithCancellationAsync(stalled.Task,deadline.Token),5000,"wait deadline");}catch(OperationCanceledException){expired=true;}
                 Check(expired && !stalled.Task.IsCompleted,"A non-cooperative task defeated the wait deadline");
                 stalled.TrySetException(new InvalidOperationException("Late fixture fault"));
             }
@@ -1097,18 +1262,16 @@ class WorkspaceStartupRegression {
             var task=(Task)runner.Invoke(null,new object[]{Dispatcher.CurrentDispatcher,work});
             var deadline=Stopwatch.StartNew();
             while(!task.IsCompleted && deadline.ElapsedMilliseconds<5000) {
-                var frame=new DispatcherFrame();
-                Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>frame.Continue=false));
-                Dispatcher.PushFrame(frame);
+                PumpBriefly();
             }
-            Check(task.IsCompleted,"Responsive gateway timed out"); task.GetAwaiter().GetResult();
+            Check(task.IsCompleted,"Responsive gateway timed out"); WaitPumpedTask(task,10000,"responsive gateway");
             Check(ticks>=2 && provider.TransportThread!=owner,"Provider work blocked Office heartbeat");
         } finally {heartbeat.Stop(); settings.SelectedProviderId=old; settings.Privacy=privacy;}
     }
     static void CatalogRoutesRegression() {
         var portListener=new TcpListener(IPAddress.Loopback,0); portListener.Start();
         int port=((IPEndPoint)portListener.LocalEndpoint).Port; portListener.Stop();
-        using(var server=new HttpListener()) using(var timeout=new CancellationTokenSource(5000)) {
+        using(var server=new HttpListener()) using(var timeout=new CancellationTokenSource(30000)) {
             string origin="http://127.0.0.1:"+port; server.Prefixes.Add(origin+"/"); server.Start();
             var serving=Task.Run(async ()=> {
                 var context=await server.GetContextAsync();
@@ -1120,8 +1283,8 @@ class WorkspaceStartupRegression {
                 await context.Response.OutputStream.WriteAsync(bytes,0,bytes.Length); context.Response.Close();
             });
             var client=new OpenAiCompatibleClient(origin+"/accounts/test/ai/v1","Cloudflare fixture",catalogPath:"../models/search?format=openrouter&per_page=100",pagedCatalog:true);
-            var models=client.ListModelsAsync("fixture-key",timeout.Token).GetAwaiter().GetResult();
-            serving.GetAwaiter().GetResult(); Check(models.Count==1 && models[0]=="@cf/test","Cloudflare catalog decode failed");
+            var models=WaitPumped(client.ListModelsAsync("fixture-key",timeout.Token),35000,"catalog list");
+            WaitPumpedTask(serving,10000,"catalog fixture server"); Check(models.Count==1 && models[0]=="@cf/test","Cloudflare catalog decode failed");
         }
     }
     static void AsyncContextRegression() {
@@ -1143,30 +1306,34 @@ class WorkspaceStartupRegression {
             var task=(Task)runner.Invoke(null,new object[]{Dispatcher.CurrentDispatcher,work});
             var timer=Stopwatch.StartNew();
             while(!task.IsCompleted && timer.ElapsedMilliseconds<5000) {
-                var frame=new DispatcherFrame();
-                Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>frame.Continue=false));
-                Dispatcher.PushFrame(frame);
+                PumpBriefly();
             }
-            Check(task.IsCompleted,"Dispatcher async test timed out"); task.GetAwaiter().GetResult();
+            Check(task.IsCompleted,"Dispatcher async test timed out"); WaitPumpedTask(task,10000,"dispatcher async");
             Check(finalized && caught==fail,"Async error recovery failed");
         }
         Check(CustomOpenAiCompatibleAdapter.NormalizeBaseUrl("https://example.org")=="https://example.org/v1","Root URL routing failed");
         Check(CustomOpenAiCompatibleAdapter.NormalizeBaseUrl("https://example.org/proxy/v1/messages")=="https://example.org/proxy/v1","Anthropic path normalization failed");
+        Check(CustomOpenAiCompatibleAdapter.NormalizeBaseUrl("https://example.org",CustomApiMode.Gemini)=="https://example.org/v1beta","Gemini root normalization failed");
+        Check(CustomOpenAiCompatibleAdapter.NormalizeBaseUrl("https://example.org/v1/chat/completions",CustomApiMode.Anthropic)=="https://example.org/v1/chat/completions","Wrong-mode suffix must not be stripped");
         var anthropic=new OpenAiCompatibleClient("https://example.org/v1","Fixture",null,true);
         anthropic.SetModel("fixture-model");
         string payload=anthropic.BuildPayload(new ChatRequest{SystemPrompt="Office context",UserTurn=new ChatTurn{Role=ChatRole.User,Text="Hello"}},false);
         Check(payload.Contains("\"max_tokens\":4096") && payload.Contains("\"system\":\"Office context\"") && !payload.Contains("\"role\":\"system\""),"Anthropic payload format invalid");
         string nativeAnthropic=anthropic.BuildPayload(new ChatRequest{UseNativeTools=true,SystemPrompt="Office context",UserTurn=new ChatTurn{Role=ChatRole.User,Text="Create"}},false);
-        Check(nativeAnthropic.Contains("\"tools\"") && nativeAnthropic.Contains("omnix_tool") && nativeAnthropic.Contains("write_to_cell"),"Anthropic native tool schema missing");
+        Check(nativeAnthropic.Contains("\"tools\"") && nativeAnthropic.Contains("\"name\":\"write_to_cell\"") && !nativeAnthropic.Contains("omnix_tool"),"Anthropic native per-tool schema missing");
         var gemini=new GeminiAdapter();
         string geminiPayload=gemini.BuildPayload(new ChatRequest{UseNativeTools=true,UserTurn=new ChatTurn{Role=ChatRole.User,Text="Create"}},false);
-        Check(geminiPayload.Contains("functionDeclarations") && geminiPayload.Contains("omnix_tool") && geminiPayload.Contains("args_json"),"Gemini function declaration missing");
+        Check(geminiPayload.Contains("functionDeclarations") && geminiPayload.Contains("write_to_cell") && !geminiPayload.Contains("args_json"),"Gemini typed function declarations missing");
         var ollama=new OllamaAdapter();
         string ollamaPayload=ollama.BuildPayload(new ChatRequest{UseNativeTools=true,UserTurn=new ChatTurn{Role=ChatRole.User,Text="Create"}});
-        Check(ollamaPayload.Contains("\"tools\"") && ollamaPayload.Contains("omnix_tool"),"Ollama native tool schema missing");
+        Check(ollamaPayload.Contains("\"tools\"") && ollamaPayload.Contains("\"name\":\"write_to_cell\"") && !ollamaPayload.Contains("omnix_tool"),"Ollama native per-tool schema missing");
     }
     [STAThread] static int Main() {
         try {
+          // Prelude phased too: cold localization, tool-call parsing and
+          // reference lookups used to run before the first Phase, so a
+          // hang there was anonymous until the outer 240s kill.
+          PhaseBounded("Prelude",90000,()=>{
             // Cold lookup on a background thread before there is a WPF Application or view.
             Exception backgroundError = null;
             var thread = new Thread(() => {
@@ -1209,50 +1376,76 @@ class WorkspaceStartupRegression {
             try { ExcelTableBuilder.ValidatePlan("{\"sheet\":\"Gold\",\"title\":\"Shop\",\"startRow\":1,\"headers\":[\"A\"],\"rows\":[]}"); throw new Exception("Overlapping heading accepted"); } catch(ArgumentException) {}
             try { ExcelTableBuilder.ValidatePlan("{\"sheet\":\"Gold\",\"headers\":[\"A\"],\"rows\":[[\"=A2*2\"]]}"); throw new Exception("Unevaluated formula string accepted"); } catch(ArgumentException) {}
             Check(OfficeCapabilityRegistry.Exists(HostType.Excel,"sheet.heading"),"Native heading capability unavailable");
-            TransportRegression();
-            AsyncContextRegression();
-            ResponsiveGatewayRegression();
-            UncooperativeCancellationRegression();
-            CatalogRoutesRegression();
-            ExecutionPlanRegression();
-            TaskLifecycleRegression();
-            ScopeIdentityRegression();
-            NativeContractGatewayRegression();
-            PlanRecoveryGatewayRegression();
-            SegmentGatewayRegression();
-            ModelEvidenceRegression();
-            OperationProgressRegression();
-            CapabilityRegression();
-            AccessRecoveryRegression();
-            NativeGatewayRegression();
-            VerificationEnforcementRegression();
-            var watch = Stopwatch.StartNew();
-            var router = new ProviderRouter(new ProviderRegistry());
-            router.BuildCredentials("ollama"); router.BuildCredentials("lmstudio");
-            Check(watch.ElapsedMilliseconds < 1000, "Credential construction blocks on discovery");
+          });
+            PhaseBounded("TransportRegression",180000,TransportRegression);
+            PhaseBounded("AsyncContextRegression",90000,AsyncContextRegression);
+            PhaseBounded("ResponsiveGatewayRegression",90000,ResponsiveGatewayRegression);
+            PhaseBounded("UncooperativeCancellationRegression",90000,UncooperativeCancellationRegression);
+            PhaseBounded("CatalogRoutesRegression",90000,CatalogRoutesRegression);
+            PhaseBounded("ExecutionPlanRegression",90000,ExecutionPlanRegression);
+            PhaseBounded("TaskLifecycleRegression",90000,TaskLifecycleRegression);
+            PhaseBounded("ScopeIdentityRegression",90000,ScopeIdentityRegression);
+            PhaseBounded("NativeContractGatewayRegression",150000,NativeContractGatewayRegression);
+            PhaseBounded("PlanRecoveryGatewayRegression",90000,PlanRecoveryGatewayRegression);
+            PhaseBounded("SegmentGatewayRegression",150000,SegmentGatewayRegression);
+            PhaseBounded("ModelEvidenceRegression",150000,ModelEvidenceRegression);
+            PhaseBounded("OperationProgressRegression",90000,OperationProgressRegression);
+            PhaseBounded("CapabilityRegression",90000,CapabilityRegression);
+            PhaseBounded("AccessRecoveryRegression",150000,AccessRecoveryRegression);
+            PhaseBounded("NativeGatewayRegression",90000,NativeGatewayRegression);
+            PhaseBounded("VerificationEnforcementRegression",90000,VerificationEnforcementRegression);
+            // Tail: every step phased + watchdog-bounded. This tail used to
+            // run un-phased after VerificationEnforcementRegression, so a
+            // hang here (first compiled-WPF construction, ElementHost,
+            // lazy Settings/About navigation, dropdown popups, snapshots)
+            // was anonymous until the outer 240s kill.
+            PhaseBounded("CredentialConstruction",30000,()=>{
+                var watch = Stopwatch.StartNew();
+                var router = new ProviderRouter(new ProviderRegistry());
+                router.BuildCredentials("ollama"); router.BuildCredentials("lmstudio");
+                Check(watch.ElapsedMilliseconds < 1000, "Credential construction blocks on discovery");
+            });
             for (int i = 0; i < 3; i++) {
-                var view = new WorkspaceView(null); // Loads actual compiled BAML, including Checked events.
-                view.Resources.MergedDictionaries.Add(Strings.Dictionary);
-                ThemeManager.Instance.ApplyTo(view);
-                using (var host = new TaskPaneHostControl(view)) {
-                    host.Width = 360; host.Height = 640; host.CreateControl();
-                    view.Measure(new Size(360, 640)); view.Arrange(new Rect(0, 0, 360, 640)); view.UpdateLayout();
-                    var chat = (FrameworkElement)view.FindName("ChatPage");
-                    var settings = (FrameworkElement)view.FindName("SettingsPage");
-                    var about = (FrameworkElement)view.FindName("AboutPage");
-                    Check(chat.Visibility == Visibility.Visible && settings.Visibility == Visibility.Collapsed, "Initial chat visibility wrong");
-                    view.ShowSettingsTab();
-                    Check(settings.Visibility == Visibility.Visible && chat.Visibility == Visibility.Collapsed, "Settings navigation failed");
-                    ((RadioButton)view.FindName("TabAbout")).IsChecked = true;
-                    Check(about.Visibility == Visibility.Visible && settings.Visibility == Visibility.Collapsed, "About navigation failed");
-                    Check(((OMNIX.Core.Ui.AboutView)about).FindName("DiagnosticsButton")!=null,"Diagnostic export control missing");
-                    ((RadioButton)view.FindName("TabChat")).IsChecked = true;
-                    Check(chat.Visibility == Visibility.Visible && about.Visibility == Visibility.Collapsed, "Chat navigation failed");
-                    Check(view.FindResource("S.Tab.Chat") as string == "Chat", "UI localization failed after background lookup");
-                    if(i==0) {SettingsRegression(view);CompactChatRegression(view);}
-                    var frame = new DispatcherFrame();
-                    Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => frame.Continue = false));
-                    Dispatcher.PushFrame(frame);
+                int cycle=i;
+                WorkspaceView view=null;
+                TaskPaneHostControl host=null;
+                PhaseBounded("WpfCycle"+cycle+"Construct",90000,()=>{
+                    view = new WorkspaceView(null); // Loads actual compiled BAML, including Checked events.
+                    view.Resources.MergedDictionaries.Add(Strings.Dictionary);
+                    ThemeManager.Instance.ApplyTo(view);
+                    host = new TaskPaneHostControl(view);
+                    host.Width = 360; host.Height = 640;
+                });
+                try {
+                    PhaseBounded("WpfCycle"+cycle+"HostLayout",90000,()=>{
+                        host.CreateControl();
+                        view.Measure(new Size(360, 640)); view.Arrange(new Rect(0, 0, 360, 640)); view.UpdateLayout();
+                    });
+                    PhaseBounded("WpfCycle"+cycle+"Navigation",90000,()=>{
+                        var chat = (FrameworkElement)view.FindName("ChatPage");
+                        var settings = (FrameworkElement)view.FindName("SettingsPage");
+                        var about = (FrameworkElement)view.FindName("AboutPage");
+                        Check(chat.Visibility == Visibility.Visible && settings.Visibility == Visibility.Collapsed, "Initial chat visibility wrong");
+                        view.ShowSettingsTab();
+                        Check(settings.Visibility == Visibility.Visible && chat.Visibility == Visibility.Collapsed, "Settings navigation failed");
+                        ((RadioButton)view.FindName("TabAbout")).IsChecked = true;
+                        Check(about.Visibility == Visibility.Visible && settings.Visibility == Visibility.Collapsed, "About navigation failed");
+                        Check(view.About!=null && view.About.FindName("DiagnosticsButton")!=null,"Diagnostic export control missing");
+                        ((RadioButton)view.FindName("TabChat")).IsChecked = true;
+                        Check(chat.Visibility == Visibility.Visible && about.Visibility == Visibility.Collapsed, "Chat navigation failed");
+                        Check(view.FindResource("S.Tab.Chat") as string == "Chat", "UI localization failed after background lookup");
+                        // Drain queued lazy-page work (About system-card /
+                        // learning continuations) incrementally instead of
+                        // letting it pile up behind the cycle-end pump.
+                        PumpDispatcher(10000,"navigation drain");
+                    });
+                    if(cycle==0) {
+                        PhaseBounded("SettingsRegression",90000,()=>SettingsRegression(view));
+                        PhaseBounded("CompactChatRegression",90000,()=>CompactChatRegression(view));
+                    }
+                    PhaseBounded("WpfCycle"+cycle+"Pump",30000,()=>PumpDispatcher(10000,"WPF cycle"));
+                } finally {
+                    if(host!=null) PhaseBounded("WpfCycle"+cycle+"Dispose",30000,()=>host.Dispose());
                 }
             }
             Console.WriteLine("PASS: cold background localization; nonblocking credentials; three compiled WPF/ElementHost construction, navigation and dispatcher cycles.");
@@ -1268,9 +1461,48 @@ $refs = @('System.dll','System.Core.dll','System.Xaml.dll','System.Windows.Forms
 $refs += @('WindowsBase.dll','PresentationCore.dll','PresentationFramework.dll','WindowsFormsIntegration.dll') | ForEach-Object { Join-Path $wpf $_ }
 $refs += Join-Path $bin 'OMNIX.Core.dll'
 $refs += Join-Path $bin 'Newtonsoft.Json.dll'
-$args = @('/nologo','/target:exe',('/out:' + $exe)) + @($refs | ForEach-Object { '/reference:' + $_ }) + @($file)
-& (Join-Path $framework 'csc.exe') @args
-if ($LASTEXITCODE -ne 0) { throw 'WPF regression harness failed to compile.' }
+$cscExe = Join-Path $framework 'csc.exe'
+foreach ($ref in @($cscExe) + $refs) {
+    if (-not (Test-Path -LiteralPath $ref)) { throw "WPF harness compile input missing: $ref" }
+}
+$cscArgs = @('/nologo','/langversion:5','/fullpaths','/target:exe',('/out:' + $exe)) + @($refs | ForEach-Object { '/reference:' + $_ }) + @($file)
+# Bounded compile with captured output. The previous Start-Process form
+# discarded csc stdout/stderr AND read $csc.ExitCode after only a timed
+# WaitForExit: under Windows PowerShell 5.1 ExitCode is $null when the
+# handle was never cached before exit, and $null -ne 0 threw 'failed to
+# compile' anonymously (PR209 c5d45a2) even though the embedded C# is
+# clean C# 5 (proven by local Roslyn /langversion:5 compile against
+# net48 refs + OMNIX.Core). ProcessStartInfo + async reads + no-arg
+# WaitForExit makes the exit code trustworthy and any real csc error
+# named in the annotation.
+$quotedArgs = @($cscArgs | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '(\\+)"', '$1$1\"') + '"' } else { $_ } })
+$cscInfo = New-Object Diagnostics.ProcessStartInfo
+$cscInfo.FileName = $cscExe
+$cscInfo.Arguments = $quotedArgs -join ' '
+$cscInfo.UseShellExecute = $false
+$cscInfo.RedirectStandardOutput = $true
+$cscInfo.RedirectStandardError = $true
+$csc = New-Object Diagnostics.Process
+$csc.StartInfo = $cscInfo
+[void]$csc.Start()
+$cscOutRead = $csc.StandardOutput.ReadToEndAsync()
+$cscErrRead = $csc.StandardError.ReadToEndAsync()
+if (-not $csc.WaitForExit(120000)) {
+    try { $csc.Kill() } catch { }
+    throw 'WPF regression harness compile exceeded 120 seconds.'
+}
+$csc.WaitForExit()
+$cscOut = $cscOutRead.Result; $cscErr = $cscErrRead.Result
+if ($cscOut) { Write-Host $cscOut }
+if ($cscErr) { Write-Host $cscErr }
+if ($null -eq $csc.ExitCode) { throw 'WPF harness csc exit code unavailable (process handle lost).' }
+if ($csc.ExitCode -ne 0) {
+    $detail = (($cscOut + "`n" + $cscErr) -replace '%','%25' -replace "`r",'%0D' -replace "`n",'%0A')
+    if ($detail.Length -gt 1500) { $detail = $detail.Substring(0,1500) }
+    Write-Host "::error title=WPF harness csc compile (exit $($csc.ExitCode))::$detail"
+    throw "WPF regression harness failed to compile (csc exit $($csc.ExitCode))."
+}
+if (-not (Test-Path -LiteralPath $exe)) { throw 'csc reported success but workspace-startup-test.exe is missing.' }
 $stdout = Join-Path $bin 'workspace-startup-test.stdout'
 $stderr = Join-Path $bin 'workspace-startup-test.stderr'
 $info = New-Object Diagnostics.ProcessStartInfo
@@ -1287,12 +1519,22 @@ $p.StartInfo = $info
 [void]$p.Start()
 $outRead = $p.StandardOutput.ReadToEndAsync()
 $errRead = $p.StandardError.ReadToEndAsync()
-# 120s bound: the harness runs ~15 gateway/transport regressions (12 loopback
+# 240s bound (PR209: segment fixture now runs 50 rounds; phase markers name any hang): the harness runs ~15 gateway/transport regressions (12 loopback
 # HTTP exchanges, segment loops) plus three compiled-WPF construction cycles
 # with settings/chat snapshots. A 30s total budget is fragile on a shared
 # windows-2022 runner and turns a slow-but-healthy run into a false failure;
-# 120s still bounds a genuine dispatcher hang to minutes.
-if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'WPF startup/dispatcher exceeded 120 seconds.' }
+# Phase markers (including every WPF tail step) + timer-enforced pumped
+# waits + a synchronous-step watchdog fail a genuine hang named and fast,
+# inside this outer bound; this kill is only the last resort.
+if (-not $p.WaitForExit(240000)) {
+    $p.Kill(); $p.WaitForExit()
+    $partialOut = $outRead.Result; $partialErr = $errRead.Result
+    $partialOut | Set-Content $stdout; $partialErr | Set-Content $stderr
+    Write-Host $partialOut; Write-Host $partialErr
+    $lastPhase = @($partialOut -split "`n" | Where-Object { $_ -match '^PHASE ' }) | Select-Object -Last 1
+    Write-Host "::error title=WPF workspace startup regression timeout::exceeded 240 seconds; last phase: $lastPhase"
+    throw "WPF startup/dispatcher exceeded 240 seconds. Last phase: $lastPhase"
+}
 $p.WaitForExit()
 $outRead.Result | Set-Content $stdout
 $errRead.Result | Set-Content $stderr

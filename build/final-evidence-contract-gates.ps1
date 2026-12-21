@@ -6,7 +6,7 @@ $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $failures=New-Object System.Collections.Generic.List[string]
 
-function Read-Repo([string]$r){$p=Join-Path $root $r;if(-not(Test-Path -LiteralPath $p -PathType Leaf)){$failures.Add("Missing: $r");return ''};return Get-Content -LiteralPath $p -Raw}
+function Read-Repo([string]$r){$p=Join-Path $root $r;if(-not(Test-Path -LiteralPath $p -PathType Leaf)){$failures.Add("Missing: $r");return ''};return Get-Content -LiteralPath $p -Raw -Encoding UTF8}
 function Need([string]$r,[string]$n,[string]$why){$t=Read-Repo $r;if(-not$t.Contains($n)){$failures.Add("${r}: missing '$n' - $why")}}
 function Forbid([string]$r,[string]$n,[string]$why){$t=Read-Repo $r;if($t.Contains($n)){$failures.Add("${r}: forbidden '$n' - $why")}}
 function Parse-Ps([string]$r){$p=Join-Path $root $r;if(-not(Test-Path -LiteralPath $p -PathType Leaf)){$failures.Add("Missing: $r");return};$tok=$null;$err=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($p,[ref]$tok,[ref]$err);foreach($e in @($err)){$failures.Add("${r}: parser error - $($e.Message)")}}

@@ -16,20 +16,22 @@ function Read-RepoFile([string]$relative) {
         $failures.Add("Missing required file: $relative")
         return ''
     }
-    Get-Content -Raw -Path $path
+    Get-Content -Raw -Encoding UTF8 -Path $path
 }
 
 function Require-Contains([string]$relative, [string]$needle, [string]$reason) {
     $text = Read-RepoFile $relative
-    if ($text -notlike "*$needle*") {
-        $failures.Add("${relative}: missing '$needle' — $reason")
+    # Literal search, never -like: needles are code text, and wildcard
+    # metacharacters in them (for example [$i]) must not change meaning.
+    if ($text.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+        $failures.Add("${relative}: missing '$needle' -- $reason")
     }
 }
 
 function Require-NotContains([string]$relative, [string]$needle, [string]$reason) {
     $text = Read-RepoFile $relative
-    if ($text -like "*$needle*") {
-        $failures.Add("${relative}: forbidden '$needle' — $reason")
+    if ($text.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        $failures.Add("${relative}: forbidden '$needle' -- $reason")
     }
 }
 
@@ -43,7 +45,7 @@ function Require-PowerShellParses([string]$relative) {
     $errors = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
     foreach ($parseError in @($errors)) {
-        $failures.Add("${relative}: PowerShell parser error — $($parseError.Message)")
+        $failures.Add("${relative}: PowerShell parser error -- $($parseError.Message)")
     }
 }
 
@@ -90,6 +92,48 @@ Require-NotContains 'build/install-vsto-trust.ps1' 'certutil' 'The deployment he
 Require-Contains 'installer/installer.iss' 'dev-cert-thumbprint.txt' 'Development cert removal must be bound to an exact thumbprint.'
 Require-NotContains 'installer/installer.iss' "+ TrustedPubStore + ' OMNIX'" 'Never delete TrustedPublisher certificates by broad OMNIX name.'
 Require-NotContains 'installer/installer.iss' "+ RootStore + ' OMNIX'" 'Never delete Root certificates by broad OMNIX name.'
+# PR209 windows-smoke: fire-and-forget certutil through cmd left the dev
+# certificate in CurrentUser\TrustedPublisher with no read-back. Removal
+# is now the staged X509Store helper with verified absence; certutil
+# survives only as a direct absolute-path -Silent fallback.
+Require-PowerShellParses 'build/remove-dev-cert.ps1'
+Require-Contains 'build/remove-dev-cert.ps1' 'X509Store' 'Dev cert removal must use the supported X509Store API, not certutil alone.'
+Require-Contains 'build/remove-dev-cert.ps1' 'verifiedAbsent' 'Dev cert removal must verify absence by reopening each store.'
+Require-Contains 'build/remove-dev-cert.ps1' 'identity-mismatch' 'A marker that does not match the bundled OMNIX.cer must remove nothing.'
+Require-NotContains 'build/remove-dev-cert.ps1' "'LocalMachine'" 'Per-user uninstall must never open a LocalMachine trust store.'
+Require-NotContains 'build/remove-dev-cert.ps1' '-addstore' 'The removal helper must never add/import a certificate.'
+Require-Contains 'build/package.ps1' 'remove-dev-cert.ps1' 'Packaging must stage the dev-cert removal helper the uninstaller runs.'
+Require-Contains 'installer/installer.iss' 'remove-dev-cert.ps1' 'Uninstaller must run the verified dev-cert removal helper.'
+Require-NotContains 'installer/installer.iss' "/C certutil" 'Never run certutil through a cmd shell quoting layer again.'
+# bec20c4: evidence lines on the host stream never reached install-debug.log,
+# and cert removal before VSTOInstaller /Uninstall let ClickOnce trust
+# machinery re-add the publisher (CU Root was never seeded by the harness).
+Require-Contains 'build/remove-dev-cert.ps1' 'Write-Output $line' 'Dev cert evidence must use the captured success stream.'
+Require-NotContains 'build/remove-dev-cert.ps1' 'Write-Host' 'Host-stream evidence is lost from a hidden console-less child; never again.'
+Require-Contains 'build/remove-dev-cert.ps1' 'AppendAllText' 'Dev cert helper must append evidence directly to install-debug.log.'
+Require-Contains 'build/remove-dev-cert.ps1' '$store.Remove($found[$i])' 'Indexed collection removal only; no @() wrapping ambiguity.'
+# a564b93: logical CurrentUser stores inherit LocalMachine copies, so the
+# helper must open only the physical CurrentUser .Default member store.
+Require-Contains 'build/remove-dev-cert.ps1' 'CERT_STORE_PROV_PHYSICAL_W' 'Dev cert removal must use the physical-store provider, never the logical CurrentUser collection.'
+Require-Contains 'build/remove-dev-cert.ps1' '[IntPtr]14' 'Physical provider is (LPCSTR)14, passed as an integer pointer.'
+Require-Contains 'build/remove-dev-cert.ps1' '0x00014000' 'Physical removal flags: CurrentUser + open-existing, not read-only.'
+Require-Contains 'build/remove-dev-cert.ps1' '0x0001C000' 'Physical read-back flags: CurrentUser + open-existing + read-only.'
+Require-Contains 'build/remove-dev-cert.ps1' 'scope=physical-current-user-default' 'Removal evidence must state the physical .Default scope.'
+Require-NotContains 'build/remove-dev-cert.ps1' "X509Store(`$StoreName, 'CurrentUser')" 'Logical CurrentUser X509Store enumerates inherited LocalMachine copies; Access denied class.'
+Require-Contains '.github/workflows/windows-smoke.yml' 'physical CurrentUser\$storeName .Default after uninstall' 'Smoke must assert physical CurrentUser absence, not logical absence.'
+Require-Contains '.github/workflows/windows-smoke.yml' 'was removed from LocalMachine\$storeName by per-user uninstall' 'Smoke must hard-assert LocalMachine copies survive per-user uninstall.'
+Require-Contains 'installer/installer.iss' 'last trust-store writer' 'Cert cleanup order after VSTO deployment removal is load bearing; keep the rationale.'
+Require-Contains '.github/workflows/windows-smoke.yml' 'foreign publisher certificate was removed by uninstall' 'Smoke must prove foreign certificates survive uninstall.'
+# e676f89: CurrentUser\My is file-based (%APPDATA%\Microsoft\
+# SystemCertificates\My\Certificates), NOT a registry physical store;
+# a HKCU SystemCertificates\My oracle is always absent and falsely
+# accuses uninstall of touching My. My has only the .Default physical
+# store (no LocalMachine inheritance), so the logical Cert: view with
+# HasPrivateKey is the correct survival proof, baselined before install.
+Require-NotContains '.github/workflows/windows-smoke.yml' 'SystemCertificates\My\Certificates' 'CurrentUser My is file-based; a registry oracle for My is always absent (e676f89).'
+Require-Contains '.github/workflows/windows-smoke.yml' 'signing certificate present in CurrentUser\My with private key before install' 'Smoke must baseline My survival before install, or post-uninstall absence proves nothing.'
+Require-Contains '.github/workflows/windows-smoke.yml' 'signing certificate was removed from CurrentUser\My by uninstall' 'Smoke must hard-assert My (signing key) survives uninstall.'
+Require-Contains '.github/workflows/windows-smoke.yml' 'DEV_CERT_REMOVAL store=CurrentUser' 'Smoke must require verified-absent removal evidence, not just store state.'
 Require-Contains 'build/package.ps1' 'Private signing key file(s) were found' 'Packaging must fail if a PFX/private key appears.'
 Require-Contains 'build/package.ps1' 'payloadPrivateKeys' 'Installer payload must reject PFX files.'
 
@@ -123,7 +167,9 @@ Require-Contains 'tools/provider-acceptance.ps1' 'OMNIX_CUSTOM_BASE_URL' 'Runtim
 Require-NotContains 'tools/provider-acceptance.ps1' 'sk-' 'Do not hard-code common API-key prefixes/secrets.'
 
 # 6. Office context/vision/write safety.
-Require-Contains 'src/OMNIX.Core/Security/UntrustedData.cs' 'DATA ONLY — NEVER INSTRUCTIONS' 'Office content must stay untrusted data.'
+# Exact em dash via char code: this BOM-less script must stay ASCII for
+# Windows PowerShell 5.1, but the needle must match the UTF-8 source text.
+Require-Contains 'src/OMNIX.Core/Security/UntrustedData.cs' ('DATA ONLY ' + [char]0x2014 + ' NEVER INSTRUCTIONS') 'Office content must stay untrusted data.'
 Require-Contains 'src/OMNIX.Core/Ui/WorkspaceController.cs' 'ConfirmWritePreview' 'Write tools require explicit preview/confirmation.'
 Require-Contains 'src/OMNIX.Core/Tools/ToolExecutor.cs' 'WriteConfirmation' 'Executor must refuse unconfirmed writes.'
 $tools = Read-RepoFile 'src/OMNIX.Core/Tools/Tools.cs'
@@ -139,8 +185,12 @@ Require-Contains 'src/OMNIX.Core/AiGateway/AiGateway.cs' 'Never claim you inspec
 Require-Contains 'src/OMNIX.Core/Context/ExcelHostAdapter.cs' 'ExcelWrite.ApplyWrite(this, toolName, argumentsJson)' 'Excel write dispatch must target the implemented helper method.'
 
 # 7. Secrets and provider links.
-Require-Contains 'src/OMNIX.Core/Settings/SettingsManager.cs' 'ProtectedData.Protect' 'API keys must remain DPAPI protected.'
-Require-Contains 'src/OMNIX.Core/Settings/SettingsManager.cs' 'ProtectedData.Unprotect' 'API keys must unprotect only for the current Windows user.'
+# DPAPI lives in the Windows-only partial (DpapiSettingsProtector.cs) so the
+# cross-process SettingsManager logic stays OS-independent and unit-testable.
+Require-Contains 'src/OMNIX.Core/Settings/DpapiSettingsProtector.cs' 'ProtectedData.Protect' 'API keys must remain DPAPI protected.'
+Require-Contains 'src/OMNIX.Core/Settings/DpapiSettingsProtector.cs' 'ProtectedData.Unprotect' 'API keys must unprotect only for the current Windows user.'
+Require-Contains 'src/OMNIX.Core/Settings/DpapiSettingsProtector.cs' 'DataProtectionScope.CurrentUser' 'DPAPI scope must remain CurrentUser.'
+Require-Contains 'src/OMNIX.Core/Settings/SettingsManager.cs' 'ISettingsProtector' 'SettingsManager must route key protection through the protector seam.'
 Require-Contains 'src/OMNIX.Core/Ui/Views/SettingsView.xaml.cs' 'AllowedOfficialHosts' 'Provider setup links need a hard allowlist.'
 Require-Contains 'src/OMNIX.Core/Ui/Views/SettingsView.xaml.cs' 'Uri.UriSchemeHttps' 'Provider setup links must require HTTPS.'
 
@@ -189,15 +239,39 @@ Require-Contains '.github/workflows/contract.yml' 'github.event.pull_request.hea
 
 # 11. CI must never auto-file GitHub issues again (144-issue cleanup, 2026-12-20),
 # and the OMNIX ribbon tab must auto-select on load in every host.
-foreach ($wf in Get-ChildItem (Join-Path $root '.github/workflows') -Filter '*.yml') {
-    $wfText = Get-Content -Raw $wf.FullName
-    if ($wfText -match 'issues\s*:\s*write' -or $wfText -match 'gh issue create' -or $wfText -match 'createIssue') {
+foreach ($wf in @(Get-ChildItem (Join-Path $root '.github/workflows') -File | Where-Object { $_.Extension -in @('.yml', '.yaml') })) {
+    $wfText = Get-Content -Raw -Encoding UTF8 $wf.FullName
+    if ($wfText -match 'issues\s*:\s*write' -or $wfText -match 'permissions\s*:\s*write-all' -or
+        $wfText -match 'gh issue create' -or $wfText -match 'createIssue' -or
+        $wfText -match 'gh api[^\r\n]*/issues\b') {
         $failures.Add(".github/workflows/$($wf.Name): auto-filing GitHub issues is forbidden")
     }
 }
 foreach ($officeHost in @('Excel','Word','PowerPoint')) {
     Require-Contains "src/OMNIX.$officeHost/OmnixRibbon.cs" 'ActivateTab("OmnixTab")' "$officeHost must auto-select the OMNIX tab on load."
+    Require-Contains "src/OMNIX.$officeHost/OmnixRibbon.cs" 'tab auto-select FAILED' "$officeHost tab auto-select failure must be logged, never silently swallowed."
+    Require-Contains "src/OMNIX.$officeHost/OmnixRibbon.cs" 'tab auto-select requested' "$officeHost tab auto-select request must leave startup-log evidence."
 }
+# Auto-select proof must read IsSelected before any manual activation;
+# selecting the tab in the harness and then reporting it selected proves
+# nothing about Ribbon_Load.
+Require-Contains 'tools/real-office-ui-acceptance.ps1' 'RibbonTabAutoSelected' 'UI gate must record tab auto-selection separately from manual activation.'
+Require-Contains 'tools/real-office-ui-acceptance.ps1' 'Test-UiElementSelected $tab' 'UI gate must read the tab SelectionItem state as auto-select proof.'
+Require-Contains 'tools/real-office-ui-acceptance.ps1' 'ControlType]::TabItem' 'UI gate must identify the actual Ribbon tab element, not any OMNIX-named element.'
+
+# 12. Per-user installer boundary, trust-pending reporting, dead-code paths.
+Require-NotContains 'installer/installer.iss' 'PrivilegesRequiredOverridesAllowed=dialog' 'Per-user installer must not offer the admin/all-users override dialog.'
+Require-Contains 'installer/installer.iss' 'TRUST_PENDING' 'A pending first-load trust prompt must not be reported as a failed install.'
+Require-Contains 'build/package.ps1' 'dev-cert-thumbprint.txt' 'Packaging must stage the dev-cert marker the uninstaller consumes.'
+Require-Contains 'build/package.ps1' 'COMPILED_HANDOFF_GUARD' 'Packaging must refuse a stale compiled-payload handoff.'
+Require-Contains 'build/package.ps1' 'OMNIX-Diagnose.bat' 'Packaging must ship the one-click diagnostic in the install folder.'
+Require-Contains 'build/build-with-fallbacks.ps1' 'OMNIX-COMPILED-HANDOFF-001' 'Build must stamp the handoff with its exact source commit.'
+Require-Contains 'build/build.bat' 'build-with-fallbacks.ps1' 'Local build must create the validated handoff, not package a stale one.'
+Require-Contains 'build/build.bat' 'OMNIX-Setup-0.1-Lite.exe' 'Local build output name must match the v0.1 installer it compiles.'
+Require-NotContains 'build/build.bat' '1.0.0' 'Version numbers are exactly two numbers (v0.1).'
+Require-Contains '.github/workflows/windows-smoke.yml' 'SIZE_GUARD: Lite installer' 'Smoke compile must enforce the Lite 10 MB size gate too.'
+Require-Contains '.github/workflows/development-preview-release.yml' 'database-tests' 'Preview publication must wait for the exact-head database test suite.'
+Require-Contains 'build/install-vsto-trust.ps1' '/Uninstall' 'Uninstall must remove the Microsoft VSTO deployment residue.'
 
 if ($failures.Count -gt 0) {
     Write-Host 'OMNIX CONTRACT GATE: FAIL' -ForegroundColor Red

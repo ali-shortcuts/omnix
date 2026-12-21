@@ -4,7 +4,7 @@
 **Scope:** How existing Office AI add-ins are built and their UX, and which concrete patterns OMNIX (C#/WPF/VSTO, Word/Excel/PowerPoint, fa/en RTL UI) should adopt next.
 **Method / honesty note:** Web research only; no hands-on installs were performed for this document. Vendor help pages and marketplace listings were preferred; where only secondary roundups/reviews exist (especially pane-layout micro-details, exact pricing, and internal architecture), that is stated explicitly. Pricing and feature sets in this market changed repeatedly during 2026 and several sources conflict — treat every price/date below as "as reported by the cited source," not as a guarantee. Internal implementation details (prompts, tool schemas, context-packing) are not publicly documented by any vendor reviewed; architecture claims are therefore limited to the public platform surface (Office.js web add-in vs. native/built-in vs. cell-function).
 
-OMNIX baseline assumed for the gap analysis (per coordinator brief, not re-verified here): deterministic database engine with preview + confirmation, staged visible execution with Stop/speed control, self-verification after builds, ~202 Office capabilities, fa/en RTL UI, anonymized learning shared via GitHub, multi-provider (including custom OpenAI-/Anthropic-/Gemini-compatible endpoints).
+OMNIX baseline assumed for the gap analysis (per coordinator brief, not re-verified here): deterministic database engine with preview + confirmation, staged visible execution with Stop/speed control, self-verification after builds, 216 Office capabilities (92 Excel / 69 Word / 55 PowerPoint), fa/en RTL UI, anonymized learning shared via GitHub, multi-provider (including custom OpenAI-/Anthropic-/Gemini-compatible endpoints).
 
 ---
 
@@ -336,6 +336,80 @@ gate, and a hard daily call cap. Each step needs real-Office proof on
 2013+/32- and 64-bit before claiming support.
 
 ---
+
+## 12. Re-check against proven products (2026-12-20)
+
+Web re-check of the four reference products named for OMNIX hardening.
+OMNIX status is from the code at v0.1 (8,732 tests, 323 capabilities,
+348 fa/en keys; ranks 1+4 implemented 2026-12-21, see §13); real Windows/Office behaviour remains unproven, which is
+itself the largest gap versus every product below — they are all generally
+available and field-proven, OMNIX is not yet.
+
+| Proven pattern | Who proves it | OMNIX v0.1 | Remaining gap |
+|---|---|---|---|
+| Word tracked-changes review list + comment-thread work | Claude for Word: edits land as revisions, accept/reject in Word's review pane, comment threads answered with what changed and why | `review.track_changes` capability + comment count/story in context + per-change journal accept/reject | **Implemented 2026-12-21 (§13):** pane review list + `review.accept_one`/`review.reject_one` with identity-key guard and destructive confirmation in every mode. Remaining: edits do not land *as* tracked changes by default (model is prompted to enable `review.track_changes` first for redline requests), and no comment-thread loop. |
+| Cross-app shared conversation | Claude: one conversation across Excel/PowerPoint/Word/Outlook; ChatGPT upgraded add-in shares history/memory/plugins | Per-window isolated controllers; history per document | **Gap (rank 2):** no opt-in cross-document context handoff (e.g. Excel figures → PowerPoint deck). Isolation is a safety feature; add explicit, user-approved handoff, not silent sharing. Outlook host is out of scope. |
+| Edit/Plan/Chat modes + visible steps + Stop | Copilot in Excel (Edit default, Plan, Chat only); ChatGPT permission-before-change | Ask/Plan/Edit, Plan default, staged visible execution, Stop/speed | Parity or better (Plan-first default is safer than Copilot's Edit default). Keep. |
+| Cell/section citations, overwrite warnings | Claude, ChatGPT | Deterministic citations for DB builds and general writes; preview-diff | **Partial (rank 3):** read-only answers still rely on model-quoted citations; no changed-cell highlight-and-review tab (P7). |
+| Custom skills for repeatable tasks | Copilot custom skills in Excel; Claude Skills via `/`; ChatGPT skills/templates in upgraded add-in; Microsoft Agent Skills open standard (`SKILL.md`, name/description frontmatter, progressive disclosure: advertise → load → read resources → run scripts) | 5 bundled packs + user packs in `%AppData%\OMNIX\skills`, deterministic routing, `load_skill` gate, ≤2,600-char slices, **no scripts ever** (stricter than the standard) | Mostly parity, deliberately stricter. **Implemented 2026-12-21 (§13):** `@skill-id`/`/skill-id` mention pins a host-compatible pack for one message; per-app standing instructions box (P9) in Settings, injected only into that app. Remaining: skill frontmatter carries OMNIX fields beyond the standard's required `name`/`description` (compatible, since extra fields are allowed). |
+| Template-faithful PowerPoint (master/layouts/fonts, native charts) | Claude, Copilot, ChatGPT | Deck skill + design system + slide capture | **Partial (rank 5):** no proven slide-master fidelity or parallel slide building; unproven on real PowerPoint. |
+| Formula explanation / error tracing | Claude, Copilot, ChatGPT | Deterministic explainer for compiled fields; quick-action prompt for arbitrary cells | **Partial (rank 6, P5):** no deterministic precedent-tree explainer with live values for an existing cell. |
+| Untrusted-file safety | Claude warns (trusted spreadsheets only, confirmation for `WEBSERVICE`/`IMAGE`); ChatGPT warns to duplicate files | Untrusted-data boundary, write-safety blocklist (`WEBSERVICE`/`RTD`/`IMAGE`/`HYPERLINK`/DDE…), preview+confirm, journal | OMNIX enforces where competitors warn. **Small gap (rank 7, P11):** no Mark-of-the-Web/Protected-View detection forcing Ask mode on external files. |
+| Distribution | Marketplace/AppSource, admin central deployment, web/Mac/mobile | Windows VSTO installer, Lite/Offline, older/perpetual Office, offline knowledge | Structural trade, not a bug: OMNIX serves older Office and low-connectivity users the web add-ins cannot. Cost is installer/trust friction until real Authenticode signing. |
+| Model freedom | Claude-only paid plans; ChatGPT-only (Free included); Copilot Microsoft 365 licence | Multi-provider free-first, keyless Kilo default, custom endpoints, local Ollama/LM Studio | OMNIX ahead for Afghan users; keep honest free-tier labelling. |
+
+Sources for this re-check (accessed 2026-12-20):
+Claude for Microsoft 365 Marketplace listing and Claude for Office overview
+(tracked changes, comment threads, cell citations, cross-app context);
+Microsoft Support "Get started with Copilot in Excel" (Edit/Plan/Chat modes,
+custom skills); ChatGPT Marketplace listing and OpenAI Help "ChatGPT for
+Word" (permission/review, skills/templates/memory in the upgraded add-in,
+no local-file reference); Microsoft Learn "Agent Skills" (open specification,
+`SKILL.md` structure, four-stage progressive disclosure including optional
+scripts — the stage OMNIX deliberately omits).
+
+
+## 13. Implemented 2026-12-21 — review list, standing instructions, @skill
+
+Feasible gaps from §12 ranks 1+4 (P3/P9), implemented locally at v0.1
+(8,732 tests, 323 capabilities — Excel 161 / Word 83 / PowerPoint 79 —
+348 fa/en keys, after the capabilities integration). Real Windows/Office behaviour remains unproven.
+
+- **Tracked-changes review list (Word pane).** A "Tracked changes" button
+  (Word only) opens a bounded list beside the chat: total count, Track
+  Changes on/off, one fa/en row per revision (type, author, date, story,
+  text), honest "…and N more" footer past the 50-row cap. Each row has
+  Accept/Reject; deciding is destructive (revision history is consumed,
+  not journal-revertible), so every click confirms first with the exact
+  revision named, in fa RTL or en LTR following the pane. The list
+  re-reads after each decision because indexes shift.
+- **Per-revision capabilities.** `review.accept_one` /
+  `review.reject_one` `{index,key}` join accept/reject all/selection.
+  `read_document_map`'s review list now carries a `key=` identity
+  fingerprint per revision; preview and apply both re-prove it, so a
+  shifted index decides nothing instead of the wrong revision. Both are
+  high-risk: they confirm in Plan **and** Edit, and are blocked in Ask.
+  The Word system prompt teaches the loop (read list → decide one with
+  its key → re-read) and to enable `review.track_changes` first when the
+  user asks for redlines.
+- **Per-app standing instructions (P9).** Settings gains one box per app
+  (Excel/Word/PowerPoint, ≤2,000 chars, fa/en, RTL-aware). Only the
+  active app's block is injected into that app's requests, explicitly
+  ranked below OMNIX safety/privacy/Ask-Plan-Edit confirmation and below
+  the current request. Stored per app in settings (cross-process merge
+  is per key), sanitized on load (unknown apps dropped, bidi/control
+  spoof characters stripped).
+- **`@skill-id` mention.** Typing `@excel-database` (or `/excel-database`)
+  in the chat pins that host-compatible pack for the one message, like
+  the picker; a picker pin wins, unknown/other-host mentions are ignored,
+  and the load_skill gate, mode and write confirmation are unchanged.
+
+Still open from §12: comment-thread loop, edits landing as tracked
+changes by default, cross-app handoff (rank 2), read-only-answer
+citations + highlight tab (rank 3), PowerPoint master fidelity (rank 5),
+deterministic formula precedent explainer (rank 6), Mark-of-the-Web
+Ask-mode forcing (rank 7), and `=OMNIX()` functions (decided not now,
+§11.1).
 
 ## Sources
 

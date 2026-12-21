@@ -1,6 +1,7 @@
 using System;
 using System.Text;
 using System.Text.RegularExpressions;
+using OMNIX.Core.Diagnostics;
 
 namespace OMNIX.Core.Security
 {
@@ -22,6 +23,16 @@ namespace OMNIX.Core.Security
         public const int MaxHyperlinkChars = 2048;
         public const int MaxFieldCodeChars = 500;
         public const int MaxFormulaChars = 8192; // Excel's own formula limit
+
+        /// <summary>Release family of the running Excel host, set by the
+        /// host at startup (major floor first, then refined from
+        /// Click-to-Run ProductReleaseIds by the environment self-check).
+        /// Defaults to the Office 2013 floor so a formula using a newer
+        /// function (XLOOKUP on 2013, TEXTJOIN on 2016, TEXTSPLIT on 2021)
+        /// is refused with a fallback hint instead of being written and
+        /// showing #NAME?. Catalog-generated formulas are 2013-safe and
+        /// never trip this gate.</summary>
+        public static OfficeRelease HostRelease = OfficeRelease.Office2013;
 
         // ---- Hyperlinks -------------------------------------------------
         // Allowed: http/https/mailto and in-document anchors (#Sheet!A1,
@@ -73,6 +84,11 @@ namespace OMNIX.Core.Security
                     throw new ArgumentException("Hyperlink url is not a valid absolute " + scheme + " URL with a host.");
                 if (!string.IsNullOrEmpty(uri.UserInfo))
                     throw new ArgumentException("Hyperlink url must not embed credentials (user:password@host).");
+                // A planted link to a cloud metadata / link-local service
+                // is never a legitimate document link; one click would
+                // make the browser/Office issue a GET at it.
+                if (EndpointPolicy.IsMetadataHost(uri.Host))
+                    throw new ArgumentException("Hyperlink url points at a metadata/link-local address, which is never a legitimate document link.");
             }
             return u;
         }
@@ -101,6 +117,12 @@ namespace OMNIX.Core.Security
             foreach (char ch in c)
                 if (char.IsControl(ch))
                     throw new ArgumentException("Field code contains control characters.");
+            // Field braces inside a quoted switch argument
+            // (DATE \@ "{ INCLUDETEXT ... }") are how a second, nested
+            // field would be smuggled past the whitelist; no whitelisted
+            // field ever needs a brace.
+            if (c.IndexOf('{') >= 0 || c.IndexOf('}') >= 0)
+                throw new ArgumentException("Field code must not contain field braces { } (nested fields are refused).");
             string[] parts = c.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
             string head = parts[0].ToUpperInvariant();
             foreach (string simple in SimpleFields)
@@ -177,7 +199,17 @@ namespace OMNIX.Core.Security
             // this workbook; CUBE* queries external OLAP connections.
             "INDIRECT",
             "CUBEMEMBER", "CUBEVALUE", "CUBEMEMBERPROPERTY",
-            "CUBERANKEDMEMBER", "CUBESET", "CUBESETCOUNT", "CUBEKPIMEMBER"
+            "CUBERANKEDMEMBER", "CUBESET", "CUBESETCOUNT", "CUBEKPIMEMBER",
+            // PY runs Python in Microsoft's cloud; TRANSLATE /
+            // DETECTLANGUAGE send cell text to a cloud service;
+            // FIELDVALUE reads linked-data-type (Stocks/Geography)
+            // values fetched from the network.
+            "PY", "TRANSLATE", "DETECTLANGUAGE", "FIELDVALUE",
+            // Legacy XLM macro functions: not callable in a plain
+            // worksheet formula on modern Excel, but reachable through
+            // defined names / older file formats, so never plant them.
+            "EVALUATE", "EXEC", "RUN", "GET.CELL", "GET.WORKBOOK",
+            "GET.WORKSPACE", "GET.DOCUMENT"
         };
 
         public static string ValidateExcelFormula(string formula)
@@ -224,6 +256,20 @@ namespace OMNIX.Core.Security
                 upper.IndexOf("FILE:", StringComparison.Ordinal) >= 0)
                 throw new ArgumentException(
                     "Formula contains a URL/file reference outside a string literal. OMNIX formulas stay inside the active workbook.");
+            // A drive/UNC path anywhere outside a string literal, incl.
+            // hiding behind a doubled apostrophe in a quoted sheet name
+            // ('Sheet''C:\evil'!A1) that the quoted-name regex above
+            // cannot span. No in-workbook formula needs a backslash or
+            // a drive colon outside a literal.
+            if (Regex.IsMatch(code, "[A-Za-z]:[\\\\/]") ||
+                code.IndexOf("\\\\", StringComparison.Ordinal) >= 0)
+                throw new ArgumentException(
+                    "Formula contains a file path. OMNIX formulas may reference only sheets in the active workbook.");
+            string tooNew = OfficeCompatibility.TooNewFunction(f, HostRelease);
+            if (tooNew != null)
+                throw new ArgumentException(
+                    OfficeCompatibility.FormulaTooNewMessage(false, tooNew, HostRelease) +
+                    " Rewrite the formula with functions this Excel has; OMNIX never writes a formula that would show #NAME?.");
             return f;
         }
 
@@ -257,6 +303,120 @@ namespace OMNIX.Core.Security
             if (!Regex.IsMatch(code, "^=(('[^']+'|[\\p{L}0-9_ .]+)!)?\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*(:\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*)?$") &&
                 !Regex.IsMatch(code, "^=[\\p{L}_][\\p{L}0-9_.]*$"))
                 throw new ArgumentException("validation.list source must be a literal list, an in-workbook range (=Sheet!$A$2:$A$9) or a named range.");
+            return s;
+        }
+
+        // ---- Find/replace smuggling --------------------------------------
+        // Word interprets ^ codes in BOTH find and replacement even with
+        // wildcards off: ^c inserts the clipboard contents at every match,
+        // ^& re-inserts the match, ^p/^l/^m insert structural marks,
+        // ^g/^d match graphics/fields. A model (or injected document
+        // text steering it) must not turn a plain-text replace into a
+        // clipboard paste or structural edit the preview cannot show.
+        // ^^ (a literal caret) stays legal.
+        public static void ValidateWordFindReplace(string find, string replace)
+        {
+            RejectWordCaretCodes(find, "find");
+            RejectWordCaretCodes(replace, "replace");
+        }
+
+        private static void RejectWordCaretCodes(string text, string argName)
+        {
+            string s = text ?? "";
+            for (int i = 0; i + 1 < s.Length; i++)
+            {
+                if (s[i] != '^') continue;
+                char next = s[i + 1];
+                if (next == '^') { i++; continue; }
+                if (char.IsLetter(next) || next == '&' || next == '#' ||
+                    next == '$' || next == '+' || next == '~' || next == '-')
+                    throw new ArgumentException(
+                        "text.find_replace " + argName + " must be plain text: Word ^ codes " +
+                        "(^c clipboard, ^& match, ^p paragraph, ^g graphics…) are refused. " +
+                        "Use ^^ for a literal caret.");
+            }
+        }
+
+        // Excel Range.Replace searches formulas by default, so a replace
+        // can rewrite a formula into an external one (SUM -> WEBSERVICE)
+        // or turn a text cell into a live formula/DDE cell (=…, +cmd|…).
+        // The replacement text is therefore held to the same boundary as
+        // insert_formula: no leading formula/DDE marker, no blocked
+        // function name, no external-ref brackets/pipe/URL/path.
+        public static void ValidateExcelFindReplace(string find, string replace)
+        {
+            string r = (replace ?? "").TrimStart();
+            if (r.Length > 0 && (r[0] == '=' || r[0] == '+' || r[0] == '@'))
+            {
+                // A full formula replacement is judged as a formula; a
+                // bare +/@ DDE shape never is.
+                if (r[0] == '=') ValidateExcelFormula(r);
+                else throw new ArgumentException(
+                    "range.find_replace replacement must not start with + or @ (Excel would re-interpret it as a formula/DDE cell).");
+            }
+            string upper = (replace ?? "").ToUpperInvariant();
+            foreach (string fn in BlockedFunctions)
+                if (Regex.IsMatch(upper, "(^|[^A-Z0-9_])" + Regex.Escape(fn) + "([^A-Z0-9_]|$)"))
+                    throw new ArgumentException(
+                        "range.find_replace replacement contains " + fn +
+                        "; OMNIX formulas stay inside the active workbook.");
+            if ((replace ?? "").IndexOf('|') >= 0 ||
+                (replace ?? "").IndexOf('[') >= 0 ||
+                upper.IndexOf("HTTP://", StringComparison.Ordinal) >= 0 ||
+                upper.IndexOf("HTTPS://", StringComparison.Ordinal) >= 0 ||
+                upper.IndexOf("FILE:", StringComparison.Ordinal) >= 0 ||
+                Regex.IsMatch(replace ?? "", "[A-Za-z]:[\\\\/]") ||
+                (replace ?? "").IndexOf("\\\\", StringComparison.Ordinal) >= 0)
+                throw new ArgumentException(
+                    "range.find_replace replacement contains an external reference, DDE pipe or file path; replacements stay inside the active workbook.");
+        }
+
+        // ---- Excel print header/footer codes ------------------------------
+        // PageSetup header/footer strings interpret & codes at print
+        // time: &F file name, &[Path] full path, &A sheet name, &P/&N
+        // pages, &[Picture] image. Model text must not plant a path
+        // disclosure (or picture) into every printed page. Formatting
+        // codes (&B &I &U &S, &"font", &Krrggbb colour, &<size>, &&
+        // literal ampersand) stay legal.
+        public static string ValidateExcelHeaderFooterText(string text)
+        {
+            string s = text ?? "";
+            if (s.Length > 1000)
+                throw new ArgumentException("Header/footer text exceeds 1000 characters.");
+            foreach (char ch in s)
+                if (char.IsControl(ch) && ch != '\n')
+                    throw new ArgumentException("Header/footer text contains control characters.");
+            for (int i = 0; i + 1 < s.Length; i++)
+            {
+                if (s[i] != '&') continue;
+                char next = s[i + 1];
+                if (next == '&' || next == 'B' || next == 'I' || next == 'U' ||
+                    next == 'S' || next == 'E' || next == 'X' || next == 'Y' ||
+                    char.IsDigit(next))
+                { i++; continue; }
+                if (next == '"')
+                {
+                    int close = s.IndexOf('"', i + 2);
+                    if (close < 0)
+                        throw new ArgumentException("Header/footer font code &\"…\" is unterminated.");
+                    i = close;
+                    continue;
+                }
+                if (next == 'K')
+                {
+                    // &Krrggbb or &Kxx themed colour.
+                    int j = i + 2;
+                    while (j < s.Length && j < i + 8 &&
+                           Uri.IsHexDigit(s[j])) j++;
+                    if (j == i + 2)
+                        throw new ArgumentException("Header/footer colour code &K needs hex digits.");
+                    i = j - 1;
+                    continue;
+                }
+                throw new ArgumentException(
+                    "Header/footer text must not contain Excel & codes (&F file, &[Path], &A sheet, &P page, &[Picture]…); " +
+                    "only formatting (&B &I &U, &\"font\", &K colour, &size, &&) is allowed.");
+            }
             return s;
         }
 

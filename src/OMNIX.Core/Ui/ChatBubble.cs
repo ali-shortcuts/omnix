@@ -43,6 +43,14 @@ namespace OMNIX.Core.Ui
         private DispatcherTimer _copyFeedbackTimer;
 
         public string RawText { get { return _rawText; } }
+
+        // Last citation/journal renders, kept so a fa/en switch can
+        // re-label those rows instead of leaving them in the old language.
+        private IList<Agent.Database.CellCitation> _lastCitations;
+        private Action<Agent.Database.CellCitation> _lastNavigate;
+        private IList<Tools.JournalEntry> _lastJournal;
+        private Action<Tools.JournalEntry> _lastAccept;
+        private Func<Tools.JournalEntry, bool> _lastReject;
         public event Action<string,bool> TextUpdated;
         public bool IsUser { get; private set; }
 
@@ -68,7 +76,9 @@ namespace OMNIX.Core.Ui
         {
             return (IsUser ? Localization.Strings.T("S.Chat.You", lang)
                            : Localization.Strings.T("S.Chat.Assistant", lang))
-                   + "  ·  " + _timestampUtc.ToLocalTime().ToString("HH:mm");
+                   + "  ·  " + Localization.BidiText.LocalizeDigits(
+                       _timestampUtc.ToLocalTime().ToString("HH:mm"),
+                       Localization.Strings.IsPersian(lang));
         }
 
         /// <summary>Re-label code-set text after an fa/en switch; the message
@@ -82,12 +92,26 @@ namespace OMNIX.Core.Ui
             }
             string lang = UiLanguage;
             _header.Text = HeaderText(lang);
+            System.Windows.Automation.AutomationProperties.SetName(
+                this, Localization.Strings.T(IsUser ? "S.A11y.UserMessage" : "S.A11y.AssistantMessage", lang));
+            if (_body != null)
+                System.Windows.Automation.AutomationProperties.SetName(
+                    _body, Localization.Strings.T(IsUser ? "S.A11y.UserMessageBody" : "S.A11y.AssistantMessageBody", lang));
             if (_copyButton != null)
             {
                 _copyButton.ToolTip = Localization.Strings.T("S.Chat.Copy", lang);
                 System.Windows.Automation.AutomationProperties.SetName(
                     _copyButton, Localization.Strings.T("S.Chat.Copy", lang));
             }
+            if (_image != null)
+                System.Windows.Automation.AutomationProperties.SetName(
+                    _image, Localization.Strings.T("S.Chat.AttachedImage", lang));
+            bool persian = Localization.Strings.IsPersian(lang);
+            if (_lastCitations != null && _lastCitations.Count > 0)
+                SetCitations(_lastCitations, persian, _lastNavigate);
+            if (_lastJournal != null && _lastJournal.Count > 0)
+                SetJournalEntries(_lastJournal, persian,
+                    _lastAccept, _lastReject, _lastNavigate);
         }
 
         public ChatBubble(ChatTurn turn)
@@ -100,7 +124,7 @@ namespace OMNIX.Core.Ui
             System.Windows.Automation.AutomationProperties.SetAutomationId(
                 this, IsUser ? "OMNIX.UserBubble" : "OMNIX.AssistantBubble");
             System.Windows.Automation.AutomationProperties.SetName(
-                this, IsUser ? "OMNIX user message" : "OMNIX assistant message");
+                this, Localization.Strings.T(IsUser ? "S.A11y.UserMessage" : "S.A11y.AssistantMessage", lang));
 
             CornerRadius = new CornerRadius(10);
             Padding = new Thickness(9, 6, 9, 6);
@@ -128,9 +152,8 @@ namespace OMNIX.Core.Ui
 
             _header = new TextBlock
             {
-                FontSize = 10,
+                FontSize = 10.5,
                 FontWeight = FontWeights.SemiBold,
-                Opacity = 0.85,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis
             };
@@ -148,6 +171,8 @@ namespace OMNIX.Core.Ui
             {
                 Content = "⧉",
                 FontSize = 11,
+                MinWidth = 24,
+                MinHeight = 24,
                 Padding = new Thickness(5, 0, 5, 1),
                 Margin = new Thickness(6, 0, 0, 0),
                 Background = Brushes.Transparent,
@@ -160,6 +185,7 @@ namespace OMNIX.Core.Ui
                 IsUser ? "B.BubbleUserForeground" : "B.ForegroundDim");
             _copyButton.SetResourceReference(Control.BorderBrushProperty,
                 IsUser ? "B.BubbleUserForeground" : "B.Border");
+            FlatButton.Apply(_copyButton);
             System.Windows.Automation.AutomationProperties.SetAutomationId(_copyButton, "OMNIX.CopyMessageButton");
             System.Windows.Automation.AutomationProperties.SetName(_copyButton, Localization.Strings.T("S.Chat.Copy", lang));
             _copyButton.Click += OnCopyClicked;
@@ -192,7 +218,7 @@ namespace OMNIX.Core.Ui
             System.Windows.Automation.AutomationProperties.SetAutomationId(
                 _body, IsUser ? "OMNIX.UserMessageBody" : "OMNIX.AssistantMessageBody");
             System.Windows.Automation.AutomationProperties.SetName(
-                _body, IsUser ? "OMNIX user message body" : "OMNIX assistant message body");
+                _body, Localization.Strings.T(IsUser ? "S.A11y.UserMessageBody" : "S.A11y.AssistantMessageBody", lang));
 
             // Width-adaptive wrapping inside the narrow pane (no horizontal scrolling).
             _body.Document.PageWidth = double.NaN;
@@ -231,6 +257,8 @@ namespace OMNIX.Core.Ui
             };
             System.Windows.Automation.AutomationProperties.SetAutomationId(
                 _image, IsUser ? "OMNIX.UserMessageImage" : "OMNIX.AssistantMessageImage");
+            System.Windows.Automation.AutomationProperties.SetName(
+                _image, Localization.Strings.T("S.Chat.AttachedImage", lang));
             stack.Children.Add(_image);
 
             _body.SetResourceReference(Control.ForegroundProperty,
@@ -289,6 +317,8 @@ namespace OMNIX.Core.Ui
                 PostToUi(() => SetCitations(citations, persian, onNavigate));
                 return;
             }
+            _lastCitations = citations;
+            _lastNavigate = onNavigate;
             _citationsPanel.Children.Clear();
             if (citations == null || citations.Count == 0)
             {
@@ -307,6 +337,7 @@ namespace OMNIX.Core.Ui
                 {
                     Content = Localization.BidiText.ForUi(text, persian),
                     FontSize = 10.5,
+                    MinHeight = 24,
                     Padding = new Thickness(7, 2, 7, 3),
                     Margin = new Thickness(2, 0, 2, 4),
                     BorderThickness = new Thickness(1),
@@ -315,6 +346,7 @@ namespace OMNIX.Core.Ui
                         ? Localization.BidiText.ForUi(citation.Format(persian), persian)
                         : Localization.BidiText.ForUi(citation.Explanation, persian)
                 };
+                FlatButton.Apply(chip);
                 chip.SetResourceReference(Control.BackgroundProperty, "B.Surface");
                 chip.SetResourceReference(Control.ForegroundProperty, "B.Foreground");
                 chip.SetResourceReference(Control.BorderBrushProperty, "B.Border");
@@ -331,7 +363,8 @@ namespace OMNIX.Core.Ui
             {
                 var more = new TextBlock
                 {
-                    Text = "+" + (citations.Count - shown),
+                    Text = "+" + Localization.BidiText.LocalizeDigits(
+                        (citations.Count - shown).ToString(), persian),
                     FontSize = 10.5,
                     VerticalAlignment = VerticalAlignment.Center,
                     Margin = new Thickness(2, 0, 2, 4)
@@ -361,6 +394,10 @@ namespace OMNIX.Core.Ui
                 PostToUi(() => SetJournalEntries(entries, persian, onAccept, onReject, onNavigate));
                 return;
             }
+            _lastJournal = entries;
+            _lastAccept = onAccept;
+            _lastReject = onReject;
+            _lastNavigate = onNavigate;
             _journalPanel.Children.Clear();
             if (entries == null || entries.Count == 0)
             {
@@ -412,6 +449,8 @@ namespace OMNIX.Core.Ui
                 stateText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
                 System.Windows.Automation.AutomationProperties.SetAutomationId(
                     stateText, "OMNIX.JournalEntryState");
+                System.Windows.Automation.AutomationProperties.SetLiveSetting(
+                    stateText, System.Windows.Automation.AutomationLiveSetting.Polite);
 
                 var accept = MakeJournalButton(
                     Localization.Strings.T("S.Journal.Accept", lang), "OMNIX.JournalAccept");
@@ -436,7 +475,10 @@ namespace OMNIX.Core.Ui
                             ? Localization.Strings.T("S.Journal.Rejected", lang)
                         : entry.State == Tools.JournalState.RevertFailed
                             ? string.Format(Localization.Strings.T("S.Journal.RevertFailed", lang),
-                                entry.RevertError ?? "")
+                                Localization.BidiText.ForUi(entry.RevertError ?? "",
+                                    Localization.Strings.IsPersian(lang)))
+                        : entry.IsPartial
+                            ? Localization.Strings.T("S.Journal.Partial", lang)
                         : "";
                 };
                 accept.Click += (sender, args) =>
@@ -467,11 +509,13 @@ namespace OMNIX.Core.Ui
             {
                 Content = text,
                 FontSize = 11,
+                MinHeight = 24,
                 Padding = new Thickness(9, 2, 9, 3),
                 Margin = new Thickness(0, 0, 6, 0),
                 BorderThickness = new Thickness(1),
                 Cursor = Cursors.Hand,
             };
+            FlatButton.Apply(button);
             button.SetResourceReference(Control.BackgroundProperty, "B.Surface");
             button.SetResourceReference(Control.ForegroundProperty, "B.Foreground");
             button.SetResourceReference(Control.BorderBrushProperty, "B.Border");
@@ -482,13 +526,18 @@ namespace OMNIX.Core.Ui
 
         private void OnCopyClicked(object sender, RoutedEventArgs e)
         {
+            // Nothing to copy: do not flash the Copied checkmark for a
+            // clipboard write that never happened.
+            if (string.IsNullOrEmpty(_rawText)) return;
             try
             {
-                if (!string.IsNullOrEmpty(_rawText)) Clipboard.SetText(_rawText);
+                Clipboard.SetText(_rawText);
             }
             catch { return; } // clipboard busy (another app) — leave the icon unchanged
             _copyButton.Content = "✓";
             _copyButton.ToolTip = Localization.Strings.T("S.Chat.Copied", UiLanguage);
+            System.Windows.Automation.AutomationProperties.SetName(
+                _copyButton, Localization.Strings.T("S.Chat.Copied", UiLanguage));
             if (_copyFeedbackTimer == null)
             {
                 _copyFeedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
@@ -497,6 +546,8 @@ namespace OMNIX.Core.Ui
                     if (_copyFeedbackTimer != null) _copyFeedbackTimer.Stop();
                     _copyButton.Content = "⧉";
                     _copyButton.ToolTip = Localization.Strings.T("S.Chat.Copy", UiLanguage);
+                    System.Windows.Automation.AutomationProperties.SetName(
+                        _copyButton, Localization.Strings.T("S.Chat.Copy", UiLanguage));
                 };
             }
             _copyFeedbackTimer.Stop();
@@ -649,6 +700,21 @@ namespace OMNIX.Core.Ui
                 object resolved = null;
                 try { resolved = TryFindResource(key); } catch { }
                 if (resolved is Brush) _doc.Resources[key] = resolved;
+            }
+
+            if (IsUser)
+            {
+                Brush userFg = null;
+                try { userFg = TryFindResource("B.BubbleUserForeground") as Brush; } catch { }
+                if (userFg != null)
+                {
+                    _doc.Resources["B.Link"] = userFg;
+                    _doc.Resources["B.Accent"] = userFg;
+                    _doc.Resources["B.ForegroundDim"] = userFg;
+                }
+                Brush userBg = null;
+                try { userBg = TryFindResource("B.BubbleUser") as Brush; } catch { }
+                if (userBg != null) _doc.Resources["B.Surface"] = userBg;
             }
 
             Brush fallback = IsUser ? Brushes.White : Brushes.Gainsboro;

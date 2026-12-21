@@ -14,10 +14,10 @@ foreach ($path in @($readmePath,$ciPath,$runbookPath,$interactiveRunnerPath)) {
     }
 }
 
-$readme = Get-Content -LiteralPath $readmePath -Raw
-$ci = Get-Content -LiteralPath $ciPath -Raw
-$runbook = Get-Content -LiteralPath $runbookPath -Raw
-$interactiveRunner = Get-Content -LiteralPath $interactiveRunnerPath -Raw
+$readme = Get-Content -LiteralPath $readmePath -Raw -Encoding UTF8
+$ci = Get-Content -LiteralPath $ciPath -Raw -Encoding UTF8
+$runbook = Get-Content -LiteralPath $runbookPath -Raw -Encoding UTF8
+$interactiveRunner = Get-Content -LiteralPath $interactiveRunnerPath -Raw -Encoding UTF8
 
 function Require-Text([string]$text,[string]$needle,[string]$label) {
     if ($text.IndexOf($needle,[StringComparison]::OrdinalIgnoreCase) -lt 0) {

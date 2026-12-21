@@ -15,6 +15,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   SOLUTION: OMNIX.sln
   CONFIGURATION: Release
@@ -23,6 +27,7 @@ jobs:
   build:
     name: Build + package (windows-2022)
     runs-on: windows-2022
+    timeout-minutes: 60
 
     steps:
       - name: Checkout exact source commit
@@ -75,6 +80,11 @@ jobs:
           if (-not (Test-Path build/nuget.exe)) {
             $ProgressPreference = 'SilentlyContinue'
             Invoke-WebRequest 'https://dist.nuget.org/win-x86-commandline/latest/nuget.exe' -OutFile build/nuget.exe
+            $nugetSig = Get-AuthenticodeSignature build/nuget.exe
+            if ($nugetSig.Status -ne 'Valid' -or $nugetSig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+              Remove-Item build/nuget.exe -Force
+              throw 'Downloaded nuget.exe failed Microsoft signature verification and was deleted.'
+            }
           }
           ./build/nuget.exe restore $env:SOLUTION
 
@@ -118,7 +128,7 @@ jobs:
             'OMNIX.Excel.dll','OMNIX.Excel.dll.manifest','OMNIX.Excel.vsto',
             'OMNIX.Word.dll','OMNIX.Word.dll.manifest','OMNIX.Word.vsto',
             'OMNIX.PowerPoint.dll','OMNIX.PowerPoint.dll.manifest','OMNIX.PowerPoint.vsto',
-            'OMNIX.Core.dll','office-registration-maintenance.ps1','install-maintenance-task.ps1'
+            'OMNIX.Core.dll','office-registration-maintenance.ps1','install-maintenance-task.ps1','remove-dev-cert.ps1','OMNIX-Diagnose.bat'
           )
           foreach ($name in $required) {
             $path = Join-Path 'installer\payload' $name
@@ -130,18 +140,57 @@ jobs:
           if ($inventory.Count -lt 12) { throw "Payload inventory is unexpectedly small ($($inventory.Count) entries)." }
           Write-Host "Complete OMNIX Office payload verified: $($inventory.Count) inventoried files."
 
-      - name: Audit automatic Office registration maintenance on hosted runner
+      # The VSTO build itself registers development add-ins
+      # (HKCU\...\Office\<Host>\Addins\OMNIX.<Host>, manifest pointing
+      # into the build output) for all three hosts. On this Office-less
+      # runner that registration is stale, and an -AuditOnly run by
+      # design removes nothing, so auditing first failed every host
+      # with 'stale OMNIX registration but no supported Office host'.
+      # Exercise the real stale-removal path first (repair mode, no
+      # Office: owned stale keys must be removed for every host), prove
+      # no OMNIX Addins key of any shape remains, then audit.
+      - name: Remove stale build registration and audit maintenance on hosted runner
         shell: powershell
         run: |
-          .\installer\payload\office-registration-maintenance.ps1 `
+          $ErrorActionPreference = 'Stop'
+          $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          $script = (Resolve-Path '.\installer\payload\office-registration-maintenance.ps1').Path
+          & $ps51 -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $script `
+            -InstallDir .\installer\payload `
+            -OutputPath .\build\artifact\office-registration-maintenance-stale-removal.json
+          if ($LASTEXITCODE -ne 0) { throw "Stale registration removal failed with exit $LASTEXITCODE." }
+          $removal = Get-Content .\build\artifact\office-registration-maintenance-stale-removal.json -Raw | ConvertFrom-Json
+          if ($removal.TestId -ne 'OFFICE-REGISTRATION-MAINTENANCE-002' -or -not [bool]$removal.OverallPass) {
+            throw 'Office registration stale-removal did not PASS.'
+          }
+          if ([int]$removal.InstalledHostCount -ne 0) {
+            throw "This step assumes an Office-less runner, but $($removal.InstalledHostCount) host(s) were detected; review before trusting the stale-removal assertions."
+          }
+          Write-Host "Stale build registration removed: staleRemoved=$($removal.StaleRemovedCount) removed=$($removal.RemovedCount) machineKeys=$($removal.MachineRegistrationCount)."
+          foreach ($hostName in @('Excel','Word','PowerPoint')) {
+            foreach ($root in @(
+              "HKCU:\Software\Microsoft\Office\$hostName\Addins",
+              "HKCU:\Software\Microsoft\Office\16.0\$hostName\Addins",
+              "HKCU:\Software\Microsoft\Office\15.0\$hostName\Addins",
+              "HKCU:\Software\WOW6432Node\Microsoft\Office\$hostName\Addins")) {
+              if (Test-Path -LiteralPath $root) {
+                $remaining = @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue |
+                  ForEach-Object { $_.PSChildName } | Where-Object { $_ -like 'OMNIX*' })
+                if ($remaining.Count -gt 0) { throw "[$hostName] stale OMNIX Addins keys remain under ${root}: $($remaining -join ', ')" }
+              }
+            }
+          }
+          & $ps51 -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $script `
             -InstallDir .\installer\payload `
             -OutputPath .\build\artifact\office-registration-maintenance-audit.json `
             -AuditOnly
+          if ($LASTEXITCODE -ne 0) { throw "Office registration maintenance audit failed with exit $LASTEXITCODE." }
           $report = Get-Content .\build\artifact\office-registration-maintenance-audit.json -Raw | ConvertFrom-Json
           if ($report.TestId -ne 'OFFICE-REGISTRATION-MAINTENANCE-002' -or -not [bool]$report.OverallPass) {
             throw 'Office registration maintenance audit did not PASS.'
           }
-          Write-Host "Office maintenance audit PASS. Installed hosts observed on runner: $($report.InstalledHostCount). No registration writes were requested."
+          Write-Host "Office maintenance audit PASS after stale removal. Installed hosts observed on runner: $($report.InstalledHostCount)."
+          exit 0
 
       # The redistributable is bundled ONLY into the Offline variant. The Lite
       # variant downloads this same official Microsoft URL at install time,
@@ -190,6 +239,13 @@ jobs:
           $vstoSha256 = '${{ steps.vsto.outputs.sha256 }}'
           if ($vstoSha256 -notmatch '^[0-9a-f]{64}$') { throw "VSTO SHA-256 pin is missing or malformed." }
 
+          # An ISCC /D<name>=<value> value is stored as a RAW string,
+          # not parsed as an ISPP expression, so it must be passed
+          # BARE: quoting it ('0.1-smoke') makes the quote characters
+          # part of the value and every {#...} emission carries them
+          # literally, which broke [Code] Pascal strings (PR209
+          # windows-smoke "comma expected", lines 175/187).
+          # installer.iss also strips stray quotes into *Text forms.
           # Lite first (default download; VSTO fetched at install time only if
           # missing, pinned to $vstoSha256), then Offline (VSTO bundled).
           $variants = @(
@@ -208,7 +264,7 @@ jobs:
             $exe = Get-Item -LiteralPath $exePath
             if ($exe.Length -lt 512KB) { throw "$($variant.Name) installer unexpectedly small ($($exe.Length) bytes)." }
             $compileText = Get-Content $variant.Log -Raw
-            foreach ($requiredFile in @('OMNIX.Excel.dll','OMNIX.Word.dll','OMNIX.PowerPoint.dll','OMNIX.Core.dll','office-registration-maintenance.ps1','install-maintenance-task.ps1')) {
+            foreach ($requiredFile in @('OMNIX.Excel.dll','OMNIX.Word.dll','OMNIX.PowerPoint.dll','OMNIX.Core.dll','office-registration-maintenance.ps1','install-maintenance-task.ps1','remove-dev-cert.ps1')) {
               if ($compileText -notmatch [Regex]::Escape($requiredFile)) { throw "HOLLOW_INSTALLER_GUARD: $($variant.Name) Inno compile log does not contain $requiredFile." }
             }
             if ($variant.Name -eq 'Lite' -and $compileText -match 'vstor_redist\.exe') {
@@ -233,7 +289,15 @@ jobs:
           $inventory = @(Get-Content build\artifact\payload-inventory.json -Raw | ConvertFrom-Json)
           $payloadTotal = [int64](($inventory | Measure-Object -Property SizeBytes -Sum).Sum)
           $liteLimit = 10MB
+          $liteWarn = 5MB
           $offlineWarn = 48MB
+          # Offline and Lite share the identical payload and Inno stub; the
+          # only difference is the nocompression vstor_redist.exe entry, so
+          # (Offline - Lite) must equal the redistributable size within Inno
+          # metadata slack. A larger gap means double-bundling or a leak the
+          # compile-log grep cannot see.
+          $offlineMinusLite = [int64]($offline.Length - $lite.Length)
+          $deltaVsVsto = [int64][Math]::Abs($offlineMinusLite - $vstoSize)
 
           $report = [ordered]@{
             ReportType = 'OMNIX_INSTALLER_SIZE_REPORT'
@@ -255,6 +319,14 @@ jobs:
               Sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $lite.FullName).Hash.ToLowerInvariant()
               LimitBytes = [int64]$liteLimit
               WithinLimit = [bool]($lite.Length -le $liteLimit)
+              WarnAboveBytes = [int64]$liteWarn
+              AboveWarnThreshold = [bool]($lite.Length -gt $liteWarn)
+            }
+            Consistency = [ordered]@{
+              OfflineMinusLiteBytes = $offlineMinusLite
+              DeltaVsVstoBytes = $deltaVsVsto
+              ToleranceBytes = [int64]1MB
+              Consistent = [bool]($deltaVsVsto -le 1MB)
             }
             Offline = [ordered]@{
               FileName = $offline.Name
@@ -289,6 +361,12 @@ jobs:
 
           if ($offline.Length -gt $offlineWarn) {
             Write-Host "::warning::Offline installer is $($offline.Length) bytes, above the $offlineWarn-byte warning threshold."
+          }
+          if ($lite.Length -gt $liteWarn) {
+            Write-Host "::warning::Lite installer is $($lite.Length) bytes, above the $liteWarn-byte warning threshold (hard limit $liteLimit). Check the payload breakdown in build/artifact/size-report.json before it becomes a failure."
+          }
+          if ($deltaVsVsto -gt 1MB) {
+            throw "SIZE_GUARD: Offline-Lite is $offlineMinusLite bytes but vstor_redist.exe is $vstoSize bytes (delta $deltaVsVsto > 1 MB). The variants must differ only by the bundled redistributable; see build/artifact/size-report.json."
           }
           if ($lite.Length -gt $liteLimit) {
             throw "SIZE_GUARD: Lite installer is $($lite.Length) bytes, above the $liteLimit-byte (10 MB) limit. See build/artifact/size-report.json."
@@ -467,6 +545,7 @@ jobs:
             build/artifact/privacy-acceptance.json
             build/artifact/history-storage-acceptance.json
             build/artifact/office-registration-maintenance-audit.json
+            build/artifact/office-registration-maintenance-stale-removal.json
             build/artifact/runtime-policy-acceptance.json
             build/artifact/setup-powershell-acceptance.json
             build/artifact/workspace-startup-acceptance.json

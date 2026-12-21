@@ -1,0 +1,38 @@
+name: Share a build recipe
+description: Opt-in sharing of an anonymized OMNIX build recipe (table structure only, no names or data)
+title: "[recipe] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for sharing. This form is opened by OMNIX only when you
+        click **Share recipe (structure only)** in About → Learning &
+        memory. The recipe below was filled in by OMNIX: table structure
+        only (entity/field keys and types, counts, outcome) — no names,
+        labels, sheet titles or cell values.
+
+        **Review it before submitting.** Edit or delete anything you do
+        not want to share, or close this tab to share nothing. A
+        maintainer reviews every recipe by hand before any of it enters
+        the shared knowledge pack (see `docs/LEARNING.md`).
+
+        Never paste API keys, passwords or private document content here.
+  - type: textarea
+    id: recipe
+    attributes:
+      label: Anonymized build recipe
+      description: >-
+        Prefilled by OMNIX. Keep the JSON block intact so a maintainer can
+        merge the structure; remove anything you do not want to share.
+      placeholder: "Paste the anonymized recipe JSON exported from OMNIX here"
+    validations:
+      required: true
+  - type: checkboxes
+    id: review
+    attributes:
+      label: Before submitting
+      options:
+        - label: I reviewed the recipe above and it contains no names, labels, cell values, API keys or private data.
+          required: true
+        - label: I understand this issue is public and sharing is my choice.
+          required: true

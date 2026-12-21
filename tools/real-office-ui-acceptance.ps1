@@ -11,6 +11,9 @@
 # - Does not click unrelated UI controls.
 # - Workspace proof uses deterministic UI Automation IDs exposed by the OMNIX WPF UI; it never
 #   accepts the already-visible Ribbon tab itself as evidence that the task pane opened.
+# - Tab auto-select proof reads the OMNIX tab's SelectionItem IsSelected state BEFORE any
+#   manual activation in this script. Manually selecting the tab first and then reporting it
+#   selected would prove nothing about Ribbon_Load's ActivateTab("OmnixTab").
 
 [CmdletBinding()]
 param(
@@ -121,6 +124,38 @@ function Test-UiElementVisible($element) {
     } catch { return $false }
 }
 
+function Find-RibbonTab($root, [string]$name) {
+    # The Ribbon tab itself, not any OMNIX-named pane/title element: exact
+    # name plus TabItem control type. A name-fragment match elsewhere in
+    # the window is not tab evidence.
+    if ($null -eq $root) { return $null }
+    try {
+        $all = $root.FindAll(
+            [System.Windows.Automation.TreeScope]::Descendants,
+            [System.Windows.Automation.Condition]::TrueCondition)
+        foreach ($element in $all) {
+            try {
+                if ([string]$element.Current.Name -eq $name -and
+                    $element.Current.ControlType -eq [System.Windows.Automation.ControlType]::TabItem) {
+                    return $element
+                }
+            } catch { }
+        }
+    } catch { }
+    return $null
+}
+
+function Test-UiElementSelected($element) {
+    if ($null -eq $element) { return $false }
+    $pattern = $null
+    try {
+        if ($element.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
+            return [bool]([System.Windows.Automation.SelectionItemPattern]$pattern).Current.IsSelected
+        }
+    } catch { }
+    return $false
+}
+
 function Activate-UiElement($element) {
     if ($null -eq $element) { return $false }
 
@@ -154,6 +189,7 @@ function Test-HostUi($officeHost) {
         Version = $null
         WindowHandleFound = $false
         RibbonTabFound = $false
+        RibbonTabAutoSelected = $false
         RibbonTabActivated = $false
         OpenWorkspaceButtonFound = $false
         OpenWorkspaceInvoked = $false
@@ -194,16 +230,19 @@ function Test-HostUi($officeHost) {
             Start-Sleep -Milliseconds 250
         } while ([DateTime]::UtcNow -lt $automaticDeadline)
 
-        $tab = Find-UiElementByExactName $root 'OMNIX'
-        if ($null -eq $tab) { $tab = Find-UiElementByNameFragment $root @('OMNIX') }
+        $tab = Find-RibbonTab $root 'OMNIX'
         $result.RibbonTabFound = ($null -ne $tab)
         if ($tab) {
-            $result.RibbonTabActivated = Activate-UiElement $tab
+            # Proof first, manual activation second: IsSelected here can
+            # only have come from the add-in's own Ribbon_Load auto-select
+            # (nothing in this script has touched the tab yet).
+            $result.RibbonTabAutoSelected = Test-UiElementSelected $tab
+            $result.RibbonTabActivated = $result.RibbonTabAutoSelected -or (Activate-UiElement $tab)
             Start-Sleep -Milliseconds 500
         }
 
         $openButton = Find-UiElementByExactName $root 'Open Workspace'
-        if ($null -eq $openButton) { $openButton = Find-UiElementByNameFragment $root @('Open Workspace') }
+        if ($null -eq $openButton) { $openButton = Find-UiElementByNameFragment $root @('Open Workspace', (-join @([char]0x628,[char]0x627,[char]0x632,[char]0x20,[char]0x6a9,[char]0x631,[char]0x62f,[char]0x646,[char]0x20,[char]0x645,[char]0x62d,[char]0x6cc,[char]0x637,[char]0x20,[char]0x6a9,[char]0x627,[char]0x631))) }
         $result.OpenWorkspaceButtonFound = ($null -ne $openButton)
         if ($openButton) {
             $result.OpenWorkspaceInvoked = Activate-UiElement $openButton
@@ -226,6 +265,7 @@ function Test-HostUi($officeHost) {
             $result.AutomaticWorkspaceVisible -and
             $result.WindowHandleFound -and
             $result.RibbonTabFound -and
+            $result.RibbonTabAutoSelected -and
             $result.RibbonTabActivated -and
             $result.OpenWorkspaceButtonFound -and
             $result.OpenWorkspaceInvoked -and
