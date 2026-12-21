@@ -181,17 +181,41 @@ internal static class InstallerContractTests
         // PR209 windows-smoke: fire-and-forget certutil through cmd /C
         // left the dev certificate in CurrentUser\TrustedPublisher and
         // nothing read the store back. Removal is now the staged
-        // X509Store helper with verified absence, run first in
-        // usUninstall (silent uninstall takes the same path), with
-        // certutil only as a direct absolute-path -Silent fallback.
+        // X509Store helper with verified absence in usUninstall (silent
+        // uninstall takes the same path), with certutil only as a direct
+        // absolute-path -Silent fallback. bec20c4 then proved order is
+        // load bearing: the harness seeds only CU TrustedPublisher, yet
+        // the cert sat in CU Root after uninstall, so ClickOnce/VSTO
+        // trust machinery writes CU stores during deployment handling;
+        // removing before VSTOInstaller /Uninstall lets it re-add the
+        // cert after verified removal. Cert cleanup runs AFTER the
+        // deployment removal, still before files/registry go away.
         string removeDevCert = Read(root, "build/remove-dev-cert.ps1");
         int uninstallAt = installer.IndexOf("procedure CurUninstallStepChanged", StringComparison.Ordinal);
         string uninstallBody = uninstallAt >= 0 ? installer.Substring(uninstallAt) : string.Empty;
         check(installer.Contains("remove-dev-cert.ps1") &&
-              uninstallBody.IndexOf("RemoveDevCertificate();", StringComparison.Ordinal) >= 0 &&
+              uninstallBody.IndexOf("-Uninstall -Silent", StringComparison.Ordinal) >= 0 &&
+              uninstallBody.IndexOf("RemoveDevCertificate();", StringComparison.Ordinal) >
+              uninstallBody.IndexOf("-Uninstall -Silent", StringComparison.Ordinal) &&
               uninstallBody.IndexOf("RemoveDevCertificate();", StringComparison.Ordinal) <
-              uninstallBody.IndexOf("RemoveMaintenanceTask();", StringComparison.Ordinal),
-            "installer: dev-cert removal runs first in uninstall, before other steps can fail/skip it");
+              uninstallBody.IndexOf("RemoveAddinRegistry();", StringComparison.Ordinal),
+            "installer: dev-cert removal runs after VSTO deployment removal (last trust-store writer), before registry sweep");
+        // Evidence channel: Write-Host is the host/information stream and
+        // need not reach Inno ExecAndLogOutput's stdout pipe from a hidden
+        // console-less child (bec20c4 lost every DEV_CERT_REMOVAL line);
+        // Write-Output is the proven captured channel, and the helper also
+        // appends directly to install-debug.log like other staged helpers.
+        check(removeDevCert.Contains("Write-Output $line") &&
+              !removeDevCert.Contains("Write-Host") &&
+              removeDevCert.Contains("install-debug.log") &&
+              removeDevCert.Contains("AppendAllText"),
+            "remove-dev-cert: evidence via Write-Output + direct install-debug.log append, never Write-Host");
+        check(removeDevCert.Contains("$store.Remove($found[$i])") &&
+              !removeDevCert.Contains("foreach ($cert in @($found))"),
+            "remove-dev-cert: indexed X509Certificate2Collection removal, no @() wrapping ambiguity");
+        check(removeDevCert.Contains("FAILED skipped=identity-mismatch") &&
+              removeDevCert.Contains("FAILED skipped=invalid-marker"),
+            "remove-dev-cert: present-but-unhonourable marker exits nonzero, never a silent skip");
         check(!installer.Contains("/C certutil"),
             "installer: certutil never runs through a cmd shell quoting layer again");
         check(installer.Contains("certutil.exe") &&

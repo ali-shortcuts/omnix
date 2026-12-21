@@ -1466,10 +1466,17 @@ end;
   via the X509Store API from CurrentUser TrustedPublisher + Root only
   (never LocalMachine, never My, never a foreign certificate), verifies
   absence by reopening each store, and exits nonzero if the owned
-  certificate remains. It runs FIRST in usUninstall, isolated in
-  try/except, so no earlier/later uninstall step failure can skip it and
-  it can never block the rest of uninstall -- including silent uninstall,
-  which takes this exact same path with no prompt anywhere. If the helper
+  certificate remains. It runs in usUninstall AFTER the Microsoft
+  VSTOInstaller deployment removal, isolated in try/except, so it can
+  never block the rest of uninstall -- including silent uninstall, which
+  takes this exact same path with no prompt anywhere. Order is load
+  bearing (PR209 bec20c4): the smoke harness seeds only CurrentUser
+  TrustedPublisher, yet the certificate was present in CurrentUser Root
+  after uninstall, proving the ClickOnce/VSTO trust machinery writes the
+  current-user stores during deployment handling. Removing the
+  certificate before VSTOInstaller /Uninstall re-validates the signed
+  manifests therefore lets that machinery re-add it after the verified
+  removal; cert cleanup must be the last trust-store writer. If the helper
   file itself is missing (partial install), fall back to certutil.exe by
   absolute system path with -Silent: no cmd shell, no PATH lookup, no
   quoting layer around the validated hex thumbprint. }
@@ -1524,7 +1531,6 @@ var
 begin
   if CurUninstallStep = usUninstall then
   begin
-    RemoveDevCertificate();
     RemoveMaintenanceTask();
     { Dual-deployment residue: install ran Microsoft VSTOInstaller, which
       left a ClickOnce cache deployment and a VSTO inclusion-list trust
@@ -1545,6 +1551,13 @@ begin
     end
     else
       InstallLog('UNINSTALL_WARNING: install-vsto-trust.ps1 missing; Microsoft VSTO deployment residue may remain.');
+    { Dev-cert cleanup LAST among trust-store writers: VSTOInstaller
+      /Uninstall above re-validates signed-manifest trust and can re-add
+      the publisher to CurrentUser TrustedPublisher/Root (bec20c4: Root
+      was never seeded by the harness yet held the cert after uninstall).
+      Files/marker/helper are still present here -- usUninstall runs
+      before PerformUninstall deletes them. }
+    RemoveDevCertificate();
     RemoveAddinRegistry();
     PreserveOfficeResiliencyState();
     { Installer-owned setup state (RuntimeRecoveryRequested): a stale flag

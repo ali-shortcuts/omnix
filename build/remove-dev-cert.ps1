@@ -41,9 +41,21 @@
 #   * No marker (production build, or marker already gone) is a clean
 #     no-op exit 0. This helper never adds/imports any certificate.
 #
-# Exit codes: 0 = nothing owned to remove, or verified absent everywhere;
-#             10 = owned development certificate still present / error.
+# Exit codes: 0 = nothing owned to remove (no marker: production build),
+#               or verified absent everywhere;
+#             10 = marker present but invalid / identity mismatch, owned
+#               development certificate still present, or error. A present
+#               marker that cannot be honoured is never a silent skip.
 # Output: one DEV_CERT_REMOVAL line per store for the installer log.
+#   Lines go to the SUCCESS stream (Write-Output), the channel Inno
+#   ExecAndLogOutput captures from the child stdout pipe and the only
+#   channel the setup-powershell acceptance probe proves. The host
+#   stream is not stdout: from a hidden console-less child of a
+#   GUI parent it need not reach the pipe at all, which is how the
+#   bec20c4 smoke lost every DEV_CERT_REMOVAL evidence line. Each line is
+#   ALSO appended directly to install-debug.log (best effort), like the
+#   other staged helpers that own their log file, so the evidence
+#   survives even if output capture regresses.
 # Windows PowerShell 5.1 compatible, ASCII only.
 # ============================================================================
 [CmdletBinding()]
@@ -52,7 +64,19 @@ param([Parameter(Mandatory=$true)][string]$InstallDir)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-function Write-RemovalLine([string]$Text) { Write-Host "DEV_CERT_REMOVAL $Text" }
+function Write-RemovalLine([string]$Text) {
+    $line = "DEV_CERT_REMOVAL $Text"
+    Write-Output $line
+    try {
+        $logRoot = if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            Join-Path $InstallDir 'logs'
+        } else { Join-Path $env:LOCALAPPDATA 'OMNIX\logs' }
+        [void][IO.Directory]::CreateDirectory($logRoot)
+        $stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+        [IO.File]::AppendAllText((Join-Path $logRoot 'install-debug.log'),
+            "$stamp  $line`r`n", [Text.Encoding]::UTF8)
+    } catch { }
+}
 
 function Test-CertPresent([string]$StoreName, [string]$Thumbprint) {
     $store = New-Object System.Security.Cryptography.X509Certificates.X509Store($StoreName, 'CurrentUser')
@@ -68,8 +92,13 @@ function Remove-ViaX509Store([string]$StoreName, [string]$Thumbprint) {
     try {
         $store.Open('ReadWrite')
         $found = $store.Certificates.Find('FindByThumbprint', $Thumbprint, $false)
-        foreach ($cert in @($found)) { $store.Remove($cert) }
-        return $found.Count
+        $count = $found.Count
+        # Index the collection explicitly: @($found) enumeration of an
+        # X509Certificate2Collection is a PowerShell wrapping subtlety
+        # this helper must not depend on; $found[$i] is the documented
+        # shape and always yields an X509Certificate2 for Remove.
+        for ($i = 0; $i -lt $count; $i++) { $store.Remove($found[$i]) }
+        return $count
     } finally { $store.Close() }
 }
 
@@ -113,8 +142,8 @@ try {
     }
     $thumbprint = (Get-Content -LiteralPath $markerPath -Raw).Trim().Replace(' ', '').ToUpperInvariant()
     if ($thumbprint -notmatch '^[0-9A-F]{40}$|^[0-9A-F]{64}$') {
-        Write-RemovalLine 'skipped=invalid-marker (not a hex thumbprint; no store touched)'
-        exit 0
+        Write-RemovalLine 'FAILED skipped=invalid-marker (not a hex thumbprint; no store touched)'
+        exit 10
     }
 
     $cerPath = Join-Path $InstallDir 'OMNIX.cer'
@@ -123,9 +152,9 @@ try {
         $selfSigned = [string]::Equals($bundled.Subject, $bundled.Issuer, [StringComparison]::OrdinalIgnoreCase)
         $isOmnixSubject = ($bundled.Subject -match '(^|,\s*)CN=OMNIX(,|$)')
         if ($bundled.Thumbprint.ToUpperInvariant() -ne $thumbprint -or -not $selfSigned -or -not $isOmnixSubject) {
-            Write-RemovalLine ("skipped=identity-mismatch marker=$thumbprint bundled=" + $bundled.Thumbprint +
+            Write-RemovalLine ("FAILED skipped=identity-mismatch marker=$thumbprint bundled=" + $bundled.Thumbprint +
                 " selfSigned=$selfSigned omnixSubject=$isOmnixSubject (no store touched)")
-            exit 0
+            exit 10
         }
     } else {
         # Partial install: OMNIX.cer is gone but the packaging-staged

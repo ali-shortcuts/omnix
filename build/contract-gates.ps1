@@ -103,6 +103,14 @@ Require-NotContains 'build/remove-dev-cert.ps1' '-addstore' 'The removal helper 
 Require-Contains 'build/package.ps1' 'remove-dev-cert.ps1' 'Packaging must stage the dev-cert removal helper the uninstaller runs.'
 Require-Contains 'installer/installer.iss' 'remove-dev-cert.ps1' 'Uninstaller must run the verified dev-cert removal helper.'
 Require-NotContains 'installer/installer.iss' "/C certutil" 'Never run certutil through a cmd shell quoting layer again.'
+# bec20c4: evidence lines on the host stream never reached install-debug.log,
+# and cert removal before VSTOInstaller /Uninstall let ClickOnce trust
+# machinery re-add the publisher (CU Root was never seeded by the harness).
+Require-Contains 'build/remove-dev-cert.ps1' 'Write-Output $line' 'Dev cert evidence must use the captured success stream.'
+Require-NotContains 'build/remove-dev-cert.ps1' 'Write-Host' 'Host-stream evidence is lost from a hidden console-less child; never again.'
+Require-Contains 'build/remove-dev-cert.ps1' 'AppendAllText' 'Dev cert helper must append evidence directly to install-debug.log.'
+Require-Contains 'build/remove-dev-cert.ps1' '$store.Remove($found[$i])' 'Indexed collection removal only; no @() wrapping ambiguity.'
+Require-Contains 'installer/installer.iss' 'last trust-store writer' 'Cert cleanup order after VSTO deployment removal is load bearing; keep the rationale.'
 Require-Contains '.github/workflows/windows-smoke.yml' 'foreign publisher certificate was removed by uninstall' 'Smoke must prove foreign certificates survive uninstall.'
 Require-Contains '.github/workflows/windows-smoke.yml' 'DEV_CERT_REMOVAL store=CurrentUser' 'Smoke must require verified-absent removal evidence, not just store state.'
 Require-Contains 'build/package.ps1' 'Private signing key file(s) were found' 'Packaging must fail if a PFX/private key appears.'

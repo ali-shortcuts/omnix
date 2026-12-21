@@ -340,7 +340,7 @@ gate, and a hard daily call cap. Each step needs real-Office proof on
 ## 12. Re-check against proven products (2026-12-20)
 
 Web re-check of the four reference products named for OMNIX hardening.
-OMNIX status is from the code at v0.1 (8,728 tests, 323 capabilities,
+OMNIX status is from the code at v0.1 (8,731 tests, 323 capabilities,
 348 fa/en keys; ranks 1+4 implemented 2026-12-21, see §13); real Windows/Office behaviour remains unproven, which is
 itself the largest gap versus every product below — they are all generally
 available and field-proven, OMNIX is not yet.
@@ -372,7 +372,7 @@ scripts — the stage OMNIX deliberately omits).
 ## 13. Implemented 2026-12-21 — review list, standing instructions, @skill
 
 Feasible gaps from §12 ranks 1+4 (P3/P9), implemented locally at v0.1
-(8,728 tests, 323 capabilities — Excel 161 / Word 83 / PowerPoint 79 —
+(8,731 tests, 323 capabilities — Excel 161 / Word 83 / PowerPoint 79 —
 348 fa/en keys, after the capabilities integration). Real Windows/Office behaviour remains unproven.
 
 - **Tracked-changes review list (Word pane).** A "Tracked changes" button
