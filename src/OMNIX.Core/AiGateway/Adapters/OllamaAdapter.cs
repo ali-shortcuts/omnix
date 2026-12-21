@@ -199,7 +199,7 @@ namespace OMNIX.Core.AiGateway.Adapters
         {
             try
             {
-                using (var client = HttpClientFactory.Create())
+                using (var client = HttpClientFactory.CreateForEndpoint(BaseUrl))
                 using (var req = new HttpRequestMessage(HttpMethod.Post, BaseUrl + "/api/chat"))
                 {
                     req.Content = new StringContent(BuildPayload(request), Encoding.UTF8, "application/json");
@@ -293,7 +293,7 @@ namespace OMNIX.Core.AiGateway.Adapters
         {
             try
             {
-                using (var client = HttpClientFactory.Create(TimeSpan.FromSeconds(10)))
+                using (var client = HttpClientFactory.CreateForEndpoint(BaseUrl, TimeSpan.FromSeconds(10)))
                 using (var req = new HttpRequestMessage(HttpMethod.Get, BaseUrl + "/api/tags"))
                 using (var response = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
                 {

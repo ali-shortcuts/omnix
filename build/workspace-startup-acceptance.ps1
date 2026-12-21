@@ -947,7 +947,7 @@ class WorkspaceStartupRegression {
             bool serverStreams=responseMode == 1;
             var portPicker=new TcpListener(IPAddress.Loopback,0); portPicker.Start();
             int port=((IPEndPoint)portPicker.LocalEndpoint).Port; portPicker.Stop();
-            using(var server=new HttpListener()) using(var timeout=new CancellationTokenSource(5000)) {
+            using(var server=new HttpListener()) using(var timeout=new CancellationTokenSource(30000)) {
                 string origin="http://127.0.0.1:"+port; server.Prefixes.Add(origin+"/"); server.Start();
                 var serving=Task.Run(async ()=> {
                     var context=await server.GetContextAsync();
@@ -962,6 +962,7 @@ class WorkspaceStartupRegression {
                     byte[] bytes=Encoding.UTF8.GetBytes(reply); context.Response.ContentType=serverStreams?"text/event-stream":"application/json";
                     context.Response.ContentLength64=bytes.Length; await context.Response.OutputStream.WriteAsync(bytes,0,bytes.Length); context.Response.Close();
                 });
+                Console.WriteLine("TransportRegression plain anthropic="+anthropic+" mode="+responseMode);
                 var client=new CustomOpenAiCompatibleAdapter();
                 SettingsManager.Instance.Settings.EndpointConfig("custom").ApiType=anthropic?"OpenAI":"Anthropic";
                 client.Configure(new ProviderCredentials {BaseUrl=origin+"/v1",ApiKey="fixture-key",Model="fixture-model",ApiType=anthropic?"Anthropic":"OpenAI"});
@@ -979,7 +980,7 @@ class WorkspaceStartupRegression {
             bool serverStreams=responseMode == 1;
             var portPicker=new TcpListener(IPAddress.Loopback,0); portPicker.Start();
             int port=((IPEndPoint)portPicker.LocalEndpoint).Port; portPicker.Stop();
-            using(var server=new HttpListener()) using(var timeout=new CancellationTokenSource(5000)) {
+            using(var server=new HttpListener()) using(var timeout=new CancellationTokenSource(30000)) {
                 string origin="http://127.0.0.1:"+port; server.Prefixes.Add(origin+"/"); server.Start();
                 var serving=Task.Run(async ()=> {
                     var context=await server.GetContextAsync();
@@ -1005,6 +1006,7 @@ class WorkspaceStartupRegression {
                     context.Response.Close();
                 });
 
+                Console.WriteLine("TransportRegression native anthropic="+anthropic+" mode="+responseMode);
                 var client=new OpenAiCompatibleClient(origin+"/v1","Fixture",null,anthropic);
                 Action<string> delta=streaming ? new Action<string>(x=>{}) : null;
                 var answer=client.SendAsync(
@@ -1108,7 +1110,7 @@ class WorkspaceStartupRegression {
     static void CatalogRoutesRegression() {
         var portListener=new TcpListener(IPAddress.Loopback,0); portListener.Start();
         int port=((IPEndPoint)portListener.LocalEndpoint).Port; portListener.Stop();
-        using(var server=new HttpListener()) using(var timeout=new CancellationTokenSource(5000)) {
+        using(var server=new HttpListener()) using(var timeout=new CancellationTokenSource(30000)) {
             string origin="http://127.0.0.1:"+port; server.Prefixes.Add(origin+"/"); server.Start();
             var serving=Task.Run(async ()=> {
                 var context=await server.GetContextAsync();

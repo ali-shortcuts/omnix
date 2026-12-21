@@ -234,7 +234,7 @@ Logs: %LOCALAPPDATA%\OMNIX\logs\
 # documents must never reach the installer. README-first.txt is the one
 # intentional text file and stays allowed. vstor_redist.exe is added later by
 # CI for the Offline variant only and is not present at this point.
-$forbiddenExtensions = @('.pdb', '.pfx', '.snk', '.key', '.pem',
+$forbiddenExtensions = @('.iss', '.pdb', '.pfx', '.snk', '.key', '.pem',
     '.md', '.doc', '.docx', '.pdf', '.rtf', '.chm', '.odt')
 $forbiddenFiles = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Where-Object {
     $forbiddenExtensions -contains $_.Extension.ToLowerInvariant()

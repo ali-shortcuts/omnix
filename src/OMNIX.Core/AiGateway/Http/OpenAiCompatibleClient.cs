@@ -452,7 +452,7 @@ namespace OMNIX.Core.AiGateway.Http
         {
             try
             {
-                using (var client = HttpClientFactory.Create())
+                using (var client = HttpClientFactory.CreateForEndpoint(_baseUrl))
                 using (var req = new HttpRequestMessage(HttpMethod.Post, ProviderProtocol.ChatEndpoint(_mode, _baseUrl, _configuredModel, onDelta != null)))
                 {
                     if (_anthropic)
@@ -706,7 +706,7 @@ namespace OMNIX.Core.AiGateway.Http
                 var seenModels = new HashSet<string>(StringComparer.Ordinal);
                 var cursors = new HashSet<string>(StringComparer.Ordinal);
                 string cursor = null;
-                using (var client = HttpClientFactory.Create(TimeSpan.FromSeconds(20)))
+                using (var client = HttpClientFactory.CreateForEndpoint(_baseUrl, TimeSpan.FromSeconds(20)))
                 for (int page = 0; page < 50; page++)
                 {
                     string url = _baseUrl + "/models" + (cursor == null ? "" : "?after_id=" + Uri.EscapeDataString(cursor));

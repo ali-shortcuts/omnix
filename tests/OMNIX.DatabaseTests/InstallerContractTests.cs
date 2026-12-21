@@ -102,6 +102,15 @@ internal static class InstallerContractTests
             "package: dev-cert thumbprint marker staged via classifier");
         check(installer.Contains("IsHexThumbprint"),
             "installer: cert marker validated as hex before certutil");
+        check(installer.Contains("certutil -f -user -delstore"),
+            "installer: dev-cert removal is non-interactive (certutil -f)");
+        check(installer.Contains("DelTree(ExpandConstant('{app}'), True, True, True)"),
+            "installer: post-uninstall sweep removes install folder residue");
+        check(package.Contains("'.iss'"),
+            "package: installer scripts (.iss) are forbidden payload");
+        check(smoke.Contains("_iu*.tmp") && smoke.Contains("install directory not empty after uninstall") &&
+              smoke.Contains("OMNIX clean-removal failure"),
+            "smoke: waits for Inno uninstall clone, asserts recursive clean removal, annotates failure");
 
         // VSTO trust pending is not a FAILED install.
         check(installer.Contains("InstallTrustPending") &&

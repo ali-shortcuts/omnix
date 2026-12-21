@@ -311,6 +311,30 @@ internal static class PerformanceTests
             Check(client.Timeout > TimeSpan.Zero, "perf: http timeout zero clamped");
         using (var client = HttpClientFactory.Create(TimeSpan.FromDays(365)))
             Eq(TimeSpan.FromMinutes(10), client.Timeout, "perf: http timeout huge clamped");
+
+        // Loopback provider traffic must bypass system/corporate proxies
+        // (WPAD stall + local-only privacy); cloud endpoints keep proxying.
+        Check(HttpClientFactory.IsLoopbackEndpoint("http://127.0.0.1:11434/v1"),
+            "perf: 127.0.0.1 endpoint is loopback (proxy bypass)");
+        Check(HttpClientFactory.IsLoopbackEndpoint("http://localhost:1234/v1"),
+            "perf: localhost endpoint is loopback (proxy bypass)");
+        Check(HttpClientFactory.IsLoopbackEndpoint("http://[::1]:11434/v1"),
+            "perf: ::1 endpoint is loopback (proxy bypass)");
+        Check(!HttpClientFactory.IsLoopbackEndpoint("https://api.example.com/v1"),
+            "perf: cloud endpoint is not loopback (system proxy kept)");
+        Check(!HttpClientFactory.IsLoopbackEndpoint("http://192.168.1.20:11434/v1"),
+            "perf: LAN endpoint is not loopback");
+        Check(HttpClientFactory.ShouldBypassProxy("http://192.168.1.20:11434/v1") &&
+              HttpClientFactory.ShouldBypassProxy("http://my-pc.local:1234/v1") &&
+              HttpClientFactory.ShouldBypassProxy("http://127.0.0.1:11434/v1"),
+            "perf: loopback/private-LAN endpoints bypass system proxy");
+        Check(!HttpClientFactory.ShouldBypassProxy("https://api.example.com/v1"),
+            "perf: public endpoint keeps system proxy");
+        Check(!HttpClientFactory.IsLoopbackEndpoint(null) &&
+              !HttpClientFactory.IsLoopbackEndpoint("not a uri"),
+            "perf: invalid endpoint is not loopback");
+        using (var client = HttpClientFactory.CreateForEndpoint("http://127.0.0.1:11434/v1"))
+            Check(client.Timeout > TimeSpan.Zero, "perf: loopback client created");
     }
 
     private static void SettingsClampTests()

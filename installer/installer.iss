@@ -1200,9 +1200,9 @@ begin
       StringChange(DevThumbprintText, ' ', '');
       if IsHexThumbprint(DevThumbprintText) then
       begin
-        Exec(ExpandConstant('{cmd}'), '/C certutil -user -delstore ' + TrustedPubStore + ' "' + DevThumbprintText + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+        Exec(ExpandConstant('{cmd}'), '/C certutil -f -user -delstore ' + TrustedPubStore + ' "' + DevThumbprintText + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
         InstallLog('Dev certificate removal CurrentUser\' + TrustedPubStore + ' exit=' + IntToStr(ResultCode));
-        Exec(ExpandConstant('{cmd}'), '/C certutil -user -delstore ' + RootStore + ' "' + DevThumbprintText + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+        Exec(ExpandConstant('{cmd}'), '/C certutil -f -user -delstore ' + RootStore + ' "' + DevThumbprintText + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
         InstallLog('Dev certificate removal CurrentUser\' + RootStore + ' exit=' + IntToStr(ResultCode));
       end
       else
@@ -1214,6 +1214,12 @@ begin
 
   if CurUninstallStep = usPostUninstall then
   begin
+    { Second-chance sweep of the install folder itself. [UninstallDelete]
+      already removes {app}, but a file created after install (or left by
+      a helper that was still finishing) must not survive uninstall.
+      {app} is OMNIX's own per-user install directory; settings/logs live
+      separately under {localappdata}\OMNIX and are handled below. }
+    DelTree(ExpandConstant('{app}'), True, True, True);
     { SuppressibleMsgBox: silent uninstall must never hang on this prompt;
       default IDNO keeps settings/history (learning recipes survive reinstall). }
     if SuppressibleMsgBox('Also remove OMNIX settings and chat history (' + ExpandConstant('{localappdata}') + '\OMNIX)?' + #13#10 +

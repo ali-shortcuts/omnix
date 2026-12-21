@@ -7,6 +7,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using OMNIX.Core.Security;
 
 namespace OMNIX.Core.AiGateway.Http
 {
@@ -38,13 +39,56 @@ namespace OMNIX.Core.AiGateway.Http
             }
         }
 
+        /// <summary>
+        /// True only for an absolute loopback endpoint (127.0.0.0/8, ::1 or
+        /// localhost). Such traffic must never be sent through a system or
+        /// corporate proxy: a proxy cannot reach the user's local model
+        /// server, proxy auto-detection (WPAD) can stall the first request
+        /// for seconds, and routing a supposedly local prompt through a
+        /// proxy would break the local-only privacy promise.
+        /// </summary>
+        public static bool IsLoopbackEndpoint(string endpoint)
+        {
+            Uri uri;
+            return !string.IsNullOrWhiteSpace(endpoint) &&
+                   Uri.TryCreate(endpoint.Trim(), UriKind.Absolute, out uri) &&
+                   (uri.IsLoopback ||
+                    string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>
+        /// True when an endpoint is loopback or private-LAN (RFC1918,
+        /// CGNAT/Tailscale, ULA, *.local, intranet name): a system proxy
+        /// generally cannot reach the user's own LAN model server, and
+        /// proxy auto-detection only adds first-request stall. Public
+        /// cloud endpoints keep the system proxy.
+        /// </summary>
+        public static bool ShouldBypassProxy(string endpoint)
+        {
+            Uri uri;
+            return !string.IsNullOrWhiteSpace(endpoint) &&
+                   Uri.TryCreate(endpoint.Trim(), UriKind.Absolute, out uri) &&
+                   EndpointPolicy.Classify(uri.Host) != EndpointClass.Public;
+        }
+
         public static HttpClient Create(TimeSpan? timeout = null)
+        {
+            return CreateForEndpoint(null, timeout);
+        }
+
+        /// <summary>
+        /// Creates a client for a known endpoint. Loopback endpoints bypass
+        /// any proxy explicitly; non-loopback endpoints keep the normal
+        /// Windows/system proxy behaviour corporate users may require.
+        /// </summary>
+        public static HttpClient CreateForEndpoint(string endpoint, TimeSpan? timeout = null)
         {
             EnsureTls();
             var handler = new HttpClientHandler
             {
                 AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
-                AllowAutoRedirect = false
+                AllowAutoRedirect = false,
+                UseProxy = !ShouldBypassProxy(endpoint)
             };
             var client = new HttpClient(handler);
             // HttpClient.Timeout throws on zero/negative; clamp caller values
