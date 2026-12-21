@@ -21,8 +21,13 @@ namespace OMNIX.Core.Agent.Database
         /// Excel displays them localized. Never write FormulaLocal.</summary>
         public const int MinOfficeMajor = OfficeCompatibility.MinimumSupportedMajor;
 
+        // Name/space bounded: unbounded, a long uppercase token with no
+        // '(' retries at every offset and rescans to the token end each
+        // time (quadratic). Real Excel names (incl. _xlfn. prefixes)
+        // are far under 64 chars; an over-long name still fails closed
+        // as unknown in IsCompatibleWith.
         private static readonly Regex FunctionName =
-            new Regex(@"([A-Z][A-Z0-9\.]*)\s*\(", RegexOptions.Compiled);
+            new Regex(@"([A-Z][A-Z0-9\.]{0,63})\s{0,4}\(", RegexOptions.Compiled);
 
         /// <summary>Function names used by a formula, upper-case, distinct.</summary>
         public static List<string> FunctionsUsed(string formula)

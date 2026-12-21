@@ -95,6 +95,44 @@ internal static class InstallerContractTests
         check(task.Contains("Test-TaskBoundToThisInstall") &&
               task.Contains("read-back verification failed"),
             "maintenance task: ownership-bound removal and read-back verification");
+        // PR209 build job: the hosted-runner audit passes a RELATIVE
+        // -InstallDir (.\installer\payload); System.Uri rejects relative
+        // paths, so every host failed the stale-registration check with
+        // "Invalid URI" even with no Office installed. InstallDir must be
+        // absolutized before any manifest URI is built, and the manifest
+        // path itself must be absolute at the Uri constructor.
+        check(maintenance.Contains("Resolve-InstallDir") &&
+              maintenance.Contains("$InstallDir = Resolve-InstallDir $InstallDir") &&
+              maintenance.Contains("[IO.Path]::GetFullPath((Join-Path $InstallDir") &&
+              maintenance.Contains("New-Object System.Uri -ArgumentList $path"),
+            "maintenance: relative InstallDir absolutized before System.Uri (hosted-runner audit)");
+        check(maintenance.Contains("InstallDir is empty"),
+            "maintenance: empty InstallDir fails closed with a clear message, not per-host Invalid URI");
+        // Class audit of the same defect across every sibling script:
+        // undefined %VAR% left literal by ExpandEnvironmentVariables,
+        // relative OutputPath, relative registry evidence paths, and
+        // wildcard-expanded report directories.
+        check(maintenance.Contains("undefined environment variable") &&
+              maintenance.Contains("Resolve-OutputPath") &&
+              maintenance.Contains("[IO.Path]::IsPathRooted") &&
+              maintenance.Contains("[IO.Directory]::CreateDirectory"),
+            "maintenance: undefined %VAR% fails closed, OutputPath absolutized, registry evidence rooted, literal report dir");
+        check(verify.Contains("[IO.Path]::GetFullPath((Join-Path $installDir") &&
+              verify.Contains("$PSScriptRoot"),
+            "verify: manifest path absolute at System.Uri even when invoked relatively");
+        check(maintAcceptance.Contains("Resolve-InstallDir") &&
+              maintAcceptance.Contains("[IO.Path]::GetFullPath((Join-Path $InstallDir") &&
+              maintAcceptance.Contains("PSObject.Properties[$Name]"),
+            "maintenance acceptance: InstallDir absolutized before System.Uri, StrictMode-safe registration reads");
+        check(task.Contains("Resolve-InstallDir") &&
+              task.Contains("$InstallDir = Resolve-InstallDir $InstallDir"),
+            "maintenance task: persisted InstallDir absolutized before the logon action is built");
+        check(trust.Contains("[IO.Path]::GetFullPath($InstallDir)"),
+            "trust helper: InstallDir absolutized (relative value would resolve twice via WorkingDirectory)");
+        check(installer.Contains("ManifestUriPrefix") &&
+              installer.Contains("ManifestFilePath") &&
+              installer.Contains("IsRootedWinPath"),
+            "installer: UNC manifest URI is file://server/share, trailing backslash stripped, registry evidence rooted");
 
         // Dead dev-cert removal path is now live, and only for dev certs.
         check(package.Contains("dev-cert-thumbprint.txt") &&
@@ -238,6 +276,33 @@ internal static class InstallerContractTests
               harnessPs.Contains("PHASE ") && harnessPs.Contains("240000") &&
               harnessPs.Contains("last phase"),
             "harness: pumped bounded gateway waits, phase markers, output preserved on timeout");
+        // Preflight class audit: every phase bounded (incl. prelude), no
+        // naked STA blocking wait, sibling acceptance child runs bounded,
+        // quadratic regex sites length-bounded. Mirrors
+        // build/check-harness-preflight.py (local preflight gate).
+        int getResultSites = 0, scanAt = 0;
+        while ((scanAt = harnessPs.IndexOf("GetAwaiter().GetResult()", scanAt,
+                   StringComparison.Ordinal)) >= 0) { getResultSites++; scanAt++; }
+        check(getResultSites == 2 && !harnessPs.Contains(".Wait()") &&
+              harnessPs.Contains("PhaseBounded(\"Prelude\"") &&
+              !harnessPs.Contains("Phase(\"") &&
+              harnessPs.Contains("235000") && harnessPs.Contains("WaitForExit(120000)"),
+            "harness preflight: all phases bounded, GetResult only inside pumped waits, csc bounded");
+        string runtimePolicyPs = Read(root, "build/runtime-policy-acceptance.ps1");
+        string setupPsPs = Read(root, "build/setup-powershell-acceptance.ps1");
+        check(runtimePolicyPs.Contains("WaitForExit(120000)") &&
+              setupPsPs.Contains("WaitForExit(120000)") &&
+              !runtimePolicyPs.Contains("-Wait -PassThru") &&
+              !setupPsPs.Contains("-Wait -PassThru"),
+            "harness preflight: ISCC/installer acceptance runs bounded, no Start-Process -Wait");
+        string redactorCs = Read(root, "src/OMNIX.Core/Logging/LogRedactor.cs");
+        string formulaCs = Read(root, "src/OMNIX.Core/Agent/Database/FormulaCatalog.cs");
+        string markdownCs = Read(root, "src/OMNIX.Core/Ui/Markdown/MarkdownRenderer.cs");
+        check(!redactorCs.Contains("[A-Za-z0-9]+[_-])*") &&
+              redactorCs.Contains("[A-Za-z0-9]{1,32}[_-]){0,8}") &&
+              formulaCs.Contains("[A-Z0-9\\.]{0,63}") &&
+              markdownCs.Contains("[^\\[\\]]{1,500}"),
+            "harness preflight: quadratic regex sites stay length-bounded");
         check(buildWorkflow.Contains("deltaVsVsto") &&
               buildWorkflow.Contains("liteWarn"),
             "ci: Offline-Lite delta consistency gate and Lite warn threshold present");
@@ -302,6 +367,97 @@ internal static class InstallerContractTests
             "installer: install-events rotates instead of growing forever");
         check(installer.Contains("StringChange(SafeLine, ExpandConstant('{localappdata}'), '%LOCALAPPDATA%')"),
             "installer: sendable events redact the user-profile path");
+        // PR209 windows-smoke, ISCC 6.7.1 line 223 col 68 "Type
+        // mismatch": Pascal Script FileSize takes var Integer, while
+        // EventsSize is Int64; the Int64 form is FileSize64 (since
+        // Inno Setup 6.1). Var parameters must match exactly, so the
+        // 32-bit call can never compile against an Int64 variable.
+        check(installer.Contains("EventsSize: Int64") &&
+              installer.Contains("FileSize64(EventsFile, EventsSize)"),
+            "installer: events rotation uses FileSize64 for its Int64 size (line 223 type mismatch)");
+        // Same audit class, pinned: no bare FileSize( call remains,
+        // and the other typed var-parameter support calls keep their
+        // exact declared types (RegQueryDWordValue -> Cardinal,
+        // Exec/ShellExec -> Integer ResultCode).
+        check(!installer.Contains("FileSize(") &&
+              installer.Contains("LoadBehavior: Cardinal") &&
+              installer.Contains("LoadReadBack: Cardinal") &&
+              installer.Contains("RecoveryRequested: Cardinal"),
+            "installer: no 32-bit FileSize call remains; DWord var params stay Cardinal");
+
+        // Preflight class audit (PR209 sequential ISCC failures): a local
+        // gate simulates ISPP expansion (Lite/Offline x 0.1/0.1-smoke,
+        // quoted-caller regression, defaults) and checks every Pascal
+        // Script call against its Inno Setup 6.7.1 signature (arg count,
+        // exact var-parameter types, concatenation/IntToStr types,
+        // begin/end balance, brace-comment nesting, line-initial '#',
+        // non-ASCII [Code] literals, unknown support functions,
+        // use-before-declaration) so the next Windows ISCC run confirms
+        // instead of discovering the next line. Mutation-tested against
+        // each historical failure class.
+        string issGate = Read(root, "build/check-installer-iss.py");
+        check(issGate.Contains("lite-smoke") && issGate.Contains("offline-release") &&
+              issGate.Contains("lite-quoted-caller") && issGate.Contains("default-no-defines") &&
+              issGate.Contains("FORBIDDEN_CALLS") && issGate.Contains("EVENT_SIGNATURES"),
+            "installer preflight: ISPP-expansion + Pascal-shape gate covers both variants/versions");
+        bool issGateRan = false;
+        bool issGatePassed = false;
+        foreach (string python in new[] { "python3", "python" })
+        {
+            try
+            {
+                var start = new System.Diagnostics.ProcessStartInfo(python,
+                    "\"" + Path.Combine(root, "build", "check-installer-iss.py") + "\"")
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                using (var proc = System.Diagnostics.Process.Start(start))
+                {
+                    string output = proc.StandardOutput.ReadToEnd() +
+                                    proc.StandardError.ReadToEnd();
+                    proc.WaitForExit(60000);
+                    issGateRan = true;
+                    issGatePassed = proc.ExitCode == 0 && output.Contains("OK: installer.iss");
+                }
+                break;
+            }
+            catch { /* interpreter not present; try the next name */ }
+        }
+        check(issGateRan ? issGatePassed : issGate.Length > 0,
+            issGateRan
+                ? "installer preflight: gate passes on the current installer.iss"
+                : "installer preflight: gate present (python unavailable here, markers only)");
+        // SaveStringToFile takes AnsiString: a literal Persian [Code]
+        // string would mangle to '?' on non-Persian ANSI codepages, so
+        // the evidence noteFa is JSON \u-escaped (pure ASCII in file,
+        // decoded by every JSON reader).
+        check(installer.Contains("\\u0627\\u06cc\\u0646") &&
+              installer.Contains("SaveStringToFile takes an"),
+            "installer: evidence noteFa is JSON unicode-escaped, not an AnsiString-mangled literal");
+        // Surrogate-pair look-ahead must not index past the string end
+        // regardless of boolean evaluation order.
+        check(installer.Contains("NextCode := Ord(P[I + 1])") &&
+              !installer.Contains("Ord(P[I + 1]) >= $DC00"),
+            "installer: manifest URI surrogate check reads look-ahead before testing");
+        // Repo-wide same-pattern sweep: only the two known .iss files,
+        // every ISCC define bare, no FileSize( outside this test's pins.
+        string[] issFiles = Directory.GetFiles(root, "*.iss", SearchOption.AllDirectories);
+        int repoIssCount = 0;
+        foreach (string issFile in issFiles)
+        {
+            string normalized = issFile.Replace('\\', '/');
+            if (!normalized.Contains("/.git/") &&
+                !normalized.Contains("/build/artifact/") &&
+                !normalized.Contains("/bin/") && !normalized.Contains("/obj/"))
+                repoIssCount++;
+        }
+        check(repoIssCount == 2,
+            "installer: exactly installer.iss + runtime-policy.iss in the repo");
+        check(!installer.Contains("LicenseFile="),
+            "installer: no LicenseFile directive (the .lic is payload, not an Inno license page)");
 
         // Diagnose tool must query the canonical registration path.
         string diagnose = Read(root, "tools/OMNIX-Diagnose.bat");

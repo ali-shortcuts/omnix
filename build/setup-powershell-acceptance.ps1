@@ -1,5 +1,17 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+# Bounded child runs: Start-Process -Wait / a bare & call hangs to the
+# 60-minute job timeout if ISCC or the silent installer stalls (e.g. a
+# modal prompt despite /SUPPRESSMSGBOXES); fail named in 120s instead.
+function Invoke-Bounded([string]$File, [string[]]$Arguments, [string]$What) {
+    $quoted = @($Arguments | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } })
+    $proc = Start-Process $File -ArgumentList $quoted -NoNewWindow -PassThru
+    if (-not $proc.WaitForExit(120000)) {
+        try { $proc.Kill() } catch { }
+        throw "$What exceeded 120 seconds and was stopped."
+    }
+    return $proc.ExitCode
+}
 $root = Split-Path -Parent $PSScriptRoot
 $folder = Join-Path $root 'build\artifact\setup helper test'
 New-Item -ItemType Directory -Force $folder | Out-Null
@@ -50,13 +62,12 @@ end;
 $issPath = Join-Path $folder 'helper-test.iss'
 $iss | Set-Content $issPath -Encoding UTF8
 $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-& $iscc /Q $issPath
-if ($LASTEXITCODE -ne 0) { throw 'Could not compile production helper regression.' }
+if ((Invoke-Bounded $iscc @('/Q', $issPath) 'Helper ISCC compile') -ne 0) { throw 'Could not compile production helper regression.' }
 $old = $env:PSExecutionPolicyPreference
 try {
     $env:PSExecutionPolicyPreference = 'Restricted'
-    $run = Start-Process (Join-Path $folder 'helper-test.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
-    if ($run.ExitCode -ne 0) { throw "Helper regression failed: $($run.ExitCode)" }
+    $runExit = Invoke-Bounded (Join-Path $folder 'helper-test.exe') @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') 'Helper regression'
+    if ($runExit -ne 0) { throw "Helper regression failed: $runExit" }
 } finally { $env:PSExecutionPolicyPreference = $old }
 $after = @(Get-ExecutionPolicy -List | ForEach-Object { "$($_.Scope)=$($_.ExecutionPolicy)" }) -join ';'
 if ($before -ne $after) { throw 'Execution policy changed outside the helper process.' }

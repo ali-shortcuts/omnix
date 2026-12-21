@@ -220,7 +220,12 @@ begin
     SafeLine := Line;
     StringChange(SafeLine, ExpandConstant('{localappdata}'), '%LOCALAPPDATA%');
     EventsFile := LogDir + '\install-events.jsonl';
-    if FileExists(EventsFile) and FileSize(EventsFile, EventsSize) and
+    { FileSize64, not FileSize: in Pascal Script FileSize takes a
+      var Integer size, FileSize64 (since Inno Setup 6.1) takes the
+      var Int64 declared above. Passing EventsSize to FileSize is a
+      type mismatch and aborted ISCC 6.7.1 at this line (PR209
+      windows-smoke, line 223 col 68). }
+    if FileExists(EventsFile) and FileSize64(EventsFile, EventsSize) and
        (EventsSize > 1048576) then
     begin
       DeleteFile(EventsFile + '.1');
@@ -388,7 +393,12 @@ begin
         RegistrationEvidence('Word') + ',' +
         RegistrationEvidence('PowerPoint') + '},' + #13#10 +
       '  "noteEn": "Written by Setup before/without managed OMNIX code loading. Send omnix-bugs.json complete; it imports this evidence.",' + #13#10 +
-      '  "noteFa": "این سند را نصب‌کننده پیش از بارگذاری کد OMNIX نوشته است؛ فایل omnix-bugs.json را کامل بفرستید."' + #13#10 +
+      { noteFa is JSON \u-escaped on purpose: SaveStringToFile takes an
+        AnsiString, so a literal Persian string would be mangled to '?'
+        on any Windows whose ANSI codepage is not Persian. The escaped
+        form is pure ASCII in the file and every JSON reader decodes it
+        back to the Persian sentence. }
+      '  "noteFa": "\u0627\u06cc\u0646 \u0633\u0646\u062f \u0631\u0627 \u0646\u0635\u0628\u200c\u06a9\u0646\u0646\u062f\u0647 \u067e\u06cc\u0634 \u0627\u0632 \u0628\u0627\u0631\u06af\u0630\u0627\u0631\u06cc \u06a9\u062f OMNIX \u0646\u0648\u0634\u062a\u0647 \u0627\u0633\u062a\u061b \u0641\u0627\u06cc\u0644 omnix-bugs.json \u0631\u0627 \u06a9\u0627\u0645\u0644 \u0628\u0641\u0631\u0633\u062a\u06cc\u062f."' + #13#10 +
       '}' + #13#10;
     SaveStringToFile(LogDir + '\pre-managed-evidence.json', Json, False);
   except
@@ -411,17 +421,28 @@ end;
       version evidence >= 15; an App Paths entry pointing at Office14
       (or an unknown custom folder) never registers. --- }
 
+// A relative registry path would resolve against Setup's current
+// directory: nondeterministic host evidence, and the maintenance scan
+// (logon, unrelated current directory) could never reproduce it. Only
+// a rooted drive or UNC path counts as Office evidence.
+function IsRootedWinPath(const P: String): Boolean;
+begin
+  Result := ((Length(P) >= 3) and (Copy(P, 2, 1) = ':') and
+             ((Copy(P, 3, 1) = '\') or (Copy(P, 3, 1) = '/'))) or
+            (Copy(P, 1, 2) = '\\') or (Copy(P, 1, 2) = '//');
+end;
+
 function RegistryAppPath(const Exe: String): String;
 var P: String;
 begin
   Result := '';
   if IsWin64 then
     if RegQueryStringValue(HKLM64, 'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\' + Exe, '', P) then
-      if FileExists(RemoveQuotes(P)) then begin Result := RemoveQuotes(P); exit; end;
+      if IsRootedWinPath(RemoveQuotes(P)) and FileExists(RemoveQuotes(P)) then begin Result := RemoveQuotes(P); exit; end;
   if RegQueryStringValue(HKLM32, 'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\' + Exe, '', P) then
-    if FileExists(RemoveQuotes(P)) then begin Result := RemoveQuotes(P); exit; end;
+    if IsRootedWinPath(RemoveQuotes(P)) and FileExists(RemoveQuotes(P)) then begin Result := RemoveQuotes(P); exit; end;
   if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\App Paths\' + Exe, '', P) then
-    if FileExists(RemoveQuotes(P)) then Result := RemoveQuotes(P);
+    if IsRootedWinPath(RemoveQuotes(P)) and FileExists(RemoveQuotes(P)) then Result := RemoveQuotes(P);
 end;
 
 procedure NoteOfficeEvidence(const Major: Integer; var SupportedMajor, OlderMajor: Integer);
@@ -484,11 +505,11 @@ begin
     else if I = 2 then begin Ver := '14.0'; Major := 14; end
     else begin Ver := '12.0'; Major := 12; end;
     if RegQueryStringValue(HKLM32, 'SOFTWARE\Microsoft\Office\' + Ver + '\Common\InstallRoot', 'Path', P) then
-      if FileExists(AddBackslash(P) + Exe) then
+      if IsRootedWinPath(RemoveQuotes(P)) and FileExists(AddBackslash(RemoveQuotes(P)) + Exe) then
         NoteOfficeEvidence(Major, SupportedMajor, OlderMajor);
     if IsWin64 then
       if RegQueryStringValue(HKLM64, 'SOFTWARE\Microsoft\Office\' + Ver + '\Common\InstallRoot', 'Path', P) then
-        if FileExists(AddBackslash(P) + Exe) then
+        if IsRootedWinPath(RemoveQuotes(P)) and FileExists(AddBackslash(RemoveQuotes(P)) + Exe) then
           NoteOfficeEvidence(Major, SupportedMajor, OlderMajor);
   end;
 
@@ -775,15 +796,38 @@ end;
   registration. '%' is encoded first so existing escapes are not
   double-processed. Non-ASCII folders stay literal here; the
   maintenance script compares unescaped equivalence for those. }
+// The install folder with any trailing backslash stripped (a root or
+// UNC-share install would otherwise produce a doubled separator), plus
+// this host's deployment manifest file name.
+function ManifestFilePath(const Host: String): String;
+var App: String;
+begin
+  App := ExpandConstant('{app}');
+  while (Length(App) > 0) and (Copy(App, Length(App), 1) = '\') do
+    App := Copy(App, 1, Length(App) - 1);
+  Result := App + '\OMNIX.' + Host + '.vsto';
+end;
+
+// System.Uri form of a forward-slashed absolute path: a drive path
+// takes file:///C:/..., a UNC path takes file://server/share/... .
+// Prefixing a UNC path with file:/// yields file://///server/...,
+// which the maintenance scan would rewrite to the System.Uri form and
+// uninstall would then fail to recognise as its own registration.
+function ManifestUriPrefix(const P: String): String;
+begin
+  if Copy(P, 1, 2) = '//' then Result := 'file:'
+  else Result := 'file:///';
+end;
+
 function ManifestUri(const Host: String): String;
 var P: String;
 begin
-  P := ExpandConstant('{app}') + '\OMNIX.' + Host + '.vsto';
+  P := ManifestFilePath(Host);
   StringChange(P, '\', '/');
   StringChange(P, '%', '%25');
   StringChange(P, ' ', '%20');
   StringChange(P, '#', '%23');
-  Result := 'file:///' + P + '|vstolocal';
+  Result := ManifestUriPrefix(P) + P + '|vstolocal';
 end;
 
 { The maintenance script writes the System.Uri form of the manifest URI,
@@ -822,20 +866,24 @@ end;
 function ManifestUriEncoded(const Host: String): String;
 var
   P, Encoded: String;
-  I, Code, High: Integer;
+  I, Code, NextCode, High: Integer;
 begin
-  P := ExpandConstant('{app}') + '\OMNIX.' + Host + '.vsto';
+  P := ManifestFilePath(Host);
   StringChange(P, '\', '/');
   Encoded := '';
   I := 1;
   while I <= Length(P) do
   begin
     Code := Ord(P[I]);
-    if (Code >= $D800) and (Code <= $DBFF) and (I < Length(P)) and
-       (Ord(P[I + 1]) >= $DC00) and (Ord(P[I + 1]) <= $DFFF) then
+    { Read the look-ahead before the test so the surrogate check never
+      indexes past the end of the string, whatever the boolean
+      evaluation order of the Pascal Script engine. }
+    if I < Length(P) then NextCode := Ord(P[I + 1]) else NextCode := 0;
+    if (Code >= $D800) and (Code <= $DBFF) and
+       (NextCode >= $DC00) and (NextCode <= $DFFF) then
     begin
       High := Code;
-      Code := $10000 + ((High - $D800) shl 10) + (Ord(P[I + 1]) - $DC00);
+      Code := $10000 + ((High - $D800) shl 10) + (NextCode - $DC00);
       AppendPercentUtf8(Encoded, Code);
       I := I + 2;
     end
@@ -851,7 +899,7 @@ begin
       I := I + 1;
     end;
   end;
-  Result := 'file:///' + Encoded + '|vstolocal';
+  Result := ManifestUriPrefix(Encoded) + Encoded + '|vstolocal';
 end;
 
 procedure RemoveOwnedRegistration(const Key, Host: String);
@@ -862,9 +910,9 @@ begin
   { Pre-encoding installers (and only they) wrote the raw path, so a
     profile folder containing a space produced a literal-space URI.
     Accept that legacy form too, or uninstall would strand the key. }
-  LegacyExpected := ExpandConstant('{app}') + '\OMNIX.' + Host + '.vsto';
+  LegacyExpected := ManifestFilePath(Host);
   StringChange(LegacyExpected, '\', '/');
-  LegacyExpected := 'file:///' + LegacyExpected + '|vstolocal';
+  LegacyExpected := ManifestUriPrefix(LegacyExpected) + LegacyExpected + '|vstolocal';
   if RegQueryStringValue(HKCU, Key, 'Manifest', Actual) then
     if (CompareText(Actual, Expected) = 0) or
        (CompareText(Actual, EncodedExpected) = 0) or

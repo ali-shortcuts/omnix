@@ -2,8 +2,18 @@
 param([Parameter(Mandatory=$true)][string]$InstallDir,[Parameter(Mandatory=$true)][string]$HostNames,[switch]$Silent,[switch]$Uninstall)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
-$logRoot=Join-Path $env:LOCALAPPDATA 'OMNIX\logs'
-New-Item -ItemType Directory -Force $logRoot | Out-Null
+# Absolutize InstallDir first: the manifest path is handed to
+# VSTOInstaller.exe while its WorkingDirectory IS InstallDir, so a
+# relative InstallDir would be resolved twice (payload\payload\...)
+# and deployment would fail on a manifest that exists. Quoted and
+# %VAR% forms are normalized; empty/undefined-%VAR% fail closed.
+$InstallDir=$InstallDir.Trim().Trim('"').Trim()
+if([string]::IsNullOrWhiteSpace($InstallDir)){throw 'InstallDir is empty; pass the OMNIX installation directory.'}
+$InstallDir=[Environment]::ExpandEnvironmentVariables($InstallDir)
+if($InstallDir -match '(^|[\\/])%[^%\\/]+%'){throw "InstallDir contains an undefined environment variable: $InstallDir"}
+$InstallDir=[IO.Path]::GetFullPath($InstallDir)
+$logRoot=if([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)){Join-Path $InstallDir 'logs'}else{Join-Path $env:LOCALAPPDATA 'OMNIX\logs'}
+[void][IO.Directory]::CreateDirectory($logRoot)
 $scriptStart=Get-Date
 
 # Install mode (default): Microsoft VSTOInstaller /Install per host, which
@@ -100,7 +110,7 @@ try {
         try {
             foreach($version in @('v4','v4R')) {
                 $key=$base.OpenSubKey('SOFTWARE\Microsoft\VSTO Runtime Setup\'+$version)
-                if($null -ne $key){try{$candidate=[string]$key.GetValue('InstallerPath');if($candidate){$candidates+=$candidate}}finally{$key.Dispose()}}
+                if($null -ne $key){try{$candidate=[Environment]::ExpandEnvironmentVariables(([string]$key.GetValue('InstallerPath')).Trim().Trim('"'));if($candidate -and [IO.Path]::IsPathRooted($candidate)){$candidates+=$candidate}}finally{$key.Dispose()}}
             }
         }finally{$base.Dispose()}
     }

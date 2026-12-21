@@ -968,6 +968,38 @@ internal static class FuzzTests
         string redacted = LogRedactor.Redact("token=" + new string('A', 100000));
         Check(redacted.Length < 1000, "fuzz: huge opaque token redacted from journal text",
             redacted.Length + " chars");
+        // Quadratic-regex class (CompactChatRegression 51,200-char token):
+        // hyphenated/dotted tokens with no keyword/'@', repeated URL and
+        // PEM headers, and a long uppercase formula token must redact /
+        // scan in linear time. Unbounded patterns took minutes here.
+        var adversarial = new System.Text.StringBuilder();
+        for (int i = 0; i < 25600; i++) adversarial.Append("a-");
+        string hyphenated = adversarial.ToString();
+        adversarial.Clear();
+        for (int i = 0; i < 25600; i++) adversarial.Append("a.");
+        string dotted = adversarial.ToString();
+        adversarial.Clear();
+        for (int i = 0; i < 5688; i++) adversarial.Append("https://a");
+        string repeatedUrls = adversarial.ToString();
+        adversarial.Clear();
+        for (int i = 0; i < 1896; i++) adversarial.Append("-----BEGIN PRIVATE KEY-----");
+        string repeatedPem = adversarial.ToString();
+        var regexWatch = Stopwatch.StartNew();
+        LogRedactor.Redact(hyphenated);
+        LogRedactor.RedactForExport(dotted);
+        LogRedactor.Redact(repeatedUrls);
+        LogRedactor.Redact(repeatedPem);
+        FormulaCatalog.FunctionsUsed(new string('A', 51200));
+        regexWatch.Stop();
+        Check(regexWatch.ElapsedMilliseconds < 10000,
+            "fuzz: adversarial tokens redact/scan without quadratic backtracking",
+            regexWatch.ElapsedMilliseconds + " ms");
+        Check(LogRedactor.Redact("aws_secret_access_key=abcd1234efgh")
+                  .Contains("<redacted>") &&
+              LogRedactor.RedactForExport("mail ali.example+tag@sub.example.com end")
+                  .Contains("<redacted-email>") &&
+              FormulaCatalog.FunctionsUsed("=SUM(A1)+IF(B1>0,1,0)").Count == 2,
+            "fuzz: bounded regexes still redact secrets/emails and find functions");
     }
 
     // ---------- seeded mutation fuzz ----------

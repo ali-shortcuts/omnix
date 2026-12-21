@@ -19,8 +19,33 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function Resolve-InstallDir([string]$Dir) {
+    # The resolved path is PERSISTED in the scheduled-task action and
+    # replayed at logon from an unrelated current directory, so a
+    # relative/quoted/%VAR% InstallDir must be absolutized here or the
+    # logon scan points at a folder that does not exist there. An
+    # undefined %VAR% (left literal by ExpandEnvironmentVariables) and
+    # an empty value fail closed instead of registering a dead task.
+    $trimmed = if ($null -eq $Dir) { '' } else { $Dir.Trim().Trim('"').Trim() }
+    if ([string]::IsNullOrWhiteSpace($trimmed)) {
+        throw 'InstallDir is empty; pass the OMNIX installation directory.'
+    }
+    $expanded = [Environment]::ExpandEnvironmentVariables($trimmed)
+    if ($expanded -match '(^|[\\/])%[^%\\/]+%') {
+        throw "InstallDir contains an undefined environment variable: $trimmed"
+    }
+    [IO.Path]::GetFullPath($expanded)
+}
+
 $taskName = 'OMNIX Office Registration Maintenance'
-$scriptPath = Join-Path $InstallDir 'office-registration-maintenance.ps1'
+$script:installDirError = $null
+try { $InstallDir = Resolve-InstallDir $InstallDir } catch {
+    # Report through the normal JSON/exit-1 path below, not a bare throw.
+    $script:installDirError = $_.Exception.Message
+}
+$scriptPath = if ([string]::IsNullOrWhiteSpace($InstallDir)) { '' } else {
+    Join-Path $InstallDir 'office-registration-maintenance.ps1'
+}
 $report = [ordered]@{
     TestId = 'OFFICE-MAINTENANCE-TASK-001'
     EvidenceSchema = 3
@@ -47,6 +72,7 @@ function Test-TaskBoundToThisInstall($Task) {
 }
 
 try {
+    if ($script:installDirError) { throw $script:installDirError }
     Import-Module ScheduledTasks -ErrorAction Stop
 
     if ($Remove) {
@@ -116,9 +142,10 @@ catch {
 }
 
 try {
-    $dir = Split-Path -Parent $ReportPath
-    if ($dir) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    $report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $ReportPath -Encoding UTF8
+    $resolvedReport = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($ReportPath.Trim().Trim('"')))
+    $dir = Split-Path -Parent $resolvedReport
+    if ($dir) { [void][IO.Directory]::CreateDirectory($dir) }
+    $report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resolvedReport -Encoding UTF8
 } catch { }
 
 $report | ConvertTo-Json -Depth 6

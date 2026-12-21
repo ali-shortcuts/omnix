@@ -16,10 +16,22 @@
 # ============================================================================
 
 $ErrorActionPreference = 'Stop'
-$logDir = Join-Path $env:LOCALAPPDATA 'OMNIX\logs'
-New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+# Absolutize the install folder before anything derives a path or a
+# System.Uri from it: invoked as .\post-install-verify.ps1 the script
+# path (and therefore $installDir) is relative, and System.Uri refuses
+# a relative manifest path with "Invalid URI" -- the same class that
+# failed the hosted-runner registration audit. $PSScriptRoot is the
+# fallback when MyCommand.Path is empty (dot-sourced/interactive).
+$scriptPath = $MyInvocation.MyCommand.Path
+if ([string]::IsNullOrWhiteSpace($scriptPath)) { $scriptPath = Join-Path $PSScriptRoot 'post-install-verify.ps1' }
+$installDir = [IO.Path]::GetFullPath((Split-Path -Parent $scriptPath))
+$logDir = if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+    Join-Path $installDir 'logs'
+} else {
+    Join-Path $env:LOCALAPPDATA 'OMNIX\logs'
+}
+[void][IO.Directory]::CreateDirectory($logDir)
 $log = Join-Path $logDir 'post-install-verify.log'
-$installDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 function Log([string]$msg) {
     $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $msg"
@@ -30,7 +42,9 @@ function Log([string]$msg) {
         $severity = if ($msg -match 'FATAL') { 'fatal' }
             elseif ($msg -match 'FAIL|ERROR') { 'error' }
             elseif ($msg -match 'WARN|HINT|DIAGNOSTIC') { 'warning' } else { 'info' }
-        $safe = $msg.Replace($env:LOCALAPPDATA, '%LOCALAPPDATA%').Replace($env:USERPROFILE, '%USERPROFILE%')
+        $safe = $msg
+        if (-not [string]::IsNullOrEmpty($env:LOCALAPPDATA)) { $safe = $safe.Replace($env:LOCALAPPDATA, '%LOCALAPPDATA%') }
+        if (-not [string]::IsNullOrEmpty($env:USERPROFILE)) { $safe = $safe.Replace($env:USERPROFILE, '%USERPROFILE%') }
         $event = [ordered]@{
             tsUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
             severity = $severity; category = 'install'
@@ -113,7 +127,7 @@ function Test-RegistrationShape([string]$hostName) {
     $problems = @()
     $canonical = Get-OmnixRegistrationPath $hostName
     if (Test-Path -LiteralPath $canonical -PathType Container) {
-        $manifestPath = Join-Path $installDir ("OMNIX.$hostName.vsto")
+        $manifestPath = [IO.Path]::GetFullPath((Join-Path $installDir ("OMNIX.$hostName.vsto")))
         $expectedManifest = ((New-Object System.Uri -ArgumentList $manifestPath).AbsoluteUri + '|vstolocal')
         $actualManifest = [string](Get-RegistrationValue $canonical 'Manifest')
         $manifestOk = [string]::Equals($actualManifest, $expectedManifest, [StringComparison]::OrdinalIgnoreCase)

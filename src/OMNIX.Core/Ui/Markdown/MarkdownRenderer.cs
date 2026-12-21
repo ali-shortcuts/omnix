@@ -33,7 +33,11 @@ namespace OMNIX.Core.Ui.Markdown
         private static readonly Regex Italic = new Regex(@"(?<!\*)\*([^*\n]+)\*(?!\*)", RegexOptions.Compiled);
         private static readonly Regex UnderscoreItalic = new Regex(@"(?<![\w])_([^_\n]+)_(?![\w])", RegexOptions.Compiled);
         private static readonly Regex Strike = new Regex(@"~~([^~\n]+)~~", RegexOptions.Compiled);
-        private static readonly Regex Link = new Regex(@"\[([^\]]+)\]\(([^)]+)\)", RegexOptions.Compiled);
+        // Bounded + no nested '[': unbounded, "[[[[...a" or "[a](b[a](b"
+        // retries the negated classes to end-of-paragraph per '['
+        // (quadratic inside the 120k markdown cap, on the UI thread).
+        // Over-long link text/URLs render as literal text instead.
+        private static readonly Regex Link = new Regex(@"\[([^\[\]]{1,500})\]\(([^)]{1,2048})\)", RegexOptions.Compiled);
 
         /// <summary>
         /// Direction by majority script in the first chunk of text, so a Persian

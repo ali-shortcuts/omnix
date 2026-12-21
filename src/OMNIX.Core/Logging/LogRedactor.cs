@@ -22,8 +22,15 @@ namespace OMNIX.Core.Logging
             // spaces is redacted whole, not just its first word. The
             // suffix group covers secret_key=, token_value=, session_id=
             // and aws_secret_access_key= shapes a bare \b missed.
-            new Regex(@"(?i)(?<![A-Za-z0-9])((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|session[_-]?id|private[_-]?key|secret[_-]?key|access[_-]?key|password|passwd|secret|token)(?:[_-][A-Za-z0-9]+)*)\b(\s*""?\s*[:=]\s*"")[^""]*("")", RegexOptions.Compiled),
-            new Regex(@"(?i)(?<![A-Za-z0-9])((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|session[_-]?id|private[_-]?key|secret[_-]?key|access[_-]?key|password|passwd|secret|token)(?:[_-][A-Za-z0-9]+)*)\b(\s*'?\s*[:=]\s*')[^']*(')", RegexOptions.Compiled),
+            // Prefix/suffix segments are length+count bounded: unbounded,
+            // a long hyphenated token with no keyword (a-a-a-...) retries
+            // the prefix group at every '-' boundary and backtracks it
+            // segment by segment -- quadratic, minutes at 51,200 chars,
+            // on the log/diagnostic path. A longer real prefix still
+            // redacts: the keyword itself starts a fresh match after '_'.
+            // Same bound class as TextDirection.UrlOrEmail.
+            new Regex(@"(?i)(?<![A-Za-z0-9])((?:[A-Za-z0-9]{1,32}[_-]){0,8}(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|session[_-]?id|private[_-]?key|secret[_-]?key|access[_-]?key|password|passwd|secret|token)(?:[_-][A-Za-z0-9]{1,32}){0,8})\b(\s*""?\s*[:=]\s*"")[^""]*("")", RegexOptions.Compiled),
+            new Regex(@"(?i)(?<![A-Za-z0-9])((?:[A-Za-z0-9]{1,32}[_-]){0,8}(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|session[_-]?id|private[_-]?key|secret[_-]?key|access[_-]?key|password|passwd|secret|token)(?:[_-][A-Za-z0-9]{1,32}){0,8})\b(\s*'?\s*[:=]\s*')[^']*(')", RegexOptions.Compiled),
             // Authorization: Bearer <redacted> / Bearer <redacted> (base64 chars incl. +/=)
             new Regex(@"(?i)(authorization\s*[:=]\s*)?(bearer\s+)[A-Za-z0-9\-_\.\+/=~]{8,}", RegexOptions.Compiled),
             // JWTs (three base64url segments) and well-known key shapes:
@@ -35,7 +42,7 @@ namespace OMNIX.Core.Logging
             new Regex(@"\bxox[baprs]-[A-Za-z0-9\-]{10,}\b", RegexOptions.Compiled),
             new Regex(@"\b(sk|gsk|xai|hf|nvapi|csk|AIza)[-_]?[A-Za-z0-9\-_]{10,}\b", RegexOptions.Compiled),
             // key=value / "api_key": "value" / password / secret / token assignments
-            new Regex(@"(?i)(?<![A-Za-z0-9])((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|session[_-]?id|private[_-]?key|secret[_-]?key|access[_-]?key|password|passwd|secret|token)(?:[_-][A-Za-z0-9]+)*)\b(\s*""?\s*[:=]\s*""?)[^\s"",}]{4,}", RegexOptions.Compiled),
+            new Regex(@"(?i)(?<![A-Za-z0-9])((?:[A-Za-z0-9]{1,32}[_-]){0,8}(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|session[_-]?id|private[_-]?key|secret[_-]?key|access[_-]?key|password|passwd|secret|token)(?:[_-][A-Za-z0-9]{1,32}){0,8})\b(\s*""?\s*[:=]\s*""?)[^\s"",}]{4,}", RegexOptions.Compiled),
             // x-api-key / x-goog-api-key headers
             new Regex(@"(?i)(x-(api|goog-api)-key\s*[:=]\s*)[^\s"",}]{4,}", RegexOptions.Compiled),
             // Cookie / Set-Cookie headers (session credentials)
@@ -45,7 +52,7 @@ namespace OMNIX.Core.Logging
             // Authorization with any scheme (ApiKey/Basic/Token ...), not only Bearer
             new Regex(@"(?i)(authorization\s*[:=]\s*)(?!<redacted>)[^\s"",}]+(\s+[^\s"",}]+)?", RegexOptions.Compiled),
             // URL userinfo: https://user:password@host -> https://<redacted>@host
-            new Regex(@"(https?://)[^\s""'/@]+@", RegexOptions.Compiled),
+            new Regex(@"(https?://)[^\s""'/@]{1,512}@", RegexOptions.Compiled),
             // bare "key": "value" / key=value assignments
             new Regex(@"(?i)(?<![A-Za-z0-9_])key(\s*""?\s*[:=]\s*""?)[^\s"",}]{8,}", RegexOptions.Compiled),
             // User profile paths on any drive, either slash direction:
@@ -54,13 +61,18 @@ namespace OMNIX.Core.Logging
             // UNC shares and POSIX home dirs carry account/server names.
             new Regex(@"\\\\[^\\/\s""]+\\[^\\/\s""]+", RegexOptions.Compiled),
             new Regex(@"(?i)(/(home|Users)/)[^/\s""]+", RegexOptions.Compiled),
-            // URL query strings (may carry keys): keep scheme+host+path only
-            new Regex(@"(https?://[^\s""'?]+)\?[^\s""']+", RegexOptions.Compiled),
+            // URL query strings (may carry keys): keep scheme+host+path only.
+            // Path part bounded (2048): unbounded, repeated https://a
+            // segments with no '?'/'#' rescan to end-of-text per attempt
+            // (quadratic); export redaction strips whole URLs regardless.
+            new Regex(@"(https?://[^\s""'?]{1,2048})\?[^\s""']+", RegexOptions.Compiled),
             // URL fragments carry OAuth-style tokens (#access_token=...):
             // same treatment as query strings in local logs.
-            new Regex(@"(https?://[^\s""'#]+)#[^\s""']+", RegexOptions.Compiled),
-            // Email addresses (provider errors often echo the account email)
-            new Regex(@"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b", RegexOptions.Compiled),
+            new Regex(@"(https?://[^\s""'#]{1,2048})#[^\s""']+", RegexOptions.Compiled),
+            // Email addresses (provider errors often echo the account email);
+            // RFC-bounded parts: unbounded, a dotted token with no '@'
+            // (a.a.a...) backtracks quadratically from every \b.
+            new Regex(@"\b[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,255}\.[A-Za-z]{2,63}\b", RegexOptions.Compiled),
             // Compound secret names the \b-anchored patterns above miss:
             // client_secret, clientSecret, authToken, privateKey, pwd=,
             // connection-string segments (User Id=..;Password=.. is
@@ -68,7 +80,9 @@ namespace OMNIX.Core.Logging
             new Regex(@"(?i)\b(client[_-]?secret|auth[_-]?token|private[_-]?key|session[_-]?key|signing[_-]?key|encryption[_-]?key|pwd)\b(\s*""?\s*[:=]\s*""?)[^\s"",;}]{4,}", RegexOptions.Compiled),
             new Regex(@"(?i)\b(clientSecret|authToken|privateKey|sessionKey|signingKey|encryptionKey|secretKey|accessKey|sessionId|csrfToken)(\s*""?\s*[:=]\s*""?)[^\s"",;}]{4,}", RegexOptions.Compiled),
             // PEM private-key blocks: header through footer, whole block.
-            new Regex(@"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----", RegexOptions.Compiled),
+            // Body bounded (8k >> RSA-4096 PEM ~3.2k): repeated BEGIN
+            // headers with no END otherwise rescan quadratically.
+            new Regex(@"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]{0,8192}?-----END [A-Z ]*PRIVATE KEY-----", RegexOptions.Compiled),
             // Dotted id.secret keys (Z.ai shape: 32 hex + "." + secret):
             // each half alone is under the opaque-token floor below.
             new Regex(@"\b[0-9a-fA-F]{32}\.[A-Za-z0-9\-_]{8,}\b", RegexOptions.Compiled),
@@ -140,7 +154,7 @@ namespace OMNIX.Core.Logging
             @"(?i)\bmailto:[^\s""'<>\)\]]+", RegexOptions.Compiled);
 
         private static readonly Regex EmailPattern = new Regex(
-            @"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b", RegexOptions.Compiled);
+            @"\b[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,255}\.[A-Za-z]{2,63}\b", RegexOptions.Compiled);
         // Any Windows drive path (not only C:\\Users\\…): document and
         // project folder names are private data in an exported report.
         private static readonly Regex DrivePathPattern = new Regex(

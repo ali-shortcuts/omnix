@@ -16,9 +16,45 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function Resolve-InstallDir([string]$Dir) {
+    # Same class as the maintenance scanner: a relative InstallDir fed
+    # to System.Uri for the expected manifest throws "Invalid URI", and
+    # a relative value also breaks the scheduled-task action comparison
+    # (the task stores the absolute path). Absolutize once, up front;
+    # empty and undefined-%VAR% values fail closed.
+    $trimmed = if ($null -eq $Dir) { '' } else { $Dir.Trim().Trim('"').Trim() }
+    if ([string]::IsNullOrWhiteSpace($trimmed)) {
+        throw 'InstallDir is empty; pass the OMNIX installation directory.'
+    }
+    $expanded = [Environment]::ExpandEnvironmentVariables($trimmed)
+    if ($expanded -match '(^|[\\/])%[^%\\/]+%') {
+        throw "InstallDir contains an undefined environment variable: $trimmed"
+    }
+    [IO.Path]::GetFullPath($expanded)
+}
+
+function Resolve-OutputPath([string]$Path) {
+    $trimmed = if ($null -eq $Path) { '' } else { $Path.Trim().Trim('"').Trim() }
+    if ([string]::IsNullOrWhiteSpace($trimmed)) {
+        throw 'OutputPath is empty; pass the acceptance report path.'
+    }
+    $expanded = [Environment]::ExpandEnvironmentVariables($trimmed)
+    if ($expanded -match '(^|[\\/])%[^%\\/]+%') {
+        throw "OutputPath contains an undefined environment variable: $trimmed"
+    }
+    [IO.Path]::GetFullPath($expanded)
+}
+
 $taskName = 'OMNIX Office Registration Maintenance'
+$script:resolveError = $null
+try {
+    $InstallDir = Resolve-InstallDir $InstallDir
+    $OutputPath = Resolve-OutputPath $OutputPath
+} catch { $script:resolveError = $_.Exception.Message }
 $maintenanceScript = Join-Path $InstallDir 'office-registration-maintenance.ps1'
-$maintenanceReport = Join-Path (Split-Path -Parent $OutputPath) 'office-registration-maintenance-real-run.json'
+$maintenanceReport = if ([string]::IsNullOrWhiteSpace($OutputPath)) { 'office-registration-maintenance-real-run.json' } else {
+    Join-Path (Split-Path -Parent $OutputPath) 'office-registration-maintenance-real-run.json'
+}
 
 function Assert-OfficeClosed {
     $running = @()
@@ -120,8 +156,14 @@ function Get-RegistrationRow([string]$officeHostName) {
         }
     }
     $p = Get-ItemProperty -LiteralPath $path -ErrorAction Stop
-    $manifest = [string]$p.Manifest
-    $manifestFile = Join-Path $InstallDir ("OMNIX.$officeHostName.vsto")
+    # StrictMode: a partially-written key missing a value must fail this
+    # row, not throw and abort the whole acceptance run.
+    $readValue = {
+        param([string]$Name)
+        if ($null -ne $p.PSObject.Properties[$Name]) { $p.$Name } else { $null }
+    }
+    $manifest = [string](& $readValue 'Manifest')
+    $manifestFile = [IO.Path]::GetFullPath((Join-Path $InstallDir ("OMNIX.$officeHostName.vsto")))
     $uri = New-Object System.Uri -ArgumentList $manifestFile
     $expected = ($uri.AbsoluteUri + '|vstolocal')
     $manifestOk = [string]::Equals($manifest,$expected,[StringComparison]::OrdinalIgnoreCase)
@@ -133,13 +175,14 @@ function Get-RegistrationRow([string]$officeHostName) {
                 [StringComparison]::OrdinalIgnoreCase)
         } catch { $manifestOk = $false }
     }
+    $loadBehavior = & $readValue 'LoadBehavior'
     return [pscustomobject]@{
-        Host=$officeHostName; Exists=$true; LoadBehavior=$p.LoadBehavior
+        Host=$officeHostName; Exists=$true; LoadBehavior=$loadBehavior
         ManifestOk=$manifestOk
         LegacyExists=$legacyExists; DuplicateNames=$duplicateNames
-        Pass=($p.LoadBehavior -eq 3 -and $manifestOk -and
-            [string]$p.FriendlyName -eq 'OMNIX' -and
-            [string]$p.Description -eq 'OMNIX AI Office' -and
+        Pass=($loadBehavior -eq 3 -and $manifestOk -and
+            [string](& $readValue 'FriendlyName') -eq 'OMNIX' -and
+            [string](& $readValue 'Description') -eq 'OMNIX AI Office' -and
             -not $legacyExists -and $duplicateNames.Count -eq 0)
     }
 }
@@ -172,6 +215,7 @@ $result = [ordered]@{
 }
 
 try {
+    if ($script:resolveError) { throw $script:resolveError }
     Assert-OfficeClosed
     if (-not (Test-Path -LiteralPath $maintenanceScript -PathType Leaf)) { throw "Installed maintenance scanner is missing: $maintenanceScript" }
     if (-not (Test-Path -LiteralPath (Join-Path $InstallDir 'OMNIX.Core.dll') -PathType Leaf)) { throw 'Installed OMNIX.Core.dll is missing.' }
@@ -199,9 +243,14 @@ try {
     }
 
     if (Test-Path -LiteralPath $maintenanceReport) { Remove-Item -LiteralPath $maintenanceReport -Force }
+    # Windows PowerShell 5.1 Start-Process joins -ArgumentList with
+    # spaces WITHOUT quoting, so an install folder containing a space
+    # (a profile name like "John Smith") would split into bogus
+    # arguments. Quote every path argument explicitly.
     $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList @(
-        '-NoProfile','-NonInteractive','-File',$maintenanceScript,
-        '-InstallDir',$InstallDir,'-OutputPath',$maintenanceReport,'-Quiet') -Wait -PassThru -WindowStyle Hidden
+        '-NoProfile','-NonInteractive','-File',('"' + $maintenanceScript + '"'),
+        '-InstallDir',('"' + $InstallDir + '"'),
+        '-OutputPath',('"' + $maintenanceReport + '"'),'-Quiet') -Wait -PassThru -WindowStyle Hidden
     if (-not (Test-Path -LiteralPath $maintenanceReport -PathType Leaf)) { throw "Maintenance scanner produced no report (exit=$($proc.ExitCode))." }
     $maintenance = Get-Content -LiteralPath $maintenanceReport -Raw | ConvertFrom-Json
     $result.MaintenanceRunPass = ($proc.ExitCode -eq 0 -and $maintenance.TestId -eq 'OFFICE-REGISTRATION-MAINTENANCE-002' -and [int]$maintenance.EvidenceSchema -ge 4 -and [bool]$maintenance.OverallPass)
@@ -235,9 +284,11 @@ $result.FailureCount = $failures.Count
 $result.Failures = $failures
 $result.OverallPass = ($failures.Count -eq 0)
 
-$dir = Split-Path -Parent $OutputPath
-if ($dir) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-$result | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $OutputPath -Encoding UTF8
+try {
+    $dir = Split-Path -Parent $OutputPath
+    if ($dir) { [void][IO.Directory]::CreateDirectory($dir) }
+    $result | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $OutputPath -Encoding UTF8
+} catch { }
 $result | ConvertTo-Json -Depth 10
 if (-not $result.OverallPass) { exit 1 }
 exit 0

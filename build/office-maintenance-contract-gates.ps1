@@ -53,6 +53,26 @@ Need $maint 'AuditOnly' 'a read-only diagnostic mode must remain available.'
 Need $maint 'never' 'maintenance safety boundary must stay explicit.'
 Need $maint 'Trust Center' 'maintenance must explicitly state that Trust Center is untouched.'
 Need $maint 'New-Object System.Uri -ArgumentList $path' 'manifest URI construction must remain Windows PowerShell 5.1 compatible.'
+Need $maint 'Resolve-InstallDir' 'a relative InstallDir (hosted-runner audit passes .\installer\payload) must be absolutized before System.Uri sees it, or every host fails with Invalid URI.'
+Need $maint '$InstallDir = Resolve-InstallDir $InstallDir' 'InstallDir resolution must run before any manifest URI is built.'
+Need $maint '[IO.Path]::GetFullPath((Join-Path $InstallDir' 'manifest path must be absolute when handed to System.Uri.'
+# Class audit (same defect, every sibling): no script that builds a
+# manifest System.Uri, persists a path, or hands a path to a child with
+# a different working directory may trust a relative/quoted/%VAR% input.
+Need $maint 'undefined environment variable' 'an undefined %VAR% InstallDir must fail closed, not become a literal folder under the current directory.'
+Need $maint 'Resolve-OutputPath' 'a relative/quoted/%VAR% OutputPath must be absolutized like InstallDir.'
+Need $maint '[IO.Path]::IsPathRooted' 'relative registry InstallRoot/App Paths values must not resolve against the scan current directory.'
+Need $maint '[IO.Directory]::CreateDirectory' 'report directory creation must be literal (New-Item -Path wildcard-expands [ ] profile folders).'
+Parse-Ps 'build/post-install-verify.ps1'
+Need 'build/post-install-verify.ps1' '[IO.Path]::GetFullPath((Join-Path $installDir' 'post-install manifest path must be absolute when handed to System.Uri (relative script invocation).'
+Need 'build/post-install-verify.ps1' '$PSScriptRoot' 'post-install install folder must not depend on a possibly-relative MyCommand.Path alone.'
+Parse-Ps 'build/install-vsto-trust.ps1'
+Need 'build/install-vsto-trust.ps1' '[IO.Path]::GetFullPath($InstallDir)' 'VSTO trust helper must absolutize InstallDir or a relative value resolves twice against its own WorkingDirectory.'
+Need $task 'Resolve-InstallDir' 'the maintenance task persists InstallDir in its action; a relative value is dead at logon.'
+Need $task '$InstallDir = Resolve-InstallDir $InstallDir' 'task InstallDir resolution must run before the action is built.'
+Need $installer 'ManifestUriPrefix' 'a UNC install folder must produce file://server/share, not file://///server (maintenance rewrite would strand uninstall recognition).'
+Need $installer 'ManifestFilePath' 'manifest path construction must strip a trailing install-folder backslash (root/UNC-share installs).'
+Need $installer 'IsRootedWinPath' 'installer host evidence must not trust relative registry App Paths/InstallRoot values.'
 
 # No Office security/recovery manipulation or arbitrary persistence.
 ForbidRegex $maint '(?i)New-ItemProperty[^\r\n]*(DisabledItems|CrashingAddinList|DoNotDisableAddinList)' 'maintenance may not modify shared Office recovery state.'
@@ -125,6 +145,9 @@ Need $task 'read-back verification failed' 'maintenance task registration must b
 $real = 'tools/office-maintenance-real-acceptance.ps1'
 Parse-Ps $real
 Need $real 'Get-Sha256Hex' 'real acceptance needs framework-compatible hashing.'
+Need $real 'Resolve-InstallDir' 'real acceptance must absolutize InstallDir before System.Uri and the task-action comparison.'
+Need $real '[IO.Path]::GetFullPath((Join-Path $InstallDir' 'real acceptance manifest path must be absolute when handed to System.Uri.'
+Need $real 'PSObject.Properties[$Name]' 'a partially-written registration key must fail its row under StrictMode, not abort acceptance.'
 ForbidRegex $real '\[Convert\]::ToHexString|SHA256\]::HashData' '.NET Core-only hashing APIs must not enter Windows PowerShell 5.1 acceptance.'
 
 if ($failures.Count -gt 0) {

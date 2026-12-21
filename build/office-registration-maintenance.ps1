@@ -139,7 +139,13 @@ function Get-InstallRootExeCandidates([string]$Version, $OfficeHost) {
         if (-not [string]::IsNullOrWhiteSpace($hkcuRoot)) { $roots += $hkcuRoot }
         foreach ($root in $roots) {
             if ([string]::IsNullOrWhiteSpace($root)) { continue }
-            $candidates += (Join-Path ([Environment]::ExpandEnvironmentVariables($root)) $OfficeHost.Exe)
+            $expanded = [Environment]::ExpandEnvironmentVariables($root.Trim().Trim('"'))
+            # A relative registry path would resolve against whatever
+            # directory this scan happens to run from (repo root in CI,
+            # System32 at logon): nondeterministic host evidence. Only a
+            # rooted path counts, exactly as a rooted manifest URI does.
+            if (-not [IO.Path]::IsPathRooted($expanded)) { continue }
+            $candidates += (Join-Path $expanded $OfficeHost.Exe)
         }
     }
     $candidates
@@ -150,7 +156,8 @@ function Get-AppPathCandidates($OfficeHost) {
     $candidates += @(Get-HklmStrings "SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$($OfficeHost.Exe)" '')
     $hkcuPath = Get-HkcuString "Software\Microsoft\Windows\CurrentVersion\App Paths\$($OfficeHost.Exe)" ''
     if (-not [string]::IsNullOrWhiteSpace($hkcuPath)) { $candidates += $hkcuPath }
-    @($candidates | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) } | Select-Object -Unique)
+    @($candidates | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_.Trim().Trim('"')) } |
+        Where-Object { [IO.Path]::IsPathRooted($_) } | Select-Object -Unique)
 }
 
 function Get-ClickToRunMajor {
@@ -190,8 +197,60 @@ function Test-OfficeHostInstalled($OfficeHost) {
     $false
 }
 
+function Resolve-InstallDir([string]$Dir) {
+    # Callers may pass a RELATIVE InstallDir (the hosted-runner audit in
+    # build.yml passes .\installer\payload). System.Uri refuses a relative
+    # path ("Invalid URI: The format of the URI could not be determined"),
+    # which failed the audit for every host even with no Office installed
+    # and no registration to repair. Absolutize once, up front: expand any
+    # %VAR% form and resolve '.'/'..' against the current directory.
+    # GetFullPath does not require the folder to exist, so -Remove and the
+    # stale-registration check still derive the exact manifest URI the
+    # installer wrote after the payload folder is gone. An empty InstallDir
+    # is a caller error and fails closed with a clear message instead of a
+    # cryptic URI exception per host.
+    $trimmed = if ($null -eq $Dir) { '' } else { $Dir.Trim() }
+    while ($trimmed.Length -ge 2 -and
+           (($trimmed[0] -eq '"' -and $trimmed[$trimmed.Length - 1] -eq '"') -or
+            ($trimmed[0] -eq "'" -and $trimmed[$trimmed.Length - 1] -eq "'"))) {
+        $trimmed = $trimmed.Substring(1, $trimmed.Length - 2).Trim()
+    }
+    if ([string]::IsNullOrWhiteSpace($trimmed)) {
+        throw 'InstallDir is empty; pass the OMNIX installation directory.'
+    }
+    $expanded = [Environment]::ExpandEnvironmentVariables($trimmed)
+    if ($expanded -match '(^|[\\/])%[^%\\/]+%') {
+        # ExpandEnvironmentVariables leaves an undefined %VAR% literal;
+        # GetFullPath would silently turn it into a folder of that name
+        # under the current directory, and -Remove would then derive a
+        # manifest URI for an installation that does not exist and pass
+        # having removed nothing. Fail closed instead.
+        throw "InstallDir contains an undefined environment variable: $trimmed"
+    }
+    [IO.Path]::GetFullPath($expanded)
+}
+
+function Resolve-OutputPath([string]$Path) {
+    # Same input class as InstallDir: the hosted-runner audit passes a
+    # relative OutputPath, a manual caller may pass a quoted or %VAR%
+    # form. Absolutize so the report lands where the caller named it,
+    # not wherever this process's current directory happens to be.
+    $trimmed = if ($null -eq $Path) { '' } else { $Path.Trim().Trim('"').Trim() }
+    if ([string]::IsNullOrWhiteSpace($trimmed)) {
+        throw 'OutputPath is empty; pass the maintenance report path.'
+    }
+    $expanded = [Environment]::ExpandEnvironmentVariables($trimmed)
+    if ($expanded -match '(^|[\\/])%[^%\\/]+%') {
+        throw "OutputPath contains an undefined environment variable: $trimmed"
+    }
+    [IO.Path]::GetFullPath($expanded)
+}
+
 function Get-ManifestUriValue([string]$HostName) {
-    $path = Join-Path $InstallDir ("OMNIX.$HostName.vsto")
+    # GetFullPath again here (a no-op on the already-resolved InstallDir)
+    # so this function can never hand System.Uri a relative path, whatever
+    # a future caller or refactor does to $InstallDir.
+    $path = [IO.Path]::GetFullPath((Join-Path $InstallDir ("OMNIX.$HostName.vsto")))
     $uri = New-Object System.Uri -ArgumentList $path
     ($uri.AbsoluteUri + '|vstolocal')
 }
@@ -384,6 +443,7 @@ $failures = @()
 $rows = @()
 
 try {
+    $InstallDir = Resolve-InstallDir $InstallDir
     if (-not $Remove -and -not (Test-Path -LiteralPath (Join-Path $InstallDir 'OMNIX.Core.dll') -PathType Leaf)) {
         throw 'OMNIX.Core.dll is missing from the configured installation directory.'
     }
@@ -492,9 +552,12 @@ $report.Failures = $failures
 $report.OverallPass = ($failures.Count -eq 0)
 
 try {
-    $dir = Split-Path -Parent $OutputPath
-    if ($dir) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $OutputPath -Encoding UTF8
+    $resolvedOutput = Resolve-OutputPath $OutputPath
+    $dir = Split-Path -Parent $resolvedOutput
+    # CreateDirectory, not New-Item -Path: -Path wildcard-expands, so a
+    # profile folder containing [ ] would create the wrong directory.
+    if ($dir) { [void][IO.Directory]::CreateDirectory($dir) }
+    $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $resolvedOutput -Encoding UTF8
 } catch { }
 
 if (-not $Quiet) { $report | ConvertTo-Json -Depth 8 }
