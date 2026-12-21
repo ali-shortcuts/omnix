@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout exact source commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
@@ -33,14 +33,14 @@ jobs:
           Write-Host "OMNIX runtime-hardening source commit: $source"
 
       - name: Setup MSBuild
-        uses: microsoft/setup-msbuild@v2
+        uses: microsoft/setup-msbuild@v3
 
       - name: Ensure VSTO/Office PIA SDK is present
         shell: pwsh
         run: ./build/ensure-vsto-sdk.ps1
 
       - name: Setup NuGet
-        uses: NuGet/setup-nuget@v2
+        uses: NuGet/setup-nuget@v4
 
       - name: Restore packages
         shell: pwsh
@@ -160,7 +160,7 @@ jobs:
           Write-Host "OMNIX adaptive provider + request budget + Office tool isolation + diagnostic redaction + image normalization + runtime journal acceptance: PASS"
 
       - name: Upload sanitized runtime evidence
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: omnix-runtime-hardening-evidence
           path: |
