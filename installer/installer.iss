@@ -30,27 +30,29 @@
 ;   Offline (/DOfflineBundle) OMNIX-Setup-<ver>-Offline.exe
 ;           Bundles payload\vstor_redist.exe; needs no network at install.
 ; CI pins the expected SHA-256 of the Microsoft download with
-; /DVstoSha256='<hex>' (computed from its signature-verified copy). The
-; quotes are required: an ISCC /D value is an ISPP expression, so a bare
-; 64-hex hash (like a bare 0.1 / 0.1-smoke version) is not a string
-; literal and ISPP aborts parsing it (PR209 Lite compile). When the
-; define is empty, the downloaded file is still Authenticode-checked for a
-; valid Microsoft signer before it is launched.
+; /DVstoSha256=<hex> (computed from its signature-verified copy), and
+; passes the version the same bare way (/DMyAppVersion=0.1-smoke).
+; An ISCC /D<name>=<value> value is stored as a RAW string, not parsed
+; as an ISPP expression (ISPP ParseDefinition: MakeStr(Value, V)), so
+; it must NOT be quoted: /DMyAppVersion='0.1-smoke' makes the quote
+; characters part of the value, and every {#...} emission then carries
+; them literally -- in [Code] the appVersion line expanded to
+; '... "v'0.1-smoke",' and Pascal Script aborted ("comma expected",
+; PR209 windows-smoke lines 175, then 187 after a Copy()-based
+; normalization that could not help because the quotes are content,
+; not syntax). When the hash define is empty, the downloaded file is
+; still Authenticode-checked for a valid Microsoft signer before it
+; is launched.
 #ifndef VstoSha256
   #define VstoSha256 ""
 #endif
-; Single quotes are the only quoting that reaches ISCC verbatim through
-; PowerShell/cmd, but ISPP emits a single-quoted string WITH its quotes
-; (a Pascal string literal), while a double-quoted or function-result
-; string is emitted bare. Emitting the raw command-line defines therefore
-; broke every use site: in [Setup] the version/filename gained quotes,
-; and in [Code] the appVersion line expanded to '... "v'0.1-smoke",'
-; (PR209 windows-smoke: line 175 col 29, "comma expected"). Normalize
-; both values once, here, to bare text; every use site below emits the
-; *Text form, whether the define arrived single-quoted from CI or fell
-; back to the double-quoted defaults above.
-#define MyAppVersionText "" + Copy(MyAppVersion, 1, Len(MyAppVersion))
-#define VstoSha256Text "" + Copy(VstoSha256, 1, Len(VstoSha256))
+; Normalize both command-line values once, here, by stripping any
+; quote characters a caller may have wrapped them in; the in-script
+; double-quoted defaults above are already bare text. Every use site
+; below emits only the *Text form, so [Setup] version/filename and
+; [Code] Pascal strings stay quote-free either way.
+#define MyAppVersionText StringChange(StringChange(MyAppVersion, "'", ""), '"', '')
+#define VstoSha256Text StringChange(StringChange(VstoSha256, "'", ""), '"', '')
 #ifdef OfflineBundle
   #define VariantSuffix "-Offline"
 #else

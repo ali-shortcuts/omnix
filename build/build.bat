@@ -74,7 +74,7 @@ if not exist %ISCC% (
     echo Install it from https://jrsoftware.org/isdl.php and re-run to get the single exe.
     exit /b 1
 )
-%ISCC% /DMyAppVersion='0.1' installer\installer.iss
+%ISCC% /DMyAppVersion=0.1 installer\installer.iss
 if errorlevel 1 exit /b 1
 if not exist "installer\Output\OMNIX-Setup-0.1-Lite.exe" (
     echo ERROR: ISCC reported success but installer\Output\OMNIX-Setup-0.1-Lite.exe is missing.

@@ -89,6 +89,34 @@ public static class LocalizationUiTests
             "focus2-ui: no strong letter falls back to UI language");
         check(TextDirection.IsRtl("https://example.com/some/long/path سلام دنیا", false),
             "focus2-ui: URL does not outvote fa prose");
+        check(TextDirection.IsRtl("(https://example.com/some/long/path) سلام دنیا", false),
+            "compactchat: parenthesized URL does not outvote fa prose");
+        check(TextDirection.IsRtl("ali@example.com سلام دنیا", false),
+            "compactchat: e-mail does not outvote fa prose");
+        // Regression (PR209 CompactChatRegression timeout): IsRtl runs per
+        // streaming chunk on the full growing text. The old UrlOrEmail
+        // pattern backtracked quadratically on a long unbroken token, so
+        // 100 chunks of 512 'x' froze the UI thread for minutes. The
+        // linear pattern must answer the same direction in milliseconds.
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            string streamed = "Second message streamed";
+            bool rtl = true;
+            for (int n = 0; n < 100; n++)
+            {
+                streamed += new string('x', 512);
+                rtl = TextDirection.IsRtl(streamed, true);
+            }
+            watch.Stop();
+            check(!rtl && watch.ElapsedMilliseconds < 5000,
+                "compactchat: streaming direction over 51,200-char token is linear ("
+                + watch.ElapsedMilliseconds + "ms)");
+            check(!TextDirection.IsRtl(
+                    new string('x', 20000) + "@" + new string('y', 20000), true),
+                "compactchat: long token with @ and no dot stays LTR prose");
+            check(!TextDirection.IsRtl(new string('@', 20000) + " hello", true),
+                "compactchat: many-@ token does not backtrack");
+        }
 
         // --- BidiText: money / negative numbers stay in the isolate ---
         check(BidiText.IsolateLtr("قیمت $100 است").Contains("\u2066$100\u2069"),

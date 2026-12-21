@@ -21,8 +21,22 @@ namespace OMNIX.Core.Localization
             "```.*?```", RegexOptions.Compiled | RegexOptions.Singleline);
         private static readonly Regex InlineCode = new Regex(
             "`[^`]*`", RegexOptions.Compiled);
+        // Linear-time URL/e-mail removal. The previous pattern
+        // "(https?://|www\.)\S+|\S+@\S+\.\S+" backtracks quadratically on
+        // a long unbroken token with no '@' (base64, minified code, a
+        // streamed answer still arriving): the engine retries at every
+        // offset and \S+ rescans to the token end each time. IsRtl runs
+        // per streaming chunk on the full growing text, so a 51,200-char
+        // token cost ~44 billion regex steps and froze the pane (and the
+        // WPF startup regression) for minutes. Attempts now start only
+        // at a token boundary (start, whitespace, or an opening
+        // delimiter, so "(https://...)" still counts), the e-mail local
+        // part cannot cross '@' and both e-mail parts are length-bounded
+        // (RFC local-part/domain maxima), so every attempt is bounded
+        // and the whole scan is O(n).
         private static readonly Regex UrlOrEmail = new Regex(
-            @"(https?://|www\.)\S+|\S+@\S+\.\S+", RegexOptions.Compiled);
+            @"(?<![^\s(\[<""'])(?:(?:https?://|www\.)\S+|[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]\S*)",
+            RegexOptions.Compiled);
 
         /// <summary>True for a strong RTL letter (Persian/Arabic script,
         /// excluding digits, punctuation and combining marks).</summary>
@@ -81,8 +95,17 @@ namespace OMNIX.Core.Localization
         public static bool IsRtl(string text, bool fallbackRtl)
         {
             if (string.IsNullOrEmpty(text)) return fallbackRtl;
-            string prose = UrlOrEmail.Replace(
-                InlineCode.Replace(FencedCode.Replace(text, " "), " "), " ");
+            // Exact fast paths: the code patterns cannot match without a
+            // backtick, and UrlOrEmail cannot match without '@', "http"
+            // or "www." — skipping the regex scans keeps the per-chunk
+            // streaming call linear with a tiny constant on plain prose.
+            string prose = text;
+            if (prose.IndexOf('`') >= 0)
+                prose = InlineCode.Replace(FencedCode.Replace(prose, " "), " ");
+            if (prose.IndexOf('@') >= 0
+                || prose.IndexOf("http", StringComparison.Ordinal) >= 0
+                || prose.IndexOf("www.", StringComparison.Ordinal) >= 0)
+                prose = UrlOrEmail.Replace(prose, " ");
             int rtl = 0, ltr = 0;
             int limit = Math.Min(prose.Length, 2000);
             for (int i = 0; i < limit; i++)

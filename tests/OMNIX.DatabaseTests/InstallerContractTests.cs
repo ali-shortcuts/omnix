@@ -174,44 +174,49 @@ internal static class InstallerContractTests
               installer.Contains("DownloadTemporaryFile") &&
               installer.Contains("VerifyMicrosoftSignature"),
             "installer: Lite VSTO download keeps size sanity + hash pin + Authenticode check");
-        // PR209 Lite compile aborted in ISPP at the VstoDownloadUrl define:
-        // an ISCC /D<name>=<value> emulates #define public <name> <value>,
-        // so <value> is an ISPP expression and a bare 64-hex hash (or bare
-        // 0.1 / 0.1-smoke version) is not a string literal. String defines
-        // must be single-quoted (single quotes reach ISCC verbatim through
-        // PowerShell/cmd; embedded double quotes would be escaped). The
-        // void OfflineBundle define stays bare, as before. But ISPP emits
-        // a single-quoted string WITH its quotes (a Pascal literal), so
-        // emitting the raw defines broke [Code] next: the appVersion line
-        // expanded to '... "v'0.1-smoke",' (windows-smoke line 175 col 29,
-        // "comma expected") and [Setup] gained quoted version/filename.
-        // installer.iss therefore normalizes both defines to bare *Text
-        // forms once, and every use site emits only those.
-        check(buildWorkflow.Contains("\"/DMyAppVersion='$ver'\"") &&
-              buildWorkflow.Contains("\"/DVstoSha256='$vstoSha256'\""),
-            "ci: build.yml passes quoted ISPP string defines (version + VSTO hash pin)");
-        check(smoke.Contains("\"/DMyAppVersion='$ver'\"") &&
-              smoke.Contains("\"/DVstoSha256='$vstoSha256'\""),
-            "ci: windows-smoke.yml passes quoted ISPP string defines (version + VSTO hash pin)");
-        check(!buildWorkflow.Contains("\"/DMyAppVersion=$ver\"") &&
-              !buildWorkflow.Contains("\"/DVstoSha256=$vstoSha256\"") &&
-              !smoke.Contains("\"/DMyAppVersion=$ver\"") &&
-              !smoke.Contains("\"/DVstoSha256=$vstoSha256\""),
-            "ci: no bare (unquoted) ISPP string define remains in either workflow");
+        // PR209 windows-smoke "comma expected" (installer.iss line 175,
+        // then line 187 after the first fix attempt): an ISCC
+        // /D<name>=<value> value is stored as a RAW string, not parsed
+        // as an ISPP expression (ISPP ParseDefinition: MakeStr(Value,
+        // V)). Quoting it (/DMyAppVersion='0.1-smoke') therefore makes
+        // the quote characters part of the value, and every {#...}
+        // emission carries them literally: the [Code] appVersion line
+        // expanded to '... "v'0.1-smoke",' and Pascal Script aborted at
+        // the '0' (col 29). A "" + Copy(..., 1, Len(...)) normalization
+        // cannot help -- the quotes are content, not syntax. Contract:
+        // callers pass both defines BARE, and installer.iss strips any
+        // stray quote characters into *Text forms (StringChange) so a
+        // quoted caller still cannot break [Setup] or [Code]. The void
+        // OfflineBundle define stays bare, as before.
+        check(buildWorkflow.Contains("\"/DMyAppVersion=$ver\"") &&
+              buildWorkflow.Contains("\"/DVstoSha256=$vstoSha256\""),
+            "ci: build.yml passes bare raw-string ISPP defines (version + VSTO hash pin)");
+        check(smoke.Contains("\"/DMyAppVersion=$ver\"") &&
+              smoke.Contains("\"/DVstoSha256=$vstoSha256\""),
+            "ci: windows-smoke.yml passes bare raw-string ISPP defines (version + VSTO hash pin)");
         string buildBat = Read(root, "build/build.bat");
-        check(buildBat.Contains("/DMyAppVersion='0.1'") &&
-              !buildBat.Contains("/DMyAppVersion=0.1"),
-            "build.bat: local ISCC version define is a quoted ISPP string");
-        check(installer.Contains("/DVstoSha256='<hex>'") &&
+        check(buildBat.Contains("/DMyAppVersion=0.1 installer"),
+            "build.bat: local ISCC version define is bare (raw string, unquoted)");
+        check(!buildWorkflow.Contains("/DMyAppVersion='") &&
+              !buildWorkflow.Contains("/DVstoSha256='") &&
+              !smoke.Contains("/DMyAppVersion='") &&
+              !smoke.Contains("/DVstoSha256='") &&
+              !buildBat.Contains("/DMyAppVersion='"),
+            "ci: no quoted ISPP define remains (quotes would become literal value content, line 187 regression)");
+        check(installer.Contains("/DVstoSha256=<hex>") &&
+              installer.Contains("stored as a RAW string") &&
               installer.Contains("#define VstoSha256 \"\"") &&
               installer.Contains("'{#VstoSha256Text}'"),
-            "installer: hash-pin contract documented quoted, empty fallback + quoted use kept");
-        check(installer.Contains("#define MyAppVersionText \"\" + Copy(MyAppVersion, 1, Len(MyAppVersion))") &&
-              installer.Contains("#define VstoSha256Text \"\" + Copy(VstoSha256, 1, Len(VstoSha256))"),
-            "installer: single-quoted defines normalized to bare *Text forms once");
+            "installer: hash-pin contract documented bare raw string, empty fallback + use kept");
+        check(installer.Contains("#define MyAppVersionText StringChange(StringChange(MyAppVersion, \"'\", \"\"), '\"', '')") &&
+              installer.Contains("#define VstoSha256Text StringChange(StringChange(VstoSha256, \"'\", \"\"), '\"', '')"),
+            "installer: defines normalized to bare *Text forms by stripping stray quotes once");
+        check(!installer.Contains("Copy(MyAppVersion, 1, Len(MyAppVersion))") &&
+              !installer.Contains("Copy(VstoSha256, 1, Len(VstoSha256))"),
+            "installer: ineffective Copy() normalization gone (quotes are content, Copy preserves them)");
         check(!installer.Contains("{#MyAppVersion}") &&
               !installer.Contains("{#VstoSha256}"),
-            "installer: no use site emits a raw single-quoted define (line 175 comma-expected regression)");
+            "installer: no use site emits a raw command-line define (line 187 comma-expected regression)");
         check(installer.Contains("AppVersion={#MyAppVersionText}") &&
               installer.Contains("OutputBaseFilename=OMNIX-Setup-{#MyAppVersionText}{#VariantSuffix}"),
             "installer: [Setup] version + output filename emit bare version text, no quotes");

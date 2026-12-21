@@ -231,6 +231,11 @@ class WorkspaceStartupRegression {
     }
     static void CompactChatRegression(WorkspaceView view) {
         foreach(ThemeMode mode in new[]{ThemeMode.Dark,ThemeMode.Light}) {
+            // Sub-step markers: this regression once timed out anonymously
+            // inside the 90s phase budget (per-chunk direction detection
+            // backtracked quadratically on the 51,200-char token below);
+            // name the stage so any future stall is identified in the log.
+            Console.WriteLine("PHASE CompactChatRegression "+mode+" start"); Console.Out.Flush();
             SettingsManager.Instance.Settings.Theme=mode;ThemeManager.Instance.ApplyTo(view);view.ShowChatTab();
             var chat=view.Chat;chat.ReloadMessages(new ChatTurn[0]);
             var first=chat.AppendTurn(new ChatTurn {Role=ChatRole.User,Text="First message",TimestampUtc=DateTime.UtcNow});
@@ -254,6 +259,7 @@ class WorkspaceStartupRegression {
             Check(selectedPrefix.Length>0,"Streaming selection fixture has no text");
             string chunk=new string('x',512);
             for(int n=0;n<100;n++) second.AppendStreamingText(chunk);
+            Console.WriteLine("PHASE CompactChatRegression "+mode+" streaming-done"); Console.Out.Flush();
             Check(Object.ReferenceEquals(streamingParagraph,streamingSection.Blocks.FirstBlock),"Streaming rebuilt the existing paragraph on every batch");
             Check(conversation.Selection.Text==selectedPrefix,"Streaming discarded a selection in previously rendered text");
             text=new System.Windows.Documents.TextRange(conversation.Document.ContentStart,conversation.Document.ContentEnd).Text;
