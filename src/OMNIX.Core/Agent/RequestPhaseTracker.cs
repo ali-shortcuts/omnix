@@ -13,7 +13,19 @@ namespace OMNIX.Core.Agent
             "context_read","skill_load","provider_resolved","provider_request_sent",
             "first_token","streaming","tool_call_received","plan_compile",
             "confirmation_wait","stage_execution","stage_verify","timeout",
-            "retry","failover","complete","failed","cancelled" };
+            "retry","failover","complete","failed","cancelled","incomplete" };
+        // Request-terminal phases: nothing is being waited on any more,
+        // so heartbeat/still-waiting must stop and waitingFor is none.
+        // A later non-terminal transition (repair/failover round) may
+        // legitimately follow a per-tool failed/timeout/incomplete.
+        public static bool IsTerminalPhase(string phase)
+        {
+            switch (NormalizePhase(phase)) {
+                case "complete": case "failed": case "cancelled":
+                case "timeout": case "incomplete": return true;
+                default: return false;
+            }
+        }
         private readonly Func<long> _nowMs;
         private long _phaseStartedMs;
         private long _lastHeartbeatMs;
@@ -44,6 +56,7 @@ namespace OMNIX.Core.Agent
         }
         public bool HeartbeatDue(long intervalMs = 10000)
         {
+            if (IsTerminalPhase(Phase)) return false;
             long now = _nowMs();
             if (now - _lastHeartbeatMs < Math.Max(1000, intervalMs)) return false;
             _lastHeartbeatMs = now; return true;
@@ -66,13 +79,14 @@ namespace OMNIX.Core.Agent
                 case "preparing": case "processing": return "context_read";
                 case "waiting": return "provider_request_sent";
                 case "preview": return "confirmation_wait";
-                case "apply": return "stage_execution";
-                case "verify": return "stage_verify";
+                case "apply": case "repair": return "stage_execution";
+                case "verify": case "verified": return "stage_verify";
                 default: return "context_read";
             }
         }
         public static string WaitingFor(string phase)
         {
+            if (IsTerminalPhase(phase)) return "none";
             switch (NormalizePhase(phase)) {
                 case "provider_request_sent": return "provider_first_token";
                 case "first_token": case "streaming": return "provider_stream";

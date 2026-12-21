@@ -74,6 +74,10 @@ namespace OMNIX.Core.Ui
         private System.Diagnostics.Stopwatch _elapsedWatch;
         private string _executionOperation = "";
         private string _executionProviderLabel = "";
+        // Bumped on every busy transition: progress/provider updates
+        // queued on the dispatcher by a finished request must never
+        // resurrect its waiting row inside the next request.
+        private int _executionGeneration;
         private int _speedDelayMs = ExecutionSpeed.NormalMs;
         private System.Threading.Tasks.TaskCompletionSource<bool> _inlineConfirmTcs;
         private Tools.WritePreview _inlineConfirmPreview;
@@ -1195,6 +1199,7 @@ namespace OMNIX.Core.Ui
             ExecutionStillWaiting.Visibility = Visibility.Collapsed;
             if (busy && !wasBusy)
             {
+                _executionGeneration++;
                 _lastOperationPhase = "preparing";
                 _executionOperation = "";
                 _executionProviderLabel = "";
@@ -1207,10 +1212,13 @@ namespace OMNIX.Core.Ui
             }
             else if (!busy)
             {
-                StopElapsedTimer();
+                // Request end (complete/failed/cancelled/timeout/
+                // incomplete/setup failure): no waiting text, provider
+                // label, elapsed clock or still-waiting guidance may
+                // survive, even hidden inside the collapsed row.
+                _executionGeneration++;
+                ClearExecutionStatus();
                 CompleteInlineConfirm(false);
-                ComposerStatusRow.Visibility = Visibility.Collapsed;
-                ExecutionDetails.Visibility = Visibility.Collapsed;
                 InlineConfirmBorder.Visibility = Visibility.Collapsed;
             }
             foreach (var name in new[]
@@ -1241,6 +1249,34 @@ namespace OMNIX.Core.Ui
             if (_pinned) QueueScrollToBottom();
         }
 
+        internal static bool IsTerminalExecutionPhase(string phase)
+        {
+            return phase == "complete" || phase == "failed" ||
+                   phase == "cancelled" || phase == "timeout" ||
+                   phase == "incomplete";
+        }
+
+        /// <summary>Terminal clear: waiting/provider/elapsed/heartbeat
+        /// state is erased, not merely collapsed. Operation history is
+        /// kept for the finished request and cleared by the next
+        /// SetBusy(true).</summary>
+        private void ClearExecutionStatus()
+        {
+            StopElapsedTimer();
+            _lastOperationPhase = "";
+            _executionOperation = "";
+            _executionProviderLabel = "";
+            ExecutionText.Text = "";
+            ExecutionText.ToolTip = null;
+            ExecutionElapsed.Text = "";
+            ExecutionStillWaiting.Text = "";
+            ExecutionStillWaiting.Visibility = Visibility.Collapsed;
+            ExecutionLesson.Text = "";
+            ExecutionLesson.Visibility = Visibility.Collapsed;
+            ComposerStatusRow.Visibility = Visibility.Collapsed;
+            ExecutionDetails.Visibility = Visibility.Collapsed;
+        }
+
         private void StartElapsedTimer()
         {
             StopElapsedTimer();
@@ -1260,6 +1296,15 @@ namespace OMNIX.Core.Ui
 
         private void RenderElapsed()
         {
+            if (!_busy)
+            {
+                // A timer tick queued before request end must not
+                // resurrect elapsed/still-waiting after the clear.
+                ExecutionElapsed.Text = "";
+                ExecutionStillWaiting.Text = "";
+                ExecutionStillWaiting.Visibility = Visibility.Collapsed;
+                return;
+            }
             TimeSpan elapsed = _elapsedWatch != null
                 ? _elapsedWatch.Elapsed : TimeSpan.Zero;
             ExecutionElapsed.Text = Localization.BidiText.LocalizeDigits(
@@ -1285,17 +1330,23 @@ namespace OMNIX.Core.Ui
         /// row names the provider actually being waited on.</summary>
         public void SetExecutionProvider(string providerName, string model)
         {
+            SetExecutionProvider(providerName, model, _executionGeneration);
+        }
+
+        private void SetExecutionProvider(string providerName, string model,
+            int generation)
+        {
             if (!Dispatcher.CheckAccess())
             {
                 if (!Dispatcher.HasShutdownStarted)
                 {
                     try { Dispatcher.BeginInvoke(new Action(
-                        () => SetExecutionProvider(providerName, model))); }
+                        () => SetExecutionProvider(providerName, model, generation))); }
                     catch (InvalidOperationException) { }
                 }
                 return;
             }
-            if (!_busy) return;
+            if (!_busy || generation != _executionGeneration) return;
             string label = (providerName ?? "").Trim();
             string m = (model ?? "").Trim();
             if (m.Length > 48) m = m.Substring(0, 48) + "…";
@@ -1307,6 +1358,12 @@ namespace OMNIX.Core.Ui
 
         private void RenderExecutionStatus()
         {
+            if (!_busy)
+            {
+                ExecutionText.Text = "";
+                ExecutionText.ToolTip = null;
+                return;
+            }
             string labelKey;
             switch (_lastOperationPhase)
             {
@@ -1351,18 +1408,36 @@ namespace OMNIX.Core.Ui
 
         public void ShowOperation(string operation, string phase)
         {
+            ShowOperation(operation, phase, _executionGeneration);
+        }
+
+        private void ShowOperation(string operation, string phase,
+            int generation)
+        {
             if (!Dispatcher.CheckAccess())
             {
                 if (!Dispatcher.HasShutdownStarted)
                 {
-                    try { Dispatcher.BeginInvoke(new Action(() => ShowOperation(operation, phase))); }
+                    try { Dispatcher.BeginInvoke(new Action(
+                        () => ShowOperation(operation, phase, generation))); }
                     catch (InvalidOperationException) { }
                 }
                 return;
             }
-            if (!_busy) return;
+            if (!_busy || generation != _executionGeneration) return;
             _lastOperationPhase = phase;
             _executionOperation = operation ?? "";
+            bool terminal = IsTerminalExecutionPhase(phase);
+            if (terminal)
+            {
+                // Nothing is being waited on: the provider label and
+                // still-waiting guidance end with the terminal phase,
+                // not only when the whole request unwinds.
+                _executionProviderLabel = "";
+                ExecutionStillWaiting.Text = "";
+                ExecutionStillWaiting.Visibility = Visibility.Collapsed;
+            }
+            else if (_elapsedTimer == null) StartElapsedTimer();
             ComposerStatusRow.Visibility = Visibility.Visible;
             RenderExecutionStatus();
             string lesson = TeachingLesson(phase, UiLanguage);
@@ -1380,6 +1455,15 @@ namespace OMNIX.Core.Ui
             while (_operationHistory.Count > 400) _operationHistory.Dequeue();
             ExecutionHistory.Text = string.Join(Environment.NewLine, _operationHistory);
             ExecutionHistory.ScrollToEnd();
+            if (terminal)
+            {
+                // Elapsed heartbeat ends at the terminal phase; a
+                // following repair/failover phase restarts it above.
+                StopElapsedTimer();
+                ExecutionElapsed.Text = "";
+                ExecutionStillWaiting.Text = "";
+                ExecutionStillWaiting.Visibility = Visibility.Collapsed;
+            }
         }
 
         // ------------------------------------------------ inline confirmation
@@ -1392,9 +1476,11 @@ namespace OMNIX.Core.Ui
             Tools.WritePreview preview, System.Threading.CancellationToken ct)
         {
             var tcs = new System.Threading.Tasks.TaskCompletionSource<bool>();
+            int generation = _executionGeneration;
             Action show = () =>
             {
-                if (!_busy || preview == null) { tcs.TrySetResult(false); return; }
+                if (!_busy || generation != _executionGeneration ||
+                    preview == null) { tcs.TrySetResult(false); return; }
                 CompleteInlineConfirm(false);
                 _inlineConfirmPreview = preview;
                 _inlineConfirmTcs = tcs;

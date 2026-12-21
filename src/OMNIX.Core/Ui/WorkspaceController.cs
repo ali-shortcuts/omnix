@@ -1006,11 +1006,13 @@ namespace OMNIX.Core.Ui
                 if (ReferenceEquals(_cts, requestCts)) _cts = null;
                 try { if (requestCts != null) requestCts.Dispose(); } catch { }
                 _busy = false;
+                try { _toolExecutor.ReportRequestPhase("failed", "request_setup"); } catch { }
                 try { if (!_disposed) View.Chat.SetBusy(false); } catch { }
                 try { View.Chat.ShowError(ErrorPresenter.Format(ex)); } catch { }
                 return;
             }
 
+            string terminalPhase = "failed";
             try
             {
                 var checkpointKey = requestDocKey + "|execution-plan";
@@ -1066,6 +1068,8 @@ namespace OMNIX.Core.Ui
                     sb.Append(response.Text);
                 }
 
+                terminalPhase = _toolExecutor.Execution.Required &&
+                    !_toolExecutor.Execution.Complete ? "incomplete" : "complete";
                 assistantTurn.Text = sb.Length > 0 ? sb.ToString() : Localization.Strings.T("S.Chat.EmptyResponse");
                 bubble.ReplaceText(assistantTurn.Text);
                 bool failoverWritesApplied = WritesAppliedThisRequest();
@@ -1076,6 +1080,7 @@ namespace OMNIX.Core.Ui
             }
             catch (OperationCanceledException)
             {
+                terminalPhase = "cancelled";
                 if (_disposed) return;
                 if (!ValidateCurrentOfficeDocumentScope(requestDocKey, requestScopeVersion))
                 {
@@ -1106,6 +1111,7 @@ namespace OMNIX.Core.Ui
             }
             catch (OmnixException ex)
             {
+                terminalPhase = ex.Code == ErrorCode.TIMEOUT ? "timeout" : "failed";
                 if (_disposed) return;
                 if (!ValidateCurrentOfficeDocumentScope(requestDocKey, requestScopeVersion))
                 {
@@ -1168,6 +1174,10 @@ Localization.Strings.T("S.Chat.Interrupted");
                 _toolExecutor.RequestScopeValidator = null;
                 try { requestCts.Dispose(); } catch { }
 
+                // Terminal phase first (tracker/monitor/history), then
+                // SetBusy(false) erases waiting/provider/elapsed from
+                // the composer for every outcome and host/mode.
+                try { _toolExecutor.ReportRequestPhase(terminalPhase, "request_end"); } catch { }
                 if (!_disposed)
                 {
                     View.Chat.SetBusy(false);

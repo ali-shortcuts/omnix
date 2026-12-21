@@ -84,9 +84,16 @@ namespace OMNIX.Core.Ui
 
         public static bool IsStillWaiting(string phase, TimeSpan elapsed)
         {
+            // Provider-waiting phases only; terminal phases
+            // (complete/failed/cancelled/timeout/incomplete) and
+            // Office stage execution are never "still waiting".
             return elapsed >= StillWaitingThreshold &&
                    (phase == "waiting" || phase == "processing" ||
-                    phase == "preparing");
+                    phase == "preparing" || phase == "context_read" ||
+                    phase == "skill_load" || phase == "provider_resolved" ||
+                    phase == "provider_request_sent" ||
+                    phase == "first_token" || phase == "streaming" ||
+                    phase == "retry" || phase == "failover");
         }
     }
 }

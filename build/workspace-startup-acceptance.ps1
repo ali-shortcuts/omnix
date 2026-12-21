@@ -988,6 +988,27 @@ class WorkspaceStartupRegression {
         view.SetBusy(true); Check(history.Text.Length==0,"New request retained old operation history");
         view.ShowOperation("request","waiting"); view.SetBusy(false);
         Check(!((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Contains("Waiting"),"Completed request still displayed waiting for model");
+        // Whole terminal-state class: every ending erases waiting,
+        // provider, elapsed and still-waiting from the composer, and
+        // late progress/provider updates cannot resurrect them.
+        foreach(string terminal in new[]{"complete","failed","cancelled","timeout","incomplete"}) {
+            view.SetBusy(true);
+            view.SetExecutionProvider("Kilo Gateway","model-x");
+            view.ShowOperation("request","provider_request_sent");
+            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Contains("Kilo Gateway"),"Provider label missing while waiting: "+terminal);
+            view.ShowOperation("request",terminal);
+            Check(!((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Contains("Waiting"),"Terminal phase still displayed waiting: "+terminal);
+            Check(!((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Contains("Kilo Gateway"),"Terminal phase kept provider label: "+terminal);
+            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionElapsed")).Text.Length==0,"Terminal phase kept elapsed clock: "+terminal);
+            view.SetBusy(false);
+            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Length==0,"Request end kept status text: "+terminal);
+            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionElapsed")).Text.Length==0,"Request end kept elapsed text: "+terminal);
+            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionStillWaiting")).Text.Length==0,"Request end kept still-waiting: "+terminal);
+            Check(((System.Windows.Controls.Grid)view.FindName("ComposerStatusRow")).Visibility==Visibility.Collapsed,"Request end kept status row visible: "+terminal);
+            view.ShowOperation("request","waiting");
+            view.SetExecutionProvider("Kilo Gateway","model-x");
+            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Length==0,"Late progress resurrected waiting: "+terminal);
+        }
         SettingsManager.Instance.Settings.UiLanguage=language;
     }
     static void CapabilityRegression() {
