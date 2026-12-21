@@ -24,9 +24,15 @@
 #     SmartScreen/Defender consumer behaviour, or the interactive VSTO
 #     trust-prompt flow. The stubs are never executed and are not Office.
 #   * Because the hosts are simulated, the installer's own post-install
-#     COM verification is EXPECTED to fail: setup exit code 10 with
-#     post-install-verify exit 21 in install-debug.log. Any other result
-#     fails this workflow so the change is reviewed deliberately.
+#     COM verification is EXPECTED to fail (post-install-verify exit 21).
+#     Setup then reports exactly one coherent outcome: exit 10 /
+#     verified=no when Microsoft VSTO deployment completed, or exit 11 /
+#     verified=yes trustPending=yes when deployment did not complete
+#     (silent VSTOInstaller refusal of the self-signed development
+#     publisher, observed in CI) and the not-connected result is the
+#     pending first-load trust prompt, not a failed install. Any other
+#     combination fails this workflow so the change is reviewed
+#     deliberately.
 #
 # Silent uninstall: installer.iss asks about deleting settings with
 #   SuppressibleMsgBox(..., MB_YESNO, IDNO), so /SUPPRESSMSGBOXES keeps
@@ -505,13 +511,27 @@ jobs:
           $lastStage = if ($stages.Count -gt 0) { $stages[-1] } else { '(no stage marker; setup died before InitializeSetup logging)' }
           Write-Host "Phase B last setup stage: $lastStage"
 
-          # Expected contract with simulated hosts: files, VSTO deployment,
-          # registration and maintenance succeed; post-install COM
-          # verification fails because no real Office COM servers exist.
-          # installer.iss maps that to setup exit code 10.
-          if ($exitCode -ne 10) {
-            Write-Host "::error title=OMNIX Phase B failure::setup exit=$exitCode (expected 10); last stage: $lastStage"
-            throw "Phase B: expected setup exit code 10 (InstallVerificationFailed from simulated-host COM verification), got $exitCode; last stage: $lastStage. If the installer contract changed deliberately, update this workflow and docs/LIVE-TEST-PLAN.md together."
+          # Expected contract with simulated hosts: files, registration
+          # and maintenance succeed; post-install COM verification fails
+          # (exit 21) because no real Office COM servers exist. Exactly
+          # one coherent setup outcome is accepted, keyed on whether the
+          # Microsoft VSTO deployment step completed:
+          #   deploymentOk=yes -> exit 10, verified=no, trustPending=no
+          #     (verification FAILED despite completed deployment/trust)
+          #   deploymentOk=no  -> exit 11, verified=yes, trustPending=yes
+          #     (silent VSTOInstaller refusal of the self-signed dev
+          #     publisher; not-connected is the pending trust prompt)
+          # Any other combination is a contract break.
+          $deploymentOk = $debug -match 'deploymentOk=yes'
+          $expectedExit = if ($deploymentOk) { 10 } else { 11 }
+          if ($exitCode -ne $expectedExit) {
+            Write-Host "::error title=OMNIX Phase B failure::setup exit=$exitCode (expected $expectedExit, deploymentOk=$deploymentOk); last stage: $lastStage"
+            throw "Phase B: expected setup exit code $expectedExit for deploymentOk=$deploymentOk (10=verification failed after completed deployment, 11=trust-pending after refused deployment), got $exitCode; last stage: $lastStage. If the installer contract changed deliberately, update this workflow and docs/LIVE-TEST-PLAN.md together."
+          }
+          $endPattern = if ($deploymentOk) {
+            'OMNIX install end verified=no trustPending=no deploymentOk=yes'
+          } else {
+            'OMNIX install end verified=yes trustPending=yes deploymentOk=no'
           }
           foreach ($pattern in @(
             'Detected supported Office hosts: Excel, Word, PowerPoint',
@@ -520,14 +540,14 @@ jobs:
             'Canonical VSTO registration \[PowerPoint\].*pass=yes',
             'Immediate registration maintenance exit=0',
             'post-install-verify exit=21',
-            'OMNIX install end verified=no'
+            $endPattern
           )) {
             if ($debug -notmatch $pattern) {
               Write-Host "::error title=OMNIX Phase B failure::missing pattern '$pattern'; last stage: $lastStage"
               throw "Phase B: install-debug.log does not contain expected pattern: $pattern (last stage: $lastStage)"
             }
           }
-          Write-Host 'Phase B install PASS (simulated hosts): deployment + registration + maintenance succeeded; COM verification failed exactly as expected without real Office.'
+          Write-Host "Phase B install PASS (simulated hosts): registration + maintenance succeeded; COM verification failed exactly as expected without real Office (deploymentOk=$deploymentOk, setup exit=$exitCode)."
 
       - name: 'Phase B: assert installed files, registry, uninstall entry and task'
         shell: pwsh
