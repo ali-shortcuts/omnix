@@ -64,7 +64,7 @@ namespace OMNIX.Core.Agent.Database
         /// </summary>
         public const int MaxCompiledStages = 160;
 
-        public static CompiledDatabasePlan Compile(DatabaseSpec spec)
+        public static CompiledDatabasePlan Compile(DatabaseSpec spec, string listsSuffix = "")
         {
             GuardSpecBounds(spec);
             var plan = new CompiledDatabasePlan { Title = spec.Title };
@@ -83,7 +83,8 @@ namespace OMNIX.Core.Agent.Database
             for (int i = 0; i < listColumns.Count; i++)
                 foreach (string key in listColumns[i].Keys)
                     listColumnIndex[key] = i;
-            string listsSheet = spec.IsPersian ? "فهرست‌ها" : "Lists";
+            string listsSheet = (spec.IsPersian ? "فهرست‌ها" : "Lists") + (listsSuffix ?? "");
+            if (listsSheet.Length > 31) listsSheet = listsSheet.Substring(0, 31).TrimEnd();
             if (listColumns.Count > 0)
             {
                 plan.Sheets.Add(listsSheet);

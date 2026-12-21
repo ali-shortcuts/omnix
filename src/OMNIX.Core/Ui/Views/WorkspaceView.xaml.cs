@@ -67,6 +67,13 @@ namespace OMNIX.Core.Ui
             return _about;
         }
 
+        // Menu fits inside the pane and scrolls instead of overflowing
+        // past the bottom (Ali photo: menu + tooltip cut off).
+        private void CapMenuHeight(ContextMenu menu)
+        {
+            double available = ActualHeight > 0 ? ActualHeight - 48 : 380;
+            menu.MaxHeight = Math.Max(160, Math.Min(380, available));
+        }
         private void OpenWorkspaceMenu(object sender, RoutedEventArgs e)
         {
             RuntimeDiagnosticJournal.Ui("open_workspace_menu");
@@ -76,6 +83,7 @@ namespace OMNIX.Core.Ui
             // Persian pane could open an LTR menu. Pin both explicitly.
             menu.FlowDirection=FlowDirection;
             menu.Language=Language;
+            CapMenuHeight(menu);
             menu.PlacementTarget=WorkspaceMenuButton;
             menu.Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom;
             menu.IsOpen=true;
@@ -90,6 +98,7 @@ namespace OMNIX.Core.Ui
             var menu=ChatPage.TemplatesMenu;
             menu.FlowDirection=FlowDirection;
             menu.Language=Language;
+            CapMenuHeight(menu);
             menu.PlacementTarget=TemplatesButton;
             menu.Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom;
             menu.IsOpen=true;

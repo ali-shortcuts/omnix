@@ -43,6 +43,6 @@ User message
 ## Decisions consciously made (per spec 4.4 / section 11)
 
 - Ribbon tab placed **after Home** (`insertAfterMso="TabHome"`), keytip `OX`.
-- Theme default **System** (follows Windows); full Persian RTL / English LTR UI (363 localization keys, fa/en parity gated in CI), switchable without restarting Office.
+- Theme default **System** (follows Windows); full Persian RTL / English LTR UI (365 localization keys, fa/en parity gated in CI), switchable without restarting Office.
 - Privacy default on fresh install is **CloudAllowed** so the keyless default provider works immediately; `LocalOnly` and `AskBeforeSending` remain available and existing explicit choices are preserved on upgrade. Enforcement is in the Gateway before any cloud call.
 - Tool protocol: native function-calling where the provider supports it, with a portable fenced-block fallback so weak/free models work the same way. Write tools are whitelisted, previewed and confirmed (Ask/Plan/Edit modes), and journalled for per-change accept/reject.

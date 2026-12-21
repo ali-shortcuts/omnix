@@ -291,7 +291,7 @@ class WorkspaceStartupRegression {
             // Height is NaN (auto-sized between MinHeight/MaxHeight in XAML);
             // assert the rendered height and the compact bounds instead.
             Check(input.ActualHeight>0 && input.ActualHeight<=56 && input.MinHeight<=40 && input.MaxHeight<=120 && input.VerticalScrollBarVisibility==ScrollBarVisibility.Auto,"Composer is not compact and scrollable: actual="+input.ActualHeight+" min="+input.MinHeight+" max="+input.MaxHeight);
-            Check(((RadioButton)view.FindName("TabSettings")).Visibility==Visibility.Collapsed,"Header still contains the settings tab row");
+            Check(((RadioButton)view.FindName("TabSettings")).Visibility==Visibility.Visible,"Settings tab missing from top header");Check(view.FindName("BrandTitle")==null,"OMNIX brand label still inside pane");
             Check(chat.ActionsMenu.Items.Count>=6,"Header menu is missing conversation actions");
             chat.SetBusy(true);chat.SetBusy(false);
             Check(((FrameworkElement)chat.FindName("ComposerStatusRow")).Visibility==Visibility.Collapsed,"Finished composer status row still occupies chat space");

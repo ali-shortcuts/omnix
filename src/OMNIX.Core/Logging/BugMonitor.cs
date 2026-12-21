@@ -1008,6 +1008,7 @@ namespace OMNIX.Core.Logging
             var waitPhaseMs = new JObject();
             var slowest = new List<JObject>();
             JObject lastFailure = null;
+            var rootCauses = new JArray();
             string firstTsUtc = null, lastTsUtc = null;
             long totalDurationMs = 0;
             int failureCount = 0;
@@ -1081,8 +1082,11 @@ namespace OMNIX.Core.Logging
                             (string)ev["summary"] ?? (string)ev["message"], 240),
                         ["durationMs"] = duration,
                         ["host"] = (string)ev["host"],
-                        ["officeVersion"] = (string)ev["officeVersion"]
+                        ["officeVersion"] = (string)ev["officeVersion"],
+                        ["detail"] = CleanText(detail, 400)
                     };
+                    rootCauses.Add(lastFailure.DeepClone());
+                    while (rootCauses.Count > 10) rootCauses.RemoveAt(0);
                 }
             }
             slowest.Sort(delegate(JObject a, JObject b)
@@ -1110,6 +1114,7 @@ namespace OMNIX.Core.Logging
             if (firstTsUtc != null) summary["firstTsUtc"] = firstTsUtc;
             if (lastTsUtc != null) summary["lastTsUtc"] = lastTsUtc;
             if (lastFailure != null) summary["lastFailure"] = lastFailure;
+            summary["rootCauses"] = rootCauses;
             return summary;
         }
 

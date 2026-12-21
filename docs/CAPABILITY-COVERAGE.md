@@ -9,7 +9,8 @@ After: **216** (92 Excel, 69 Word, 55 PowerPoint), then the Excel expansion
 lane added 69, the Word lane added 12 and the PowerPoint lane added 24, and
 the competitor lane added `review.accept_one`/`review.reject_one` (the one
 identity-key-guarded implementation, also served by the pane review list):
-**323** (161 Excel, 83 Word, 79 PowerPoint). Counts are registry descriptors only;
+**323** (161 Excel, 83 Word, 79 PowerPoint), with 365 localization keys fa+en.
+Counts are registry descriptors only;
 the separate bounded read tools, Vision captures, `create_data_table`, `write_to_cell`,
 `insert_formula`, `format_range`, `rewrite_selected_text`, `insert_slide`,
 `add_speaker_notes` and `build_database` are additional surface, not counted here.
@@ -63,7 +64,7 @@ read-only capability (reads go through the bounded read tools).
 | Charts | Partial | `chart.create/delete/title/legend/axis_titles/data_labels/type/source/position/rename/style/trendline/series_format/axis_scale/data_table/gap_overlap` | Types limited to column/bar/line/pie/area/scatter; no error bars, combo/secondary axis, chart sheets |
 | Data validation | Covered | `validation.list/whole_number/decimal/date/text_length/time/custom_formula/alert/clear` | Custom formula passes the in-workbook formula validator (no web/external functions) |
 | Conditional formatting | Covered | `conditional.cell_value/between/formula/color_scale/data_bar/icon_set/top10/duplicates/clear` | — |
-| Filters & sort | Covered | `filter.apply/clear/remove/top_items/custom/by_color`, `sort.range`, `sort.multi` (≤4 keys), `range.advanced_filter` | — |
+| Filters & sort | Covered | `filter.apply/clear/remove/top_items/custom/by_color`, `sort.range`, `sort.multi` (max four), `range.advanced_filter` | — |
 | Named ranges | Partial | `name.define/delete/define_sheet/visible` | No list/inspect capability (read via document map) |
 | Print / page setup | Covered | `page.orientation/fit/scale/margins/header_footer/header_footer_sides/center/paper/order`, `print_area.set/clear`, `print_titles.rows/columns/clear` | No print preview/print execution (excluded: printer side effects) |
 | Protection | Partial | workbook structure + worksheet protect/unprotect (optional password), `protection.allow_edit/allow_edit_delete`, `range.locked` | Allow-edit ranges carry no password; passwords are passed through, never stored |
@@ -158,7 +159,7 @@ graphics, footer, slide number and notes direction slide-state;
 notes append text-guarded. Group/ungroup, merge/split, section
 rename/delete, transition apply-to-all and animation.set have no
 faithful snapshot and keep Reject honestly disabled. Localization keys
-363 fa+en after the capabilities integration (competitor + UI lanes
+365 fa+en after the capabilities integration (competitor + UI lanes
 added the new UI strings); fa/en behaviour is also in the direction
 capabilities and bilingual previews.
 

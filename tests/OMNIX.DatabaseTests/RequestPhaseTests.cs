@@ -59,7 +59,7 @@ internal static class RequestPhaseTests
         // Source wiring: bounds + heartbeat + exact live label.
         string root = Directory.GetCurrentDirectory();
         string gw = File.ReadAllText(Path.Combine(root, "src/OMNIX.Core/AiGateway/AiGateway.cs"));
-        check(gw.Contains("AddSeconds(45)") && gw.Contains("first_token") && gw.Contains("ReportPhaseHeartbeat"), "phase: gateway first-token bound + heartbeat wired");
+        check(gw.Contains("AddSeconds(75)") && gw.Contains("first_token") && gw.Contains("ReportPhaseHeartbeat"), "phase: gateway first-token bound + heartbeat wired");
         string te = File.ReadAllText(Path.Combine(root, "src/OMNIX.Core/Tools/ToolExecutor.cs"));
         check(te.Contains("ribbon=") && te.Contains("tool=") && te.Contains("request_phase") && te.Contains("office_reveal"), "phase: live tool/ribbon + monitor wired");
         string chat = File.ReadAllText(Path.Combine(root, "src/OMNIX.Core/Ui/Views/ChatView.xaml.cs"));

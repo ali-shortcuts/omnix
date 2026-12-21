@@ -66,7 +66,8 @@
             <Setter Property="BorderBrush" Value="{DynamicResource B.Accent}" />
             <Setter Property="FontSize" Value="12.5" />
             <Setter Property="FontWeight" Value="Bold" />
-            <Setter Property="Padding" Value="10,6" />
+            <Setter Property="Padding" Value="6,3" />
+                    <Setter Property="MinHeight" Value="22" />
         </Style>
         <!-- Ask/Plan/Edit segmented selector: three always-visible radio
              buttons, NO dropdown popup. The old ComboBox stayed locked on
@@ -80,8 +81,8 @@
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="Foreground" Value="{DynamicResource B.ForegroundDim}" />
             <Setter Property="FontSize" Value="11" />
-            <Setter Property="Padding" Value="8,3" />
-            <Setter Property="MinHeight" Value="24" />
+            <Setter Property="Padding" Value="7,1" />
+            <Setter Property="MinHeight" Value="20" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Template">
@@ -119,24 +120,150 @@
             <Setter Property="Background" Value="{DynamicResource B.Accent}" />
             <Setter Property="Foreground" Value="{DynamicResource B.AccentForeground}" />
             <Setter Property="BorderBrush" Value="{DynamicResource B.Accent}" />
-            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="FontSize" Value="14" />
             <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="Padding" Value="12,4" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="MinWidth" Value="28" />
+            <Setter Property="MinHeight" Value="28" />
         </Style>
-        <ContextMenu x:Key="WorkspaceActions" Background="{DynamicResource B.Surface}" Foreground="{DynamicResource B.Foreground}" BorderBrush="{DynamicResource B.Border}" BorderThickness="1">
+        <!-- Compact menus: no dead white icon gutter (Ali photo);
+             the left strip is a real scrollbar when items overflow. -->
+        <Style x:Key="CompactContextMenuStyle" TargetType="ContextMenu">
+            <Setter Property="MaxHeight" Value="380" />
+            <Setter Property="Padding" Value="2" />
+            <Setter Property="Background" Value="{DynamicResource B.Surface}" />
+            <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ContextMenu">
+                        <Border Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                Padding="{TemplateBinding Padding}">
+                            <ScrollViewer CanContentScroll="False"
+                                          VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled">
+                                <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle" />
+                            </ScrollViewer>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="CompactMenuItemStyle" TargetType="MenuItem">
+            <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="8,3" />
+            <Setter Property="MinHeight" Value="22" />
+            <!-- Tooltip beside the item, never below it: a bottom
+                 tooltip is cut off when the menu reaches the pane
+                 bottom (Ali photo). -->
+            <Setter Property="ToolTipService.Placement" Value="Right" />
+            <Setter Property="ToolTipService.HorizontalOffset" Value="4" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="MenuItem">
+                        <Grid>
+                            <Border x:Name="bd" Background="{TemplateBinding Background}"
+                                    Padding="{TemplateBinding Padding}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="14" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="14" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="check" Text="✓" FontSize="10"
+                                               Foreground="{TemplateBinding Foreground}"
+                                               Visibility="Collapsed"
+                                               VerticalAlignment="Center" />
+                                    <ContentPresenter Grid.Column="1" ContentSource="Header"
+                                                      RecognizesAccessKey="True"
+                                                      TextElement.Foreground="{TemplateBinding Foreground}"
+                                                      VerticalAlignment="Center" />
+                                    <TextBlock x:Name="arrow" Grid.Column="2" Text="▸"
+                                               FontSize="10" Visibility="Collapsed"
+                                               Foreground="{TemplateBinding Foreground}"
+                                               HorizontalAlignment="Right"
+                                               VerticalAlignment="Center" />
+                                </Grid>
+                            </Border>
+                            <!-- Submenu popup MUST be themed like the parent
+                                 menu. Without PART_Popup here WPF falls back
+                                 to the default white submenu while the text
+                                 inherits the dark-theme white foreground:
+                                 invisible until hover (Ali photo, Skill /
+                                 Pane submenus). Surface background +
+                                 Foreground text keeps every item readable
+                                 in normal, hover, checked and disabled
+                                 states; MaxHeight + scrollbar keep it
+                                 inside the pane. -->
+                            <Popup x:Name="PART_Popup" Placement="Right"
+                                   IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}"
+                                   AllowsTransparency="True" Focusable="False"
+                                   PopupAnimation="None">
+                                <Border x:Name="SubmenuBorder"
+                                        Background="{DynamicResource B.Surface}"
+                                        BorderBrush="{DynamicResource B.Border}"
+                                        BorderThickness="1" Padding="2"
+                                        TextElement.Foreground="{DynamicResource B.Foreground}"
+                                        MinWidth="180" MaxWidth="320" MaxHeight="380">
+                                    <ScrollViewer CanContentScroll="False"
+                                                  VerticalScrollBarVisibility="Auto"
+                                                  HorizontalScrollBarVisibility="Disabled">
+                                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle" />
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="check" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="bd" Property="Background" Value="{DynamicResource B.BubbleUser}" />
+                                <Setter Property="Foreground" Value="{DynamicResource B.BubbleUserForeground}" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                            </Trigger>
+                            <Trigger Property="HasItems" Value="True">
+                                <Setter TargetName="arrow" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="{DynamicResource B.Accent}" />
+                                <Setter Property="Foreground" Value="{DynamicResource B.AccentForeground}" />
+                            </Trigger>
+                            <Trigger Property="IsSubmenuOpen" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="{DynamicResource B.Accent}" />
+                                <Setter Property="Foreground" Value="{DynamicResource B.AccentForeground}" />
+                            </Trigger>
+                            <!-- Disabled stays clearly readable: dim ink on
+                                 surface (contrast-gated), not 45% opacity
+                                 washing the text into the background. -->
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="bd" Property="Background" Value="Transparent" />
+                                <Setter Property="Foreground" Value="{DynamicResource B.ForegroundDim}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <ContextMenu x:Key="WorkspaceActions" Style="{StaticResource CompactContextMenuStyle}" Background="{DynamicResource B.Surface}" Foreground="{DynamicResource B.Foreground}" BorderBrush="{DynamicResource B.Border}" BorderThickness="1">
             <ContextMenu.Resources>
-                <Style TargetType="MenuItem">
+                <Style TargetType="MenuItem" BasedOn="{StaticResource CompactMenuItemStyle}">
                     <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
                     <Setter Property="Background" Value="Transparent" />
                     <Setter Property="FontSize" Value="12" />
-                    <Setter Property="Padding" Value="10,6" />
+                    <Setter Property="Padding" Value="6,3" />
+                    <Setter Property="MinHeight" Value="22" />
                     <Style.Triggers><Trigger Property="IsHighlighted" Value="True">
                         <Setter Property="Background" Value="{DynamicResource B.Accent}" />
                         <Setter Property="Foreground" Value="{DynamicResource B.AccentForeground}" />
                     </Trigger></Style.Triggers>
                 </Style>
             </ContextMenu.Resources>
-            <MenuItem Header="{DynamicResource S.Tab.Settings}" Click="OnMenuSettings" />
             <MenuItem Header="{DynamicResource S.Tab.About}" Click="OnMenuAbout" />
             <MenuItem Header="{DynamicResource S.Tab.Learn}" Click="OnMenuLearn" />
             <Separator />
@@ -152,6 +279,7 @@
                 <MenuItem Header="{DynamicResource S.Pane.Float}" Click="OnMenuFloatPane" AutomationProperties.AutomationId="OMNIX.FloatPaneButton" />
             </MenuItem>
             <Separator />
+            <MenuItem x:Name="AllChatsMenuItem" Header="{DynamicResource S.Chat.AllChats}" SubmenuOpened="OnAllChatsOpened" AutomationProperties.AutomationId="OMNIX.AllChatsButton" />
             <MenuItem x:Name="NewChatButton" Header="{DynamicResource S.Chat.NewChat}" Click="OnNewChat" AutomationProperties.AutomationId="OMNIX.NewChatButton" />
             <MenuItem x:Name="CopyButton" Header="{DynamicResource S.Chat.CopyAll}" Click="OnCopy" AutomationProperties.AutomationId="OMNIX.CopyButton" />
             <MenuItem Header="{DynamicResource S.Chat.MessageCards}" Click="OnTranscript" />
@@ -185,18 +313,19 @@
         </ContextMenu>
         <!-- Templates: the ready-made actions (build school/shop database,
              new table, check this sheet, ...) behind ONE short top tab
-             beside OMNIX/Chat. Items are rebuilt in code per host/selection/
+             beside Chat. Items are rebuilt in code per host/selection/
              language; picking one sends its prompt exactly as the old
              chat-bottom chips did. -->
-        <ContextMenu x:Key="TemplatesMenu" Background="{DynamicResource B.Surface}" Foreground="{DynamicResource B.Foreground}" BorderBrush="{DynamicResource B.Border}" BorderThickness="1"
+        <ContextMenu x:Key="TemplatesMenu" Style="{StaticResource CompactContextMenuStyle}" MinWidth="0" MaxWidth="240" HasDropShadow="False" Background="{DynamicResource B.Surface}" Foreground="{DynamicResource B.Foreground}" BorderBrush="{DynamicResource B.Border}" BorderThickness="1"
                      AutomationProperties.AutomationId="OMNIX.TemplatesMenu"
                      AutomationProperties.Name="{DynamicResource S.Tab.Templates}">
             <ContextMenu.Resources>
-                <Style TargetType="MenuItem">
+                <Style TargetType="MenuItem" BasedOn="{StaticResource CompactMenuItemStyle}">
                     <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
                     <Setter Property="Background" Value="Transparent" />
                     <Setter Property="FontSize" Value="12" />
-                    <Setter Property="Padding" Value="10,6" />
+                    <Setter Property="Padding" Value="6,3" />
+                    <Setter Property="MinHeight" Value="22" />
                     <Style.Triggers><Trigger Property="IsHighlighted" Value="True">
                         <Setter Property="Background" Value="{DynamicResource B.Accent}" />
                         <Setter Property="Foreground" Value="{DynamicResource B.AccentForeground}" />
@@ -209,7 +338,7 @@
 
     <!--
       Layout contract: the message list is the ONLY star row and takes every
-      pixel the pane offers. Waiting/execution status, Speed, Steps, errors and
+      pixel the pane offers. Waiting/execution status, Steps, errors and
       write confirmation live ONLY inside the bottom composer frame — never a
       separate card at the top and never floating. Pending image / composer /
       context are pinned at the bottom.
@@ -246,9 +375,9 @@
             <RichTextBox x:Name="ConversationBox" Visibility="Collapsed" IsReadOnly="True" IsDocumentEnabled="True"
                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                          Background="{DynamicResource B.Background}" Foreground="{DynamicResource B.Foreground}"
-                         BorderThickness="0" Padding="10,6" FontSize="13"
+                         BorderThickness="0" Padding="10,6" FontSize="14.5"
                          AutomationProperties.AutomationId="OMNIX.ConversationBody" AutomationProperties.Name="{DynamicResource S.A11y.Conversation}">
-                <FlowDocument PagePadding="0" ColumnWidth="Infinity" FontFamily="Segoe UI" FontSize="13" LineHeight="17.5" />
+                <FlowDocument PagePadding="0" ColumnWidth="Infinity" FontFamily="Segoe UI" FontSize="14.5" LineHeight="25" />
             </RichTextBox>
             <!-- Tracked-changes review list (Word): overlays the bottom of
                  the message area, bounded height, rows built in code with
@@ -294,8 +423,8 @@
                 </StackPanel>
             </Border>
             <Button x:Name="JumpToBottomButton" Style="{StaticResource JumpButtonStyle}"
-                    Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Bottom"
-                    Margin="0,0,0,10" Click="OnJumpToBottom"
+                    Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                    Margin="0,0,8,8" Click="OnJumpToBottom"
                     AutomationProperties.AutomationId="OMNIX.JumpToBottomButton" />
         </Grid>
 
@@ -362,35 +491,35 @@
                              CaretBrush="{DynamicResource B.Foreground}"
                              BorderThickness="0"
                              AcceptsReturn="True" TextWrapping="Wrap"
-                             FontSize="13.5" MinHeight="38" MaxHeight="120" VerticalScrollBarVisibility="Auto"
-                             VerticalContentAlignment="Top" Padding="10,8,10,2"
+                             FontSize="14.5" MinHeight="30" MaxHeight="72" VerticalScrollBarVisibility="Auto"
+                             VerticalContentAlignment="Top" Padding="10,6,10,1"
                              PreviewKeyDown="OnInputKeyDown" TextChanged="OnInputTextChanged" />
                     <!-- Status line (errors / confirmations): inside the composer frame only -->
-                    <Border x:Name="StatusBorder" Grid.Row="1" Visibility="Collapsed" Padding="8,2" Background="Transparent">
+                    <Border x:Name="StatusBorder" Grid.Row="0" Grid.RowSpan="7" Panel.ZIndex="5" VerticalAlignment="Top" Visibility="Collapsed" Padding="8,2" Margin="4,3,4,0" CornerRadius="6" Background="{DynamicResource B.Surface}" BorderBrush="{DynamicResource B.Border}" BorderThickness="1">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock x:Name="StatusText" Grid.Column="0" FontSize="11" TextWrapping="Wrap"
+                            <TextBlock x:Name="StatusText" Grid.Column="0" FontSize="11" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxHeight="18" VerticalAlignment="Center"
                                        AutomationProperties.AutomationId="OMNIX.StatusText"
                                        AutomationProperties.LiveSetting="Polite"
                                        Foreground="{DynamicResource B.Danger}" />
                             <Button x:Name="StatusClose" Grid.Column="1" Style="{StaticResource MiniButton}"
                                     AutomationProperties.AutomationId="OMNIX.StatusCloseButton"
                                     AutomationProperties.Name="{DynamicResource S.A11y.DismissStatus}"
-                                    Content="✕" MinWidth="24" MinHeight="24" Click="OnStatusClose" VerticalAlignment="Top" />
+                                    Content="✕" MinWidth="20" MinHeight="18" Padding="4,0" Click="OnStatusClose" VerticalAlignment="Top" />
                         </Grid>
                     </Border>
                         <!-- Compact waiting/execution status row: INSIDE the composer
                              frame only. Elapsed + phase/operation/provider/model +
-                             compact Speed cycle button + labelled Steps toggle.
+                             labelled Steps toggle. Build pace lives in
+                             Settings / the model settings tool, never here.
                          Stop stays visible in the toolbar below. -->
                     <Grid x:Name="ComposerStatusRow" Grid.Row="2" Visibility="Collapsed" Margin="8,1,6,1">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <TextBlock x:Name="ExecutionElapsed" Grid.Column="0" FontSize="10.5"
@@ -398,33 +527,29 @@
                                    VerticalAlignment="Center" Margin="0,0,6,0"
                                    AutomationProperties.AutomationId="OMNIX.ExecutionElapsed"
                                    AutomationProperties.LiveSetting="Off" />
-                        <TextBlock x:Name="ExecutionText" Grid.Column="1" FontSize="11" FontWeight="Bold"
+                        <TextBlock x:Name="ExecutionText" Grid.Column="1" FontSize="10.5" FontWeight="Bold"
                                    Foreground="{DynamicResource B.Foreground}"
                                    TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                    AutomationProperties.AutomationId="OMNIX.ExecutionStatus"
                                    AutomationProperties.LiveSetting="Polite" />
-                        <Button x:Name="SpeedButton" Grid.Column="2" Style="{StaticResource MiniButton}"
-                                Content="{DynamicResource S.Speed.Normal}" MinHeight="24" Padding="7,1"
-                                FontSize="10.5" Margin="6,0,0,0" Click="OnSpeedCycle"
-                                ToolTip="{DynamicResource S.Speed.TeachingFloor}"
-                                AutomationProperties.AutomationId="OMNIX.ExecutionSpeed"
-                                AutomationProperties.Name="{DynamicResource S.A11y.ExecutionSpeed}" />
-                        <Button x:Name="ExecutionToggle" Grid.Column="3" Style="{StaticResource MiniButton}"
-                                MinHeight="24" Padding="7,1" FontSize="10.5" Margin="4,0,0,0"
+                        <Button x:Name="ExecutionToggle" Grid.Column="2" Style="{StaticResource MiniButton}"
+                                MinHeight="20" Padding="4,0" FontSize="10.5" Margin="3,0,0,0"
                                 ToolTip="{DynamicResource S.Chat.Steps}" Click="OnExecutionToggle"
                                 AutomationProperties.AutomationId="OMNIX.ExecutionToggle"
                                 AutomationProperties.Name="{DynamicResource S.Chat.Steps}" />
                     </Grid>
                     <!-- Steps detail: collapsed by default, expands inside the
                          composer under the status row (one click, bounded). -->
-                    <TextBlock x:Name="ExecutionLesson" Grid.Row="3" Visibility="Collapsed" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource B.Foreground}" Margin="8,2,8,0" AutomationProperties.AutomationId="OMNIX.ExecutionLesson" AutomationProperties.LiveSetting="Polite" />
-                    <StackPanel x:Name="ExecutionDetails" Grid.Row="4" Visibility="Collapsed" Margin="8,0,8,2">
+                    <TextBlock x:Name="ExecutionLesson" Grid.Row="3" Visibility="Collapsed" FontSize="11" TextWrapping="Wrap" MaxHeight="34" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource B.Foreground}" Margin="8,2,8,0" AutomationProperties.AutomationId="OMNIX.ExecutionLesson" AutomationProperties.LiveSetting="Polite" />
+                    <Border x:Name="ExecutionDetails" Grid.Row="4" Visibility="Collapsed" Margin="8,2,8,2" Padding="6,3" CornerRadius="6" BorderThickness="1" BorderBrush="{DynamicResource B.Border}" Background="{DynamicResource B.Background}">
+                      <StackPanel>
                         <TextBlock x:Name="ExecutionStillWaiting" Visibility="Collapsed" FontSize="10.5" TextWrapping="Wrap" Foreground="{DynamicResource B.ForegroundDim}" Margin="0,2,0,0" AutomationProperties.AutomationId="OMNIX.ExecutionStillWaiting" AutomationProperties.LiveSetting="Polite" />
                         <TextBox x:Name="ExecutionHistory" IsReadOnly="True" TextWrapping="Wrap"
-                                 MaxHeight="72" VerticalScrollBarVisibility="Auto" FontSize="10.5"
+                                 MaxHeight="40" VerticalScrollBarVisibility="Auto" FontSize="10.5"
                                  Background="Transparent" Foreground="{DynamicResource B.Foreground}"
                                  BorderThickness="0" AutomationProperties.AutomationId="OMNIX.ExecutionHistory" AutomationProperties.Name="{DynamicResource S.A11y.ExecutionHistory}" />
-                    </StackPanel>
+                      </StackPanel>
+                    </Border>
                     <!-- Compact inline write confirmation: inside the composer,
                          summary first, exact details expandable/scrollable,
                          clear primary Apply. Destructive/existing-data writes
@@ -447,7 +572,7 @@
                             <Expander x:Name="InlineConfirmDetailsExpander" Header="{DynamicResource S.Dialog.Details}"
                                       FontSize="11" Foreground="{DynamicResource B.ForegroundDim}" Margin="0,4,0,0">
                                 <TextBox x:Name="InlineConfirmDetails" IsReadOnly="True" TextWrapping="Wrap"
-                                         MaxHeight="120" VerticalScrollBarVisibility="Auto" FontSize="10.5"
+                                         MaxHeight="72" VerticalScrollBarVisibility="Auto" FontSize="10.5"
                                          Background="Transparent" Foreground="{DynamicResource B.Foreground}"
                                          BorderThickness="0"
                                          AutomationProperties.AutomationId="OMNIX.InlineConfirmDetails" />
@@ -466,29 +591,29 @@
                             </StackPanel>
                         </StackPanel>
                     </Border>
-                    <Grid Grid.Row="6" Margin="4,2,4,4">
+                    <Grid Grid.Row="6" Margin="4,1,4,3">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <StackPanel x:Name="ComposerToolbarLeft" Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button x:Name="AttachDocButton" Style="{StaticResource MiniButton}"
                                     AutomationProperties.AutomationId="OMNIX.AttachDocumentButton"
                                     AutomationProperties.Name="{DynamicResource S.Chat.AttachImage}"
                                     Content="📎" ToolTip="{DynamicResource S.Chat.AttachImage}"
-                                    Click="OnAttachFromDocument" Padding="5,1" MinWidth="24" MinHeight="24" />
+                                    Click="OnAttachFromDocument" Padding="5,0" MinWidth="22" MinHeight="20" />
                             <Button x:Name="UploadButton" Style="{StaticResource MiniButton}"
                                     AutomationProperties.AutomationId="OMNIX.UploadImageButton"
                                     AutomationProperties.Name="{DynamicResource S.Chat.UploadImage}"
                                     Content="＋" ToolTip="{DynamicResource S.Chat.UploadImage}"
-                                    Click="OnUploadImage" Margin="4,0,0,0" Padding="5,1" MinWidth="24" MinHeight="24" />
+                                    Click="OnUploadImage" Margin="4,0,0,0" Padding="5,0" MinWidth="22" MinHeight="20" />
                             <!-- Ask/Plan/Edit permission mode: always visible,
                                  persisted, beside attach in the composer.
                                  Segmented radio buttons (no popup dropdown):
                                  one click selects, checked = active mode. -->
                             <Border x:Name="ModeSelector" Margin="6,0,0,0" VerticalAlignment="Center"
-                                    CornerRadius="6" Padding="2"
+                                    CornerRadius="6" Padding="1"
                                     Background="{DynamicResource B.Background}"
                                     BorderBrush="{DynamicResource B.Border}" BorderThickness="1"
                                     ToolTip="{DynamicResource S.Mode.Tip}"
@@ -524,14 +649,14 @@
                                 AutomationProperties.AutomationId="OMNIX.SendButton"
                                 AutomationProperties.Name="{DynamicResource S.Chat.Send}"
                                 Style="{StaticResource SendButtonStyle}" Content="{DynamicResource S.Chat.Send}"
-                                Click="OnSend" VerticalAlignment="Center" MinWidth="64" MinHeight="28" />
+                                Click="OnSend" VerticalAlignment="Center" MinWidth="60" MinHeight="22" />
                         <Button x:Name="StopButton" Grid.Column="2"
                                 AutomationProperties.AutomationId="OMNIX.StopButton"
                                 AutomationProperties.Name="{DynamicResource S.Chat.Stop}"
                                 Style="{StaticResource MiniButton}" Content="{DynamicResource S.Chat.Stop}"
                                 FontWeight="Bold" Foreground="{DynamicResource B.Danger}"
                                 BorderBrush="{DynamicResource B.Danger}"
-                                Click="OnStop" VerticalAlignment="Center" MinWidth="64" MinHeight="28" Visibility="Collapsed" />
+                                Click="OnStop" VerticalAlignment="Center" MinWidth="60" MinHeight="22" Visibility="Collapsed" />
                     </Grid>
                 </Grid>
             </Border>

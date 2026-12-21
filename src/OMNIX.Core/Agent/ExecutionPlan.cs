@@ -153,8 +153,15 @@ namespace OMNIX.Core.Agent
         /// </summary>
         public string SubmitCompiled(JArray steps, HostType host, Func<string,bool> targetExists)
         {
-            if (HasStartedOrApplied)
+            // Retry after a compiled build that applied nothing (stage 1
+            // failed, builder removed its sheet) must not dead-end with
+            // "previous plan already started" (Ali bug file 21:04
+            // plan_submit_failed ArgumentException). Destination-exists
+            // validation below still protects existing data. Any applied
+            // step still blocks replacement.
+            if (_applied.Count > 0)
                 throw new ArgumentException("A previous plan already started executing; finish or verify it before a compiled build.");
+            _started.Clear(); _attempts.Clear();
             // Bound mirrors DatabaseCompiler.MaxCompiledStages. It was 80,
             // which silently rejected 5 of the 10 shipped Afghan templates
             // (83-113 base stages) before any write started.

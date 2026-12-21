@@ -89,12 +89,16 @@ namespace OMNIX.Core.AiGateway
         public static bool IsRetryable(OmnixException ex)
         {
             if (ex == null) return false;
-            if (ex.Code == ErrorCode.NETWORK_ERROR || ex.Code == ErrorCode.TIMEOUT) return true;
+            // Timeout: never resend the same heavy request — gateway
+            // deterministic rescue / failover is faster and honest.
+            if (ex.Code == ErrorCode.NETWORK_ERROR) return true;
+            if (ex.Code == ErrorCode.TIMEOUT) return false;
             if (ex.Code != ErrorCode.PROVIDER_ERROR) return false;
 
             string details = ex.TechnicalDetails ?? string.Empty;
+            if (details.IndexOf("category=provider_timeout",
+                    StringComparison.OrdinalIgnoreCase) >= 0) return false;
             return details.IndexOf("category=provider_unavailable", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   details.IndexOf("category=provider_timeout", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    ProviderProtocol.RateLimitRetryDelayMs(details) > 0;
         }
 

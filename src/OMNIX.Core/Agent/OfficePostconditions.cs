@@ -31,7 +31,14 @@ namespace OMNIX.Core.Agent
         public static string ExcelCheck(Excel.Application app,JObject c)
         {
             ExecutionPlan.ValidateCheck(c,HostType.Excel);
-            var sheet=(Excel.Worksheet)app.ActiveWorkbook.Worksheets[(string)c["sheet"]];
+            // Missing sheet is a failed postcondition, not a COM
+            // exception: Worksheets[name] throws DISP_E_BADINDEX
+            // (Ali bug file: heading/table postcondition_error).
+            Excel.Worksheet sheet=null;
+            foreach(object item in app.ActiveWorkbook.Worksheets)
+            { var ws=item as Excel.Worksheet;
+              if(ws!=null && string.Equals(ws.Name,(string)c["sheet"],StringComparison.OrdinalIgnoreCase)) { sheet=ws; break; } }
+            if(sheet==null) return "Planned sheet does not exist yet: "+(string)c["sheet"];
             var range=sheet.Range[(string)c["address"]];
             if(range.Areas.Count!=1 || Convert.ToInt64(range.Cells.CountLarge)>512) return "Check range must be contiguous and at most 512 cells.";
             string kind=(string)c["kind"];

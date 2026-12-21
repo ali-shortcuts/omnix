@@ -105,6 +105,8 @@ namespace OMNIX.Core.Ui
             }
         }
         private string _docKey = "unnamed";
+        private string _currentSessionId;
+        private DateTime _currentSessionCreatedUtc;
         private string _appliedLanguage;
         private bool _busy;
         // Set synchronously in SendMessage before queueing onto the
@@ -367,6 +369,13 @@ namespace OMNIX.Core.Ui
             _gateway = new AiGateway.AiGateway(new ProviderRegistry());
 
             _toolExecutor = new ToolExecutor();
+            _toolExecutor.SkillSelectionGetter = () => PinnedSkillId;
+            _toolExecutor.SkillSelectionSetter = skillId =>
+            {
+                PinnedSkillId = skillId;
+                try { if (View != null && View.Chat != null) View.Chat.RefreshSkillPicker(); }
+                catch { }
+            };
             _toolExecutor.ResultObserver = r =>
             {
                 if (r == null) return;
@@ -593,7 +602,18 @@ namespace OMNIX.Core.Ui
                 }
                 if (docChanged || initial)
                 {
-                    ReplaceTurns(_historyStore.Load(_docKey));
+                    var sessions = _historyStore.LoadSessions(_docKey);
+                    if (sessions.Count > 0)
+                    {
+                        _currentSessionId = sessions[0].Id;
+                        _currentSessionCreatedUtc = sessions[0].CreatedUtc;
+                        ReplaceTurns(sessions[0].Turns);
+                    }
+                    else
+                    {
+                        _currentSessionId = null;
+                        ReplaceTurns(_historyStore.Load(_docKey));
+                    }
                     View.Chat.ReloadMessages(TurnsSnapshot());
                     if (docChanged) _gateway.Privacy.ResetSession();
                 }
@@ -1265,19 +1285,88 @@ Localization.Strings.T("S.Chat.Interrupted");
         public void NewChat()
         {
             if (_disposed || _busy || Volatile.Read(ref _sendPending) != 0) return;
+            PersistCurrentSession(); // old chat stays in All chats
             _pendingHandoffText = null;
+            _currentSessionId = null;
             ReplaceTurns(new List<ChatTurn>());
             _gateway.Privacy.ResetSession();
             View.Chat.ReloadMessages(TurnsSnapshot());
             View.Chat.SetStatus(Localization.Strings.T("S.Chat.NewSession"));
         }
 
+        public List<ChatSession> ChatSessions()
+        {
+            try { return _historyStore.LoadSessions(_docKey); }
+            catch { return new List<ChatSession>(); }
+        }
+
+        public string CurrentSessionId { get { return _currentSessionId; } }
+
+        public void OpenChat(string sessionId)
+        {
+            if (_disposed || _busy || Volatile.Read(ref _sendPending) != 0
+                || string.IsNullOrWhiteSpace(sessionId)) return;
+            PersistCurrentSession();
+            var session = ChatSessions().FirstOrDefault(x => x.Id == sessionId);
+            if (session == null) return;
+            _pendingHandoffText = null;
+            _currentSessionId = session.Id;
+            _currentSessionCreatedUtc = session.CreatedUtc;
+            ReplaceTurns(session.Turns);
+            _gateway.Privacy.ResetSession();
+            View.Chat.ReloadMessages(TurnsSnapshot());
+        }
+
+        public void DeleteChat(string sessionId)
+        {
+            if (_disposed || _busy || string.IsNullOrWhiteSpace(sessionId)) return;
+            _historyStore.DeleteSession(_docKey, sessionId);
+            if (sessionId == _currentSessionId)
+            {
+                _currentSessionId = null;
+                ReplaceTurns(new List<ChatTurn>());
+                View.Chat.ReloadMessages(TurnsSnapshot());
+            }
+        }
+
+        public void ClearAllChats()
+        {
+            if (_disposed || _busy || Volatile.Read(ref _sendPending) != 0) return;
+            _pendingHandoffText = null;
+            _currentSessionId = null;
+            ReplaceTurns(new List<ChatTurn>());
+            _historyStore.ClearSessions(_docKey);
+            _historyStore.Delete(_docKey + "|execution-plan");
+            _gateway.Privacy.ResetSession();
+            View.Chat.ReloadMessages(TurnsSnapshot());
+            View.Chat.SetStatus(Localization.Strings.T("S.Chat.Cleared"));
+        }
+
+        private void PersistCurrentSession()
+        {
+            var turns = TurnsSnapshot();
+            if (turns.Count == 0) return;
+            if (string.IsNullOrWhiteSpace(_currentSessionId))
+            {
+                _currentSessionId = Guid.NewGuid().ToString("N");
+                _currentSessionCreatedUtc = turns[0].TimestampUtc;
+            }
+            var session = ChatHistoryStore.MakeSession(_currentSessionId, turns);
+            session.CreatedUtc = _currentSessionCreatedUtc == default(DateTime)
+                ? session.CreatedUtc : _currentSessionCreatedUtc;
+            session.UpdatedUtc = DateTime.UtcNow;
+            try { _historyStore.SaveSession(_docKey, session); }
+            catch (Exception ex) { Logger.Error("ui", "Chat session persist failed", ex); }
+        }
+
         public void ClearChat()
         {
             if (_disposed || _busy || Volatile.Read(ref _sendPending) != 0) return;
             _pendingHandoffText = null;
+            if (!string.IsNullOrWhiteSpace(_currentSessionId))
+                _historyStore.DeleteSession(_docKey, _currentSessionId);
+            _currentSessionId = null;
             ReplaceTurns(new List<ChatTurn>());
-            _historyStore.Delete(_docKey);
             _historyStore.Delete(_docKey + "|execution-plan");
             _gateway.Privacy.ResetSession();
             View.Chat.ReloadMessages(TurnsSnapshot());
@@ -1418,7 +1507,12 @@ Localization.Strings.T("S.Chat.Interrupted");
             // History persistence must never break the chat flow (it is
             // called from setup and from error handlers, where a throw
             // would mask the real outcome or strand the pane busy).
-            try { _historyStore.Save(requestDocKey, TurnsSnapshot()); }
+            try
+            {
+                _historyStore.Save(requestDocKey, TurnsSnapshot());
+                if (string.Equals(requestDocKey, _docKey, StringComparison.OrdinalIgnoreCase))
+                    PersistCurrentSession();
+            }
             catch (Exception ex) { Logger.Error("ui", "History persist failed", ex); }
         }
 

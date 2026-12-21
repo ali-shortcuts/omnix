@@ -40,6 +40,10 @@ namespace OMNIX.Core.Settings
         public ThemeMode Theme { get; set; }
         public string UiLanguage { get; set; }
         public string SelectedProviderId { get; set; }
+        /// <summary>Confirmed model-requested provider/model switch,
+        /// applied only at next request start (never mid-write).</summary>
+        public string PendingProviderId { get; set; }
+        public string PendingModel { get; set; }
         public string PreferredLocalProviderId { get; set; }
         public Dictionary<string, string> Models { get; set; }
         public Dictionary<string, List<string>> SavedModels { get; set; }
@@ -140,6 +144,12 @@ namespace OMNIX.Core.Settings
         /// existing users get the new wider default on first open and
         /// their own width from then on. ClampLimits sanitizes.</summary>
         public int TaskPaneWidthDip { get; set; }
+        /// <summary>User-arranged task pane dock: "Right" (default),
+        /// "Left" or "Floating" (only when explicitly chosen in the
+        /// pane menu). Re-asserted on every show so first open starts
+        /// docked at the standard place/size instead of floating in
+        /// the middle of the host window. ClampLimits sanitizes.</summary>
+        public string TaskPaneDock { get; set; } = "Right";
 
         /// <summary>
         /// Floors AND ceilings for every numeric limit. Only floors existed,
@@ -157,12 +167,24 @@ namespace OMNIX.Core.Settings
             changed |= Clamp(ref _contextMaxCells, 2000, 10, 50000);
             changed |= Clamp(ref _contextMaxChars, 6000, 500, 128 * 1024);
             changed |= Clamp(ref _contextMaxTokens, 3000, 100, 128 * 1024);
-            changed |= Clamp(ref _executionStepDelayMs, 800, 0, 5000);
+            // Legacy speed presets migrate to the faster clear presets:
+            // Slow 1500→700, Normal 800→250, Fast 300→100, Instant 1→0.
+            int legacySpeed = _executionStepDelayMs == 1500 ? 700
+                : _executionStepDelayMs == 800 ? 250
+                : _executionStepDelayMs == 300 ? 100
+                : _executionStepDelayMs == 1 ? 0
+                : _executionStepDelayMs;
+            if (legacySpeed != _executionStepDelayMs)
+            { _executionStepDelayMs = legacySpeed; changed = true; }
+            changed |= Clamp(ref _executionStepDelayMs, 250, 0, 5000);
             // Pane width: 0 (never resized) is a real value and must
             // survive; only out-of-range hand-edited values are clamped.
             int paneWidthDip = Ui.TaskPaneWidth.SanitizeSavedDip(TaskPaneWidthDip);
             if (paneWidthDip != TaskPaneWidthDip)
             { TaskPaneWidthDip = paneWidthDip; changed = true; }
+            if (TaskPaneDock != "Right" && TaskPaneDock != "Left" &&
+                TaskPaneDock != "Floating")
+            { TaskPaneDock = "Right"; changed = true; }
             // Out-of-range enum values from a hand-edited/corrupt file
             // fail SAFE, never open: an unknown AgentMode was neither
             // Ask (blocked) nor Plan (confirm), so writes auto-applied
@@ -218,7 +240,7 @@ namespace OMNIX.Core.Settings
             s.SchemaVersion = 4;
             s.Privacy = PrivacyMode.CloudAllowed;
             s.SavedModels = new Dictionary<string, List<string>>();
-            s.ExecutionStepDelayMs = 800;
+            s.ExecutionStepDelayMs = 250;
             s.BusinessLocale = "Afghanistan; Dari; currency AFN";
             s.StandingInstructions = new Dictionary<string, string>();
             s.Theme = ThemeMode.System;

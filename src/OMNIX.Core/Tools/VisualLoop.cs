@@ -311,21 +311,14 @@ namespace OMNIX.Core.Tools
         }
 
         /// <summary>
-        /// Effective artificial pacing delay. Speed presets: Slow 1500,
-        /// Normal 800, Fast 300, Instant 1 (ChatView composer speed presets).
-        /// Instant and Fast must be genuinely fast: Instant = 0 (yield for
-        /// paint/cancellation only, no timer wait — Task.Delay(1) still costs
-        /// ~15 ms of Windows timer granularity per stage). Fast = 40 ms, enough
-        /// for the selection reveal to be perceptible, ~7x faster than before.
-        /// Custom slider values (100–2000) are honoured as chosen, except the
-        /// Fast preset value 300 which maps to the fast band. Teaching mode
-        /// always slows down for readability.
+        /// Effective artificial pacing delay. Build-speed presets:
+        /// Instant 0, Fast 100, Normal 250, Slow 700 (teaching).
+        /// This controls only visible stage pacing, never model speed.
         /// </summary>
         public static int EffectivePaceMs(int settingMs, bool teachingMode)
         {
-            if (teachingMode) return Math.Max(800, Math.Min(2000, settingMs));
-            if (settingMs <= 1) return 0;
-            if (settingMs == 300) return 40;
+            if (teachingMode) return Math.Max(700, Math.Min(2000, settingMs));
+            if (settingMs <= 0) return 0;
             return Math.Max(1, Math.Min(2000, settingMs));
         }
 

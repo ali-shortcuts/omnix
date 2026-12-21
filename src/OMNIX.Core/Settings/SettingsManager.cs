@@ -1231,7 +1231,7 @@ namespace OMNIX.Core.Settings
             if (settings.SavedModels == null)
             {
                 settings.SavedModels = new Dictionary<string, List<string>>();
-                if (settings.ExecutionStepDelayMs == 0) settings.ExecutionStepDelayMs = 350;
+                // 0 is Instant, a real user choice; never rewrite it.
                 if (string.IsNullOrWhiteSpace(settings.BusinessLocale))
                     settings.BusinessLocale = "Afghanistan; Dari; currency AFN";
                 changed = true;
