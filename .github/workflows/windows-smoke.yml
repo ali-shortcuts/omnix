@@ -493,6 +493,21 @@ jobs:
           try { $foreignStore.Open('ReadWrite'); $foreignStore.Add($foreignPublic) } finally { $foreignStore.Close() }
           $foreignPhysicalKey = 'HKCU:\Software\Microsoft\SystemCertificates\TrustedPublisher\Certificates\' + $foreign.Thumbprint
           if (-not (Test-Path -LiteralPath $foreignPhysicalKey)) { throw 'Foreign test certificate was not imported into physical CurrentUser TrustedPublisher .Default.' }
+          # Baseline My survival BEFORE install (e676f89): CurrentUser\My
+          # is file-based under %APPDATA%\Microsoft\SystemCertificates
+          # (My\Certificates files), not a registry physical store, so a
+          # HKCU registry oracle for My is always absent and falsely
+          # accuses uninstall of touching My. My has only the .Default
+          # physical store (no LocalMachine inheritance), so the logical
+          # Cert: view is exact here. Without this baseline, a
+          # post-uninstall absence would prove nothing.
+          $devMy = @(Get-ChildItem 'Cert:\CurrentUser\My' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' -and $_.HasPrivateKey })
+          if ($devMy.Count -ne 1) { throw 'Development signing certificate not present in CurrentUser\My with private key before install; My-survival assertion would be meaningless.' }
+          Write-Host 'Development signing certificate present in CurrentUser\My with private key before install (baseline).'
+          $foreignMy = @(Get-ChildItem 'Cert:\CurrentUser\My' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Thumbprint -eq $foreign.Thumbprint -and $_.HasPrivateKey })
+          if ($foreignMy.Count -ne 1) { throw 'Foreign test certificate not present in CurrentUser\My with private key before install.' }
           "foreignThumbprint=$($foreign.Thumbprint)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
           Write-Host 'Foreign publisher certificate pre-trusted in CurrentUser\TrustedPublisher; uninstall must preserve it.'
 
@@ -903,8 +918,18 @@ jobs:
             $foreignPhysicalKey = "HKCU:\Software\Microsoft\SystemCertificates\TrustedPublisher\Certificates\$foreignThumb"
             if (-not (Test-Path -LiteralPath $foreignPhysicalKey)) { $problems += 'foreign publisher certificate was removed by uninstall (ownership boundary broken)' }
           }
-          $myPhysicalKey = "HKCU:\Software\Microsoft\SystemCertificates\My\Certificates\$devThumb"
-          if (-not (Test-Path -LiteralPath $myPhysicalKey)) { $problems += 'signing certificate was removed from CurrentUser\My by uninstall (must never touch My)' }
+          # My survival: file-based store, logical Cert: view only (see
+          # pretrust baseline; a registry oracle here is always absent).
+          # HasPrivateKey proves the signing key itself survived, not
+          # just a public copy re-imported into My.
+          $devMyAfter = @(Get-ChildItem 'Cert:\CurrentUser\My' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Thumbprint -eq $devThumb -and $_.HasPrivateKey })
+          if ($devMyAfter.Count -ne 1) { $problems += 'signing certificate was removed from CurrentUser\My by uninstall (must never touch My)' }
+          if ($foreignThumb) {
+            $foreignMyAfter = @(Get-ChildItem 'Cert:\CurrentUser\My' -ErrorAction SilentlyContinue |
+              Where-Object { $_.Thumbprint -eq $foreignThumb -and $_.HasPrivateKey })
+            if ($foreignMyAfter.Count -ne 1) { $problems += 'foreign certificate was removed from CurrentUser\My by uninstall (ownership boundary broken)' }
+          }
           # Read-back evidence: the removal helper must have logged a
           # verified-absent line for both current-user stores. Without
           # this, a silently skipped cleanup looks identical to success
