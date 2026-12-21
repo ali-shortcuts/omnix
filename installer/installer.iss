@@ -30,7 +30,10 @@
 ;   Offline (/DOfflineBundle) OMNIX-Setup-<ver>-Offline.exe
 ;           Bundles payload\vstor_redist.exe; needs no network at install.
 ; CI pins the expected SHA-256 of the Microsoft download with
-; /DVstoSha256=<hex> (computed from its signature-verified copy). When the
+; /DVstoSha256='<hex>' (computed from its signature-verified copy). The
+; quotes are required: an ISCC /D value is an ISPP expression, so a bare
+; 64-hex hash (like a bare 0.1 / 0.1-smoke version) is not a string
+; literal and ISPP aborts parsing it (PR209 Lite compile). When the
 ; define is empty, the downloaded file is still Authenticode-checked for a
 ; valid Microsoft signer before it is launched.
 #ifndef VstoSha256

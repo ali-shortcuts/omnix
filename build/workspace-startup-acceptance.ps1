@@ -691,7 +691,13 @@ class WorkspaceStartupRegression {
         public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct){return Task.FromResult<IReadOnlyList<string>>(new string[0]);}
         public Task<bool> TestConnectionAsync(CancellationToken ct){return Task.FromResult(true);}
         public Task<ChatResponse> SendAsync(ChatRequest request,Action<string> delta,CancellationToken ct) {
-            Calls++; string tool=ToolNames.ReadDocumentMap, args="{}";
+            // Page the document map with a distinct offset per round: this
+            // fixture isolates the 24-round segment gate, so its filler
+            // reads must not be identical calls. Identical reads are the
+            // DuplicateCallBreaker's job (warn on the 3rd, trip on the 4th,
+            // unit-tested) and would end the request long before round 24
+            // in both arms, masking the segment boundary under test.
+            Calls++; string tool=ToolNames.ReadDocumentMap, args="{\"offset\":"+Calls+"}";
             if(Progress && Calls==1) {tool=ToolNames.SubmitExecutionPlan;args=PlanEnvelope(new Newtonsoft.Json.Linq.JArray(PlanStep("one"))).ToString();}
             else if(Progress && Calls==2){tool=ToolNames.WriteToCell;args=PlanStep("one")["args"].ToString();}
             if(Progress && Calls==26)return Task.FromResult(new ChatResponse {Text="Finished after checkpoint."});
@@ -711,9 +717,9 @@ class WorkspaceStartupRegression {
                 var host=new ContractHost {AllowWrites=true,Accept=true};
                 var executor=new ToolExecutor {WriteConfirmation=preview=>Task.FromResult(true)};
                 var result=gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write one into A1"}},host,part=>{},executor,CancellationToken.None).GetAwaiter().GetResult();
-                Check(provider.Calls==(progress?26:24),"Segments must continue only with native verified progress");
-                Check(host.Writes==(progress?1:0),"Segment continuation repeated a write");
-                Check((result.Text=="Finished after checkpoint.")==progress,"No-progress loop falsely completed");
+                Check(provider.Calls==(progress?26:24),"Segments must continue only with native verified progress: progress="+progress+" calls="+provider.Calls+" expected="+(progress?26:24)+" verified="+executor.Execution.VerifiedStepCount+" writes="+host.Writes+" text="+(result.Text??""));
+                Check(host.Writes==(progress?1:0),"Segment continuation repeated a write: progress="+progress+" writes="+host.Writes+" calls="+provider.Calls);
+                Check((result.Text=="Finished after checkpoint.")==progress,"No-progress loop falsely completed: progress="+progress+" calls="+provider.Calls+" text="+(result.Text??""));
             }
         } finally {settings.SelectedProviderId=providerId;settings.Privacy=privacy;settings.PreferLocalWhenAvailable=local;}
     }

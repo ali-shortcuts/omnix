@@ -174,6 +174,32 @@ internal static class InstallerContractTests
               installer.Contains("DownloadTemporaryFile") &&
               installer.Contains("VerifyMicrosoftSignature"),
             "installer: Lite VSTO download keeps size sanity + hash pin + Authenticode check");
+        // PR209 Lite compile aborted in ISPP at the VstoDownloadUrl define:
+        // an ISCC /D<name>=<value> emulates #define public <name> <value>,
+        // so <value> is an ISPP expression and a bare 64-hex hash (or bare
+        // 0.1 / 0.1-smoke version) is not a string literal. String defines
+        // must be single-quoted (single quotes reach ISCC verbatim through
+        // PowerShell/cmd; embedded double quotes would be escaped). The
+        // void OfflineBundle define stays bare, as before.
+        check(buildWorkflow.Contains("\"/DMyAppVersion='$ver'\"") &&
+              buildWorkflow.Contains("\"/DVstoSha256='$vstoSha256'\""),
+            "ci: build.yml passes quoted ISPP string defines (version + VSTO hash pin)");
+        check(smoke.Contains("\"/DMyAppVersion='$ver'\"") &&
+              smoke.Contains("\"/DVstoSha256='$vstoSha256'\""),
+            "ci: windows-smoke.yml passes quoted ISPP string defines (version + VSTO hash pin)");
+        check(!buildWorkflow.Contains("\"/DMyAppVersion=$ver\"") &&
+              !buildWorkflow.Contains("\"/DVstoSha256=$vstoSha256\"") &&
+              !smoke.Contains("\"/DMyAppVersion=$ver\"") &&
+              !smoke.Contains("\"/DVstoSha256=$vstoSha256\""),
+            "ci: no bare (unquoted) ISPP string define remains in either workflow");
+        string buildBat = Read(root, "build/build.bat");
+        check(buildBat.Contains("/DMyAppVersion='0.1'") &&
+              !buildBat.Contains("/DMyAppVersion=0.1"),
+            "build.bat: local ISCC version define is a quoted ISPP string");
+        check(installer.Contains("/DVstoSha256='<hex>'") &&
+              installer.Contains("#define VstoSha256 \"\"") &&
+              installer.Contains("'{#VstoSha256}'"),
+            "installer: hash-pin contract documented quoted, empty fallback + quoted use kept");
         check(buildWorkflow.Contains("deltaVsVsto") &&
               buildWorkflow.Contains("liteWarn"),
             "ci: Offline-Lite delta consistency gate and Lite warn threshold present");
