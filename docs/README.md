@@ -28,7 +28,11 @@ dated historical record is never mistaken for current guidance.
 - [SECURITY.md](SECURITY.md), [REQUIREMENTS-TRACEABILITY.md](REQUIREMENTS-TRACEABILITY.md),
   [SPEC-COMPLIANCE.md](SPEC-COMPLIANCE.md), [COMPETITOR-RESEARCH.md](COMPETITOR-RESEARCH.md),
   [OPENCODE-FEASIBILITY.md](OPENCODE-FEASIBILITY.md).
-- [UNIFIED-DEVELOPMENT.md](UNIFIED-DEVELOPMENT.md) — one canonical development line (`main`).
+- [ENGINEERING-PLAYBOOK.md](ENGINEERING-PLAYBOOK.md) — how v0.1 was built, bug
+  classes fixed, future risks, exact upgrade checklist, cleanup policy.
+- [CROSS-APP-HANDOFF.md](CROSS-APP-HANDOFF.md), [PERFORMANCE.md](PERFORMANCE.md),
+  [STARTUP-MEMORY.md](STARTUP-MEMORY.md), [OFFICE-COMPATIBILITY.md](OFFICE-COMPATIBILITY.md)
+  — cross-app handoff, speed, startup/memory, Office version compatibility.
 - [SIZE-AUDIT.md](SIZE-AUDIT.md) — why Lite and Offline installers exist.
 
 ## Verification and release gates
@@ -48,15 +52,7 @@ labels inside a snapshot may have moved on since.
 
 - [ISSUES-TRIAGE-2026-12-20.md](ISSUES-TRIAGE-2026-12-20.md),
   [OLD-VS-NEW-AUDIT-2026-12-20.md](OLD-VS-NEW-AUDIT-2026-12-20.md)
-- [AGENT-TASK-CONTROL-2026-10-05.md](AGENT-TASK-CONTROL-2026-10-05.md),
-  [GOLD-SHOP-STRUCTURAL-VERIFICATION-2026-10-05.md](GOLD-SHOP-STRUCTURAL-VERIFICATION-2026-10-05.md),
-  [OFFICE-RELIABILITY-AUDIT-2026-10-04.md](OFFICE-RELIABILITY-AUDIT-2026-10-04.md),
-  [UPGRADE-COVERAGE-2026-10-06.md](UPGRADE-COVERAGE-2026-10-06.md),
-  [VISIBLE-EXECUTION-2026-10-05.md](VISIBLE-EXECUTION-2026-10-05.md)
-- [OFFICE-AGENT-UPGRADE.md](OFFICE-AGENT-UPGRADE.md),
-  [OFFICE-EXECUTION-UPDATE.md](OFFICE-EXECUTION-UPDATE.md),
-  [WORKSPACE-UPDATE.md](WORKSPACE-UPDATE.md), [WRITE-ACCESS-FIX.md](WRITE-ACCESS-FIX.md),
-  [CUSTOM-PROVIDER-AUDIT.md](CUSTOM-PROVIDER-AUDIT.md),
+- [OFFICE-EXECUTION-UPDATE.md](OFFICE-EXECUTION-UPDATE.md),
   [VSTO-REGISTRATION-HOTFIX.md](VSTO-REGISTRATION-HOTFIX.md) — root-cause record for the
   canonical versionless VSTO registration path now implemented in the installer.
 

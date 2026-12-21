@@ -23,11 +23,15 @@ OMNIX یک افزونهٔ هوش مصنوعی برای Microsoft Word، Excel و
   با سرستون دری، تاریخ شمسی، افغانی و ۳۴ ولایت.
 - **دفاتر دولتی:** حاضری و معاش دولتی (بست و قدم)، وارده و صادره،
   تحویلخانه، رخصتی، تخصیص بودجه، تدارکات و سفریه.
-- **اسکیل ترکیبی:** ۳۱ قطعهٔ پایه مثل رقم‌های صفر تا نه؛ دیتابیس
+- **اسکیل ترکیبی:** ۳۴ قطعهٔ پایه مثل رقم‌های صفر تا نه؛ دیتابیس
   ناشناخته از ترکیب قطعه‌ها ساخته می‌شود (کرایهٔ موتر، خیاطی، هوتل…).
-- **لغت‌نامهٔ دری:** بیش از ۸۵ سرستون درست افغانی؛ کلمات غلط رد می‌شوند.
-- **۲۱۶ قابلیت Office** (Excel ‏۹۲، Word ‏۶۹، PowerPoint ‏۵۵) با
-  پیش‌نمایش، تأیید، قبول/رد هر تغییر و دفتر برگشت.
+- **لغت‌نامهٔ دری:** بیش از ۱۳۰ سرستون درست افغانی؛ کلمات غلط رد می‌شوند.
+- **۳۲۳ قابلیت Office** (Excel ‏۱۶۱، Word ‏۸۳، PowerPoint ‏۷۹) با
+  پیش‌نمایش، تأیید، قبول/رد هر تغییر و دفتر برگشت. ۶۹ قابلیت تازهٔ
+  Excel دو زبانه‌اند (توضیح و پیش‌نمایش فارسی/انگلیسی).
+- **فهرست بررسی تغییرات Word** در پنل: قبول/رد هر بازبینی یکی‌یکی
+  (هر تصمیم اول تأیید می‌شود، فارسی/انگلیسی)، دستورهای ثابت هر برنامه
+  در تنظیمات و اشارهٔ `@skill-id` در چت برای ثابت‌کردن یک اسکیل.
 - **حالت‌های پرسش/برنامه/ویرایش**، ارجاع دقیق به خانه‌ها، عکس نهایی و
   بررسی ساختاری برای مدل‌های بدون بینایی.
 - **ارائه‌دهنده‌های رایگان‌محور** + ارائه‌دهندهٔ سفارشی سازگار با
@@ -63,9 +67,9 @@ and document building from Persian or English instructions.
 - **Government offices:** government attendance/payroll (بست/قدم),
   incoming/outgoing correspondence, warehouse, leave, budget allotment,
   procurement, travel expenses.
-- **Compositional skill:** 31 primitives like digits 0–9; unknown
+- **Compositional skill:** 34 primitives like digits 0–9; unknown
   databases are composed from pieces (car rental, tailoring, hotel…).
-- **Dari lexicon:** 85+ canonical Afghan headings; wrong substitutes rejected.
+- **Dari lexicon:** 130+ canonical Afghan headings; wrong substitutes rejected.
 - **323 Office capabilities** (Excel 161, Word 83, PowerPoint 79) with
   preview, confirmation, accept/reject per change and an undo journal.
   The 69 newest Excel capabilities are bilingual (fa/en descriptions and
