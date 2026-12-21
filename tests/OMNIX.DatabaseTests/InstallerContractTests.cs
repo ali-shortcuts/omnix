@@ -180,7 +180,13 @@ internal static class InstallerContractTests
         // 0.1 / 0.1-smoke version) is not a string literal. String defines
         // must be single-quoted (single quotes reach ISCC verbatim through
         // PowerShell/cmd; embedded double quotes would be escaped). The
-        // void OfflineBundle define stays bare, as before.
+        // void OfflineBundle define stays bare, as before. But ISPP emits
+        // a single-quoted string WITH its quotes (a Pascal literal), so
+        // emitting the raw defines broke [Code] next: the appVersion line
+        // expanded to '... "v'0.1-smoke",' (windows-smoke line 175 col 29,
+        // "comma expected") and [Setup] gained quoted version/filename.
+        // installer.iss therefore normalizes both defines to bare *Text
+        // forms once, and every use site emits only those.
         check(buildWorkflow.Contains("\"/DMyAppVersion='$ver'\"") &&
               buildWorkflow.Contains("\"/DVstoSha256='$vstoSha256'\""),
             "ci: build.yml passes quoted ISPP string defines (version + VSTO hash pin)");
@@ -198,8 +204,21 @@ internal static class InstallerContractTests
             "build.bat: local ISCC version define is a quoted ISPP string");
         check(installer.Contains("/DVstoSha256='<hex>'") &&
               installer.Contains("#define VstoSha256 \"\"") &&
-              installer.Contains("'{#VstoSha256}'"),
+              installer.Contains("'{#VstoSha256Text}'"),
             "installer: hash-pin contract documented quoted, empty fallback + quoted use kept");
+        check(installer.Contains("#define MyAppVersionText \"\" + Copy(MyAppVersion, 1, Len(MyAppVersion))") &&
+              installer.Contains("#define VstoSha256Text \"\" + Copy(VstoSha256, 1, Len(VstoSha256))"),
+            "installer: single-quoted defines normalized to bare *Text forms once");
+        check(!installer.Contains("{#MyAppVersion}") &&
+              !installer.Contains("{#VstoSha256}"),
+            "installer: no use site emits a raw single-quoted define (line 175 comma-expected regression)");
+        check(installer.Contains("AppVersion={#MyAppVersionText}") &&
+              installer.Contains("OutputBaseFilename=OMNIX-Setup-{#MyAppVersionText}{#VariantSuffix}"),
+            "installer: [Setup] version + output filename emit bare version text, no quotes");
+        check(installer.Contains("\"appVersion\": \"v{#MyAppVersionText}\"") &&
+              installer.Contains("OMNIX-Setup-{#MyAppVersionText}-Offline.exe") &&
+              installer.Contains("setup initialized ({#MyAppVersionText}{#VariantSuffix})"),
+            "installer: [Code] Pascal strings emit bare version text inside their quotes");
         // PR209: development-license.lic generated + manifest-listed but
         // dropped by staging allowlists; WPF harness STA deadlock/evidence.
         string packagePs = Read(root, "build/package.ps1");

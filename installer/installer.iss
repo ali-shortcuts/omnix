@@ -39,6 +39,18 @@
 #ifndef VstoSha256
   #define VstoSha256 ""
 #endif
+; Single quotes are the only quoting that reaches ISCC verbatim through
+; PowerShell/cmd, but ISPP emits a single-quoted string WITH its quotes
+; (a Pascal string literal), while a double-quoted or function-result
+; string is emitted bare. Emitting the raw command-line defines therefore
+; broke every use site: in [Setup] the version/filename gained quotes,
+; and in [Code] the appVersion line expanded to '... "v'0.1-smoke",'
+; (PR209 windows-smoke: line 175 col 29, "comma expected"). Normalize
+; both values once, here, to bare text; every use site below emits the
+; *Text form, whether the define arrived single-quoted from CI or fell
+; back to the double-quoted defaults above.
+#define MyAppVersionText "" + Copy(MyAppVersion, 1, Len(MyAppVersion))
+#define VstoSha256Text "" + Copy(VstoSha256, 1, Len(VstoSha256))
 #ifdef OfflineBundle
   #define VariantSuffix "-Offline"
 #else
@@ -50,15 +62,15 @@
 [Setup]
 AppId={{D5F28A04-617E-4C29-8F5D-A014E8C6B537}
 AppName={#MyAppName}
-AppVersion={#MyAppVersion}
-AppVerName={#MyAppName} {#MyAppVersion}
+AppVersion={#MyAppVersionText}
+AppVerName={#MyAppName} {#MyAppVersionText}
 AppPublisher={#MyAppPublisher}
 DefaultDirName={localappdata}\Programs\OMNIX
 DisableDirPage=yes
 DefaultGroupName=OMNIX
 DisableProgramGroupPage=yes
 OutputDir=Output
-OutputBaseFilename=OMNIX-Setup-{#MyAppVersion}{#VariantSuffix}
+OutputBaseFilename=OMNIX-Setup-{#MyAppVersionText}{#VariantSuffix}
 SetupIconFile=..\build\omni.ico
 Compression=lzma2/max
 SolidCompression=yes
@@ -172,7 +184,7 @@ begin
         '  "schema": 1,' + #13#10 +
         '  "kind": "omnix-bug-monitor",' + #13#10 +
         '  "app": "OMNIX",' + #13#10 +
-        '  "appVersion": "v{#MyAppVersion}",' + #13#10 +
+        '  "appVersion": "v{#MyAppVersionText}",' + #13#10 +
         '  "createdLocal": "' + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') + '",' + #13#10 +
         '  "updatedLocal": "' + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') + '",' + #13#10 +
         '  "bugFile": "%LOCALAPPDATA%\\OMNIX\\logs\\omnix-bugs.json",' + #13#10 +
@@ -353,7 +365,7 @@ begin
       '  "schema": 1,' + #13#10 +
       '  "kind": "omnix-pre-managed-evidence",' + #13#10 +
       '  "app": "OMNIX",' + #13#10 +
-      '  "appVersion": "v{#MyAppVersion}",' + #13#10 +
+      '  "appVersion": "v{#MyAppVersionText}",' + #13#10 +
       '  "variant": "' + Copy('{#VariantSuffix}', 2, 20) + '",' + #13#10 +
       '  "generatedLocal": "' + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') + '",' + #13#10 +
       '  "outcome": "' + BugJsonEscape(Outcome) + '",' + #13#10 +
@@ -649,20 +661,20 @@ begin
          mbConfirmation, MB_YESNO) <> IDYES then
     begin
       ErrorMessage := 'Microsoft VSTO Runtime is required but the download was declined. ' +
-        'Run OMNIX-Setup-{#MyAppVersion}-Offline.exe instead (no download needed), ' +
+        'Run OMNIX-Setup-{#MyAppVersionText}-Offline.exe instead (no download needed), ' +
         'or install the runtime from Microsoft, then retry. The existing OMNIX installation was preserved.';
       exit;
     end;
   InstallLog('VSTO Runtime download starting (SHA-256 pinned=' +
-    B2S('{#VstoSha256}' <> '') + '): {#VstoDownloadUrl}');
+    B2S('{#VstoSha256Text}' <> '') + '): {#VstoDownloadUrl}');
   try
     { Raises on network failure or SHA-256 mismatch (when a hash is pinned). }
     DownloadedBytes := DownloadTemporaryFile('{#VstoDownloadUrl}', 'vstor_redist.exe',
-      '{#VstoSha256}', @OnVstoDownloadProgress);
+      '{#VstoSha256Text}', @OnVstoDownloadProgress);
   except
     InstallLog('VSTO_DOWNLOAD_ERROR: ' + GetExceptionMessage);
     ErrorMessage := 'Microsoft VSTO Runtime could not be downloaded from Microsoft. ' +
-      'Check the Internet connection and retry, or run OMNIX-Setup-{#MyAppVersion}-Offline.exe ' +
+      'Check the Internet connection and retry, or run OMNIX-Setup-{#MyAppVersionText}-Offline.exe ' +
       'instead (no download needed). The existing OMNIX installation was preserved.';
     exit;
   end;
@@ -674,14 +686,14 @@ begin
   if (DownloadedBytes < 10000000) or (not FileExists(VstoExe)) then
   begin
     ErrorMessage := 'Microsoft VSTO Runtime download did not produce a usable file. ' +
-      'Run OMNIX-Setup-{#MyAppVersion}-Offline.exe instead (no download needed). ' +
+      'Run OMNIX-Setup-{#MyAppVersionText}-Offline.exe instead (no download needed). ' +
       'The existing OMNIX installation was preserved.';
     exit;
   end;
   if not VerifyMicrosoftSignature(VstoExe) then
   begin
     ErrorMessage := 'The downloaded Microsoft VSTO Runtime failed signature verification and was not run. ' +
-      'Run OMNIX-Setup-{#MyAppVersion}-Offline.exe instead (no download needed). ' +
+      'Run OMNIX-Setup-{#MyAppVersionText}-Offline.exe instead (no download needed). ' +
       'The existing OMNIX installation was preserved.';
     exit;
   end;
@@ -995,7 +1007,7 @@ begin
 
   ForceDirectories(ExpandConstant('{localappdata}') + '\OMNIX\logs');
   InstallStage('InitializeSetup');
-  InstallLog('=== OMNIX setup initialized ({#MyAppVersion}{#VariantSuffix}) ===');
+  InstallLog('=== OMNIX setup initialized ({#MyAppVersionText}{#VariantSuffix}) ===');
   InstallLog('Install mode: adminInstallMode=' + B2S(IsAdminInstallMode) +
     ' (per-user install required; admin mode would register OMNIX under the wrong account)');
   if IsAdminInstallMode then

@@ -38,29 +38,85 @@ class WorkspaceStartupRegression {
     // PR209: gateway continuations capture the dispatcher (ConfigureAwait(true));
     // blocking the STA thread in GetResult() can deadlock permanently. Pump the
     // dispatcher with a deadline instead, so a stuck round fails named + fast.
+    // The deadline must be enforced from OUTSIDE PushFrame: a frame-exit item
+    // posted at Background priority is starved forever by continuous
+    // Normal/Render/DataBind work (layout passes, timers, async continuations
+    // from the lazy Settings/About pages), PushFrame then never returns, and
+    // a deadline checked only outside PushFrame is unreachable -- that is how
+    // the tail after VerificationEnforcementRegression hung to the 240s outer
+    // kill. A timer thread therefore posts the frame exit at Send priority
+    // (highest, cannot be starved) when the deadline expires; the normal exit
+    // still drains the dispatcher to Background first, so no check is weakened.
+    static void PushFrameBounded(int timeoutMs, Task completion) {
+        var dispatcher=Dispatcher.CurrentDispatcher;
+        var frame=new DispatcherFrame();
+        Action exitFrame=()=>{ frame.Continue=false; };
+        using(var deadline=new System.Threading.Timer(state=>{
+            try { dispatcher.BeginInvoke(DispatcherPriority.Send,exitFrame); } catch {}
+        },null,Math.Max(1,timeoutMs),System.Threading.Timeout.Infinite)) {
+            if(completion!=null) {
+                // Wake the pump as soon as the awaited work finishes instead
+                // of waiting for a Background drain that may be starved.
+                completion.ContinueWith(t=>{
+                    try { dispatcher.BeginInvoke(DispatcherPriority.Send,exitFrame); } catch {}
+                },System.Threading.Tasks.TaskContinuationOptions.ExecuteSynchronously);
+            }
+            dispatcher.BeginInvoke(DispatcherPriority.Background,exitFrame);
+            Dispatcher.PushFrame(frame);
+        }
+    }
     static T WaitPumped<T>(Task<T> task, int timeoutMs, string what) {
         var deadline=Stopwatch.StartNew();
         while(!task.IsCompleted && deadline.ElapsedMilliseconds<timeoutMs) {
-            var frame=new DispatcherFrame();
-            Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>frame.Continue=false));
-            Dispatcher.PushFrame(frame);
+            PushFrameBounded((int)Math.Max(1,timeoutMs-deadline.ElapsedMilliseconds),task);
+            // Dispatcher drained but the task is still running elsewhere:
+            // yield briefly instead of hot-spinning PushFrame on a shared
+            // runner; queued continuations run on the next pump.
+            if(!task.IsCompleted) System.Threading.Thread.Sleep(5);
         }
         Check(task.IsCompleted, what+" timed out after "+timeoutMs+"ms (dispatcher pumped)");
         return task.GetAwaiter().GetResult();
     }
     static void PumpDispatcher(int timeoutMs, string what) {
-        var deadline=Stopwatch.StartNew(); bool done=false;
+        bool done=false;
         Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>done=true));
-        while(!done && deadline.ElapsedMilliseconds<timeoutMs) {
-            var frame=new DispatcherFrame();
-            Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>frame.Continue=false));
-            Dispatcher.PushFrame(frame);
-        }
+        PushFrameBounded(timeoutMs,null);
         Check(done, what+" dispatcher starved after "+timeoutMs+"ms");
     }
-    static void Phase(string name, Action action) {
+    // Watchdog for synchronous steps no pumped wait can interrupt (WPF
+    // construction, ElementHost CreateControl, layout, dropdown popups,
+    // snapshots, dispose): a background timer names the step and exits
+    // instead of hanging anonymously to the outer 240s kill. Phase() arms
+    // only the global budget (inside the outer bound, so a slow-but-healthy
+    // gateway phase is never false-failed); PhaseBounded() additionally
+    // bounds one tail step that must return in seconds even on a slow runner.
+    static readonly Stopwatch Clock=Stopwatch.StartNew();
+    static volatile string WatchdogStep;
+    static long WatchdogDeadlineMs;
+    static int WatchdogBudgetMs;
+    static System.Threading.Timer WatchdogTimer;
+    static void ArmWatchdog(string name,int budgetMs) {
+        WatchdogStep=name; WatchdogBudgetMs=budgetMs;
+        System.Threading.Interlocked.Exchange(ref WatchdogDeadlineMs,
+            Math.Min(Clock.ElapsedMilliseconds+budgetMs,235000));
+        if(WatchdogTimer==null) {
+            WatchdogTimer=new System.Threading.Timer(state=>{
+                string step=WatchdogStep;
+                if(step==null) return;
+                if(Clock.ElapsedMilliseconds<System.Threading.Interlocked.Read(ref WatchdogDeadlineMs)) return;
+                string line="PHASE "+step+" TIMEOUT budget "+WatchdogBudgetMs+"ms elapsed "+Clock.ElapsedMilliseconds+"ms (watchdog; synchronous step did not return)";
+                Console.WriteLine(line); Console.Out.Flush();
+                Console.Error.WriteLine(line); Console.Error.Flush();
+                Environment.Exit(2);
+            },null,1000,1000);
+        }
+    }
+    static void Phase(string name, Action action) { PhaseBounded(name,235000,action); }
+    static void PhaseBounded(string name, int budgetMs, Action action) {
         Console.WriteLine("PHASE "+name+" start"); Console.Out.Flush();
-        var watch=Stopwatch.StartNew(); action();
+        ArmWatchdog(name,budgetMs);
+        var watch=Stopwatch.StartNew();
+        try { action(); } finally { WatchdogStep=null; }
         Console.WriteLine("PHASE "+name+" done "+watch.ElapsedMilliseconds+"ms"); Console.Out.Flush();
     }
     static double Luminance(Color c) {
@@ -1309,31 +1365,58 @@ class WorkspaceStartupRegression {
             Phase("AccessRecoveryRegression", AccessRecoveryRegression);
             Phase("NativeGatewayRegression", NativeGatewayRegression);
             Phase("VerificationEnforcementRegression", VerificationEnforcementRegression);
-            var watch = Stopwatch.StartNew();
-            var router = new ProviderRouter(new ProviderRegistry());
-            router.BuildCredentials("ollama"); router.BuildCredentials("lmstudio");
-            Check(watch.ElapsedMilliseconds < 1000, "Credential construction blocks on discovery");
+            // Tail: every step phased + watchdog-bounded. This tail used to
+            // run un-phased after VerificationEnforcementRegression, so a
+            // hang here (first compiled-WPF construction, ElementHost,
+            // lazy Settings/About navigation, dropdown popups, snapshots)
+            // was anonymous until the outer 240s kill.
+            PhaseBounded("CredentialConstruction",30000,()=>{
+                var watch = Stopwatch.StartNew();
+                var router = new ProviderRouter(new ProviderRegistry());
+                router.BuildCredentials("ollama"); router.BuildCredentials("lmstudio");
+                Check(watch.ElapsedMilliseconds < 1000, "Credential construction blocks on discovery");
+            });
             for (int i = 0; i < 3; i++) {
-                var view = new WorkspaceView(null); // Loads actual compiled BAML, including Checked events.
-                view.Resources.MergedDictionaries.Add(Strings.Dictionary);
-                ThemeManager.Instance.ApplyTo(view);
-                using (var host = new TaskPaneHostControl(view)) {
-                    host.Width = 360; host.Height = 640; host.CreateControl();
-                    view.Measure(new Size(360, 640)); view.Arrange(new Rect(0, 0, 360, 640)); view.UpdateLayout();
-                    var chat = (FrameworkElement)view.FindName("ChatPage");
-                    var settings = (FrameworkElement)view.FindName("SettingsPage");
-                    var about = (FrameworkElement)view.FindName("AboutPage");
-                    Check(chat.Visibility == Visibility.Visible && settings.Visibility == Visibility.Collapsed, "Initial chat visibility wrong");
-                    view.ShowSettingsTab();
-                    Check(settings.Visibility == Visibility.Visible && chat.Visibility == Visibility.Collapsed, "Settings navigation failed");
-                    ((RadioButton)view.FindName("TabAbout")).IsChecked = true;
-                    Check(about.Visibility == Visibility.Visible && settings.Visibility == Visibility.Collapsed, "About navigation failed");
-                    Check(view.About!=null && view.About.FindName("DiagnosticsButton")!=null,"Diagnostic export control missing");
-                    ((RadioButton)view.FindName("TabChat")).IsChecked = true;
-                    Check(chat.Visibility == Visibility.Visible && about.Visibility == Visibility.Collapsed, "Chat navigation failed");
-                    Check(view.FindResource("S.Tab.Chat") as string == "Chat", "UI localization failed after background lookup");
-                    if(i==0) {SettingsRegression(view);CompactChatRegression(view);}
-                    PumpDispatcher(10000,"WPF cycle");
+                int cycle=i;
+                WorkspaceView view=null;
+                TaskPaneHostControl host=null;
+                PhaseBounded("WpfCycle"+cycle+"Construct",90000,()=>{
+                    view = new WorkspaceView(null); // Loads actual compiled BAML, including Checked events.
+                    view.Resources.MergedDictionaries.Add(Strings.Dictionary);
+                    ThemeManager.Instance.ApplyTo(view);
+                    host = new TaskPaneHostControl(view);
+                    host.Width = 360; host.Height = 640;
+                });
+                try {
+                    PhaseBounded("WpfCycle"+cycle+"HostLayout",90000,()=>{
+                        host.CreateControl();
+                        view.Measure(new Size(360, 640)); view.Arrange(new Rect(0, 0, 360, 640)); view.UpdateLayout();
+                    });
+                    PhaseBounded("WpfCycle"+cycle+"Navigation",90000,()=>{
+                        var chat = (FrameworkElement)view.FindName("ChatPage");
+                        var settings = (FrameworkElement)view.FindName("SettingsPage");
+                        var about = (FrameworkElement)view.FindName("AboutPage");
+                        Check(chat.Visibility == Visibility.Visible && settings.Visibility == Visibility.Collapsed, "Initial chat visibility wrong");
+                        view.ShowSettingsTab();
+                        Check(settings.Visibility == Visibility.Visible && chat.Visibility == Visibility.Collapsed, "Settings navigation failed");
+                        ((RadioButton)view.FindName("TabAbout")).IsChecked = true;
+                        Check(about.Visibility == Visibility.Visible && settings.Visibility == Visibility.Collapsed, "About navigation failed");
+                        Check(view.About!=null && view.About.FindName("DiagnosticsButton")!=null,"Diagnostic export control missing");
+                        ((RadioButton)view.FindName("TabChat")).IsChecked = true;
+                        Check(chat.Visibility == Visibility.Visible && about.Visibility == Visibility.Collapsed, "Chat navigation failed");
+                        Check(view.FindResource("S.Tab.Chat") as string == "Chat", "UI localization failed after background lookup");
+                        // Drain queued lazy-page work (About system-card /
+                        // learning continuations) incrementally instead of
+                        // letting it pile up behind the cycle-end pump.
+                        PumpDispatcher(10000,"navigation drain");
+                    });
+                    if(cycle==0) {
+                        PhaseBounded("SettingsRegression",90000,()=>SettingsRegression(view));
+                        PhaseBounded("CompactChatRegression",90000,()=>CompactChatRegression(view));
+                    }
+                    PhaseBounded("WpfCycle"+cycle+"Pump",30000,()=>PumpDispatcher(10000,"WPF cycle"));
+                } finally {
+                    if(host!=null) PhaseBounded("WpfCycle"+cycle+"Dispose",30000,()=>host.Dispose());
                 }
             }
             Console.WriteLine("PASS: cold background localization; nonblocking credentials; three compiled WPF/ElementHost construction, navigation and dispatcher cycles.");
@@ -1372,7 +1455,9 @@ $errRead = $p.StandardError.ReadToEndAsync()
 # HTTP exchanges, segment loops) plus three compiled-WPF construction cycles
 # with settings/chat snapshots. A 30s total budget is fragile on a shared
 # windows-2022 runner and turns a slow-but-healthy run into a false failure;
-# Phase markers + pumped bounded waits fail a genuine hang named and fast.
+# Phase markers (including every WPF tail step) + timer-enforced pumped
+# waits + a synchronous-step watchdog fail a genuine hang named and fast,
+# inside this outer bound; this kill is only the last resort.
 if (-not $p.WaitForExit(240000)) {
     $p.Kill(); $p.WaitForExit()
     $partialOut = $outRead.Result; $partialErr = $errRead.Result
