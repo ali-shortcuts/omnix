@@ -10,9 +10,25 @@
 # Microsoft also documents certutil as a developer/IT tool that is not
 # recommended for production code; the supported path is the X509Store API
 # (the same API the smoke harness uses to pre-trust, with no UI dialog).
-# This helper therefore:
-#   * removes by exact thumbprint via X509Store, then REOPENS each store
-#     and verifies the certificate is actually absent (read-back proof);
+#
+# Physical-store rule (PR209 a564b93 root cause): every CurrentUser store
+# except Personal/My is a LOGICAL collection that inherits the matching
+# LocalMachine physical store. Opening logical CurrentUser TrustedPublisher
+# or Root therefore enumerates the administrator-provisioned LocalMachine
+# copy too; trying to remove that inherited copy from this per-user,
+# unelevated uninstaller is Access denied, and logical read-back can never
+# be absent while the LocalMachine copy correctly survives. This helper
+# therefore opens ONLY the physical CurrentUser .Default member store
+# (CertOpenStore CERT_STORE_PROV_PHYSICAL_W, provider 14, flags
+# CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_OPEN_EXISTING_FLAG, plus
+# CERT_STORE_READONLY_FLAG for read-back). That handle cannot see or delete
+# LocalMachine, GroupPolicy, SmartCard or My copies at any elevation.
+# Physical presence/read-back is cross-checked against the .Default store
+# registry key HKCU\Software\Microsoft\SystemCertificates\<store>\
+# Certificates\<SHA1 thumbprint> (read-only; the key is never deleted
+# directly). This helper therefore:
+#   * removes by exact thumbprint via the physical X509Store, then REOPENS
+#     that physical store and verifies absence (read-back proof);
 #   * falls back to certutil.exe invoked directly by absolute System32
 #     path (no cmd /C quoting layer, no PATH lookup) with -Silent, then
 #     verifies again;
@@ -20,7 +36,7 @@
 #     the uninstaller logs a loud UNINSTALL_WARNING instead of silence.
 #
 # Ownership / store boundaries (never widen these):
-#   * Only CurrentUser\TrustedPublisher and CurrentUser\Root are touched.
+#   * Only the physical CurrentUser .Default TrustedPublisher and Root stores are touched.
 #     LocalMachine stores are administrator-provisioned trust shared by
 #     every user; this per-user uninstaller must never remove them.
 #     CurrentUser\My holds the (possibly non-exportable) signing key and
@@ -78,19 +94,91 @@ function Write-RemovalLine([string]$Text) {
     } catch { }
 }
 
-function Test-CertPresent([string]$StoreName, [string]$Thumbprint) {
-    $store = New-Object System.Security.Cryptography.X509Certificates.X509Store($StoreName, 'CurrentUser')
+function Test-PhysicalCertPresent([string]$StoreName, [string]$Thumbprint) {
+    if ($StoreName -notin @('TrustedPublisher', 'Root')) { throw "store not allowed: $StoreName" }
+    $key = 'HKCU:\Software\Microsoft\SystemCertificates\' + $StoreName + '\Certificates\' + $Thumbprint
+    return (Test-Path -LiteralPath $key)
+}
+
+function Open-PhysicalCurrentUserStore([string]$StoreName, [bool]$ReadOnly) {
+    if ($StoreName -notin @('TrustedPublisher', 'Root')) { throw "store not allowed: $StoreName" }
+    if (-not ('Omnix.CertStoreNative' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace Omnix {
+  public static class CertStoreNative {
+    [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern IntPtr CertOpenStore(
+        IntPtr lpszStoreProvider, uint dwMsgAndCertEncodingType,
+        IntPtr hCryptProv, uint dwFlags, string pvPara);
+    [DllImport("crypt32.dll", SetLastError = true)]
+    public static extern IntPtr CertDuplicateStore(IntPtr hCertStore);
+    [DllImport("crypt32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CertCloseStore(IntPtr hCertStore, uint dwFlags);
+  }
+}
+'@
+    }
+    # CERT_STORE_PROV_PHYSICAL_W = (LPCSTR)14. The provider argument is an
+    # integer cast to a pointer, never a Unicode string. pvPara is the
+    # Unicode physical name "<logical store>\.Default".
+    # Flags: CERT_SYSTEM_STORE_CURRENT_USER (0x00010000) |
+    # CERT_STORE_OPEN_EXISTING_FLAG (0x00004000), plus
+    # CERT_STORE_READONLY_FLAG (0x00008000) for read-back only.
+    $flags = [uint32]0x00014000
+    if ($ReadOnly) { $flags = [uint32]0x0001C000 }
+    $handle = [Omnix.CertStoreNative]::CertOpenStore(
+        [IntPtr]14, 0, [IntPtr]::Zero, $flags, ($StoreName + '\.Default'))
+    if ($handle -eq [IntPtr]::Zero) {
+        return @{ Store = $null; Win32Error = [Runtime.InteropServices.Marshal]::GetLastWin32Error() }
+    }
+    # X509Store(IntPtr) handle ownership is not documented as taking or
+    # duplicating the handle. Hand it a duplicate and close our original:
+    # safe under either semantics, with no possible double-close.
+    $duplicate = [Omnix.CertStoreNative]::CertDuplicateStore($handle)
     try {
-        $store.Open('ReadOnly')
-        $found = $store.Certificates.Find('FindByThumbprint', $Thumbprint, $false)
-        return ($found.Count -gt 0)
-    } finally { $store.Close() }
+        if ($duplicate -eq [IntPtr]::Zero) {
+            $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+            throw "CertDuplicateStore failed for CurrentUser\$StoreName\.Default (Win32 $err)."
+        }
+        $store = New-Object System.Security.Cryptography.X509Certificates.X509Store($duplicate)
+    } finally {
+        [void][Omnix.CertStoreNative]::CertCloseStore($handle, 0)
+    }
+    return @{ Store = $store; Win32Error = 0 }
+}
+
+function Test-VerifiedAbsent([string]$StoreName, [string]$Thumbprint) {
+    if (Test-PhysicalCertPresent $StoreName $Thumbprint) { return $false }
+    # Registry absence is the physical .Default oracle. Cross-check with a
+    # fresh read-only physical handle when it opens; a not-yet-created
+    # store (common for Root) is absence, not a failure. Never consult the
+    # logical store: an inherited LocalMachine copy would still appear.
+    try {
+        $opened = Open-PhysicalCurrentUserStore $StoreName $true
+        if ($null -ne $opened.Store) {
+            $store = $opened.Store
+            try {
+                $found = $store.Certificates.Find('FindByThumbprint', $Thumbprint, $false)
+                return ($found.Count -eq 0)
+            } finally { $store.Close() }
+        }
+    } catch { }
+    return $true
 }
 
 function Remove-ViaX509Store([string]$StoreName, [string]$Thumbprint) {
-    $store = New-Object System.Security.Cryptography.X509Certificates.X509Store($StoreName, 'CurrentUser')
+    if (-not (Test-PhysicalCertPresent $StoreName $Thumbprint)) { return 0 }
+    $opened = Open-PhysicalCurrentUserStore $StoreName $false
+    if ($null -eq $opened.Store) {
+        throw "CertOpenStore physical CurrentUser\$StoreName\.Default failed (Win32 $($opened.Win32Error))."
+    }
+    $store = $opened.Store
     try {
-        $store.Open('ReadWrite')
+        # Do NOT call Open() on this store: the handle is already open with the
+        # physical-store flags above; OpenFlags cannot express this store.
         $found = $store.Certificates.Find('FindByThumbprint', $Thumbprint, $false)
         $count = $found.Count
         # Index the collection explicitly: @($found) enumeration of an
@@ -141,7 +229,7 @@ try {
         exit 0
     }
     $thumbprint = (Get-Content -LiteralPath $markerPath -Raw).Trim().Replace(' ', '').ToUpperInvariant()
-    if ($thumbprint -notmatch '^[0-9A-F]{40}$|^[0-9A-F]{64}$') {
+    if ($thumbprint -notmatch '^[0-9A-F]{40}$') {
         Write-RemovalLine 'FAILED skipped=invalid-marker (not a hex thumbprint; no store touched)'
         exit 10
     }
@@ -172,35 +260,58 @@ try {
         $method = 'none'
         $storeError = ''
         try {
-            $presentBefore = Test-CertPresent $storeName $thumbprint
-            if ($presentBefore) {
-                $removed = Remove-ViaX509Store $storeName $thumbprint
-                $method = "x509store(removed=$removed)"
-                if (Test-CertPresent $storeName $thumbprint) {
-                    $method = $method + '+' + (Remove-ViaCertutil $storeName $thumbprint)
+            $presentBefore = Test-PhysicalCertPresent $storeName $thumbprint
+            if (-not $presentBefore) {
+                # No physical CurrentUser copy. An inherited LocalMachine
+                # copy may still show in the logical store; it is not ours
+                # to remove and must not fail this per-user uninstall.
+                $method = 'none-physical-absent'
+            } else {
+                try {
+                    $removed = Remove-ViaX509Store $storeName $thumbprint
+                    $method = "x509-physical-store(removed=$removed)"
+                } catch {
+                    $storeError = ($_.Exception.Message -replace '\s+', ' ')
+                    $method = 'x509-physical-store-failed'
                 }
-                if (Test-CertPresent $storeName $thumbprint) {
+                if (Test-PhysicalCertPresent $storeName $thumbprint) {
+                    # certutil -user also targets only the physical HKCU
+                    # store; it is the fallback if Add-Type/CertOpenStore
+                    # is unavailable (for example Constrained Language).
+                    try {
+                        $method = $method + '+' + (Remove-ViaCertutil $storeName $thumbprint)
+                    } catch {
+                        $storeError = $storeError + ' certutil=' + ($_.Exception.Message -replace '\s+', ' ')
+                    }
+                }
+                if (Test-PhysicalCertPresent $storeName $thumbprint) {
                     # One bounded retry: a store handle held by a dying
                     # deployment process can make the first removal a no-op.
                     Start-Sleep -Milliseconds 500
-                    $removed = Remove-ViaX509Store $storeName $thumbprint
-                    $method = $method + "+retry-x509store(removed=$removed)"
+                    try {
+                        $removed = Remove-ViaX509Store $storeName $thumbprint
+                        $method = $method + "+retry-x509-physical-store(removed=$removed)"
+                    } catch {
+                        $storeError = $storeError + ' retry=' + ($_.Exception.Message -replace '\s+', ' ')
+                    }
+                }
+                if (Test-PhysicalCertPresent $storeName $thumbprint) {
+                    try {
+                        $method = $method + '+retry-' + (Remove-ViaCertutil $storeName $thumbprint)
+                    } catch {
+                        $storeError = $storeError + ' retry-certutil=' + ($_.Exception.Message -replace '\s+', ' ')
+                    }
                 }
             }
         } catch {
             $storeError = ($_.Exception.Message -replace '\s+', ' ')
-            try {
-                $method = $method + '+' + (Remove-ViaCertutil $storeName $thumbprint)
-            } catch {
-                $storeError = $storeError + ' certutil=' + ($_.Exception.Message -replace '\s+', ' ')
-            }
         }
         $verifiedAbsent = $false
-        try { $verifiedAbsent = -not (Test-CertPresent $storeName $thumbprint) }
+        try { $verifiedAbsent = Test-VerifiedAbsent $storeName $thumbprint }
         catch { $storeError = $storeError + ' readback=' + ($_.Exception.Message -replace '\s+', ' ') }
         Write-RemovalLine ("store=CurrentUser\$storeName presentBefore=" +
             $(if ($presentBefore) { 'yes' } else { 'no' }) +
-            " method=$method verifiedAbsent=" + $(if ($verifiedAbsent) { 'yes' } else { 'no' }) +
+            " scope=physical-current-user-default method=$method verifiedAbsent=" + $(if ($verifiedAbsent) { 'yes' } else { 'no' }) +
             $(if ($storeError) { " error=$storeError" } else { '' }))
         if (-not $verifiedAbsent) { $failures += $storeName }
     }

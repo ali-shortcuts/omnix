@@ -176,8 +176,10 @@ internal static class InstallerContractTests
               package.Contains("classify-dev-cert.ps1") &&
               package.Contains("CERT_MARKER_GUARD"),
             "package: dev-cert thumbprint marker staged via classifier");
-        check(installer.Contains("IsHexThumbprint"),
-            "installer: cert marker validated as hex before certutil fallback");
+        check(installer.Contains("IsHexThumbprint") &&
+              installer.Contains("Result := (Length(S) = 40);") &&
+              !installer.Contains("Length(S) = 64"),
+            "installer: cert marker is the 40-char SHA1 thumbprint before certutil fallback");
         // PR209 windows-smoke: fire-and-forget certutil through cmd /C
         // left the dev certificate in CurrentUser\TrustedPublisher and
         // nothing read the store back. Removal is now the staged
@@ -211,8 +213,14 @@ internal static class InstallerContractTests
               removeDevCert.Contains("AppendAllText"),
             "remove-dev-cert: evidence via Write-Output + direct install-debug.log append, never Write-Host");
         check(removeDevCert.Contains("$store.Remove($found[$i])") &&
-              !removeDevCert.Contains("foreach ($cert in @($found))"),
-            "remove-dev-cert: indexed X509Certificate2Collection removal, no @() wrapping ambiguity");
+              !removeDevCert.Contains("foreach ($cert in @($found))") &&
+              removeDevCert.Contains("CERT_STORE_PROV_PHYSICAL_W") &&
+              removeDevCert.Contains("[IntPtr]14") &&
+              removeDevCert.Contains("0x00014000") &&
+              removeDevCert.Contains("0x0001C000") &&
+              removeDevCert.Contains("scope=physical-current-user-default") &&
+              !removeDevCert.Contains("X509Store($StoreName, 'CurrentUser')"),
+            "remove-dev-cert: physical CurrentUser .Default only (logical store inherits LocalMachine), indexed removal");
         check(removeDevCert.Contains("FAILED skipped=identity-mismatch") &&
               removeDevCert.Contains("FAILED skipped=invalid-marker"),
             "remove-dev-cert: present-but-unhonourable marker exits nonzero, never a silent skip");
@@ -229,7 +237,7 @@ internal static class InstallerContractTests
               removeDevCert.Contains("verifiedAbsent"),
             "remove-dev-cert: exact-thumbprint X509Store removal with read-back verification");
         check(removeDevCert.Contains("'TrustedPublisher', 'Root'") &&
-              removeDevCert.Contains("'CurrentUser'") &&
+              removeDevCert.Contains("CERT_SYSTEM_STORE_CURRENT_USER") &&
               !removeDevCert.Contains("'LocalMachine'") &&
               !removeDevCert.Contains("-addstore"),
             "remove-dev-cert: CurrentUser TrustedPublisher+Root only, never LocalMachine/My, never adds");
@@ -240,9 +248,10 @@ internal static class InstallerContractTests
         check(package.Contains("'remove-dev-cert.ps1'"),
             "package: dev-cert removal helper staged in payload");
         check(smoke.Contains("foreign publisher certificate was removed by uninstall") &&
-              smoke.Contains("development certificate remains in CurrentUser\\Root after uninstall") &&
+              smoke.Contains("physical CurrentUser\\$storeName .Default after uninstall") &&
+              smoke.Contains("was removed from LocalMachine\\$storeName by per-user uninstall") &&
               smoke.Contains("DEV_CERT_REMOVAL store=CurrentUser"),
-            "smoke: foreign cert survives, CU Root clean, verified-absent evidence required");
+            "smoke: foreign + LocalMachine survive, physical CU clean, verified-absent evidence required");
         check(installer.Contains("DelTree(ExpandConstant('{app}'), True, True, True)"),
             "installer: post-uninstall sweep removes install folder residue");
         // Inno constants inside a Pascal brace comment end the comment at

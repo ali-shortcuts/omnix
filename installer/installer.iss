@@ -1439,13 +1439,14 @@ begin
   if not Result then SuppressibleMsgBox('Close Excel, Word and PowerPoint before uninstalling OMNIX.', mbError, MB_OK, IDOK);
 end;
 
-{ A certificate thumbprint is hex (40 chars for SHA-1, 64 for SHA-256).
+{ A certificate thumbprint is the 40-char SHA-1 hex value used by
+  FindByThumbprint and by the physical-store registry key name.
   The marker file is data, not code: anything else must never reach the
   certutil command line. }
 function IsHexThumbprint(const S: String): Boolean;
 var I: Integer;
 begin
-  Result := (Length(S) = 40) or (Length(S) = 64);
+  Result := (Length(S) = 40);
   if not Result then exit;
   for I := 1 to Length(S) do
     if Pos(Uppercase(Copy(S, I, 1)), '0123456789ABCDEF') = 0 then
@@ -1463,9 +1464,11 @@ end;
   certutil through a cmd shell, exit code logged but the store never read
   back, and the certificate survived in CurrentUser TrustedPublisher.
   The staged remove-dev-cert.ps1 helper now removes the exact thumbprint
-  via the X509Store API from CurrentUser TrustedPublisher + Root only
-  (never LocalMachine, never My, never a foreign certificate), verifies
-  absence by reopening each store, and exits nonzero if the owned
+  via the X509Store API from the physical CurrentUser .Default
+  TrustedPublisher + Root stores only (logical CurrentUser stores inherit
+  LocalMachine copies, which a per-user uninstaller must never try to
+  remove; never My, never a foreign certificate), verifies physical
+  absence by reopening each .Default store, and exits nonzero if the owned
   certificate remains. It runs in usUninstall AFTER the Microsoft
   VSTOInstaller deployment removal, isolated in try/except, so it can
   never block the rest of uninstall -- including silent uninstall, which

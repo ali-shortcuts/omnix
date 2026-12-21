@@ -21,14 +21,16 @@ function Read-RepoFile([string]$relative) {
 
 function Require-Contains([string]$relative, [string]$needle, [string]$reason) {
     $text = Read-RepoFile $relative
-    if ($text -notlike "*$needle*") {
+    # Literal search, never -like: needles are code text, and wildcard
+    # metacharacters in them (for example [$i]) must not change meaning.
+    if ($text.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
         $failures.Add("${relative}: missing '$needle' -- $reason")
     }
 }
 
 function Require-NotContains([string]$relative, [string]$needle, [string]$reason) {
     $text = Read-RepoFile $relative
-    if ($text -like "*$needle*") {
+    if ($text.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
         $failures.Add("${relative}: forbidden '$needle' -- $reason")
     }
 }
@@ -110,6 +112,16 @@ Require-Contains 'build/remove-dev-cert.ps1' 'Write-Output $line' 'Dev cert evid
 Require-NotContains 'build/remove-dev-cert.ps1' 'Write-Host' 'Host-stream evidence is lost from a hidden console-less child; never again.'
 Require-Contains 'build/remove-dev-cert.ps1' 'AppendAllText' 'Dev cert helper must append evidence directly to install-debug.log.'
 Require-Contains 'build/remove-dev-cert.ps1' '$store.Remove($found[$i])' 'Indexed collection removal only; no @() wrapping ambiguity.'
+# a564b93: logical CurrentUser stores inherit LocalMachine copies, so the
+# helper must open only the physical CurrentUser .Default member store.
+Require-Contains 'build/remove-dev-cert.ps1' 'CERT_STORE_PROV_PHYSICAL_W' 'Dev cert removal must use the physical-store provider, never the logical CurrentUser collection.'
+Require-Contains 'build/remove-dev-cert.ps1' '[IntPtr]14' 'Physical provider is (LPCSTR)14, passed as an integer pointer.'
+Require-Contains 'build/remove-dev-cert.ps1' '0x00014000' 'Physical removal flags: CurrentUser + open-existing, not read-only.'
+Require-Contains 'build/remove-dev-cert.ps1' '0x0001C000' 'Physical read-back flags: CurrentUser + open-existing + read-only.'
+Require-Contains 'build/remove-dev-cert.ps1' 'scope=physical-current-user-default' 'Removal evidence must state the physical .Default scope.'
+Require-NotContains 'build/remove-dev-cert.ps1' "X509Store($StoreName, 'CurrentUser')" 'Logical CurrentUser X509Store enumerates inherited LocalMachine copies; Access denied class.'
+Require-Contains '.github/workflows/windows-smoke.yml' 'physical CurrentUser\$storeName .Default after uninstall' 'Smoke must assert physical CurrentUser absence, not logical absence.'
+Require-Contains '.github/workflows/windows-smoke.yml' 'was removed from LocalMachine\$storeName by per-user uninstall' 'Smoke must hard-assert LocalMachine copies survive per-user uninstall.'
 Require-Contains 'installer/installer.iss' 'last trust-store writer' 'Cert cleanup order after VSTO deployment removal is load bearing; keep the rationale.'
 Require-Contains '.github/workflows/windows-smoke.yml' 'foreign publisher certificate was removed by uninstall' 'Smoke must prove foreign certificates survive uninstall.'
 Require-Contains '.github/workflows/windows-smoke.yml' 'DEV_CERT_REMOVAL store=CurrentUser' 'Smoke must require verified-absent removal evidence, not just store state.'

@@ -206,10 +206,10 @@ if (Test-Path -LiteralPath $cert -PathType Leaf) {
     $classifyExit = $LASTEXITCODE
     if ($classifyExit -eq 0) {
         $thumbprint = (Get-Content -LiteralPath $thumbprintMarker -Raw).Trim()
-        if ($thumbprint -notmatch '^[0-9A-Fa-f]{40}$|^[0-9A-Fa-f]{64}$') {
+        if ($thumbprint -notmatch '^[0-9A-Fa-f]{40}$') {
             throw 'CERT_MARKER_GUARD: dev-cert-thumbprint.txt does not contain a valid hex thumbprint.'
         }
-        Write-Host 'dev-cert-thumbprint.txt staged (self-signed development certificate; uninstall removes it from current-user stores).'
+        Write-Host 'dev-cert-thumbprint.txt staged (self-signed development certificate; uninstall removes its physical CurrentUser .Default copies).'
     } elseif ($classifyExit -eq 2) {
         if (Test-Path -LiteralPath $thumbprintMarker) { Remove-Item -LiteralPath $thumbprintMarker -Force }
         Write-Host 'Publisher certificate is not self-signed; no dev-cert marker staged (uninstall will not touch certificate stores).'

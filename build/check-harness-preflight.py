@@ -25,6 +25,12 @@ future hang named, bounded and fast -- before push, without Windows:
     (no Start-Process -Wait to the 60-minute job timeout);
   * the quadratic-regex sites stay length-bounded.
 
+Cert-store / contract-gate class (PR209 a564b93): logical CurrentUser
+stores inherit LocalMachine copies, so dev-cert removal and smoke
+assertions must use the physical CurrentUser .Default store; contract
+needles are literal code text and must never be matched with PowerShell
+-like wildcards ([$i] is a character class there).
+
 Worst-case phase budgets intentionally sum past the global cap (each
 budget is sized for a slow-but-healthy runner); the watchdog cap is
 the binding constraint, so the gate asserts cap < outer kill rather
@@ -193,6 +199,65 @@ check(r"\[([^\[\]]{1,500})\]\(([^)]{1,2048})\)" in markdown,
 direction = (ROOT / "src/OMNIX.Core/Localization/TextDirection.cs").read_text()
 check("[^\\s@]{1,64}@" in direction,
       "regex: direction URL/email pattern stays bounded (CompactChat class)")
+
+# --- cert physical store + literal contract gates (a564b93) -------------
+remove_cert = (ROOT / "build/remove-dev-cert.ps1").read_text(encoding="utf-8-sig")
+for label, needle in (
+        ("physical provider named", "CERT_STORE_PROV_PHYSICAL_W"),
+        ("physical provider (LPCSTR)14", "[IntPtr]14"),
+        ("removal flags CU|open-existing", "0x00014000"),
+        ("read-back flags CU|open-existing|readonly", "0x0001C000"),
+        ("physical .Default name", r"($StoreName + '\.Default')"),
+        ("physical registry oracle", "HKCU:\\Software\\Microsoft\\SystemCertificates\\"),
+        ("allowlisted stores", "@('TrustedPublisher', 'Root')"),
+        ("indexed removal literal", "$store.Remove($found[$i])"),
+        ("physical scope evidence", "scope=physical-current-user-default"),
+        ("SHA1 marker only", "'^[0-9A-F]{40}$'"),
+):
+    check(needle in remove_cert, "remove-dev-cert: %s" % label)
+check("X509Store($StoreName, 'CurrentUser')" not in remove_cert,
+      "remove-dev-cert: no logical CurrentUser store (inherits LocalMachine)")
+check("$store.Open(" not in remove_cert and "Open('ReadWrite')" not in remove_cert,
+      "remove-dev-cert: physical handle flags only, no OpenFlags reopen")
+check("'LocalMachine'" not in remove_cert and "-addstore" not in remove_cert,
+      "remove-dev-cert: never LocalMachine, never adds")
+installer = (ROOT / "installer/installer.iss").read_text(encoding="utf-8-sig")
+package = (ROOT / "build/package.ps1").read_text(encoding="utf-8-sig")
+check("PrivilegesRequired=lowest" in installer
+      and "PrivilegesRequiredOverridesAllowed" not in installer.split("[Code]")[0],
+      "installer: per-user unelevated context pinned (no elevation override)")
+check("Result := (Length(S) = 40);" in installer
+      and "Length(S) = 64" not in installer
+      and "{64}" not in package,
+      "cert marker: 40-char SHA1 only in installer + package + helper")
+smoke = (ROOT / ".github/workflows/windows-smoke.yml").read_text(encoding="utf-8-sig")
+clean = smoke[smoke.index("Phase B: assert clean removal"):]
+clean = clean[:clean.index("Collect smoke logs")]
+check("physical CurrentUser\\$storeName .Default after uninstall" in clean
+      and "was removed from LocalMachine\\$storeName by per-user uninstall" in clean,
+      "smoke: physical CU absence + LocalMachine survival hard-asserted")
+check("Cert:\\CurrentUser\\TrustedPublisher" not in clean
+      and "Cert:\\CurrentUser\\Root" not in clean,
+      "smoke clean-removal: no logical CurrentUser assertion (contradiction class)")
+check(smoke.count("SystemCertificates") >= 6,
+      "smoke: physical registry oracle used in prep, assert and report (%d sites)"
+      % smoke.count("SystemCertificates"))
+wildcard_gates = []
+for ps1 in sorted((ROOT / "build").glob("*.ps1")):
+    text = ps1.read_text(encoding="utf-8-sig", errors="replace")
+    if re.search(r'-(?:not)?like\s+"\*\$', text):
+        wildcard_gates.append(ps1.name)
+check(not wildcard_gates,
+      "contract gates: no -like wildcard needle matching in build/*.ps1 %s"
+      % wildcard_gates)
+for name in ("contract-gates.ps1", "real-evidence-contract-gates.ps1"):
+    text = (ROOT / "build" / name).read_text(encoding="utf-8-sig")
+    check(text.count("IndexOf($needle, [StringComparison]::OrdinalIgnoreCase)") == 2,
+          "%s: Require-Contains/NotContains literal OrdinalIgnoreCase" % name)
+check("$store.Remove($found[$i])" in remove_cert
+      and "[$i]" in "$store.Remove($found[$i])",
+      "contract literal: [$i] needle present verbatim (wildcard would miss it)")
+
 
 print()
 if failures:

@@ -154,7 +154,7 @@ function New-XmlRibbonOfficeToolsOverlay {
         'GenerateDeploymentManifest',
         '<SignFile'
     )) {
-        if ($patchedText -notlike "*$requiredMarker*") {
+        if ($patchedText.IndexOf($requiredMarker, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
             throw "VSTO overlay integrity check failed: '$requiredMarker' disappeared from copied targets."
         }
     }
