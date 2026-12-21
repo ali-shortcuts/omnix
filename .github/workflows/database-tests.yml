@@ -28,5 +28,9 @@ jobs:
           dotnet-version: 8.0.x
       - name: Localization gate (fa/en parity, no hard-coded UI strings)
         run: python3 build/check-localization.py
+      - name: UI contrast gate (WCAG text/border ratios, Light + Dark)
+        run: python3 build/check-ui-contrast.py
+      - name: No-auto-issues gate (workflows must never auto-file issues)
+        run: python3 build/check-no-auto-issues.py
       - name: Run database engine tests
         run: dotnet run --project tests/OMNIX.DatabaseTests/OMNIX.DatabaseTests.csproj -c Release

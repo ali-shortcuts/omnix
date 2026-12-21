@@ -543,7 +543,7 @@ jobs:
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Installed file missing: $($entry.Name)" }
             if ((Get-Item -LiteralPath $path).Length -le 0) { throw "Installed file empty: $($entry.Name)" }
           }
-          foreach ($name in @('unins000.exe','README-first.txt','OMNIX.cer','post-install-verify.ps1','install-vsto-trust.ps1','office-registration-maintenance.ps1','install-maintenance-task.ps1')) {
+          foreach ($name in @('unins000.exe','README-first.txt','OMNIX.cer','dev-cert-thumbprint.txt','post-install-verify.ps1','install-vsto-trust.ps1','office-registration-maintenance.ps1','install-maintenance-task.ps1')) {
             if (-not (Test-Path -LiteralPath (Join-Path $installDir $name) -PathType Leaf)) { throw "Installed support file missing: $name" }
           }
           if (Test-Path -LiteralPath (Join-Path $installDir 'vstor_redist.exe')) {
@@ -591,7 +591,7 @@ jobs:
             $children = if (Test-Path -LiteralPath $addinsRoot) { @(Get-ChildItem -LiteralPath $addinsRoot -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName }) } else { @() }
             Write-Host "[$hostName] Addins subkeys present: $($children -join ', ')"
             $extra = @($children | Where-Object { $_ -like 'OMNIX*' -and $_ -ne 'OMNIX' })
-            if ($extra.Count -gt 0) { Write-Host "::warning title=OMNIX duplicate add-in keys::[$hostName] extra OMNIX Addins subkeys from VSTOInstaller deployment: $($extra -join ', ') (real Office would load these alongside canonical OMNIX)" }
+            if ($extra.Count -gt 0) { throw "[$hostName] duplicate OMNIX Addins subkeys remain after install: $($extra -join ', ') (real Office would load OMNIX twice; installer must remove the VSTOInstaller duplicate)" }
           }
           $task = Get-ScheduledTask -TaskName 'OMNIX Office Registration Maintenance' -ErrorAction SilentlyContinue
           if (-not $task) {
@@ -711,15 +711,29 @@ jobs:
               $problems += "simulated Office host file was removed by uninstall: $exe"
             }
           }
+          # No OMNIX Addins key of any shape may remain (canonical, legacy
+          # or VSTOInstaller duplicate), and the development certificate
+          # the harness pre-trusted in CurrentUser\TrustedPublisher must
+          # have been removed by the uninstaller's exact-thumbprint
+          # cleanup (dev-cert-thumbprint.txt staged by package.ps1).
+          foreach ($hostName in @('Excel','Word','PowerPoint')) {
+            $addinsRoot = "HKCU:\Software\Microsoft\Office\$hostName\Addins"
+            if (Test-Path -LiteralPath $addinsRoot) {
+              $remaining = @(Get-ChildItem -LiteralPath $addinsRoot -ErrorAction SilentlyContinue |
+                ForEach-Object { $_.PSChildName } | Where-Object { $_ -like 'OMNIX*' })
+              if ($remaining.Count -gt 0) { $problems += "[$hostName] OMNIX Addins keys remain after uninstall: $($remaining -join ', ')" }
+            }
+          }
+          $cuCertPresent = [bool](Get-ChildItem 'Cert:\CurrentUser\TrustedPublisher' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' })
+          if ($cuCertPresent) { $problems += 'development certificate remains in CurrentUser\TrustedPublisher after uninstall' }
           # Reported only: settings/logs under %LOCALAPPDATA%\OMNIX are
-          # removed only if the user answers Yes to the uninstall prompt,
-          # and development-certificate store cleanup depends on
-          # dev-cert-thumbprint.txt being staged in {app}.
+          # removed only if the user answers Yes to the uninstall prompt.
           $settingsDir = Join-Path $env:LOCALAPPDATA 'OMNIX'
           Write-Host "Settings/logs directory still present after uninstall: $(Test-Path -LiteralPath $settingsDir) ($settingsDir)"
           foreach ($store in @('TrustedPublisher','Root')) {
             $certPresent = [bool](Get-ChildItem "Cert:\LocalMachine\$store" -ErrorAction SilentlyContinue | Where-Object { $_.Thumbprint -eq '${{ steps.cert.outputs.thumbprint }}' })
-            Write-Host "Development certificate still in LocalMachine\${store} after uninstall: $certPresent (harness cleanup removes it; product removal requires dev-cert-thumbprint.txt in {app})."
+            Write-Host "Development certificate still in LocalMachine\${store} after uninstall: $certPresent (harness cleanup removes it; the product removes only current-user stores)."
           }
           if ($problems.Count -gt 0) {
             throw "Clean-removal assertions failed: $($problems -join '; ')"
