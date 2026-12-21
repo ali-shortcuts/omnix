@@ -975,9 +975,9 @@ class WorkspaceStartupRegression {
         string language=SettingsManager.Instance.Settings.UiLanguage;
         SettingsManager.Instance.Settings.UiLanguage="en";
         var view=new OMNIX.Core.Ui.ChatView(); view.SetBusy(true);
-        for(int i=0;i<100;i++) view.ShowOperation("read_selection","inspect");
+        for(int i=0;i<500;i++) view.ShowOperation("read_selection","inspect");
         var history=(System.Windows.Controls.TextBox)view.FindName("ExecutionHistory");
-        Check(history.Text.Split(new[]{Environment.NewLine},StringSplitOptions.None).Length==80,"Operation history must be bounded");
+        Check(history.Text.Split(new[]{Environment.NewLine},StringSplitOptions.None).Length==400,"Operation history must be bounded at 400");
         view.ShowOperation("read_selection","failed");
         Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Contains("failed"),"Failed tool state not visible");
         view.SetBusy(false); string ended=history.Text; view.ShowOperation("late","apply");

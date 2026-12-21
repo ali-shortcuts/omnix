@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory=$true)][string]$InstallerPath,
     [string]$OfficeE2EReport="$env:LOCALAPPDATA\OMNIX\logs\full-office-e2e.json",
-    [string]$LifecycleReport="$env:LOCALAPPDATA\OMNIX\logs\lifecycle-acceptance.json",
+    [string]$LifecycleReport="$env:USERPROFILE\Documents\OMNIX-Evidence\lifecycle-acceptance.json",
     [string]$ConsumerSecurityReport="$env:LOCALAPPDATA\OMNIX\logs\consumer-security-acceptance.json",
     [string]$OfficePersistenceReport="$env:LOCALAPPDATA\OMNIX\logs\real-office-acceptance.json",
     [string]$OfficeUiReport="$env:LOCALAPPDATA\OMNIX\logs\real-office-ui-acceptance.json",
@@ -114,7 +114,7 @@ if(-not[bool]$lifecycle.SharedOfficeRecoveryStatePreservedAcrossRepair){Fail $fa
 if(-not[bool]$lifecycle.RegistrationHealthyAfterRepair){Fail $failures 'OMNIX registration was unhealthy after repair.'}
 if(-not[bool]$lifecycle.MaintenanceTaskHealthyAfterRepair){Fail $failures 'OMNIX maintenance task was unhealthy after repair.'}
 if(-not[bool]$lifecycle.UninstallPass){Fail $failures 'Uninstall lifecycle failed.'}
-if(-not[bool]$lifecycle.SettingsPreservedAcrossUninstall){Fail $failures 'User settings were not preserved when requested.'}
+if(-not[bool]$lifecycle.SettingsRemovedAcrossUninstall){Fail $failures 'Complete uninstall did not remove user settings/data.'}
 if(-not[bool]$lifecycle.OmnixRegistrationRemoved){Fail $failures 'OMNIX registration remains after uninstall.'}
 if(-not[bool]$lifecycle.MaintenanceTaskRemoved){Fail $failures 'OMNIX maintenance task remains after uninstall.'}
 if(-not[bool]$lifecycle.AppPayloadRemoved){Fail $failures 'OMNIX application payload remains after uninstall.'}
@@ -160,7 +160,8 @@ $out=[ordered]@{
   Pass=[bool]$lifecycle.OverallPass
   InstallerHashBound=([string]$lifecycle.InstallerSha256 -eq $hash)
   RepairPass=[bool]$lifecycle.RepairPass
-  SettingsPreserved=[bool]($lifecycle.SettingsPreservedAcrossRepair -and $lifecycle.SettingsPreservedAcrossUninstall)
+  SettingsPreserved=[bool]$lifecycle.SettingsPreservedAcrossRepair
+  SettingsRemovedAcrossUninstall=[bool]$lifecycle.SettingsRemovedAcrossUninstall
   CorePreserved=[bool]$lifecycle.CorePreservedAcrossRepair
   MaintenanceTaskHealthyAfterRepair=[bool]$lifecycle.MaintenanceTaskHealthyAfterRepair
   MaintenanceTaskRemoved=[bool]$lifecycle.MaintenanceTaskRemoved

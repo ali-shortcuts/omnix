@@ -11,8 +11,8 @@ param(
     [string]$InstallerPath,
     [string]$InstallDir = "$env:LOCALAPPDATA\Programs\OMNIX",
     [string]$SettingsPath = "$env:LOCALAPPDATA\OMNIX\settings.dat",
-    [string]$StatePath = "$env:LOCALAPPDATA\OMNIX\logs\lifecycle-state.json",
-    [string]$OutputPath = "$env:LOCALAPPDATA\OMNIX\logs\lifecycle-acceptance.json",
+    [string]$StatePath = "$env:USERPROFILE\Documents\OMNIX-Evidence\lifecycle-state.json",
+    [string]$OutputPath = "$env:USERPROFILE\Documents\OMNIX-Evidence\lifecycle-acceptance.json",
     [string]$SourceCommit
 )
 

@@ -18,8 +18,8 @@ param(
     [string]$InstallerPath,
     [string]$InstallDir = "$env:LOCALAPPDATA\Programs\OMNIX",
     [string]$SettingsPath = "$env:LOCALAPPDATA\OMNIX\settings.dat",
-    [string]$StatePath = "$env:LOCALAPPDATA\OMNIX\logs\lifecycle-state.json",
-    [string]$OutputPath = "$env:LOCALAPPDATA\OMNIX\logs\lifecycle-acceptance.json",
+    [string]$StatePath = "$env:USERPROFILE\Documents\OMNIX-Evidence\lifecycle-state.json",
+    [string]$OutputPath = "$env:USERPROFILE\Documents\OMNIX-Evidence\lifecycle-acceptance.json",
     [string]$SourceCommit
 )
 
@@ -311,7 +311,7 @@ if(-not[string]::IsNullOrWhiteSpace($thumb)){
 $taskRemoved=(-not[bool]$current.MaintenanceTask.Present)
 $pass=($errors.Count -eq 0)
 $state.Uninstall=[ordered]@{
-    Pass=$pass;SettingsPreserved=($current.SettingsExists -and $current.SettingsSha256 -eq $baseline.SettingsSha256)
+    Pass=$pass;SettingsRemoved=(-not$current.SettingsExists);SettingsPreserved=($current.SettingsExists -and $current.SettingsSha256 -eq $baseline.SettingsSha256)
     RegistrationRemoved=(@($current.Registrations).Count -eq 0);MaintenanceTaskRemoved=$taskRemoved
     PayloadRemoved=(-not$current.InstallDirExists -and -not$current.CoreExists)
     SharedRecoveryStatePreserved=(@(Compare-Recovery $baseline.SharedRecoveryState $current.SharedRecoveryState).Count -eq 0)
@@ -327,7 +327,7 @@ $report=[ordered]@{
     SettingsPreservedAcrossRepair=[bool]$state.Repair.SettingsPreserved;CorePreservedAcrossRepair=[bool]$state.Repair.CorePreserved
     SharedOfficeRecoveryStatePreservedAcrossRepair=[bool]$state.Repair.SharedRecoveryStatePreserved
     RegistrationHealthyAfterRepair=[bool]$state.Repair.RegistrationHealthy;MaintenanceTaskHealthyAfterRepair=[bool]$state.Repair.MaintenanceTaskHealthy
-    UninstallPass=$pass;SettingsPreservedAcrossUninstall=[bool]$state.Uninstall.SettingsPreserved
+    UninstallPass=$pass;SettingsRemovedAcrossUninstall=[bool]$state.Uninstall.SettingsRemoved;SettingsPreservedAcrossUninstall=[bool]$state.Uninstall.SettingsPreserved
     OmnixRegistrationRemoved=[bool]$state.Uninstall.RegistrationRemoved;MaintenanceTaskRemoved=[bool]$state.Uninstall.MaintenanceTaskRemoved
     AppPayloadRemoved=[bool]$state.Uninstall.PayloadRemoved;SharedOfficeRecoveryStatePreservedAcrossUninstall=[bool]$state.Uninstall.SharedRecoveryStatePreserved
     DevelopmentCertificateRemoved=[bool]$state.Uninstall.DevelopmentCertificateRemoved

@@ -244,7 +244,7 @@ OMNIX already beats competitors on: deterministic database building with preview
 ### P9. Persistent per-app instructions + prompt gallery (localized)
 - **Who does it:** Claude per-app Instructions in Settings ([Claude for Office](https://www.weloveclaude.com/features/claude-for-office)); Copilot Prompt Lab by role/function ([Microsoft Learn](https://learn.microsoft.com/en-us/training/modules/draft-impactful-documents-using-ai/2-get-started-word-copilot)); Claude Skills via `/` ([Claude guide](https://flowveo.com/blog/claude-for-excel/)).
 - **OMNIX version:** per-app instruction box (fa/en) + a gallery of ready, tested Afghan-context prompts/templates (school, clinic, shop, NGO reporting) — aligning with the user's "ready samples tested" requirement. `/` command palette in the input for capabilities/templates mirrors Claude/Copilot muscle memory.
-- **Feasibility:** High. Mostly content + settings persistence (survives uninstall, per user requirement).
+- **Feasibility:** High. Mostly content + settings persistence (survives restart/update; complete uninstall removes everything, per user requirement 2026-12-21).
 
 ### P10. Chat view depth: structured message rendering and scroll discipline
 - **Evidence is thin** in text sources for competitors' exact rendering; what is documented: step checklists during agent work (Copilot), edits-next-to-chat expanded sidebar (Claude Word), auto-compaction of long sessions (Claude). Sources: [Office Watch](https://office-watch.com/2026/copilot-agent-mode-word-excel-powerpoint/), [WindowsForum](https://windowsforum.com/news/claude-for-microsoft-365-word-gets-edit-review-powerpoint-builds-slides-in-parallel.457273/), [Claude history/summary](https://claude.vi.ki/claude-for-excel/history/3).

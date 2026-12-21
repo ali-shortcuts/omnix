@@ -333,7 +333,7 @@ OMNIX -- what to do next
    selected automatically.
 3) Click "Open Workspace" - the panel opens docked to the right of your document.
 4) Open Settings inside the panel, choose a provider, paste your API key
-   (it is stored encrypted with Windows DPAPI) and press "Test connection".
+   (it is stored encrypted with Windows DPAPI) and press "Test model(s)".
 
 Office registration maintenance
 -------------------------------
