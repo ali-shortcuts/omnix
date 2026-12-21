@@ -150,6 +150,8 @@ Require-Contains 'tools/release-readiness.ps1' 'OfficeRestartReport' 'Final read
 Require-Contains 'tools/release-readiness.ps1' 'Test-OfficeRestart' 'Final readiness must validate restart evidence fail-closed.'
 Require-Contains 'tools/release-readiness.ps1' 'LocalOfflineReport' 'Final readiness must consume dedicated offline local-AI evidence.'
 Require-Contains 'tools/release-readiness.ps1' 'Test-LocalOffline' 'Final readiness must validate offline local-AI evidence fail-closed.'
+Require-Contains 'tools/privacy-acceptance.ps1' 'CoreEvidenceBinding' 'Privacy evidence must be bound to the exact source and Core (schema 2).'
+Require-Contains 'tools/privacy-acceptance.ps1' 'EvidenceSchema = 2' 'Privacy evidence schema 2 is mandatory; unbound schema 1 must not return.'
 Require-Contains 'tools/release-readiness.ps1' 'PrivacyReport' 'Final readiness must consume compiled privacy runtime evidence.'
 Require-Contains 'tools/release-readiness.ps1' 'Test-PrivacyGateway' 'Final readiness must validate compiled gateway privacy behavior fail-closed.'
 Require-Contains 'tools/release-readiness.ps1' 'PrivacyGatewayRuntime' 'Final evidence must summarize privacy runtime results.'

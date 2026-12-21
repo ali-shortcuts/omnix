@@ -21,7 +21,7 @@
 ---
 
 > [!IMPORTANT]
-> **Release status: v0.1.** OMNIX passes **8,732 tests** and full Windows CI, but real desktop Excel, Word, and PowerPoint validation is still tracked in [issue #53](https://github.com/ali-shortcuts/omnix/issues/53). Version numbers are always **exactly two numbers** — v0.1 stays v0.1 until real-Office proof is complete.
+> **Release status: v0.1.** OMNIX passes **8,803 tests** and full Windows CI, but real desktop Excel, Word, and PowerPoint validation is still tracked in [issue #53](https://github.com/ali-shortcuts/omnix/issues/53). Version numbers are always **exactly two numbers** — v0.1 stays v0.1 until real-Office proof is complete.
 
 ## ✨ What is OMNIX?
 
@@ -92,6 +92,7 @@ It handles Jalali dates, AFN and USD separation, local headings, right-to-left l
 - **Privacy modes** — `Local Only`, `Cloud Allowed`, or `Ask Before Sending`.
 - **Protected keys** — API keys are protected for the current Windows user with DPAPI.
 - **Untrusted document boundary** — document text is data, never executable instructions.
+- **Targeted document search** — the model can search the active workbook, document, or presentation for a name, value, clause, or formula and get bounded locations/snippets instead of guessing from a partial extract.
 - **Reversible work** — journalled changes, accept/reject review, and guarded undo where Office allows it.
 - **Bug monitor** — failures are recorded locally in one sendable JSON file; nothing is uploaded automatically.
 
@@ -99,7 +100,7 @@ It handles Jalali dates, AFN and USD separation, local headings, right-to-left l
 
 | Measure | Current value |
 | --- | ---: |
-| Automated tests | **8,732 tests** |
+| Automated tests | **8,803 tests** |
 | Office capabilities | **323** |
 | Excel capabilities | **161** |
 | Word capabilities | **83** |
@@ -177,7 +178,7 @@ Each Office window keeps its own workspace, provider state, cancellation token, 
 
 ## ✅ Honest status
 
-**Proven:** deterministic database logic, capability registry and dispatch, provider routing, installer lifecycle, packaging, security gates, localization parity, and **8,732 tests** in automated Windows and Linux CI.
+**Proven:** deterministic database logic, capability registry and dispatch, provider routing, installer lifecycle, packaging, security gates, localization parity, and **8,803 tests** in automated Windows and Linux CI.
 
 **Not yet proven:** the complete experience inside real desktop Microsoft Office on a user machine. That is exactly what [issue #53](https://github.com/ali-shortcuts/omnix/issues/53) tracks. OMNIX will not claim production proof from CI alone.
 

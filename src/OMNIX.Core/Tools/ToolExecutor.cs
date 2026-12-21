@@ -824,6 +824,30 @@ namespace OMNIX.Core.Tools
                     string text = adapter.ReadDocument(6000);
                     return ToolResult.Ok(UntrustedData.Wrap("READ_DOCUMENT RESULT", text));
                 }
+                case ToolNames.SearchDocument:
+                {
+                    var search = adapter as IDocumentSearchProvider;
+                    if (search == null)
+                        return ToolResult.Fail(
+                            "search_document is unavailable for the active Office host.");
+                    var searchArgs = ToolArguments.Parse(call.ArgumentsJson);
+                    string query = DocumentSearchPolicy.NormalizeQuery(
+                        searchArgs.Get("query", ""));
+                    string queryError = DocumentSearchPolicy.QueryError(query);
+                    if (queryError != null) return ToolResult.Fail(queryError);
+                    int requested;
+                    if (!int.TryParse(searchArgs.Get("max_results", ""),
+                            out requested))
+                        requested = DocumentSearchPolicy.ResultDefaultCount;
+                    int maxResults = DocumentSearchPolicy.ClampResults(requested);
+                    EnsureRequestScope(ct);
+                    string text = search.SearchDocument(query, maxResults,
+                        DocumentSearchPolicy.OutputMaxChars);
+                    // Snippets are document content: fence them exactly like
+                    // every other document-derived payload.
+                    return ToolResult.Ok(UntrustedData.Wrap(
+                        "SEARCH_DOCUMENT RESULT", text));
+                }
                 case ToolNames.CaptureChartAsImage:
                 {
                     var args = ToolArguments.Parse(call.ArgumentsJson);

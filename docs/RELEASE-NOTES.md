@@ -32,6 +32,9 @@ OMNIX یک افزونهٔ هوش مصنوعی برای Microsoft Word، Excel و
 - **فهرست بررسی تغییرات Word** در پنل: قبول/رد هر بازبینی یکی‌یکی
   (هر تصمیم اول تأیید می‌شود، فارسی/انگلیسی)، دستورهای ثابت هر برنامه
   در تنظیمات و اشارهٔ `@skill-id` در چت برای ثابت‌کردن یک اسکیل.
+- **جستجوی هدفمند داخل سند:** مدل می‌تواند نام، مقدار، بند قرارداد یا
+  فرمول را در تمام شیت‌ها، متن سند یا اسلایدها و یادداشت‌ها پیدا کند و
+  جای دقیق و متن کوتاه اطراف آن را بگیرد، بدون حدس از روی بخش ناقص.
 - **حالت‌های پرسش/برنامه/ویرایش**، ارجاع دقیق به خانه‌ها، عکس نهایی و
   بررسی ساختاری برای مدل‌های بدون بینایی.
 - **ارائه‌دهنده‌های رایگان‌محور** + ارائه‌دهندهٔ سفارشی سازگار با
@@ -43,7 +46,7 @@ OMNIX یک افزونهٔ هوش مصنوعی برای Microsoft Word، Excel و
 
 ### صادقانه بدانید
 - رفتار واقعی داخل Windows/Office هنوز روی کامپیوتر واقعی آزمایش نهایی
-  نشده است؛ تست خودکار (۸٬۷۳۲ تست) و بیلد ویندوز در CI انجام شده، اما
+  نشده است؛ تست خودکار (۸٬۸۰۳ تست) و بیلد ویندوز در CI انجام شده، اما
   آزمایش پنج دستور روی Office واقعی قدم بعدی است.
 - نرخ‌ها و اعداد رسمی دولتی که از منبع مطمئن ثابت نشده، ساخته نشده‌اند؛
   فیلد قابل تنظیم‌اند.
@@ -74,6 +77,10 @@ and document building from Persian or English instructions.
   preview, confirmation, accept/reject per change and an undo journal.
   The 69 newest Excel capabilities are bilingual (fa/en descriptions and
   previews), validated before confirmation and read back after applying.
+- **Targeted in-document search:** the model can find a name, value,
+  contract clause, or formula across all sheets, document text, or
+  slides and speaker notes, with exact locations and short snippets
+  instead of guessing from a partial extract.
 - **Ask/Plan/Edit modes**, precise cell citations, final screenshot and
   structural verification for non-vision models.
 - **Word tracked-changes review list** in the pane: accept/reject each
@@ -90,7 +97,7 @@ and document building from Persian or English instructions.
 
 ### Honest notes
 - Real Windows/Office behaviour has not yet had its final real-machine
-  validation; automated tests (8,732) and Windows CI builds pass, and the
+  validation; automated tests (8,803) and Windows CI builds pass, and the
   five-prompt real-Office test is the next step.
 - Official government rates that could not be verified from reliable
   sources were not invented; they are configurable fields.

@@ -53,10 +53,23 @@ security, UI and installer lanes integrated onto the reconciled v0.1
 base. Registry **323 capabilities** (Excel 161 / Word 83 / PowerPoint 79,
 zero duplicates; `review.accept_one`/`review.reject_one` exist once, with
 the identity-key guard and pane review list); pure-logic
-suite **8,732 passed, 0 failed**; localization **348 keys fa+en**.
+suite **8,803 passed, 0 failed**; localization **348 keys fa+en**.
 ExcelAnalysis planner is library-only (adapter to capability JSON tested;
 no model/UI entry point yet). Real Windows/Office behaviour remains
 **UNPROVEN**.
+
+**Salvage integration (2026-12-21):** `search_document` ported from
+`audit/feature/office-search-retrieval` into the shipped Excel/Word/
+PowerPoint adapters (`IDocumentSearchProvider`, no decorator layer;
+query ≤200, results ≤20 default 8, output ≤6,000, untrusted-wrapped,
+typed schema, whitelist now 27 tools) and privacy evidence binding from
+`audit/hardening/privacy-core-evidence-binding` (producer schema 2 with
+`TimestampUtc` + `CoreEvidenceBinding` source/Core hash; final gate
+passes `-PrivacyReport` to the binding guard, which now accepts and
+validates it — schema/freshness ≤72h/source/Core — fail-closed).
+Capability registry unchanged (323); localization unchanged (348 keys);
+pure-logic suite **8,803 passed, 0 failed**.
+Real Windows/Office search behaviour remains **UNPROVEN** (#53).
 
 Legend: DONE = in code + tested · PARTIAL = works with stated limits ·
 UNPROVEN = needs real Windows/Office.
@@ -79,7 +92,7 @@ UNPROVEN = needs real Windows/Office.
 | 14 | Skills background, load_skill gate | DONE / UNPROVEN | 5 native packs, model-only (status leak fixed), ≤2600-char slice examples-first, mandatory gate + auto-load (2 rejections/gateway pre-load), Afghan requires afghan-business, small edits exempt, user-extensible folder, forbidden lists in all packs. |
 | 15 | Design system details | DONE / UNPROVEN | Alignment rules, palette contrast recomputed ≥4.5:1, borders, tab colours. Builder applies widths/RTL/print/footer/font plus subtitle row (split heading, Jalali/Gregorian date) and notes row from design object (hostile design re-validated). Word/PPT writers consume design constants (Word 22/16/11 plan + table shading/banding/repeat; PPT 32/20 plan, 18pt floor, accent bar/table). Remaining: totals medium border, Word footer field, sheet protection. |
 | 16 | Formula precision, examples honesty | DONE | Guarded arithmetic, unit-aware formats (فیصدی→%, گرام decimals, افغانی label), `AFGHAN-EXAMPLES.md` honest (zero downloadable Afghan templates; synthetic corpus counts updated to measured values). |
-| 17 | Safety | DONE/PARTIAL | Preview/confirm (Plan default; Edit auto-apply is user-chosen, journalled), whitelist 26 tools, no VBA/shell/connections/mail-merge/export. **Fix:** external-access smuggling closed — hyperlink schemes, Word field whitelist, external/DDE/WEBSERVICE formula refusal, validation-source restriction (`OfficeWriteSafety`, 48 tests). Hardening: SSRF metadata-endpoint block (all encodings; LAN Ollama kept working, documented), legacy plaintext keys migrated to DPAPI + purged, path-traversal/device-name validation, knowledge-pack caps/integrity fuzz. PARTIAL: Excel grouped undo (no API), DB partial build keeps sheets by design (journal covers created sheets). |
+| 17 | Safety | DONE/PARTIAL | Preview/confirm (Plan default; Edit auto-apply is user-chosen, journalled), whitelist 27 tools, no VBA/shell/connections/mail-merge/export. **Fix:** external-access smuggling closed — hyperlink schemes, Word field whitelist, external/DDE/WEBSERVICE formula refusal, validation-source restriction (`OfficeWriteSafety`, 48 tests). Hardening: SSRF metadata-endpoint block (all encodings; LAN Ollama kept working, documented), legacy plaintext keys migrated to DPAPI + purged, path-traversal/device-name validation, knowledge-pack caps/integrity fuzz. PARTIAL: Excel grouped undo (no API), DB partial build keeps sheets by design (journal covers created sheets). |
 
 | 18 | Compositional skill (digits 0–9) | DONE / UNPROVEN | 34 primitives (`CompositionPrimitives.cs`) with fa/en headings, formulas, forbidden mistakes; unknown domain → load_skill composition slice (≤2600 chars, gate enforced, weak-model auto-load) → model lists digits in `spec.compose` → code expands/validates/compiles. 15 novel domains end-to-end mocked (کرایه موتر، خیاطی، رهنمای معاملات، هوتل، لابراتوار، چاپخانه، سالون عروسی، کورس آموزشی، زراعت، مالداری، کتابخانه، ورکشاپ ترمیم، دفتر نقدی، ثبت دارایی ثابت، عریضه) totals reconciled; weak-model partial/unknown/duplicate variants repaired or precisely rejected. `COMPOSITIONAL-SKILL.md`. |
 | 19 | Afghan government offices | DONE / UNPROVEN | 9 gov digits (gov_employee بست/قدم, gov_payroll قابل تادیه, leave, correspondence وارده/صادره, archive_file, budget_allotment تخصیص, procurement تدارکات, warehouse_issue تحویلخانه, travel_expense) + template family gov_payroll/correspondence/warehouse; aliases شعبه/ریاست/وزارت/بست/قدم. Rates/grades never invented — configurable fields; attested structure + sources + unverified list in `AFGHAN-GOVERNMENT.md`. |

@@ -137,6 +137,7 @@ internal static class Program
         LaneCoverageTests.Run((ok, name) => Check(ok, name));
         LaneCompatTests.Run(Check, Eq);
         LaneDbSkillTests.Run(Check, Eq);
+        SalvageTests.Run((ok, name) => Check(ok, name));
         Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
         return _failed == 0 ? 0 : 1;
     }

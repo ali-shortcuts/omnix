@@ -20,7 +20,7 @@ namespace OMNIX.Core.Context
     /// it afterward can allocate millions of cells and freeze Office, so all bulk reads first resize
     /// to the configured context budget.
     /// </summary>
-    public sealed class ExcelHostAdapter : IHostAdapter, IChangeReverter, IRequestScopeIdentityHost, IIndexedHostAdapter, IVisibleOfficeExecutionHost, IOfficeCapabilityHost, IOfficeAccessHost, Agent.IPlanVerificationHost, Agent.IPlanTargetInspectionHost, IStructuralLayoutHost
+    public sealed class ExcelHostAdapter : IHostAdapter, IChangeReverter, IRequestScopeIdentityHost, IIndexedHostAdapter, IVisibleOfficeExecutionHost, IOfficeCapabilityHost, IOfficeAccessHost, Agent.IPlanVerificationHost, Agent.IPlanTargetInspectionHost, IStructuralLayoutHost, IDocumentSearchProvider
     {
         private const int DisplayMaxColumns = 8;
         private const int FormulaCellCap = 60;
@@ -215,6 +215,7 @@ namespace OMNIX.Core.Context
                 case ToolNames.CaptureChartAsImage: tab = "TabInsert"; break;
                 case ToolNames.WriteToCell:
                 case ToolNames.HighlightRange:
+                case ToolNames.SearchDocument:
                 case ToolNames.ReadSelection:
                 case ToolNames.CaptureCurrentViewAsImage: tab = "TabHome"; break;
             }
@@ -323,6 +324,123 @@ namespace OMNIX.Core.Context
                 Logging.Logger.Error("startup-debug", "ExcelHostAdapter.ReadDocument failed", ex);
                 return "(unable to read workbook)";
             }
+        }
+
+        /// <summary>
+        /// search_document: native Range.Find over every worksheet's used
+        /// range, first by displayed values then by formulas, so a term that
+        /// only exists inside a formula is still found. The query is literal
+        /// (Excel wildcards escaped), results are deduplicated by sheet!cell
+        /// across the two passes, and DocumentSearchPolicy caps bound the
+        /// count and output. Read-only: Find never moves the selection.
+        /// </summary>
+        public string SearchDocument(string query, int maxResults, int maxChars)
+        {
+            query = DocumentSearchPolicy.NormalizeQuery(query);
+            if (query.Length == 0) return "(empty search query)";
+            var wb = _app.ActiveWorkbook;
+            if (wb == null) return "(no workbook open)";
+
+            int resultCap = DocumentSearchPolicy.ClampResults(maxResults);
+            int charCap = DocumentSearchPolicy.ClampOutputChars(maxChars, _maxChars());
+            string findText = DocumentSearchPolicy.EscapeExcelFindText(query);
+            var output = new StringBuilder();
+            output.AppendLine(DocumentSearchPolicy.Header("Workbook", query));
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int count = 0;
+
+            foreach (Excel.Worksheet ws in wb.Worksheets)
+            {
+                if (count >= resultCap || output.Length >= charCap) break;
+                string sheetName = "";
+                try
+                {
+                    sheetName = ws.Name;
+                    Excel.Range used = ws.UsedRange;
+                    if (used == null) continue;
+                    FindExcelMatches(used, sheetName, findText,
+                        Excel.XlFindLookIn.xlValues, seen, output,
+                        resultCap, charCap, ref count);
+                    if (count < resultCap && output.Length < charCap)
+                        FindExcelMatches(used, sheetName, findText,
+                            Excel.XlFindLookIn.xlFormulas, seen, output,
+                            resultCap, charCap, ref count);
+                }
+                catch (Exception ex)
+                {
+                    // One unreadable sheet must not lose the other sheets'
+                    // matches; the result stays honestly partial via count.
+                    Logging.Logger.Error("startup-debug",
+                        "Excel search skipped sheet '" +
+                        DocumentSearchPolicy.NormalizeInline(sheetName, 80) + "'", ex);
+                }
+            }
+            return DocumentSearchPolicy.Finish(output, count, resultCap, charCap);
+        }
+
+        private static void FindExcelMatches(Excel.Range used, string sheetName,
+            string findText, Excel.XlFindLookIn lookIn, HashSet<string> seen,
+            StringBuilder output, int resultCap, int charCap, ref int count)
+        {
+            if (used == null || count >= resultCap || output.Length >= charCap) return;
+            Excel.Range found = used.Find(findText, Type.Missing, lookIn,
+                Excel.XlLookAt.xlPart, Excel.XlSearchOrder.xlByRows,
+                Excel.XlSearchDirection.xlNext, false, Type.Missing, false);
+            if (found == null) return;
+
+            string firstAddress = SafeExcelAddress(found);
+            int safety = 0;
+            while (found != null && count < resultCap &&
+                   output.Length < charCap && safety++ < 10000)
+            {
+                string address = SafeExcelAddress(found);
+                if (seen.Add(sheetName + "!" + address))
+                {
+                    string value = SafeCellText(found, true);
+                    string formula = SafeCellText(found, false);
+                    string line = "• " +
+                        DocumentSearchPolicy.NormalizeInline(sheetName, 100) +
+                        "!" + address + " | value: " +
+                        DocumentSearchPolicy.NormalizeInline(value, 240);
+                    if (!string.IsNullOrEmpty(formula) &&
+                        !string.Equals(formula, value, StringComparison.Ordinal))
+                        line += " | formula: " +
+                            DocumentSearchPolicy.NormalizeInline(formula, 240);
+                    DocumentSearchPolicy.AppendBoundedLine(output, line, charCap);
+                    count++;
+                }
+                // Range.Find wraps around the used range; stop when it
+                // returns to the first hit instead of looping forever.
+                Excel.Range next = null;
+                try
+                {
+                    next = used.Find(findText, found, lookIn,
+                        Excel.XlLookAt.xlPart, Excel.XlSearchOrder.xlByRows,
+                        Excel.XlSearchDirection.xlNext, false, Type.Missing, false);
+                }
+                catch { next = null; }
+                if (next == null) break;
+                found = next;
+                if (string.Equals(SafeExcelAddress(found), firstAddress,
+                        StringComparison.OrdinalIgnoreCase))
+                    break;
+            }
+        }
+
+        private static string SafeExcelAddress(Excel.Range range)
+        {
+            try { return range != null ? range.Address[false, false] : "?"; }
+            catch { return "?"; }
+        }
+
+        private static string SafeCellText(Excel.Range cell, bool value)
+        {
+            try
+            {
+                object raw = value ? cell.Value2 : cell.Formula;
+                return raw == null ? "" : (Convert.ToString(raw) ?? "");
+            }
+            catch { return ""; }
         }
 
         public string ReadDocumentMap(int offset)

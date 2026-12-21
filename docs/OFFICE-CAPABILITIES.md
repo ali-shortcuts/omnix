@@ -11,6 +11,12 @@ already verified replacement for a database designer/accountant.
 - `read_document_map` and `read_document_section` navigate the current document
   without selecting cells or opening another document. All calls retain request
   cancellation, document-scope isolation, cloud consent and untrusted-data wrapping.
+- `search_document {query,max_results}` is a bounded literal lookup inside the
+  active file (query ≤200 chars, ≤20 locations, default 8, ≤6,000 chars out):
+  Excel searches every sheet by values and formulas (wildcards escaped, hits
+  deduplicated), Word returns character-span snippets, PowerPoint searches
+  shape/group/table text and speaker notes. Results are locations/snippets,
+  fenced as untrusted data — never proof the whole file was inspected.
 - Excel: worksheet map in pages of 20; explicit rectangular reads of at most 256
   cells, with values, formulas, number formats and partial-coverage markers.
   Worksheet maps also report direct object-model counts for tables, charts and
