@@ -31,7 +31,7 @@ jobs:
 
     steps:
       - name: Checkout exact source commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
@@ -55,7 +55,7 @@ jobs:
           }
 
       - name: Setup MSBuild
-        uses: microsoft/setup-msbuild@v2
+        uses: microsoft/setup-msbuild@v3
         with:
           vs-prerelease: false
 
@@ -532,7 +532,7 @@ jobs:
           $manifest | ConvertTo-Json -Depth 6
 
       - name: Upload development build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: omnix-development-build
           path: |
