@@ -156,8 +156,16 @@ class WorkspaceStartupRegression {
         using(var stream=File.Create("build/artifact/"+name+".png")) encoder.Save(stream);
     }
     static void SettingsRegression(WorkspaceView view) {
-        view.ShowSettingsTab();
         foreach (ThemeMode mode in new[]{ThemeMode.Dark,ThemeMode.Light}) {
+            // Each theme cycle reuses this WorkspaceView, and the live
+            // activity block at the end of a cycle switches to the Chat
+            // tab. Re-show Settings at the top of every cycle (not only
+            // before the loop): otherwise the Light cycle opens its
+            // provider/model/theme/language dropdowns on a collapsed
+            // Settings page, where the popup never generates item
+            // containers and the cycle fails as "Drop-down item missing".
+            view.ShowSettingsTab();
+            Check(((FrameworkElement)view.FindName("SettingsPage")).Visibility==Visibility.Visible,"Settings page not visible at start of "+mode+" cycle; dropdown assertions would run on a collapsed page");
             SettingsManager.Instance.Settings.Theme=mode; ThemeManager.Instance.ApplyTo(view);
             var settings=view.Settings;
             ((Expander)settings.FindName("GeneralSettingsExpander")).IsExpanded = true;
@@ -244,7 +252,34 @@ class WorkspaceStartupRegression {
                   "Removed Settings buttons must not exist");
             Check(settings.FindName("LoadModelsButton")!=null && settings.FindName("GetApiKeyButton")!=null,
                   "Detect models / Get API Key controls missing");
-            Check(view.Chat.FindName("ActivityBorder")==null,"Chat live-activity panel must not exist; execution belongs in Office");
+            // Live activity (Ali): sections/tools/instructions/database
+            // stages must show in the composer activity box as they
+            // happen, open by default while busy.
+            view.ShowChatTab();
+            var liveChat=view.Chat;
+            liveChat.SetBusy(true);
+            liveChat.ShowOperation("load_skill · excel-database","skill_load");
+            liveChat.ShowOperation("3/12 · Headers · Sales!A1:F1 · tool=create_data_table · ribbon=Home · action=apply","stage_execution");
+            // Heartbeat/phase-only report must not wipe the stage label.
+            liveChat.ShowOperation("","stage_execution");
+            view.UpdateLayout();
+            Check(((FrameworkElement)liveChat.FindName("ComposerStatusRow")).Visibility==Visibility.Visible,"Live activity status row not visible while busy");
+            Check(((FrameworkElement)liveChat.FindName("ExecutionDetails")).Visibility==Visibility.Visible,"Live activity details not open while busy");
+            var liveText=(TextBlock)liveChat.FindName("ExecutionText");
+            Check(liveText.Text.Contains("3/12"),"Live activity lost database stage label: "+liveText.Text);
+            var liveHistory=(TextBox)liveChat.FindName("ExecutionHistory");
+            Check(liveHistory.Text.Contains("load_skill") && liveHistory.Text.Contains("3/12"),"Live activity history missing skill/stage lines: "+liveHistory.Text);
+            liveChat.SetBusy(false);
+            Check(((FrameworkElement)liveChat.FindName("ComposerStatusRow")).Visibility==Visibility.Collapsed,"Live activity row survived request end");
+            // All chats item lives in the resource ContextMenu: it must
+            // resolve by name (no generated code-behind field exists).
+            bool allChatsFound=false;
+            foreach(var mi in liveChat.ActionsMenu.Items.OfType<MenuItem>()) if(mi.Name=="AllChatsMenuItem") allChatsFound=true;
+            Check(allChatsFound,"All chats menu item missing from actions menu");
+            // Restore the Settings page the live-activity block switched
+            // away from: the snapshot below must show Settings, and the
+            // next theme cycle must not inherit a collapsed page.
+            view.ShowSettingsTab();
             view.UpdateLayout(); Snapshot(view,"settings-"+mode);
         }
     }
@@ -291,7 +326,7 @@ class WorkspaceStartupRegression {
             // Height is NaN (auto-sized between MinHeight/MaxHeight in XAML);
             // assert the rendered height and the compact bounds instead.
             Check(input.ActualHeight>0 && input.ActualHeight<=56 && input.MinHeight<=40 && input.MaxHeight<=120 && input.VerticalScrollBarVisibility==ScrollBarVisibility.Auto,"Composer is not compact and scrollable: actual="+input.ActualHeight+" min="+input.MinHeight+" max="+input.MaxHeight);
-            Check(((RadioButton)view.FindName("TabSettings")).Visibility==Visibility.Collapsed,"Header still contains the settings tab row");
+            Check(((RadioButton)view.FindName("TabSettings")).Visibility==Visibility.Visible,"Settings tab missing from top header");Check(view.FindName("BrandTitle")==null,"OMNIX brand label still inside pane");
             Check(chat.ActionsMenu.Items.Count>=6,"Header menu is missing conversation actions");
             chat.SetBusy(true);chat.SetBusy(false);
             Check(((FrameworkElement)chat.FindName("ComposerStatusRow")).Visibility==Visibility.Collapsed,"Finished composer status row still occupies chat space");
@@ -638,7 +673,7 @@ class WorkspaceStartupRegression {
             teachingView.SetBusy(true);preferences.ExecutionTeachingMode=false;teachingView.ShowOperation("write_to_cell","inspect");
             var lesson=(TextBlock)teachingView.FindName("ExecutionLesson");Check(lesson.Visibility==Visibility.Collapsed,"Teaching details shown when disabled");
             preferences.ExecutionTeachingMode=true;
-            foreach(string phase in new[]{"inspect","preview","confirmation_wait","apply","stage_execution","repair","verify","stage_verify","visual","incomplete","verified","complete","waiting","provider_request_sent","first_token","streaming","retry","failover","preparing","processing","context_read","skill_load","provider_resolved","tool_call_received","plan_compile","timeout","failed","cancelled"}) {
+            foreach(string phase in new[]{"inspect","preview","confirmation_wait","apply","stage_execution","repair","verify","stage_verify","visual","incomplete","verified","complete","waiting","provider_request_sent","first_token","streaming","retry","failover","preparing","processing","context_read","skill_load","provider_resolved","tool_call_received","plan_compile","skill_loaded_waiting_build","deterministic_rescue","timeout","failed","cancelled"}) {
                 teachingView.ShowOperation("write_to_cell",phase);
                 Check(lesson.Visibility==Visibility.Visible && lesson.Text.Length>0,"Teaching explanation absent for real stage "+phase);
             }
@@ -995,10 +1030,16 @@ class WorkspaceStartupRegression {
             view.SetBusy(true);
             view.SetExecutionProvider("Kilo Gateway","model-x");
             view.ShowOperation("request","provider_request_sent");
-            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Contains("Kilo Gateway"),"Provider label missing while waiting: "+terminal);
+            // Provider/model lives in the tooltip + history, never the
+            // one-line status text (appending it truncated "Waiting for
+            // model" in the real pane).
+            var waitingText=(System.Windows.Controls.TextBlock)view.FindName("ExecutionText");
+            Check(waitingText.Text.Contains("Waiting") && !waitingText.Text.Contains("Kilo Gateway"),"Compact waiting row must show phase only: "+terminal+" text="+waitingText.Text);
+            Check(waitingText.ToolTip!=null && waitingText.ToolTip.ToString().Contains("Kilo Gateway"),"Provider label missing from waiting tooltip: "+terminal);
             view.ShowOperation("request",terminal);
             Check(!((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Contains("Waiting"),"Terminal phase still displayed waiting: "+terminal);
-            Check(!((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Contains("Kilo Gateway"),"Terminal phase kept provider label: "+terminal);
+            var terminalText=(System.Windows.Controls.TextBlock)view.FindName("ExecutionText");
+            Check(!terminalText.Text.Contains("Kilo Gateway") && (terminalText.ToolTip==null || !terminalText.ToolTip.ToString().Contains("Kilo Gateway")),"Terminal phase kept provider label: "+terminal);
             Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionElapsed")).Text.Length==0,"Terminal phase kept elapsed clock: "+terminal);
             view.SetBusy(false);
             Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Length==0,"Request end kept status text: "+terminal);
@@ -1176,7 +1217,7 @@ class WorkspaceStartupRegression {
                     context=await server.GetContextAsync();
                     using(var reader=new StreamReader(context.Request.InputStream)) {
                         string body=await reader.ReadToEndAsync();
-                        Check(body.Contains("\"tools\"") && body.Contains("\"name\":\"write_to_cell\"") && !body.Contains("omnix_tool"),"Native per-tool schema missing from provider request");
+                        Check(body.Contains("\"tools\"") && body.Contains("\"name\":\"write_to_cell\"") && body.Contains("\"name\":\"list_omnix_tools\"") && !body.Contains("\"name\":\"omnix_tool\"") && !body.Contains("```omnix_tool"),"Native per-tool schema missing from provider request");
                     }
 
                     string reply;
@@ -1348,13 +1389,13 @@ class WorkspaceStartupRegression {
         string payload=anthropic.BuildPayload(new ChatRequest{SystemPrompt="Office context",UserTurn=new ChatTurn{Role=ChatRole.User,Text="Hello"}},false);
         Check(payload.Contains("\"max_tokens\":4096") && payload.Contains("\"system\":\"Office context\"") && !payload.Contains("\"role\":\"system\""),"Anthropic payload format invalid");
         string nativeAnthropic=anthropic.BuildPayload(new ChatRequest{UseNativeTools=true,SystemPrompt="Office context",UserTurn=new ChatTurn{Role=ChatRole.User,Text="Create"}},false);
-        Check(nativeAnthropic.Contains("\"tools\"") && nativeAnthropic.Contains("\"name\":\"write_to_cell\"") && !nativeAnthropic.Contains("omnix_tool"),"Anthropic native per-tool schema missing");
+        Check(nativeAnthropic.Contains("\"tools\"") && nativeAnthropic.Contains("\"name\":\"write_to_cell\"") && nativeAnthropic.Contains("\"name\":\"list_omnix_tools\"") && !nativeAnthropic.Contains("\"name\":\"omnix_tool\"") && !nativeAnthropic.Contains("```omnix_tool"),"Anthropic native per-tool schema missing");
         var gemini=new GeminiAdapter();
         string geminiPayload=gemini.BuildPayload(new ChatRequest{UseNativeTools=true,UserTurn=new ChatTurn{Role=ChatRole.User,Text="Create"}},false);
-        Check(geminiPayload.Contains("functionDeclarations") && geminiPayload.Contains("write_to_cell") && !geminiPayload.Contains("args_json"),"Gemini typed function declarations missing");
+        Check(geminiPayload.Contains("functionDeclarations") && geminiPayload.Contains("write_to_cell") && geminiPayload.Contains("list_omnix_tools") && !geminiPayload.Contains("args_json") && !geminiPayload.Contains("\"name\":\"omnix_tool\""),"Gemini typed function declarations missing");
         var ollama=new OllamaAdapter();
         string ollamaPayload=ollama.BuildPayload(new ChatRequest{UseNativeTools=true,UserTurn=new ChatTurn{Role=ChatRole.User,Text="Create"}});
-        Check(ollamaPayload.Contains("\"tools\"") && ollamaPayload.Contains("\"name\":\"write_to_cell\"") && !ollamaPayload.Contains("omnix_tool"),"Ollama native per-tool schema missing");
+        Check(ollamaPayload.Contains("\"tools\"") && ollamaPayload.Contains("\"name\":\"write_to_cell\"") && ollamaPayload.Contains("\"name\":\"list_omnix_tools\"") && !ollamaPayload.Contains("\"name\":\"omnix_tool\"") && !ollamaPayload.Contains("```omnix_tool"),"Ollama native per-tool schema missing");
     }
     [STAThread] static int Main() {
         try {

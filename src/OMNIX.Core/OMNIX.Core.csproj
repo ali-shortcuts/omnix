@@ -227,6 +227,7 @@
     <Compile Include="Tools\WordLane.cs" />
     <Compile Include="Tools\Tools.cs" />
     <Compile Include="Tools\ToolSchemas.cs" />
+    <Compile Include="Tools\ModelSelfAccess.cs" />
     <Compile Include="Tools\DocumentSearch.cs" />
     <Compile Include="Tools\VisualLoop.cs" />
     <Compile Include="Tools\DuplicateCallBreaker.cs" />

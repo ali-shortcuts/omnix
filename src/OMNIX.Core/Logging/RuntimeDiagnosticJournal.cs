@@ -351,6 +351,16 @@ namespace OMNIX.Core.Logging
             return Guid.NewGuid().ToString("N").Substring(0, 16);
         }
 
+        // Sanitized root-cause reason for a failed tool/build: first
+        // sentence-ish slice, export-redacted, no secrets/doc content.
+        // Ali bug file 2026-12-21: every tool failure lacked its reason.
+        public static string FailureReason(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return "reason=unknown";
+            string clean = SafeDetail(text, 240) ?? "unknown";
+            return "reason=" + clean.Replace(";", ",");
+        }
+
         private static string SafeToken(string value, int max)
         {
             if (string.IsNullOrWhiteSpace(value)) return null;

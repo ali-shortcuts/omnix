@@ -199,6 +199,21 @@ namespace OMNIX.PowerPoint
             finally { _creating.Remove(key); }
         }
 
+        private static string PaneCaption()
+        {
+            try
+            {
+                string lang = OMNIX.Core.Settings.SettingsManager.Instance
+                    .Settings.UiLanguage;
+                string caption = OMNIX.Core.Localization.Strings.T(
+                    "S.Tab.Chat", lang);
+                if (!string.IsNullOrWhiteSpace(caption) &&
+                    caption != "S.Tab.Chat") return caption;
+            }
+            catch { }
+            return "Chat";
+        }
+
         private CustomTaskPane CreatePane(int key, object ownerWindow)
         {
             if (_disposed || key == 0) return null;
@@ -231,15 +246,15 @@ namespace OMNIX.PowerPoint
                 hostControl = new TaskPaneHostControl(controller.View);
                 // Non-empty pane title is REQUIRED in real Office:
                 // a blank caption made CustomTaskPanes.Add fail /
-                // the pane never appear in Excel 2024 (ribbon tab
-                // present, click opened nothing), while the previous
-                // "OMNIX" title opened reliably. A repeated title is
-                // cosmetic; a pane that never opens is fatal.
+                // the pane never appear in Excel 2024. Ali wants no
+                // OMNIX label visible, so the caption is the
+                // localized Chat word (Chat / چت) from the saved UI
+                // language — non-empty, so the pane still opens.
                 RuntimeDiagnosticJournal.Event("pane_create_start", null,
                     "start", null, null, "host=PowerPoint");
                 try
                 {
-                    pane = _addIn.CustomTaskPanes.Add(hostControl, "OMNIX", window);
+                    pane = _addIn.CustomTaskPanes.Add(hostControl, PaneCaption(), window);
                 }
                 catch (ArgumentException ex)
                 {
@@ -250,11 +265,11 @@ namespace OMNIX.PowerPoint
                     // loudly in the monitor instead of silently.
                     RuntimeDiagnosticJournal.Event("pane_create_fallback",
                         null, ex.GetType().Name, null, null, "host=PowerPoint");
-                    pane = _addIn.CustomTaskPanes.Add(hostControl, "OMNIX Chat", window);
+                    pane = _addIn.CustomTaskPanes.Add(hostControl, "Chat", window);
                 }
                 RuntimeDiagnosticJournal.Event("pane_create_ok", null,
                     "created", null, null, "host=PowerPoint");
-                pane.DockPosition = Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionRight;
+                pane.DockPosition = SavedDockPosition();
                 // Saved user width, else the responsive 560 DIP default,
                 // clamped to this host window and scaled for its DPI.
                 initialWidthPx = TaskPaneWidthHost.InitialWidthPx(hostControl, (IntPtr)key);
@@ -309,6 +324,33 @@ namespace OMNIX.PowerPoint
             return pane;
         }
 
+        private static Microsoft.Office.Core.MsoCTPDockPosition SavedDockPosition()
+        {
+            try
+            {
+                string dock = OMNIX.Core.Settings.SettingsManager.Instance
+                    .Settings.TaskPaneDock;
+                if (dock == "Left")
+                    return Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionLeft;
+                if (dock == "Floating")
+                    return Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionFloating;
+            }
+            catch { }
+            return Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionRight;
+        }
+
+        private static void PersistDock(string dock)
+        {
+            try
+            {
+                var settings = OMNIX.Core.Settings.SettingsManager.Instance;
+                if (settings.Settings.TaskPaneDock == dock) return;
+                settings.Settings.TaskPaneDock = dock;
+                settings.QueueSave();
+            }
+            catch { }
+        }
+
         // Apply an in-pane Close/dock request through the supported
         // CustomTaskPane surface only. Close sets Visible=false, the
         // exact path the Office X button takes (VisibleChanged ->
@@ -327,14 +369,17 @@ namespace OMNIX.PowerPoint
                         pane.Visible = false;
                         break;
                     case PaneChromeAction.DockRight:
+                        PersistDock("Right");
                         pane.DockPosition = Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionRight;
                         pane.Visible = true;
                         break;
                     case PaneChromeAction.DockLeft:
+                        PersistDock("Left");
                         pane.DockPosition = Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionLeft;
                         pane.Visible = true;
                         break;
                     case PaneChromeAction.Float:
+                        PersistDock("Floating");
                         pane.DockPosition = Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionFloating;
                         pane.Visible = true;
                         break;
@@ -440,7 +485,18 @@ namespace OMNIX.PowerPoint
                             clock.ElapsedMilliseconds, null, "host=PowerPoint");
                         continue;
                     }
+                    // Office can restore a floating/centered pane on
+                    // first open; re-assert the arranged dock (default
+                    // right) before showing, every time.
+                    try { pane.DockPosition = SavedDockPosition(); } catch { }
                     pane.Visible = true;
+                    try
+                    {
+                        if (pane.Visible &&
+                            pane.DockPosition != SavedDockPosition())
+                            pane.DockPosition = SavedDockPosition();
+                    }
+                    catch { }
                     if (pane.Visible)
                     {
                         RuntimeDiagnosticJournal.Event(

@@ -27,15 +27,15 @@ namespace OMNIX.Core.Ui
     /// </summary>
     public sealed class ChatBubble : Border
     {
-        internal const double BodyFontSize = 13.0;
-        internal const double BodyLineHeight = 17.5; // ~1.35 x body size
+        internal const double BodyFontSize = 14.5;
+        internal const double BodyLineHeight = 25.0; // ~1.72 x body size: natural Persian leading, no clipped glyphs
 
         private readonly RichTextBox _body;
         private readonly StackPanel _resultPanel;
         private readonly WrapPanel _citationsPanel;
         private readonly StackPanel _journalPanel;
         private readonly TextBlock _header;
-        private readonly Button _copyButton;
+        private readonly TextBlock _timeLabel;
         private readonly Image _image;
         private readonly FlowDocument _doc;
         private string _rawText = "";
@@ -75,13 +75,19 @@ namespace OMNIX.Core.Ui
             catch (InvalidOperationException) { /* shutdown race */ }
         }
 
+        private string TimeText(string lang)
+        {
+            return Localization.BidiText.LocalizeDigits(
+                _timestampUtc.ToLocalTime().ToString("HH:mm"),
+                Localization.Strings.IsPersian(lang));
+        }
+
         private string HeaderText(string lang)
         {
-            return (IsUser ? Localization.Strings.T("S.Chat.You", lang)
-                           : Localization.Strings.T("S.Chat.Assistant", lang))
-                   + "  ·  " + Localization.BidiText.LocalizeDigits(
-                       _timestampUtc.ToLocalTime().ToString("HH:mm"),
-                       Localization.Strings.IsPersian(lang));
+            // Assistant keeps its OMNIX AI label; the user message has
+            // no "You" header at all (Ali photo feedback).
+            return IsUser ? "" : Localization.Strings.T("S.Chat.Assistant", lang)
+                   + "  ·  " + TimeText(lang);
         }
 
         /// <summary>Re-label code-set text after an fa/en switch; the message
@@ -100,12 +106,8 @@ namespace OMNIX.Core.Ui
             if (_body != null)
                 System.Windows.Automation.AutomationProperties.SetName(
                     _body, Localization.Strings.T(IsUser ? "S.A11y.UserMessageBody" : "S.A11y.AssistantMessageBody", lang));
-            if (_copyButton != null)
-            {
-                _copyButton.ToolTip = Localization.Strings.T("S.Chat.Copy", lang);
-                System.Windows.Automation.AutomationProperties.SetName(
-                    _copyButton, Localization.Strings.T("S.Chat.Copy", lang));
-            }
+            if (_timeLabel != null) _timeLabel.Text = TimeText(lang);
+            if (_body != null) _body.ToolTip = Localization.Strings.T("S.Chat.Copy", lang);
             if (_image != null)
                 System.Windows.Automation.AutomationProperties.SetName(
                     _image, Localization.Strings.T("S.Chat.AttachedImage", lang));
@@ -132,72 +134,35 @@ namespace OMNIX.Core.Ui
             System.Windows.Automation.AutomationProperties.SetName(
                 this, Localization.Strings.T(IsUser ? "S.A11y.UserMessage" : "S.A11y.AssistantMessage", lang));
 
-            CornerRadius = new CornerRadius(10);
-            Padding = new Thickness(9, 6, 9, 6);
-            // Alignment/margins mirror automatically under RTL FlowDirection, so the
-            // user bubble always sits on the "end" side and the assistant on "start".
-            Margin = new Thickness(IsUser ? 36 : 2, 3, IsUser ? 2 : 36, 3);
+            // No full-width card/box (Ali, real-Excel photo): the
+            // container is transparent and only the message text
+            // lines themselves carry a subtle tint (Run background
+            // paints per line fragment: 1 line = 1 tinted line).
+            CornerRadius = new CornerRadius(0);
+            Padding = new Thickness(4, 2, 4, 2);
+            Margin = new Thickness(2, 2, 2, 2);
             MaxWidth = 560; // ChatView narrows this to a fraction of the pane width.
-            if (IsUser)
-            {
-                SetResourceReference(BackgroundProperty, "B.BubbleUser");
-                HorizontalAlignment = HorizontalAlignment.Right;
-            }
-            else
-            {
-                SetResourceReference(BackgroundProperty, "B.BubbleAi");
-                HorizontalAlignment = HorizontalAlignment.Left;
-            }
+            Background = Brushes.Transparent;
+            HorizontalAlignment = IsUser ? HorizontalAlignment.Right : HorizontalAlignment.Left;
 
             var stack = new StackPanel();
 
-            // Header row: name + small timestamp, copy button on every message.
-            var headerRow = new Grid { Margin = new Thickness(0, 0, 0, 2) };
-            headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
+            // Assistant header only (OMNIX AI · time). User messages
+            // have no "You" label and no copy button: clicking the
+            // message text itself copies it.
             _header = new TextBlock
             {
                 FontSize = 10.5,
                 FontWeight = FontWeights.SemiBold,
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis
+                Margin = new Thickness(2, 0, 2, 2),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Visibility = IsUser ? Visibility.Collapsed : Visibility.Visible
             };
             System.Windows.Automation.AutomationProperties.SetAutomationId(
                 _header, IsUser ? "OMNIX.UserMessageHeader" : "OMNIX.AssistantMessageHeader");
             _header.Text = HeaderText(lang);
-            // On the purple user bubble the dim grey was ~1.3:1 (unreadable);
-            // the bubble foreground is white there (6.4:1).
-            _header.SetResourceReference(TextBlock.ForegroundProperty,
-                IsUser ? "B.BubbleUserForeground" : "B.ForegroundDim");
-            Grid.SetColumn(_header, 0);
-            headerRow.Children.Add(_header);
-
-            _copyButton = new Button
-            {
-                Content = "⧉",
-                FontSize = 11,
-                MinWidth = 24,
-                MinHeight = 24,
-                Padding = new Thickness(5, 0, 5, 1),
-                Margin = new Thickness(6, 0, 0, 0),
-                Background = Brushes.Transparent,
-                BorderThickness = new Thickness(1),
-                Cursor = Cursors.Hand,
-                ToolTip = Localization.Strings.T("S.Chat.Copy", lang),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            _copyButton.SetResourceReference(Control.ForegroundProperty,
-                IsUser ? "B.BubbleUserForeground" : "B.ForegroundDim");
-            _copyButton.SetResourceReference(Control.BorderBrushProperty,
-                IsUser ? "B.BubbleUserForeground" : "B.Border");
-            FlatButton.Apply(_copyButton);
-            System.Windows.Automation.AutomationProperties.SetAutomationId(_copyButton, "OMNIX.CopyMessageButton");
-            System.Windows.Automation.AutomationProperties.SetName(_copyButton, Localization.Strings.T("S.Chat.Copy", lang));
-            _copyButton.Click += OnCopyClicked;
-            Grid.SetColumn(_copyButton, 1);
-            headerRow.Children.Add(_copyButton);
-            stack.Children.Add(headerRow);
+            _header.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
+            stack.Children.Add(_header);
 
             _doc = new FlowDocument
             {
@@ -205,7 +170,7 @@ namespace OMNIX.Core.Ui
                 ColumnWidth = double.PositiveInfinity,
                 LineHeight = BodyLineHeight
             };
-            _doc.SetCurrentValue(System.Windows.Documents.TextElement.FontFamilyProperty, new FontFamily("Segoe UI"));
+            _doc.SetCurrentValue(System.Windows.Documents.TextElement.FontFamilyProperty, new FontFamily("Segoe UI, Tahoma, Arial"));
             _doc.SetCurrentValue(System.Windows.Documents.TextElement.FontSizeProperty, BodyFontSize);
             _doc.SetResourceReference(TextElement.ForegroundProperty,
                 IsUser ? "B.BubbleUserForeground" : "B.BubbleAiForeground");
@@ -219,7 +184,8 @@ namespace OMNIX.Core.Ui
                 IsReadOnlyCaretVisible = false,
                 Padding = new Thickness(0),
                 VerticalContentAlignment = VerticalAlignment.Top,
-                Cursor = Cursors.IBeam
+                Cursor = Cursors.Hand,
+                ToolTip = Localization.Strings.T("S.Chat.Copy", lang)
             };
             System.Windows.Automation.AutomationProperties.SetAutomationId(
                 _body, IsUser ? "OMNIX.UserMessageBody" : "OMNIX.AssistantMessageBody");
@@ -231,7 +197,23 @@ namespace OMNIX.Core.Ui
             _body.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
             _body.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
             _body.IsDocumentEnabled = true;
+            _body.PreviewMouseLeftButtonUp += OnBodyClicked;
             stack.Children.Add(_body);
+
+            // Tiny time only, at the bottom beside the text.
+            _timeLabel = new TextBlock
+            {
+                Text = TimeText(lang),
+                FontSize = 9,
+                Margin = new Thickness(2, 1, 2, 0),
+                HorizontalAlignment = IsUser
+                    ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+                Visibility = IsUser ? Visibility.Visible : Visibility.Collapsed
+            };
+            System.Windows.Automation.AutomationProperties.SetAutomationId(
+                _timeLabel, "OMNIX.UserMessageTime");
+            _timeLabel.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
+            stack.Children.Add(_timeLabel);
 
             // Final result card (sheets/formulas/checks) after a live build;
             // filled by SetResultSummary. Undo rows follow below it.
@@ -313,10 +295,7 @@ namespace OMNIX.Core.Ui
             {
                 Theming.ThemeManager.Instance.ThemeChanged -= RefreshTheme;
                 if (_copyFeedbackTimer != null) { _copyFeedbackTimer.Stop(); _copyFeedbackTimer = null; }
-                // Unload inside the feedback window must not leave the
-                // button stuck on the checkmark/"Copied" tooltip.
-                _copyButton.Content = "⧉";
-                _copyButton.ToolTip = Localization.Strings.T("S.Chat.Copy", UiLanguage);
+                if (_timeLabel != null) _timeLabel.Text = TimeText(UiLanguage);
             };
         }
 
@@ -605,32 +584,29 @@ namespace OMNIX.Core.Ui
             return button;
         }
 
-        private void OnCopyClicked(object sender, RoutedEventArgs e)
+        private void OnBodyClicked(object sender, MouseButtonEventArgs e)
         {
+            // Clicking the message text copies it; a real text
+            // selection is left alone so partial copy still works.
+            if (_body != null && !_body.Selection.IsEmpty) return;
             RuntimeDiagnosticJournal.Ui("copy_message",
                 "chars=" + (_rawText != null ? _rawText.Length : 0));
-            // Nothing to copy: do not flash the Copied checkmark for a
-            // clipboard write that never happened.
             if (string.IsNullOrEmpty(_rawText)) return;
-            try
-            {
-                Clipboard.SetText(_rawText);
-            }
-            catch { return; } // clipboard busy (another app) — leave the icon unchanged
-            _copyButton.Content = "✓";
-            _copyButton.ToolTip = Localization.Strings.T("S.Chat.Copied", UiLanguage);
-            System.Windows.Automation.AutomationProperties.SetName(
-                _copyButton, Localization.Strings.T("S.Chat.Copied", UiLanguage));
+            try { Clipboard.SetText(_rawText); }
+            catch { return; }
+            string lang = UiLanguage;
+            if (IsUser && _timeLabel != null)
+                _timeLabel.Text = "✓ " + Localization.Strings.T("S.Chat.Copied", lang);
+            else
+                _header.Text = "✓ " + Localization.Strings.T("S.Chat.Copied", lang);
             if (_copyFeedbackTimer == null)
             {
                 _copyFeedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
-                _copyFeedbackTimer.Tick += (s, args) =>
+                _copyFeedbackTimer.Tick += (s2, args) =>
                 {
                     if (_copyFeedbackTimer != null) _copyFeedbackTimer.Stop();
-                    _copyButton.Content = "⧉";
-                    _copyButton.ToolTip = Localization.Strings.T("S.Chat.Copy", UiLanguage);
-                    System.Windows.Automation.AutomationProperties.SetName(
-                        _copyButton, Localization.Strings.T("S.Chat.Copy", UiLanguage));
+                    if (_timeLabel != null) _timeLabel.Text = TimeText(UiLanguage);
+                    _header.Text = HeaderText(UiLanguage);
                 };
             }
             _copyFeedbackTimer.Stop();
@@ -717,7 +693,11 @@ namespace OMNIX.Core.Ui
                 paragraph = new Paragraph { Margin = new Thickness(0), LineHeight = BodyLineHeight };
                 _doc.Blocks.Add(paragraph);
             }
-            paragraph.Inlines.Add(new Run(chunk));
+            var streamingRun = new Run(chunk);
+            streamingRun.SetResourceReference(
+                TextElement.BackgroundProperty,
+                IsUser ? "B.BubbleUser" : "B.BubbleAi");
+            paragraph.Inlines.Add(streamingRun);
             if (firstChunk)
                 _doc.FlowDirection = MarkdownRenderer.DetectFlowDirection(chunk);
             // No ScrollToEnd here: the bubble sizes to content inside the outer
@@ -745,6 +725,7 @@ namespace OMNIX.Core.Ui
                 ApplyResolvedThemeResources();
                 _doc.FlowDirection = MarkdownRenderer.DetectFlowDirection(text);
                 MarkdownRenderer.Render(_doc, text);
+                ApplyLineTint(_doc.Blocks);
             }
             catch (Exception ex)
             {
@@ -759,8 +740,43 @@ namespace OMNIX.Core.Ui
                         Margin = new Thickness(0),
                         LineHeight = BodyLineHeight
                     });
+                    ApplyLineTint(_doc.Blocks);
                 }
                 catch { }
+            }
+        }
+
+        /// <summary>Per-line tint: Run background paints only the
+        /// text extent of each wrapped line, so a 1-line message gets
+        /// one tinted line and a 2-line message two — never a
+        /// full-section card. Runs that already carry a background
+        /// (code) keep theirs.</summary>
+        private void ApplyLineTint(System.Collections.IEnumerable blocks)
+        {
+            foreach (object item in blocks)
+            {
+                var paragraph = item as Paragraph;
+                if (paragraph != null) { TintInlines(paragraph.Inlines); continue; }
+                var section = item as Section;
+                if (section != null) { ApplyLineTint(section.Blocks); continue; }
+                var list = item as List;
+                if (list != null)
+                    foreach (ListItem li in list.ListItems)
+                        ApplyLineTint(li.Blocks);
+            }
+        }
+
+        private void TintInlines(InlineCollection inlines)
+        {
+            foreach (Inline inline in inlines)
+            {
+                var span = inline as Span;
+                if (span != null) { TintInlines(span.Inlines); continue; }
+                var run = inline as Run;
+                if (run != null && run.Background == null)
+                    run.SetResourceReference(
+                        TextElement.BackgroundProperty,
+                        IsUser ? "B.BubbleUser" : "B.BubbleAi");
             }
         }
 

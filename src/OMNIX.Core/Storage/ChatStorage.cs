@@ -41,6 +41,17 @@ namespace OMNIX.Core.Storage
         }
     }
 
+    /// <summary>One saved conversation (All chats). Local only, DPAPI-encrypted
+    /// with the rest of history; complete uninstall removes the history folder.</summary>
+    public sealed class ChatSession
+    {
+        public string Id { get; set; }
+        public string Title { get; set; }
+        public DateTime CreatedUtc { get; set; }
+        public DateTime UpdatedUtc { get; set; }
+        public List<ChatTurn> Turns { get; set; }
+    }
+
     /// <summary>
     /// Per-document chat history under %LOCALAPPDATA%\OMNIX\history.
     ///
@@ -248,6 +259,213 @@ namespace OMNIX.Core.Storage
                 if (fileBytes != null) Array.Clear(fileBytes, 0, fileBytes.Length);
             }
         }
+
+        // ---- Multi-chat sessions (All chats, newest 30 per document) ----
+        public const int MaxSessions = 30;
+        private static string SessionsKey(string docKey) { return (docKey ?? "unnamed") + "|sessions"; }
+
+        public List<ChatSession> LoadSessions(string docKey)
+        {
+            lock (IoGate)
+            {
+                try
+                {
+                    string path = FileFor(SessionsKey(docKey));
+                    if (File.Exists(path))
+                    {
+                        string json = DecryptFileToJson(path);
+                        var list = JsonConvert.DeserializeObject<List<ChatSession>>(json,
+                            new JsonSerializerSettings { MaxDepth = 16 }) ?? new List<ChatSession>();
+                        return NormalizeSessions(list);
+                    }
+                    // Migrate the legacy single conversation into one session.
+                    var legacy = LoadLocked(docKey);
+                    if (legacy.Count == 0) return new List<ChatSession>();
+                    var migrated = new List<ChatSession> { MakeSession(null, legacy) };
+                    SaveSessionsLocked(docKey, migrated);
+                    return migrated;
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error("history", "Failed to load chat sessions.", ex);
+                    return new List<ChatSession>();
+                }
+            }
+        }
+
+        public void SaveSession(string docKey, ChatSession session)
+        {
+            if (session == null || session.Turns == null || session.Turns.Count == 0) return;
+            lock (IoGate)
+            {
+                try
+                {
+                    var list = LoadSessionsLocked(docKey);
+                    list.RemoveAll(x => x.Id == session.Id);
+                    list.Add(CloneSession(session));
+                    SaveSessionsLocked(docKey, list);
+                }
+                catch (Exception ex) { Logger.Error("history", "Failed to save chat session.", ex); }
+            }
+        }
+
+        public void DeleteSession(string docKey, string sessionId)
+        {
+            lock (IoGate)
+            {
+                try
+                {
+                    var list = LoadSessionsLocked(docKey);
+                    list.RemoveAll(x => x.Id == sessionId);
+                    if (list.Count == 0) { TryDelete(FileFor(SessionsKey(docKey))); Delete(docKey); }
+                    else SaveSessionsLocked(docKey, list);
+                }
+                catch (Exception ex) { Logger.Error("history", "Failed to delete chat session.", ex); }
+            }
+        }
+
+        public void ClearSessions(string docKey)
+        {
+            lock (IoGate)
+            {
+                TryDelete(FileFor(SessionsKey(docKey)));
+                TryDelete(LegacyFileFor(SessionsKey(docKey)));
+            }
+            Delete(docKey);
+        }
+
+        private List<ChatSession> LoadSessionsLocked(string docKey)
+        {
+            string path = FileFor(SessionsKey(docKey));
+            if (!File.Exists(path)) return new List<ChatSession>();
+            string json = DecryptFileToJson(path);
+            return NormalizeSessions(JsonConvert.DeserializeObject<List<ChatSession>>(json,
+                new JsonSerializerSettings { MaxDepth = 16 }) ?? new List<ChatSession>());
+        }
+
+        private void SaveSessionsLocked(string docKey, List<ChatSession> sessions)
+        {
+            var list = NormalizeSessions(sessions).Select(CloneSession).ToList();
+            // Bound total size: drop oldest sessions until the payload fits.
+            while (list.Count > 1)
+            {
+                string probe = JsonConvert.SerializeObject(list, Formatting.None);
+                if (Encoding.UTF8.GetByteCount(probe) <= MaxHistoryFileBytes) break;
+                list.RemoveAt(list.Count - 1);
+            }
+            string json = JsonConvert.SerializeObject(list, Formatting.None);
+            if (Encoding.UTF8.GetByteCount(json) > MaxHistoryFileBytes) return;
+            EncryptJsonToFile(FileFor(SessionsKey(docKey)), json);
+        }
+
+        private List<ChatSession> NormalizeSessions(List<ChatSession> source)
+        {
+            var list = (source ?? new List<ChatSession>())
+                .Where(x => x != null && x.Turns != null && x.Turns.Count > 0)
+                .Select(x =>
+                {
+                    x.Id = string.IsNullOrWhiteSpace(x.Id) ? Guid.NewGuid().ToString("N") : x.Id;
+                    x.Turns = ApplyCaps(x.Turns);
+                    if (x.CreatedUtc == default(DateTime)) x.CreatedUtc = x.Turns[0].TimestampUtc;
+                    if (x.UpdatedUtc == default(DateTime)) x.UpdatedUtc = x.Turns[x.Turns.Count - 1].TimestampUtc;
+                    if (string.IsNullOrWhiteSpace(x.Title)) x.Title = DeriveTitle(x.Turns);
+                    return x;
+                })
+                .Where(x => x.Turns.Count > 0)
+                .OrderByDescending(x => x.UpdatedUtc)
+                .Take(MaxSessions)
+                .ToList();
+            return list;
+        }
+
+        private ChatSession CloneSession(ChatSession s)
+        {
+            return new ChatSession
+            {
+                Id = s.Id,
+                Title = SafeLabel(s.Title ?? DeriveTitle(s.Turns), 80),
+                CreatedUtc = s.CreatedUtc,
+                UpdatedUtc = s.UpdatedUtc,
+                Turns = ApplyCaps(s.Turns).Select(CloneForPersistence).ToList()
+            };
+        }
+
+        public static ChatSession MakeSession(string id, List<ChatTurn> turns)
+        {
+            var list = turns ?? new List<ChatTurn>();
+            DateTime now = DateTime.UtcNow;
+            return new ChatSession
+            {
+                Id = string.IsNullOrWhiteSpace(id) ? Guid.NewGuid().ToString("N") : id,
+                Title = DeriveTitle(list),
+                CreatedUtc = list.Count > 0 ? list[0].TimestampUtc : now,
+                UpdatedUtc = list.Count > 0 ? list[list.Count - 1].TimestampUtc : now,
+                Turns = list
+            };
+        }
+
+        public static string DeriveTitle(List<ChatTurn> turns)
+        {
+            var first = (turns ?? new List<ChatTurn>())
+                .FirstOrDefault(t => t != null && t.Role == ChatRole.User && !string.IsNullOrWhiteSpace(t.Text))
+                ?? (turns ?? new List<ChatTurn>()).FirstOrDefault(t => t != null && !string.IsNullOrWhiteSpace(t.Text));
+            if (first == null) return string.Empty;
+            string oneLine = string.Join(" ", first.Text.Split(
+                new[] { '\r', '\n', '\t' }, StringSplitOptions.RemoveEmptyEntries)).Trim();
+            return SafeLabel(oneLine, 60);
+        }
+
+        private string DecryptFileToJson(string path)
+        {
+            var file = new FileInfo(path);
+            if (file.Length > MaxProtectedHistoryFileBytes)
+                throw new InvalidDataException("Encrypted history file exceeded the safety limit.");
+            byte[] blob = File.ReadAllBytes(path);
+            if (blob.Length <= Magic.Length || !StartsWith(blob, Magic))
+                throw new InvalidDataException("Encrypted history header is invalid.");
+            byte[] payload = new byte[blob.Length - Magic.Length];
+            Buffer.BlockCopy(blob, Magic.Length, payload, 0, payload.Length);
+            byte[] plain = null;
+            try
+            {
+                plain = ProtectedData.Unprotect(payload, Entropy, DataProtectionScope.CurrentUser);
+                return Encoding.UTF8.GetString(plain);
+            }
+            finally
+            {
+                Array.Clear(payload, 0, payload.Length);
+                if (plain != null) Array.Clear(plain, 0, plain.Length);
+                Array.Clear(blob, 0, blob.Length);
+            }
+        }
+
+        private void EncryptJsonToFile(string path, string json)
+        {
+            Directory.CreateDirectory(_dir);
+            byte[] plain = Encoding.UTF8.GetBytes(json);
+            byte[] payload = null; byte[] fileBytes = null; string tmp = null;
+            try
+            {
+                payload = ProtectedData.Protect(plain, Entropy, DataProtectionScope.CurrentUser);
+                fileBytes = Concat(Magic, payload);
+                tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                using (var stream = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    stream.Write(fileBytes, 0, fileBytes.Length);
+                    stream.Flush(true);
+                }
+                if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
+                tmp = null;
+            }
+            finally
+            {
+                if (!string.IsNullOrEmpty(tmp)) TryDelete(tmp);
+                Array.Clear(plain, 0, plain.Length);
+                if (payload != null) Array.Clear(payload, 0, payload.Length);
+                if (fileBytes != null) Array.Clear(fileBytes, 0, fileBytes.Length);
+            }
+        }
+
 
         public void Delete(string docKey)
         {

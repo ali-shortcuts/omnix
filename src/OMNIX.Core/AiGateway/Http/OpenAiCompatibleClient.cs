@@ -593,6 +593,11 @@ namespace OMNIX.Core.AiGateway.Http
                                             "; provider_response_body=REDACTED");
                                     }
                                     if (chunk == null) break; // [DONE]
+                                    // Activity heartbeat: tool-call and
+                                    // reasoning deltas are provider life,
+                                    // even with no visible text. Empty
+                                    // delta updates gateway watchdog only.
+                                    onDelta(string.Empty);
 
                                     model = ProviderProtocol.SafeString(chunk.SelectToken("model")) ?? model;
 

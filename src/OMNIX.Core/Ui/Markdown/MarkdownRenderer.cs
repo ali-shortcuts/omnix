@@ -20,9 +20,9 @@ namespace OMNIX.Core.Ui.Markdown
     {
         // Compact chat typography: 13px body in the bubble, ~1.35 line height so
         // many lines fit in the pane. Headings stay bold/larger.
-        internal const double BodyLineHeight = 17.5;
+        internal const double BodyLineHeight = 25.0;
         private const double CodeFontSize = 11.5;
-        private const double CodeLineHeight = 15.0;
+        private const double CodeLineHeight = 17.0;
         // Above this, regex Markdown could stall Office; render plain paragraphs.
         private const int MaxMarkdownChars = 120000;
 
@@ -151,9 +151,9 @@ namespace OMNIX.Core.Ui.Markdown
                     {
                         var p = new Paragraph();
                         p.FlowDirection = BlockDirection(doc, trimmed.Substring(level));
-                        p.FontSize = level <= 1 ? 15.5 : (level == 2 ? 14.5 : 13.5);
+                        p.FontSize = level <= 1 ? 17.0 : (level == 2 ? 16.0 : 15.0);
                         p.FontWeight = FontWeights.Bold;
-                        p.LineHeight = p.FontSize * 1.3;
+                        p.LineHeight = p.FontSize * 1.6;
                         p.Margin = new Thickness(0, 7, 0, 3);
                         AddInlineRuns(p, trimmed.Substring(level).Trim());
                         doc.Blocks.Add(p);
@@ -340,7 +340,7 @@ namespace OMNIX.Core.Ui.Markdown
             var headerRow = new TableRow { Background = TryFindBrush("B.Surface") };
             foreach (string h in header.Take(cols))
             {
-                var hp = new Paragraph { Margin = new Thickness(0), LineHeight = 15, FontWeight = FontWeights.Bold, FontSize = 11.5,
+                var hp = new Paragraph { Margin = new Thickness(0), LineHeight = 18, FontWeight = FontWeights.Bold, FontSize = 11.5,
                     FlowDirection = BlockDirection(doc, h) };
                 AddInlineRuns(hp, h.Trim());
                 var cell = new TableCell(hp) { Padding = new Thickness(4, 3, 4, 3) };
@@ -357,7 +357,7 @@ namespace OMNIX.Core.Ui.Markdown
                 for (int c = 0; c < cols; c++)
                 {
                     string val = c < row.Length ? row[c].Trim() : "";
-                    var cp = new Paragraph { Margin = new Thickness(0), LineHeight = 15, FontSize = 11.5,
+                    var cp = new Paragraph { Margin = new Thickness(0), LineHeight = 18, FontSize = 11.5,
                         FlowDirection = BlockDirection(doc, val) };
                     AddInlineRuns(cp, val);
                     var cell = new TableCell(cp)

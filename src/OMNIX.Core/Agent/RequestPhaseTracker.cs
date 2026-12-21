@@ -13,6 +13,7 @@ namespace OMNIX.Core.Agent
             "context_read","skill_load","provider_resolved","provider_request_sent",
             "first_token","streaming","tool_call_received","plan_compile",
             "confirmation_wait","stage_execution","stage_verify","timeout",
+            "skill_loaded_waiting_build","deterministic_rescue",
             "retry","failover","complete","failed","cancelled","incomplete" };
         // Request-terminal phases: nothing is being waited on any more,
         // so heartbeat/still-waiting must stop and waitingFor is none.
@@ -93,6 +94,10 @@ namespace OMNIX.Core.Agent
                 case "confirmation_wait": return "user_apply_or_cancel";
                 case "stage_execution": return "office_write";
                 case "stage_verify": return "office_readback";
+                case "skill_loaded_waiting_build":
+                    return "build_database_tool_call";
+                case "deterministic_rescue":
+                    return "inline_confirmation_or_build";
                 case "retry": return "provider_retry";
                 case "failover": return "alternate_provider";
                 default: return NormalizePhase(phase);

@@ -102,8 +102,10 @@ namespace OMNIX.Core.AiGateway.Http
             var client = new HttpClient(handler);
             // HttpClient.Timeout throws on zero/negative; clamp caller values
             // so a corrupt setting can never crash provider construction.
-            TimeSpan effective = timeout ?? TimeSpan.FromSeconds(120);
-            if (effective <= TimeSpan.Zero) effective = TimeSpan.FromSeconds(120);
+            // Above gateway round bound (180s): gateway watchdog owns
+            // timeout diagnosis, HttpClient must not kill first.
+            TimeSpan effective = timeout ?? TimeSpan.FromSeconds(240);
+            if (effective <= TimeSpan.Zero) effective = TimeSpan.FromSeconds(240);
             if (effective > TimeSpan.FromMinutes(10)) effective = TimeSpan.FromMinutes(10);
             client.Timeout = effective;
             client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));

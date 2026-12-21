@@ -146,6 +146,9 @@ internal static class Program
         SettingsModelTests.Run((ok, name) => Check(ok, name));
         ModeSelectorTests.Run((ok, name) => Check(ok, name), Eq);
         ComposerStatusTests.Run((ok, name) => Check(ok, name));
+        ChatHistoryTests.Run((ok, name) => Check(ok, name));
+        DatabaseRescueTests.Run((ok, name) => Check(ok, name));
+        ModelSelfAccessTests.Run((ok, name) => Check(ok, name));
         RequestPhaseTests.Run((ok, name) => Check(ok, name));
         Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
         return _failed == 0 ? 0 : 1;
@@ -1357,10 +1360,10 @@ internal static class Program
             VisualLoop.FixKindOf(new[] { "address", "autofitRows" }), "visual: fix kind rows");
 
         // --- pacing + target label (H2) ---
-        Eq(0, VisualLoop.EffectivePaceMs(1, false), "visual: instant pace is zero");
-        Eq(40, VisualLoop.EffectivePaceMs(300, false), "visual: fast pace 40ms");
-        Eq(800, VisualLoop.EffectivePaceMs(800, false), "visual: normal pace kept");
-        Eq(800, VisualLoop.EffectivePaceMs(1, true), "visual: teaching pace floor");
+        Eq(0, VisualLoop.EffectivePaceMs(0, false), "visual: instant pace is zero");
+        Eq(100, VisualLoop.EffectivePaceMs(100, false), "visual: fast pace 100ms");
+        Eq(250, VisualLoop.EffectivePaceMs(250, false), "visual: normal pace kept");
+        Eq(700, VisualLoop.EffectivePaceMs(0, true), "visual: teaching pace floor");
 
         // --- About system-card cache (Area D): no rebuild/flicker loop ---
         {

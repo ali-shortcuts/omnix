@@ -172,6 +172,12 @@ namespace OMNIX.Core.Tools
                     P("query", "string", "Capability search text (empty = all)."),
                     P("offset", "integer", "Page offset (default 0).")
                 } },
+            new Tool { Name = ToolNames.ListOmnixTools,
+                Description = "List/inspect every OMNIX tool available to you, with read/write governance. Use before claiming a tool is unavailable.",
+                Props = new[] { P("query", "string", "Optional tool search text.") } },
+            new Tool { Name = ToolNames.ReadOmnixSettings,
+                Description = "Read OMNIX general settings, providers/models (apiKeyConfigured only, never keys), skills and tools.",
+                Props = new Prop[0] },
             new Tool { Name = ToolNames.CreateDataTable,
                 Description = "Create ONE new styled Excel sheet/table. Title defaults header to row 4 (data from row 5); without title header is row 1. Limits: 1-24 headers, 0-50 rows, <=512 cells. Cell values: text/number/boolean/null, or {formula,numberFormat} / {date,numberFormat} objects; primitive strings stay literal text.",
                 Props = new[]
@@ -259,13 +265,23 @@ namespace OMNIX.Core.Tools
                     P("template", "string", "Template id from the loaded skill, when one fits."),
                     P("spec", "object", "Database spec object per the loaded skill / system prompt grammar."),
                     P("sheetSuffix", "string", "Optional suffix for created sheet names.")
-                } }
+                } },
+            new Tool { Name = ToolNames.UpdateOmnixSettings,
+                Description = "Change OMNIX general settings after user confirmation: providerId/model (next request), language fa/en, agentMode Ask/Plan/Edit, speed Slow/Normal/Fast/Instant, theme, privacy, teachingMode, visionOverride, businessLocale, skillId/auto. Never API keys/secrets.",
+                Props = new[] { R("changes", "object", "Settings changes object with only the fields listed in the description.") } }
         };
 
         /// <summary>Catalog tool names, for the whitelist-parity test.</summary>
         public static IReadOnlyList<string> Names
         {
             get { return Catalog.Select(t => t.Name).ToList(); }
+        }
+
+        public static string DescriptionOf(string name)
+        {
+            var tool = Catalog.FirstOrDefault(t => string.Equals(
+                t.Name, name, StringComparison.Ordinal));
+            return tool != null ? tool.Description : "";
         }
 
         private static JObject Parameters(Tool tool)

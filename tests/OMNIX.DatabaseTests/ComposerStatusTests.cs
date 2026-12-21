@@ -74,7 +74,8 @@ internal static class ComposerStatusTests
         check(composer.Contains("ComposerStatusRow") &&
               composer.Contains("ExecutionElapsed") &&
               composer.Contains("ExecutionText") &&
-              composer.Contains("SpeedButton") &&
+              !composer.Contains("SpeedButton") &&
+              !code.Contains("OnSpeedCycle") &&
               composer.Contains("ExecutionToggle") &&
               composer.Contains("ExecutionHistory") &&
               composer.Contains("StatusBorder") &&
@@ -82,7 +83,7 @@ internal static class ComposerStatusTests
               composer.Contains("ModeSelector") &&
               composer.Contains("SendButton") &&
               composer.Contains("StopButton"),
-            "composer-status: status/speed/steps/confirm/stop inside composer");
+            "composer-status: status/steps/confirm/stop inside composer, no speed selector");
         check(!xaml.Contains("SpeedBox") && !xaml.Contains("StepsExpander") &&
               !code.Contains("ActualHeight >= 520"),
             "composer-status: speed popup, double collapse, auto-expand gone");
@@ -107,6 +108,15 @@ internal static class ComposerStatusTests
               composer.IndexOf("ExecutionDetails", StringComparison.Ordinal) &&
               !code.Contains("teaching && ExecutionDetails.Visibility"),
             "composer-status: teaching lesson visible outside collapsed steps");
+        // Ali: speed selector out of composer (Settings/model tool
+        // chooses pace); while working bottom shows only compact
+        // thinking/to-do/activity + Stop, composer never rises.
+        check(code.Contains("InputBox.Visibility = busy") &&
+              code.Contains("ComposerToolbarLeft.Visibility = busy") &&
+              xaml.Contains("MaxHeight=\"64\"") &&
+              code.Contains("Math.Min(190, ActualHeight * 0.30)") &&
+              code.Contains("ApplyExecutionDetails(false);\n                InlineConfirmBorder.Visibility"),
+            "composer-status: busy bottom only activity summary + Stop, compact");
         check(composer.Contains("B.Danger") &&
               composer.Contains("FontWeight=\"Bold\""),
             "composer-status: Stop prominent while busy");
@@ -125,6 +135,93 @@ internal static class ComposerStatusTests
               ExecutionSpeed.FormatElapsed(TimeSpan.FromSeconds(65)) == "1:05" &&
               ExecutionSpeed.FormatElapsed(TimeSpan.FromSeconds(3723)) == "1:02:03",
             "composer-status: elapsed format");
+        // Elapsed is monotonic from request start: terminal->repair
+        // phase changes pause the heartbeat but never zero the watch;
+        // only a new request (SetBusy true) resets it.
+        check(code.Contains("StopElapsedTimer(clearWatch: false)") &&
+              code.Contains("if (_elapsedWatch == null)") &&
+              code.Contains("_elapsedWatch = null;") &&
+              !code.Contains("restarts it above"),
+            "composer-status: elapsed never restarts mid-request");
+        // Status ("Settings saved") overlays the composer frame: no
+        // layout row, so composer/chat never jump up; auto-dismisses.
+        check(xaml.Contains("x:Name=\"StatusBorder\" Grid.Row=\"0\" Grid.RowSpan=\"7\"") &&
+              xaml.Contains("Panel.ZIndex=\"5\"") &&
+              code.Contains("_statusTimer") &&
+              xaml.Contains("MaxHeight=\"72\"") &&
+              xaml.Contains("MaxHeight=\"34\""),
+            "composer-status: status overlay + capped composer growth");
+        // Compact Send/mode toolbar (~0.5cm shorter) and Persian
+        // line-height that does not clip glyphs/descenders.
+        check(xaml.Contains("MinHeight=\"22\"") &&
+              xaml.Contains("MinHeight=\"20\"") &&
+              bubble.Contains("BodyLineHeight = 25.0") &&
+              xaml.Contains("LineHeight=\"25\""),
+            "composer-status: compact controls + Persian line height");
+        string workspace = Read(root,
+            "src/OMNIX.Core/Ui/Views/WorkspaceView.xaml");
+        check(workspace.Contains("Padding=\"6,2\"") &&
+              workspace.Contains("MinHeight=\"22\"") &&
+              workspace.Contains("Padding=\"7,1\""),
+            "composer-status: header smaller and as high as possible");
+        check(bubble.Contains("Background = Brushes.Transparent") &&
+              bubble.Contains("ApplyLineTint") &&
+              bubble.Contains("TextElement.BackgroundProperty") &&
+              !bubble.Contains("SetResourceReference(BackgroundProperty, \"B.BubbleUser\")"),
+            "composer-status: messages per-line tint, no full card");
+        // Ali photo: no You header/copy icon on user message; tiny
+        // time at bottom, click text copies, assistant label stays.
+        check(!bubble.Contains("S.Chat.You") &&
+              !bubble.Contains("CopyMessageButton") &&
+              bubble.Contains("OMNIX.UserMessageTime") &&
+              bubble.Contains("FontSize = 9") &&
+              bubble.Contains("OnBodyClicked") &&
+              bubble.Contains("Clipboard.SetText(_rawText)") &&
+              bubble.Contains("S.Chat.Assistant") &&
+              bubble.Contains("Segoe UI, Tahoma, Arial"),
+            "composer-status: user message no You/copy icon, click copies");
+        string darkTheme = Read(root, "src/OMNIX.Core/Theming/Themes/Dark.xaml");
+        string lightTheme = Read(root, "src/OMNIX.Core/Theming/Themes/Light.xaml");
+        check(darkTheme.Contains("#3B2E63") && lightTheme.Contains("#E9E4FF") &&
+              !darkTheme.Contains("C.BubbleUser\">#6542D6"),
+            "composer-status: softer harmonious message colours");
+        check(xaml.Contains("x:Name=\"JumpToBottomButton\"") &&
+              xaml.Contains("HorizontalAlignment=\"Right\"") &&
+              xaml.Contains("Property=\"Width\" Value=\"28\"") &&
+              code.Contains("JumpToBottomButton.Content = \"↓\";"),
+            "composer-status: jump button tiny at right, arrow only");
+        check(xaml.Contains("CompactContextMenuStyle") &&
+              xaml.Contains("VerticalScrollBarVisibility=\"Auto\"") &&
+              xaml.Contains("CompactMenuItemStyle") &&
+              xaml.Contains("Property=\"MaxHeight\" Value=\"380\""),
+            "composer-status: hamburger menu real scrollbar, no white gutter");
+        // Ali photo: Skill/Pane submenu items invisible white-on-white
+        // until hover, hover blackened. Root cause: MenuItem template
+        // had no PART_Popup, so WPF used the default white submenu
+        // with inherited white text. Themed popup + state colours:
+        // normal Foreground/Surface, hover+open AccentForeground/
+        // Accent, checked BubbleUserForeground/BubbleUser, disabled
+        // ForegroundDim/Surface — all contrast-gated pairs.
+        check(xaml.Contains("x:Name=\"PART_Popup\"") &&
+              xaml.Contains("x:Name=\"SubmenuBorder\"") &&
+              xaml.Contains("IsSubmenuOpen, RelativeSource=") &&
+              xaml.Contains("TextElement.Foreground=\"{DynamicResource B.Foreground}\"") &&
+              xaml.Contains("Property=\"IsSubmenuOpen\" Value=\"True\"") &&
+              xaml.Contains("B.BubbleUserForeground") &&
+              xaml.Contains("B.ForegroundDim"),
+            "composer-status: submenu themed, visible normal/hover/checked/disabled");
+        string workspaceCode = Read(root,
+            "src/OMNIX.Core/Ui/Views/WorkspaceView.xaml.cs");
+        check(xaml.Contains("ToolTipService.Placement\" Value=\"Right\"") &&
+              workspaceCode.Contains("CapMenuHeight(menu)") &&
+              workspaceCode.Contains("Math.Max(160, Math.Min(380, available))"),
+            "composer-status: menu fits/scrolls in pane, tooltip not cut at bottom");
+        // Ali: chat background completely black; fa/en chat letters
+        // bigger, precise, organized (were too small).
+        check(darkTheme.Contains("C.Background\">#000000") &&
+              bubble.Contains("BodyFontSize = 14.5") &&
+              xaml.Contains("FontSize=\"14.5\" LineHeight=\"25\""),
+            "composer-status: black chat background, bigger chat letters");
         check(ExecutionSpeed.IsStillWaiting("waiting", TimeSpan.FromSeconds(25)) &&
               !ExecutionSpeed.IsStillWaiting("waiting", TimeSpan.FromSeconds(5)) &&
               !ExecutionSpeed.IsStillWaiting("apply", TimeSpan.FromSeconds(60)),
@@ -135,20 +232,18 @@ internal static class ComposerStatusTests
             "composer-status: still-waiting recovery fa/en");
 
         // --- speed: Normal default, cycle, Slow only explicit ---
-        check(ExecutionSpeed.PresetFor(800) == ExecutionSpeed.Preset.Normal &&
-              ExecutionSpeed.PresetFor(300) == ExecutionSpeed.Preset.Fast &&
-              ExecutionSpeed.PresetFor(1500) == ExecutionSpeed.Preset.Slow &&
-              ExecutionSpeed.PresetFor(1) == ExecutionSpeed.Preset.Instant,
+        check(ExecutionSpeed.PresetFor(250) == ExecutionSpeed.Preset.Normal &&
+              ExecutionSpeed.PresetFor(100) == ExecutionSpeed.Preset.Fast &&
+              ExecutionSpeed.PresetFor(700) == ExecutionSpeed.Preset.Slow &&
+              ExecutionSpeed.PresetFor(0) == ExecutionSpeed.Preset.Instant,
             "composer-status: speed presets");
-        check(ExecutionSpeed.NextDelay(800) == 300 &&
-              ExecutionSpeed.NextDelay(300) == 1 &&
-              ExecutionSpeed.NextDelay(1) == 1500 &&
-              ExecutionSpeed.NextDelay(1500) == 800,
+        check(ExecutionSpeed.NextDelay(250) == 100 &&
+              ExecutionSpeed.NextDelay(100) == 0 &&
+              ExecutionSpeed.NextDelay(0) == 700 &&
+              ExecutionSpeed.NextDelay(700) == 250,
             "composer-status: speed cycle Normal-Fast-Instant-Slow");
         string settings = Read(root, "src/OMNIX.Core/Settings/OmnixSettings.cs");
-        check(settings.Contains("ExecutionStepDelayMs = 800") ||
-              settings.Contains("ExecutionStepDelayMs=800") ||
-              settings.Contains("800"),
+        check(settings.Contains("ExecutionStepDelayMs = 250"),
             "composer-status: fresh default is Normal, not Slow");
 
         // --- confirmation presentation policy ---
@@ -453,5 +548,66 @@ internal static class ComposerStatusTests
         check(seamFailed.Completed == 2 &&
               seamFailed.Failure.Contains("verify COM"),
             "composer-status e2e: verify seam failure keeps partial state");
+
+        // --- Windows markup-compile root cause (PR #217 CI): menu
+        // items inside the resource ContextMenu have NO generated
+        // code-behind field; AllChatsMenuItem must resolve by name
+        // via FindActionsItem, never as a field (CS0103 on Windows,
+        // invisible to the Linux subset build). ---
+        check(code.Contains("FindActionsItem(\"AllChatsMenuItem\")") &&
+              !code.Contains("AllChatsMenuItem.Items"),
+            "windows-compile: AllChatsMenuItem resolved by name, not field");
+        // Every x:Name inside UserControl.Resources is field-less:
+        // none may be referenced as a bare identifier in code-behind.
+        string resources = Between(xaml, "<UserControl.Resources>",
+            "</UserControl.Resources>");
+        foreach (System.Text.RegularExpressions.Match m in
+            System.Text.RegularExpressions.Regex.Matches(resources,
+                "x:Name=\"(\\w+)\""))
+        {
+            string name = m.Groups[1].Value;
+            if (name == "bd" || name == "focusRing" || name == "check" ||
+                name == "arrow" || name == "PART_Popup" ||
+                name == "SubmenuBorder") continue;
+            check(!System.Text.RegularExpressions.Regex.IsMatch(code,
+                    "(?<![\\w\".])" + name + "\\s*\\."),
+                "windows-compile: resource name " + name +
+                " not used as code-behind field");
+        }
+
+        // --- Live activity (Ali: not shown at all): one EmitActivity
+        // path feeds composer box + bug-monitor event; heartbeat and
+        // phase-only reports keep the last tool/stage label; gateway
+        // phases carry explicit safe labels. ---
+        check(executor.Contains("public void EmitActivity") &&
+              executor.Contains("RuntimeDiagnosticJournal.Event(\"activity\"") &&
+              executor.Contains("EmitActivity(label, \"stage_execution\")") &&
+              executor.Contains("EmitActivity(label, \"stage_verify\")"),
+            "live-activity: single EmitActivity path with monitor event");
+        check(!executor.Contains("OperationProgress?.Invoke(\"\""),
+            "live-activity: no empty-label progress wipe");
+        check(code.Contains("if (!string.IsNullOrEmpty(operation))") &&
+              code.Contains("_activityUserCollapsed"),
+            "live-activity: heartbeat keeps label, box stays open");
+        check(gateway.Contains("\"thinking · round \"") &&
+              gateway.Contains("\"tool · \"") &&
+              gateway.Contains("\"load_skill · \"") &&
+              executor.Contains("\"load_skill · \" + pinned.Id") &&
+              executor.Contains("plan.Stages.Count + \" stages"),
+            "live-activity: skill/thinking/tool/stage labels present");
+        string harness = Read(root,
+            "build/workspace-startup-acceptance.ps1");
+        check(harness.Contains("Live activity details not open") &&
+              !harness.Contains("live-activity panel must not exist") &&
+              // The live block switches to Chat inside the Dark/Light
+              // Settings loop; it must restore Settings (and each cycle
+              // must assert the page is visible) or the Light cycle
+              // opens dropdowns on a collapsed page and fails on
+              // Windows as "Drop-down item missing" (PR #217 CI).
+              harness.Contains("Settings page not visible at start of") &&
+              harness.Contains("view.ShowSettingsTab();\n" +
+                  "            view.UpdateLayout(); " +
+                  "Snapshot(view,\"settings-\"+mode);"),
+            "live-activity: Windows harness asserts visible activity");
     }
 }

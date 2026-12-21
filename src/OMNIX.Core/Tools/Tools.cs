@@ -36,6 +36,8 @@ namespace OMNIX.Core.Tools
         public const string CaptureSlideAsImage = "capture_slide_as_image";
         public const string CaptureCurrentViewAsImage = "capture_current_view_as_image";
         public const string ListOfficeCapabilities = "list_office_capabilities";
+        public const string ListOmnixTools = "list_omnix_tools";
+        public const string ReadOmnixSettings = "read_omnix_settings";
 
         // write (user confirmation + native Office undo)
         public const string CreateDataTable = "create_data_table";
@@ -48,17 +50,18 @@ namespace OMNIX.Core.Tools
         public const string FormatRange = "format_range";
         public const string ExecuteOfficeCapability = "execute_office_capability";
         public const string BuildDatabase = "build_database";
+        public const string UpdateOmnixSettings = "update_omnix_settings";
 
         private static readonly HashSet<string> Whitelist = new HashSet<string>(StringComparer.Ordinal)
         {
             GetOfficeTemplate, LoadSkill, SubmitExecutionPlan, VerifyExecutionPlan, ReadOfficeAccess, SearchConversation, SearchOfficeReference, ReadDocumentMap, ReadDocumentSection, ReadSelection, ReadDocument, ReadPresentation, SearchDocument,
-            CaptureChartAsImage, CaptureSlideAsImage, CaptureCurrentViewAsImage, ListOfficeCapabilities,
-            CreateDataTable, WriteToCell, InsertFormula, RewriteSelectedText, InsertSlide, AddSpeakerNotes, HighlightRange, FormatRange, ExecuteOfficeCapability, BuildDatabase
+            CaptureChartAsImage, CaptureSlideAsImage, CaptureCurrentViewAsImage, ListOfficeCapabilities, ListOmnixTools, ReadOmnixSettings,
+            CreateDataTable, WriteToCell, InsertFormula, RewriteSelectedText, InsertSlide, AddSpeakerNotes, HighlightRange, FormatRange, ExecuteOfficeCapability, BuildDatabase, UpdateOmnixSettings
         };
 
         private static readonly HashSet<string> WriteTools = new HashSet<string>(StringComparer.Ordinal)
         {
-            CreateDataTable, WriteToCell, InsertFormula, RewriteSelectedText, InsertSlide, AddSpeakerNotes, HighlightRange, FormatRange, ExecuteOfficeCapability, BuildDatabase
+            CreateDataTable, WriteToCell, InsertFormula, RewriteSelectedText, InsertSlide, AddSpeakerNotes, HighlightRange, FormatRange, ExecuteOfficeCapability, BuildDatabase, UpdateOmnixSettings
         };
 
         public static bool IsWhitelisted(string name) { return !string.IsNullOrEmpty(name) && Whitelist.Contains(name); }
@@ -237,6 +240,10 @@ namespace OMNIX.Core.Tools
                 return capabilityTool || ToolNames.IsWriteTool(toolName);
             }
             if (hasPassword) return true;
+            // Settings changes always confirm, even in Edit mode.
+            if (string.Equals(ToolNames.Normalize(toolName),
+                    ToolNames.UpdateOmnixSettings, StringComparison.Ordinal))
+                return true;
             if (capability != null && capability.Length > 0)
                 return HighRiskCapabilities.Contains(capability) ||
                        capability.IndexOf("delete", StringComparison.Ordinal) >= 0 ||
@@ -1314,6 +1321,79 @@ namespace OMNIX.Core.Tools
             return mode != AgentMode.Ask && mutationRequested &&
                    !writeAttempted && !string.IsNullOrWhiteSpace(template) &&
                    string.Equals(host, "Excel", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>Template from the current turn, else the most recent
+        /// user turns. Ali often names the domain once («برای دکانم…»),
+        /// is told to switch mode, then only says «حالا بساز» — resolving
+        /// from the current turn alone found no template and the rescue
+        /// never fired, so load_skill was followed by nothing.</summary>
+        public static string ResolveTemplate(string currentText,
+            IEnumerable<string> recentUserTexts, out string source)
+        {
+            source = "current";
+            var detected = Agent.Database.AfghanIntent.Detect(currentText);
+            string template = detected.Template ?? detected.FallbackTemplate;
+            if (!string.IsNullOrWhiteSpace(template)) return template;
+            if (recentUserTexts == null) { source = "none"; return null; }
+            var recent = recentUserTexts
+                .Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
+            // Most recent first, bounded: stale domains must not hijack
+            // a new unrelated request.
+            for (int i = recent.Count - 1, scanned = 0;
+                 i >= 0 && scanned < 6; i--, scanned++)
+            {
+                detected = Agent.Database.AfghanIntent.Detect(recent[i]);
+                template = detected.Template ?? detected.FallbackTemplate;
+                if (!string.IsNullOrWhiteSpace(template))
+                {
+                    source = "history";
+                    return template;
+                }
+            }
+            source = "none";
+            return null;
+        }
+
+        /// <summary>Clear simple known-template request: build
+        /// deterministically FIRST (inline confirmation), without
+        /// waiting on a slow free model, load_skill loop or provider
+        /// timeout. Detailed/custom requests still go to the model.</summary>
+        public static bool ShouldBuildFirst(string currentText,
+            IEnumerable<string> recentUserTexts)
+        {
+            string source;
+            if (ResolveTemplate(currentText, recentUserTexts, out source)
+                    == null)
+                return false;
+            string text = currentText ?? "";
+            if (text.Length > 220) return false;
+            string lower = text.Replace('ي', 'ی').Replace('ك', 'ک')
+                .ToLowerInvariant();
+            string[] custom = {
+                "ستون", "فیلد", "شامل", "به نام", "با نام", "عنوانش",
+                "تغییر بده", "اضافه کن به", "column", "field", "include",
+                "named", "custom", "modify", "change the" };
+            return !custom.Any(c => lower.Contains(c));
+        }
+
+        /// <summary>Continuation follow-ups («حالا بساز», «ادامه بده»,
+        /// "build it") inherit mutation intent from a recent known-
+        /// template user turn.</summary>
+        public static bool IsContinuationBuild(string currentText,
+            IEnumerable<string> recentUserTexts)
+        {
+            if (string.IsNullOrWhiteSpace(currentText)) return false;
+            string text = " " + currentText.Replace('ي', 'ی')
+                .Replace('ك', 'ک').ToLowerInvariant() + " ";
+            string[] markers = {
+                "حالا بساز", "بساز", "ادامه بده", "ادامه", "بزن بریم",
+                "build it", "build now", "continue", "go ahead", "do it" };
+            bool continuation = markers.Any(m =>
+                text.IndexOf(m, StringComparison.OrdinalIgnoreCase) >= 0);
+            if (!continuation) return false;
+            string source;
+            return ResolveTemplate(null, recentUserTexts, out source) != null;
         }
     }
 

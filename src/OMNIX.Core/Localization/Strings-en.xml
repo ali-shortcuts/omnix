@@ -3,7 +3,6 @@
                     xmlns:sys="clr-namespace:System;assembly=mscorlib">
 
     <!-- === General UI === -->
-    <sys:String x:Key="S.AppName">OMNIX</sys:String>
     <sys:String x:Key="S.Tab.Chat">Chat</sys:String>
     <sys:String x:Key="S.Tab.Templates">Templates</sys:String>
     <sys:String x:Key="S.Tab.Settings">Settings</sys:String>
@@ -27,11 +26,15 @@
     <sys:String x:Key="S.Chat.Stop">Stop</sys:String>
     <sys:String x:Key="S.Chat.SendHint">Enter to send, Shift+Enter for a new line</sys:String>
     <sys:String x:Key="S.Chat.NewChat">New Chat</sys:String>
+    <sys:String x:Key="S.Chat.AllChats">All chats</sys:String>
+    <sys:String x:Key="S.Chat.DeleteChat">Delete chat</sys:String>
+    <sys:String x:Key="S.Chat.ClearAllChats">Clear all chats</sys:String>
+    <sys:String x:Key="S.Chat.NoChats">No saved chats yet</sys:String>
+    <sys:String x:Key="S.Chat.Untitled">Untitled chat</sys:String>
     <sys:String x:Key="S.Chat.Copy">Copy</sys:String>
     <sys:String x:Key="S.Chat.Retry">Retry</sys:String>
     <sys:String x:Key="S.Chat.Clear">Clear</sys:String>
     <sys:String x:Key="S.Chat.InputPlaceholder">Ask about this document… (Enter to send, Shift+Enter for new line)</sys:String>
-    <sys:String x:Key="S.Chat.You">You</sys:String>
     <sys:String x:Key="S.Chat.Assistant">OMNIX AI</sys:String>
     <sys:String x:Key="S.Chat.AttachImage">Attach image from this document</sys:String>
     <sys:String x:Key="S.Chat.UploadImage">Upload image file…</sys:String>
@@ -223,7 +226,7 @@
     <sys:String x:Key="S.Settings.Execution">Execution</sys:String>
     <sys:String x:Key="S.Settings.VisibleSteps">Visible steps</sys:String>
     <sys:String x:Key="S.Settings.TeachingMode">Teaching mode</sys:String>
-    <sys:String x:Key="S.Settings.TeachingHint">Show a short explanation of actual execution stages; each step stays at least 800 ms</sys:String>
+    <sys:String x:Key="S.Settings.TeachingHint">Show a short explanation of actual execution stages; each step stays at least 700 ms</sys:String>
     <sys:String x:Key="S.Settings.StagePause">Stage pause (ms)</sys:String>
     <sys:String x:Key="S.Settings.StagePauseHint">Delay between visible Office operations</sys:String>
     <sys:String x:Key="S.Settings.BusinessDefaults">Business defaults</sys:String>
@@ -235,12 +238,10 @@
     <sys:String x:Key="S.Previous">Previous</sys:String>
     <sys:String x:Key="S.Next">Next</sys:String>
     <sys:String x:Key="S.Settings.TestModelsHint">Tests the connection, then sends one small document-free request to each detected/selected model and marks every model working or not working. Stop at any time. Provider limits/charges may apply.</sys:String>
-    <sys:String x:Key="S.Speed">Speed</sys:String>
     <sys:String x:Key="S.Speed.Slow">Slow</sys:String>
     <sys:String x:Key="S.Speed.Normal">Normal</sys:String>
     <sys:String x:Key="S.Speed.Fast">Fast</sys:String>
     <sys:String x:Key="S.Speed.Instant">Instant</sys:String>
-    <sys:String x:Key="S.Speed.TeachingFloor">Teaching mode keeps each step at least 800 ms, even on Fast/Instant.</sys:String>
     <sys:String x:Key="S.Visual.Checking">Checking layout</sys:String>
     <sys:String x:Key="S.Visual.Structural">Structural layout check</sys:String>
     <sys:String x:Key="S.Settings.Vision">Model vision (final screenshot check)</sys:String>
@@ -319,6 +320,8 @@
     <sys:String x:Key="S.About.ReportSaved">Report saved: {0} traces.</sys:String>
     <sys:String x:Key="S.Execution.Phase.Preparing">Preparing</sys:String>
     <sys:String x:Key="S.Execution.Phase.Waiting">Waiting for model</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Thinking">Model thinking</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Rescue">Building directly</sys:String>
     <sys:String x:Key="S.Execution.Phase.Processing">Processing</sys:String>
     <sys:String x:Key="S.Execution.Phase.Inspecting">Inspecting</sys:String>
     <sys:String x:Key="S.Execution.Phase.Preview">Preview</sys:String>
@@ -344,7 +347,6 @@
     <sys:String x:Key="S.Chat.Interrupted">[Interrupted — check applied changes before retrying.]</sys:String>
     <sys:String x:Key="S.Reference.SearchTopic">Search function name or topic</sys:String>
     <sys:String x:Key="S.A11y.ChatView">OMNIX Chat</sys:String>
-    <sys:String x:Key="S.A11y.ExecutionSpeed">Execution speed</sys:String>
     <sys:String x:Key="S.A11y.Conversation">OMNIX conversation</sys:String>
     <sys:String x:Key="S.A11y.DismissStatus">Dismiss status</sys:String>
     <sys:String x:Key="S.A11y.RemoveImage">Remove attached image</sys:String>

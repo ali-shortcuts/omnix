@@ -3,7 +3,6 @@
                     xmlns:sys="clr-namespace:System;assembly=mscorlib">
 
     <!-- === General UI === -->
-    <sys:String x:Key="S.AppName">OMNIX</sys:String>
     <sys:String x:Key="S.Tab.Chat">گفت‌وگو</sys:String>
     <sys:String x:Key="S.Tab.Templates">قالب‌ها</sys:String>
     <sys:String x:Key="S.Tab.Settings">تنظیمات</sys:String>
@@ -20,11 +19,15 @@
     <sys:String x:Key="S.Chat.Stop">توقف</sys:String>
     <sys:String x:Key="S.Chat.SendHint">Enter برای ارسال، Shift+Enter برای خط جدید</sys:String>
     <sys:String x:Key="S.Chat.NewChat">گفت‌وگوی جدید</sys:String>
+    <sys:String x:Key="S.Chat.AllChats">همهٔ گفت‌وگوها</sys:String>
+    <sys:String x:Key="S.Chat.DeleteChat">حذف گفت‌وگو</sys:String>
+    <sys:String x:Key="S.Chat.ClearAllChats">پاک کردن همهٔ گفت‌وگوها</sys:String>
+    <sys:String x:Key="S.Chat.NoChats">هنوز گفت‌وگوی ذخیره‌شده‌ای نیست</sys:String>
+    <sys:String x:Key="S.Chat.Untitled">گفت‌وگوی بدون عنوان</sys:String>
     <sys:String x:Key="S.Chat.Copy">کپی</sys:String>
     <sys:String x:Key="S.Chat.Retry">تلاش دوباره</sys:String>
     <sys:String x:Key="S.Chat.Clear">پاک کردن</sys:String>
     <sys:String x:Key="S.Chat.InputPlaceholder">دربارهٔ این سند بپرسید… (Enter برای ارسال، Shift+Enter برای خط جدید)</sys:String>
-    <sys:String x:Key="S.Chat.You">شما</sys:String>
     <sys:String x:Key="S.Chat.Assistant">هوش مصنوعی OMNIX</sys:String>
     <sys:String x:Key="S.Chat.AttachImage">پیوست تصویر از این سند</sys:String>
     <sys:String x:Key="S.Chat.UploadImage">بارگذاری فایل تصویر…</sys:String>
@@ -217,7 +220,7 @@
     <sys:String x:Key="S.Settings.Execution">اجرا</sys:String>
     <sys:String x:Key="S.Settings.VisibleSteps">مراحل قابل مشاهده</sys:String>
     <sys:String x:Key="S.Settings.TeachingMode">حالت آموزشی</sys:String>
-    <sys:String x:Key="S.Settings.TeachingHint">توضیح کوتاه مراحل واقعی اجرا؛ هر مرحله دست‌کم ۸۰۰ میلی‌ثانیه می‌ماند</sys:String>
+    <sys:String x:Key="S.Settings.TeachingHint">توضیح کوتاه مراحل واقعی اجرا؛ هر مرحله دست‌کم ۷۰۰ میلی‌ثانیه می‌ماند</sys:String>
     <sys:String x:Key="S.Settings.StagePause">مکث هر مرحله (میلی‌ثانیه)</sys:String>
     <sys:String x:Key="S.Settings.StagePauseHint">فاصلهٔ بین عملیات قابل مشاهده</sys:String>
     <sys:String x:Key="S.Settings.BusinessDefaults">پیش‌فرض‌های کسب‌وکار</sys:String>
@@ -235,12 +238,10 @@
     <sys:String x:Key="S.Pane.DockRight">چسباندن به راست</sys:String>
     <sys:String x:Key="S.Pane.DockLeft">چسباندن به چپ</sys:String>
     <sys:String x:Key="S.Pane.Float">شناور کردن (جدا کردن)</sys:String>
-    <sys:String x:Key="S.Speed">سرعت اجرا</sys:String>
     <sys:String x:Key="S.Speed.Slow">آهسته</sys:String>
     <sys:String x:Key="S.Speed.Normal">عادی</sys:String>
     <sys:String x:Key="S.Speed.Fast">سریع</sys:String>
     <sys:String x:Key="S.Speed.Instant">فوری</sys:String>
-    <sys:String x:Key="S.Speed.TeachingFloor">حالت آموزشی هر مرحله را دست‌کم ۸۰۰ میلی‌ثانیه نگه می‌دارد، حتی در سرعت سریع/فوری.</sys:String>
     <sys:String x:Key="S.Visual.Checking">بررسی چیدمان</sys:String>
     <sys:String x:Key="S.Visual.Structural">بررسی ساختاری چیدمان</sys:String>
     <sys:String x:Key="S.Settings.Vision">بینایی مدل (بررسی عکس نتیجهٔ نهایی)</sys:String>
@@ -319,6 +320,8 @@
     <sys:String x:Key="S.About.ReportSaved">گزارش ذخیره شد؛ {0} مسیر اجرا.</sys:String>
     <sys:String x:Key="S.Execution.Phase.Preparing">آماده‌سازی</sys:String>
     <sys:String x:Key="S.Execution.Phase.Waiting">انتظار مدل</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Thinking">مدل در حال فکر کردن</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Rescue">ساخت مستقیم</sys:String>
     <sys:String x:Key="S.Execution.Phase.Processing">پردازش</sys:String>
     <sys:String x:Key="S.Execution.Phase.Inspecting">بررسی</sys:String>
     <sys:String x:Key="S.Execution.Phase.Preview">پیش‌نمایش</sys:String>
@@ -344,7 +347,6 @@
     <sys:String x:Key="S.Chat.Interrupted">[قطع شد — پیش از کوشش دوباره، تغییرات اعمال‌شده را بررسی کنید.]</sys:String>
     <sys:String x:Key="S.Reference.SearchTopic">جستجوی نام تابع یا موضوع</sys:String>
     <sys:String x:Key="S.A11y.ChatView">گفت‌وگوی OMNIX</sys:String>
-    <sys:String x:Key="S.A11y.ExecutionSpeed">سرعت اجرا</sys:String>
     <sys:String x:Key="S.A11y.Conversation">گفت‌وگوی OMNIX</sys:String>
     <sys:String x:Key="S.A11y.DismissStatus">بستن پیام وضعیت</sys:String>
     <sys:String x:Key="S.A11y.RemoveImage">حذف تصویر پیوست‌شده</sys:String>

@@ -1,7 +1,7 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <!-- OMNIX Dark theme — coal background, OMNIX purple accent -->
-    <Color x:Key="C.Background">#1E1E1E</Color>
+    <!-- OMNIX Dark theme — completely black chat background (Ali), OMNIX purple accent -->
+    <Color x:Key="C.Background">#000000</Color>
     <Color x:Key="C.Surface">#252526</Color>
     <Color x:Key="C.Foreground">#E6E6E6</Color>
     <Color x:Key="C.ForegroundDim">#9A9A9A</Color>
@@ -10,9 +10,9 @@
     <Color x:Key="C.AccentForeground">#14101F</Color>
     <!-- #75757F: 3.66:1 on Background, 3.36:1 on Surface (WCAG non-text 3:1; was #606068 at 2.68:1) -->
     <Color x:Key="C.Border">#75757F</Color>
-    <Color x:Key="C.BubbleUser">#6542D6</Color>
-    <Color x:Key="C.BubbleUserForeground">#FFFFFF</Color>
-    <Color x:Key="C.BubbleAi">#2C2C30</Color>
+    <Color x:Key="C.BubbleUser">#3B2E63</Color>
+    <Color x:Key="C.BubbleUserForeground">#F3EFFF</Color>
+    <Color x:Key="C.BubbleAi">#24262B</Color>
     <Color x:Key="C.BubbleAiForeground">#E6E6E6</Color>
     <Color x:Key="C.CodeBackground">#26262B</Color>
     <Color x:Key="C.CodeKeyword">#C9A6FF</Color>

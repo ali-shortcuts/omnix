@@ -87,6 +87,23 @@ namespace OMNIX.Core.Context
 
         public void BindRibbon(Office.IRibbonUI ribbonUi) { _ribbonUi = ribbonUi; }
 
+
+        // Worksheets[name] throws DISP_E_BADINDEX for a not-yet-created
+        // sheet (stage 1 reveal runs before create_data_table creates it);
+        // reveal must quietly skip, never log a COM error (Ali bug file
+        // 2026-12-21: reveal BADINDEX on db-lists).
+        internal static Excel.Worksheet FindWorksheet(Excel.Workbook wb, string name)
+        {
+            if (wb == null || string.IsNullOrWhiteSpace(name)) return null;
+            foreach (object item in wb.Worksheets)
+            {
+                var ws = item as Excel.Worksheet;
+                if (ws != null && string.Equals(ws.Name, name,
+                        StringComparison.OrdinalIgnoreCase)) return ws;
+            }
+            return null;
+        }
+
         public void RevealOperation(string toolName, ToolArguments args, OfficeExecutionStage stage)
         {
             if (toolName == ToolNames.ExecuteOfficeCapability)
@@ -101,7 +118,7 @@ namespace OMNIX.Core.Context
                     Excel.Workbook capabilityWorkbook=null; try{capabilityWorkbook=_app.ActiveWorkbook;}catch{}
                     if (capabilityWorkbook != null && !string.IsNullOrWhiteSpace(sheetName))
                     {
-                        var ws = capabilityWorkbook.Worksheets[sheetName] as Excel.Worksheet;
+                        var ws = FindWorksheet(capabilityWorkbook, sheetName);
                         if (ws != null)
                         {
                             ws.Activate();
@@ -121,7 +138,7 @@ namespace OMNIX.Core.Context
                 {
                     string sheetName = args.Get("sheet", "");
                     if (string.IsNullOrWhiteSpace(sheetName)) return;
-                    var ws = wb.Worksheets[sheetName] as Excel.Worksheet;
+                    var ws = FindWorksheet(wb, sheetName);
                     if (ws == null) return;
                     int row = args.Integer("row", 1, 1, 1048576);
                     int col = args.Integer("column", 1, 1, 16384);
@@ -137,7 +154,7 @@ namespace OMNIX.Core.Context
                     string sheetName = args.Get("sheet", "");
                     var ws = string.IsNullOrWhiteSpace(sheetName)
                         ? _app.ActiveSheet as Excel.Worksheet
-                        : wb.Worksheets[sheetName] as Excel.Worksheet;
+                        : FindWorksheet(wb, sheetName);
                     string address = args.Get("address", args.Get("range", ""));
                     if (ws != null && HostGuards.IsUnqualifiedRangeAddress(address))
                         ShowRange(ws.Range[address]);
@@ -148,7 +165,7 @@ namespace OMNIX.Core.Context
                 {
                     string sheetName = args.Get("sheet", "");
                     if (string.IsNullOrWhiteSpace(sheetName)) return;
-                    var ws = wb.Worksheets[sheetName] as Excel.Worksheet;
+                    var ws = FindWorksheet(wb, sheetName);
                     if (ws == null) return;
                     ws.Activate();
                     Excel.Range target = null;
@@ -852,7 +869,7 @@ namespace OMNIX.Core.Context
                 {
                     var ws = string.IsNullOrWhiteSpace(sheetName)
                         ? _app.ActiveSheet as Excel.Worksheet
-                        : wb.Worksheets[sheetName] as Excel.Worksheet;
+                        : FindWorksheet(wb, sheetName);
                     if (ws != null && HostGuards.IsUnqualifiedRangeAddress(address))
                     {
                         var snapshotRange = ws.Range[address];

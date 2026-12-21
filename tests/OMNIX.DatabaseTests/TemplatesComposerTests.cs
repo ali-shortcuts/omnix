@@ -188,24 +188,30 @@ internal static class TemplatesComposerTests
               en.Contains("x:Key=\"S.Skill.Menu\">Skill<") &&
               fa.Contains("x:Key=\"S.Skill.Menu\">مهارت<"),
             "templates: Templates/Skill labels in English and Persian");
-        // --- one compact header, no duplicate large OMNIX title ---
-        check(wsXaml.Split(new[] { "Text=\"{DynamicResource S.AppName}\"" },
-                  StringSplitOptions.None).Length == 2 &&
-              wsXaml.Contains("x:Name=\"BrandTitle\"") &&
-              wsXaml.Contains("OMNIX.BrandTitle"),
-            "header: only one OMNIX title element in header");
-        int brand = wsXaml.IndexOf("x:Name=\"BrandTitle\"", StringComparison.Ordinal);
-        check(brand >= 0 && brand < tabChat && tabChat < templates &&
-              templates < menuButton,
-            "header: OMNIX, Chat, Templates, menu in one row order");
+        // --- one compact header, NO OMNIX label inside the pane ---
+        check(!wsXaml.Contains("BrandTitle") &&
+              !wsXaml.Contains("S.AppName"),
+            "header: no OMNIX label inside pane");
+        int tabSettings = wsXaml.IndexOf(
+            "x:Name=\"TabSettings\"", StringComparison.Ordinal);
+        check(tabChat >= 0 && tabChat < templates &&
+              templates < tabSettings && tabSettings < menuButton &&
+              !wsXaml.Contains(
+                "x:Name=\"TabSettings\" Visibility=\"Collapsed\""),
+            "header: Chat, Templates, Settings, menu in one row order");
+        check(chatXaml.Contains("MaxWidth=\"240\"") &&
+              chatXaml.Contains("Padding\" Value=\"6,3\"") &&
+              !chatXaml.Contains("Click=\"OnMenuSettings\""),
+            "header: templates menu compact, settings not duplicated in menu");
         string excelPane = Read(root, "src/OMNIX.Excel/ExcelTaskPaneService.cs");
         string wordPane = Read(root, "src/OMNIX.Word/WordTaskPaneService.cs");
         string pptPane = Read(root,
             "src/OMNIX.PowerPoint/PowerPointTaskPaneService.cs");
-        check(excelPane.Contains("CustomTaskPanes.Add(hostControl, \"OMNIX\", window)") &&
-              wordPane.Contains("CustomTaskPanes.Add(hostControl, \"OMNIX\", window)") &&
-              pptPane.Contains("CustomTaskPanes.Add(hostControl, \"OMNIX\", window)"),
-            "header: Office pane title OMNIX (blank title broke real Excel pane open)");
+        check(excelPane.Contains("Add(hostControl, PaneCaption(), window)") &&
+              wordPane.Contains("Add(hostControl, PaneCaption(), window)") &&
+              pptPane.Contains("Add(hostControl, PaneCaption(), window)") &&
+              excelPane.Contains("\"S.Tab.Chat\""),
+            "header: Office pane caption localized Chat, never blank/OMNIX");
 
         int enKeys = en.Split(new[] { "x:Key=" }, StringSplitOptions.None).Length;
         int faKeys = fa.Split(new[] { "x:Key=" }, StringSplitOptions.None).Length;

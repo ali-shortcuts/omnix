@@ -12,18 +12,22 @@ namespace OMNIX.Core.Ui
     /// </summary>
     public static class ExecutionSpeed
     {
-        public const int SlowMs = 1500;
-        public const int NormalMs = 800;
-        public const int FastMs = 300;
-        public const int InstantMs = 1;
+        // Per-stage visual pace only (not model speed). Old Normal
+        // 800ms × 109 stages = ~87s of pure waiting. New: Instant 0,
+        // Fast 100, Normal 250 (visible live build), Slow 700
+        // (teaching). Labels say build speed in UI tooltip.
+        public const int SlowMs = 700;
+        public const int NormalMs = 250;
+        public const int FastMs = 100;
+        public const int InstantMs = 0;
 
         public enum Preset { Slow, Normal, Fast, Instant }
 
         public static Preset PresetFor(int delayMs)
         {
-            if (delayMs >= 1200) return Preset.Slow;
-            if (delayMs >= 550) return Preset.Normal;
-            if (delayMs >= 100) return Preset.Fast;
+            if (delayMs >= 500) return Preset.Slow;
+            if (delayMs >= 175) return Preset.Normal;
+            if (delayMs >= 50) return Preset.Fast;
             return Preset.Instant;
         }
 

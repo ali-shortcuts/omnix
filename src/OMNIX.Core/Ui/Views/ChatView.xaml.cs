@@ -42,6 +42,7 @@ namespace OMNIX.Core.Ui
         private bool _reloading;
         private bool _busy;
         private string _lastOperationPhase;
+        private bool _activityUserCollapsed;
         private readonly Queue<string> _operationHistory = new Queue<string>();
 
         // Rendered-window model: _allTurns is the full history; _bubbles/_parts are
@@ -71,6 +72,7 @@ namespace OMNIX.Core.Ui
         // Composer status row state: elapsed clock + resolved provider/model
         // (metadata only, never credentials/prompts/document content).
         private DispatcherTimer _elapsedTimer;
+        private DispatcherTimer _statusTimer;
         private System.Diagnostics.Stopwatch _elapsedWatch;
         private string _executionOperation = "";
         private string _executionProviderLabel = "";
@@ -107,7 +109,6 @@ namespace OMNIX.Core.Ui
         public void Initialize(WorkspaceController controller)
         {
             _controller = controller;
-            InitSpeedBox();
             SyncModeSelector();
             RefreshSkillPicker();
             RefreshQuickActions();
@@ -142,9 +143,9 @@ namespace OMNIX.Core.Ui
             ChatRole role, DateTime timestampUtc, string lang)
         {
             return (role == ChatRole.User
-                    ? Localization.Strings.T("S.Chat.You", lang)
-                    : Localization.Strings.T("S.Chat.Assistant", lang))
-                + " · " + Localization.BidiText.LocalizeDigits(
+                    ? ""
+                    : Localization.Strings.T("S.Chat.Assistant", lang) + " · ")
+                + Localization.BidiText.LocalizeDigits(
                     timestampUtc.ToLocalTime().ToString("HH:mm"),
                     Localization.Strings.IsPersian(lang));
         }
@@ -170,7 +171,6 @@ namespace OMNIX.Core.Ui
                     part.Role, part.TimestampUtc, UiLanguage)));
             }
             ApplyExecutionDetails(ExecutionDetails.Visibility == Visibility.Visible);
-            SyncSpeedButton();
             if (_busy) RenderExecutionStatus();
             if (_inlineConfirmPreview != null) RenderInlineConfirm(_inlineConfirmPreview);
             ApplyA11yLabels(); // code-set names/tooltips/help + pill labels
@@ -269,70 +269,17 @@ namespace OMNIX.Core.Ui
             }
         }
 
-        // In-pane execution speed: writes the same setting the Settings page edits,
-        // so staged builds can be slowed down or sped up while they run.
-        /// <summary>Mode/speed changed in another pane or Office host:
-        /// re-read the persisted values into the mode selector and speed
-        /// box (guarded, so this cannot trigger a save).</summary>
+        // Build pace (Slow/Normal/Fast/Instant) lives in Settings and
+        // the model settings tool only — no speed selector in the
+        // composer (Ali: it raised the chat box and took space; the
+        // model chooses pace in the background).
+        /// <summary>Mode changed in another pane or Office host:
+        /// re-read the persisted value into the mode selector.</summary>
         public void RefreshModeSpeedBoxes()
         {
-            InitSpeedBox();
             SyncModeSelector();
         }
 
-        private void InitSpeedBox()
-        {
-            try
-            {
-                _speedDelayMs = OMNIX.Core.Settings.SettingsManager.Instance.Settings.ExecutionStepDelayMs;
-            }
-            catch { _speedDelayMs = ExecutionSpeed.NormalMs; }
-            SyncSpeedButton();
-        }
-
-        private void SyncSpeedButton()
-        {
-            string label = Localization.Strings.T(
-                ExecutionSpeed.LabelKey(_speedDelayMs), UiLanguage);
-            SpeedButton.Content = label;
-            string name = Localization.Strings.T("S.Speed", UiLanguage) + ": " + label;
-            System.Windows.Automation.AutomationProperties.SetName(SpeedButton, name);
-            SpeedButton.ToolTip = name + " — " +
-                Localization.Strings.T("S.Speed.TeachingFloor", UiLanguage);
-        }
-
-        // Compact cycle button (no popup): Normal → Fast → Instant → Slow.
-        // Slow is reached only by explicit clicks past Instant; a persisted
-        // Slow/slider value is shown as-is and never silently reset.
-        private void OnSpeedCycle(object sender, RoutedEventArgs e)
-        {
-            RuntimeDiagnosticJournal.Ui("on_speed_cycle");
-            try
-            {
-                _speedDelayMs = ExecutionSpeed.NextDelay(_speedDelayMs);
-                var settings = OMNIX.Core.Settings.SettingsManager.Instance.Settings;
-                settings.ExecutionStepDelayMs = _speedDelayMs;
-                OMNIX.Core.Settings.SettingsManager.Instance.QueueSave();
-                SyncSpeedButton();
-            }
-            catch { }
-        }
-
-        // Ask/Plan/Edit mode: persisted in settings; gateway + executor +
-        // confirmation handler read it per request, so switching takes
-        // effect on the next send (and blocks writes immediately in Ask).
-        //
-        // The selector is three segmented radio buttons, NOT a ComboBox:
-        // in real Excel the dropdown stayed locked on Plan (clicking
-        // Ask/Edit in the popup did nothing) while the persistence path
-        // (settings.AgentMode + QueueSave + three-way merge) was sound.
-        // A popup/selection interaction inside the Office task pane is
-        // exactly what code tests cannot reproduce, so the popup is
-        // gone: one click on a plain button selects the mode, and the
-        // checked segment is always re-synced from settings (init,
-        // cross-host SettingsChanged, language switch). Setting
-        // IsChecked in code does not raise Click, so sync can never
-        // loop back into a save or fight the user's click.
         private void SyncModeSelector()
         {
             try
@@ -693,7 +640,6 @@ namespace OMNIX.Core.Ui
             while(node!=null && !(node is WorkspaceView)) node=VisualTreeHelper.GetParent(node);
             return node as WorkspaceView;
         }
-        private void OnMenuSettings(object sender,RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("on_menu_settings"); var view=Workspace();if(view!=null) view.ShowSettingsTab(); }
         private void OnMenuAbout(object sender,RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("on_menu_about"); var view=Workspace();if(view!=null) view.ShowAboutTab(); }
         private void OnMenuLearn(object sender,RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("on_menu_learn"); var view=Workspace();if(view!=null) view.ShowLearnTab(); }
         // Pane actions (Close / dock) from OMNIX's own menu: the Office
@@ -1074,7 +1020,8 @@ namespace OMNIX.Core.Ui
                         _unseenCount.ToString(),
                         Localization.Strings.IsPersian(UiLanguage))
                     : "");
-            if (show) JumpToBottomButton.Content = "↓ " + label;
+            if (show) JumpToBottomButton.Content = "↓";
+            JumpToBottomButton.ToolTip = label;
             // Glyph-free name (set even while hidden, so a language
             // switch relabels it before it next appears): screen
             // readers would announce the ↓.
@@ -1149,6 +1096,12 @@ namespace OMNIX.Core.Ui
         private void OnChatViewSizeChanged(object sender, SizeChangedEventArgs e)
         {
             ApplyBubbleWidths();
+            // Composer stays a compact fixed bottom frame: never more
+            // than ~38% of the pane, however tall the pane/float is.
+            if (ActualHeight > 100)
+                ComposerFrame.MaxHeight = _busy
+                    ? Math.Max(120, Math.Min(190, ActualHeight * 0.30))
+                    : Math.Max(150, ActualHeight * 0.38);
             // Steps stay collapsed until the user opens them: the composer
             // status row must never grow into a giant card on tall panes.
         }
@@ -1183,7 +1136,9 @@ namespace OMNIX.Core.Ui
         private void OnExecutionToggle(object sender, RoutedEventArgs e)
         {
             RuntimeDiagnosticJournal.Ui("on_execution_toggle");
-            ApplyExecutionDetails(ExecutionDetails.Visibility != Visibility.Visible);
+            bool expand = ExecutionDetails.Visibility != Visibility.Visible;
+            _activityUserCollapsed = !expand;
+            ApplyExecutionDetails(expand);
             if (_pinned) QueueScrollToBottom();
         }
 
@@ -1199,13 +1154,21 @@ namespace OMNIX.Core.Ui
             ExecutionStillWaiting.Visibility = Visibility.Collapsed;
             if (busy && !wasBusy)
             {
+                // New request: the elapsed clock starts here and only
+                // here. Phase/heartbeat/repair updates inside the
+                // request must never restart it (Ali: seconds jumped
+                // back to the beginning while waiting).
+                _elapsedWatch = null;
                 _executionGeneration++;
                 _lastOperationPhase = "preparing";
                 _executionOperation = "";
                 _executionProviderLabel = "";
                 _operationHistory.Clear();
                 ExecutionHistory.Clear();
-                ApplyExecutionDetails(false);
+                _activityUserCollapsed = false;
+                // Live activity box open by default while busy
+                // (DeepSeek-style): thinking/current step/tool/target.
+                ApplyExecutionDetails(true);
                 ComposerStatusRow.Visibility = Visibility.Visible;
                 StartElapsedTimer();
                 RenderExecutionStatus();
@@ -1232,10 +1195,15 @@ namespace OMNIX.Core.Ui
                 RefreshReviewPanel();
             bool sendFocused = SendButton.IsKeyboardFocused;
             bool stopFocused = StopButton.IsKeyboardFocused;
-            bool statusFocused = SpeedButton.IsKeyboardFocused ||
-                                 ExecutionToggle.IsKeyboardFocused;
+            bool statusFocused = ExecutionToggle.IsKeyboardFocused;
             SendButton.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
             StopButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+            // While working the bottom frame shows ONLY the compact
+            // thinking/to-do/activity summary + Stop: input and
+            // attach/mode controls collapse (draft preserved) so the
+            // composer never rises or eats chat space.
+            InputBox.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
+            ComposerToolbarLeft.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
             if (busy && sendFocused) StopButton.Focus();
             else if (!busy && (stopFocused || statusFocused)) SendButton.Focus();
             if (busy)
@@ -1279,8 +1247,11 @@ namespace OMNIX.Core.Ui
 
         private void StartElapsedTimer()
         {
-            StopElapsedTimer();
-            _elapsedWatch = System.Diagnostics.Stopwatch.StartNew();
+            StopElapsedTimer(clearWatch: false);
+            // Monotonic from request start: reuse the running watch
+            // across terminal->repair/failover phase changes.
+            if (_elapsedWatch == null)
+                _elapsedWatch = System.Diagnostics.Stopwatch.StartNew();
             _elapsedTimer = new DispatcherTimer
             { Interval = TimeSpan.FromMilliseconds(500) };
             _elapsedTimer.Tick += (sender, args) => RenderElapsed();
@@ -1288,10 +1259,11 @@ namespace OMNIX.Core.Ui
             RenderElapsed();
         }
 
-        private void StopElapsedTimer()
+        private void StopElapsedTimer(bool clearWatch = true)
         {
             if (_elapsedTimer != null) { _elapsedTimer.Stop(); _elapsedTimer = null; }
-            if (_elapsedWatch != null) { _elapsedWatch.Stop(); _elapsedWatch = null; }
+            if (clearWatch && _elapsedWatch != null)
+            { _elapsedWatch.Stop(); _elapsedWatch = null; }
         }
 
         private void RenderElapsed()
@@ -1367,9 +1339,14 @@ namespace OMNIX.Core.Ui
             string labelKey;
             switch (_lastOperationPhase)
             {
-                case "waiting": case "provider_request_sent": case "first_token":
-                case "streaming": case "retry": case "failover":
+                case "waiting": case "provider_request_sent":
+                case "retry": case "failover":
                     labelKey = "S.Execution.Phase.Waiting"; break;
+                case "first_token": case "streaming":
+                case "skill_loaded_waiting_build":
+                    labelKey = "S.Execution.Phase.Thinking"; break;
+                case "deterministic_rescue":
+                    labelKey = "S.Execution.Phase.Rescue"; break;
                 case "processing": case "context_read": case "skill_load":
                 case "provider_resolved": case "tool_call_received": case "plan_compile":
                     labelKey = "S.Execution.Phase.Processing"; break;
@@ -1395,10 +1372,14 @@ namespace OMNIX.Core.Ui
             if (!string.IsNullOrEmpty(_executionOperation) &&
                 _executionOperation != "request")
                 line += " · " + Localization.BidiText.ForUi(_executionOperation, persian);
-            if (!string.IsNullOrEmpty(_executionProviderLabel))
-                line += " · " + Localization.BidiText.ForUi(_executionProviderLabel, persian);
             ExecutionText.Text = line;
-            ExecutionText.ToolTip = line;
+            // Provider/model stays in the tooltip: appending it to the
+            // one-line status truncated "Waiting for model…" in the
+            // real pane (Ali's photo).
+            ExecutionText.ToolTip = string.IsNullOrEmpty(_executionProviderLabel)
+                ? line
+                : line + " · " + Localization.BidiText.ForUi(
+                    _executionProviderLabel, persian);
             ExecutionText.SetResourceReference(TextBlock.ForegroundProperty,
                 _lastOperationPhase == "failed" || _lastOperationPhase == "incomplete"
                     ? "B.Danger"
@@ -1426,7 +1407,17 @@ namespace OMNIX.Core.Ui
             }
             if (!_busy || generation != _executionGeneration) return;
             _lastOperationPhase = phase;
-            _executionOperation = operation ?? "";
+            // Heartbeat/phase-only reports carry no operation text:
+            // keep the last tool/stage/skill label instead of wiping
+            // the activity box back to a generic line (Ali: live
+            // activity not shown at all).
+            if (!string.IsNullOrEmpty(operation))
+                _executionOperation = operation;
+            // Live activity stays open while busy unless the user
+            // collapsed it themselves this request.
+            if (!_activityUserCollapsed &&
+                ExecutionDetails.Visibility != Visibility.Visible)
+                ApplyExecutionDetails(true);
             bool terminal = IsTerminalExecutionPhase(phase);
             if (terminal)
             {
@@ -1451,15 +1442,18 @@ namespace OMNIX.Core.Ui
                 ? Visibility.Visible : Visibility.Collapsed;
             _operationHistory.Enqueue(Localization.BidiText.LocalizeDigits(
                 DateTime.Now.ToString("HH:mm:ss"),
-                Localization.Strings.IsPersian(UiLanguage)) + "  " + ExecutionText.Text);
+                Localization.Strings.IsPersian(UiLanguage)) + "  " + ExecutionText.Text
+                + (string.IsNullOrEmpty(_executionProviderLabel) ? ""
+                    : " · " + _executionProviderLabel));
             while (_operationHistory.Count > 400) _operationHistory.Dequeue();
             ExecutionHistory.Text = string.Join(Environment.NewLine, _operationHistory);
             ExecutionHistory.ScrollToEnd();
             if (terminal)
             {
-                // Elapsed heartbeat ends at the terminal phase; a
-                // following repair/failover phase restarts it above.
-                StopElapsedTimer();
+                // Heartbeat pauses at the terminal phase but the
+                // watch keeps running: a following repair/failover
+                // phase resumes the SAME elapsed count, never zero.
+                StopElapsedTimer(clearWatch: false);
                 ExecutionElapsed.Text = "";
                 ExecutionStillWaiting.Text = "";
                 ExecutionStillWaiting.Visibility = Visibility.Collapsed;
@@ -1485,6 +1479,9 @@ namespace OMNIX.Core.Ui
                 _inlineConfirmPreview = preview;
                 _inlineConfirmTcs = tcs;
                 RenderInlineConfirm(preview);
+                // Confirmation replaces the activity detail so the
+                // composer stays compact and never rises over chat.
+                ApplyExecutionDetails(false);
                 InlineConfirmBorder.Visibility = Visibility.Visible;
                 _lastOperationPhase = "confirmation_wait";
                 _executionOperation = preview.ToolName ?? "";
@@ -1551,6 +1548,7 @@ namespace OMNIX.Core.Ui
             _inlineConfirmTcs = null;
             _inlineConfirmPreview = null;
             InlineConfirmBorder.Visibility = Visibility.Collapsed;
+            if (_busy) ApplyExecutionDetails(true);
             if (tcs != null) tcs.TrySetResult(confirmed);
         }
 
@@ -1586,6 +1584,7 @@ namespace OMNIX.Core.Ui
                 case "preview": case "confirmation_wait":
                     key = "S.Execution.Lesson.Preview"; break;
                 case "apply": case "stage_execution": case "repair":
+                case "deterministic_rescue":
                     key = "S.Execution.Lesson.Apply"; break;
                 case "verify": case "stage_verify": case "visual":
                     key = "S.Execution.Lesson.Verify"; break;
@@ -1598,6 +1597,7 @@ namespace OMNIX.Core.Ui
                 case "preparing": case "processing": case "context_read":
                 case "skill_load": case "provider_resolved":
                 case "tool_call_received": case "plan_compile":
+                case "skill_loaded_waiting_build":
                     key = "S.Execution.Lesson.Processing"; break;
                 case "timeout": case "failed":
                     key = "S.Execution.Lesson.Failed"; break;
@@ -1620,9 +1620,24 @@ namespace OMNIX.Core.Ui
             System.Windows.Automation.AutomationProperties.SetLiveSetting(
                 StatusText, System.Windows.Automation.AutomationLiveSetting.Polite);
             StatusText.Text = message ?? "";
+            StatusText.ToolTip = string.IsNullOrEmpty(message) ? null : message;
             StatusText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
+            // Overlay inside the composer frame (no layout row): the
+            // composer/chat must not jump up for "Settings saved".
             StatusBorder.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
-            if (_pinned) QueueScrollToBottom();
+            if (_statusTimer != null) { _statusTimer.Stop(); _statusTimer = null; }
+            if (!string.IsNullOrEmpty(message))
+            {
+                _statusTimer = new DispatcherTimer
+                { Interval = TimeSpan.FromSeconds(4) };
+                _statusTimer.Tick += (s, e) =>
+                {
+                    if (_statusTimer != null) { _statusTimer.Stop(); _statusTimer = null; }
+                    StatusBorder.Visibility = Visibility.Collapsed;
+                    StatusText.Text = "";
+                };
+                _statusTimer.Start();
+            }
         }
 
         public void ShowError(string message)
@@ -1630,7 +1645,9 @@ namespace OMNIX.Core.Ui
             if (string.IsNullOrEmpty(message)) { SetStatus(""); return; }
             System.Windows.Automation.AutomationProperties.SetLiveSetting(
                 StatusText, System.Windows.Automation.AutomationLiveSetting.Assertive);
+            if (_statusTimer != null) { _statusTimer.Stop(); _statusTimer = null; }
             StatusText.Text = message;
+            StatusText.ToolTip = message;
             StatusText.SetResourceReference(TextBlock.ForegroundProperty, "B.Danger");
             StatusBorder.Visibility = Visibility.Visible;
             if (_pinned) QueueScrollToBottom();
@@ -1709,6 +1726,81 @@ namespace OMNIX.Core.Ui
         {
             RuntimeDiagnosticJournal.Ui("on_stop");
             if (_controller != null) _controller.StopStreaming();
+        }
+
+
+        private void OnAllChatsOpened(object sender, RoutedEventArgs e)
+        {
+            // AllChatsMenuItem lives in the resource ContextMenu, so
+            // markup compilation generates NO code-behind field for
+            // it (same rule FindActionsItem documents); referencing
+            // it as a field is a Windows-only CS0103 that broke the
+            // whole Build+package/installer CI. Resolve by name.
+            var allChats = FindActionsItem("AllChatsMenuItem");
+            if (allChats == null) return;
+            allChats.Items.Clear();
+            var sessions = _controller != null
+                ? _controller.ChatSessions()
+                : new System.Collections.Generic.List<Storage.ChatSession>();
+            if (sessions.Count == 0)
+            {
+                allChats.Items.Add(new MenuItem
+                {
+                    Header = Localization.Strings.T("S.Chat.NoChats", UiLanguage),
+                    IsEnabled = false
+                });
+                return;
+            }
+            foreach (var session in sessions)
+            {
+                string title = string.IsNullOrWhiteSpace(session.Title)
+                    ? Localization.Strings.T("S.Chat.Untitled", UiLanguage) : session.Title;
+                string when = session.UpdatedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+                var item = new MenuItem
+                {
+                    Header = title + "  ·  " + when,
+                    Tag = session.Id,
+                    IsChecked = _controller != null && session.Id == _controller.CurrentSessionId,
+                    ToolTip = title
+                };
+                item.Click += (s2, e2) =>
+                {
+                    RuntimeDiagnosticJournal.Ui("on_open_chat");
+                    if (_controller != null) _controller.OpenChat((string)((MenuItem)s2).Tag);
+                };
+                allChats.Items.Add(item);
+            }
+            allChats.Items.Add(new Separator());
+            var deleteMenu = new MenuItem
+            {
+                Header = Localization.Strings.T("S.Chat.DeleteChat", UiLanguage)
+            };
+            foreach (var session in sessions)
+            {
+                string title = string.IsNullOrWhiteSpace(session.Title)
+                    ? Localization.Strings.T("S.Chat.Untitled", UiLanguage) : session.Title;
+                var del = new MenuItem { Header = title, Tag = session.Id };
+                del.Click += (s2, e2) =>
+                {
+                    RuntimeDiagnosticJournal.Ui("on_delete_chat");
+                    if (_controller != null) _controller.DeleteChat((string)((MenuItem)s2).Tag);
+                };
+                deleteMenu.Items.Add(del);
+            }
+            allChats.Items.Add(deleteMenu);
+            var clearAll = new MenuItem
+            {
+                Header = Localization.Strings.T("S.Chat.ClearAllChats", UiLanguage)
+            };
+            clearAll.Click += (s2, e2) =>
+            {
+                RuntimeDiagnosticJournal.Ui("on_clear_all_chats");
+                if (_controller == null || _busy) return;
+                if (!Dialogs.OmnixDialogs.ConfirmDestructive(
+                        "S.Chat.ClearAllChats", "S.Chat.ClearAllChats")) return;
+                _controller.ClearAllChats();
+            };
+            allChats.Items.Add(clearAll);
         }
 
         private void OnNewChat(object sender, RoutedEventArgs e)
