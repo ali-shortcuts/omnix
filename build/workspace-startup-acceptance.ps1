@@ -408,19 +408,53 @@ class WorkspaceStartupRegression {
                 var options=new Newtonsoft.Json.Linq.JObject();options["name"]=name;options["title"]="Exact title";options["startIndex"]=4;options["rtl"]=true;
                 var result=Newtonsoft.Json.Linq.JObject.Parse(OMNIX.Core.Agent.OfficePlaybooks.Template(options,host));
                 var steps=(Newtonsoft.Json.Linq.JArray)result["steps"];
-                Check(steps.Count==(host==HostType.Word?5:9),"Host template lost ordered creation/formatting steps");
+                // Canned templates are DocumentCompiler output, not the old
+                // hand-authored plans: Word is title + two heading/body
+                // pairs (5 paragraph.write steps); PowerPoint is one
+                // insert_slide per slide (3 steps). Slide formatting and
+                // script-aware alignment live inside insert_slide itself
+                // (ApplyTextDesign), so separate alignment steps would
+                // fight it. Pin tool, order, targets and native
+                // postconditions below, not only the step count.
+                Check(steps.Count==(host==HostType.Word?5:3),"Host template lost ordered creation/formatting steps: "+host+"/"+name+" has "+steps.Count);
                 Check(OMNIX.Core.Agent.RequestCoverage.Validate("create",steps,host)==null,"Host template acceptance is incomplete");
                 if(host==HostType.Word) {
-                    var firstTemplateStep=(Newtonsoft.Json.Linq.JObject)steps[0];
-                    Check((bool)firstTemplateStep["args"]["args"]["requireBlankDocument"],"Word template would overwrite an existing document");
-                    foreach(Newtonsoft.Json.Linq.JObject step in steps) {
-                        WordParagraphWriter.Validate((Newtonsoft.Json.Linq.JObject)step["args"]["args"]);
-                        Check(((Newtonsoft.Json.Linq.JArray)step["checks"]).Count==3,"Word template lacks native role/text/format checks");
+                    string[] roles=new[]{"title","heading","body","heading","body"};
+                    for(int i=0;i<steps.Count;i++) {
+                        var step=(Newtonsoft.Json.Linq.JObject)steps[i];
+                        var args=(Newtonsoft.Json.Linq.JObject)step["args"]["args"];
+                        Check((string)step["id"]=="paragraph-"+(i+1),"Word template step order/id changed at "+i);
+                        Check((string)step["tool"]=="execute_office_capability" && (string)step["args"]["capability"]=="paragraph.write","Word template step tool changed at "+i);
+                        Check((int)args["paragraph"]==i+1 && (string)args["role"]==roles[i],"Word template paragraph/role order changed at "+i);
+                        Check(!string.IsNullOrWhiteSpace((string)args["text"]),"Word template paragraph text empty at "+i);
+                        Check((bool)args["requireBlankDocument"]==(i==0),"Word template blank-document guard misplaced at "+i);
+                        WordParagraphWriter.Validate(args);
+                        var checks=(Newtonsoft.Json.Linq.JArray)step["checks"];
+                        Check(checks.Count==3 && (string)checks[0]["kind"]=="text" && (string)checks[1]["kind"]=="paragraph_style" && (string)checks[2]["kind"]=="paragraph_format","Word template lacks ordered native text/role/format checks at "+i);
+                        Check((int)checks[0]["paragraph"]==i+1 && (int)checks[1]["paragraph"]==i+1 && (int)checks[2]["paragraph"]==i+1 && (bool)checks[0]["exact"] && (string)checks[0]["text"]==(string)args["text"],"Word template checks target wrong paragraph/text at "+i);
                     }
-                    ((Newtonsoft.Json.Linq.JArray)firstTemplateStep["checks"]).RemoveAt(2);
-                    Check(OMNIX.Core.Agent.RequestCoverage.Validate("create",steps,host)!=null,"Weak Word formatting criteria passed");
+                    Check((string)steps[0]["args"]["args"]["text"]=="Exact title","Word template lost requested title");
+                    var weakened=(Newtonsoft.Json.Linq.JArray)steps.DeepClone();
+                    ((Newtonsoft.Json.Linq.JArray)weakened[0]["checks"]).RemoveAt(2);
+                    Check(OMNIX.Core.Agent.RequestCoverage.Validate("create",weakened,host)!=null,"Weak Word formatting criteria passed");
                 } else {
-                    Check((string)steps[0]["args"]["index"]=="4" && (int)steps[0]["checks"][0]["slide"]==4,"Slide template lost exact insertion target");
+                    for(int i=0;i<steps.Count;i++) {
+                        var step=(Newtonsoft.Json.Linq.JObject)steps[i];
+                        int slide=4+i;
+                        Check((string)step["id"]=="slide-"+slide,"Slide template step order/id changed at "+i);
+                        Check((string)step["tool"]=="insert_slide","Slide template must create and format each slide in one insert_slide step at "+i);
+                        Check((string)step["args"]["index"]==slide.ToString(),"Slide template lost exact insertion target at "+i);
+                        Check(!string.IsNullOrWhiteSpace((string)step["args"]["title"]) && !string.IsNullOrWhiteSpace((string)step["args"]["body"]),"Slide template title/body empty at "+i);
+                        var checks=(Newtonsoft.Json.Linq.JArray)step["checks"];
+                        Check(checks.Count==4 && (string)checks[0]["kind"]=="text" && (string)checks[0]["placeholder"]=="title" && (string)checks[1]["kind"]=="shape_bounds" && (string)checks[1]["placeholder"]=="title" && (string)checks[2]["kind"]=="text" && (string)checks[2]["placeholder"]=="body" && (string)checks[3]["kind"]=="shape_bounds" && (string)checks[3]["placeholder"]=="body","Slide template lacks ordered title/body text+bounds checks at "+i);
+                        foreach(Newtonsoft.Json.Linq.JObject check in checks)
+                            Check((int)check["slide"]==slide && check["shape"]==null,"Slide template check targets wrong slide or a shape index at "+i);
+                        Check((bool)checks[0]["exact"] && (string)checks[0]["text"]==(string)step["args"]["title"] && (bool)checks[2]["exact"] && (string)checks[2]["text"]==(string)step["args"]["body"],"Slide template exact checks do not match slide content at "+i);
+                    }
+                    Check((string)steps[0]["args"]["title"]=="Exact title","Slide template lost requested title");
+                    var weakened=(Newtonsoft.Json.Linq.JArray)steps.DeepClone();
+                    ((Newtonsoft.Json.Linq.JArray)weakened[0]["checks"]).RemoveAt(2);
+                    Check(OMNIX.Core.Agent.RequestCoverage.Validate("create",weakened,host)!=null,"Weak slide body criteria passed");
                     options.Remove("startIndex");bool rejectedIndex=false;
                     try{OMNIX.Core.Agent.OfficePlaybooks.Template(options,host);}catch(ArgumentException){rejectedIndex=true;}
                     Check(rejectedIndex,"Uninspected PowerPoint append target accepted");

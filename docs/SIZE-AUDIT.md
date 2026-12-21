@@ -108,12 +108,18 @@ scale: Lite 3,316,255 bytes, Offline 44,965,475 bytes — the difference,
 - **Icon recompressed losslessly:** all 7 PNG entries in `omni.ico`
   re-encoded (pixel-identical, verified per entry), 20,835 → 20,007 bytes
   (−828) in both Setup exes, where the icon resource is uncompressed.
-- **GAC/PIA leak gate** (`PAYLOAD_GAC_GUARD` in `build/package.ps1`): the
-  extension allowlist copies any `.dll` a host handoff contains; if a future
-  build flips a PIA/VSTO/WPF/`System.*` reference to copy-local, packaging
-  now fails instead of silently adding megabytes (PIA types are embedded; VSTO/WPF bind from the GAC).
-  Sole exception: `Microsoft.Office.Tools.Common.v4.0.Utilities.dll`
-  (`Private=True` in all three hosts, deduplicated to one copy).
+- **GAC/PIA leak gate** (`PAYLOAD_GAC_GUARD` in `build/package.ps1`): every
+  PIA/VSTO/WPF/`System.*` reference is explicitly `Private=False` in the
+  `.csproj` files (with `Private` unspecified, MSBuild copy-localled
+  `Microsoft.Office.Tools.*.dll` on a CI runner resolving them outside the
+  GAC), both staging steps (`build/build-with-fallbacks.ps1` handoff and
+  `build/package.ps1` payload) exclude GAC assemblies by name, packaging
+  fails if a signed application manifest still lists one as a deployment
+  file, and the final guard fails if one reaches the payload by any other
+  path instead of silently adding megabytes (PIA types are embedded;
+  VSTO/WPF bind from the GAC). Sole exception:
+  `Microsoft.Office.Tools.Common.v4.0.Utilities.dll` (`Private=True` in all
+  three hosts, deduplicated to one copy).
 - **Lite download size sanity:** a downloaded redistributable under
   10,000,000 bytes is rejected before the Authenticode check, mirroring the
   CI fetch gate (real file ~41.6 MB). Consent prompt (non-silent), pinned

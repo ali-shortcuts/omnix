@@ -123,6 +123,53 @@ internal static class InstallerContractTests
         check(package.Contains("PAYLOAD_GAC_GUARD") &&
               package.Contains("Microsoft.Office.Interop.*.dll"),
             "package: GAC/PIA assemblies can never leak into the payload");
+        // PR209 windows-smoke: Microsoft.Office.Tools.*.dll reached the
+        // payload because the host VSTO references had no <Private> element,
+        // so MSBuild copy-localled them on a runner resolving them outside
+        // the GAC. Every GAC/framework reference is now explicitly
+        // Private=False; Utilities (stock VSTO template) stays Private=True,
+        // and both staging steps exclude GAC assemblies by name as well.
+        string buildFallbacks = Read(root, "build/build-with-fallbacks.ps1");
+        Func<string, string, string, bool> referencePrivate = (text, name, value) =>
+        {
+            int at = text.IndexOf("Reference Include=\"" + name, StringComparison.Ordinal);
+            if (at < 0) return false;
+            int end = text.IndexOf("</Reference>", at, StringComparison.Ordinal);
+            return end > at && text.Substring(at, end - at)
+                .Contains("<Private>" + value + "</Private>");
+        };
+        foreach (string host in new[] { "Excel", "Word", "PowerPoint" })
+        {
+            string csproj = Read(root, "src/OMNIX." + host + "/OMNIX." + host + ".csproj");
+            check(referencePrivate(csproj, "Microsoft.Office.Tools.v4.0.Framework,", "False") &&
+                  referencePrivate(csproj, "Microsoft.VisualStudio.Tools.Applications.Runtime,", "False") &&
+                  referencePrivate(csproj, "Microsoft.Office.Tools,", "False") &&
+                  referencePrivate(csproj, "Microsoft.Office.Tools.Common,", "False") &&
+                  referencePrivate(csproj, "PresentationFramework\"", "False") &&
+                  referencePrivate(csproj, "System.Xaml\"", "False"),
+                "csproj: " + host + " VSTO/WPF GAC references are explicitly Private=False");
+            check(referencePrivate(csproj, "Microsoft.Office.Tools.Common.v4.0.Utilities,", "True"),
+                "csproj: " + host + " Utilities stays the sole copy-local VSTO assembly (Private=True)");
+        }
+        check(referencePrivate(Read(root, "src/OMNIX.Excel/OMNIX.Excel.csproj"),
+                  "Microsoft.Office.Tools.Excel,", "False") &&
+              referencePrivate(Read(root, "src/OMNIX.Word/OMNIX.Word.csproj"),
+                  "Microsoft.Office.Tools.Word,", "False"),
+            "csproj: host-specific Tools.Excel/Tools.Word are Private=False");
+        string coreCsproj = Read(root, "src/OMNIX.Core/OMNIX.Core.csproj");
+        check(referencePrivate(coreCsproj, "PresentationFramework\"", "False") &&
+              referencePrivate(coreCsproj, "Microsoft.Office.Interop.Excel,", "False") &&
+              referencePrivate(coreCsproj, "Newtonsoft.Json,", "True"),
+            "csproj: Core GAC/PIA references Private=False, Newtonsoft.Json Private=True");
+        check(package.Contains("'Microsoft.Office.Tools.dll'") &&
+              buildFallbacks.Contains("'Microsoft.Office.Tools.dll'") &&
+              package.Contains("Test-GacPayloadAssembly") &&
+              package.Contains("Excluded GAC/VSTO runtime assembly from payload staging") &&
+              package.Contains("lists GAC/PIA assemblie(s) as deployment file(s)"),
+            "package: GAC assemblies excluded at staging, manifest codebase guard kept");
+        check(buildFallbacks.Contains("Excluded GAC/VSTO runtime assembly from compiled handoff") &&
+              buildFallbacks.Contains("Microsoft.Office.Tools.Common.v4.0.Utilities.dll"),
+            "handoff: GAC assemblies excluded from compiled-payload, Utilities kept");
         check(installer.Contains("DownloadedBytes < 10000000") &&
               installer.Contains("DownloadTemporaryFile") &&
               installer.Contains("VerifyMicrosoftSignature"),

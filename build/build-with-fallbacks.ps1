@@ -243,14 +243,44 @@ function Stage-ValidatedArtifacts {
     New-Item -ItemType Directory -Force -Path $handoffRoot | Out-Null
 
     $allowedExtensions = @('.dll', '.vsto', '.manifest', '.config')
+    # GAC/PIA assemblies must never enter the handoff (mirror of
+    # Test-GacPayloadAssembly in build/package.ps1, whose PAYLOAD_GAC_GUARD
+    # is the fail-closed backstop). Every such reference is explicitly
+    # Private=False in the .csproj files; excluding by name here as well
+    # keeps a build machine that resolves a VSTO/WPF reference outside the
+    # GAC (or a transitive dependency of the copy-local Utilities assembly)
+    # from staging Microsoft.Office.Tools.*.dll. Sole exception:
+    # Microsoft.Office.Tools.Common.v4.0.Utilities.dll (Private=True).
+    $forbiddenHandoffPatterns = @(
+        'Microsoft.Office.Interop.*.dll',
+        'Office.dll',
+        'stdole.dll',
+        'Microsoft.Office.Tools.dll',
+        'Microsoft.Office.Tools.*.dll',
+        'Microsoft.VisualStudio.Tools.*.dll',
+        'PresentationCore.dll',
+        'PresentationFramework.dll',
+        'WindowsBase.dll',
+        'System.dll',
+        'System.*.dll'
+    )
     foreach ($p in $hostProjects) {
         $sourceDir = Split-Path -Parent $p.Dll
         $destDir = Join-Path $handoffRoot $p.Name
         New-Item -ItemType Directory -Force -Path $destDir | Out-Null
 
-        $files = @(Get-ChildItem -LiteralPath $sourceDir -File -ErrorAction Stop | Where-Object {
+        $allFiles = @(Get-ChildItem -LiteralPath $sourceDir -File -ErrorAction Stop | Where-Object {
             $allowedExtensions -contains $_.Extension
         })
+        $isGacAssembly = {
+            param([string]$fileName)
+            ($fileName -ne 'Microsoft.Office.Tools.Common.v4.0.Utilities.dll') -and
+            @($forbiddenHandoffPatterns | Where-Object { $fileName -like $_ }).Count -gt 0
+        }
+        foreach ($excluded in @($allFiles | Where-Object { & $isGacAssembly $_.Name })) {
+            Write-Host "Excluded GAC/VSTO runtime assembly from compiled handoff: $($excluded.Name) ($($p.Name); Private=False, binds from the GAC)."
+        }
+        $files = @($allFiles | Where-Object { -not (& $isGacAssembly $_.Name) })
         if ($files.Count -eq 0) {
             throw "No runtime files found while staging validated output for $($p.Name)."
         }

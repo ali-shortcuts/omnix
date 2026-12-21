@@ -46,6 +46,37 @@ $copiedSources = New-Object System.Collections.Generic.HashSet[string]([StringCo
 # and fail closed on any mismatch instead of silently keeping the last copy.
 $stagedHashes = @{}
 
+# GAC/PIA assemblies that must never ship: Office PIA interop types are
+# embedded (EmbedInteropTypes=True) and VSTO/WPF/.NET Framework assemblies
+# bind from the GAC/framework directory. Every such reference is explicitly
+# Private=False in the .csproj files, but staging also excludes them by name
+# (defense in depth: a build machine that resolves a reference outside the
+# GAC, or a transitive dependency of the one copy-local VSTO assembly, must
+# not leak Microsoft.Office.Tools.*.dll into the payload). The sole
+# intentional exception is Microsoft.Office.Tools.Common.v4.0.Utilities.dll
+# (Private=True in all three host projects). The final PAYLOAD_GAC_GUARD
+# below remains as the fail-closed backstop over the finished payload.
+$forbiddenPayloadPatterns = @(
+    'Microsoft.Office.Interop.*.dll',
+    'Office.dll',
+    'stdole.dll',
+    'Microsoft.Office.Tools.dll',
+    'Microsoft.Office.Tools.*.dll',
+    'Microsoft.VisualStudio.Tools.*.dll',
+    'PresentationCore.dll',
+    'PresentationFramework.dll',
+    'WindowsBase.dll',
+    'System.dll',
+    'System.*.dll'
+)
+function Test-GacPayloadAssembly([string]$name) {
+    if ($name -eq 'Microsoft.Office.Tools.Common.v4.0.Utilities.dll') { return $false }
+    foreach ($pattern in $forbiddenPayloadPatterns) {
+        if ($name -like $pattern) { return $true }
+    }
+    return $false
+}
+
 function Copy-PayloadFile([string]$sourcePath) {
     if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
         throw "Required packaging input is missing: $sourcePath"
@@ -83,11 +114,33 @@ foreach ($hostProject in $hosts) {
     $runtimeFiles = @(Get-ChildItem -LiteralPath $sourceDir -File -ErrorAction Stop | Where-Object {
         $allowedExtensions -contains $_.Extension
     })
+    $gacExcluded = @($runtimeFiles | Where-Object { Test-GacPayloadAssembly $_.Name })
+    foreach ($file in $gacExcluded) {
+        Write-Host "Excluded GAC/VSTO runtime assembly from payload staging: $($file.Name) ($hostProject handoff; Private=False, binds from the GAC)."
+    }
+    $runtimeFiles = @($runtimeFiles | Where-Object { -not (Test-GacPayloadAssembly $_.Name) })
     if ($runtimeFiles.Count -lt 3) {
         throw "COMPILED_HANDOFF_GUARD: too few runtime files for $hostProject ($($runtimeFiles.Count))."
     }
     foreach ($file in $runtimeFiles) {
         Copy-PayloadFile $file.FullName
+    }
+}
+
+# Excluding a GAC assembly from staging is only safe if the signed VSTO
+# application manifest does not list it as a deployment file; otherwise
+# VSTOInstaller would fail on the missing file at install time. With
+# Private=False honoured, manifests list only OMNIX assemblies,
+# Newtonsoft.Json and Microsoft.Office.Tools.Common.v4.0.Utilities. If a
+# manifest still names a GAC assembly, fail here instead of shipping a
+# payload that cannot deploy.
+foreach ($manifestFile in @(Get-ChildItem -LiteralPath $payload -Filter '*.dll.manifest' -File)) {
+    $manifestText = Get-Content -LiteralPath $manifestFile.FullName -Raw
+    $manifestGacFiles = @([regex]::Matches($manifestText, 'codebase="([^"]+)"') | ForEach-Object {
+        (($_.Groups[1].Value -replace '\\', '/') -split '/')[-1]
+    } | Where-Object { Test-GacPayloadAssembly $_ } | Sort-Object -Unique)
+    if ($manifestGacFiles.Count -gt 0) {
+        throw "PAYLOAD_GAC_GUARD: application manifest $($manifestFile.Name) lists GAC/PIA assemblie(s) as deployment file(s): $($manifestGacFiles -join ', '). Private=False was not honoured by the build; fix the reference instead of staging the assembly."
     }
 }
 
@@ -293,31 +346,16 @@ if ($forbiddenFiles.Count -gt 0) {
     throw "PAYLOAD_HYGIENE_GUARD: forbidden file(s) staged in payload: $(($forbiddenFiles | ForEach-Object { $_.Name }) -join ', '). Debug symbols, private keys and documents must not ship."
 }
 
-# GAC/PIA leak gate: Office PIA interop types are embedded into the OMNIX
-# assemblies (EmbedInteropTypes=True) and VSTO tool assemblies bind from
-# the GAC (every such reference is Private=False in the .csproj files),
-# so none of them may ever enter the payload. The extension allowlist above
-# copies ANY .dll a host handoff contains; if a future build flips a
-# reference to copy-local, this fails packaging loudly instead of silently
-# adding megabytes (the Excel PIA alone is ~1.4 MB) for assemblies that
-# must never ship. The one intentional exception is
+# GAC/PIA leak gate (backstop): staging above excludes GAC assemblies by
+# name and every such reference is Private=False in the .csproj files, so
+# none may ever be present here. If one still reaches the final payload by
+# any other path, fail packaging loudly instead of silently adding
+# megabytes (the Excel PIA alone is ~1.4 MB) for assemblies that must
+# never ship. The one intentional exception is
 # Microsoft.Office.Tools.Common.v4.0.Utilities.dll (Private=True in all
 # three host projects, deduplicated to a single staged copy).
-$forbiddenPayloadPatterns = @(
-    'Microsoft.Office.Interop.*.dll',
-    'Office.dll',
-    'stdole.dll',
-    'Microsoft.Office.Tools.*.dll',
-    'Microsoft.VisualStudio.Tools.*.dll',
-    'PresentationCore.dll',
-    'PresentationFramework.dll',
-    'WindowsBase.dll',
-    'System.*.dll'
-)
 $gacLeaks = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Where-Object {
-    $name = $_.Name
-    ($name -ne 'Microsoft.Office.Tools.Common.v4.0.Utilities.dll') -and
-    @($forbiddenPayloadPatterns | Where-Object { $name -like $_ }).Count -gt 0
+    Test-GacPayloadAssembly $_.Name
 })
 if ($gacLeaks.Count -gt 0) {
     throw "PAYLOAD_GAC_GUARD: GAC/PIA assemblie(s) staged in payload: $(($gacLeaks | ForEach-Object { $_.Name }) -join ', '). PIA types are embedded and VSTO/WPF bind from the GAC (Private=False); these must not ship; see docs/SIZE-AUDIT.md."
