@@ -598,7 +598,16 @@ internal static class ComposerStatusTests
         string harness = Read(root,
             "build/workspace-startup-acceptance.ps1");
         check(harness.Contains("Live activity details not open") &&
-              !harness.Contains("live-activity panel must not exist"),
+              !harness.Contains("live-activity panel must not exist") &&
+              // The live block switches to Chat inside the Dark/Light
+              // Settings loop; it must restore Settings (and each cycle
+              // must assert the page is visible) or the Light cycle
+              // opens dropdowns on a collapsed page and fails on
+              // Windows as "Drop-down item missing" (PR #217 CI).
+              harness.Contains("Settings page not visible at start of") &&
+              harness.Contains("view.ShowSettingsTab();\n" +
+                  "            view.UpdateLayout(); " +
+                  "Snapshot(view,\"settings-\"+mode);"),
             "live-activity: Windows harness asserts visible activity");
     }
 }

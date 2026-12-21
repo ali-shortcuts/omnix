@@ -156,8 +156,16 @@ class WorkspaceStartupRegression {
         using(var stream=File.Create("build/artifact/"+name+".png")) encoder.Save(stream);
     }
     static void SettingsRegression(WorkspaceView view) {
-        view.ShowSettingsTab();
         foreach (ThemeMode mode in new[]{ThemeMode.Dark,ThemeMode.Light}) {
+            // Each theme cycle reuses this WorkspaceView, and the live
+            // activity block at the end of a cycle switches to the Chat
+            // tab. Re-show Settings at the top of every cycle (not only
+            // before the loop): otherwise the Light cycle opens its
+            // provider/model/theme/language dropdowns on a collapsed
+            // Settings page, where the popup never generates item
+            // containers and the cycle fails as "Drop-down item missing".
+            view.ShowSettingsTab();
+            Check(((FrameworkElement)view.FindName("SettingsPage")).Visibility==Visibility.Visible,"Settings page not visible at start of "+mode+" cycle; dropdown assertions would run on a collapsed page");
             SettingsManager.Instance.Settings.Theme=mode; ThemeManager.Instance.ApplyTo(view);
             var settings=view.Settings;
             ((Expander)settings.FindName("GeneralSettingsExpander")).IsExpanded = true;
@@ -268,6 +276,10 @@ class WorkspaceStartupRegression {
             bool allChatsFound=false;
             foreach(var mi in liveChat.ActionsMenu.Items.OfType<MenuItem>()) if(mi.Name=="AllChatsMenuItem") allChatsFound=true;
             Check(allChatsFound,"All chats menu item missing from actions menu");
+            // Restore the Settings page the live-activity block switched
+            // away from: the snapshot below must show Settings, and the
+            // next theme cycle must not inherit a collapsed page.
+            view.ShowSettingsTab();
             view.UpdateLayout(); Snapshot(view,"settings-"+mode);
         }
     }
