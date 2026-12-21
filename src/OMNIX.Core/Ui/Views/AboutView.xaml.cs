@@ -47,14 +47,19 @@ namespace OMNIX.Core.Ui
         }
 
         /// <summary>First display: load the system card and learning
-        /// status once. Later displays keep the loaded state (language
-        /// switches refresh through RefreshLanguage).</summary>
+        /// status once. Later displays refresh language-bound text,
+        /// recent errors and learning status so they never stay at
+        /// their construction-time values for the life of the pane.</summary>
         public void OnShown()
         {
-            if (_shown) return;
-            _shown = true;
-            LoadSystemCard();
-            LoadLearningStatus();
+            if (!_shown)
+            {
+                _shown = true;
+                LoadSystemCard();
+                LoadLearningStatus();
+                return;
+            }
+            RefreshLanguage();
         }
 
         // Cached across AboutView instances (pane/window recreation): the
@@ -74,14 +79,6 @@ namespace OMNIX.Core.Ui
         /// <summary>fa/en switch: code-set text (system card, recent
         /// errors, learning status) follows the new language. XAML
         /// DynamicResource text is swapped by WorkspaceController.</summary>
-        /// <summary>Shown again after another tab: recent errors and
-        /// learning status must not stay at their construction-time
-        /// values for the life of the pane.</summary>
-        public void OnShown()
-        {
-            RefreshLanguage();
-        }
-
         public void RefreshLanguage()
         {
             RefreshVersionText();
