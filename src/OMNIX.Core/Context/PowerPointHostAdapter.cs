@@ -864,12 +864,12 @@ namespace OMNIX.Core.Context
             }
             try
             {
-                state.HorzBanding = table.HorzBanding ? 1 : 0;
+                state.HorzBanding = table.HorizBanding ? 1 : 0;
                 state.VertBanding = table.VertBanding ? 1 : 0;
                 state.FirstRow = table.FirstRow ? 1 : 0;
                 state.LastRow = table.LastRow ? 1 : 0;
-                state.FirstColumn = table.FirstColumn ? 1 : 0;
-                state.LastColumn = table.LastColumn ? 1 : 0;
+                state.FirstColumn = table.FirstCol ? 1 : 0;
+                state.LastColumn = table.LastCol ? 1 : 0;
             }
             catch { }
             return state;
@@ -1651,7 +1651,7 @@ namespace OMNIX.Core.Context
                         try
                         {
                             if (before.HorzBanding >= 0)
-                                table.HorzBanding =
+                                table.HorizBanding =
                                     before.HorzBanding == 1;
                             if (before.VertBanding >= 0)
                                 table.VertBanding =
@@ -1661,10 +1661,10 @@ namespace OMNIX.Core.Context
                             if (before.LastRow >= 0)
                                 table.LastRow = before.LastRow == 1;
                             if (before.FirstColumn >= 0)
-                                table.FirstColumn =
+                                table.FirstCol =
                                     before.FirstColumn == 1;
                             if (before.LastColumn >= 0)
-                                table.LastColumn = before.LastColumn == 1;
+                                table.LastCol = before.LastColumn == 1;
                         }
                         catch { }
                         return true;

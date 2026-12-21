@@ -153,7 +153,7 @@ namespace OMNIX.Core.Context
                         Other: delimiter == "pipe",
                         OtherChar: delimiter == "pipe" ? (object)"|" : Type.Missing);
                     Verify(((Excel.Range)r.Cells[1, 1]).Value2 != null ||
-                           r.Cells.CountLarge == 0, id);
+                           Convert.ToInt64(r.Cells.CountLarge, CultureInfo.InvariantCulture) == 0, id);
                     return true;
                 }
                 case "range.fill_up": range().FillUp(); return true;
@@ -181,7 +181,7 @@ namespace OMNIX.Core.Context
                     r.DataSeries(
                         Rowcol: r.Rows.Count > 1 ? Excel.XlRowCol.xlColumns : Excel.XlRowCol.xlRows,
                         Type: type == "growth"
-                            ? Excel.XlDataSeriesType.xlDataSeriesGrowth
+                            ? Excel.XlDataSeriesType.xlGrowth
                             : Excel.XlDataSeriesType.xlDataSeriesLinear,
                         Date: Excel.XlDataSeriesDate.xlDay,
                         Step: step,
@@ -333,7 +333,7 @@ namespace OMNIX.Core.Context
                     int scanTo = Math.Min(r.Row + r.Rows.Count + 200, 1048576);
                     for (int row = r.Row; row <= scanTo && !grouped; row++)
                     {
-                        try { grouped = ((Excel.Range)ws.Rows[row]).OutlineLevel > 1; }
+                        try { grouped = Convert.ToInt32(((Excel.Range)ws.Rows[row]).OutlineLevel, CultureInfo.InvariantCulture) > 1; }
                         catch { break; }
                     }
                     Verify(grouped, id);
@@ -479,29 +479,42 @@ namespace OMNIX.Core.Context
                     r.Validation.Add(type, Excel.XlDVAlertStyle.xlValidAlertStop,
                         Excel.XlFormatConditionOperator.xlBetween, formula1, formula2);
                     r.Validation.IgnoreBlank = true;
-                    Verify(r.Validation.Type == type, id);
+                    Verify((Excel.XlDVType)r.Validation.Type == type, id);
                     return true;
                 }
                 case "validation.alert":
                 {
                     var r = range();
-                    if (r.Validation.Type == Excel.XlDVType.xlValidateInputOnly)
+                    if ((Excel.XlDVType)r.Validation.Type == Excel.XlDVType.xlValidateInputOnly)
                         throw new InvalidOperationException(
                             "validation.alert needs existing data validation on the range; add validation first.");
                     string style = ExcelCapabilityPlan.Choice(a, "style", "stop",
                         "stop", "warning", "information");
-                    r.Validation.AlertStyle = style == "warning"
+                    // AlertStyle is read-only in the PIA; Modify is the real
+                    // API to change it, preserving the existing type,
+                    // operator and formulas exactly as read back.
+                    var validation = r.Validation;
+                    var alertStyle = style == "warning"
                         ? Excel.XlDVAlertStyle.xlValidAlertWarning
                         : style == "information"
                             ? Excel.XlDVAlertStyle.xlValidAlertInformation
                             : Excel.XlDVAlertStyle.xlValidAlertStop;
+                    validation.Modify(
+                        (Excel.XlDVType)validation.Type,
+                        alertStyle,
+                        (Excel.XlFormatConditionOperator)validation.Operator,
+                        string.IsNullOrEmpty(validation.Formula1)
+                            ? Type.Missing : (object)validation.Formula1,
+                        string.IsNullOrEmpty(validation.Formula2)
+                            ? Type.Missing : (object)validation.Formula2);
                     if (a["inputTitle"] != null) r.Validation.InputTitle = ExcelCapabilityPlan.S(a, "inputTitle", "");
                     if (a["inputMessage"] != null) r.Validation.InputMessage = ExcelCapabilityPlan.S(a, "inputMessage", "");
                     if (a["errorTitle"] != null) r.Validation.ErrorTitle = ExcelCapabilityPlan.S(a, "errorTitle", "");
                     if (a["errorMessage"] != null) r.Validation.ErrorMessage = ExcelCapabilityPlan.S(a, "errorMessage", "");
                     r.Validation.ShowInput = ExcelCapabilityPlan.B(a, "showInput", true);
                     r.Validation.ShowError = ExcelCapabilityPlan.B(a, "showError", true);
-                    Verify(r.Validation.ShowError == ExcelCapabilityPlan.B(a, "showError", true), id);
+                    Verify((Excel.XlDVAlertStyle)r.Validation.AlertStyle == alertStyle &&
+                           r.Validation.ShowError == ExcelCapabilityPlan.B(a, "showError", true), id);
                     return true;
                 }
                 case "conditional.between":
@@ -528,7 +541,7 @@ namespace OMNIX.Core.Context
                     else if (id == "conditional.color_scale")
                     {
                         bool three = a["midColor"] != null;
-                        var scale = r.FormatConditions.AddColorScale(three ? 3 : 2);
+                        var scale = (Excel.ColorScale)r.FormatConditions.AddColorScale(three ? 3 : 2);
                         scale.ColorScaleCriteria[1].FormatColor.Color =
                             CapabilityArgs.ColorOle(ExcelCapabilityPlan.Color(a, "minColor", "#F8696B"));
                         if (three)
@@ -544,15 +557,15 @@ namespace OMNIX.Core.Context
                     }
                     else if (id == "conditional.data_bar")
                     {
-                        var bar = r.FormatConditions.AddDatabar();
-                        bar.BarColor.Color = CapabilityArgs.ColorOle(
+                        var bar = (Excel.Databar)r.FormatConditions.AddDatabar();
+                        ((Excel.FormatColor)bar.BarColor).Color = CapabilityArgs.ColorOle(
                             ExcelCapabilityPlan.Color(a, "color", "#638EC6"));
                     }
                     else if (id == "conditional.icon_set")
                     {
                         string set = ExcelCapabilityPlan.Choice(a, "set", "arrows",
                             "arrows", "traffic", "symbols", "flags");
-                        var icons = r.FormatConditions.AddIconSetCondition();
+                        var icons = (Excel.IconSetCondition)r.FormatConditions.AddIconSetCondition();
                         icons.IconSet = wb.IconSets[
                             set == "traffic" ? Excel.XlIconSet.xl3TrafficLights1
                             : set == "symbols" ? Excel.XlIconSet.xl3Symbols
@@ -562,7 +575,7 @@ namespace OMNIX.Core.Context
                     else if (id == "conditional.top10")
                     {
                         bool percent = ExcelCapabilityPlan.B(a, "percent", false);
-                        var top = r.FormatConditions.AddTop10();
+                        var top = (Excel.Top10)r.FormatConditions.AddTop10();
                         top.Rank = ExcelCapabilityPlan.I(a, "rank", 10, 1, percent ? 100 : 1000);
                         top.Percent = percent;
                         top.TopBottom = ExcelCapabilityPlan.B(a, "bottom", false)
@@ -573,7 +586,7 @@ namespace OMNIX.Core.Context
                     }
                     else
                     {
-                        var unique = r.FormatConditions.AddUniqueValues();
+                        var unique = (Excel.UniqueValues)r.FormatConditions.AddUniqueValues();
                         unique.DupeUnique = ExcelCapabilityPlan.B(a, "unique", false)
                             ? Excel.XlDupeUnique.xlUnique
                             : Excel.XlDupeUnique.xlDuplicate;
@@ -832,7 +845,8 @@ namespace OMNIX.Core.Context
                 {
                     var setup = sheet().PageSetup;
                     int percent = ExcelCapabilityPlan.I(a, "percent", 100, 10, 400);
-                    setup.FitToPage = false;
+                    // No PageSetup.FitToPage in the PIA: a numeric Zoom
+                    // disables fit-to-page (Zoom = false enables it).
                     setup.Zoom = percent;
                     Verify(Convert.ToInt32(setup.Zoom, CultureInfo.InvariantCulture) == percent, id);
                     return true;
@@ -907,7 +921,7 @@ namespace OMNIX.Core.Context
                     var chart = chartObject().Chart;
                     int style = ExcelCapabilityPlan.I(a, "style", 2, 1, 48);
                     chart.ChartStyle = style;
-                    Verify(chart.ChartStyle == style, id);
+                    Verify(Convert.ToInt32(chart.ChartStyle, CultureInfo.InvariantCulture) == style, id);
                     return true;
                 }
                 case "chart.trendline":
@@ -1074,10 +1088,10 @@ namespace OMNIX.Core.Context
                     {
                         foreach (Excel.Shape existing in ws.Shapes)
                             if (string.Equals(existing.Name, newName, StringComparison.OrdinalIgnoreCase) &&
-                                existing.Id != copy[1].Id)
+                                existing.ID != copy.ID)
                                 throw new InvalidOperationException(
                                     "A shape named '" + newName + "' already exists on this sheet.");
-                        copy[1].Name = newName;
+                        copy.Name = newName;
                     }
                     Verify(ws.Shapes.Count == before + 1, id);
                     return true;
@@ -1104,7 +1118,7 @@ namespace OMNIX.Core.Context
                     var pt = pivot();
                     string style = ExcelCapabilityPlan.S(a, "style", "").Trim();
                     pt.TableStyle2 = style;
-                    Verify(string.Equals(pt.TableStyle2, style, StringComparison.OrdinalIgnoreCase), id);
+                    Verify(string.Equals(Convert.ToString(pt.TableStyle2, CultureInfo.InvariantCulture), style, StringComparison.OrdinalIgnoreCase), id);
                     return true;
                 }
                 case "pivot.grand_totals":

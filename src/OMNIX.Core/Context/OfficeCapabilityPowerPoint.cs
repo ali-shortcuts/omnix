@@ -472,6 +472,46 @@ namespace OMNIX.Core.Context
             return Math.Abs(x - y) <= 0.5;
         }
 
+        private static bool Near(double x, double y, double tolerance)
+        {
+            return Math.Abs(x - y) <= tolerance;
+        }
+
+        // PowerPoint's Cell (PIA 15) has no
+        // MergeWidth/MergeHeight: its only properties are
+        // Application, Borders, Parent, Selected and Shape, with
+        // Merge/Split methods. A merged cell's span is therefore
+        // read back geometrically: the cell Shape's Width/Height
+        // must equal the summed Columns/Rows grid sizes it covers.
+        // Returns false when the geometry matches no grid span, so
+        // callers can fail closed instead of guessing a span.
+        private static bool TryCellSpan(Ppt.Table table, int row,
+            int column, out int spanRows, out int spanColumns)
+        {
+            spanRows = 0;
+            spanColumns = 0;
+            var cellShape = table.Cell(row, column).Shape;
+            double width = cellShape.Width;
+            double height = cellShape.Height;
+            double sum = 0;
+            for (int c = column; c <= table.Columns.Count; c++)
+            {
+                sum += table.Columns[c].Width;
+                if (Near(sum, width, Math.Max(1.0, width * 0.005)))
+                { spanColumns = c - column + 1; break; }
+                if (sum > width + 1.0) break;
+            }
+            sum = 0;
+            for (int r = row; r <= table.Rows.Count; r++)
+            {
+                sum += table.Rows[r].Height;
+                if (Near(sum, height, Math.Max(1.0, height * 0.005)))
+                { spanRows = r - row + 1; break; }
+                if (sum > height + 1.0) break;
+            }
+            return spanRows > 0 && spanColumns > 0;
+        }
+
         private static void Verify(bool condition, string what)
         {
             if (!condition)
@@ -862,9 +902,30 @@ namespace OMNIX.Core.Context
                             "Merge rectangle exceeds the table (" +
                             table.Rows.Count + "x" + table.Columns.Count + ").");
                     var cell = table.Cell(rect[0], rect[1]);
+                    int gridRows = table.Rows.Count;
+                    int gridColumns = table.Columns.Count;
+                    double expectedWidth = 0;
+                    for (int c = rect[1]; c <= rect[3]; c++)
+                        expectedWidth += table.Columns[c].Width;
+                    double expectedHeight = 0;
+                    for (int r = rect[0]; r <= rect[2]; r++)
+                        expectedHeight += table.Rows[r].Height;
+                    float originLeft = cell.Shape.Left;
+                    float originTop = cell.Shape.Top;
                     cell.Merge(table.Cell(rect[2], rect[3]));
-                    Verify(cell.MergeWidth == rect[3] - rect[1] + 1 &&
-                        cell.MergeHeight == rect[2] - rect[0] + 1,
+                    // No Cell.MergeWidth/MergeHeight exists (see
+                    // TryCellSpan): verify the merged cell's Shape
+                    // now covers exactly the rectangle's grid size,
+                    // at the same origin, with the grid unchanged.
+                    var mergedShape = table.Cell(rect[0], rect[1]).Shape;
+                    Verify(table.Rows.Count == gridRows &&
+                        table.Columns.Count == gridColumns &&
+                        Near(mergedShape.Left, originLeft, 1.0) &&
+                        Near(mergedShape.Top, originTop, 1.0) &&
+                        Near(mergedShape.Width, expectedWidth,
+                            Math.Max(1.0, expectedWidth * 0.01)) &&
+                        Near(mergedShape.Height, expectedHeight,
+                            Math.Max(1.0, expectedHeight * 0.01)),
                         "Table merge");
                     return true;
                 }
@@ -879,18 +940,43 @@ namespace OMNIX.Core.Context
                     int rows = CapabilityArgs.I(a, "rows", 1, 1, 75);
                     int columns = CapabilityArgs.I(a, "columns", 1, 1, 75);
                     var cell = table.Cell(row, column);
-                    if (cell.MergeWidth <= 1 && cell.MergeHeight <= 1)
+                    if (rows == 1 && columns == 1)
+                        throw new ArgumentException(
+                            "rows/columns must split the cell into at least two cells.");
+                    // No Cell.MergeWidth/MergeHeight exists (see
+                    // TryCellSpan): derive the merged span from the
+                    // cell Shape geometry, and refuse to split when
+                    // that geometry matches no grid span.
+                    int spanRows, spanColumns;
+                    if (!TryCellSpan(table, row, column,
+                            out spanRows, out spanColumns))
+                        throw new InvalidOperationException(
+                            "Cell R" + row + "C" + column +
+                            " span cannot be determined from the " +
+                            "table geometry; refusing to split.");
+                    if (spanColumns <= 1 && spanRows <= 1)
                         throw new InvalidOperationException(
                             "Cell R" + row + "C" + column +
                             " is not merged; nothing to split.");
-                    if (rows > cell.MergeHeight || columns > cell.MergeWidth)
+                    if (rows > spanRows || columns > spanColumns)
                         throw new ArgumentException(
                             "Split " + rows + "x" + columns +
-                            " exceeds the merged cell (" + cell.MergeHeight +
-                            "x" + cell.MergeWidth + ").");
+                            " exceeds the merged cell (" + spanRows +
+                            "x" + spanColumns + ").");
+                    int gridRows = table.Rows.Count;
+                    int gridColumns = table.Columns.Count;
+                    float originLeft = cell.Shape.Left;
+                    float originTop = cell.Shape.Top;
                     cell.Split(rows, columns);
-                    Verify(table.Cell(row, column).MergeWidth == 1 &&
-                        table.Cell(row, column).MergeHeight == 1,
+                    int afterRows, afterColumns;
+                    bool spanKnown = TryCellSpan(table, row, column,
+                        out afterRows, out afterColumns);
+                    var splitShape = table.Cell(row, column).Shape;
+                    Verify(table.Rows.Count == gridRows &&
+                        table.Columns.Count == gridColumns &&
+                        Near(splitShape.Left, originLeft, 1.0) &&
+                        Near(splitShape.Top, originTop, 1.0) &&
+                        spanKnown && afterRows == 1 && afterColumns == 1,
                         "Table split");
                     return true;
                 }
@@ -898,8 +984,12 @@ namespace OMNIX.Core.Context
                 {
                     var shape = RequireTable(Shape(pres, a));
                     var table = shape.Table;
+                    // PIA 15 Table members are HorizBanding /
+                    // FirstCol / LastCol (not HorzBanding /
+                    // FirstColumn / LastColumn); the journal DTO
+                    // field names keep their original spelling.
                     if (a["horizontal"] != null)
-                        table.HorzBanding =
+                        table.HorizBanding =
                             CapabilityArgs.B(a, "horizontal");
                     if (a["vertical"] != null)
                         table.VertBanding = CapabilityArgs.B(a, "vertical");
@@ -908,12 +998,12 @@ namespace OMNIX.Core.Context
                     if (a["lastRow"] != null)
                         table.LastRow = CapabilityArgs.B(a, "lastRow");
                     if (a["firstColumn"] != null)
-                        table.FirstColumn =
+                        table.FirstCol =
                             CapabilityArgs.B(a, "firstColumn");
                     if (a["lastColumn"] != null)
-                        table.LastColumn = CapabilityArgs.B(a, "lastColumn");
+                        table.LastCol = CapabilityArgs.B(a, "lastColumn");
                     Verify((a["horizontal"] == null ||
-                            table.HorzBanding ==
+                            table.HorizBanding ==
                                 CapabilityArgs.B(a, "horizontal")) &&
                         (a["vertical"] == null ||
                             table.VertBanding ==
@@ -924,10 +1014,10 @@ namespace OMNIX.Core.Context
                         (a["lastRow"] == null ||
                             table.LastRow == CapabilityArgs.B(a, "lastRow")) &&
                         (a["firstColumn"] == null ||
-                            table.FirstColumn ==
+                            table.FirstCol ==
                                 CapabilityArgs.B(a, "firstColumn")) &&
                         (a["lastColumn"] == null ||
-                            table.LastColumn ==
+                            table.LastCol ==
                                 CapabilityArgs.B(a, "lastColumn")),
                         "Table banding");
                     return true;

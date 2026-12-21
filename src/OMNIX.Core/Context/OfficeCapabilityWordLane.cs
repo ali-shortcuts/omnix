@@ -445,7 +445,7 @@ namespace OMNIX.Core.Context
             if (found.Type != Word.WdContentControlType.wdContentControlText &&
                 found.Type != Word.WdContentControlType.wdContentControlRichText &&
                 found.Type != Word.WdContentControlType.wdContentControlComboBox &&
-                found.Type != Word.WdContentControlType.wdContentControlDropDownList)
+                found.Type != Word.WdContentControlType.wdContentControlDropdownList)
                 throw new InvalidOperationException(
                     "Content control '" + key + "' is not a text control.");
             return found;
