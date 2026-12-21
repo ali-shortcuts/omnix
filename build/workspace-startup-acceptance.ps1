@@ -637,8 +637,11 @@ class WorkspaceStartupRegression {
         try {
             teachingView.SetBusy(true);preferences.ExecutionTeachingMode=false;teachingView.ShowOperation("write_to_cell","inspect");
             var lesson=(TextBlock)teachingView.FindName("ExecutionLesson");Check(lesson.Visibility==Visibility.Collapsed,"Teaching details shown when disabled");
-            preferences.ExecutionTeachingMode=true;teachingView.ShowOperation("write_to_cell","inspect");
-            Check(lesson.Visibility==Visibility.Visible && lesson.Text.Length>0,"Teaching explanation absent for real stage");
+            preferences.ExecutionTeachingMode=true;
+            foreach(string phase in new[]{"inspect","preview","confirmation_wait","apply","stage_execution","repair","verify","stage_verify","visual","incomplete","verified","complete","waiting","provider_request_sent","first_token","streaming","retry","failover","preparing","processing","context_read","skill_load","provider_resolved","tool_call_received","plan_compile","timeout","failed","cancelled"}) {
+                teachingView.ShowOperation("write_to_cell",phase);
+                Check(lesson.Visibility==Visibility.Visible && lesson.Text.Length>0,"Teaching explanation absent for real stage "+phase);
+            }
             teachingView.SetBusy(false);Check(lesson.Visibility==Visibility.Collapsed,"Stale teaching stage remained after completion");
             var roundtrip=Newtonsoft.Json.JsonConvert.DeserializeObject<OMNIX.Core.Settings.OmnixSettings>(Newtonsoft.Json.JsonConvert.SerializeObject(preferences));
             Check(roundtrip.ExecutionTeachingMode,"Teaching preference did not persist");

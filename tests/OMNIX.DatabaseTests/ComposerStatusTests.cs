@@ -92,6 +92,21 @@ internal static class ComposerStatusTests
         check(code.Contains("steps + (expanded") &&
               code.Contains("S.Chat.Steps"),
             "composer-status: steps toggle labelled, not chevron-only");
+        string[] teachingPhases = {
+            "inspect","preview","confirmation_wait","apply","stage_execution",
+            "repair","verify","stage_verify","visual","incomplete","verified",
+            "complete","waiting","provider_request_sent","first_token",
+            "streaming","retry","failover","preparing","processing",
+            "context_read","skill_load","provider_resolved",
+            "tool_call_received","plan_compile","timeout","failed","cancelled" };
+        foreach (string phase in teachingPhases)
+            check(code.Contains("\"" + phase + "\"") &&
+                  (en.Contains("S.Execution.Lesson.") && fa.Contains("S.Execution.Lesson.")),
+                "composer-status: teaching phase wired " + phase);
+        check(composer.IndexOf("ExecutionLesson", StringComparison.Ordinal) <
+              composer.IndexOf("ExecutionDetails", StringComparison.Ordinal) &&
+              !code.Contains("teaching && ExecutionDetails.Visibility"),
+            "composer-status: teaching lesson visible outside collapsed steps");
         check(composer.Contains("B.Danger") &&
               composer.Contains("FontWeight=\"Bold\""),
             "composer-status: Stop prominent while busy");

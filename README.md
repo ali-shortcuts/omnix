@@ -21,7 +21,7 @@
 ---
 
 > [!IMPORTANT]
-> **Release status: v0.1.** OMNIX passes **9,257 tests** and full Windows CI, but real desktop Excel, Word, and PowerPoint validation is still tracked in [issue #53](https://github.com/ali-shortcuts/omnix/issues/53). Version numbers are always **exactly two numbers** — v0.1 stays v0.1 until real-Office proof is complete.
+> **Release status: v0.1.** OMNIX passes **9,351 tests** and full Windows CI, but real desktop Excel, Word, and PowerPoint validation is still tracked in [issue #53](https://github.com/ali-shortcuts/omnix/issues/53). Version numbers are always **exactly two numbers** — v0.1 stays v0.1 until real-Office proof is complete.
 
 ## ✨ What is OMNIX?
 
@@ -100,12 +100,12 @@ It handles Jalali dates, AFN and USD separation, local headings, right-to-left l
 
 | Measure | Current value |
 | --- | ---: |
-| Automated tests | **9,257 tests** |
+| Automated tests | **9,351 tests** |
 | Office capabilities | **323** |
 | Excel capabilities | **161** |
 | Word capabilities | **83** |
 | PowerPoint capabilities | **79** |
-| UI localization | **359 localization keys** |
+| UI localization | **363 localization keys** |
 | UI languages | Persian RTL / English LTR |
 | Lite installer | **2,964,599 bytes** |
 | Offline installer | **44,613,821 bytes** |
@@ -178,7 +178,7 @@ Each Office window keeps its own workspace, provider state, cancellation token, 
 
 ## ✅ Honest status
 
-**Proven:** deterministic database logic, capability registry and dispatch, provider routing, installer lifecycle, packaging, security gates, localization parity, and **9,257 tests** in automated Windows and Linux CI.
+**Proven:** deterministic database logic, capability registry and dispatch, provider routing, installer lifecycle, packaging, security gates, localization parity, and **9,351 tests** in automated Windows and Linux CI.
 
 **Not yet proven:** the complete experience inside real desktop Microsoft Office on a user machine. That is exactly what [issue #53](https://github.com/ali-shortcuts/omnix/issues/53) tracks. OMNIX will not claim production proof from CI alone.
 

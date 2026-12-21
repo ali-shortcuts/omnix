@@ -1370,7 +1370,9 @@ namespace OMNIX.Core.Ui
             try { teaching = OMNIX.Core.Settings.SettingsManager.Instance.Settings.ExecutionTeachingMode && !string.IsNullOrEmpty(lesson); }
             catch { }
             ExecutionLesson.Text = teaching ? lesson : "";
-            ExecutionLesson.Visibility = teaching && ExecutionDetails.Visibility == Visibility.Visible
+            // Teaching mode is an explicit opt-in: its explanation must
+            // be visible immediately, not hidden inside collapsed Steps.
+            ExecutionLesson.Visibility = teaching
                 ? Visibility.Visible : Visibility.Collapsed;
             _operationHistory.Enqueue(Localization.BidiText.LocalizeDigits(
                 DateTime.Now.ToString("HH:mm:ss"),
@@ -1495,12 +1497,25 @@ namespace OMNIX.Core.Ui
             switch (phase)
             {
                 case "inspect": key = "S.Execution.Lesson.Inspect"; break;
-                case "preview": key = "S.Execution.Lesson.Preview"; break;
-                case "apply": key = "S.Execution.Lesson.Apply"; break;
-                case "verify": key = "S.Execution.Lesson.Verify"; break;
+                case "preview": case "confirmation_wait":
+                    key = "S.Execution.Lesson.Preview"; break;
+                case "apply": case "stage_execution": case "repair":
+                    key = "S.Execution.Lesson.Apply"; break;
+                case "verify": case "stage_verify": case "visual":
+                    key = "S.Execution.Lesson.Verify"; break;
                 case "incomplete": key = "S.Execution.Lesson.Incomplete"; break;
                 case "verified": key = "S.Execution.Lesson.Verified"; break;
                 case "complete": key = "S.Execution.Lesson.Complete"; break;
+                case "waiting": case "provider_request_sent":
+                case "first_token": case "streaming": case "retry":
+                case "failover": key = "S.Execution.Lesson.Waiting"; break;
+                case "preparing": case "processing": case "context_read":
+                case "skill_load": case "provider_resolved":
+                case "tool_call_received": case "plan_compile":
+                    key = "S.Execution.Lesson.Processing"; break;
+                case "timeout": case "failed":
+                    key = "S.Execution.Lesson.Failed"; break;
+                case "cancelled": key = "S.Execution.Lesson.Cancelled"; break;
                 default: return "";
             }
             return Localization.Strings.T(key, language);

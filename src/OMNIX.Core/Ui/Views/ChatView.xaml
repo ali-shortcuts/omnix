@@ -350,6 +350,7 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <TextBox x:Name="InputBox" Grid.Row="0"
                              AutomationProperties.AutomationId="OMNIX.ChatInput"
@@ -416,8 +417,8 @@
                     </Grid>
                     <!-- Steps detail: collapsed by default, expands inside the
                          composer under the status row (one click, bounded). -->
-                    <StackPanel x:Name="ExecutionDetails" Grid.Row="3" Visibility="Collapsed" Margin="8,0,8,2">
-                        <TextBlock x:Name="ExecutionLesson" Visibility="Collapsed" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource B.Foreground}" Margin="0,2,0,0" AutomationProperties.AutomationId="OMNIX.ExecutionLesson" AutomationProperties.LiveSetting="Polite" />
+                    <TextBlock x:Name="ExecutionLesson" Grid.Row="3" Visibility="Collapsed" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource B.Foreground}" Margin="8,2,8,0" AutomationProperties.AutomationId="OMNIX.ExecutionLesson" AutomationProperties.LiveSetting="Polite" />
+                    <StackPanel x:Name="ExecutionDetails" Grid.Row="4" Visibility="Collapsed" Margin="8,0,8,2">
                         <TextBlock x:Name="ExecutionStillWaiting" Visibility="Collapsed" FontSize="10.5" TextWrapping="Wrap" Foreground="{DynamicResource B.ForegroundDim}" Margin="0,2,0,0" AutomationProperties.AutomationId="OMNIX.ExecutionStillWaiting" AutomationProperties.LiveSetting="Polite" />
                         <TextBox x:Name="ExecutionHistory" IsReadOnly="True" TextWrapping="Wrap"
                                  MaxHeight="72" VerticalScrollBarVisibility="Auto" FontSize="10.5"
@@ -428,7 +429,7 @@
                          summary first, exact details expandable/scrollable,
                          clear primary Apply. Destructive/existing-data writes
                          still use the explicit modal dialog. -->
-                    <Border x:Name="InlineConfirmBorder" Grid.Row="4" Visibility="Collapsed"
+                    <Border x:Name="InlineConfirmBorder" Grid.Row="5" Visibility="Collapsed"
                             Margin="6,2,6,4" Padding="8,6" CornerRadius="8"
                             Background="{DynamicResource B.Background}"
                             BorderBrush="{DynamicResource B.Accent}" BorderThickness="1"
@@ -465,7 +466,7 @@
                             </StackPanel>
                         </StackPanel>
                     </Border>
-                    <Grid Grid.Row="5" Margin="4,2,4,4">
+                    <Grid Grid.Row="6" Margin="4,2,4,4">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />

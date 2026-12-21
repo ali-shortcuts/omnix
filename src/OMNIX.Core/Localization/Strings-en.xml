@@ -337,6 +337,10 @@
     <sys:String x:Key="S.Execution.Lesson.Incomplete">Some plan criteria still fail; inspect and repair the existing target.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Verified">All recorded plan criteria passed this check.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Complete">This tool ended; completion of the whole request is checked separately.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Waiting">OMNIX is waiting for the selected model to respond.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Processing">OMNIX is preparing the request, skill, and exact Office target.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Failed">This stage stopped safely; inspect the recorded reason before retrying.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Cancelled">This stage was cancelled; completed and verified work is kept.</sys:String>
     <sys:String x:Key="S.Chat.Interrupted">[Interrupted — check applied changes before retrying.]</sys:String>
     <sys:String x:Key="S.Reference.SearchTopic">Search function name or topic</sys:String>
     <sys:String x:Key="S.A11y.ChatView">OMNIX Chat</sys:String>

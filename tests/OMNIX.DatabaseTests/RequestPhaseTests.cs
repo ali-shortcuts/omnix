@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text.RegularExpressions;
 using OMNIX.Core.Agent;
 
 internal static class RequestPhaseTests
@@ -30,7 +31,17 @@ internal static class RequestPhaseTests
         string ds = File.ReadAllText(Path.Combine(root, "src/OMNIX.Core/Agent/Database/DesignSystem.cs"));
         check(ds.Contains("JValue.CreateNull()"), "phase: design numberFormat true JSON null at source");
         string iss = File.ReadAllText(Path.Combine(root, "installer/installer.iss"));
-        check(iss.Contains("RemoveTreeWithRetry") && iss.Contains("{appdata}"), "uninstall: complete removal with locked retry");
+        check(iss.Contains("RemoveTreeWithRetry") &&
+              iss.Contains("{userappdata}\\OMNIX") &&
+              iss.Contains("{localappdata}\\OMNIX") &&
+              !iss.Contains("{appdata}"),
+            "uninstall: complete AppData removal with valid Inno constants");
+        var allowedInno = new System.Collections.Generic.HashSet<string> {
+            "app","cmd","commonpf32","commonpf64","group","localappdata",
+            "sys","tmp","uninstallexe","userappdata","userprograms" };
+        foreach (Match m in Regex.Matches(iss, @"\{([a-zA-Z0-9_]+)\}"))
+            check(allowedInno.Contains(m.Groups[1].Value),
+                "installer: valid Inno constant {" + m.Groups[1].Value + "}");
         check(!iss.Contains("Also remove OMNIX settings"), "uninstall: no keep-settings prompt");
     }
 }

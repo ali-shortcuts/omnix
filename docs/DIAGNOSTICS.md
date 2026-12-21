@@ -136,7 +136,7 @@ COM `Range.Formula` (canonical en-US, locale-safe; never `FormulaLocal`).
   provider names, numbers, codes and paths inside Persian text stay
   readable left-to-right, and vice versa.
 - Gate: `python3 build/check-localization.py` (CI) — fa/en key parity
-  (359 keys), no empty values, no hard-coded visible XAML strings outside
+  (363 keys), no empty values, no hard-coded visible XAML strings outside
   the allowlist (brand/host names, compatibility mode names, spec-mandated
   About content).
 - Known limit: the custom ComboBox template keeps its chevron on the right

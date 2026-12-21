@@ -337,6 +337,10 @@
     <sys:String x:Key="S.Execution.Lesson.Incomplete">معیارهای طرح هنوز کامل نیست؛ همان مقصد نیاز به اصلاح دارد.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Verified">همهٔ معیارهای ثبت‌شدهٔ طرح در این بررسی موفق شدند.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Complete">این ابزار پایان یافت؛ تکمیل کل درخواست جدا بررسی می‌شود.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Waiting">OMNIX منتظر پاسخ مدل انتخاب‌شده است.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Processing">OMNIX درخواست، skill و مقصد دقیق Office را آماده می‌کند.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Failed">این مرحله به‌صورت امن متوقف شد؛ پیش از تلاش دوباره علت ثبت‌شده را بررسی کنید.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Cancelled">این مرحله لغو شد؛ کار تکمیل و بررسی‌شده حفظ می‌شود.</sys:String>
     <sys:String x:Key="S.Chat.Interrupted">[قطع شد — پیش از کوشش دوباره، تغییرات اعمال‌شده را بررسی کنید.]</sys:String>
     <sys:String x:Key="S.Reference.SearchTopic">جستجوی نام تابع یا موضوع</sys:String>
     <sys:String x:Key="S.A11y.ChatView">گفت‌وگوی OMNIX</sys:String>

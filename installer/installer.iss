@@ -119,7 +119,7 @@ Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
 Type: filesandordirs; Name: "{localappdata}\OMNIX"
-Type: filesandordirs; Name: "{appdata}\OMNIX"
+Type: filesandordirs; Name: "{userappdata}\OMNIX"
 Type: filesandordirs; Name: "{userprograms}\OMNIX"
 Type: filesandordirs; Name: "{%TEMP}\OMNIX"
 
@@ -1638,7 +1638,7 @@ begin
       keep-settings option. Only the user's own Office documents remain.
       Locked files (Office still holding a log/journal) are retried. }
     RemoveTreeWithRetry(ExpandConstant('{app}'));
-    RemoveTreeWithRetry(ExpandConstant('{appdata}') + '\OMNIX');
+    RemoveTreeWithRetry(ExpandConstant('{userappdata}') + '\OMNIX');
     RemoveTreeWithRetry(ExpandConstant('{userprograms}') + '\OMNIX');
     RemoveTreeWithRetry(ExpandConstant('{%TEMP}') + '\OMNIX');
     { LocalAppData last: InstallLog writes there, so nothing may log
