@@ -11,24 +11,77 @@
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="pack://application:,,,/OMNIX.Core;component/Ui/Resources/Icons.xaml" />
+                <ResourceDictionary Source="pack://application:,,,/OMNIX.Core;component/Ui/Resources/Controls.xaml" />
             </ResourceDictionary.MergedDictionaries>
-            <Style x:Key="LinkCard" TargetType="Border">
+            <!-- Real Button (not a focusable Border): UIA Invoke pattern,
+                 native Space/Enter, screen-reader button role. -->
+            <Style x:Key="LinkCard" TargetType="Button">
                 <Setter Property="Background" Value="{DynamicResource B.Surface}" />
-                <Setter Property="CornerRadius" Value="8" />
                 <Setter Property="Padding" Value="10,8" />
                 <Setter Property="Margin" Value="0,0,0,6" />
                 <Setter Property="Cursor" Value="Hand" />
-                <Setter Property="Focusable" Value="True" />
-                <Setter Property="BorderBrush" Value="Transparent" />
-                <Setter Property="BorderThickness" Value="2" />
-                <Style.Triggers>
-                    <Trigger Property="IsMouseOver" Value="True">
-                        <Setter Property="Opacity" Value="0.8" />
-                    </Trigger>
-                    <Trigger Property="IsKeyboardFocused" Value="True">
-                        <Setter Property="BorderBrush" Value="{DynamicResource B.Accent}" />
-                    </Trigger>
-                </Style.Triggers>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Grid>
+                            <Border x:Name="bd" Background="{TemplateBinding Background}"
+                                    BorderBrush="Transparent" BorderThickness="2"
+                                    CornerRadius="8" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                            </Border>
+                            <Border x:Name="focusRing" BorderBrush="{DynamicResource B.AccentForeground}" BorderThickness="2" CornerRadius="6" Margin="2" IsHitTestVisible="False" Visibility="Collapsed" />
+                            </Grid>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="bd" Property="Opacity" Value="0.8" />
+                                </Trigger>
+                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                    <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource B.Foreground}" />
+                                    <Setter TargetName="focusRing" Property="Visibility" Value="Visible" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <Style x:Key="AboutButton" TargetType="Button">
+                <Setter Property="Background" Value="{DynamicResource B.Background}" />
+                <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Padding" Value="10,6" />
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Grid>
+                            <Border x:Name="bd" Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <Border x:Name="focusRing" BorderBrush="{DynamicResource B.AccentForeground}" BorderThickness="2" CornerRadius="4" Margin="2" IsHitTestVisible="False" Visibility="Collapsed" />
+                            </Grid>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="bd" Property="Opacity" Value="0.85" />
+                                </Trigger>
+                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                    <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource B.Foreground}" />
+                                    <Setter TargetName="bd" Property="BorderThickness" Value="2" />
+                                    <Setter TargetName="focusRing" Property="Visibility" Value="Visible" />
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter TargetName="bd" Property="Opacity" Value="0.45" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
             </Style>
             <Style x:Key="LinkName" TargetType="TextBlock">
                 <Setter Property="FontSize" Value="12" />
@@ -36,13 +89,14 @@
                 <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
             </Style>
             <Style x:Key="LinkHandle" TargetType="TextBlock">
+                <Setter Property="FlowDirection" Value="LeftToRight" />
                 <Setter Property="FontSize" Value="10.5" />
                 <Setter Property="Foreground" Value="{DynamicResource B.ForegroundDim}" />
             </Style>
         </ResourceDictionary>
     </UserControl.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="14,10">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="14,10">
         <StackPanel>
 
             <TextBlock Text="OMNIX" FontSize="20" FontWeight="Bold"
@@ -70,18 +124,13 @@
                     <TextBlock Text="{DynamicResource S.BugMonitor.Explain}" FontSize="12" TextWrapping="Wrap"
                                Foreground="{DynamicResource B.ForegroundDim}" Margin="0,4,0,6" />
                     <TextBlock x:Name="BugFilePathText" FontSize="11" TextWrapping="Wrap"
+                               AutomationProperties.Name="{DynamicResource S.A11y.BugFilePath}"
                                FlowDirection="LeftToRight" TextAlignment="Left"
                                Foreground="{DynamicResource B.Foreground}" Margin="0,0,0,6" />
-                    <Button x:Name="DiagnosticsButton" Content="{DynamicResource S.BugMonitor.Export}" Click="ExportDiagnostics"
-                            Padding="10,6" Margin="0,0,0,6"
-                            Foreground="{DynamicResource B.Foreground}" Background="{DynamicResource B.Background}" />
-                    <Button Content="{DynamicResource S.BugMonitor.CopyPath}" Click="CopyBugFilePath"
-                            Padding="10,6" Margin="0,0,0,6"
-                            Foreground="{DynamicResource B.Foreground}" Background="{DynamicResource B.Background}" />
-                    <Button Content="{DynamicResource S.BugMonitor.OpenFolder}" Click="OpenBugFileFolder"
-                            Padding="10,6"
-                            Foreground="{DynamicResource B.Foreground}" Background="{DynamicResource B.Background}" />
-                    <TextBlock x:Name="DiagnosticsStatus" TextWrapping="Wrap" Margin="0,6,0,0"
+                    <Button x:Name="DiagnosticsButton" Content="{DynamicResource S.BugMonitor.Export}" Click="ExportDiagnostics" Style="{StaticResource AboutButton}" Margin="0,0,0,6" />
+                    <Button Content="{DynamicResource S.BugMonitor.CopyPath}" Click="CopyBugFilePath" Style="{StaticResource AboutButton}" Margin="0,0,0,6" />
+                    <Button Content="{DynamicResource S.BugMonitor.OpenFolder}" Click="OpenBugFileFolder" Style="{StaticResource AboutButton}" />
+                    <TextBlock x:Name="DiagnosticsStatus" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Margin="0,6,0,0"
                                Foreground="{DynamicResource B.ForegroundDim}" />
                 </StackPanel>
             </Border>
@@ -92,29 +141,32 @@
                                Foreground="{DynamicResource B.Foreground}" />
                     <TextBlock Text="{DynamicResource S.Learning.Explain}" FontSize="12" TextWrapping="Wrap"
                                Foreground="{DynamicResource B.ForegroundDim}" Margin="0,4,0,0" />
-                    <TextBlock x:Name="LearningStatus" FontSize="12" TextWrapping="Wrap"
+                    <TextBlock x:Name="LearningStatus" AutomationProperties.LiveSetting="Polite" FontSize="12" TextWrapping="Wrap"
                                Foreground="{DynamicResource B.Foreground}" Margin="0,6,0,6" />
                     <Button x:Name="LearningUpdateButton" Content="{DynamicResource S.Learning.Update}"
-                            Click="UpdateKnowledge" Padding="10,6" Margin="0,0,0,6"
-                            Foreground="{DynamicResource B.Foreground}" Background="{DynamicResource B.Background}" />
+                            Click="UpdateKnowledge" Style="{StaticResource AboutButton}" Margin="0,0,0,6" />
                     <Button x:Name="LearningShareButton" Content="{DynamicResource S.Learning.Share}"
-                            Click="ShareRecipe" Padding="10,6" Margin="0,0,0,6"
-                            Foreground="{DynamicResource B.Foreground}" Background="{DynamicResource B.Background}" />
+                            Click="ShareRecipe" Style="{StaticResource AboutButton}" Margin="0,0,0,6" />
                     <Button x:Name="LearningExportButton" Content="{DynamicResource S.Learning.Export}"
-                            Click="ExportRecipes" Padding="10,6"
-                            Foreground="{DynamicResource B.Foreground}" Background="{DynamicResource B.Background}" />
+                            Click="ExportRecipes" Style="{StaticResource AboutButton}" Margin="0,0,0,6" />
+                    <Button x:Name="LearningImportButton" Content="{DynamicResource S.Learning.Import}"
+                            Click="ImportRecipes" Style="{StaticResource AboutButton}" Margin="0,0,0,6" />
+                    <Button x:Name="LearningPauseButton" Content="{DynamicResource S.Learning.Pause}"
+                            Click="ToggleLearningPause" Style="{StaticResource AboutButton}" Margin="0,0,0,6" />
+                    <Button x:Name="LearningDeleteButton" Content="{DynamicResource S.Learning.DeleteMemory}"
+                            Click="DeleteLearningMemory" Style="{StaticResource AboutButton}" />
                 </StackPanel>
             </Border>
 
-            <TextBlock Text="Powered by Mr Ali" FontSize="15" FontWeight="SemiBold"
+            <TextBlock Text="{DynamicResource S.About.Title}" FontSize="15" FontWeight="Bold"
                        Foreground="{DynamicResource B.Foreground}" Margin="0,0,0,6" />
 
             <TextBlock FontSize="11.5" TextWrapping="Wrap" LineHeight="17"
                        Foreground="{DynamicResource B.ForegroundDim}"
-                       Text="Created and developed by Mr Ali, an independent developer building practical digital tools, automation solutions, and useful projects. Follow the channels above for updates, new projects, and useful content." />
+                       Text="{DynamicResource S.About.Text}" />
 
             <TextBlock Text="Email" Style="{StaticResource LinkName}" Margin="0,14,0,4" />
-            <Border Style="{StaticResource LinkCard}" Tag="Email" KeyDown="LinkCard_KeyDown" AutomationProperties.Name="Email" MouseLeftButtonUp="Open_Email">
+            <Button Style="{StaticResource LinkCard}" Tag="Email" AutomationProperties.Name="Email" Click="Open_Email">
                 <StackPanel Orientation="Horizontal">
                     <Path Width="18" Height="18" Fill="{DynamicResource B.Accent}"
                           Data="{StaticResource IconGeometry.Gmail}" Stretch="Uniform" Margin="0,0,10,0" />
@@ -123,9 +175,9 @@
                         <TextBlock Text="Ali.hekmati2026@gmail.com" Style="{StaticResource LinkHandle}" />
                     </StackPanel>
                 </StackPanel>
-            </Border>
+            </Button>
 
-            <Border Style="{StaticResource LinkCard}" Tag="Telegram" KeyDown="LinkCard_KeyDown" AutomationProperties.Name="Telegram" MouseLeftButtonUp="Open_Telegram">
+            <Button Style="{StaticResource LinkCard}" Tag="Telegram" AutomationProperties.Name="Telegram" Click="Open_Telegram">
                 <StackPanel Orientation="Horizontal">
                     <Path Width="18" Height="18" Fill="{DynamicResource B.Accent}"
                           Data="{StaticResource IconGeometry.Telegram}" Stretch="Uniform" Margin="0,0,10,0" />
@@ -134,9 +186,9 @@
                         <TextBlock Text="@Ali_silent0" Style="{StaticResource LinkHandle}" />
                     </StackPanel>
                 </StackPanel>
-            </Border>
+            </Button>
 
-            <Border Style="{StaticResource LinkCard}" Tag="TelegramChannel" KeyDown="LinkCard_KeyDown" AutomationProperties.Name="TelegramChannel" MouseLeftButtonUp="Open_TelegramChannel">
+            <Button Style="{StaticResource LinkCard}" Tag="TelegramChannel" AutomationProperties.Name="Telegram Channel" Click="Open_TelegramChannel">
                 <StackPanel Orientation="Horizontal">
                     <Path Width="18" Height="18" Fill="{DynamicResource B.Accent}"
                           Data="{StaticResource IconGeometry.TelegramChannel}" Stretch="Uniform" Margin="0,0,10,0" />
@@ -145,9 +197,9 @@
                         <TextBlock Text="@Ali_shortcuts" Style="{StaticResource LinkHandle}" />
                     </StackPanel>
                 </StackPanel>
-            </Border>
+            </Button>
 
-            <Border Style="{StaticResource LinkCard}" Tag="Facebook" KeyDown="LinkCard_KeyDown" AutomationProperties.Name="Facebook" MouseLeftButtonUp="Open_Facebook">
+            <Button Style="{StaticResource LinkCard}" Tag="Facebook" AutomationProperties.Name="Facebook" Click="Open_Facebook">
                 <StackPanel Orientation="Horizontal">
                     <Path Width="18" Height="18" Fill="{DynamicResource B.Accent}"
                           Data="{StaticResource IconGeometry.Facebook}" Stretch="Uniform" Margin="0,0,10,0" />
@@ -156,9 +208,9 @@
                         <TextBlock Text="AliShortcuts" Style="{StaticResource LinkHandle}" />
                     </StackPanel>
                 </StackPanel>
-            </Border>
+            </Button>
 
-            <Border Style="{StaticResource LinkCard}" Tag="TikTok" KeyDown="LinkCard_KeyDown" AutomationProperties.Name="TikTok" MouseLeftButtonUp="Open_TikTok">
+            <Button Style="{StaticResource LinkCard}" Tag="TikTok" AutomationProperties.Name="TikTok" Click="Open_TikTok">
                 <StackPanel Orientation="Horizontal">
                     <Path Width="18" Height="18" Fill="{DynamicResource B.Accent}"
                           Data="{StaticResource IconGeometry.TikTok}" Stretch="Uniform" Margin="0,0,10,0" />
@@ -167,9 +219,9 @@
                         <TextBlock Text="@ali_shortcuts" Style="{StaticResource LinkHandle}" />
                     </StackPanel>
                 </StackPanel>
-            </Border>
+            </Button>
 
-            <Border Style="{StaticResource LinkCard}" Tag="Instagram" KeyDown="LinkCard_KeyDown" AutomationProperties.Name="Instagram" MouseLeftButtonUp="Open_Instagram">
+            <Button Style="{StaticResource LinkCard}" Tag="Instagram" AutomationProperties.Name="Instagram" Click="Open_Instagram">
                 <StackPanel Orientation="Horizontal">
                     <Path Width="18" Height="18" Fill="{DynamicResource B.Accent}"
                           Data="{StaticResource IconGeometry.Instagram}" Stretch="Uniform" Margin="0,0,10,0" />
@@ -178,9 +230,9 @@
                         <TextBlock Text="@ali_shortcuts" Style="{StaticResource LinkHandle}" />
                     </StackPanel>
                 </StackPanel>
-            </Border>
+            </Button>
 
-            <Border Style="{StaticResource LinkCard}" Tag="YouTube" KeyDown="LinkCard_KeyDown" AutomationProperties.Name="YouTube" MouseLeftButtonUp="Open_YouTube">
+            <Button Style="{StaticResource LinkCard}" Tag="YouTube" AutomationProperties.Name="YouTube" Click="Open_YouTube">
                 <StackPanel Orientation="Horizontal">
                     <Path Width="18" Height="18" Fill="{DynamicResource B.Accent}"
                           Data="{StaticResource IconGeometry.YouTube}" Stretch="Uniform" Margin="0,0,10,0" />
@@ -189,7 +241,18 @@
                         <TextBlock Text="@Ali_Shortcuts" Style="{StaticResource LinkHandle}" />
                     </StackPanel>
                 </StackPanel>
-            </Border>
+            </Button>
+
+            <Button Style="{StaticResource LinkCard}" Tag="GitHub" AutomationProperties.Name="{DynamicResource S.About.GitHub}" Click="Open_GitHub">
+                <StackPanel Orientation="Horizontal">
+                    <Path Width="18" Height="18" Fill="{DynamicResource B.Accent}"
+                          Data="{StaticResource IconGeometry.GitHub}" Stretch="Uniform" Margin="0,0,10,0" />
+                    <StackPanel>
+                        <TextBlock Text="{DynamicResource S.About.GitHub}" Style="{StaticResource LinkName}" />
+                        <TextBlock Text="ali-shortcuts" Style="{StaticResource LinkHandle}" />
+                    </StackPanel>
+                </StackPanel>
+            </Button>
 
         </StackPanel>
     </ScrollViewer>

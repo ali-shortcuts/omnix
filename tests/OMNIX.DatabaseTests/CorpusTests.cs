@@ -82,7 +82,7 @@ internal static class CorpusTests
 
     private static void CatalogueGoldens()
     {
-        _eq("=IF(COUNT($D5,$E5)<2,\"\",$D5*$E5)",
+        _eq("=IF(COUNT($D5,$E5)<2,\"\",IFERROR($D5*$E5,\"\"))",
             FormulaCatalogue.LineTotal("$D5", "$E5"), "catalogue: line total qty*price");
         _eq("=IF(COUNT($F5,$G5)<2,\"\",$F5-$G5)",
             FormulaCatalogue.Balance("$F5", "$G5"), "catalogue: balance total-paid");
@@ -90,7 +90,7 @@ internal static class CorpusTests
             FormulaCatalogue.StockOnHand("$C5", "$D5", "$E5"), "catalogue: stock opening+in-out");
         _eq("=IF(COUNT($G5,$F5)<2,\"\",$G5-$F5)",
             FormulaCatalogue.FuelLitresSold("$G5", "$F5"), "catalogue: fuel meter end-start");
-        _eq("=IF(COUNT($F5,$H5,$I5)<3,\"\",$F5*$H5+$I5)",
+        _eq("=IF(COUNT($F5,$H5,$I5)<3,\"\",IFERROR($F5*$H5+$I5,\"\"))",
             FormulaCatalogue.GoldTotal("$F5", "$H5", "$I5"),
             "catalogue: gold net*rate+اجرت (no purity factor)");
         _eq("=IF(COUNT($E5,$F5,$G5)<3,\"\",$E5+$F5-$G5)",
@@ -173,7 +173,8 @@ internal static class CorpusTests
     private static JObject Field(string key, string label, string type,
         bool total = false, string formula = null, string[] choices = null,
         string lookupEntity = null, string lookupField = null,
-        string autoEntity = null, string autoMatch = null, string autoValue = null)
+        string autoEntity = null, string autoMatch = null, string autoValue = null,
+        bool snapshot = false)
     {
         var f = new JObject { ["key"] = key, ["label"] = label, ["type"] = type };
         if (total) f["total"] = true;
@@ -182,7 +183,7 @@ internal static class CorpusTests
         if (lookupEntity != null)
             f["lookup"] = new JObject { ["entity"] = lookupEntity, ["field"] = lookupField };
         if (autoEntity != null)
-            f["autoFrom"] = new JObject
+            f[snapshot ? "snapshotFrom" : "autoFrom"] = new JObject
             {
                 ["entity"] = autoEntity, ["matchField"] = autoMatch, ["valueField"] = autoValue
             };
@@ -286,7 +287,7 @@ internal static class CorpusTests
                         Field("total", "مجموع قابل پرداخت (افغانی)", "formula", total: true, formula: "{gold_price}+{making_total}"),
                         Field("paid", "پرداخت‌شده (افغانی)", "money", total: true),
                         Field("balance", "باقی‌مانده (افغانی)", "formula", total: true, formula: "{total}-{paid}")), data));
-            case 2: // خوراکه فروشی goods + sales with lookup/autoFrom + countif/sumif
+            case 2: // خوراکه فروشی goods + sales with lookup/snapshotFrom + countif/sumif
             {
                 var goods = new JArray();
                 string[] items = { "برنج (نمونه)", "روغن (نمونه)", "چای سبز (نمونه)", "شکر (نمونه)" };
@@ -315,8 +316,9 @@ internal static class CorpusTests
                         Field("product", "جنس", "lookup", lookupEntity: "goods", lookupField: "name"),
                         Field("customer", "مشتری", "text"),
                         Field("qty", "مقدار", "number", total: true),
-                        Field("unit_price", "قیمت فی واحد (افغانی)", "money",
-                            autoEntity: "goods", autoMatch: "name", autoValue: "sell_price"),
+                        Field("unit_price", "نرخ ثابت هر فروش فی واحد (افغانی)", "money",
+                            autoEntity: "goods", autoMatch: "name", autoValue: "sell_price",
+                            snapshot: true),
                         Field("total", "مجموع (افغانی)", "formula", total: true, formula: "{qty}*{unit_price}"),
                         Field("paid", "پرداخت‌شده (افغانی)", "money", total: true),
                         Field("balance", "باقی‌مانده (افغانی)", "formula", total: true, formula: "{total}-{paid}"),
@@ -614,10 +616,10 @@ internal static class CorpusTests
             // The summary stage must carry a formula of the right aggregate.
             var summaryStage = plan.Stages.FirstOrDefault(s => s.Id == "db-summary");
             if (summaryStage == null) { Fail(where, "no summary stage"); continue; }
-            string needle = metric.Aggregate == "countif" ? "COUNTIF("
-                : metric.Aggregate == "sumif" ? "SUMIF("
-                : metric.Aggregate == "average" ? "AVERAGE("
-                : metric.Aggregate == "count" ? "COUNTA(" : "SUM(";
+            string needle = metric.Aggregate == "countif" ? "COUNTIF"
+                : metric.Aggregate == "sumif" ? "SUMIFS("
+                : metric.Aggregate == "average" ? "AVERAGE"
+                : metric.Aggregate == "count" ? "COUNTA(" : "SUM";
             if (!FormulasIn(summaryStage.Args).Any(f => f.Contains(needle)))
                 Fail(where, "summary metric " + metric.Label + " missing " + needle);
         }
@@ -637,7 +639,10 @@ internal static class CorpusTests
             double paid = MetricValue(spec, entity, byField["paid"]) ?? 0;
             double balance = MetricValue(spec, entity, byField["balance"]) ?? 0;
             _valuesReconciled++;
-            if (Math.Abs(balance - (total - paid)) > Math.Max(0.01, Math.Abs(total) * 1e-9))
+            // Money lines are stored rounded to whole AFN, so the identity
+            // holds to within half a unit per sample row.
+            if (Math.Abs(balance - (total - paid)) >
+                Math.Max(0.01 + entity.Rows.Count * 0.5, Math.Abs(total) * 1e-9))
                 Fail(where, "قرض identity " + group.Key + ": balance=" + balance +
                     " total-paid=" + (total - paid));
         }
@@ -663,7 +668,9 @@ internal static class CorpusTests
 
     private static readonly string[] AllowedFunctions =
         { "IF", "IFERROR", "COUNT", "COUNTA", "COUNTIF", "SUM", "SUMIF",
-          "AVERAGE", "INDEX", "MATCH", "ROW", "MAX", "MIN", "ROUND" };
+          "SUMIFS", "COUNTIFS", "AVERAGEIFS", "OR", "AND",
+          "AVERAGE", "INDEX", "MATCH", "ROW", "MAX", "MIN", "ROUND",
+          "SUBSTITUTE", "SUMPRODUCT", "ISNUMBER" };
 
     /// <summary>Formula syntax invariants; returns a problem or null.</summary>
     private static string FormulaProblem(string formula, int dataEnd)
@@ -710,11 +717,56 @@ internal static class CorpusTests
         if (depth > 12) return null;
         var field = entity.Field(fieldKey);
         if (field == null) return null;
+        if (field.IsAggregate)
+        {
+            // Independent derived-stock recomputation: base +/- movement
+            // rows matched on the self key, excluded statuses skipped.
+            if (row[field.AggregateSelfMatchField] == null) return null;
+            string selfKey = row[field.AggregateSelfMatchField].ToString();
+            double total = 0;
+            if (field.AggregateBaseField != null)
+            {
+                double? baseValue = Resolve(spec, entity, row,
+                    field.AggregateBaseField, depth + 1);
+                if (baseValue == null) return null;
+                total = baseValue.Value;
+            }
+            foreach (var term in field.AggregateTerms)
+            {
+                var target = spec.Entity(term.Entity);
+                if (target == null) return null;
+                string[] excluded = term.ExcludeValues;
+                string excludeField = term.ExcludeField;
+                if (excludeField == null)
+                {
+                    var status = AccountingSemantics.ExcludedStatusField(target, out excluded);
+                    if (status != null) excludeField = status.Key;
+                }
+                double termSum = 0;
+                foreach (var movement in target.Rows)
+                {
+                    if (movement[term.MatchField] == null ||
+                        movement[term.MatchField].ToString() != selfKey) continue;
+                    if (excludeField != null && excluded != null &&
+                        movement[excludeField] != null &&
+                        excluded.Contains(movement[excludeField].ToString().Trim()))
+                        continue;
+                    if (term.ValueField == null) { termSum += 1; continue; }
+                    double? value = Resolve(spec, target, movement,
+                        term.ValueField, depth + 1);
+                    if (value != null) termSum += value.Value;
+                }
+                total += term.Sign * termSum;
+            }
+            return AccountingSemantics.RoundMoney(entity, field, total);
+        }
         if (field.Type == "formula")
         {
             var parser = new Eval(field.Formula, key =>
                 Resolve(spec, entity, row, key, depth + 1));
-            return parser.Run();
+            double? value = parser.Run();
+            return value == null ? (double?)null
+                : AccountingSemantics.RoundMoney(entity, field, value.Value);
         }
         if (field.AutoFromEntity != null)
         {
@@ -835,16 +887,29 @@ internal static class CorpusTests
             case "average":
             {
                 var values = entity.Rows
+                    .Where(r => !AccountingSemantics.IsExcludedRow(entity, r))
                     .Select(r => Resolve(spec, entity, r, metric.Field, 0))
                     .Where(v => v != null).Select(v => v.Value).ToList();
                 if (metric.Aggregate == "sum") return values.Sum();
                 return values.Count == 0 ? (double?)null : values.Average();
             }
             case "countif":
+            {
+                // Cancelled rows leave counts unless explicitly counted.
+                string[] excludedValues;
+                var statusField = AccountingSemantics.ExcludedStatusField(
+                    entity, out excludedValues);
+                bool explicitExcluded = statusField != null &&
+                    metric.Field == statusField.Key &&
+                    excludedValues.Contains(metric.Criteria);
                 return entity.Rows.Count(r => r[metric.Field] != null &&
-                    r[metric.Field].ToString() == metric.Criteria);
+                    r[metric.Field].ToString() == metric.Criteria &&
+                    (explicitExcluded ||
+                     !AccountingSemantics.IsExcludedRow(entity, r)));
+            }
             case "sumif":
                 return entity.Rows
+                    .Where(r => !AccountingSemantics.IsExcludedRow(entity, r))
                     .Where(r => r[metric.Field] != null &&
                                 r[metric.Field].ToString() == metric.Criteria)
                     .Select(r => Resolve(spec, entity, r, metric.SumField, 0))

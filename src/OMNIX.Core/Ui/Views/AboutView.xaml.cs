@@ -2,7 +2,6 @@ using System;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Input;
 using System.Reflection;
 using System.IO;
 using System.Threading.Tasks;
@@ -22,16 +21,38 @@ namespace OMNIX.Core.Ui
     /// </summary>
     public partial class AboutView : UserControl
     {
+        private string _versionDisplay = "v0.1";
+        private bool _shown;
+
+        private void RefreshVersionText()
+        {
+            VersionText.Text = Localization.Strings.T("S.Misc.Version") + " " + _versionDisplay;
+        }
+
         public AboutView()
         {
             InitializeComponent();
             try
             {
                 Version v = Assembly.GetExecutingAssembly().GetName().Version;
-                VersionText.Text = "v" + v.ToString(2); // display v0.1; assembly stays 0.1.0.0 internally
+                _versionDisplay = "v" + v.ToString(2); // display v0.1; assembly stays 0.1.0.0 internally
+                RefreshVersionText();
             }
             catch { }
             BugFilePathText.Text = BugMonitor.BugFilePath;
+            // System card + learning status load on first show (OnShown),
+            // not in the constructor: About is a lazy page and neither
+            // environment detection nor reading the recipe store / knowledge
+            // pack belongs on the pane-creation path.
+        }
+
+        /// <summary>First display: load the system card and learning
+        /// status once. Later displays keep the loaded state (language
+        /// switches refresh through RefreshLanguage).</summary>
+        public void OnShown()
+        {
+            if (_shown) return;
+            _shown = true;
             LoadSystemCard();
             LoadLearningStatus();
         }
@@ -53,9 +74,20 @@ namespace OMNIX.Core.Ui
         /// <summary>fa/en switch: code-set text (system card, recent
         /// errors, learning status) follows the new language. XAML
         /// DynamicResource text is swapped by WorkspaceController.</summary>
+        /// <summary>Shown again after another tab: recent errors and
+        /// learning status must not stay at their construction-time
+        /// values for the life of the pane.</summary>
+        public void OnShown()
+        {
+            RefreshLanguage();
+        }
+
         public void RefreshLanguage()
         {
+            RefreshVersionText();
             BugFilePathText.Text = BugMonitor.BugFilePath;
+            // Not shown yet: OnShown loads in the then-current language.
+            if (!_shown) return;
             LoadSystemCard();
             LoadLearningStatus();
         }
@@ -66,8 +98,7 @@ namespace OMNIX.Core.Ui
             // instead of faulting the async-void load wrapper.
             if (result == null || result.Length < 2)
             {
-                bool fa = SettingsManager.Instance.Settings.UiLanguage == "fa";
-                SystemCardText.Text = fa ? "شناسایی سیستم ناموفق بود" : "System detection failed";
+                SystemCardText.Text = Localization.Strings.T("S.About.SystemFailed");
                 SystemHintsText.Visibility = Visibility.Collapsed;
                 return;
             }
@@ -90,7 +121,7 @@ namespace OMNIX.Core.Ui
 
         private async Task LoadSystemCardCore()
         {
-            bool fa = SettingsManager.Instance.Settings.UiLanguage == "fa";
+            bool fa = Localization.Strings.IsPersian(SettingsManager.Instance.Settings.UiLanguage);
             string key = SystemCardCache.KeyFor(fa ? "fa" : "en", Logger.HostName);
             string[] cached;
             if (CardCache.TryGet(key, out cached)) ApplySystemCard(cached);
@@ -106,14 +137,14 @@ namespace OMNIX.Core.Ui
                 }));
                 // Language/host may have changed while detecting; only
                 // paint if this load still matches the current settings.
-                bool nowFa = SettingsManager.Instance.Settings.UiLanguage == "fa";
+                bool nowFa = Localization.Strings.IsPersian(SettingsManager.Instance.Settings.UiLanguage);
                 if (SystemCardCache.KeyFor(nowFa ? "fa" : "en", Logger.HostName) == key)
                     ApplySystemCard(result);
             }
             catch (Exception ex)
             {
                 Logger.Error("ui", "System card detection failed", ex);
-                SystemCardText.Text = fa ? "شناسایی سیستم ناموفق بود" : "System detection failed";
+                SystemCardText.Text = Localization.Strings.T("S.About.SystemFailed", fa ? "fa" : "en");
             }
         }
 
@@ -130,11 +161,15 @@ namespace OMNIX.Core.Ui
                 string errorText = await Task.Run(() =>
                 {
                     var errors = Logger.RecentErrors(3);
+                    string lang = fa ? "fa" : "en";
                     return errors.Count == 0
-                        ? (fa ? "خطای تازه‌ای نیست ✅" : "No recent errors ✅")
-                        : (fa ? "آخرین خطاها: " : "Recent errors: ") + errors.Count;
+                        ? Localization.Strings.T("S.About.NoRecentErrors", lang)
+                        : string.Format(Localization.Strings.T("S.About.RecentErrors", lang),
+                            Localization.BidiText.LocalizeDigits(
+                                errors.Count.ToString(),
+                                Localization.Strings.IsPersian(lang)));
                 });
-                bool nowFa = SettingsManager.Instance.Settings.UiLanguage == "fa";
+                bool nowFa = Localization.Strings.IsPersian(SettingsManager.Instance.Settings.UiLanguage);
                 if (nowFa == fa) RecentErrorsText.Text = errorText;
             }
             catch (Exception ex) { Logger.Error("ui", "Recent errors load failed", ex); }
@@ -152,9 +187,9 @@ namespace OMNIX.Core.Ui
             // Disable before the modal dialog: its nested message pump
             // could otherwise run a queued second click into a 2nd dialog.
             DiagnosticsButton.IsEnabled = false;
-            bool fa = SettingsManager.Instance.Settings.UiLanguage == "fa";
+            bool fa = Localization.Strings.IsPersian(SettingsManager.Instance.Settings.UiLanguage);
             var dialog = new Microsoft.Win32.SaveFileDialog {
-                Filter = "Diagnostic report (*.json)|*.json", DefaultExt = ".json", AddExtension = true,
+                Filter = Localization.Strings.T("S.BugMonitor.Export", fa ? "fa" : "en") + " (*.json)|*.json", DefaultExt = ".json", AddExtension = true,
                 FileName = "OMNIX-bug-report-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json"
             };
             bool? picked;
@@ -163,7 +198,7 @@ namespace OMNIX.Core.Ui
             if (picked != true) { DiagnosticsButton.IsEnabled = true; return; }
             if (PathPolicy.ValidateUserPickedExportPath(dialog.FileName, ".json") != null)
             { DiagnosticsStatus.Text = Localization.Strings.T("S.Security.ExportPathInvalid"); DiagnosticsButton.IsEnabled = true; return; }
-            DiagnosticsStatus.Text = fa ? "در حال ساخت گزارش…" : "Preparing report…";
+            DiagnosticsStatus.Text = Localization.Strings.T("S.About.PreparingReport", fa ? "fa" : "en");
             try
             {
                 string destination = dialog.FileName;
@@ -178,7 +213,7 @@ namespace OMNIX.Core.Ui
                         report["environment"] = BugMonitor.EnvironmentSnapshot(env);
                         report["selfCheck"] = BugMonitor.SelfCheck(env);
                         // Proactive audit with live data: design colours,
-                        // fa/en strings, all 216 capabilities, settings,
+                        // fa/en strings, all capabilities, settings,
                         // skills/routing, disk, version, memory, provider
                         // latency — smallest wrong details included.
                         var capabilityRows = new List<string[]>();
@@ -209,12 +244,14 @@ namespace OMNIX.Core.Ui
                     var traces = runtime == null ? null : runtime["requests"] as Newtonsoft.Json.Linq.JArray;
                     return traces == null ? 0 : traces.Count;
                 });
-                DiagnosticsStatus.Text = fa ? "گزارش ذخیره شد؛ " + requests + " مسیر اجرا." : "Report saved: " + requests + " traces.";
+                DiagnosticsStatus.Text = string.Format(
+                    Localization.Strings.T("S.About.ReportSaved", fa ? "fa" : "en"),
+                    Localization.BidiText.LocalizeDigits(requests.ToString(), fa));
             }
             catch (Exception ex)
             {
                 // Do not show or log exception messages containing personal destination paths.
-                DiagnosticsStatus.Text = (fa ? "ذخیرهٔ گزارش ناموفق: " : "Report export failed: ") + ex.GetType().Name;
+                DiagnosticsStatus.Text = Localization.Strings.T("S.DiagnosticsFailed", fa ? "fa" : "en") + " " + ex.GetType().Name;
             }
             finally { DiagnosticsButton.IsEnabled = true; }
         }
@@ -259,14 +296,25 @@ namespace OMNIX.Core.Ui
             try
             {
                 string lang = Lang; // capture on UI thread, not in Task.Run
-                string text = await Task.Run(() =>
+                var state = await Task.Run(() =>
                 {
                     var service = OMNIX.Core.Agent.Database.LearningService.OpenDefault();
-                    return string.Format(
-                        OMNIX.Core.Localization.Strings.T("S.Learning.Status", lang),
-                        service.RecipeCount, service.LoadCurrentPack().DisplayVersion);
+                    return new
+                    {
+                        Text = string.Format(
+                            OMNIX.Core.Localization.Strings.T("S.Learning.Status", lang),
+                            OMNIX.Core.Localization.BidiText.LocalizeDigits(
+                                service.RecipeCount.ToString(),
+                                OMNIX.Core.Localization.Strings.IsPersian(lang)),
+                            OMNIX.Core.Localization.BidiText.ForUi(
+                                service.LoadCurrentPack().DisplayVersion,
+                                OMNIX.Core.Localization.Strings.IsPersian(lang))),
+                        Paused = service.IsPaused
+                    };
                 });
-                LearningStatus.Text = text;
+                LearningStatus.Text = state.Text;
+                LearningPauseButton.Content = OMNIX.Core.Localization.Strings.T(
+                    state.Paused ? "S.Learning.Resume" : "S.Learning.Pause", lang);
             }
             catch (Exception ex)
             {
@@ -302,7 +350,9 @@ namespace OMNIX.Core.Ui
                     : result.Status == OMNIX.Core.Agent.Database.KnowledgeUpdateStatus.Offline
                         ? "S.Learning.Offline" : "S.Learning.Rejected";
                 LearningStatus.Text = string.Format(
-                    OMNIX.Core.Localization.Strings.T(key, Lang), result.Version);
+                    OMNIX.Core.Localization.Strings.T(key, Lang),
+                    OMNIX.Core.Localization.BidiText.ForUi(result.Version,
+                        OMNIX.Core.Localization.Strings.IsPersian(Lang)));
             }
             catch (Exception ex)
             {
@@ -356,7 +406,7 @@ namespace OMNIX.Core.Ui
             try
             {
                 var dialog = new Microsoft.Win32.SaveFileDialog {
-                    Filter = "OMNIX recipes (*.json)|*.json", DefaultExt = ".json", AddExtension = true,
+                    Filter = Localization.Strings.T("S.Learning.Recipes") + " (*.json)|*.json", DefaultExt = ".json", AddExtension = true,
                     FileName = "omnix-recipes-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json"
                 };
                 if (dialog.ShowDialog() != true) return;
@@ -371,13 +421,15 @@ namespace OMNIX.Core.Ui
                     string temp = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
                     try
                     {
-                        File.WriteAllText(temp, service.ExportRecipesJson(),
+                        int exported;
+                        string json = service.ExportRecipesJson(out exported);
+                        File.WriteAllText(temp, json,
                             new System.Text.UTF8Encoding(false));
                         if (File.Exists(destination)) File.Replace(temp, destination, null);
                         else File.Move(temp, destination);
+                        return exported;
                     }
                     finally { if (File.Exists(temp)) File.Delete(temp); }
-                    return service.RecipeCount;
                 });
                 LearningStatus.Text = count == 0
                     ? OMNIX.Core.Localization.Strings.T("S.Learning.NoRecipe", Lang)
@@ -391,38 +443,150 @@ namespace OMNIX.Core.Ui
             finally { LearningExportButton.IsEnabled = true; }
         }
 
+        private async void ImportRecipes(object sender, RoutedEventArgs e)
+        {
+            try { await OfficeUi.RunAsync(Dispatcher, () => ImportRecipesCore(sender, e)); }
+            catch (Exception ex) { Logger.Error("ui", "About ImportRecipes failed", ex); }
+        }
+
+        private async Task ImportRecipesCore(object sender, RoutedEventArgs e)
+        {
+            if (!LearningImportButton.IsEnabled) return;
+            LearningImportButton.IsEnabled = false;
+            try
+            {
+                var dialog = new Microsoft.Win32.OpenFileDialog {
+                    Filter = Localization.Strings.T("S.Learning.Recipes") + " (*.json)|*.json",
+                    DefaultExt = ".json", CheckFileExists = true
+                };
+                if (dialog.ShowDialog() != true) return;
+                string source = dialog.FileName;
+                int changed = await Task.Run(() =>
+                {
+                    // Bounded stream read: a file that grows between a
+                    // length check and ReadAllText must not be read whole.
+                    string json = ReadBoundedText(source, 4L * 1024L * 1024L);
+                    if (json == null) return -1;
+                    return OMNIX.Core.Agent.Database.LearningService.OpenDefault()
+                        .ImportRecipesJson(json);
+                });
+                LearningStatus.Text = changed < 0
+                    ? OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang)
+                    : string.Format(
+                        OMNIX.Core.Localization.Strings.T("S.Learning.Imported", Lang),
+                        OMNIX.Core.Localization.BidiText.LocalizeDigits(
+                            changed.ToString(),
+                            OMNIX.Core.Localization.Strings.IsPersian(Lang)));
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Learning import failed", ex);
+                LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang);
+            }
+            finally { LearningImportButton.IsEnabled = true; }
+        }
+
+        private async void ToggleLearningPause(object sender, RoutedEventArgs e)
+        {
+            try { await OfficeUi.RunAsync(Dispatcher, () => ToggleLearningPauseCore(sender, e)); }
+            catch (Exception ex) { Logger.Error("ui", "About ToggleLearningPause failed", ex); }
+        }
+
+        private async Task ToggleLearningPauseCore(object sender, RoutedEventArgs e)
+        {
+            if (!LearningPauseButton.IsEnabled) return;
+            LearningPauseButton.IsEnabled = false;
+            try
+            {
+                var result = await Task.Run(() =>
+                {
+                    var service = OMNIX.Core.Agent.Database.LearningService.OpenDefault();
+                    bool next = !service.IsPaused;
+                    bool ok = service.SetPaused(next);
+                    // Report the state that actually persisted, not the
+                    // state that was requested: a failed pause must never
+                    // read as "resumed" (or the reverse).
+                    return new { Ok = ok, Paused = service.IsPaused };
+                });
+                LearningPauseButton.Content = OMNIX.Core.Localization.Strings.T(
+                    result.Paused ? "S.Learning.Resume" : "S.Learning.Pause", Lang);
+                LearningStatus.Text = OMNIX.Core.Localization.Strings.T(
+                    !result.Ok ? "S.Learning.Failed"
+                    : result.Paused ? "S.Learning.Paused" : "S.Learning.Resumed", Lang);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Learning pause toggle failed", ex);
+                LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang);
+            }
+            finally { LearningPauseButton.IsEnabled = true; }
+        }
+
+        private async void DeleteLearningMemory(object sender, RoutedEventArgs e)
+        {
+            try { await OfficeUi.RunAsync(Dispatcher, () => DeleteLearningMemoryCore(sender, e)); }
+            catch (Exception ex) { Logger.Error("ui", "About DeleteLearningMemory failed", ex); }
+        }
+
+        private async Task DeleteLearningMemoryCore(object sender, RoutedEventArgs e)
+        {
+            if (!LearningDeleteButton.IsEnabled) return;
+            // Deleting every saved recipe is irreversible; one click
+            // among the other learning buttons must not do it silently.
+            if (!Dialogs.OmnixDialogs.ConfirmDestructive(
+                    "S.Learning.DeleteMemory", "S.Learning.DeleteMemory")) return;
+            LearningDeleteButton.IsEnabled = false;
+            try
+            {
+                bool deleted = await Task.Run(() =>
+                    OMNIX.Core.Agent.Database.LearningService.OpenDefault()
+                        .DeleteAllRecipes());
+                LearningStatus.Text = OMNIX.Core.Localization.Strings.T(
+                    deleted ? "S.Learning.Deleted" : "S.Learning.Failed", Lang);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Learning delete failed", ex);
+                LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang);
+            }
+            finally { LearningDeleteButton.IsEnabled = true; }
+        }
+
+        private static string ReadBoundedText(string path, long maxBytes)
+        {
+            try
+            {
+                using (var stream = new FileStream(path, FileMode.Open,
+                           FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var ms = new MemoryStream())
+                {
+                    var buffer = new byte[8192];
+                    int read;
+                    while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        if (ms.Length + read > maxBytes) return null;
+                        ms.Write(buffer, 0, read);
+                    }
+                    return System.Text.Encoding.UTF8.GetString(ms.ToArray());
+                }
+            }
+            catch { return null; }
+        }
+
         private static void Open(string url)
         {
             Util.ProcessLauncher.Open(url);
         }
 
-        // Link cards are focusable; Enter/Space activates the focused card
-        // (same target as the mouse handler named in its Tag).
-        private void LinkCard_KeyDown(object sender, KeyEventArgs e)
-        {
-            if (e.Key != Key.Enter && e.Key != Key.Space) return;
-            var card = sender as FrameworkElement;
-            string target = card != null ? card.Tag as string : null;
-            if (target == null) return;
-            e.Handled = true;
-            switch (target)
-            {
-                case "Email": Open_Email(sender, null); break;
-                case "Telegram": Open_Telegram(sender, null); break;
-                case "TelegramChannel": Open_TelegramChannel(sender, null); break;
-                case "Facebook": Open_Facebook(sender, null); break;
-                case "TikTok": Open_TikTok(sender, null); break;
-                case "Instagram": Open_Instagram(sender, null); break;
-                case "YouTube": Open_YouTube(sender, null); break;
-            }
-        }
-
-        private void Open_Email(object sender, MouseButtonEventArgs e) { Open("mailto:Ali.hekmati2026@gmail.com"); }
-        private void Open_Telegram(object sender, MouseButtonEventArgs e) { Open("https://t.me/Ali_silent0"); }
-        private void Open_TelegramChannel(object sender, MouseButtonEventArgs e) { Open("https://t.me/Ali_shortcuts"); }
-        private void Open_Facebook(object sender, MouseButtonEventArgs e) { Open("https://www.facebook.com/AliShortcuts"); }
-        private void Open_TikTok(object sender, MouseButtonEventArgs e) { Open("https://www.tiktok.com/@ali_shortcuts"); }
-        private void Open_Instagram(object sender, MouseButtonEventArgs e) { Open("https://www.instagram.com/ali_shortcuts"); }
-        private void Open_YouTube(object sender, MouseButtonEventArgs e) { Open("https://www.youtube.com/@Ali_Shortcuts"); }
+        // Link cards are real Buttons: Click covers mouse, Space/Enter
+        // and UIA Invoke with the same target.
+        private void Open_Email(object sender, RoutedEventArgs e) { Open("mailto:Ali.hekmati2026@gmail.com"); }
+        private void Open_Telegram(object sender, RoutedEventArgs e) { Open("https://t.me/Ali_silent0"); }
+        private void Open_TelegramChannel(object sender, RoutedEventArgs e) { Open("https://t.me/Ali_shortcuts"); }
+        private void Open_Facebook(object sender, RoutedEventArgs e) { Open("https://www.facebook.com/AliShortcuts"); }
+        private void Open_TikTok(object sender, RoutedEventArgs e) { Open("https://www.tiktok.com/@ali_shortcuts"); }
+        private void Open_Instagram(object sender, RoutedEventArgs e) { Open("https://www.instagram.com/ali_shortcuts"); }
+        private void Open_YouTube(object sender, RoutedEventArgs e) { Open("https://www.youtube.com/@Ali_Shortcuts"); }
+        private void Open_GitHub(object sender, RoutedEventArgs e) { Open("https://github.com/ali-shortcuts"); }
     }
 }

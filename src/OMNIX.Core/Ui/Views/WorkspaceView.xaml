@@ -7,7 +7,7 @@
              mc:Ignorable="d"
              d:DesignWidth="360" d:DesignHeight="640"
              AutomationProperties.AutomationId="OMNIX.WorkspaceRoot"
-             AutomationProperties.Name="OMNIX Workspace"
+             AutomationProperties.Name="{DynamicResource S.A11y.Workspace}"
              Background="{DynamicResource B.Background}"
              KeyboardNavigation.TabNavigation="Cycle">
 
@@ -24,12 +24,14 @@
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Padding" Value="9,5" />
             <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="MinHeight" Value="24" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
+                        <Grid>
                         <Border x:Name="bd" Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
@@ -37,11 +39,13 @@
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
                                               RecognizesAccessKey="True" />
                         </Border>
+                        <Border x:Name="focusRing" BorderBrush="{DynamicResource B.AccentForeground}" BorderThickness="2" CornerRadius="6" Margin="2" IsHitTestVisible="False" Visibility="Collapsed" />
+                        </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="bd" Property="Opacity" Value="0.85" />
                             </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource B.Accent}" /><Setter TargetName="bd" Property="BorderThickness" Value="2" /></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource B.Foreground}" /><Setter TargetName="bd" Property="BorderThickness" Value="2" /><Setter TargetName="focusRing" Property="Visibility" Value="Visible" /></Trigger>
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="bd" Property="Opacity" Value="0.7" />
                             </Trigger>
@@ -51,10 +55,20 @@
             </Setter>
         </Style>
 
-        <Style x:Key="AccentButton" TargetType="Button" BasedOn="{StaticResource OmnixButton}">
-            <Setter Property="Background" Value="{DynamicResource B.Accent}" />
-            <Setter Property="Foreground" Value="{DynamicResource B.AccentForeground}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource B.Accent}" />
+        <Style x:Key="ReferenceInput" TargetType="TextBox">
+            <Setter Property="Background" Value="{DynamicResource B.Surface}" />
+            <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CaretBrush" Value="{DynamicResource B.Foreground}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="4,3" />
+            <Style.Triggers>
+                <Trigger Property="IsKeyboardFocused" Value="True">
+                    <Setter Property="BorderBrush" Value="{DynamicResource B.Accent}" />
+                    <Setter Property="BorderThickness" Value="2" />
+                </Trigger>
+            </Style.Triggers>
         </Style>
 
         <Style x:Key="TabToggle" TargetType="RadioButton">
@@ -66,18 +80,32 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
+                        <Grid>
                         <Border x:Name="bd" Background="Transparent" BorderBrush="Transparent" BorderThickness="2" CornerRadius="8" Padding="10,3">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
+                        <Border x:Name="focusRing" BorderBrush="{DynamicResource B.AccentForeground}" BorderThickness="2" CornerRadius="6" Margin="2" IsHitTestVisible="False" Visibility="Collapsed" />
+                        </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource B.Accent}" />
+                                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource B.Foreground}" />
                                 <Setter TargetName="bd" Property="BorderThickness" Value="2" />
+                                <Setter TargetName="focusRing" Property="Visibility" Value="Visible" />
                             </Trigger>
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource B.Accent}" />
                                 <Setter Property="Foreground" Value="{DynamicResource B.AccentForeground}" />
                             </Trigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsChecked" Value="True" />
+                                    <Condition Property="IsKeyboardFocused" Value="True" />
+                                </MultiTrigger.Conditions>
+                                <!-- Checked tab is accent-filled: the inner
+                                     AccentForeground ring carries focus there
+                                     (Foreground-on-Accent is only 2.17:1 dark). -->
+                                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource B.Foreground}" />
+                            </MultiTrigger>
                             <MultiTrigger>
                                 <MultiTrigger.Conditions>
                                     <Condition Property="IsChecked" Value="False" />
@@ -108,7 +136,7 @@
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Orientation="Horizontal" Grid.Column="0" Margin="0,0,8,0">
-                    <TextBlock Text="OMNIX" FontSize="15" FontWeight="Bold"
+                    <TextBlock Text="{DynamicResource S.AppName}" FontSize="15" FontWeight="Bold"
                                Foreground="{DynamicResource B.Accent}" VerticalAlignment="Center" />
                 </StackPanel>
                 <WrapPanel Grid.Column="1">
@@ -122,7 +150,7 @@
                     <RadioButton x:Name="TabLearn" Visibility="Collapsed" Style="{StaticResource TabToggle}" GroupName="OmnixTabs" Content="{DynamicResource S.Tab.Learn}" Checked="ShowLearn" />
                     <Button x:Name="WorkspaceMenuButton" Content="☰" FontFamily="Segoe UI Symbol" Style="{StaticResource OmnixButton}"
                             Click="OpenWorkspaceMenu" Margin="6,0,0,0" Padding="8,2" ToolTip="{DynamicResource S.Menu}"
-                            AutomationProperties.AutomationId="OMNIX.WorkspaceMenu" AutomationProperties.Name="Workspace menu" />
+                            AutomationProperties.AutomationId="OMNIX.WorkspaceMenu" AutomationProperties.Name="{DynamicResource S.Menu}" />
                 </WrapPanel>
             </Grid>
         </Border>
@@ -130,7 +158,8 @@
         <!-- Pages -->
         <Grid Grid.Row="1">
             <local:ChatView x:Name="ChatPage" />
-            <local:SettingsView x:Name="SettingsPage" Visibility="Collapsed" />
+            <!-- Lazy: SettingsView (20 KB BAML) is built on first show, not at pane creation. -->
+            <ContentControl x:Name="SettingsPage" Visibility="Collapsed" />
             <DockPanel x:Name="LearnPage" Visibility="Collapsed" Margin="8">
                 <StackPanel DockPanel.Dock="Top">
                     <Grid>
@@ -138,25 +167,26 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <ComboBox x:Name="ReferenceHost" AutomationProperties.Name="Reference host" Style="{StaticResource OmnixCombo}" Grid.Column="0" SelectedIndex="0" SelectionChanged="ReferenceChanged">
+                        <ComboBox x:Name="ReferenceHost" AutomationProperties.Name="{DynamicResource S.A11y.ReferenceHost}" Style="{StaticResource OmnixCombo}" Grid.Column="0" SelectedIndex="0" SelectionChanged="ReferenceChanged">
                             <ComboBoxItem Content="Excel" /><ComboBoxItem Content="Word" /><ComboBoxItem Content="PowerPoint" />
                         </ComboBox>
-                        <ComboBox x:Name="ReferenceLanguage" AutomationProperties.Name="Reference language" Style="{StaticResource OmnixCombo}" Grid.Column="1" SelectedIndex="0"
+                        <ComboBox x:Name="ReferenceLanguage" AutomationProperties.Name="{DynamicResource S.A11y.ReferenceLanguage}" Style="{StaticResource OmnixCombo}" Grid.Column="1" SelectedIndex="0"
                                   SelectionChanged="ReferenceChanged" Margin="6,0,0,0" MinWidth="82">
                             <ComboBoxItem Content="English" Tag="en" />
                             <ComboBoxItem Content="فارسی" Tag="fa" />
                         </ComboBox>
                     </Grid>
-                    <TextBox x:Name="ReferenceQuery" AutomationProperties.Name="Reference search" TextChanged="ReferenceChanged" ToolTip="{DynamicResource S.Reference.SearchFunction}" Margin="0,6" />
+                    <TextBox x:Name="ReferenceQuery" AutomationProperties.Name="{DynamicResource S.Reference.SearchFunction}" Style="{StaticResource ReferenceInput}" TextChanged="ReferenceChanged" ToolTip="{DynamicResource S.Reference.SearchTopic}" AutomationProperties.HelpText="{DynamicResource S.Reference.SearchTopic}" Margin="0,6" />
                     <WrapPanel>
-                        <Button x:Name="ReferencePreviousButton" Content="{DynamicResource S.Previous}" Click="ReferencePrevious" />
-                        <Button x:Name="ReferenceNextButton" Content="{DynamicResource S.Next}" Click="ReferenceNext" Margin="6,0" />
+                        <Button x:Name="ReferencePreviousButton" Content="{DynamicResource S.Previous}" Click="ReferencePrevious" Style="{StaticResource OmnixButton}" AutomationProperties.AutomationId="OMNIX.ReferencePrevious" />
+                        <Button x:Name="ReferenceNextButton" Content="{DynamicResource S.Next}" Click="ReferenceNext" Margin="6,0" Style="{StaticResource OmnixButton}" AutomationProperties.AutomationId="OMNIX.ReferenceNext" />
                     </WrapPanel>
                 </StackPanel>
-                <TextBox x:Name="ReferenceText" AutomationProperties.Name="Reference results" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                <TextBox x:Name="ReferenceText" AutomationProperties.Name="{DynamicResource S.A11y.ReferenceResults}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
                          Background="{DynamicResource B.Background}" Foreground="{DynamicResource B.Foreground}" BorderThickness="0" />
             </DockPanel>
-            <local:AboutView x:Name="AboutPage" Visibility="Collapsed" />
+            <!-- Lazy: AboutView (17 KB BAML + system-card/learning loads) is built on first show. -->
+            <ContentControl x:Name="AboutPage" Visibility="Collapsed" />
         </Grid>
     </Grid>
 </UserControl>

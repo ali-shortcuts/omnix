@@ -4,6 +4,79 @@
          (left/end side in Persian, right in English). Merged by every view
          that hosts a ComboBox so no pane falls back to the unthemed
          default template. Colours come from the Light/Dark theme brushes. -->
+    <!-- Keyboard focus for controls that keep their default template:
+         the default dotted-black focus visual is invisible on the dark
+         pane. Implicit styles (merged by every view) only replace the
+         focus visual; templates/glyphs stay the system ones. -->
+    <Style TargetType="CheckBox">
+        <!-- WCAG 2.5.8 target size: default glyph rows are ~18px tall. -->
+        <Setter Property="MinHeight" Value="24" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="FocusVisualStyle">
+            <Setter.Value>
+                <Style>
+                    <Setter Property="Control.Template">
+                        <Setter.Value>
+                            <ControlTemplate>
+                                <Border BorderBrush="{DynamicResource B.Accent}" BorderThickness="2" Margin="-2" CornerRadius="3" />
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style TargetType="RadioButton">
+        <!-- WCAG 2.5.8 target size: default glyph rows are ~18px tall. -->
+        <Setter Property="MinHeight" Value="24" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="FocusVisualStyle">
+            <Setter.Value>
+                <Style>
+                    <Setter Property="Control.Template">
+                        <Setter.Value>
+                            <ControlTemplate>
+                                <Border BorderBrush="{DynamicResource B.Accent}" BorderThickness="2" Margin="-2" CornerRadius="3" />
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style TargetType="Slider">
+        <!-- WCAG 2.5.8 target size: default glyph rows are ~18px tall. -->
+        <Setter Property="MinHeight" Value="24" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="FocusVisualStyle">
+            <Setter.Value>
+                <Style>
+                    <Setter Property="Control.Template">
+                        <Setter.Value>
+                            <ControlTemplate>
+                                <Border BorderBrush="{DynamicResource B.Accent}" BorderThickness="2" Margin="-2" CornerRadius="3" />
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style TargetType="Expander">
+        <Setter Property="FocusVisualStyle">
+            <Setter.Value>
+                <Style>
+                    <Setter Property="Control.Template">
+                        <Setter.Value>
+                            <ControlTemplate>
+                                <Border BorderBrush="{DynamicResource B.Accent}" BorderThickness="2" Margin="-2" CornerRadius="3" />
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </Setter.Value>
+        </Setter>
+    </Style>
     <Style x:Key="OmnixComboItem" TargetType="ComboBoxItem">
         <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
         <Setter Property="Background" Value="{DynamicResource B.Surface}" />
@@ -16,11 +89,15 @@
                         <ContentPresenter />
                     </Border>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsHighlighted" Value="True">
-                            <Setter Property="Background" Value="{DynamicResource B.Accent}" />
-                            <Setter Property="Foreground" Value="{DynamicResource B.AccentForeground}" />
-                        </Trigger>
+                        <!-- Selected (bold, on Background) stays distinguishable
+                             from the keyboard/mouse highlight (accent fill);
+                             both used to be the same accent block. -->
                         <Trigger Property="IsSelected" Value="True">
+                            <Setter Property="Background" Value="{DynamicResource B.Background}" />
+                            <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
+                            <Setter Property="FontWeight" Value="Bold" />
+                        </Trigger>
+                        <Trigger Property="IsHighlighted" Value="True">
                             <Setter Property="Background" Value="{DynamicResource B.Accent}" />
                             <Setter Property="Foreground" Value="{DynamicResource B.AccentForeground}" />
                         </Trigger>
@@ -89,11 +166,92 @@
                             <Setter TargetName="PART_EditableTextBox" Property="FlowDirection" Value="RightToLeft" />
                             <Setter TargetName="DropDownBorder" Property="FlowDirection" Value="RightToLeft" />
                         </Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True">
+                        <!-- FocusWithin: an editable combo's keyboard focus sits
+                             in PART_EditableTextBox, not on the ComboBox itself. -->
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
                             <Setter TargetName="ComboBorder" Property="BorderBrush" Value="{DynamicResource B.Accent}" />
                             <Setter TargetName="ComboBorder" Property="BorderThickness" Value="2" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.65" /></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <!-- Themed tooltip: the default system tooltip stayed light above a
+         dark pane (and ignored the selected language's direction). -->
+    <Style TargetType="ToolTip">
+        <Setter Property="Background" Value="{DynamicResource B.Surface}" />
+        <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Padding" Value="8,5" />
+        <Setter Property="FontSize" Value="11.5" />
+        <Setter Property="MaxWidth" Value="320" />
+    </Style>
+    <!-- Themed scrollbar: default WPF scrollbars are light system chrome
+         in every theme, a bright stripe down the dark pane. System
+         width/height setters keep the user's sizing (and HC) intact;
+         only the colours follow the theme. -->
+    <Style x:Key="OmnixScrollPageButton" TargetType="RepeatButton">
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="RepeatButton">
+                    <Border Background="Transparent" />
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style TargetType="ScrollBar">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Width" Value="{x:Static SystemParameters.VerticalScrollBarWidth}" />
+        <Setter Property="MinWidth" Value="{x:Static SystemParameters.VerticalScrollBarWidth}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ScrollBar">
+                    <Grid Background="{TemplateBinding Background}">
+                        <Track x:Name="PART_Track" IsDirectionReversed="True">
+                            <Track.DecreaseRepeatButton>
+                                <RepeatButton x:Name="PageUp" Style="{StaticResource OmnixScrollPageButton}"
+                                              Command="{x:Static ScrollBar.PageUpCommand}" />
+                            </Track.DecreaseRepeatButton>
+                            <Track.IncreaseRepeatButton>
+                                <RepeatButton x:Name="PageDown" Style="{StaticResource OmnixScrollPageButton}"
+                                              Command="{x:Static ScrollBar.PageDownCommand}" />
+                            </Track.IncreaseRepeatButton>
+                            <Track.Thumb>
+                                <Thumb x:Name="Thumb" MinHeight="24">
+                                    <Thumb.Template>
+                                        <ControlTemplate TargetType="Thumb">
+                                            <Border x:Name="thumbBd" CornerRadius="4" Margin="3"
+                                                    Background="{DynamicResource B.Border}" />
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="thumbBd" Property="Background" Value="{DynamicResource B.Accent}" />
+                                                </Trigger>
+                                                <Trigger Property="IsDragging" Value="True">
+                                                    <Setter TargetName="thumbBd" Property="Background" Value="{DynamicResource B.Accent}" />
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                        </Track>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="Orientation" Value="Horizontal">
+                            <Setter Property="Width" Value="Auto" />
+                            <Setter Property="MinWidth" Value="0" />
+                            <Setter Property="Height" Value="{x:Static SystemParameters.HorizontalScrollBarHeight}" />
+                            <Setter Property="MinHeight" Value="{x:Static SystemParameters.HorizontalScrollBarHeight}" />
+                            <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False" />
+                            <Setter TargetName="PageUp" Property="Command" Value="{x:Static ScrollBar.PageLeftCommand}" />
+                            <Setter TargetName="PageDown" Property="Command" Value="{x:Static ScrollBar.PageRightCommand}" />
+                            <Setter TargetName="Thumb" Property="MinHeight" Value="0" />
+                            <Setter TargetName="Thumb" Property="MinWidth" Value="24" />
+                        </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>

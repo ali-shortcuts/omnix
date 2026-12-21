@@ -2,23 +2,36 @@
 <!--
   OMNIX ribbon for Excel (spec Section 3, Layer 2 + decision from Section 4.4).
   The tab is placed consciously right after the Home tab (insertAfterMso="TabHome").
+  Every visible string is a getLabel/getScreentip/getSupertip/getKeytip callback
+  resolved from the fa/en dictionaries (OMNIX.Core.Ui.RibbonLabels);
+  a language switch invalidates the cached values, so the ribbon
+  relabels immediately. Ribbon direction follows the Office UI
+  language — RibbonX has no per-tab RTL switch — while Persian
+  labels themselves render right-to-left.
 -->
 <customUI xmlns="http://schemas.microsoft.com/office/2009/07/customui" onLoad="Ribbon_Load">
   <ribbon>
     <tabs>
-      <tab id="OmnixTab" label="OMNIX" insertAfterMso="TabHome" keytip="OX">
-        <group id="OmnixGroupAssistant" label="AI Assistant" autoScale="false">
+      <tab id="OmnixTab" getLabel="GetLabel" insertAfterMso="TabHome" getKeytip="GetKeytip">
+        <group id="OmnixGroupAssistant" getLabel="GetLabel" autoScale="false">
           <button id="OmnixOpenWorkspace"
-                  label="Open Workspace"
+                  getLabel="GetLabel"
                   size="large"
-                  getScreentip="GetScreentipOpen"
+                  getKeytip="GetKeytip"
+                  getScreentip="GetScreentip"
+                  getSupertip="GetSupertip"
+                  getImage="GetImage"
                   onAction="OnOpenWorkspace"
                   getVisible="GetVisible" />
         </group>
-        <group id="OmnixGroupTools" label="OMNIX" autoScale="false">
+        <group id="OmnixGroupTools" getLabel="GetLabel" autoScale="false">
           <button id="OmnixSettingsButton"
-                  label="Settings"
+                  getLabel="GetLabel"
                   size="large"
+                  getKeytip="GetKeytip"
+                  getScreentip="GetScreentip"
+                  getSupertip="GetSupertip"
+                  getImage="GetImage"
                   onAction="OnOpenSettings"
                   getVisible="GetVisible" />
         </group>

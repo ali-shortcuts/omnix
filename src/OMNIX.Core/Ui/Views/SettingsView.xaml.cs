@@ -92,7 +92,20 @@ namespace OMNIX.Core.Ui
 
         public void OnShown()
         {
+            // Pick up another host's changes even if the watcher missed one.
+            try { SettingsManager.Instance.ReloadIfChanged(); } catch { }
             if (!_loading) LoadFromSettings();
+        }
+
+        /// <summary>Another Office host saved settings while this page is
+        /// visible: refresh controls from the newest state so this page
+        /// cannot clobber it on Save. A typed-but-unsaved API key is kept.</summary>
+        public void RefreshFromExternalChange()
+        {
+            if (_loading) return;
+            string typedKey = ApiKeyBox.Password;
+            LoadFromSettings();
+            if (!string.IsNullOrEmpty(typedKey)) ApiKeyBox.Password = typedKey;
         }
 
         /// <summary>fa/en switch while Settings is visible: code-set status
@@ -100,9 +113,68 @@ namespace OMNIX.Core.Ui
         /// language; XAML DynamicResource text swaps via the dictionary.</summary>
         public void RefreshLanguage()
         {
+            // Re-label the custom-model entry in place; discovered model
+            // IDs and the current selection/text are preserved.
+            var items = ModelCombo.Items.Cast<object>()
+                .Select(i => i as string).ToList();
+            if (items.Any(IsCustomModelItem))
+            {
+                string text = ModelCombo.Text;
+                ModelCombo.ItemsSource = items
+                    .Select(i => IsCustomModelItem(i) ? CustomModelLabel : i).ToList();
+                ModelCombo.Text = IsCustomModelItem(text) ? CustomModelLabel : text;
+            }
             UpdateLocalStatusText();
+            UpdateStepDelayValue();
             if (_modelVerification.Count > 0)
                 RenderVerificationSummary(_modelVerification.Count, _discoveredModels.Count);
+        }
+
+        private static bool PersianUi
+        {
+            get { return Localization.Strings.IsPersian(
+                Localization.Strings.CurrentLanguage); }
+        }
+
+        // Counts/times in status lines follow the UI digits (fa ۰-۹).
+        private static string UiDigits(string text)
+        {
+            return Localization.BidiText.LocalizeDigits(text, PersianUi);
+        }
+
+        private void OnStepDelayChanged(object sender,
+            RoutedPropertyChangedEventArgs<double> e)
+        {
+            UpdateStepDelayValue();
+        }
+
+        private void UpdateStepDelayValue()
+        {
+            if (StepDelayValue == null || StepDelaySlider == null) return;
+            StepDelayValue.Text = UiDigits(string.Format(
+                Localization.Strings.T("S.Settings.Milliseconds"),
+                (int)StepDelaySlider.Value));
+        }
+
+        // Verified-model state in the UI language (the enum name is
+        // English and leaked into the Persian pane verbatim).
+        private static string ModelStateLabel(ModelVerificationState state)
+        {
+            string key;
+            switch (state)
+            {
+                case ModelVerificationState.Working: key = "S.Settings.ModelState.Working"; break;
+                case ModelVerificationState.TextOnly: key = "S.Settings.ModelState.TextOnly"; break;
+                case ModelVerificationState.AccessDenied: key = "S.Settings.ModelState.AccessDenied"; break;
+                case ModelVerificationState.NotFoundOrUnavailable: key = "S.Settings.ModelState.NotFound"; break;
+                case ModelVerificationState.RateLimited: key = "S.Settings.ModelState.RateLimited"; break;
+                case ModelVerificationState.TimedOut: key = "S.Settings.ModelState.TimedOut"; break;
+                case ModelVerificationState.NetworkFailed: key = "S.Settings.ModelState.NetworkFailed"; break;
+                case ModelVerificationState.Incompatible: key = "S.Settings.ModelState.Incompatible"; break;
+                case ModelVerificationState.PrivacyBlocked: key = "S.Settings.ModelState.PrivacyBlocked"; break;
+                default: key = "S.Settings.ModelState.Failed"; break;
+            }
+            return Localization.Strings.T(key);
         }
 
         private void LoadFromSettings()
@@ -128,17 +200,23 @@ namespace OMNIX.Core.Ui
                 VisibleStepsCheck.IsChecked = settings.ExecutionStepDelayMs > 0;
                 TeachingModeCheck.IsChecked = settings.ExecutionTeachingMode;
                 VisionCombo.SelectedIndex = Math.Max(0, Math.Min(2, (int)settings.VisionOverride));
-                LanguageCombo.SelectedIndex = settings.UiLanguage == "fa" ? 1 : 0;
+                LanguageCombo.SelectedIndex = Localization.Strings.IsPersian(settings.UiLanguage) ? 1 : 0;
                 StepDelaySlider.Value = settings.ExecutionStepDelayMs > 0 ? settings.ExecutionStepDelayMs : 350;
-                BusinessLocaleBox.Text = settings.BusinessLocale ?? "Afghanistan; Dari; currency AFN";
-                ModelCombo.ItemsSource = new[] { "Custom Model" };
+                BusinessLocaleBox.Text = SettingsInput.NormalizeBusinessLocale(settings.BusinessLocale);
+                StandingExcelBox.Text = Agent.StandingInstructions.For(
+                    settings.StandingInstructions, "Excel");
+                StandingWordBox.Text = Agent.StandingInstructions.For(
+                    settings.StandingInstructions, "Word");
+                StandingPowerPointBox.Text = Agent.StandingInstructions.For(
+                    settings.StandingInstructions, "PowerPoint");
+                ModelCombo.ItemsSource = new[] { CustomModelLabel };
                 ManualModelBox.Visibility = Visibility.Collapsed;
                 if (selected != null)
                 {
                     ProviderCombo.SelectedItem = selected.Info;
                     UpdateProviderUi(selected.Info);
                     TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
-                    TestResultText.Text = BuildProviderSummary(selected.Info);
+                    TestResultText.Text = "";
                 }
 
                 string model;
@@ -237,20 +315,30 @@ namespace OMNIX.Core.Ui
             ProviderLinkNote.Visibility = Visibility.Collapsed;
         }
 
-        private static string BuildProviderSummary(ProviderInfo info)
+        // The custom-model entry is a localized label, not a model ID;
+        // accept the legacy English sentinel too (saved selections,
+        // acceptance harness) so it can never be sent as a model name.
+        private static string CustomModelLabel
         {
-            return string.Empty;
+            get { return Localization.Strings.T("S.Settings.CustomModel"); }
+        }
+
+        private static bool IsCustomModelItem(string value)
+        {
+            return value == "Custom Model"
+                || value == Localization.Strings.T("S.Settings.CustomModel", "en")
+                || value == Localization.Strings.T("S.Settings.CustomModel", "fa");
         }
 
         private string EffectiveModelId
         {
-            get { return (ModelCombo.Text == "Custom Model" ? ManualModelBox.Text : ModelCombo.Text).Trim(); }
+            get { return (IsCustomModelItem(ModelCombo.Text) ? ManualModelBox.Text : ModelCombo.Text).Trim(); }
         }
 
         private void OnModelChanged(object sender, SelectionChangedEventArgs e)
         {
             if (ManualModelBox == null) return;
-            bool manual = string.Equals(ModelCombo.SelectedItem as string, "Custom Model", StringComparison.Ordinal);
+            bool manual = IsCustomModelItem(ModelCombo.SelectedItem as string);
             ManualModelBox.Visibility = manual ? Visibility.Visible : Visibility.Collapsed;
             if (manual) ManualModelBox.Focus();
         }
@@ -295,7 +383,7 @@ namespace OMNIX.Core.Ui
             }
             settings.SelectedProviderId = info.Id;
             string model;
-            ModelCombo.ItemsSource = new[] { "Custom Model" };
+            ModelCombo.ItemsSource = new[] { CustomModelLabel };
                 ManualModelBox.Visibility = Visibility.Collapsed;
             ModelCombo.Text = settings.Models != null && settings.Models.TryGetValue(info.Id, out model) ? model : info.DefaultModel;
 
@@ -303,7 +391,7 @@ namespace OMNIX.Core.Ui
             ApiKeyBox.Clear();
             UpdateProviderUi(info);
             TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
-            TestResultText.Text = BuildProviderSummary(info);
+            TestResultText.Text = "";
         }
 
         private void SetProviderOperationBusy(bool busy)
@@ -393,7 +481,8 @@ namespace OMNIX.Core.Ui
             catch (Exception ex)
             {
                 Logger.Error("ui", "Failed to open official provider link", ex);
-                TestResultText.Text = string.Format(Localization.Strings.T("S.Settings.OpenPageFailed"), ex.Message);
+                TestResultText.Text = string.Format(Localization.Strings.T("S.Settings.OpenPageFailed"),
+                    Localization.BidiText.ForUi(ex.Message, PersianUi));
                 TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.Danger");
             }
         }
@@ -445,12 +534,13 @@ namespace OMNIX.Core.Ui
                 RefreshModelOptions(current);
                 TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.Success");
 
-                TestResultText.Text = string.Format(Localization.Strings.T("S.Settings.ModelsFound"), models.Count);
+                TestResultText.Text = UiDigits(string.Format(Localization.Strings.T("S.Settings.ModelsFound"), models.Count));
             }
             catch (OmnixException ex)
             {
                 if (ReferenceEquals(_providerOperation, operation))
-                    TestResultText.Text = ex.Message + " " + Localization.Strings.T("S.Settings.EnterModelManually");
+                    TestResultText.Text = Localization.BidiText.ForUi(ex.Message, PersianUi)
+                        + " " + Localization.Strings.T("S.Settings.EnterModelManually");
             }
             catch (OperationCanceledException)
             {
@@ -461,7 +551,8 @@ namespace OMNIX.Core.Ui
             {
                 Logger.Error("ui", "LoadModels failed", ex);
                 if (ReferenceEquals(_providerOperation, operation))
-                    TestResultText.Text = string.Format(Localization.Strings.T("S.Settings.LoadingModelsFailed"), ex.Message);
+                    TestResultText.Text = string.Format(Localization.Strings.T("S.Settings.LoadingModelsFailed"),
+                    Localization.BidiText.ForUi(ex.Message, PersianUi));
             }
             finally
             {
@@ -498,7 +589,10 @@ namespace OMNIX.Core.Ui
                 var result = await ProviderDiagnostics.TestConnectionOnlyAsync(adapter, credentials, operation.Token);
                 if (!ReferenceEquals(_providerOperation, operation)) return;
 
-                TestResultText.Text = result.Summary + " (" + result.LatencyMs + " ms)";
+                TestResultText.Text = Localization.BidiText.ForUi(result.Summary, PersianUi)
+                    + " (" + UiDigits(string.Format(
+                        Localization.Strings.T("S.Settings.Milliseconds"),
+                        result.LatencyMs)) + ")";
                 if (result.State == ConnectionDiagnosticState.Connected)
                     TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.Success");
                 else if (result.EndpointReachable)
@@ -553,7 +647,7 @@ namespace OMNIX.Core.Ui
 
             var operation = BeginProviderOperation(35);
             TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
-            TestResultText.Text = string.Format(Localization.Strings.T("S.Settings.TestingModel"), model);
+            TestResultText.Text = string.Format(Localization.Strings.T("S.Settings.TestingModel"), Localization.BidiText.ForUi(model, PersianUi));
             try
             {
                 var credentials = gateway.Router.BuildCredentials(info.Id);
@@ -565,7 +659,7 @@ namespace OMNIX.Core.Ui
                 RenderVerificationSummary(1, 1);
                 WorkingModelsOnlyCheck.Visibility = Visibility.Visible;
                 ModelVerificationScroll.Visibility = Visibility.Visible;
-                TestResultText.Text = model + ": " + result.Summary;
+                TestResultText.Text = Localization.BidiText.ForUi(model, PersianUi) + ": " + Localization.BidiText.ForUi(result.Summary, PersianUi);
                 TestResultText.SetResourceReference(TextBlock.ForegroundProperty,
                     result.Working ? "B.Success" :
                     result.State == ModelVerificationState.TextOnly ? "B.ForegroundDim" : "B.Danger");
@@ -663,8 +757,8 @@ namespace OMNIX.Core.Ui
 
                 int working = results.Count(x => x.Working);
                 int textOnly = results.Count(x => x.State == ModelVerificationState.TextOnly);
-                TestResultText.Text = string.Format(Localization.Strings.T("S.Settings.VerificationComplete"),
-                                      working, textOnly, results.Count);
+                TestResultText.Text = UiDigits(string.Format(Localization.Strings.T("S.Settings.VerificationComplete"),
+                                      working, textOnly, results.Count));
                 TestResultText.SetResourceReference(TextBlock.ForegroundProperty,
                     working > 0 ? "B.Success" : textOnly > 0 ? "B.ForegroundDim" : "B.Danger");
                 RefreshModelOptions(EffectiveModelId);
@@ -717,7 +811,7 @@ namespace OMNIX.Core.Ui
                 });
 
             string catalogCurrent = WorkingModelsOnlyCheck.IsChecked == true ? null : current;
-            var options = new[] { "Custom Model" }
+            var options = new[] { CustomModelLabel }
                 .Concat(ProviderDiagnostics.ModelOptions(source, catalogCurrent))
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
@@ -742,7 +836,7 @@ namespace OMNIX.Core.Ui
 
             int working = ordered.Count(x => x.Working);
             int textOnly = ordered.Count(x => x.State == ModelVerificationState.TextOnly);
-            ModelVerificationText.Text = string.Format(Localization.Strings.T("S.Settings.VerificationSummary"), completed, total, working, textOnly);
+            ModelVerificationText.Text = UiDigits(string.Format(Localization.Strings.T("S.Settings.VerificationSummary"), completed, total, working, textOnly));
             VerifiedModelsPanel.Children.Clear();
             foreach (var result in ordered.Where(x => WorkingModelsOnlyCheck.IsChecked != true || x.Working).Where(x => !string.IsNullOrEmpty(x.ModelId) && (string.IsNullOrWhiteSpace(VerifiedModelSearch.Text) || x.ModelId.IndexOf(VerifiedModelSearch.Text.Trim(), StringComparison.OrdinalIgnoreCase) >= 0)).Take(100))
             {
@@ -750,7 +844,10 @@ namespace OMNIX.Core.Ui
                 bool selectable = result.Working || result.State == ModelVerificationState.TextOnly;
                 var row = new StackPanel { Orientation = Orientation.Horizontal };
                 var keep = new CheckBox { VerticalAlignment = VerticalAlignment.Center, IsEnabled = selectable,
+                    MinHeight = 24, MinWidth = 24,
                     ToolTip = Localization.Strings.T("S.Settings.KeepModel"), Margin = new Thickness(0, 0, 6, 0) };
+                System.Windows.Automation.AutomationProperties.SetName(keep,
+                    Localization.Strings.T("S.Settings.KeepModel") + " " + result.ModelId);
                 var settings = SettingsManager.Instance.Settings;
                 List<string> saved;
                 keep.IsChecked = settings.SavedModels != null &&
@@ -758,22 +855,29 @@ namespace OMNIX.Core.Ui
                 keep.Checked += (sender, args) => RememberModel(captured.ModelId, true);
                 keep.Unchecked += (sender, args) => RememberModel(captured.ModelId, false);
                 var select = new Button { Content = result.ModelId, IsEnabled = selectable,
-                    ToolTip = result.State + " · " + (result.ToolCallingVerified ? Localization.Strings.T("S.Settings.OfficeTools") : Localization.Strings.T("S.Settings.NoVerifiedTools")),
+                    FlowDirection = FlowDirection.LeftToRight,
+                    Padding = new Thickness(7, 2, 7, 3),
+                    ToolTip = ModelStateLabel(result.State) + " · " + (result.ToolCallingVerified ? Localization.Strings.T("S.Settings.OfficeTools") : Localization.Strings.T("S.Settings.NoVerifiedTools")),
                     Margin = new Thickness(0, 2, 0, 2) };
+                FlatButton.Apply(select);
                 select.SetResourceReference(Control.ForegroundProperty, "B.Foreground");
                 select.SetResourceReference(Control.BackgroundProperty, "B.Surface");
+                select.SetResourceReference(Control.BorderBrushProperty, "B.Border");
                 select.Click += (sender, args) =>
                 {
                     RememberModel(captured.ModelId, true);
                     ModelCombo.Text = captured.ModelId;
                     ManualModelBox.Visibility = Visibility.Collapsed;
-                    TestResultText.Text = string.Format(Localization.Strings.T("S.Settings.SelectedModel"), captured.ModelId)
+                    TestResultText.Text = string.Format(Localization.Strings.T("S.Settings.SelectedModel"), Localization.BidiText.ForUi(captured.ModelId, PersianUi))
                         + " · " + (captured.Working ? Localization.Strings.T("S.Settings.OfficeTools") : Localization.Strings.T("S.Settings.TextChatOnly"));
                 };
                 row.Children.Add(keep);
                 row.Children.Add(select);
-                var state = new TextBlock { Text = "  " + result.State, VerticalAlignment = VerticalAlignment.Center };
-                state.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
+                var state = new TextBlock { Text = "  " + ModelStateLabel(result.State), VerticalAlignment = VerticalAlignment.Center };
+                state.SetResourceReference(TextBlock.ForegroundProperty,
+                    result.Working ? "B.Success"
+                    : result.State == ModelVerificationState.TextOnly ? "B.ForegroundDim"
+                    : "B.Danger");
                 row.Children.Add(state);
                 VerifiedModelsPanel.Children.Add(row);
             }
@@ -824,10 +928,11 @@ namespace OMNIX.Core.Ui
             string lang = item.Tag as string ?? "en";
             var settings = SettingsManager.Instance.Settings;
             settings.UiLanguage = lang;
-            SettingsManager.Instance.Save();
+            SettingsManager.Instance.QueueSave(); // routine toggle
             var info = ProviderCombo.SelectedItem as ProviderInfo;
             if (info != null) UpdateProviderUi(info); // optional-key label follows language
             if (_controller != null) _controller.ApplyLanguage(lang);
+            else Localization.Strings.SetCurrentLanguage(lang); // harness/no-controller: ribbon + dialogs still follow
         }
 
         private void OnThemeChanged(object sender, SelectionChangedEventArgs e)
@@ -838,7 +943,7 @@ namespace OMNIX.Core.Ui
             if (ThemeCombo.SelectedIndex < 0) return;
             var settings = SettingsManager.Instance.Settings;
             settings.Theme = (ThemeMode)ThemeCombo.SelectedIndex;
-            SettingsManager.Instance.Save();
+            SettingsManager.Instance.QueueSave(); // routine toggle
             Theming.ThemeManager.Instance.ApplyTo(ParentWorkspace());
             Theming.ThemeManager.Instance.NotifySettingsChanged();
         }
@@ -854,9 +959,21 @@ namespace OMNIX.Core.Ui
 
         private void OnSave(object sender, RoutedEventArgs e)
         {
+            // If another host changed settings since this page loaded, the
+            // controls are stale: refresh them (event handler) and let the
+            // user review/re-apply instead of silently clobbering the
+            // other host's provider/privacy/key changes.
+            bool remoteChanged = false;
+            try { remoteChanged = SettingsManager.Instance.ReloadIfChanged(); } catch { }
+            if (remoteChanged)
+            {
+                RefreshFromExternalChange();
+                TestResultText.Text = Localization.Strings.T("S.Settings.ChangedElsewhere");
+                return;
+            }
             SaveProviderFields();
             SaveGeneralFields();
-            SettingsManager.Instance.Save();
+            SettingsManager.Instance.SaveExplicit();
             if (!SettingsManager.Instance.LastSaveSucceeded)
             {
                 TestResultText.Text = Localization.Strings.T("S.Settings.SaveFailed");
@@ -915,20 +1032,33 @@ namespace OMNIX.Core.Ui
             else if (PrivacyCloudAllowed.IsChecked == true) settings.Privacy = PrivacyMode.CloudAllowed;
             else settings.Privacy = PrivacyMode.AskBeforeSending;
 
-            settings.ExecutionStepDelayMs = VisibleStepsCheck.IsChecked == true ? (int)StepDelaySlider.Value : 0;
             settings.ExecutionTeachingMode = TeachingModeCheck.IsChecked == true;
+            settings.ExecutionStepDelayMs = SettingsInput.ExecutionDelayForSave(
+                VisibleStepsCheck.IsChecked == true, settings.ExecutionTeachingMode,
+                (int)StepDelaySlider.Value, settings.ExecutionStepDelayMs);
             settings.VisionOverride = VisionCombo.SelectedIndex == 1
                 ? Tools.VisionOverride.Yes
                 : VisionCombo.SelectedIndex == 2
                     ? Tools.VisionOverride.No
                     : Tools.VisionOverride.Auto;
-            if (settings.ExecutionTeachingMode) settings.ExecutionStepDelayMs = Math.Max(800, settings.ExecutionStepDelayMs);
-            settings.BusinessLocale = BusinessLocaleBox.Text.Trim();
+            settings.BusinessLocale = SettingsInput.NormalizeBusinessLocale(BusinessLocaleBox.Text);
+            if (settings.StandingInstructions == null)
+                settings.StandingInstructions =
+                    new System.Collections.Generic.Dictionary<string, string>();
+            Agent.StandingInstructions.Set(settings.StandingInstructions,
+                "Excel", StandingExcelBox.Text);
+            Agent.StandingInstructions.Set(settings.StandingInstructions,
+                "Word", StandingWordBox.Text);
+            Agent.StandingInstructions.Set(settings.StandingInstructions,
+                "PowerPoint", StandingPowerPointBox.Text);
             settings.PreferLocalWhenAvailable = PreferLocalCheck.IsChecked == true;
 
-            int msgs, days;
-            settings.HistoryMaxMessages = int.TryParse(MaxMessagesBox.Text, out msgs) ? Math.Max(10, msgs) : 500;
-            settings.HistoryMaxAgeDays = int.TryParse(MaxDaysBox.Text, out days) ? Math.Max(1, days) : 30;
+            settings.HistoryMaxMessages = SettingsInput.ParseHistoryLimit(
+                MaxMessagesBox.Text, 500,
+                SettingsInput.MinHistoryMessages, SettingsInput.MaxHistoryMessages);
+            settings.HistoryMaxAgeDays = SettingsInput.ParseHistoryLimit(
+                MaxDaysBox.Text, 30,
+                SettingsInput.MinHistoryDays, SettingsInput.MaxHistoryDays);
 
             var gateway = Gateway;
             if (gateway != null && previousPrivacy != settings.Privacy) gateway.Privacy.ResetSession();

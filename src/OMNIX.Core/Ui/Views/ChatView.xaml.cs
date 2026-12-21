@@ -54,6 +54,8 @@ namespace OMNIX.Core.Ui
         {
             public Paragraph Header;
             public Section Content;
+            public ChatRole Role;
+            public DateTime TimestampUtc;
             public BlockUIContainer ImageBlock;
             public string Text = "";         // latest raw text
             public string RenderedText;      // what the section currently shows (null = never)
@@ -85,6 +87,7 @@ namespace OMNIX.Core.Ui
                 new ScrollChangedEventHandler(OnTranscriptScrollChanged));
             UpdateEarlierButton();
             UpdateJumpButton();
+            ApplyExecutionDetails(true); // chevron + ItemStatus from the start
         }
 
         public void Initialize(WorkspaceController controller)
@@ -92,6 +95,7 @@ namespace OMNIX.Core.Ui
             _controller = controller;
             InitSpeedBox();
             InitModeBox();
+            RefreshSkillPicker();
             RefreshQuickActions();
         }
 
@@ -105,8 +109,11 @@ namespace OMNIX.Core.Ui
         /// which Office selection events already drive). Rebuilds only on change.</summary>
         public void RefreshQuickActions(string hostName, bool hasSelection)
         {
+            bool hostChanged = !string.Equals(_quickHost, hostName,
+                StringComparison.OrdinalIgnoreCase);
             _quickHost = hostName;
             _quickHasSelection = hasSelection;
+            if (hostChanged) RefreshSkillPicker();
             RebuildQuickActions(false);
         }
 
@@ -117,14 +124,38 @@ namespace OMNIX.Core.Ui
             RebuildQuickActions(true);
         }
 
+        private static string TranscriptHeaderText(
+            ChatRole role, DateTime timestampUtc, string lang)
+        {
+            return (role == ChatRole.User
+                    ? Localization.Strings.T("S.Chat.You", lang)
+                    : Localization.Strings.T("S.Chat.Assistant", lang))
+                + " · " + Localization.BidiText.LocalizeDigits(
+                    timestampUtc.ToLocalTime().ToString("HH:mm"),
+                    Localization.Strings.IsPersian(lang));
+        }
+
         /// <summary>fa/en switch: re-label code-set text (bubble headers/copy
-        /// tooltips, earlier/jump pills). XAML DynamicResource text and the
-        /// pane FlowDirection are swapped by WorkspaceController.ApplyLanguage.</summary>
+        /// tooltips, transcript headers, earlier/jump pills). XAML
+        /// DynamicResource text and the pane FlowDirection are swapped by
+        /// WorkspaceController.ApplyLanguage.</summary>
         public void RefreshLanguage()
         {
+            RefreshSkillPicker();
             foreach (var bubble in _bubbles) bubble.RefreshLanguage();
+            // Transcript headers are code-set text too: relabel them, or
+            // the alternate view stays in the previous language.
+            foreach (var part in _parts)
+            {
+                part.Header.Inlines.Clear();
+                part.Header.Inlines.Add(new Run(TranscriptHeaderText(
+                    part.Role, part.TimestampUtc, UiLanguage)));
+            }
+            ApplyExecutionDetails(ExecutionDetails.Visibility == Visibility.Visible);
             UpdateEarlierButton();
             UpdateJumpButton();
+            if (ReviewBorder.Visibility == Visibility.Visible)
+                RefreshReviewPanel(); // rows are code-set fa/en text
         }
 
         private void RebuildQuickActions(bool force)
@@ -149,6 +180,7 @@ namespace OMNIX.Core.Ui
                 System.Windows.Automation.AutomationProperties.SetAutomationId(
                     button, "OMNIX.QuickChip." + captured.Id);
                 System.Windows.Automation.AutomationProperties.SetName(button, captured.Label);
+                System.Windows.Automation.AutomationProperties.SetHelpText(button, captured.Prompt);
                 button.Click += (sender, args) =>
                 {
                     // Same send path as typing the prompt; the current draft and
@@ -161,8 +193,6 @@ namespace OMNIX.Core.Ui
             QuickChipsBorder.Visibility = chips.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        // S.Chat.JumpToBottom / S.Chat.ShowEarlier live in Localization/; the
-        // short fa/en fallback stays as a safety net in the selected language.
         private static string UiLanguage
         {
             get
@@ -172,16 +202,17 @@ namespace OMNIX.Core.Ui
             }
         }
 
-        private static string Local(string key, string fa, string en)
-        {
-            string lang = UiLanguage;
-            string value = Localization.Strings.T(key, lang);
-            if (!string.IsNullOrEmpty(value) && value != key) return value;
-            return Localization.Strings.IsPersian(lang) ? fa : en;
-        }
-
         // In-pane execution speed: writes the same setting the Settings page edits,
         // so staged builds can be slowed down or sped up while they run.
+        /// <summary>Mode/speed changed in another pane or Office host:
+        /// re-read the persisted values into the combo boxes (guarded, so
+        /// this cannot trigger a save).</summary>
+        public void RefreshModeSpeedBoxes()
+        {
+            InitSpeedBox();
+            InitModeBox();
+        }
+
         private bool _speedInit;
         private void InitSpeedBox()
         {
@@ -224,7 +255,7 @@ namespace OMNIX.Core.Ui
                 var settings = OMNIX.Core.Settings.SettingsManager.Instance.Settings;
                 settings.AgentMode = OMNIX.Core.Tools.AgentModePolicy.Parse(
                     Convert.ToString(item.Tag));
-                OMNIX.Core.Settings.SettingsManager.Instance.Save();
+                OMNIX.Core.Settings.SettingsManager.Instance.QueueSave(); // routine toggle: debounced background persistence
             }
             catch { }
         }
@@ -239,9 +270,243 @@ namespace OMNIX.Core.Ui
                 if (item == null || !int.TryParse(Convert.ToString(item.Tag), out delay)) return;
                 var settings = OMNIX.Core.Settings.SettingsManager.Instance.Settings;
                 settings.ExecutionStepDelayMs = delay;
-                OMNIX.Core.Settings.SettingsManager.Instance.Save();
+                OMNIX.Core.Settings.SettingsManager.Instance.QueueSave(); // routine toggle: debounced background persistence
             }
             catch { }
+        }
+
+        // ------------------------------------------------------- skill picker + handoff
+
+        private bool _skillInit;
+
+        /// <summary>Rebuild picker options for the current host/language,
+        /// preserving the controller's pin when it is still valid here
+        /// (an other-host pin falls back to Auto in the UI and controller).</summary>
+        public void RefreshSkillPicker()
+        {
+            try
+            {
+                bool persian = Localization.Strings.IsPersian(UiLanguage);
+                var host = Agent.SkillPackParser.ParseHost(_quickHost);
+                var options = Agent.SkillPicker.Options(
+                    Agent.Skills.Packs, host, persian,
+                    Localization.Strings.T("S.Skill.Auto", UiLanguage));
+                string pinned = _controller != null ? _controller.PinnedSkillId : null;
+                _skillInit = true;
+                SkillBox.Items.Clear();
+                int selected = 0;
+                for (int i = 0; i < options.Count; i++)
+                {
+                    SkillBox.Items.Add(new ComboBoxItem
+                    {
+                        Content = options[i].Label,
+                        Tag = options[i].Id
+                    });
+                    if (pinned != null && string.Equals(options[i].Id, pinned,
+                            StringComparison.OrdinalIgnoreCase))
+                        selected = i;
+                }
+                SkillBox.SelectedIndex = selected;
+                _skillInit = false;
+                if (_controller != null && selected == 0 && pinned != null)
+                    _controller.PinnedSkillId = null; // pin not valid in this host
+                SkillBox.IsEnabled = !_busy;
+                ShareContextButton.IsEnabled = !_busy;
+                ReceiveContextButton.IsEnabled = !_busy;
+                // Tracked-changes review exists in Word only.
+                ReviewButton.Visibility = _controller != null
+                    && _controller.HasWordReview
+                    ? Visibility.Visible : Visibility.Collapsed;
+                ReviewButton.IsEnabled = !_busy;
+                if (ReviewButton.Visibility != Visibility.Visible)
+                    ReviewBorder.Visibility = Visibility.Collapsed;
+            }
+            catch { _skillInit = false; }
+        }
+
+        private void OnSkillChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_skillInit || _controller == null) return;
+            try
+            {
+                var item = SkillBox.SelectedItem as ComboBoxItem;
+                _controller.PinnedSkillId = item != null
+                    ? Convert.ToString(item.Tag) : null;
+                if (string.IsNullOrWhiteSpace(_controller.PinnedSkillId))
+                    _controller.PinnedSkillId = null;
+            }
+            catch { }
+        }
+
+        private void OnShareContext(object sender, RoutedEventArgs e)
+        {
+            if (_controller == null || _busy) return;
+            _controller.ShareCrossAppContext();
+        }
+
+        private void OnReceiveContext(object sender, RoutedEventArgs e)
+        {
+            if (_controller == null || _busy) return;
+            _controller.ReceiveCrossAppContext();
+        }
+
+        // ------------------------------------------- tracked-changes review list
+
+        private void OnReviewToggle(object sender, RoutedEventArgs e)
+        {
+            if (ReviewBorder.Visibility == Visibility.Visible)
+            {
+                ReviewBorder.Visibility = Visibility.Collapsed;
+                return;
+            }
+            RefreshReviewPanel();
+            ReviewBorder.Visibility = Visibility.Visible;
+        }
+
+        private void OnReviewRefresh(object sender, RoutedEventArgs e)
+        {
+            RefreshReviewPanel();
+        }
+
+        private void OnReviewClose(object sender, RoutedEventArgs e)
+        {
+            ReviewBorder.Visibility = Visibility.Collapsed;
+        }
+
+        /// <summary>Rebuild the review rows from a fresh snapshot. Called
+        /// on open, on Refresh, after every decision (indexes shift) and
+        /// on language switch while open. Accept/Reject are destructive:
+        /// each click confirms with the exact revision named, then the
+        /// adapter's identity-key guard re-proves the target.</summary>
+        public void RefreshReviewPanel()
+        {
+            bool persian = Localization.Strings.IsPersian(UiLanguage);
+            ReviewPanel.Children.Clear();
+            var snapshot = _controller != null
+                ? _controller.ReadTrackedChanges() : null;
+            if (snapshot == null)
+            {
+                ReviewTitle.Text = Localization.Strings.T(
+                    "S.Review.Unavailable", UiLanguage);
+                return;
+            }
+            ReviewTitle.Text = string.Format(
+                Localization.Strings.T("S.Review.Title", UiLanguage),
+                Localization.BidiText.LocalizeDigits(
+                    snapshot.TotalCount.ToString(), persian))
+                + " — " + Localization.Strings.T(
+                    snapshot.TrackChangesOn
+                        ? "S.Review.TrackOn" : "S.Review.TrackOff", UiLanguage);
+            if (snapshot.TotalCount == 0)
+            {
+                ReviewPanel.Children.Add(ReviewNote(
+                    Localization.Strings.T("S.Review.Empty", UiLanguage)));
+                return;
+            }
+            foreach (var revision in snapshot.Revisions)
+            {
+                var captured = revision;
+                string rowText = Localization.BidiText.ForUi(
+                    Tools.WordReview.RowText(captured, persian), persian);
+                var row = new Grid { Margin = new Thickness(0, 2, 0, 2) };
+                row.ColumnDefinitions.Add(new ColumnDefinition
+                    { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition
+                    { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition
+                    { Width = GridLength.Auto });
+                var label = new TextBlock
+                {
+                    Text = rowText,
+                    FontSize = 11.5,
+                    TextWrapping = TextWrapping.Wrap,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                label.SetResourceReference(
+                    TextBlock.ForegroundProperty, "B.Foreground");
+                Grid.SetColumn(label, 0);
+                row.Children.Add(label);
+                var accept = ReviewDecisionButton(
+                    "S.Journal.Accept", captured, true, rowText);
+                Grid.SetColumn(accept, 1);
+                row.Children.Add(accept);
+                var reject = ReviewDecisionButton(
+                    "S.Journal.Reject", captured, false, rowText);
+                Grid.SetColumn(reject, 2);
+                row.Children.Add(reject);
+                ReviewPanel.Children.Add(row);
+            }
+            int notListed = snapshot.TotalCount - snapshot.Revisions.Count;
+            if (notListed > 0)
+                ReviewPanel.Children.Add(ReviewNote(string.Format(
+                    Localization.Strings.T("S.Review.More", UiLanguage),
+                    Localization.BidiText.LocalizeDigits(
+                        notListed.ToString(), persian))));
+        }
+
+        private TextBlock ReviewNote(string text)
+        {
+            var note = new TextBlock
+            {
+                Text = text,
+                FontSize = 11.5,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 2)
+            };
+            note.SetResourceReference(
+                TextBlock.ForegroundProperty, "B.ForegroundDim");
+            return note;
+        }
+
+        private Button ReviewDecisionButton(string labelKey,
+            Tools.WordRevisionInfo revision, bool accept, string rowText)
+        {
+            var button = new Button
+            {
+                Content = Localization.Strings.T(labelKey, UiLanguage),
+                Style = FindResource("MiniButton") as Style,
+                Margin = new Thickness(4, 0, 0, 0),
+                Padding = new Thickness(7, 2, 7, 2),
+                IsEnabled = !_busy
+            };
+            System.Windows.Automation.AutomationProperties.SetName(
+                button, button.Content + " " + rowText);
+            button.Click += (sender, args) =>
+                DecideReviewRevision(revision, accept, rowText);
+            return button;
+        }
+
+        private void DecideReviewRevision(Tools.WordRevisionInfo revision,
+            bool accept, string rowText)
+        {
+            if (_controller == null || revision == null) return;
+            if (_busy)
+            {
+                ShowError(Localization.Strings.T("S.Review.Busy", UiLanguage));
+                return;
+            }
+            // Destructive: confirm first, naming the exact revision.
+            if (!Dialogs.OmnixDialogs.ConfirmDestructive(
+                    accept ? "S.Review.AcceptOneTitle" : "S.Review.RejectOneTitle",
+                    accept ? "S.Journal.Accept" : "S.Journal.Reject",
+                    rowText))
+                return;
+            string error;
+            bool decided = _controller.DecideRevision(
+                revision.Index, Tools.WordReview.RevisionKey(revision),
+                accept, out error);
+            if (!decided)
+            {
+                ShowError(error == "busy"
+                    ? Localization.Strings.T("S.Review.Busy", UiLanguage)
+                    : error == "changed"
+                        ? Localization.Strings.T("S.Review.Changed", UiLanguage)
+                        : Localization.Strings.T(
+                            "S.Review.Unavailable", UiLanguage));
+            }
+            // Indexes shift after a decision (and the list may be stale
+            // after a failure): always re-read before the next click.
+            RefreshReviewPanel();
         }
 
         private void RefreshConversationTheme()
@@ -312,6 +577,10 @@ namespace OMNIX.Core.Ui
             _allTurns = turns != null
                 ? turns.Where(t => t != null).ToList()
                 : new List<ChatTurn>();
+            // Absolute safety cap on reload (controller already mirrors
+            // the persisted HistoryMaxMessages bound).
+            if (_allTurns.Count > 10000)
+                _allTurns.RemoveRange(0, _allTurns.Count - 10000);
             MessagesPanel.Children.Clear();
             _bubbles.Clear();
             _parts.Clear();
@@ -340,10 +609,7 @@ namespace OMNIX.Core.Ui
 
             string lang = UiLanguage;
             var header = new Paragraph(new Run(
-                (turn.Role == ChatRole.User
-                    ? Localization.Strings.T("S.Chat.You", lang)
-                    : Localization.Strings.T("S.Chat.Assistant", lang))
-                + " · " + turn.TimestampUtc.ToLocalTime().ToString("HH:mm")))
+                TranscriptHeaderText(turn.Role, turn.TimestampUtc, lang)))
             {
                 FontSize = 10.5,
                 FontWeight = FontWeights.SemiBold,
@@ -359,7 +625,9 @@ namespace OMNIX.Core.Ui
             {
                 Header = header,
                 Content = content,
-                Text = turn.Text ?? ""
+                Text = turn.Text ?? "",
+                Role = turn.Role,
+                TimestampUtc = turn.TimestampUtc
             };
             var firstImage = turn.HasImages
                 ? turn.Images.FirstOrDefault(i => i != null && i.PngBytes != null && i.PngBytes.Length > 0)
@@ -409,17 +677,22 @@ namespace OMNIX.Core.Ui
             int blockIndex = 0;
             for (int i = 0; i < partIndex; i++)
                 blockIndex += 2 + (_parts[i].ImageBlock != null ? 1 : 0);
-            var blocks = ConversationBox.Document.Blocks.ToList();
+            // Walk to the anchor instead of ToList()-ing every block:
+            // "show earlier" inserts 50 parts, and copying the whole
+            // block collection per insert made it O(page x window).
+            Block anchor = ConversationBox.Document.Blocks.FirstBlock;
+            for (int i = 0; i < blockIndex && anchor != null; i++)
+                anchor = anchor.NextBlock;
             var mine = new List<Block> { part.Header, part.Content };
             if (part.ImageBlock != null) mine.Add(part.ImageBlock);
-            if (blockIndex >= blocks.Count)
+            if (anchor == null)
             {
                 foreach (var block in mine) ConversationBox.Document.Blocks.Add(block);
             }
             else
             {
                 foreach (var block in mine)
-                    ConversationBox.Document.Blocks.InsertBefore(blocks[blockIndex], block);
+                    ConversationBox.Document.Blocks.InsertBefore(anchor, block);
             }
         }
 
@@ -441,6 +714,20 @@ namespace OMNIX.Core.Ui
             _bubbles.RemoveRange(0, remove);
             _parts.RemoveRange(0, remove);
             _windowStart += remove;
+            // Bound the full-history list too: turns before the rendered
+            // window exist only for Earlier paging. Past the cap, drop the
+            // oldest unrendered turns (rendered slice and indices stay
+            // consistent because _windowStart shifts by the same amount).
+            const int MaxAllTurns = 2000;
+            if (_allTurns.Count > MaxAllTurns && _windowStart > 0)
+            {
+                int drop = Math.Min(_windowStart, _allTurns.Count - MaxAllTurns);
+                if (drop > 0)
+                {
+                    _allTurns.RemoveRange(0, drop);
+                    _windowStart -= drop;
+                }
+            }
             UpdateEarlierButton();
             QueueScrollToBottom();
         }
@@ -469,8 +756,10 @@ namespace OMNIX.Core.Ui
         {
             ShowEarlierBorder.Visibility = _windowStart > 0 ? Visibility.Visible : Visibility.Collapsed;
             ShowEarlierButton.Content =
-                "↑ " + Local("S.Chat.ShowEarlier", "پیام‌های قبلی", "Earlier messages")
-                + " (" + _windowStart + ")";
+                "↑ " + Localization.Strings.T("S.Chat.ShowEarlier", UiLanguage)
+                + " (" + Localization.BidiText.LocalizeDigits(
+                    _windowStart.ToString(),
+                    Localization.Strings.IsPersian(UiLanguage)) + ")";
         }
 
         // ------------------------------------------------------------- rendering
@@ -606,8 +895,12 @@ namespace OMNIX.Core.Ui
             JumpToBottomButton.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             if (show)
             {
-                JumpToBottomButton.Content = "↓ " + Local("S.Chat.JumpToBottom", "پایین", "Bottom")
-                    + (_unseenCount > 0 ? " · " + _unseenCount : "");
+                JumpToBottomButton.Content = "↓ " + Localization.Strings.T("S.Chat.JumpToBottom", UiLanguage)
+                    + (_unseenCount > 0
+                        ? " · " + Localization.BidiText.LocalizeDigits(
+                            _unseenCount.ToString(),
+                            Localization.Strings.IsPersian(UiLanguage))
+                        : "");
             }
         }
 
@@ -700,7 +993,16 @@ namespace OMNIX.Core.Ui
         private void ApplyExecutionDetails(bool expanded)
         {
             ExecutionDetails.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-            ExecutionToggle.Content = expanded ? "▾" : "▸";
+            // Collapsed chevron points toward the reading direction:
+            // right in English, left in Persian RTL.
+            ExecutionToggle.Content = expanded ? "▾"
+                : Localization.Strings.IsPersian(UiLanguage) ? "◂" : "▸";
+            // A plain Button exposes no expanded/collapsed state to UIA;
+            // ItemStatus is what screen readers announce for it.
+            System.Windows.Automation.AutomationProperties.SetItemStatus(
+                ExecutionToggle,
+                Localization.Strings.T(
+                    expanded ? "S.Chat.Expanded" : "S.Chat.Collapsed", UiLanguage));
         }
 
         private void OnExecutionToggle(object sender, RoutedEventArgs e)
@@ -721,7 +1023,7 @@ namespace OMNIX.Core.Ui
                 _lastOperationPhase = "preparing";
                 _operationHistory.Clear();
                 ExecutionHistory.Clear();
-                ExecutionText.Text = UiLanguage == "fa" ? "در حال آماده‌سازی" : "Preparing";
+                ExecutionText.Text = Localization.Strings.T("S.Execution.Preparing", UiLanguage);
                 ExecutionText.ToolTip = ExecutionText.Text;
                 ExecutionText.SetResourceReference(TextBlock.ForegroundProperty, "B.Foreground");
                 ExecutionBorder.Visibility = Visibility.Visible;
@@ -730,12 +1032,24 @@ namespace OMNIX.Core.Ui
             }
             else if (_operationHistory.Count == 0 || _lastOperationPhase == "preparing" || _lastOperationPhase == "waiting" || _lastOperationPhase == "processing")
             {
-                ExecutionText.Text = UiLanguage == "fa" ? "درخواست پایان یافت" : "Request ended";
+                ExecutionText.Text = Localization.Strings.T("S.Execution.RequestEnded", UiLanguage);
                 ExecutionText.ToolTip = ExecutionText.Text;
             }
             if (!busy) ExecutionBorder.Visibility = Visibility.Collapsed;
+            SkillBox.IsEnabled = !busy;
+            ShareContextButton.IsEnabled = !busy;
+            ReceiveContextButton.IsEnabled = !busy;
+            ReviewButton.IsEnabled = !busy;
+            if (!busy && ReviewBorder.Visibility == Visibility.Visible)
+                RefreshReviewPanel(); // AI writes may have changed revisions
+            // Collapsing the focused button would drop keyboard focus to
+            // nowhere; hand it to the button replacing it.
+            bool sendFocused = SendButton.IsKeyboardFocused;
+            bool stopFocused = StopButton.IsKeyboardFocused;
             SendButton.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
             StopButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+            if (busy && sendFocused) StopButton.Focus();
+            else if (!busy && stopFocused) SendButton.Focus();
             if (busy)
             {
                 foreach (var chip in QuickChipsPanel.Children.OfType<Button>())
@@ -762,62 +1076,74 @@ namespace OMNIX.Core.Ui
             }
             if (!_busy) return;
             _lastOperationPhase = phase;
-            bool fa = UiLanguage == "fa";
-            string label;
+            string labelKey;
             switch (phase)
             {
-                case "preparing": label = fa ? "آماده‌سازی" : "Preparing"; break;
-                case "waiting": label = fa ? "انتظار مدل" : "Waiting for model"; break;
-                case "processing": label = fa ? "پردازش" : "Processing"; break;
-                case "inspect": label = fa ? "بررسی" : "Inspecting"; break;
-                case "preview": label = fa ? "پیش‌نمایش" : "Preview"; break;
-                case "apply": label = fa ? "اجرا" : "Applying"; break;
-                case "verify": label = fa ? "بررسی نتیجه" : "Verifying"; break;
-                case "visual": label = Localization.Strings.T("S.Visual.Checking", UiLanguage); break;
-                case "verified": label = fa ? "طرح تأیید شد" : "Plan verified"; break;
-                case "incomplete": label = fa ? "طرح هنوز کامل نیست" : "Plan incomplete"; break;
-                case "complete": label = fa ? "ابزار اجرا شد" : "Tool completed"; break;
-                case "cancelled": label = fa ? "متوقف شد" : "Stopped"; break;
-                default: label = fa ? "خطای ابزار" : "Tool failed"; break;
+                case "preparing": labelKey = "S.Execution.Phase.Preparing"; break;
+                case "waiting": labelKey = "S.Execution.Phase.Waiting"; break;
+                case "processing": labelKey = "S.Execution.Phase.Processing"; break;
+                case "inspect": labelKey = "S.Execution.Phase.Inspecting"; break;
+                case "preview": labelKey = "S.Execution.Phase.Preview"; break;
+                case "apply": labelKey = "S.Execution.Phase.Applying"; break;
+                case "verify": labelKey = "S.Execution.Phase.Verifying"; break;
+                case "visual": labelKey = "S.Visual.Checking"; break;
+                case "verified": labelKey = "S.Execution.Phase.Verified"; break;
+                case "incomplete": labelKey = "S.Execution.Phase.Incomplete"; break;
+                case "complete": labelKey = "S.Execution.Phase.Complete"; break;
+                case "cancelled": labelKey = "S.Execution.Phase.Cancelled"; break;
+                default: labelKey = "S.Execution.Phase.Failed"; break;
             }
-            string line = label + " · " + operation;
+            string label = Localization.Strings.T(labelKey, UiLanguage);
+            // Operation text is often an English tool/target name inside
+            // a Persian status line (or the reverse): isolate it.
+            string line = label + " · " + Localization.BidiText.ForUi(
+                operation, Localization.Strings.IsPersian(UiLanguage));
             ExecutionText.Text = line;
             ExecutionText.ToolTip = line; // full text when the one-line status ellipsizes
-            string lesson = TeachingLesson(phase, fa);
+            string lesson = TeachingLesson(phase, UiLanguage);
             bool teaching = OMNIX.Core.Settings.SettingsManager.Instance.Settings.ExecutionTeachingMode && !string.IsNullOrEmpty(lesson);
             ExecutionLesson.Text = teaching ? lesson : "";
             ExecutionLesson.Visibility = teaching ? Visibility.Visible : Visibility.Collapsed;
             ExecutionText.SetResourceReference(TextBlock.ForegroundProperty,
                 phase == "failed" || phase == "incomplete" ? "B.Danger" : phase == "verified" ? "B.Success" : "B.Foreground");
-            _operationHistory.Enqueue(DateTime.Now.ToString("HH:mm:ss") + "  " + line);
+            _operationHistory.Enqueue(Localization.BidiText.LocalizeDigits(
+                DateTime.Now.ToString("HH:mm:ss"),
+                Localization.Strings.IsPersian(UiLanguage)) + "  " + line);
             while (_operationHistory.Count > 80) _operationHistory.Dequeue();
             ExecutionHistory.Text = string.Join(Environment.NewLine, _operationHistory);
             ExecutionHistory.ScrollToEnd();
             ExecutionBorder.Visibility = Visibility.Visible;
         }
 
-        internal static string TeachingLesson(string phase,bool fa)
+        internal static string TeachingLesson(string phase, string language)
         {
-            switch(phase)
+            string key;
+            switch (phase)
             {
-                case "inspect": return fa ? "مقصد واقعی پیش از تغییر بررسی می‌شود." : "Inspect the actual target before changing it.";
-                case "preview": return fa ? "محدوده و تغییر پیشنهادی آماده می‌شود." : "Prepare the target range and proposed change.";
-                case "apply": return fa ? "ابزار واقعی Office تغییر را اجرا می‌کند." : "The actual Office tool applies the change.";
-                case "verify": return fa ? "محتوا و فرمول‌ها با معیارهای طرح مقایسه می‌شوند." : "Compare actual content and formulas with the plan criteria.";
-                case "incomplete": return fa ? "معیارهای طرح هنوز کامل نیست؛ همان مقصد نیاز به اصلاح دارد." : "Some plan criteria still fail; inspect and repair the existing target.";
-                case "verified": return fa ? "همهٔ معیارهای ثبت‌شدهٔ طرح در این بررسی موفق شدند." : "All recorded plan criteria passed this check.";
-                case "complete": return fa ? "این ابزار پایان یافت؛ تکمیل کل درخواست جدا بررسی می‌شود." : "This tool ended; completion of the whole request is checked separately.";
+                case "inspect": key = "S.Execution.Lesson.Inspect"; break;
+                case "preview": key = "S.Execution.Lesson.Preview"; break;
+                case "apply": key = "S.Execution.Lesson.Apply"; break;
+                case "verify": key = "S.Execution.Lesson.Verify"; break;
+                case "incomplete": key = "S.Execution.Lesson.Incomplete"; break;
+                case "verified": key = "S.Execution.Lesson.Verified"; break;
+                case "complete": key = "S.Execution.Lesson.Complete"; break;
                 default: return "";
             }
+            return Localization.Strings.T(key, language);
         }
 
         public void SetContextText(string text)
         {
-            ContextText.Text = text ?? "—";
+            string value = string.IsNullOrEmpty(text) ? "—" : text;
+            ContextText.Text = Localization.BidiText.ForUi(
+                value, Localization.Strings.IsPersian(UiLanguage));
+            ContextText.ToolTip = ContextText.Text;
         }
 
         public void SetStatus(string message)
         {
+            System.Windows.Automation.AutomationProperties.SetLiveSetting(
+                StatusText, System.Windows.Automation.AutomationLiveSetting.Polite);
             StatusText.Text = message ?? "";
             StatusText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
             StatusBorder.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
@@ -826,7 +1152,10 @@ namespace OMNIX.Core.Ui
 
         public void ShowError(string message)
         {
-            StatusText.Text = message ?? "";
+            if (string.IsNullOrEmpty(message)) { SetStatus(""); return; }
+            System.Windows.Automation.AutomationProperties.SetLiveSetting(
+                StatusText, System.Windows.Automation.AutomationLiveSetting.Assertive);
+            StatusText.Text = message;
             StatusText.SetResourceReference(TextBlock.ForegroundProperty, "B.Danger");
             StatusBorder.Visibility = Visibility.Visible;
             if (_pinned) QueueScrollToBottom();
@@ -841,8 +1170,13 @@ namespace OMNIX.Core.Ui
 
         public void SetPendingImage(ImageAttachment image)
         {
+            // An attachment with no bytes is no attachment: keeping it
+            // would send an invisible empty image the user cannot see
+            // or remove.
+            if (image != null && (image.PngBytes == null || image.PngBytes.Length == 0))
+                image = null;
             _pendingImage = image;
-            if (image != null && image.PngBytes != null)
+            if (image != null)
             {
                 try
                 {
@@ -856,12 +1190,17 @@ namespace OMNIX.Core.Ui
                     }
                     bmp.Freeze();
                     PendingImage.Source = bmp;
+                    PendingImage.Visibility = Visibility.Visible;
                     PendingImageBorder.Visibility = Visibility.Visible;
                 }
                 catch
                 {
-                    // Undecodable preview: keep the attachment, hide preview.
-                    PendingImageBorder.Visibility = Visibility.Collapsed;
+                    // Undecodable preview: keep the attachment AND its
+                    // strip (label + remove button) so it is never sent
+                    // invisibly; only the thumbnail is hidden.
+                    PendingImage.Source = null;
+                    PendingImage.Visibility = Visibility.Collapsed;
+                    PendingImageBorder.Visibility = Visibility.Visible;
                 }
             }
             else
@@ -908,13 +1247,18 @@ namespace OMNIX.Core.Ui
                 RenderAllTranscriptParts(); // lazy catch-up for the hidden period
                 ConversationBox.Focus();
             }
+            else if (ConversationBox.IsKeyboardFocusWithin)
+            {
+                // Collapsing the focused transcript must not drop focus.
+                MessagesScroll.Focus();
+            }
             if (_pinned) QueueScrollToBottom();
             UpdateJumpButton();
         }
 
         private void OnImportText(object sender, RoutedEventArgs e)
         {
-            var picker = new Microsoft.Win32.OpenFileDialog { Filter = "Text files (*.txt)|*.txt", Multiselect = false };
+            var picker = new Microsoft.Win32.OpenFileDialog { Title = Localization.Strings.T("S.Chat.ImportTxt", UiLanguage), Filter = Localization.Strings.T("S.Chat.TextFiles", UiLanguage) + " (*.txt)|*.txt", Multiselect = false };
             if (picker.ShowDialog() != true) return;
             try
             {
@@ -923,7 +1267,13 @@ namespace OMNIX.Core.Ui
                 string content = System.IO.File.ReadAllText(picker.FileName, new System.Text.UTF8Encoding(false, true));
                 if (InputBox.Text.Length + content.Length > 65536)
                 { ShowError(Localization.Strings.T("S.Chat.ImportTooLong")); return; }
+                // Separator so imported text cannot fuse with the draft's
+                // last word; caret lands after the import.
+                if (InputBox.Text.Length > 0
+                    && !InputBox.Text.EndsWith("\n", StringComparison.Ordinal))
+                    InputBox.AppendText(Environment.NewLine);
                 InputBox.AppendText(content);
+                InputBox.CaretIndex = InputBox.Text.Length;
                 InputBox.Focus();
             }
             catch { ShowError(Localization.Strings.T("S.Chat.ImportUnreadable")); }
@@ -941,7 +1291,12 @@ namespace OMNIX.Core.Ui
 
         private void OnClear(object sender, RoutedEventArgs e)
         {
-            if (_controller != null) _controller.ClearChat();
+            if (_controller == null || _busy) return;
+            // Clear deletes the stored history for this document; a
+            // single menu click next to Retry must not do that silently.
+            if (!Dialogs.OmnixDialogs.ConfirmDestructive(
+                    "S.Chat.Clear", "S.Chat.Clear")) return;
+            _controller.ClearChat();
         }
 
         private void OnAttachFromDocument(object sender, RoutedEventArgs e)
@@ -956,7 +1311,12 @@ namespace OMNIX.Core.Ui
 
         private void OnInputKeyDown(object sender, KeyEventArgs e)
         {
-            if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Shift) == 0)
+            // IME composition Enter (confirming a candidate) and
+            // Alt+Enter are not "send"; only plain/Ctrl Enter is.
+            if (e.Key == Key.Enter
+                && (Keyboard.Modifiers & ModifierKeys.Shift) == 0
+                && (Keyboard.Modifiers & ModifierKeys.Alt) == 0
+                && e.ImeProcessedKey == Key.None)
             {
                 e.Handled = true;
                 Send();
@@ -967,22 +1327,14 @@ namespace OMNIX.Core.Ui
         {
             // Draft direction follows its first strong character, so typing English
             // in a Persian UI (or Persian in an English UI) aligns naturally.
-            string text = InputBox.Text;
-            for (int i = 0; i < text.Length; i++)
-            {
-                char c = text[i];
-                if (c >= '\u0600' && c <= '\u06FF')
-                {
-                    InputBox.FlowDirection = FlowDirection.RightToLeft;
-                    return;
-                }
-                if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))
-                {
-                    InputBox.FlowDirection = FlowDirection.LeftToRight;
-                    return;
-                }
-            }
-            InputBox.ClearValue(FlowDirectionProperty); // empty: inherit UI language
+            // Strong letters only: Persian digits/punctuation alone must
+            // not flip the draft; no strong letter = inherit UI language.
+            bool? rtl = Localization.TextDirection.FirstStrongIsRtl(InputBox.Text);
+            if (rtl.HasValue)
+                InputBox.FlowDirection = rtl.Value
+                    ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+            else
+                InputBox.ClearValue(FlowDirectionProperty);
         }
 
         private void Send()

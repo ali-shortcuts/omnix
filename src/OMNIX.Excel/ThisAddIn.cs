@@ -1,7 +1,5 @@
 using System;
-using XL = Microsoft.Office.Interop.Excel;
 using Office = Microsoft.Office.Core;
-using OMNIX.Core.AiGateway;
 using OMNIX.Core.Context;
 using OMNIX.Core.Logging;
 using OMNIX.Core.Settings;
@@ -18,14 +16,26 @@ namespace OMNIX.Excel
     {
         static ThisAddIn()
         {
-            Logger.Startup("=== OMNIX.Excel ThisAddIn: static ctor reached (pid " + System.Diagnostics.Process.GetCurrentProcess().Id + ") ===");
+            // A throwing static ctor faults the type for the whole
+            // Office session (tab never appears, no recovery): the
+            // first log line is evidence, never a single point of failure.
+            try
+            {
+                Logger.Startup("=== OMNIX.Excel ThisAddIn: static ctor reached (pid " + System.Diagnostics.Process.GetCurrentProcess().Id + ") ===");
+            }
+            catch { /* static ctor log failed; startup logging continues */ }
         }
 
         internal ExcelHostAdapter Adapter { get; private set; }
         internal ExcelTaskPaneService Panes { get; private set; }
         internal OmnixRibbon Ribbon { get; private set; }
+        // Set when the runtime compatibility gate keeps OMNIX passive in
+        // an unsupported host (pre-2013 Office loaded side-by-side, or an
+        // unparsable Application.Version). The ribbon shows the fa/en
+        // explanation instead of silently doing nothing.
+        internal bool UnsupportedOffice { get; private set; }
+        internal string UnsupportedVersion { get; private set; }
 
-        internal static AiGateway SharedGateway;
         internal static ChatHistoryStore SharedHistory;
         private static readonly object SharedServicesGate = new object();
         // The dispatcher the handler was registered on: Shutdown may run
@@ -35,7 +45,9 @@ namespace OMNIX.Excel
 
         private void ThisAddIn_Startup(object sender, System.EventArgs e)
         {
-            Logger.Startup("ThisAddIn_Startup begin — Excel version: " + SafeVersion());
+            var startupClock = System.Diagnostics.Stopwatch.StartNew();
+            string version = SafeVersion();
+            Logger.Startup("ThisAddIn_Startup begin — Excel version: " + version);
             Logger.HostName = "Excel";
             // -= first: an add-in reload in the same process must not
             // stack duplicate global handlers.
@@ -44,7 +56,27 @@ namespace OMNIX.Excel
             System.Threading.Tasks.TaskScheduler.UnobservedTaskException -= OnUnobservedTaskException;
             System.Threading.Tasks.TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
             RegisterDispatcherHandler();
-            Logger.OfficeVersion = SafeVersion();
+            Logger.OfficeVersion = version;
+            if (!OMNIX.Core.Diagnostics.CompatibilityGate.RuntimeOfficeSupported(version))
+            {
+                // Fail closed: the canonical HKCU registration is
+                // version-agnostic, so a pre-2013 Office installed
+                // side-by-side with a supported one loads OMNIX too.
+                // Stay passive (no adapter, no panes, no COM writes);
+                // the ribbon button explains in fa/en.
+                UnsupportedOffice = true;
+                UnsupportedVersion = version;
+                Logger.Startup("COMPAT_GATE: Excel version '" + version +
+                    "' is unsupported (Office 2013+ required); OMNIX stays passive in this host.");
+                return;
+            }
+            // Formula version gate: floor from the major now (16.0 means
+            // at least 2016), refined to 2019/2021/2024/365 by the
+            // self-check below once ProductReleaseIds are read.
+            OMNIX.Core.Security.OfficeWriteSafety.HostRelease =
+                OMNIX.Core.Diagnostics.OfficeCompatibility.Classify(
+                    OMNIX.Core.Diagnostics.CompatibilityGate.OfficeMajorFromVersion(version),
+                    0, null);
             // Environment self-check off the startup path: detect Office/Windows/
             // runtimes/registration and log short fix hints instead of failing silently.
             var selfCheck = System.Threading.Tasks.Task.Run(() =>
@@ -52,6 +84,7 @@ namespace OMNIX.Excel
                 try
                 {
                     var env = OMNIX.Core.Diagnostics.EnvironmentDetector.Detect("Excel");
+                    OMNIX.Core.Security.OfficeWriteSafety.HostRelease = env.Release;
                     BugMonitor.SetEnvironment(env);
                     BugMonitor.RunSelfCheck(env);
                     foreach (string hint in env.SelfCheckHints(OMNIX.Core.Localization.Strings.CurrentLanguage == "fa"))
@@ -72,6 +105,14 @@ namespace OMNIX.Excel
 
             try
             {
+                // Re-entry (add-in reload on the same instance): never
+                // orphan the previous pane service's subscriptions/panes.
+                if (Panes != null)
+                {
+                    try { Panes.DetachEvents(); } catch { }
+                    try { Panes.DisposeAll(); } catch { }
+                    Panes = null;
+                }
                 Adapter = new ExcelHostAdapter(Application,
                     () => SettingsManager.Instance.Settings.ContextMaxCells,
                     () => SettingsManager.Instance.Settings.ContextMaxChars);
@@ -83,13 +124,19 @@ namespace OMNIX.Excel
                 Panes = new ExcelTaskPaneService(this, Adapter);
                 Panes.AttachEvents();
                 Logger.Startup("ThisAddIn_Startup complete — ribbon + task pane service ready");
+                BugMonitorAudit.RecordTiming("startup_excel", startupClock.ElapsedMilliseconds, "Excel");
             }
             catch (Exception ex)
             {
+                BugMonitorAudit.RecordTiming("startup_excel", startupClock.ElapsedMilliseconds, "Excel");
                 // Never throw into VSTO startup: Office hard-disables an
                 // add-in that faults here. Stay passive and log instead.
                 Logger.Error("startup-debug", "ThisAddIn_Startup failed; add-in stays passive", ex);
-                try { if (Panes != null) { Panes.DetachEvents(); Panes.DisposeAll(); } } catch { }
+                if (Panes != null)
+                {
+                    try { Panes.DetachEvents(); } catch { }
+                    try { Panes.DisposeAll(); } catch { }
+                }
                 Panes = null;
                 Adapter = null;
             }
@@ -98,21 +145,28 @@ namespace OMNIX.Excel
         internal static void EnsureSharedServices()
         {
             // Callable from startup and from pane creation (ribbon can
-            // precede startup): build once, publish both services only
-            // when fully constructed.
+            // precede startup): build once, publish only when constructed.
+            // Only the history store is shared. Each pane builds its own
+            // gateway/registry (per-document provider state) and probes
+            // local providers itself, so a shared gateway here was pure
+            // startup cost: ~20 provider adapters constructed and a local
+            // discovery probe fired for a gateway nothing ever read.
             lock (SharedServicesGate)
             {
-                if (SharedGateway != null) return;
+                if (SharedHistory != null) return;
                 var history = new ChatHistoryStore();
-                var gateway = new AiGateway(new ProviderRegistry());
                 SharedHistory = history;
-                SharedGateway = gateway;
-                var probe = System.Threading.Tasks.Task.Run(
-                    () => gateway.ProbeLocalAsync());
+                // Prewarm the skill packs off the UI thread: the first
+                // pane's skill picker otherwise parses every bundled +
+                // user pack synchronously during pane creation. The pane
+                // auto-opens ~1.5s after startup, so this normally lands
+                // first; Skills.Packs is cached and thread-safe either way.
+                var prewarm = System.Threading.Tasks.Task.Run(
+                    () => { var packs = OMNIX.Core.Agent.Skills.Packs; });
                 var ignored = OMNIX.Core.Ui.BackgroundTaskObserver.Observe(
-                    probe, "initial local discovery",
-                    (op, ex) => Logger.Error("gateway",
-                        "Initial local discovery failed", ex));
+                    prewarm, "skill pack prewarm",
+                    (op, ex) => Logger.Error("skills",
+                        "Skill pack prewarm failed", ex));
             }
         }
 
@@ -139,6 +193,10 @@ namespace OMNIX.Excel
             try
             {
                 var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                if (_dispatcher != null && !object.ReferenceEquals(_dispatcher, dispatcher))
+                {
+                    try { _dispatcher.UnhandledException -= OnDispatcherUnhandledException; } catch { }
+                }
                 dispatcher.UnhandledException -= OnDispatcherUnhandledException;
                 dispatcher.UnhandledException += OnDispatcherUnhandledException;
                 _dispatcher = dispatcher;
@@ -185,20 +243,23 @@ namespace OMNIX.Excel
         private void ThisAddIn_Shutdown(object sender, System.EventArgs e)
         {
             Logger.Startup("ThisAddIn_Shutdown begin");
-            try
+            // Dispose panes/controllers FIRST: their teardown can queue
+            // settings/bug evidence, so flushing before it would lose
+            // exactly the last writes. Detach and DisposeAll get
+            // separate tries so one failure cannot skip the other.
+            if (Panes != null)
             {
-                if (Panes != null)
-                {
-                    Panes.DetachEvents();
-                    Panes.DisposeAll();
-                    Panes = null;
-                }
+                try { Panes.DetachEvents(); }
+                catch (Exception ex) { Logger.Error("startup-debug", "Excel pane detach failed", ex); }
+                try { Panes.DisposeAll(); }
+                catch (Exception ex) { Logger.Error("startup-debug", "Excel pane shutdown cleanup failed", ex); }
+                Panes = null;
             }
-            catch (Exception ex)
-            {
-                Logger.Error("startup-debug", "Excel pane shutdown cleanup failed", ex);
-            }
+            Adapter = null;
+            try { SettingsManager.Instance.FlushPendingSave(); } catch { }
+            try { BugMonitor.FlushPending(); } catch { }
 
+            try { if (Ribbon != null) Ribbon.DetachLanguageSubscription(); } catch { }
             UnregisterDispatcherHandler();
             AppDomain.CurrentDomain.UnhandledException -= OnUnhandledException;
             System.Threading.Tasks.TaskScheduler.UnobservedTaskException -= OnUnobservedTaskException;
@@ -208,6 +269,11 @@ namespace OMNIX.Excel
         protected override Office.IRibbonExtensibility CreateRibbonExtensibilityObject()
         {
             Logger.Startup("CreateRibbonExtensibilityObject -> OmnixRibbon");
+            // Reuse the existing ribbon object: a second OmnixRibbon
+            // would stack duplicate LanguageChanged/SettingsChanged
+            // subscriptions (instance handlers, so -= in the ctor
+            // cannot remove the previous instance's) and leak it.
+            if (Ribbon != null) return Ribbon;
             try
             {
                 Ribbon = new OmnixRibbon(this);

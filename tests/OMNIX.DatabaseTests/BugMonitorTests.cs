@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 using Newtonsoft.Json.Linq;
 using OMNIX.Core.Diagnostics;
 using OMNIX.Core.Logging;
@@ -85,10 +86,51 @@ internal static class BugMonitorTests
             check(!reportText.Contains("sk-installsecret") && !reportText.Contains("private.example"),
                 "bug: sendable report redacted");
 
+            // Pre-managed evidence + install-events import into the bug
+            // document itself (the one file sent complete), deduped.
+            File.WriteAllText(BugMonitor.PreManagedEvidencePath,
+                "{\"schema\":1,\"kind\":\"omnix-pre-managed-evidence\",\"appVersion\":\"v0.1\"," +
+                "\"outcome\":\"verification_failed\",\"hosts\":[\"Excel\"],\"windowsBuild\":22631," +
+                "\"registration\":{\"Excel\":{\"registered\":true,\"loadBehavior\":3," +
+                "\"manifestKind\":\"vstolocal\",\"manifestFile\":\"OMNIX.Excel.vsto\",\"manifestMatchesHost\":true}}}");
+            check(BugMonitor.ImportInstallEvents(), "bug: install events imported into bug document");
+            check(BugMonitor.ImportPreManagedEvidence(), "bug: pre-managed evidence imported");
+            int eventsBefore = ((JArray)JObject.Parse(File.ReadAllText(path))["events"]).Count;
+            check(BugMonitor.ImportInstallEvents(), "bug: install import repeat accepted");
+            check(BugMonitor.ImportPreManagedEvidence(), "bug: evidence import repeat accepted");
+            int eventsAfter = ((JArray)JObject.Parse(File.ReadAllText(path))["events"]).Count;
+            check(eventsAfter == eventsBefore, "bug: snapshot imports deduped across sessions");
+            JObject report2 = BugMonitor.BuildSendableReport();
+            check((string)report2["preManagedEvidence"]["outcome"] == "verification_failed",
+                "bug: sendable report carries pre-managed evidence");
+            check(report2["performance"] != null && report2["performance"]["budgetsMs"] != null,
+                "bug: sendable report carries performance aggregates");
+
+            // Cross-process contention: another host holding the named
+            // mutex queues the batch instead of dropping it; flush lands it.
+            uint hash = 2166136261u;
+            foreach (char ch in dir.ToLowerInvariant()) { hash ^= ch; hash *= 16777619u; }
+            using (var held = new Mutex(false, "Local\\OMNIX-BugMonitor-" + hash.ToString("x8")))
+            {
+                check(held.WaitOne(1000), "bug: test holds cross-process mutex");
+                var writer = new Thread(() => BugMonitor.RecordLifecycle(
+                    "startup", "queued while another host writes", "Word", "16.0"));
+                writer.Start();
+                check(writer.Join(5000), "bug: contended record returns (queued, not hung)");
+                check(BugMonitor.PendingBatchCount >= 1, "bug: contended batch queued not dropped");
+                held.ReleaseMutex();
+            }
+            check(BugMonitor.FlushPending(), "bug: pending queue flushes after contention");
+            check(File.ReadAllText(path).Contains("queued while another host writes"),
+                "bug: queued event persisted after flush");
+
             // Corrupt file recovery: preserved aside, fresh valid document.
             File.WriteAllText(path, "{not json");
             check(BugMonitor.RecordLifecycle("startup", "OMNIX.Word startup after corrupt file", "Word", "16.0"),
                 "bug: corrupt file recovered");
+            // Info milestones coalesce (startup lane); flush lands the
+            // batch and the corrupt-file recovery rewrite.
+            check(BugMonitor.FlushPending(), "bug: coalesced lifecycle flushes");
             JObject recovered = JObject.Parse(File.ReadAllText(path));
             check(((JArray)recovered["events"]).Count >= 1, "bug: recovered document has event");
             check(Directory.GetFiles(dir, "omnix-bugs.json.corrupt-*").Length >= 1,

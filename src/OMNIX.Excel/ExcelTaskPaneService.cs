@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Windows.Forms;
 using XL = Microsoft.Office.Interop.Excel;
 using Microsoft.Office.Tools;
 using OMNIX.Core.Context;
@@ -40,33 +39,47 @@ namespace OMNIX.Excel
         public void AttachEvents()
         {
             if (_disposed || _attached) return;
-            _addIn.Application.WindowActivate += OnWindowActivate;
-            _addIn.Application.WindowDeactivate += OnWindowDeactivate;
-            _addIn.Application.SheetSelectionChange += OnSheetSelectionChange;
-            _addIn.Application.WorkbookBeforeClose += OnWorkbookBeforeClose;
-            _startupTimer = new System.Windows.Forms.Timer { Interval = 1500 };
-            _startupTimer.Tick += OnStartupTick;
-            _startupTimer.Start();
-            _attached = true; // only once fully attached
-            Logger.Startup("ExcelTaskPaneService events attached");
+            try
+            {
+                _addIn.Application.WindowActivate += OnWindowActivate;
+                _addIn.Application.SheetSelectionChange += OnSheetSelectionChange;
+                _startupTimer = new System.Windows.Forms.Timer { Interval = 1500 };
+                _startupTimer.Tick += OnStartupTick;
+                _startupTimer.Start();
+                _attached = true; // only once fully attached
+                Logger.Startup("ExcelTaskPaneService events attached");
+            }
+            catch
+            {
+                // Partial attach (an event/timer step threw midway):
+                // roll back what did subscribe so no handler leaks
+                // into a service startup is about to discard.
+                DetachEvents();
+                throw;
+            }
         }
 
         public void DetachEvents()
         {
             _attached = false;
-            if (_startupTimer != null)
+            // DetachEvents must never throw: callers sequence it before
+            // DisposeAll, and a timer failure must not skip disposing
+            // controllers/panes or unsubscribing the Office events.
+            try
             {
-                _startupTimer.Stop();
-                _startupTimer.Tick -= OnStartupTick;
-                _startupTimer.Dispose();
-                _startupTimer = null;
+                if (_startupTimer != null)
+                {
+                    _startupTimer.Stop();
+                    _startupTimer.Tick -= OnStartupTick;
+                    _startupTimer.Dispose();
+                    _startupTimer = null;
+                }
             }
+            catch { _startupTimer = null; }
             try
             {
                 _addIn.Application.WindowActivate -= OnWindowActivate;
-                _addIn.Application.WindowDeactivate -= OnWindowDeactivate;
                 _addIn.Application.SheetSelectionChange -= OnSheetSelectionChange;
-                _addIn.Application.WorkbookBeforeClose -= OnWorkbookBeforeClose;
             }
             catch
             {
@@ -110,13 +123,19 @@ namespace OMNIX.Excel
                 var window = _addIn.Application.ActiveWindow;
                 IntPtr key = KeyOf(window);
                 if (key == IntPtr.Zero) return;
-                _startupTimer.Stop(); // Stop before construction, including its failure path.
                 ShowNewWindow(key, window);
+                // Stop only once the pane exists. A transient failure
+                // (COM busy) keeps the bounded tick retry alive instead
+                // of leaving the already-active window pane-less until
+                // the user switches windows or clicks the ribbon.
+                if (_panes.ContainsKey(key) && _startupTimer != null)
+                    _startupTimer.Stop();
             } catch (Exception ex) { Logger.Error("ui", "Deferred startup workspace failed", ex); }
         }
 
         private void ShowNewWindow(IntPtr key, object window)
         {
+            var paneClock = System.Diagnostics.Stopwatch.StartNew();
             if (_disposed || key == IntPtr.Zero || _panes.ContainsKey(key)) return;
             if (!_automaticAttempts.Add(key)) return; // One automatic attempt per window.
             try
@@ -131,6 +150,7 @@ namespace OMNIX.Excel
                     return;
                 }
                 pane.Visible = true;
+                BugMonitorAudit.RecordTiming("pane_open_auto", paneClock.ElapsedMilliseconds, "Excel");
             }
             catch
             {
@@ -155,8 +175,6 @@ namespace OMNIX.Excel
             }
         }
 
-        private void OnWindowDeactivate(XL.Workbook wb, XL.Window wn) { }
-
         private void OnSheetSelectionChange(object sh, XL.Range target)
         {
             try
@@ -167,13 +185,6 @@ namespace OMNIX.Excel
                     controller.RefreshContextBar();
             }
             catch { }
-        }
-
-        private void OnWorkbookBeforeClose(XL.Workbook wb, ref bool cancel)
-        {
-            // Excel can still cancel this event, so cleanup must not happen here. VSTO disposes
-            // the window-bound host control only after the window is actually torn down; the
-            // host-control Disposed handler then releases the matching controller/pane state.
         }
 
         private CustomTaskPane EnsurePane(IntPtr key, object ownerWindow = null)
@@ -207,6 +218,18 @@ namespace OMNIX.Excel
                 pane.DockPosition = Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionRight;
                 try { pane.Width = DefaultWidth; } catch { }
                 pane.VisibleChanged += OnPaneVisibleChanged;
+                if (hostControl.IsDisposed)
+                {
+                    // Window torn down during Add: do not resurrect a
+                    // dead pane/controller pair into _panes (every later
+                    // ribbon click would throw on it). Returning null
+                    // lets the automatic/ribbon path retry cleanly.
+                    _controllers.Remove(key);
+                    try { controller.Dispose(); } catch { }
+                    try { pane.VisibleChanged -= OnPaneVisibleChanged; } catch { }
+                    try { _addIn.CustomTaskPanes.Remove(pane); } catch { }
+                    return null;
+                }
             }
             catch
             {
@@ -228,6 +251,9 @@ namespace OMNIX.Excel
             // window it disposes our WinForms host control; use that post-close signal to
             // release the per-window controller immediately instead of retaining stale
             // chat/provider/cancellation/COM state until the entire add-in shuts down.
+            // WorkbookBeforeClose is deliberately NOT subscribed: Excel
+            // can still cancel it, so cleanup there would be wrong.
+            // This post-teardown Disposed signal is the release point.
             CustomTaskPane capturedPane = pane;
             hostControl.SizeChanged += delegate { ClampPaneWidth(capturedPane); };
             hostControl.Disposed += delegate
@@ -268,16 +294,19 @@ namespace OMNIX.Excel
             var pane = sender as CustomTaskPane;
             if (pane != null && !pane.Visible)
             {
+                // Resolve the controller first, call it AFTER the loop:
+                // OnPaneClosing can re-enter (pane/host teardown ->
+                // ReleaseWindow) and mutating _panes mid-foreach throws.
+                WorkspaceController closing = null;
                 foreach (var kv in _panes)
                 {
                     if (ReferenceEquals(kv.Value, pane))
                     {
-                        WorkspaceController controller;
-                        if (_controllers.TryGetValue(kv.Key, out controller) && controller != null)
-                            controller.OnPaneClosing();
+                        _controllers.TryGetValue(kv.Key, out closing);
                         break;
                     }
                 }
+                if (closing != null) closing.OnPaneClosing();
             }
             }
             catch (Exception ex)
@@ -324,6 +353,7 @@ namespace OMNIX.Excel
 
         public void ToggleActive()
         {
+            var paneClock = System.Diagnostics.Stopwatch.StartNew();
             if (_disposed) return;
             IntPtr key = ActiveWindowKey();
             if (key == IntPtr.Zero) return;
@@ -331,6 +361,7 @@ namespace OMNIX.Excel
             if (pane == null) return;
             // Open Workspace is idempotent; closing uses the pane close button.
             pane.Visible = true;
+            BugMonitorAudit.RecordTiming("pane_open", paneClock.ElapsedMilliseconds, "Excel");
         }
 
         public void ShowSettings()
@@ -350,7 +381,8 @@ namespace OMNIX.Excel
         {
             if (_disposed) return;
             _disposed = true;
-            DetachEvents();
+            try { DetachEvents(); }
+            catch (Exception ex) { Logger.Error("ui", "Detach during DisposeAll failed", ex); }
 
             foreach (var controller in _controllers.Values)
             {
