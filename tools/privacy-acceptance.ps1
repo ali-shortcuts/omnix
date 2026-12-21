@@ -11,17 +11,31 @@
 # - "remember for session" suppresses repeat confirmation only inside that gateway session;
 # - CloudAllowed does not invoke the confirmation callback;
 # - LocalOnly can still route to an explicitly available local provider.
+#
+# Evidence schema 2: the report carries TimestampUtc and a
+# CoreEvidenceBinding (exact source commit + SHA256 of the OMNIX.Core.dll
+# that executed the test), so the final production binding guard can reject
+# stale privacy evidence or evidence produced by a different build. Schema 1
+# reports (no binding) are no longer accepted by the final gate.
 
 [CmdletBinding()]
 param(
     [string]$CorePath = ".\src\OMNIX.Core\bin\Release\OMNIX.Core.dll",
-    [string]$OutputPath = ".\build\artifact\privacy-acceptance.json"
+    [string]$OutputPath = ".\build\artifact\privacy-acceptance.json",
+    [string]$SourceCommit
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$bindingScript = Join-Path $scriptDir 'real-evidence-binding.ps1'
+if (-not (Test-Path -LiteralPath $bindingScript -PathType Leaf)) { throw "Privacy evidence binding helper missing: $bindingScript" }
+. $bindingScript
+
 $core = (Resolve-Path -LiteralPath $CorePath -ErrorAction Stop).Path
+$coreHash = Get-OmnixCoreSha256 -CorePath $core
+$resolvedSource = Resolve-OmnixSourceCommit -ExplicitSourceCommit $SourceCommit
 $coreDir = Split-Path -Parent $core
 $newtonsoft = Join-Path $coreDir 'Newtonsoft.Json.dll'
 if (Test-Path -LiteralPath $newtonsoft) {
@@ -178,7 +192,7 @@ public static class PrivacyAcceptanceHarness
         var result = new PrivacyAcceptanceResult
         {
             TestId = "PRIVACY-GATE-RUNTIME-001",
-            EvidenceSchema = 1,
+            EvidenceSchema = 2,
             Failures = failures
         };
 
@@ -334,6 +348,14 @@ public static class PrivacyAcceptanceHarness
 Add-Type -TypeDefinition $source -Language CSharp -ReferencedAssemblies @($core)
 
 $result = [PrivacyAcceptanceHarness]::Run()
+$result.EvidenceSchema = 2
+$result | Add-Member -NotePropertyName TimestampUtc -NotePropertyValue ([DateTime]::UtcNow.ToString('o')) -Force
+$result | Add-Member -NotePropertyName CoreEvidenceBinding -NotePropertyValue ([pscustomobject][ordered]@{
+    BindingSchema = 1
+    SourceCommit = $resolvedSource
+    CoreSha256 = $coreHash
+    CoreFileName = [IO.Path]::GetFileName($core)
+}) -Force
 $outDir = Split-Path -Parent $OutputPath
 if ($outDir) { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
 $result | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $OutputPath -Encoding UTF8

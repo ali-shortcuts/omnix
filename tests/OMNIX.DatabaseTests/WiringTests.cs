@@ -544,9 +544,9 @@ internal static class WiringTests
     private static void RegistryWiring()
     {
         // Every whitelisted tool: normalized, partitioned read/write.
-        Eq(26, ToolNames.AllWhitelisted.Count, "wiring: 26 whitelisted tools");
+        Eq(27, ToolNames.AllWhitelisted.Count, "wiring: 27 whitelisted tools");
         Eq(10, ToolNames.AllWhitelisted.Count(ToolNames.IsWriteTool),
-            "wiring: 10 write tools, 16 read tools");
+            "wiring: 10 write tools, 17 read tools");
         Check(ToolNames.AllWhitelisted.All(t =>
                 ToolNames.IsWhitelisted(t) && ToolNames.Normalize(t) == t),
             "wiring: every whitelisted tool reachable by exact name");

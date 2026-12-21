@@ -17,7 +17,7 @@ namespace OMNIX.Core.Context
     /// the Text property is requested. Truncating a giant string after doc.Content.Text has already
     /// been materialized defeats the context limit and can pause Word on very large documents.
     /// </summary>
-    public sealed class WordHostAdapter : IHostAdapter, IChangeReverter, IRequestScopeIdentityHost, IIndexedHostAdapter, IVisibleOfficeExecutionHost, IOfficeCapabilityHost, IOfficeAccessHost, Agent.IPlanVerificationHost, IStructuralLayoutHost, IWordReviewHost
+    public sealed class WordHostAdapter : IHostAdapter, IChangeReverter, IRequestScopeIdentityHost, IIndexedHostAdapter, IVisibleOfficeExecutionHost, IOfficeCapabilityHost, IOfficeAccessHost, Agent.IPlanVerificationHost, IStructuralLayoutHost, IWordReviewHost, IDocumentSearchProvider
     {
         private const int MaxRewriteSelectionChars = 50000;
         private const int MaxRewriteReplacementChars = 50000;
@@ -215,6 +215,7 @@ namespace OMNIX.Core.Context
             switch (toolName)
             {
                 case ToolNames.RewriteSelectedText:
+                case ToolNames.SearchDocument:
                 case ToolNames.ReadSelection: tab = "TabHome"; break;
                 case ToolNames.ReadDocumentMap:
                 case ToolNames.ReadDocumentSection:
@@ -314,6 +315,78 @@ namespace OMNIX.Core.Context
                 Logging.Logger.Error("startup-debug", "WordHostAdapter.ReadDocument failed", ex);
                 return "(unable to read document)";
             }
+        }
+
+        /// <summary>
+        /// search_document: native Range.Find (wdFindStop, no wildcards) over
+        /// the main story, advancing the range past every match so a large
+        /// document is searched without materializing Content.Text. Each hit
+        /// returns its character span plus a bounded snippet around it.
+        /// Read-only: Find on a detached range never moves the selection.
+        /// </summary>
+        public string SearchDocument(string query, int maxResults, int maxChars)
+        {
+            query = DocumentSearchPolicy.NormalizeQuery(query);
+            if (query.Length == 0) return "(empty search query)";
+            var doc = CapabilityArgs.ActiveWordDocument(_app);
+            if (doc == null) return "(no document open)";
+
+            int resultCap = DocumentSearchPolicy.ClampResults(maxResults);
+            int charCap = DocumentSearchPolicy.ClampOutputChars(maxChars, _maxChars());
+            var output = new StringBuilder();
+            output.AppendLine(DocumentSearchPolicy.Header("Document", query));
+            int count = 0;
+            try
+            {
+                int documentStart = doc.Content.Start;
+                int documentEnd = doc.Content.End;
+                Word.Range searchRange = doc.Range(documentStart, documentEnd);
+                int safety = 0;
+                while (count < resultCap && output.Length < charCap &&
+                       searchRange != null && safety++ < 10000)
+                {
+                    Word.Find finder = searchRange.Find;
+                    finder.ClearFormatting();
+                    finder.Text = query;
+                    finder.Forward = true;
+                    finder.Wrap = Word.WdFindWrap.wdFindStop;
+                    finder.Format = false;
+                    finder.MatchCase = false;
+                    finder.MatchWholeWord = false;
+                    finder.MatchWildcards = false;
+                    finder.MatchSoundsLike = false;
+                    finder.MatchAllWordForms = false;
+                    if (!finder.Execute()) break;
+
+                    int matchStart = searchRange.Start;
+                    int matchEnd = searchRange.End;
+                    int snippetStart = Math.Max(documentStart, matchStart - 120);
+                    int snippetEnd = Math.Min(documentEnd, matchEnd + 180);
+                    string text = "";
+                    try
+                    {
+                        text = doc.Range(snippetStart, snippetEnd).Text ?? "";
+                    }
+                    catch { text = ""; }
+                    DocumentSearchPolicy.AppendBoundedLine(output,
+                        "• chars " + matchStart + "–" + matchEnd + ": " +
+                        DocumentSearchPolicy.NormalizeInline(text, 420), charCap);
+                    count++;
+
+                    int nextStart = Math.Max(matchEnd, matchStart + 1);
+                    if (nextStart >= documentEnd) break;
+                    searchRange = doc.Range(nextStart, documentEnd);
+                }
+            }
+            catch (Exception ex)
+            {
+                Logging.Logger.Error("startup-debug",
+                    "WordHostAdapter.SearchDocument failed", ex);
+                if (count == 0) return "(unable to search document)";
+                DocumentSearchPolicy.AppendBoundedLine(output,
+                    "…[search stopped early; results above are partial]", charCap);
+            }
+            return DocumentSearchPolicy.Finish(output, count, resultCap, charCap);
         }
 
         public string ReadDocumentMap(int offset)

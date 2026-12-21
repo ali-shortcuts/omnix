@@ -13,7 +13,7 @@ namespace OMNIX.Core.Context
     /// PowerPoint adapter (spec Section 3, Layer 3): Presentation, current slide as image for
     /// Vision, speaker notes, shapes/text. Write tools: insert_slide, add_speaker_notes.
     /// </summary>
-    public sealed class PowerPointHostAdapter : IHostAdapter, IChangeReverter, IRequestScopeIdentityHost, IIndexedHostAdapter, IVisibleOfficeExecutionHost, IOfficeCapabilityHost, IOfficeAccessHost, Agent.IPlanVerificationHost, IStructuralLayoutHost
+    public sealed class PowerPointHostAdapter : IHostAdapter, IChangeReverter, IRequestScopeIdentityHost, IIndexedHostAdapter, IVisibleOfficeExecutionHost, IOfficeCapabilityHost, IOfficeAccessHost, Agent.IPlanVerificationHost, IStructuralLayoutHost, IDocumentSearchProvider
     {
         private const int MaxSlideTitleChars = 500;
         private const int MaxSlideBodyChars = 20000;
@@ -151,7 +151,8 @@ namespace OMNIX.Core.Context
             string tab = null;
             switch (toolName)
             {
-                case ToolNames.InsertSlide: tab = "TabHome"; break;
+                case ToolNames.InsertSlide:
+                case ToolNames.SearchDocument: tab = "TabHome"; break;
                 case ToolNames.AddSpeakerNotes: tab = "TabView"; break;
                 case ToolNames.ReadDocumentMap:
                 case ToolNames.ReadDocumentSection:
@@ -255,6 +256,175 @@ namespace OMNIX.Core.Context
             {
                 Logging.Logger.Error("startup-debug", "PowerPointHostAdapter.ReadDocument failed", ex);
                 return "(unable to read presentation)";
+            }
+        }
+
+        /// <summary>
+        /// search_document: bounded TextRange.Find over every slide's shape
+        /// text (including grouped shapes and table cells) and speaker
+        /// notes, returning slide/shape coordinates plus a bounded snippet
+        /// per hit. Read-only; DocumentSearchPolicy caps bound the count
+        /// and output, and duplicate locations are reported once.
+        /// </summary>
+        public string SearchDocument(string query, int maxResults, int maxChars)
+        {
+            query = DocumentSearchPolicy.NormalizeQuery(query);
+            if (query.Length == 0) return "(empty search query)";
+            var pres = CapabilityArgs.ActivePresentation(_app);
+            if (pres == null) return "(no presentation open)";
+
+            int resultCap = DocumentSearchPolicy.ClampResults(maxResults);
+            int charCap = DocumentSearchPolicy.ClampOutputChars(maxChars, _maxChars());
+            var output = new StringBuilder();
+            output.AppendLine(DocumentSearchPolicy.Header("Presentation", query));
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            int count = 0;
+            try
+            {
+                for (int slideIndex = 1; slideIndex <= pres.Slides.Count &&
+                     count < resultCap && output.Length < charCap; slideIndex++)
+                {
+                    Ppt.Slide slide = pres.Slides[slideIndex];
+                    foreach (Ppt.Shape shape in slide.Shapes)
+                    {
+                        if (count >= resultCap || output.Length >= charCap) break;
+                        SearchPowerPointShape(query, slideIndex, shape, 0,
+                            seen, output, resultCap, charCap, ref count);
+                    }
+                    if (count < resultCap && output.Length < charCap)
+                    {
+                        // Notes body only (never a date/footer placeholder).
+                        var noteShape = GetNotesBodyShape(slide);
+                        if (noteShape != null)
+                            SearchPowerPointText(query,
+                                "Slide " + slideIndex + " / speaker notes",
+                                SafeShapeTextRange(noteShape),
+                                seen, output, resultCap, charCap, ref count);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Logging.Logger.Error("startup-debug",
+                    "PowerPointHostAdapter.SearchDocument failed", ex);
+                if (count == 0) return "(unable to search presentation)";
+                DocumentSearchPolicy.AppendBoundedLine(output,
+                    "…[search stopped early; results above are partial]", charCap);
+            }
+            return DocumentSearchPolicy.Finish(output, count, resultCap, charCap);
+        }
+
+        private static void SearchPowerPointShape(string query, int slideIndex,
+            Ppt.Shape shape, int depth, HashSet<string> seen,
+            StringBuilder output, int resultCap, int charCap, ref int count)
+        {
+            if (shape == null || depth > 4 || count >= resultCap ||
+                output.Length >= charCap) return;
+            string label = "Slide " + slideIndex + " / " +
+                DocumentSearchPolicy.NormalizeInline(SafeShapeName(shape), 100);
+            try
+            {
+                if (shape.Type == Office.MsoShapeType.msoGroup)
+                {
+                    foreach (Ppt.Shape item in shape.GroupItems)
+                    {
+                        if (count >= resultCap || output.Length >= charCap) break;
+                        SearchPowerPointShape(query, slideIndex, item, depth + 1,
+                            seen, output, resultCap, charCap, ref count);
+                    }
+                    return;
+                }
+            }
+            catch { }
+            SearchPowerPointText(query, label, SafeShapeTextRange(shape),
+                seen, output, resultCap, charCap, ref count);
+            if (count >= resultCap || output.Length >= charCap) return;
+            try
+            {
+                if (shape.HasTable == Office.MsoTriState.msoTrue)
+                {
+                    var table = shape.Table;
+                    for (int row = 1; row <= table.Rows.Count &&
+                         count < resultCap && output.Length < charCap; row++)
+                        for (int col = 1; col <= table.Columns.Count &&
+                             count < resultCap && output.Length < charCap; col++)
+                            SearchPowerPointText(query,
+                                label + " table R" + row + "C" + col,
+                                SafeShapeTextRange(table.Cell(row, col).Shape),
+                                seen, output, resultCap, charCap, ref count);
+                }
+            }
+            catch { }
+        }
+
+        private static string SafeShapeName(Ppt.Shape shape)
+        {
+            try { return shape.Name ?? ""; }
+            catch { return ""; }
+        }
+
+        private static Ppt.TextRange SafeShapeTextRange(Ppt.Shape shape)
+        {
+            try
+            {
+                if (shape != null &&
+                    shape.HasTextFrame == Office.MsoTriState.msoTrue &&
+                    shape.TextFrame.HasText == Office.MsoTriState.msoTrue)
+                    return shape.TextFrame.TextRange;
+            }
+            catch { }
+            return null;
+        }
+
+        private static void SearchPowerPointText(string query, string label,
+            Ppt.TextRange range, HashSet<string> seen, StringBuilder output,
+            int resultCap, int charCap, ref int count)
+        {
+            if (range == null || count >= resultCap || output.Length >= charCap)
+                return;
+            int after = 0;
+            int safety = 0;
+            while (count < resultCap && output.Length < charCap && safety++ < 1000)
+            {
+                Ppt.TextRange hit = null;
+                try
+                {
+                    hit = range.Find(query, after,
+                        Office.MsoTriState.msoFalse, Office.MsoTriState.msoFalse);
+                }
+                catch { hit = null; }
+                if (hit == null) break;
+
+                int rangeLength = 0;
+                try { rangeLength = range.Length; } catch { }
+                int hitStart = Math.Max(1, hit.Start);
+                int hitLength = Math.Max(1, hit.Length);
+                if (seen.Add(label + "|" + hitStart))
+                {
+                    int contextStart = Math.Max(1, hitStart - 80);
+                    int contextEnd = rangeLength > 0
+                        ? Math.Min(rangeLength, hitStart + hitLength + 120)
+                        : hitStart + hitLength;
+                    int contextLength = Math.Max(1, contextEnd - contextStart + 1);
+                    string context = "";
+                    try
+                    {
+                        context = range.Characters(contextStart, contextLength)
+                            .Text ?? "";
+                    }
+                    catch
+                    {
+                        try { context = hit.Text ?? ""; } catch { context = ""; }
+                    }
+                    DocumentSearchPolicy.AppendBoundedLine(output,
+                        "• " + label + ": " +
+                        DocumentSearchPolicy.NormalizeInline(context, 420), charCap);
+                    count++;
+                }
+                int nextAfter = hitStart + hitLength - 1;
+                if (nextAfter <= after) nextAfter = after + 1;
+                after = nextAfter;
+                if (rangeLength > 0 && after >= rangeLength) break;
             }
         }
 

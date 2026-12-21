@@ -62,6 +62,7 @@
     <Compile Include="..\..\src\OMNIX.Core\Tools\Tools.cs" Link="Tools\Tools.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\DuplicateCallBreaker.cs" Link="Tools\DuplicateCallBreaker.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\ToolSchemas.cs" Link="Tools\ToolSchemas.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Tools\DocumentSearch.cs" Link="Tools\DocumentSearch.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\ChangeJournal.cs" Link="Tools\ChangeJournal.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\WordReview.cs" Link="Tools\WordReview.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\WordLane.cs" Link="Tools\WordLane.cs" />

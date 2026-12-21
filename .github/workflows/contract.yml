@@ -113,3 +113,7 @@ jobs:
       - name: Enforce canonical production evidence runbook contract
         shell: pwsh
         run: ./build/production-runbook-contract-gates.ps1
+
+      - name: Enforce Office search retrieval contract
+        shell: pwsh
+        run: ./build/search-retrieval-contract-gates.ps1

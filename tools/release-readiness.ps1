@@ -159,7 +159,8 @@ function Test-PrivacyGateway($report) {
         $errors.Add('Unexpected/missing compiled AI Gateway privacy TestId.')
         return $errors
     }
-    if ([int]$report.EvidenceSchema -lt 1) { $errors.Add('Privacy runtime evidence schema is missing/invalid.') }
+    if ([int]$report.EvidenceSchema -lt 2) { $errors.Add('Privacy runtime evidence schema is too old; schema 2 CoreEvidenceBinding is mandatory.') }
+    if ($null -eq $report.PSObject.Properties['CoreEvidenceBinding'] -or $null -eq $report.CoreEvidenceBinding) { $errors.Add('Privacy runtime evidence CoreEvidenceBinding is missing.') }
     if (-not [bool]$report.OverallPass) { $errors.Add('Compiled AI Gateway privacy OverallPass is false.') }
     if ([int]$report.LocalOnlyCloudRoutesTested -lt 7) { $errors.Add('LocalOnly privacy test did not exercise all built-in cloud routes.') }
     if (-not [bool]$report.LocalOnlyAllCloudRoutesBlocked) { $errors.Add('LocalOnly did not block every registered cloud route.') }

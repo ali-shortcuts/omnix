@@ -14,7 +14,7 @@
 |---|---|
 | Release | v0.1 |
 | Main commit | `10c250e` |
-| Automated tests | 8,732 |
+| Automated tests | 8,803 |
 | UI language keys | 348 fa/en keys |
 | Capabilities | 323 total |
 | Excel capabilities | 161 |
@@ -253,7 +253,7 @@ character class, a double-quoted needle interpolated `$StoreName`
 under StrictMode, and a stale `'CurrentUser'` needle kept asserting
 the logical-store shape the physical-store fix deliberately removed.
 Gates now match literally, and `build/check-harness-preflight.py`
-simulates all 973 contract needles with PowerShell string semantics
+simulates all 1,036 contract needles with PowerShell string semantics
 before any push. Lesson: tests that check text must themselves be
 tested for literal versus pattern matching.
 
@@ -332,7 +332,7 @@ previous round was green.
 - [ ] Roslyn compile of Office calls against real PIA15 references.
 - [ ] Installer simulation (`check-installer-iss.py`), payload/GAC
       guard, Lite size gate.
-- [ ] Contract needle simulation (973 needles, literal-safe),
+- [ ] Contract needle simulation (1,036 needles, literal-safe),
       harness preflight, registration-cleanup and docs-count gates.
 - [ ] Mutation checks on any gate that could pass silently while weak.
 - [ ] Version scan: no three-number version anywhere user-visible.
@@ -381,6 +381,17 @@ previous round was green.
 - [ ] PR/issue history cannot be deleted; do not promise otherwise.
 - [ ] Leave no branch, worktree, or document claiming a state `main`
       no longer matches.
+- Salvage decisions (2026-12-21): `search_document` was ported from
+  `audit/feature/office-search-retrieval` into the shipped host adapters
+  (not its decorator layer), and privacy evidence binding (schema 2) from
+  `audit/hardening/privacy-core-evidence-binding`, fixing that branch's
+  broken guard parameter. The audit branches' separate
+  `inspect_office_capability` tool was **deliberately not ported**:
+  `list_office_capabilities {query}` already returns the catalog entries
+  with their argument shapes, and `execute_office_capability` is the one
+  governed mutation path — a second inspect tool would widen the
+  whitelist and drift from the registry for no new information. Revisit
+  only if catalog pages prove too coarse for weak models in real use.
 
 ---
 

@@ -149,6 +149,13 @@ namespace OMNIX.Core.Tools
             new Tool { Name = ToolNames.ReadPresentation,
                 Description = "Read a bounded extract of the whole presentation (PowerPoint).",
                 Props = new Prop[0] },
+            new Tool { Name = ToolNames.SearchDocument,
+                Description = "Search the active workbook/document/presentation for a literal term (Excel: all sheets, values and formulas; Word: text snippets; PowerPoint: shape/table/notes text). Returns bounded locations/snippets, not the whole file. Query max 200 characters; max_results defaults to 8, capped at 20.",
+                Props = new[]
+                {
+                    R("query", "string", "Literal search term (max 200 characters). Wildcards are treated literally."),
+                    P("max_results", "integer", "Maximum locations to return (default 8, max 20).")
+                } },
             new Tool { Name = ToolNames.CaptureChartAsImage,
                 Description = "Capture an Excel chart as an image for Vision inspection.",
                 Props = new[] { P("chart", "string", "Chart name (empty = first chart).") } },

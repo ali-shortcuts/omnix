@@ -174,8 +174,10 @@ function Test-OmnixEvidenceFreshness {
     }
 
     $timestamp = [DateTime]::MinValue
-    if ([string]::IsNullOrWhiteSpace([string]$Report.TimestampUtc) -or
-        -not [DateTime]::TryParse([string]$Report.TimestampUtc, [ref]$timestamp)) {
+    $timestampProperty = $Report.PSObject.Properties['TimestampUtc']
+    $timestampText = if ($null -eq $timestampProperty) { '' } else { [string]$timestampProperty.Value }
+    if ([string]::IsNullOrWhiteSpace($timestampText) -or
+        -not [DateTime]::TryParse($timestampText, [ref]$timestamp)) {
         $errors.Add("$Label TimestampUtc is missing or invalid.")
         return $errors
     }
@@ -249,6 +251,65 @@ function Test-OmnixEvidenceBinding {
         }
         if (-not [bool]$Report.EvidenceBinding.PrimaryAssembliesValidated) {
             $errors.Add("$Label did not prove validation of the primary installed assemblies.")
+        }
+    }
+
+    foreach ($freshnessError in @(Test-OmnixEvidenceFreshness -Report $Report -MaxAgeHours $MaxAgeHours -Label $Label -NowUtc $NowUtc)) {
+        $errors.Add([string]$freshnessError)
+    }
+    return $errors
+}
+
+function Test-OmnixCoreEvidenceBinding {
+    # Privacy runtime evidence is produced against a built OMNIX.Core.dll, not
+    # the installed payload, so it carries a CoreEvidenceBinding (source +
+    # Core hash) instead of the payload EvidenceBinding. The final guard
+    # cross-checks both against the bound installed-payload evidence set:
+    # same source commit, same Core SHA256, fresh timestamp.
+    param(
+        [Parameter(Mandatory=$true)]$Report,
+        [Parameter(Mandatory=$true)][string]$ExpectedSourceCommit,
+        [Parameter(Mandatory=$true)][string]$ExpectedCoreSha256,
+        [Parameter(Mandatory=$true)][double]$MaxAgeHours,
+        [Parameter(Mandatory=$true)][string]$Label,
+        [DateTime]$NowUtc = ([DateTime]::UtcNow)
+    )
+
+    $errors = New-Object System.Collections.Generic.List[string]
+    $expectedSource = $ExpectedSourceCommit.Trim().ToLowerInvariant()
+    $expectedCore = $ExpectedCoreSha256.Trim().ToLowerInvariant()
+
+    if ($expectedSource -notmatch '^[0-9a-f]{40}$') {
+        $errors.Add("$Label expected source commit is invalid.")
+        return $errors
+    }
+    if ($expectedCore -notmatch '^[0-9a-f]{64}$') {
+        $errors.Add("$Label expected Core SHA256 is invalid.")
+        return $errors
+    }
+    if ($null -eq $Report) {
+        $errors.Add("$Label report is missing.")
+        return $errors
+    }
+
+    $bindingProperty = $Report.PSObject.Properties['CoreEvidenceBinding']
+    if ($null -eq $bindingProperty -or $null -eq $bindingProperty.Value) {
+        $errors.Add("$Label CoreEvidenceBinding is missing. Re-run tools/privacy-acceptance.ps1 (evidence schema 2).")
+    }
+    else {
+        if ([int]$Report.CoreEvidenceBinding.BindingSchema -lt 1) {
+            $errors.Add("$Label CoreEvidenceBinding schema is invalid.")
+        }
+        $source = ([string]$Report.CoreEvidenceBinding.SourceCommit).Trim().ToLowerInvariant()
+        $core = ([string]$Report.CoreEvidenceBinding.CoreSha256).Trim().ToLowerInvariant()
+        if ($source -ne $expectedSource) {
+            $errors.Add("$Label source commit does not match the release candidate.")
+        }
+        if ($core -ne $expectedCore) {
+            $errors.Add("$Label OMNIX.Core SHA256 does not match the installed release candidate.")
+        }
+        if ([string]$Report.CoreEvidenceBinding.CoreFileName -ne 'OMNIX.Core.dll') {
+            $errors.Add("$Label CoreEvidenceBinding does not name OMNIX.Core.dll.")
         }
     }
 

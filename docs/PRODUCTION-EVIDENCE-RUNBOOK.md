@@ -238,7 +238,19 @@ Hosted-runner Defender scans where real-time protection is off are CI diagnostic
 
 ## 10. Run deterministic privacy evidence
 
-The final gate also requires the deterministic compiled Gateway privacy report. Use the Core built from the exact source candidate and retain the resulting report at the path supplied to the final gate.
+The final gate also requires the deterministic compiled Gateway privacy report. Use the Core built from the exact source candidate and retain the resulting report at the path supplied to the final gate:
+
+```powershell
+.\tools\privacy-acceptance.ps1 `
+  -CorePath .\src\OMNIX.Core\bin\Release\OMNIX.Core.dll `
+  -OutputPath .\build\artifact\privacy-acceptance.json
+```
+
+The report is evidence schema 2: it carries `TimestampUtc` and a
+`CoreEvidenceBinding` (exact source commit + SHA256 of the Core that ran
+the test). The final gate passes `-PrivacyReport` to the binding guard,
+which rejects schema 1 reports, stale (>72 hours) or future timestamps,
+and any source/Core mismatch against the bound installed payload.
 
 Do not substitute UI-only privacy observations for the compiled Gateway test.
 
@@ -274,6 +286,8 @@ Current final binding policy rejects:
 - Office E2E/persistence/UI/restart evidence older than 168 hours;
 - lifecycle evidence older than 168 hours;
 - provider/offline evidence older than 72 hours;
+- privacy evidence older than 72 hours, below schema 2, or bound to a
+  different source commit / OMNIX.Core hash;
 - consumer-security evidence older than 72 hours;
 - timestamps implausibly in the future;
 - a missing/failing aggregate or one that did not validate the installed payload;

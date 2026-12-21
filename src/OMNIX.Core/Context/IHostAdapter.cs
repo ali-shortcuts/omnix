@@ -22,6 +22,23 @@ namespace OMNIX.Core.Context
         string ReadDocumentSection(ToolArguments arguments);
     }
 
+    /// <summary>
+    /// Optional targeted retrieval capability (search_document): a bounded,
+    /// read-only, literal lookup across the active workbook/document/
+    /// presentation. Each shipped host adapter implements it directly with
+    /// its native search (Excel Range.Find, Word Range.Find, PowerPoint
+    /// TextRange.Find) — no decorator layer. Implementations must honour
+    /// DocumentSearchPolicy caps (query/result/output bounds are enforced
+    /// again by the executor), must not materialize the whole Office file
+    /// merely to search it, and return locations/snippets only: a search
+    /// result is never proof the whole file was inspected. Called on the
+    /// Office UI thread, inside the request's document scope.
+    /// </summary>
+    public interface IDocumentSearchProvider
+    {
+        string SearchDocument(string query, int maxResults, int maxChars);
+    }
+
 
     /// <summary>
     /// Visible execution is deliberately separate from chat status text. Implementations move the

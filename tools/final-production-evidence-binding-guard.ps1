@@ -16,6 +16,7 @@ param(
     [string]$OfficeRestartReport = "$env:LOCALAPPDATA\OMNIX\logs\real-office-restart-acceptance.json",
     [string]$LocalOfflineReport = "$env:LOCALAPPDATA\OMNIX\logs\local-ai-offline-acceptance.json",
     [string]$ProviderReport = "$env:LOCALAPPDATA\OMNIX\logs\provider-acceptance.json",
+    [string]$PrivacyReport = ".\build\artifact\privacy-acceptance.json",
     [string]$ExpectedSourceCommit
 )
 
@@ -56,6 +57,7 @@ $ui = Read-Json $OfficeUiReport 'Office UI'
 $restart = Read-Json $OfficeRestartReport 'Restart persistence'
 $offline = Read-Json $LocalOfflineReport 'Local offline'
 $provider = Read-Json $ProviderReport 'Provider'
+$privacy = Read-Json $PrivacyReport 'Privacy'
 $lifecycle = Read-Json $LifecycleReport 'Lifecycle'
 $security = Read-Json $ConsumerSecurityReport 'Consumer security'
 $failures = New-Object System.Collections.Generic.List[string]
@@ -119,6 +121,18 @@ if ($expectedCore -match '^[0-9a-f]{64}$' -and $expectedIdentity -match '^[0-9a-
     }
 }
 
+# Privacy runtime evidence (schema 2) must be fresh and bound to the exact
+# source commit and the exact OMNIX.Core that ships in the candidate; an
+# unbound schema 1 report or a report from another build fails closed here,
+# before the broader production core re-checks the privacy behaviour itself.
+if ($privacy.TestId -ne 'PRIVACY-GATE-RUNTIME-001') { $failures.Add('Unexpected privacy TestId.') }
+if ([int]$privacy.EvidenceSchema -lt 2) { $failures.Add('Privacy evidence schema is too old; schema 2 CoreEvidenceBinding is mandatory.') }
+if (-not [bool]$privacy.OverallPass) { $failures.Add('Privacy evidence did not pass.') }
+if ([int]$privacy.FailureCount -ne 0) { $failures.Add('Privacy evidence contains recorded failures.') }
+if ($expectedCore -match '^[0-9a-f]{64}$') {
+    Add-Errors $failures (Test-OmnixCoreEvidenceBinding -Report $privacy -ExpectedSourceCommit $source -ExpectedCoreSha256 $expectedCore -MaxAgeHours 72 -Label 'Privacy')
+}
+
 if ($security.TestId -ne 'CONSUMER-SECURITY-REAL-001') { $failures.Add('Unexpected consumer-security TestId.') }
 if ([string]$security.Installer.Sha256 -ne $installerHash) { $failures.Add('Consumer-security evidence is for a different installer.') }
 Add-Errors $failures (Test-FreshTimestamp $security 72 'Consumer security')
@@ -138,6 +152,8 @@ if ($failures.Count -gt 0) { throw ('FINAL-EVIDENCE-BINDING-REJECTED: ' + ($fail
     OfficeEvidenceMaxAgeHours = 168
     LifecycleEvidenceMaxAgeHours = 168
     ProviderAndOfflineMaxAgeHours = 72
+    PrivacyCoreEvidenceBound = $true
+    PrivacyEvidenceMaxAgeHours = 72
     ConsumerSecurityMaxAgeHours = 72
     OverallPass = $true
 } | ConvertTo-Json -Depth 5

@@ -32,7 +32,7 @@ AiGateway.ChatAsync                                  [AiGateway/AiGateway.cs]
         │  final text before read-back ⇒ ≤2 verification-repair turns
         ▼
 ToolExecutor.ExecuteAsync                            [Tools/ToolExecutor.cs]
-  ├─ whitelist (26 tools) → Ask-mode write block → SKILL GATE
+  ├─ whitelist (27 tools) → Ask-mode write block → SKILL GATE
   ├─ load_skill → SkillGate.Resolve (id / Dari term / domain) →
   │    RenderSlice (checklist + lexicon + examples-first, ≤2600 chars),
   │    marks gate loaded; model-only, never shown in the pane
@@ -142,9 +142,16 @@ sources and citations are computed by code.
 
 ## Reachability: tools, skills, capabilities
 
-- **Tools: 26 whitelisted** (16 read, 10 write), all dispatched in
+- **Tools: 27 whitelisted** (17 read, 10 write), all dispatched in
   `ToolExecutor` (reads in `ExecuteRead`, `build_database` special-cased,
-  other writes via preview→confirm→`adapter.ApplyWrite`). Host support:
+  other writes via preview→confirm→`adapter.ApplyWrite`).
+  `search_document` (read-only, salvaged 2026-12-21) runs inside each
+  host adapter via `IDocumentSearchProvider` — Excel `Range.Find` over
+  all sheets (values + formulas, literal-escaped, deduplicated), Word
+  `Range.Find` snippets, PowerPoint `TextRange.Find` over
+  shapes/groups/tables/notes — bounded by `DocumentSearchPolicy`
+  (query ≤200, results ≤20 default 8, output ≤6,000) and fenced as
+  untrusted data. Host support:
   Excel — `create_data_table`, `write_to_cell`, `insert_formula`,
   `highlight_range`, `format_range`, `execute_office_capability`,
   `build_database`; Word — `rewrite_selected_text`,

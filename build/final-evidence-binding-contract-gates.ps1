@@ -12,6 +12,7 @@ $files=@{
   Package=Join-Path $root 'build\package.ps1'
   Lifecycle=Join-Path $root 'tools\lifecycle-acceptance.ps1'
   LifecycleCore=Join-Path $root 'tools\lifecycle-core-acceptance.ps1'
+  Privacy=Join-Path $root 'tools\privacy-acceptance.ps1'
 }
 foreach($kv in $files.GetEnumerator()){
   if(-not(Test-Path -LiteralPath $kv.Value -PathType Leaf)){throw "FINAL_EVIDENCE_BINDING_CONTRACT: missing $($kv.Key): $($kv.Value)"}
@@ -26,7 +27,7 @@ foreach($needle in @('OMNIX-build-identity.json','OMNIX-BUILD-IDENTITY-001','Sou
 }
 
 $helper=Get-Content -LiteralPath $files.Helper -Raw -Encoding UTF8
-foreach($needle in @('Read-VerifiedOmnixBuildIdentity','OMNIX-build-identity.json','OMNIX-BUILD-IDENTITY-001','BindingSchema = 2','PayloadIdentitySha256','PrimaryAssembliesValidated','ExcelSha256','WordSha256','PowerPointSha256','TimestampUtc','MaxAgeHours','stale')){
+foreach($needle in @('Test-OmnixCoreEvidenceBinding','CoreEvidenceBinding','Read-VerifiedOmnixBuildIdentity','OMNIX-build-identity.json','OMNIX-BUILD-IDENTITY-001','BindingSchema = 2','PayloadIdentitySha256','PrimaryAssembliesValidated','ExcelSha256','WordSha256','PowerPointSha256','TimestampUtc','MaxAgeHours','stale')){
   if($helper.IndexOf($needle,[StringComparison]::OrdinalIgnoreCase) -lt 0){throw "FINAL_EVIDENCE_BINDING_CONTRACT: helper missing '$needle'."}
 }
 
@@ -50,13 +51,13 @@ foreach($needle in @('EvidenceSchema=4','New-OmnixEvidenceBinding','Compare-Inst
 }
 
 $guard=Get-Content -LiteralPath $files.Guard -Raw -Encoding UTF8
-foreach($needle in @('FINAL-EVIDENCE-BINDING-REJECTED','BOUND-OFFICE-EVIDENCE-SET-001','BoundOfficeEvidenceReport','InstalledPayloadValidated','RequiredReportCount','ValidatedReportCount','Test-OmnixEvidenceBinding','PayloadIdentitySha256','PrimaryAssembliesValidated','Office E2E','Office persistence','Office UI','Windows restart persistence','Offline local AI','Live provider matrix','Lifecycle','PayloadIdentityPreservedAcrossRepair','PrimaryAssembliesValidatedBeforeAndAfterRepair','LifecyclePayloadIdentityBound','Consumer security','168','72')){
+foreach($needle in @('FINAL-EVIDENCE-BINDING-REJECTED','BOUND-OFFICE-EVIDENCE-SET-001','BoundOfficeEvidenceReport','InstalledPayloadValidated','RequiredReportCount','ValidatedReportCount','Test-OmnixEvidenceBinding','PayloadIdentitySha256','PrimaryAssembliesValidated','Office E2E','Office persistence','Office UI','Windows restart persistence','Offline local AI','Live provider matrix','Lifecycle','PayloadIdentityPreservedAcrossRepair','PrimaryAssembliesValidatedBeforeAndAfterRepair','LifecyclePayloadIdentityBound','PrivacyReport','PRIVACY-GATE-RUNTIME-001','CoreEvidenceBinding','Test-OmnixCoreEvidenceBinding','PrivacyCoreEvidenceBound','Consumer security','168','72')){
   if($guard.IndexOf($needle,[StringComparison]::OrdinalIgnoreCase) -lt 0){throw "FINAL_EVIDENCE_BINDING_CONTRACT: final binding guard missing '$needle'."}
 }
 if($guard -match '(?im)^\s*exit\b'){throw 'FINAL_EVIDENCE_BINDING_CONTRACT: composable binding guard must not call exit.'}
 
 $final=Get-Content -LiteralPath $files.FinalGate -Raw -Encoding UTF8
-foreach($needle in @('BoundOfficeEvidenceReport','& $bindingGuard','-BoundOfficeEvidenceReport $BoundOfficeEvidenceReport','& $taskPaneGuard','PSBoundParameters.Remove','& $impl @PSBoundParameters')){
+foreach($needle in @('BoundOfficeEvidenceReport','& $bindingGuard','-BoundOfficeEvidenceReport $BoundOfficeEvidenceReport','-PrivacyReport $PrivacyReport','& $taskPaneGuard','PSBoundParameters.Remove','& $impl @PSBoundParameters')){
   if($final.IndexOf($needle,[StringComparison]::OrdinalIgnoreCase) -lt 0){throw "FINAL_EVIDENCE_BINDING_CONTRACT: canonical final gate missing '$needle'."}
 }
 $bindingIndex=$final.IndexOf('& $bindingGuard',[StringComparison]::Ordinal);$taskPaneIndex=$final.IndexOf('& $taskPaneGuard',[StringComparison]::Ordinal);$coreIndex=$final.IndexOf('& $impl @PSBoundParameters',[StringComparison]::Ordinal)
@@ -64,8 +65,13 @@ if($bindingIndex -lt 0 -or $taskPaneIndex -lt 0 -or $coreIndex -lt 0){throw 'FIN
 if(-not($bindingIndex -lt $taskPaneIndex -and $taskPaneIndex -lt $coreIndex)){throw 'FINAL_EVIDENCE_BINDING_CONTRACT: final gate order must be binding guard -> task-pane guard -> production core.'}
 
 $acceptance=Get-Content -LiteralPath $files.Acceptance -Raw -Encoding UTF8
-foreach($needle in @('FINAL-EVIDENCE-BINDING-GUARD-RUNTIME-001','BoundOfficeEvidenceSetRequired','ValidExactBinding','MissingBoundOfficeEvidenceSet','WrongBoundOfficeCore','WrongBoundOfficeIdentity','WrongBoundOfficeInstaller','WrongBoundOfficeSource','StaleBoundOfficeEvidenceSet','BoundOfficePayloadNotValidated','BoundOfficeRecordedFailure','MissingProviderBinding','WrongProviderCore','WrongProviderIdentity','OldBindingSchema','WrongRestartSource','MissingLifecycleBinding','WrongLifecycleIdentity','LifecycleIdentityNotPreserved','OldLifecycleSchema','StaleProvider','FutureOfficeUi','StaleLifecycle','WrongOfficeInstaller','CallerContinuation')){
+foreach($needle in @('FINAL-EVIDENCE-BINDING-GUARD-RUNTIME-001','BoundOfficeEvidenceSetRequired','ValidExactBinding','MissingBoundOfficeEvidenceSet','WrongBoundOfficeCore','WrongBoundOfficeIdentity','WrongBoundOfficeInstaller','WrongBoundOfficeSource','StaleBoundOfficeEvidenceSet','BoundOfficePayloadNotValidated','BoundOfficeRecordedFailure','MissingProviderBinding','WrongProviderCore','WrongProviderIdentity','OldBindingSchema','WrongRestartSource','MissingLifecycleBinding','WrongLifecycleIdentity','LifecycleIdentityNotPreserved','OldLifecycleSchema','StaleProvider','FutureOfficeUi','StaleLifecycle','MissingPrivacyReport','MissingPrivacyBinding','OldPrivacySchema','WrongPrivacySource','WrongPrivacyCore','StalePrivacy','FuturePrivacy','PrivacyNotPassed','WrongOfficeInstaller','CallerContinuation')){
   if($acceptance.IndexOf($needle,[StringComparison]::OrdinalIgnoreCase) -lt 0){throw "FINAL_EVIDENCE_BINDING_CONTRACT: behavior acceptance missing '$needle'."}
+}
+
+$privacy=Get-Content -LiteralPath $files.Privacy -Raw -Encoding UTF8
+foreach($needle in @('PRIVACY-GATE-RUNTIME-001','EvidenceSchema = 2','TimestampUtc','CoreEvidenceBinding','BindingSchema = 1','Get-OmnixCoreSha256','Resolve-OmnixSourceCommit','real-evidence-binding.ps1')){
+  if($privacy.IndexOf($needle,[StringComparison]::OrdinalIgnoreCase) -lt 0){throw "FINAL_EVIDENCE_BINDING_CONTRACT: privacy producer missing '$needle'."}
 }
 
 Write-Host 'FINAL-EVIDENCE-BINDING-CONTRACT-004: PASS'
