@@ -10,7 +10,7 @@
 #   20 no canonical OMNIX registration for any host
 #   21 a registered host did not automatically connect in Office
 #      (with a failed Microsoft deployment step this is trust-pending,
-#      not a failed install — see installer.iss GetCustomSetupExitCode)
+#      not a failed install -- see installer.iss GetCustomSetupExitCode)
 #   22 installed payload identity verification failed
 #   24 registration shape is wrong (values, legacy or duplicate keys)
 # ============================================================================

@@ -300,8 +300,8 @@ function Get-RegistrationState([string]$HostName, [string]$ExpectedManifest) {
         }
     }
     $values = Get-RegistrationValues $path
-    # Correct means the full registration the installer writes — not just
-    # LoadBehavior/Manifest — and no legacy or duplicate OMNIX key beside
+    # Correct means the full registration the installer writes -- not just
+    # LoadBehavior/Manifest -- and no legacy or duplicate OMNIX key beside
     # it. Anything less is repaired (or fails audit) instead of passing.
     $correct = ($values.LoadBehavior -eq 3 -and
         (Test-ManifestMatches ([string]$values.Manifest) $ExpectedManifest) -and

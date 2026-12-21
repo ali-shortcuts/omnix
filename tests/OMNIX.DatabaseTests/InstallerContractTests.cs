@@ -110,6 +110,9 @@ internal static class InstallerContractTests
             "installer: trust-pending reported with exit 11, not FAILED exit 10");
         check(verify.Contains("exit 24") && verify.Contains("exit 21"),
             "verify: shape failure (24) distinct from not-connected (21)");
+        check(smoke.Contains("verified=yes trustPending=yes deploymentOk=no") &&
+              smoke.Contains("verified=no trustPending=no deploymentOk=yes"),
+            "smoke: Phase B accepts exactly the coherent exit 10 / trust-pending exit 11 outcomes");
 
         // Dual deployment residue removed on uninstall.
         check(trust.Contains("[switch]$Uninstall") && trust.Contains("'/Uninstall'"),

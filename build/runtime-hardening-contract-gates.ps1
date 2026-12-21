@@ -101,7 +101,7 @@ Require $gateway '_health.RecordSuccess(provider.Info.Id' 'successful calls must
 Require $gateway 'SuggestAlternative' 'failover remains an explicit suggestion path.'
 Require $gateway 'never silently moves Office data' 'cloud failover must remain user-controlled.'
 Require $router 'ThenBy(x => _health != null ? _health.GetRoutingPenalty(x.Info.Id, LocalModel(x.Info.Id)) : 0)' 'local routing must consider live health within compatible candidates.'
-Require $router '_health.IsCircuitOpen(provider.Info.Id, providerCredentials.Model)' 'local routing must exclude open circuits.'
+Require $router '_health.IsCircuitOpen(provider.Info.Id, LocalModel(provider.Info.Id))' 'local routing must exclude open circuits.'
 Require 'src/OMNIX.Core/OMNIX.Core.csproj' 'AiGateway\ProviderHealth.cs' 'adaptive health source must be part of the compiled Core assembly.'
 Require 'tools/provider-resilience-acceptance.ps1' 'PROVIDER-ADAPTIVE-RESILIENCE-RUNTIME-001' 'adaptive resilience must have compiled runtime acceptance.'
 Require '.github/workflows/request-budget.yml' 'Execute adaptive provider resilience acceptance' 'adaptive resilience acceptance must run in CI.'

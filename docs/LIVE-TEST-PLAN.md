@@ -210,11 +210,16 @@ Steps, in order:
    maintenance detection look. Refuses to plant if that directory already
    has files. Stubs are never executed; a workflow warning labels them.
 7. **Phase B install:** silent Lite install to a temp directory, 10-minute
-   bound. Expected contract: setup exit **10**, `install-debug.log` shows
-   all three hosts detected, canonical registration `pass=yes` ×3,
-   registration maintenance exit 0, `post-install-verify exit=21` (COM
-   verification cannot pass without real Office), `verified=no`. Any other
-   outcome fails for deliberate review.
+   bound. Expected contract: `install-debug.log` shows all three hosts
+   detected, canonical registration `pass=yes` ×3, registration
+   maintenance exit 0, `post-install-verify exit=21` (COM verification
+   cannot pass without real Office), and exactly one coherent setup
+   outcome keyed on the Microsoft deployment step: exit **10** /
+   `verified=no trustPending=no deploymentOk=yes` when deployment
+   completed, or exit **11** / `verified=yes trustPending=yes
+   deploymentOk=no` when silent VSTOInstaller refused the self-signed
+   development publisher (pending first-load trust prompt, not a failed
+   install). Any other combination fails for deliberate review.
 8. Assert installed files vs payload inventory, assembly hashes vs
    `OMNIX-build-identity.json` and tested commit, no `.pfx`, no
    `vstor_redist.exe` left by Lite, canonical
