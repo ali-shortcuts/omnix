@@ -147,7 +147,8 @@ namespace OMNIX.Excel
                     _automaticAttempts.Remove(key);
                     return;
                 }
-                pane.Visible = true;
+                if (!ShowPaneVerified(key, "auto_window"))
+                    _automaticAttempts.Remove(key);
                 BugMonitorAudit.RecordTiming("pane_open_auto", paneClock.ElapsedMilliseconds, "Excel");
             }
             catch
@@ -222,10 +223,31 @@ namespace OMNIX.Excel
             try
             {
                 hostControl = new TaskPaneHostControl(controller.View);
-                // Blank pane title: Office chrome would repeat a large
-                // "OMNIX" above the pane's own compact header row
-                // (brand + Chat + Templates + menu). One title only.
-                pane = _addIn.CustomTaskPanes.Add(hostControl, "", window);
+                // Non-empty pane title is REQUIRED in real Office:
+                // a blank caption made CustomTaskPanes.Add fail /
+                // the pane never appear in Excel 2024 (ribbon tab
+                // present, click opened nothing), while the previous
+                // "OMNIX" title opened reliably. A repeated title is
+                // cosmetic; a pane that never opens is fatal.
+                RuntimeDiagnosticJournal.Event("pane_create_start", null,
+                    "start", null, null, "host=Excel");
+                try
+                {
+                    pane = _addIn.CustomTaskPanes.Add(hostControl, "OMNIX", window);
+                }
+                catch (ArgumentException ex)
+                {
+                    // Real Office rejects some captions with
+                    // E_INVALIDARG (0x80070057) — proven by Ali's bug
+                    // file for the blank title. One fallback retry
+                    // with a different non-empty caption, then give up
+                    // loudly in the monitor instead of silently.
+                    RuntimeDiagnosticJournal.Event("pane_create_fallback",
+                        null, ex.GetType().Name, null, null, "host=Excel");
+                    pane = _addIn.CustomTaskPanes.Add(hostControl, "OMNIX Chat", window);
+                }
+                RuntimeDiagnosticJournal.Event("pane_create_ok", null,
+                    "created", null, null, "host=Excel");
                 pane.DockPosition = Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionRight;
                 // Saved user width, else the responsive 560 DIP default,
                 // clamped to this host window and scaled for its DPI.
@@ -397,18 +419,74 @@ namespace OMNIX.Excel
             Logger.Startup("Excel task pane released for window " + key + " (" + reason + ")");
         }
 
+        // Show the pane and VERIFY it became visible. A stale or
+        // disposed pane left in _panes (host control torn down without
+        // ReleaseWindow, HWND reuse, Office hiding the pane) used to
+        // make every ribbon click silently do nothing: Visible=true
+        // either threw into the ribbon catch or stayed false. Now a
+        // failed/still-hidden pane is released and recreated once, and
+        // every step lands in the bug monitor with ms timing.
+        private bool ShowPaneVerified(IntPtr key, string reason)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            RuntimeDiagnosticJournal.Event("pane_show_requested", null,
+                reason, null, null, "host=Excel");
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                CustomTaskPane pane = null;
+                try
+                {
+                    pane = EnsurePane(key);
+                    if (pane == null)
+                    {
+                        RuntimeDiagnosticJournal.Event("pane_create_null",
+                            null, "attempt" + attempt,
+                            clock.ElapsedMilliseconds, null, "host=Excel");
+                        continue;
+                    }
+                    pane.Visible = true;
+                    if (pane.Visible)
+                    {
+                        RuntimeDiagnosticJournal.Event(
+                            "pane_visible_verified", null, reason,
+                            clock.ElapsedMilliseconds, null,
+                            "host=Excel; attempt=" + attempt);
+                        return true;
+                    }
+                    RuntimeDiagnosticJournal.Event("pane_visible_still_false",
+                        null, reason, clock.ElapsedMilliseconds, null,
+                        "host=Excel; attempt=" + attempt);
+                    ReleaseWindow(key, pane, "visible stayed false");
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error("ui", "ShowPaneVerified failed (" + reason +
+                        ", attempt " + attempt + ")", ex);
+                    RuntimeDiagnosticJournal.Event("pane_show_failed", null,
+                        ex.GetType().Name, clock.ElapsedMilliseconds, null,
+                        "host=Excel; attempt=" + attempt);
+                    if (pane != null)
+                    {
+                        try { ReleaseWindow(key, pane, "show failed"); }
+                        catch { }
+                    }
+                }
+            }
+            RuntimeDiagnosticJournal.Event("pane_show_failed_final", null,
+                reason, clock.ElapsedMilliseconds, null, "host=Excel");
+            return false;
+        }
+
         public void ToggleActive()
         {
-            var paneClock = System.Diagnostics.Stopwatch.StartNew();
             if (_disposed) return;
             IntPtr key = ActiveWindowKey();
             if (key == IntPtr.Zero) return;
-            CustomTaskPane pane = EnsurePane(key);
-            if (pane == null) return;
-            // Open Workspace is idempotent; closing uses the Office X
-            // or the in-pane menu's Close pane action.
-            pane.Visible = true;
-            BugMonitorAudit.RecordTiming("pane_open", paneClock.ElapsedMilliseconds, "Excel");
+            // Open Workspace is idempotent (second click keeps the
+            // pane open); closing uses the Office X or the in-pane
+            // menu's Close pane action. Reopen after close/dispose
+            // goes through the same verified path.
+            ShowPaneVerified(key, "ribbon_workspace");
         }
 
         public void ShowSettings()
@@ -416,9 +494,7 @@ namespace OMNIX.Excel
             if (_disposed) return;
             IntPtr key = ActiveWindowKey();
             if (key == IntPtr.Zero) return;
-            CustomTaskPane pane = EnsurePane(key);
-            if (pane == null) return;
-            pane.Visible = true;
+            if (!ShowPaneVerified(key, "ribbon_settings")) return;
             WorkspaceController controller;
             if (_controllers.TryGetValue(key, out controller) && controller != null)
                 controller.View.ShowSettingsTab();

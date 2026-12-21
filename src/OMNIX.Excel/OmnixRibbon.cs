@@ -303,6 +303,9 @@ namespace OMNIX.Excel
             try
             {
                 OMNIX.Core.Logging.Logger.Startup("Ribbon: OnOpenWorkspace");
+                OMNIX.Core.Logging.RuntimeDiagnosticJournal.Event(
+                    "ribbon_click", null, "workspace", null, null,
+                    "host=Excel/OmnixRibbon");
                 if (_addIn.Panes == null)
                 {
                     OMNIX.Core.Logging.Logger.Startup("Ribbon: pane service unavailable (startup incomplete)");

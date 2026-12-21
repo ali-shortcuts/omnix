@@ -292,6 +292,9 @@ namespace OMNIX.PowerPoint
         {
             try
             {
+                OMNIX.Core.Logging.RuntimeDiagnosticJournal.Event(
+                    "ribbon_click", null, "workspace", null, null,
+                    "host=PowerPoint");
                 if (_addIn.Panes == null)
                 {
                     OMNIX.Core.Logging.Logger.Startup("Ribbon: pane service unavailable (startup incomplete)");

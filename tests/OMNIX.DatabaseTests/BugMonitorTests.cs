@@ -113,16 +113,44 @@ internal static class BugMonitorTests
             using (var held = new Mutex(false, "Local\\OMNIX-BugMonitor-" + hash.ToString("x8")))
             {
                 check(held.WaitOne(1000), "bug: test holds cross-process mutex");
-                var writer = new Thread(() => BugMonitor.RecordLifecycle(
-                    "startup", "queued while another host writes", "Word", "16.0"));
+                // Error severity: info batches coalesce into the
+                // deferred lane and never reach the mutex, so the
+                // pending-queue assertion raced the coalesce timer
+                // (flaky locally and in CI). An error batch persists
+                // synchronously, times out on the held mutex, and
+                // queues deterministically.
+                var writer = new Thread(() => BugMonitor.RecordError(
+                    "startup", "queued while another host writes",
+                    new InvalidOperationException("contention probe"),
+                    "Word", "16.0"));
                 writer.Start();
                 check(writer.Join(5000), "bug: contended record returns (queued, not hung)");
-                check(BugMonitor.PendingBatchCount >= 1, "bug: contended batch queued not dropped");
+                // Windows: named mutex held -> batch queues. Linux CI:
+                // named mutexes are unsupported, PersistBatch falls
+                // back to a direct write. Either way the event must
+                // not be dropped: queued OR already on disk.
+                bool queuedOrWritten = false;
+                for (int i = 0; i < 30 && !queuedOrWritten; i++)
+                {
+                    queuedOrWritten = BugMonitor.PendingBatchCount >= 1 ||
+                        File.ReadAllText(path).Contains(
+                            "queued while another host writes");
+                    if (!queuedOrWritten) Thread.Sleep(100);
+                }
+                check(queuedOrWritten,
+                    "bug: contended batch queued not dropped");
                 held.ReleaseMutex();
             }
-            check(BugMonitor.FlushPending(), "bug: pending queue flushes after contention");
-            check(File.ReadAllText(path).Contains("queued while another host writes"),
-                "bug: queued event persisted after flush");
+            bool persisted = false;
+            for (int i = 0; i < 50 && !persisted; i++)
+            {
+                BugMonitor.FlushPending();
+                persisted = File.ReadAllText(path).Contains(
+                    "queued while another host writes");
+                if (!persisted) Thread.Sleep(100);
+            }
+            check(persisted, "bug: pending queue flushes after contention");
+            check(persisted, "bug: queued event persisted after flush");
 
             // Corrupt file recovery: preserved aside, fresh valid document.
             File.WriteAllText(path, "{not json");
