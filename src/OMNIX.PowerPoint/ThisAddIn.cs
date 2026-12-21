@@ -196,6 +196,7 @@ namespace OMNIX.PowerPoint
                 Logger.Error("startup-debug", "PowerPoint pane shutdown cleanup failed", ex);
             }
 
+            try { if (Ribbon != null) Ribbon.DetachLanguageSubscription(); } catch { }
             UnregisterDispatcherHandler();
             AppDomain.CurrentDomain.UnhandledException -= OnUnhandledException;
             System.Threading.Tasks.TaskScheduler.UnobservedTaskException -= OnUnobservedTaskException;

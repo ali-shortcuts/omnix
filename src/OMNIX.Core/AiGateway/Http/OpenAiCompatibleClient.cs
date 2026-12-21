@@ -94,61 +94,6 @@ namespace OMNIX.Core.AiGateway.Http
             }
         }
 
-        private static JObject BuildNativeToolParameters()
-        {
-            var names = new JArray();
-            foreach (string name in ToolNames.AllWhitelisted) names.Add(name);
-            return new JObject
-            {
-                { "type", "object" },
-                { "additionalProperties", false },
-                { "properties", new JObject
-                    {
-                        { "tool", new JObject
-                            {
-                                { "type", "string" },
-                                { "enum", names },
-                                { "description", "Exact OMNIX tool name from the hard whitelist." }
-                            }
-                        },
-                        { "args", new JObject
-                            {
-                                { "type", "object" },
-                                { "additionalProperties", true },
-                                { "description", "Arguments for the selected OMNIX tool." }
-                            }
-                        }
-                    }
-                },
-                { "required", new JArray("tool", "args") }
-            };
-        }
-
-        private static JObject BuildOpenAiNativeTool()
-        {
-            return new JObject
-            {
-                { "type", "function" },
-                { "function", new JObject
-                    {
-                        { "name", "omnix_tool" },
-                        { "description", "Execute exactly one approved OMNIX Office tool. Use one tool call per provider turn." },
-                        { "parameters", BuildNativeToolParameters() }
-                    }
-                }
-            };
-        }
-
-        private static JObject BuildAnthropicNativeTool()
-        {
-            return new JObject
-            {
-                { "name", "omnix_tool" },
-                { "description", "Execute exactly one approved OMNIX Office tool. Use one tool call per provider turn." },
-                { "input_schema", BuildNativeToolParameters() }
-            };
-        }
-
         private static ProviderToolCall DecodeProviderToolCall(string id, string functionName, string argumentsJson)
         {
             string function = (functionName ?? "").Trim();
@@ -314,15 +259,27 @@ namespace OMNIX.Core.AiGateway.Http
 
             if (request.UseNativeTools)
             {
+                // Per-tool typed schemas (ToolSchemas), one function per
+                // whitelisted tool. Parallel calls are disabled where the
+                // dialect supports it: OMNIX executes one verified Office
+                // operation at a time, and a parallel batch only costs a
+                // counted repair turn. Gateways that reject the schema or
+                // the parallel flag fall back to the text protocol in
+                // SendAsync (400/422, no partial output yet).
                 if (_anthropic)
                 {
-                    payload["tools"] = new JArray(BuildAnthropicNativeTool());
-                    payload["tool_choice"] = new JObject { { "type", "auto" } };
+                    payload["tools"] = ToolSchemas.BuildAnthropicTools();
+                    payload["tool_choice"] = new JObject
+                    {
+                        { "type", "auto" },
+                        { "disable_parallel_tool_use", true }
+                    };
                 }
                 else
                 {
-                    payload["tools"] = new JArray(BuildOpenAiNativeTool());
+                    payload["tools"] = ToolSchemas.BuildOpenAiTools();
                     payload["tool_choice"] = "auto";
+                    payload["parallel_tool_calls"] = false;
                 }
             }
 
@@ -526,6 +483,7 @@ namespace OMNIX.Core.AiGateway.Http
                         var sb = new StringBuilder();
                         var nativeCalls = new List<ProviderToolCall>();
                         string model = _configuredModel;
+                        string finishReason = null;
 
                         // Some compatible gateways return JSON even when stream=true.
                         string mediaType = response.Content.Headers.ContentType != null
@@ -537,6 +495,7 @@ namespace OMNIX.Core.AiGateway.Http
                             string full = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
                             var root = ProviderProtocol.ParseObjectBounded(full);
                             model = ProviderProtocol.SafeString(root.SelectToken("model")) ?? model;
+                            finishReason = ProviderProtocol.ExtractFinishReason(root);
                             string text;
                             if (_mode == CustomApiMode.Gemini)
                             {
@@ -668,15 +627,40 @@ namespace OMNIX.Core.AiGateway.Http
                                     }
                                 }
                             }
-                            if (!tracker.IsComplete)
-                                throw OmnixException.Provider(_providerDisplayName +
-                                    " stream ended before completion (truncated response). " +
-                                    tracker.IncompleteText(false));
+                            finishReason = tracker.FinishReason;
                             nativeCalls.AddRange(MaterializeStreamingCalls(accumulators));
+                            if (!tracker.IsComplete)
+                            {
+                                // Strict-terminal-marker risk: some
+                                // compatible gateways close a clean
+                                // plain-text stream with no [DONE] /
+                                // finish_reason. Accept that text flagged
+                                // eof_unverified instead of discarding it
+                                // and burning a counted retry; tool calls
+                                // and tool-protocol text stay strict
+                                // (ProviderProtocol policy + tests).
+                                if (ProviderProtocol.ShouldAcceptEofWithoutTerminal(
+                                        sb.ToString(), nativeCalls.Count > 0))
+                                {
+                                    finishReason = ProviderProtocol.FinishEofUnverified;
+                                    Logger.Gateway("Provider stream ended at clean EOF without terminal marker; accepting plain-text response as eof_unverified. provider=" +
+                                                   _providerDisplayName);
+                                }
+                                else
+                                    throw OmnixException.Provider(_providerDisplayName +
+                                        " stream ended before completion (truncated response). " +
+                                        tracker.IncompleteText(false) +
+                                        "; category=stream_truncated; provider_response_body=REDACTED");
+                            }
                         }
 
-                        if (sb.Length == 0 && nativeCalls.Count == 0)
-                            throw OmnixException.Provider(_providerDisplayName + " returned no assistant text or tool calls. Check the model and endpoint protocol.");
+                        if (sb.Length == 0 && nativeCalls.Count == 0 &&
+                            finishReason != ProviderProtocol.FinishContentFilter &&
+                            finishReason != ProviderProtocol.FinishLength &&
+                            finishReason != ProviderProtocol.FinishError)
+                            throw OmnixException.Provider(_providerDisplayName +
+                                " returned no assistant text or tool calls. Check the model and endpoint protocol." +
+                                "; category=empty_response; provider_response_body=REDACTED");
 
                         if (nativeCalls.Count > 0)
                             Logger.Gateway("Provider response contains native tool call(s): count=" + nativeCalls.Count +
@@ -686,6 +670,7 @@ namespace OMNIX.Core.AiGateway.Http
                         {
                             Text = sb.ToString(),
                             Model = model,
+                            FinishReason = finishReason,
                             ToolCalls = nativeCalls.Count > 0 ? nativeCalls : null
                         };
                     }

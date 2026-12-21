@@ -82,6 +82,11 @@ namespace OMNIX.Core.Ui
             }
             string lang = UiLanguage;
             _header.Text = HeaderText(lang);
+            System.Windows.Automation.AutomationProperties.SetName(
+                this, Localization.Strings.T(IsUser ? "S.A11y.UserMessage" : "S.A11y.AssistantMessage", lang));
+            if (_body != null)
+                System.Windows.Automation.AutomationProperties.SetName(
+                    _body, Localization.Strings.T(IsUser ? "S.A11y.UserMessageBody" : "S.A11y.AssistantMessageBody", lang));
             if (_copyButton != null)
             {
                 _copyButton.ToolTip = Localization.Strings.T("S.Chat.Copy", lang);
@@ -100,7 +105,7 @@ namespace OMNIX.Core.Ui
             System.Windows.Automation.AutomationProperties.SetAutomationId(
                 this, IsUser ? "OMNIX.UserBubble" : "OMNIX.AssistantBubble");
             System.Windows.Automation.AutomationProperties.SetName(
-                this, IsUser ? "OMNIX user message" : "OMNIX assistant message");
+                this, Localization.Strings.T(IsUser ? "S.A11y.UserMessage" : "S.A11y.AssistantMessage", lang));
 
             CornerRadius = new CornerRadius(10);
             Padding = new Thickness(9, 6, 9, 6);
@@ -192,7 +197,7 @@ namespace OMNIX.Core.Ui
             System.Windows.Automation.AutomationProperties.SetAutomationId(
                 _body, IsUser ? "OMNIX.UserMessageBody" : "OMNIX.AssistantMessageBody");
             System.Windows.Automation.AutomationProperties.SetName(
-                _body, IsUser ? "OMNIX user message body" : "OMNIX assistant message body");
+                _body, Localization.Strings.T(IsUser ? "S.A11y.UserMessageBody" : "S.A11y.AssistantMessageBody", lang));
 
             // Width-adaptive wrapping inside the narrow pane (no horizontal scrolling).
             _body.Document.PageWidth = double.NaN;
@@ -437,6 +442,8 @@ namespace OMNIX.Core.Ui
                         : entry.State == Tools.JournalState.RevertFailed
                             ? string.Format(Localization.Strings.T("S.Journal.RevertFailed", lang),
                                 entry.RevertError ?? "")
+                        : entry.IsPartial
+                            ? Localization.Strings.T("S.Journal.Partial", lang)
                         : "";
                 };
                 accept.Click += (sender, args) =>

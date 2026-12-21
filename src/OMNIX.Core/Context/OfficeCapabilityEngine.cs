@@ -123,7 +123,7 @@ namespace OMNIX.Core.Context
             x.Add(C(HostType.Word,"paragraph.write","Document Structure","Write one exact paragraph with inspected expectedBefore; append without gaps and apply a native title/heading/body style. Blank-document guard available.","paragraph,text,expectedBefore,role=title|heading|body,rtl=true|false,requireBlankDocument=true|false"));
             x.Add(C(HostType.Word,"text.insert_before","Editing","Insert text before current selection.","text"));
             x.Add(C(HostType.Word,"text.insert_after","Editing","Insert text after current selection.","text"));
-            x.Add(C(HostType.Word,"text.find_replace","Editing","Find/replace within the main document story.","find,replace,matchCase=false,wholeWord=false"));
+            x.Add(C(HostType.Word,"text.find_replace","Editing","Find/replace plain text within the main document story (wildcards off). Preview shows the exact match count; plain-text replacements are journal-reversible.","find,replace,matchCase=false,wholeWord=false"));
             x.Add(C(HostType.Word,"selection.font","Formatting","Format current selection font.","name,size,bold,italic,underline,color=#RRGGBB"));
             x.Add(C(HostType.Word,"selection.paragraph","Formatting","Format current selection paragraphs.","alignment=left|center|right|justify,spaceBefore,spaceAfter,lineSpacing"));
             x.Add(C(HostType.Word,"selection.style","Styles","Apply a named Word style to current selection.","style"));
@@ -135,15 +135,15 @@ namespace OMNIX.Core.Context
             x.Add(C(HostType.Word,"table.autofit","Tables","AutoFit selected/containing table.","mode=content|window|fixed"));
             x.Add(C(HostType.Word,"break.page","Document Structure","Insert a page break at current selection.",""));
             x.Add(C(HostType.Word,"break.section","Document Structure","Insert a section break.","type=nextPage|continuous|evenPage|oddPage"));
-            x.Add(C(HostType.Word,"header.set","Headers/Footers","Set primary header text for current section.","text"));
-            x.Add(C(HostType.Word,"footer.set","Headers/Footers","Set primary footer text for current section.","text"));
+            x.Add(C(HostType.Word,"header.set","Headers/Footers","Set primary header text for current section. Preview shows current header text; text-only headers are journal-reversible.","text"));
+            x.Add(C(HostType.Word,"footer.set","Headers/Footers","Set primary footer text for current section. Preview shows current footer text; text-only footers are journal-reversible.","text"));
             x.Add(C(HostType.Word,"bookmark.add","Bookmarks","Create/replace a bookmark at current selection.","name"));
             x.Add(C(HostType.Word,"bookmark.delete","Bookmarks","Delete a bookmark.","name"));
             x.Add(C(HostType.Word,"comment.add","Review","Add a comment to current selection.","text"));
             x.Add(C(HostType.Word,"hyperlink.add","Links","Add hyperlink (https/http/mailto/#anchor only) to current selection.","url,text"));
             x.Add(C(HostType.Word,"review.track_changes","Review","Enable or disable Track Changes.","enabled=true|false"));
-            x.Add(C(HostType.Word,"review.accept_all","Review","Accept all revisions in active document.",""));
-            x.Add(C(HostType.Word,"review.reject_all","Review","Reject all revisions in active document.",""));
+            x.Add(C(HostType.Word,"review.accept_all","Review","Accept all revisions in active document. Preview lists the tracked changes first (read_document_map lists them without changing anything); accepting cannot be journal-reverted.",""));
+            x.Add(C(HostType.Word,"review.reject_all","Review","Reject all revisions in active document. Preview lists the tracked changes first (read_document_map lists them without changing anything); rejecting cannot be journal-reverted.",""));
             x.Add(C(HostType.Word,"page.orientation","Page Layout","Set current section orientation.","orientation=portrait|landscape"));
             x.Add(C(HostType.Word,"page.margins","Page Layout","Set current section margins in points.","top,bottom,left,right"));
             x.Add(C(HostType.Word,"page.columns","Page Layout","Set text column count in current section.","count"));
@@ -395,6 +395,125 @@ namespace OMNIX.Core.Context
         }
     }
 
+
+    /// <summary>COM readers shared by the Word adapter (review list in the
+    /// document map) and the capability previews below, so the list the
+    /// model reads and the list in the approval preview are the same.</summary>
+    internal static class WordReviewCom
+    {
+        public static string StoryName(Word.WdStoryType type)
+        {
+            switch (type)
+            {
+                case Word.WdStoryType.wdMainTextStory: return "main";
+                case Word.WdStoryType.wdFootnotesStory: return "footnotes";
+                case Word.WdStoryType.wdEndnotesStory: return "endnotes";
+                case Word.WdStoryType.wdCommentsStory: return "comments";
+                case Word.WdStoryType.wdTextFrameStory: return "textframes";
+                case Word.WdStoryType.wdPrimaryHeaderStory: return "primaryheader";
+                case Word.WdStoryType.wdPrimaryFooterStory: return "primaryfooter";
+                case Word.WdStoryType.wdFirstPageHeaderStory: return "firstpageheader";
+                case Word.WdStoryType.wdFirstPageFooterStory: return "firstpagefooter";
+                case Word.WdStoryType.wdEvenPagesHeaderStory: return "evenheader";
+                case Word.WdStoryType.wdEvenPagesFooterStory: return "evenfooter";
+                default: return null;
+            }
+        }
+
+        /// <summary>First <paramref name="cap"/> revisions as pure data.
+        /// Each revision is read defensively: property/style revisions can
+        /// throw on Range.Text, and one bad revision must not lose the list.</summary>
+        public static List<WordRevisionInfo> ReadRevisions(Word.Revisions revisions, int cap)
+        {
+            var list = new List<WordRevisionInfo>();
+            if (revisions == null) return list;
+            int total;
+            try { total = revisions.Count; } catch { return list; }
+            for (int i = 1; i <= Math.Min(total, cap); i++)
+            {
+                var info = new WordRevisionInfo { Index = i, Type = "type-?" };
+                try
+                {
+                    var revision = revisions[i];
+                    try { info.Type = WordReview.TypeName((int)revision.Type); } catch { }
+                    try { info.Author = revision.Author; } catch { }
+                    try
+                    {
+                        info.DateText = revision.Date.ToString(
+                            "yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+                    }
+                    catch { }
+                    try
+                    {
+                        var range = revision.Range;
+                        info.Start = range.Start;
+                        info.End = range.End;
+                        try { info.Story = StoryName(range.StoryType); } catch { }
+                        // Bound before materializing: a deleted chapter is
+                        // one revision with a huge range.
+                        var bounded = range.Duplicate;
+                        if (bounded.End > bounded.Start + 400)
+                            bounded.End = bounded.Start + 400;
+                        info.Text = bounded.Text ?? "";
+                    }
+                    catch { }
+                }
+                catch { }
+                list.Add(info);
+            }
+            return list;
+        }
+
+        public static Word.HeaderFooter HeaderFooter(
+            Word.Document doc, int sectionIndex, string story)
+        {
+            if (doc == null || sectionIndex < 1 || sectionIndex > doc.Sections.Count)
+                return null;
+            var section = doc.Sections[sectionIndex];
+            switch (story)
+            {
+                case "primaryheader":
+                    return section.Headers[Word.WdHeaderFooterIndex.wdHeaderFooterPrimary];
+                case "primaryfooter":
+                    return section.Footers[Word.WdHeaderFooterIndex.wdHeaderFooterPrimary];
+                case "firstpageheader":
+                    return section.Headers[Word.WdHeaderFooterIndex.wdHeaderFooterFirstPage];
+                case "firstpagefooter":
+                    return section.Footers[Word.WdHeaderFooterIndex.wdHeaderFooterFirstPage];
+                default: return null;
+            }
+        }
+
+        /// <summary>Header/footer range text without the implicit final
+        /// paragraph mark Word always appends, so before/after compare
+        /// against the text argument the user approved.</summary>
+        public static string TrimStoryText(string text)
+        {
+            return (text ?? "").TrimEnd('\r', '\a');
+        }
+
+        /// <summary>Why a header/footer cannot be journal-reverted as plain
+        /// text, or null when it can. Fields (page numbers), shapes and
+        /// tables would be destroyed by restoring Range.Text, and tracked
+        /// revisions make the before-text ambiguous.</summary>
+        public static string HeaderFooterSnapshotBlocker(
+            Word.Document doc, Word.Range range, string before, string after)
+        {
+            try
+            {
+                if (doc.TrackRevisions || range.Revisions.Count > 0)
+                    return "tracked changes are present";
+                if (range.Fields.Count > 0) return "it contains a field (e.g. page number)";
+                if (range.InlineShapes.Count > 0) return "it contains a picture/shape";
+                if (range.Tables.Count > 0) return "it contains a table";
+            }
+            catch { return "its contents could not be inspected"; }
+            if ((before ?? "").Length > 20000 || (after ?? "").Length > 20000)
+                return "the text exceeds the journal snapshot cap";
+            return null;
+        }
+    }
+
     public static class WordCapabilityEngine
     {
         public static WritePreview Prepare(Word.Application app,string json)
@@ -411,7 +530,141 @@ namespace OMNIX.Core.Context
                     Before="Guarded paragraph target in "+doc.Name+"; inspected expectedBefore must match or the requested text must already exist.",
                     After=(string)args["role"]+": "+(text.Length>160?text.Substring(0,160)+"…":text), ArgumentsJson=json };
             }
+            var reviewPreview = ReviewPreview(app, doc, id, CapabilityArgs.Args(root), json);
+            if (reviewPreview != null) return reviewPreview;
             return new WritePreview{ToolName=ToolNames.ExecuteOfficeCapability,Title="Word capability — "+id,Before="Document: "+doc.Name+"; selection="+app.Selection.Start+"-"+app.Selection.End,After=detail??CapabilityArgs.PreviewDetail(id,CapabilityArgs.Args(root)),ArgumentsJson=json};
+        }
+
+        /// <summary>Concrete approval previews for the document-wide Word
+        /// writes that used to preview as "Document: name; selection=x-y":
+        /// find/replace shows the simulated match count, header/footer
+        /// shows the current text it would replace, and accept/reject
+        /// lists the tracked changes it would consume. Returns null for
+        /// other capabilities. Throws before confirmation on an empty or
+        /// over-long find, which Apply would otherwise no-op or error on
+        /// after approval.</summary>
+        private static WritePreview ReviewPreview(
+            Word.Application app, Word.Document doc, string id, JObject a, string json)
+        {
+            string story = WordReview.HeaderFooterStory(id);
+            if (story != null)
+            {
+                var section = app.Selection.Sections[1];
+                var target = WordReviewCom.HeaderFooter(doc, section.Index, story);
+                string before = target == null ? "" :
+                    WordReviewCom.TrimStoryText(target.Range.Text ?? "");
+                string after = CapabilityArgs.S(a, "text", "");
+                string blocker = target == null ? "the section could not be resolved" :
+                    WordReviewCom.HeaderFooterSnapshotBlocker(doc, target.Range, before, after);
+                var notes = new List<string>();
+                try
+                {
+                    if (target != null && target.IsLinked)
+                        notes.Add("This " + story + " is linked to the previous section; editing it affects every linked section.");
+                }
+                catch { }
+                if (id.EndsWith("first_page", StringComparison.Ordinal))
+                    notes.Add("Applying also enables Different First Page for this section (that setting is not journal-reverted).");
+                notes.Add(blocker == null
+                    ? "Journal Reject can restore the current text."
+                    : "Journal Reject cannot restore this " + story + " because " + blocker + ".");
+                return new WritePreview
+                {
+                    ToolName = ToolNames.ExecuteOfficeCapability,
+                    Title = "Word — " + id + " (section " + section.Index + ")",
+                    Before = "Current " + story + " in " + doc.Name + ": \"" +
+                        WordReview.OneLine(before, 600) + "\"",
+                    After = "New " + story + ": \"" + WordReview.OneLine(after, 600) +
+                        "\"\n" + string.Join("\n", notes.ToArray()),
+                    ArgumentsJson = json
+                };
+            }
+            if (id == "text.find_replace")
+            {
+                string find = CapabilityArgs.S(a, "find", "");
+                string replace = CapabilityArgs.S(a, "replace", "");
+                if (find.Length == 0)
+                    throw new ArgumentException("find must not be empty.");
+                if (find.Length > WordReview.MaxFindChars)
+                    throw new ArgumentException(
+                        "find exceeds Word's " + WordReview.MaxFindChars + "-character limit.");
+                bool matchCase = CapabilityArgs.B(a, "matchCase", false);
+                bool wholeWord = CapabilityArgs.B(a, "wholeWord", false);
+                string before, after;
+                int length = Math.Max(0, doc.Content.End - doc.Content.Start);
+                if (length > WordReview.MaxSimulatedChars)
+                {
+                    before = "Document: " + doc.Name + " (" + length +
+                        " chars, too large to count matches deterministically)";
+                    after = "Replace every \"" + WordReview.OneLine(find, 200) +
+                        "\" with \"" + WordReview.OneLine(replace, 200) +
+                        "\" in the main story. Match count unknown; journal Reject is not available for this size.";
+                }
+                else
+                {
+                    var plan = WordReview.SimulateFindReplace(
+                        doc.Content.Text ?? "", find, replace, matchCase, wholeWord);
+                    string blocker = plan.NotReversibleReason;
+                    if (blocker == null && (doc.TrackRevisions || doc.Revisions.Count > 0))
+                        blocker = "tracked changes are present";
+                    if (blocker == null && doc.Fields.Count > 0)
+                        blocker = "the document contains fields";
+                    before = "Document: " + doc.Name + "; " + plan.MatchCount +
+                        " match(es) of \"" + WordReview.OneLine(find, 200) + "\"" +
+                        (matchCase ? " (match case)" : "") +
+                        (wholeWord ? " (whole word)" : "") + " in the main story." +
+                        (doc.TrackRevisions ? " Track Changes is ON: replacements become tracked revisions." : "");
+                    after = "Replace all " + plan.MatchCount + " with \"" +
+                        WordReview.OneLine(replace, 200) + "\"." +
+                        (plan.MatchCount == 0 ? " Nothing would change." : "") +
+                        (blocker == null
+                            ? " Journal Reject can undo this find/replace exactly."
+                            : " Journal Reject cannot undo this because " + blocker + ".");
+                }
+                return new WritePreview
+                {
+                    ToolName = ToolNames.ExecuteOfficeCapability,
+                    Title = "Word — text.find_replace",
+                    Before = before, After = after, ArgumentsJson = json
+                };
+            }
+            if (id == "review.accept_all" || id == "review.reject_all" ||
+                id == "review.accept_selection" || id == "review.reject_selection")
+            {
+                bool accept = id.IndexOf("accept", StringComparison.Ordinal) >= 0;
+                bool selectionOnly = id.EndsWith("selection", StringComparison.Ordinal);
+                var revisions = selectionOnly ? app.Selection.Range.Revisions : doc.Revisions;
+                int total = revisions.Count;
+                string list = WordReview.FormatReviewList(
+                    WordReviewCom.ReadRevisions(revisions, 20), total, doc.TrackRevisions);
+                return new WritePreview
+                {
+                    ToolName = ToolNames.ExecuteOfficeCapability,
+                    Title = "Word — " + id,
+                    Before = (selectionOnly ? "Selection in " : "Document ") + doc.Name +
+                        ":\n" + list,
+                    After = (accept ? "Accept" : "Reject") + " all " + total +
+                        " revision(s)" + (selectionOnly ? " in the selection" : "") +
+                        ". This consumes the tracked changes (author/date/format history is lost) and cannot be journal-reverted; only Word's own Undo can step back immediately after.",
+                    ArgumentsJson = json
+                };
+            }
+            if (id == "review.track_changes")
+            {
+                bool enabled = CapabilityArgs.B(a, "enabled", true);
+                return new WritePreview
+                {
+                    ToolName = ToolNames.ExecuteOfficeCapability,
+                    Title = "Word — review.track_changes",
+                    Before = "Document: " + doc.Name + "; Track Changes is " +
+                        (doc.TrackRevisions ? "ON" : "OFF") + "; " +
+                        doc.Revisions.Count + " existing revision(s).",
+                    After = "Turn Track Changes " + (enabled ? "ON" : "OFF") +
+                        ". Existing revisions are kept either way.",
+                    ArgumentsJson = json
+                };
+            }
+            return null;
         }
         public static void Apply(Word.Application app,string json)
         {
@@ -424,7 +677,7 @@ namespace OMNIX.Core.Context
                 case "paragraph.write": WordParagraphWriter.Apply(app,a); break;
                 case "text.insert_before": sel.Range.InsertBefore(CapabilityArgs.S(a,"text","")); break;
                 case "text.insert_after": sel.Range.InsertAfter(CapabilityArgs.S(a,"text","")); break;
-                case "text.find_replace": { var f=doc.Content.Find; f.ClearFormatting(); f.Replacement.ClearFormatting(); f.Text=CapabilityArgs.S(a,"find",""); f.Replacement.Text=CapabilityArgs.S(a,"replace",""); f.MatchCase=CapabilityArgs.B(a,"matchCase",false); f.MatchWholeWord=CapabilityArgs.B(a,"wholeWord",false); f.Execute(Replace:Word.WdReplace.wdReplaceAll); break; }
+                case "text.find_replace": { string findText=CapabilityArgs.S(a,"find",""); if(findText.Length==0) throw new ArgumentException("find must not be empty."); if(findText.Length>WordReview.MaxFindChars) throw new ArgumentException("find exceeds Word's "+WordReview.MaxFindChars+"-character limit."); var f=doc.Content.Find; f.ClearFormatting(); f.Replacement.ClearFormatting(); f.Text=findText; f.Replacement.Text=CapabilityArgs.S(a,"replace",""); f.MatchCase=CapabilityArgs.B(a,"matchCase",false); f.MatchWholeWord=CapabilityArgs.B(a,"wholeWord",false); f.MatchWildcards=false; f.MatchSoundsLike=false; f.MatchAllWordForms=false; f.Forward=true; f.Wrap=Word.WdFindWrap.wdFindStop; f.Execute(Replace:Word.WdReplace.wdReplaceAll); break; }
                 case "selection.font": { var ft=sel.Font; string n=CapabilityArgs.S(a,"name",""); if(n.Length>0)ft.Name=n; if(a["size"]!=null)ft.Size=(float)CapabilityArgs.D(a,"size",11,6,96); if(a["bold"]!=null)ft.Bold=CapabilityArgs.B(a,"bold")?-1:0; if(a["italic"]!=null)ft.Italic=CapabilityArgs.B(a,"italic")?-1:0; if(a["underline"]!=null)ft.Underline=CapabilityArgs.B(a,"underline")?Word.WdUnderline.wdUnderlineSingle:Word.WdUnderline.wdUnderlineNone; string color=CapabilityArgs.S(a,"color",""); if(color.Length>0)ft.Color=(Word.WdColor)CapabilityArgs.ColorOle(color); break; }
                 case "selection.paragraph": { var p=sel.ParagraphFormat; string al=CapabilityArgs.S(a,"alignment",""); if(al=="left")p.Alignment=Word.WdParagraphAlignment.wdAlignParagraphLeft; else if(al=="center")p.Alignment=Word.WdParagraphAlignment.wdAlignParagraphCenter; else if(al=="right")p.Alignment=Word.WdParagraphAlignment.wdAlignParagraphRight; else if(al=="justify")p.Alignment=Word.WdParagraphAlignment.wdAlignParagraphJustify; if(a["spaceBefore"]!=null)p.SpaceBefore=(float)CapabilityArgs.D(a,"spaceBefore",0,0,500); if(a["spaceAfter"]!=null)p.SpaceAfter=(float)CapabilityArgs.D(a,"spaceAfter",0,0,500); if(a["lineSpacing"]!=null)p.LineSpacing=(float)CapabilityArgs.D(a,"lineSpacing",12,1,500); break; }
                 case "selection.style": sel.set_Style(CapabilityArgs.S(a,"style","Normal")); break;
@@ -511,22 +764,22 @@ namespace OMNIX.Core.Context
             Func<Ppt.Shape> shape=()=> { var s=slide(); string raw=CapabilityArgs.S(a,"shape","").Trim(); int ix; if(int.TryParse(raw,out ix)){ if(ix<1||ix>s.Shapes.Count) throw new ArgumentException("shape index must be between 1 and "+s.Shapes.Count+"."); return s.Shapes[ix]; } if(raw.Length==0) throw new ArgumentException("Missing shape."); return s.Shapes[raw]; };
             switch(id)
             {
-                case "slide.add": { int ix=CapabilityArgs.I(a,"index",p.Slides.Count+1,1,p.Slides.Count+1); string l=CapabilityArgs.S(a,"layout","blank").Trim().ToLowerInvariant(); if(l!="blank"&&l!="title"&&l!="text") throw new ArgumentException("layout must be blank, title or text."); var layout=l=="title"?Ppt.PpSlideLayout.ppLayoutTitle:l=="text"?Ppt.PpSlideLayout.ppLayoutText:Ppt.PpSlideLayout.ppLayoutBlank; p.Slides.Add(ix,layout); try{ if(app.ActiveWindow!=null) app.ActiveWindow.View.GotoSlide(ix); }catch{} break; }
+                case "slide.add": { int ix=CapabilityArgs.I(a,"index",p.Slides.Count+1,1,p.Slides.Count+1); string l=CapabilityArgs.S(a,"layout","blank").Trim().ToLowerInvariant(); if(l!="blank"&&l!="title"&&l!="text") throw new ArgumentException("layout must be blank, title or text."); var layout=l=="title"?Ppt.PpSlideLayout.ppLayoutTitle:l=="text"?Ppt.PpSlideLayout.ppLayoutText:Ppt.PpSlideLayout.ppLayoutBlank; PowerPointMasterCom.AddSlide(p,ix,l!="blank",l=="text",layout); try{ if(app.ActiveWindow!=null) app.ActiveWindow.View.GotoSlide(ix); }catch{} break; }
                 case "slide.delete": slide().Delete(); break;
                 case "slide.duplicate": slide().Duplicate(); break;
                 case "slide.move": slide().MoveTo(CapabilityArgs.I(a,"index",1,1,p.Slides.Count)); break;
                 case "slide.background": { var s=slide(); s.FollowMasterBackground=Office.MsoTriState.msoFalse; s.Background.Fill.ForeColor.RGB=CapabilityArgs.ColorOle(CapabilityArgs.S(a,"color","")); s.Background.Fill.Solid(); break; }
-                case "shape.textbox": { var sh=slide().Shapes.AddTextbox(Office.MsoTextOrientation.msoTextOrientationHorizontal,(float)CapabilityArgs.D(a,"left",50,0,5000),(float)CapabilityArgs.D(a,"top",50,0,5000),(float)CapabilityArgs.D(a,"width",300,1,5000),(float)CapabilityArgs.D(a,"height",100,1,5000)); string text=CapabilityArgs.S(a,"text",""); sh.TextFrame.TextRange.Text=text; ApplyPptTextDesign(sh,text,false); try{sh.Select();}catch{} break; }
+                case "shape.textbox": { var sh=slide().Shapes.AddTextbox(Office.MsoTextOrientation.msoTextOrientationHorizontal,(float)CapabilityArgs.D(a,"left",50,0,5000),(float)CapabilityArgs.D(a,"top",50,0,5000),(float)CapabilityArgs.D(a,"width",300,1,5000),(float)CapabilityArgs.D(a,"height",100,1,5000)); string text=CapabilityArgs.S(a,"text",""); sh.TextFrame.TextRange.Text=text; PowerPointMasterCom.ApplyTextDesign(slide(),sh,text,false); try{sh.Select();}catch{} break; }
                 case "shape.add": { string t=CapabilityArgs.S(a,"type","rectangle").Trim().ToLowerInvariant(); float left=(float)CapabilityArgs.D(a,"left",50,0,5000),top=(float)CapabilityArgs.D(a,"top",50,0,5000),width=(float)CapabilityArgs.D(a,"width",200,1,5000),height=(float)CapabilityArgs.D(a,"height",100,1,5000); Ppt.Shape sh; if(t=="line") sh=slide().Shapes.AddLine(left,top,left+width,top+height); else { if(t!="rectangle"&&t!="ellipse"&&t!="roundedrectangle"&&t!="arrow") throw new ArgumentException("type must be rectangle, ellipse, line, roundedRectangle or arrow."); var mt=t=="ellipse"?Office.MsoAutoShapeType.msoShapeOval:t=="roundedrectangle"?Office.MsoAutoShapeType.msoShapeRoundedRectangle:t=="arrow"?Office.MsoAutoShapeType.msoShapeRightArrow:Office.MsoAutoShapeType.msoShapeRectangle; sh=slide().Shapes.AddShape(mt,left,top,width,height); } try{sh.Select();}catch{} break; }
                 case "shape.delete": shape().Delete(); break;
-                case "shape.text": { var sh=shape(); if(sh.HasTextFrame!=Office.MsoTriState.msoTrue) throw new InvalidOperationException("Shape has no text frame."); sh.TextFrame.TextRange.Text=CapabilityArgs.S(a,"text",""); break; }
+                case "shape.text": { var sh=shape(); if(sh.HasTextFrame!=Office.MsoTriState.msoTrue) throw new InvalidOperationException("Shape has no text frame."); string text=CapabilityArgs.S(a,"text",""); sh.TextFrame.TextRange.Text=text; if(!string.Equals(Agent.OfficePostconditions.NormalizeLineEndings(sh.TextFrame.TextRange.Text),Agent.OfficePostconditions.NormalizeLineEndings(text),StringComparison.Ordinal)) throw new InvalidOperationException("Shape text read-back verification failed; inspect the shape before retrying."); break; }
                 case "shape.position": { var sh=shape(); if(a["left"]!=null)sh.Left=(float)CapabilityArgs.D(a,"left",sh.Left,-5000,10000);if(a["top"]!=null)sh.Top=(float)CapabilityArgs.D(a,"top",sh.Top,-5000,10000);if(a["width"]!=null)sh.Width=(float)CapabilityArgs.D(a,"width",sh.Width,1,10000);if(a["height"]!=null)sh.Height=(float)CapabilityArgs.D(a,"height",sh.Height,1,10000);break; }
                 case "shape.format": { var sh=shape(); string fc=CapabilityArgs.S(a,"fillColor","");if(fc.Length>0){sh.Fill.ForeColor.RGB=CapabilityArgs.ColorOle(fc);sh.Fill.Solid();}string lc=CapabilityArgs.S(a,"lineColor","");if(lc.Length>0)sh.Line.ForeColor.RGB=CapabilityArgs.ColorOle(lc);if(sh.HasTextFrame==Office.MsoTriState.msoTrue){var ft=sh.TextFrame.TextRange.Font;string tc=CapabilityArgs.S(a,"fontColor","");if(tc.Length>0)ft.Color.RGB=CapabilityArgs.ColorOle(tc);if(a["fontSize"]!=null)ft.Size=(float)Agent.Database.DesignSystem.Ppt.ClampFontSize(CapabilityArgs.D(a,"fontSize",18,6,96));if(a["bold"]!=null)ft.Bold=CapabilityArgs.B(a,"bold")?Office.MsoTriState.msoTrue:Office.MsoTriState.msoFalse;}break; }
                 case "shape.zorder": { var sh=shape(); string pos=CapabilityArgs.S(a,"position","front").Trim().ToLowerInvariant(); if(pos!="front"&&pos!="back"&&pos!="forward"&&pos!="backward") throw new ArgumentException("position must be front, back, forward or backward."); sh.ZOrder(pos=="back"?Office.MsoZOrderCmd.msoSendToBack:pos=="forward"?Office.MsoZOrderCmd.msoBringForward:pos=="backward"?Office.MsoZOrderCmd.msoSendBackward:Office.MsoZOrderCmd.msoBringToFront);break; }
                 case "shape.align": { var sh=shape(); string al=CapabilityArgs.S(a,"alignment","left").Trim().ToLowerInvariant(); if(al!="left"&&al!="center"&&al!="right"&&al!="top"&&al!="middle"&&al!="bottom") throw new ArgumentException("alignment must be left, center, right, top, middle or bottom."); try{ if(app.ActiveWindow!=null) app.ActiveWindow.View.GotoSlide(slide().SlideIndex); }catch{} sh.Select(); var range=app.ActiveWindow.Selection.ShapeRange; range.Align(al=="center"?Office.MsoAlignCmd.msoAlignCenters:al=="right"?Office.MsoAlignCmd.msoAlignRights:al=="top"?Office.MsoAlignCmd.msoAlignTops:al=="middle"?Office.MsoAlignCmd.msoAlignMiddles:al=="bottom"?Office.MsoAlignCmd.msoAlignBottoms:Office.MsoAlignCmd.msoAlignLefts,Office.MsoTriState.msoTrue);break; }
-                case "table.add": { var sh=slide().Shapes.AddTable(CapabilityArgs.I(a,"rows",2,1,75),CapabilityArgs.I(a,"columns",2,1,75),(float)CapabilityArgs.D(a,"left",50,0,5000),(float)CapabilityArgs.D(a,"top",50,0,5000),(float)CapabilityArgs.D(a,"width",500,1,5000),(float)CapabilityArgs.D(a,"height",200,1,5000)); ApplyPptTableDesign(sh); try{sh.Select();}catch{} break; }
-                case "table.cell_text": { var sh=shape(); if(sh.HasTable!=Office.MsoTriState.msoTrue)throw new InvalidOperationException("Shape is not a table."); sh.Table.Cell(CapabilityArgs.I(a,"row",1,1,sh.Table.Rows.Count),CapabilityArgs.I(a,"column",1,1,sh.Table.Columns.Count)).Shape.TextFrame.TextRange.Text=CapabilityArgs.S(a,"text","");break; }
-                case "notes.set": { var sh=CapabilityArgs.NotesBodyShape(slide()); if(sh==null||sh.TextFrame==null) throw new InvalidOperationException("Speaker-notes placeholder is unavailable on this slide."); sh.TextFrame.TextRange.Text=CapabilityArgs.S(a,"text",""); break; }
+                case "table.add": { var sh=slide().Shapes.AddTable(CapabilityArgs.I(a,"rows",2,1,75),CapabilityArgs.I(a,"columns",2,1,75),(float)CapabilityArgs.D(a,"left",50,0,5000),(float)CapabilityArgs.D(a,"top",50,0,5000),(float)CapabilityArgs.D(a,"width",500,1,5000),(float)CapabilityArgs.D(a,"height",200,1,5000)); PowerPointMasterCom.ApplyTableDesign(slide(),sh); try{sh.Select();}catch{} break; }
+                case "table.cell_text": { var sh=shape(); if(sh.HasTable!=Office.MsoTriState.msoTrue)throw new InvalidOperationException("Shape is not a table."); var cellRange=sh.Table.Cell(CapabilityArgs.I(a,"row",1,1,sh.Table.Rows.Count),CapabilityArgs.I(a,"column",1,1,sh.Table.Columns.Count)).Shape.TextFrame.TextRange; string text=CapabilityArgs.S(a,"text",""); cellRange.Text=text; if(!string.Equals(Agent.OfficePostconditions.NormalizeLineEndings(cellRange.Text),Agent.OfficePostconditions.NormalizeLineEndings(text),StringComparison.Ordinal)) throw new InvalidOperationException("Table cell text read-back verification failed; inspect the cell before retrying."); break; }
+                case "notes.set": { var sh=CapabilityArgs.NotesBodyShape(slide()); if(sh==null||sh.TextFrame==null) throw new InvalidOperationException("Speaker-notes placeholder is unavailable on this slide."); string text=CapabilityArgs.S(a,"text",""); sh.TextFrame.TextRange.Text=text; if(!string.Equals(sh.TextFrame.TextRange.Text??"",text,StringComparison.Ordinal)) throw new InvalidOperationException("Speaker-notes read-back verification failed; inspect the notes before retrying."); break; }
                 case "hyperlink.add": { var sh=shape(); sh.ActionSettings[Ppt.PpMouseActivation.ppMouseClick].Action=Ppt.PpActionType.ppActionHyperlink; sh.ActionSettings[Ppt.PpMouseActivation.ppMouseClick].Hyperlink.Address=OMNIX.Core.Security.OfficeWriteSafety.ValidateHyperlinkUrl(CapabilityArgs.S(a,"url",""));break; }
                 case "animation.fade": slide().TimeLine.MainSequence.AddEffect(shape(),Ppt.MsoAnimEffect.msoAnimEffectFade,Ppt.MsoAnimateByLevel.msoAnimateLevelNone,Ppt.MsoAnimTriggerType.msoAnimTriggerAfterPrevious); break;
                 case "transition.fade": slide().SlideShowTransition.EntryEffect=Ppt.PpEntryEffect.ppEffectFadeSmoothly; break;
@@ -534,58 +787,5 @@ namespace OMNIX.Core.Context
             }
         }
 
-        // Deterministic design system for PowerPoint text/tables
-        // (DesignSystem.Ppt): theme colours, type scale with an 18pt
-        // floor, alignment by text script (Persian right / English left).
-        private static void ApplyPptTextDesign(Ppt.Shape shape,string text,bool title)
-        {
-            try
-            {
-                if(shape.HasTextFrame!=Office.MsoTriState.msoTrue) return;
-                bool persian=Agent.Database.DesignSystem.IsPersianText(text);
-                var plan=Agent.Database.DesignSystem.Ppt.PlanFor(persian);
-                var range=shape.TextFrame.TextRange;
-                range.Font.Name=plan.FontName;
-                range.Font.Size=title?plan.TitleFontSizePt:plan.BodyFontSizePt;
-                range.Font.Bold=title?Office.MsoTriState.msoTrue:Office.MsoTriState.msoFalse;
-                range.Font.Color.RGB=Agent.Database.DesignSystem.OleColor(
-                    title?plan.TitleColorHex:plan.BodyColorHex);
-                range.ParagraphFormat.Alignment=plan.Alignment=="right"
-                    ?Ppt.PpParagraphAlignment.ppAlignRight
-                    :Ppt.PpParagraphAlignment.ppAlignLeft;
-            }
-            catch { /* design is cosmetic; text already written */ }
-        }
-
-        private static void ApplyPptTableDesign(Ppt.Shape shape)
-        {
-            try
-            {
-                if(shape.HasTable!=Office.MsoTriState.msoTrue) return;
-                var table=shape.Table;
-                try { table.FirstRow=true; table.HorizBanding=true; } catch { }
-                int headerFill=Agent.Database.DesignSystem.OleColor(
-                    Agent.Database.DesignSystem.Accent);
-                int headerFont=Agent.Database.DesignSystem.OleColor(
-                    Agent.Database.DesignSystem.AccentInk);
-                int bandFill=Agent.Database.DesignSystem.OleColor(
-                    Agent.Database.DesignSystem.BandFill);
-                int ink=Agent.Database.DesignSystem.OleColor(
-                    Agent.Database.DesignSystem.Ink);
-                for(int r=1;r<=Math.Min(table.Rows.Count,75);r++)
-                    for(int c=1;c<=Math.Min(table.Columns.Count,75);c++)
-                    {
-                        var cell=table.Cell(r,c);
-                        cell.Shape.Fill.ForeColor.RGB=r==1?headerFill:(r%2==0?bandFill:
-                            Agent.Database.DesignSystem.OleColor(Agent.Database.DesignSystem.Paper));
-                        cell.Shape.Fill.Solid();
-                        var range=cell.Shape.TextFrame.TextRange;
-                        range.Font.Size=Agent.Database.DesignSystem.Ppt.MinimumFontSize;
-                        range.Font.Bold=r==1?Office.MsoTriState.msoTrue:Office.MsoTriState.msoFalse;
-                        range.Font.Color.RGB=r==1?headerFont:ink;
-                    }
-            }
-            catch { /* design is cosmetic; the table itself already exists */ }
-        }
     }
 }

@@ -4,10 +4,12 @@
     <Color x:Key="C.Background">#FFFFFF</Color>
     <Color x:Key="C.Surface">#F5F6FA</Color>
     <Color x:Key="C.Foreground">#1B1D23</Color>
-    <Color x:Key="C.ForegroundDim">#6B7080</Color>
+    <!-- #626778: 4.99:1 on BubbleAi, 5.21:1 on Surface (was #6B7080 at 4.38:1 on BubbleAi) -->
+    <Color x:Key="C.ForegroundDim">#626778</Color>
     <Color x:Key="C.Accent">#6B46E5</Color>
     <Color x:Key="C.AccentForeground">#FFFFFF</Color>
-    <Color x:Key="C.Border">#B9BECD</Color>
+    <!-- #7F87A0: 3.57:1 on Background, 3.31:1 on Surface (WCAG non-text 3:1; was #B9BECD at 1.86:1) -->
+    <Color x:Key="C.Border">#7F87A0</Color>
     <Color x:Key="C.BubbleUser">#6542D6</Color>
     <Color x:Key="C.BubbleUserForeground">#FFFFFF</Color>
     <Color x:Key="C.BubbleAi">#F0F1F7</Color>

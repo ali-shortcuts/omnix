@@ -27,11 +27,29 @@
     <sys:String x:Key="S.Chat.UploadImage">بارگذاری فایل تصویر…</sys:String>
     <sys:String x:Key="S.Chat.AttachedImage">تصویر پیوست شد</sys:String>
     <sys:String x:Key="S.Chat.ContextSee">هوش مصنوعی می‌بیند:</sys:String>
+    <sys:String x:Key="S.Skill.Picker">مهارت:</sys:String>
+    <sys:String x:Key="S.Skill.Auto">خودکار</sys:String>
+    <sys:String x:Key="S.Skill.PickerTip">خودکار برای هر درخواست مهارت را انتخاب می‌کند. انتخاب دستی، آن مهارت را برای این پنجره ثابت می‌کند تا دوباره خودکار را انتخاب کنید.</sys:String>
+    <sys:String x:Key="S.Handoff.Share">اشتراک زمینه</sys:String>
+    <sys:String x:Key="S.Handoff.ShareTip">یک نسخهٔ پیش‌نمایش‌شده و پاک‌سازی‌شده از زمینهٔ این سند را با OMNIX در برنامهٔ آفیس دیگر شریک کنید. تا پیش‌نمایش دقیق را تأیید نکنید، هیچ‌چیز شریک نمی‌شود.</sys:String>
+    <sys:String x:Key="S.Handoff.Receive">دریافت زمینه</sys:String>
+    <sys:String x:Key="S.Handoff.ReceiveTip">زمینه‌ای را که از برنامهٔ آفیس دیگر شریک کرده‌اید به پیام بعدی‌تان پیوست کنید. اول آن را می‌بینید؛ فقط یک بار استفاده می‌شود.</sys:String>
+    <sys:String x:Key="S.Handoff.ShareTitle">زمینه با برنامهٔ آفیس دیگر شریک شود؟</sys:String>
+    <sys:String x:Key="S.Handoff.ShareText">دقیقاً همین پیش‌نمایش (بدون رازها و نشانی فایل) روی همین کمپیوتر، محافظت‌شده برای کاربر ویندوز شما، برای ۳۰ دقیقه ذخیره می‌شود تا OMNIX در برنامهٔ آفیس دیگر آن را به یک پیام پیوست کند. فعلاً به هیچ‌جا فرستاده نمی‌شود.</sys:String>
+    <sys:String x:Key="S.Handoff.ReceiveTitle">زمینهٔ شریک‌شده پیوست شود؟</sys:String>
+    <sys:String x:Key="S.Handoff.ReceiveText">این زمینه از برنامهٔ آفیس دیگر شریک شده است. «پیوست» آن را فقط به پیام بعدی‌تان پیوست و نسخهٔ ذخیره‌شده را حذف می‌کند. «دور بینداز» آن را بدون استفاده حذف می‌کند.</sys:String>
+    <sys:String x:Key="S.Handoff.ConfirmShare">شریک کن</sys:String>
+    <sys:String x:Key="S.Handoff.Attach">به پیام بعدی پیوست کن</sys:String>
+    <sys:String x:Key="S.Handoff.Discard">دور بینداز</sys:String>
+    <sys:String x:Key="S.Handoff.Shared">زمینه شریک شد. OMNIX را در برنامهٔ آفیس دیگر باز کنید و در ۳۰ دقیقه «دریافت زمینه» را انتخاب کنید.</sys:String>
+    <sys:String x:Key="S.Handoff.Attached">زمینهٔ شریک‌شده به پیام بعدی‌تان پیوست شد: {0}</sys:String>
+    <sys:String x:Key="S.Handoff.None">هیچ زمینهٔ شریک‌شده‌ای از برنامهٔ آفیس دیگر منتظر نیست (شاید وقتش گذشته باشد).</sys:String>
+    <sys:String x:Key="S.Handoff.Empty">هنوز زمینه‌ای برای اشتراک نیست. اول چیزی را انتخاب کنید یا سندی را باز کنید.</sys:String>
+    <sys:String x:Key="S.Handoff.Failed">اشتراک ناکام شد؛ هیچ‌چیز ذخیره نشد.</sys:String>
     <sys:String x:Key="S.Mode.Ask">پرسش</sys:String>
     <sys:String x:Key="S.Mode.Plan">برنامه</sys:String>
     <sys:String x:Key="S.Mode.Edit">ویرایش</sys:String>
     <sys:String x:Key="S.Mode.Tip">پرسش: فقط پاسخ، بدون تغییر. برنامه: پیش‌نمایش و تأیید هر تغییر. ویرایش: اعمال مستقیم تغییرات.</sys:String>
-    <sys:String x:Key="S.Chat.Thinking">در حال فکر کردن…</sys:String>
     <sys:String x:Key="S.Chat.Cancelled">(لغو شد)</sys:String>
     <sys:String x:Key="S.Chat.Copied">در حافظه کپی شد</sys:String>
     <sys:String x:Key="S.Chat.NothingToCopy">چیزی برای کپی نیست</sys:String>
@@ -45,6 +63,15 @@
     <sys:String x:Key="S.Privacy.SessionRemember">در این نشست دوباره نپرس</sys:String>
     <sys:String x:Key="S.Privacy.LocalOnlyBlocked">حالت حریم خصوصی «فقط محلی» است — این درخواست مسدود شد، چون ارائه‌دهندهٔ انتخاب‌شده «{0}» ابری است. یک ارائه‌دهندهٔ محلی (Ollama / LM Studio) انتخاب کنید یا حالت حریم خصوصی را در تنظیمات تغییر دهید.</sys:String>
 
+    <!-- === Provider failover suggestion === -->
+    <sys:String x:Key="S.Failover.Title">پرووایدر تغییر کند؟</sys:String>
+    <sys:String x:Key="S.Failover.TextRetry">پرووایدر انتخاب‌شده خطا داد. OMNIX یک جایگزین قابل استفاده پیدا کرد: «{0}». به آن تغییر کند و همین درخواست دوباره ارسال شود؟ هنوز چیزی در سند نوشته نشده است.</sys:String>
+    <sys:String x:Key="S.Failover.TextSwitchOnly">پرووایدر انتخاب‌شده پس از اعمال برخی تغییرات خطا داد. OMNIX یک جایگزین قابل استفاده پیدا کرد: «{0}». برای پیام بعدی به آن تغییر کند؟ OMNIX این درخواست را خودکار دوباره ارسال نمی‌کند تا تغییرات اعمال‌شده تکرار نشوند.</sys:String>
+    <sys:String x:Key="S.Failover.SwitchRetry">تغییر و تلاش دوباره</sys:String>
+    <sys:String x:Key="S.Failover.SwitchOnly">تغییر پرووایدر</sys:String>
+    <sys:String x:Key="S.Failover.KeepCurrent">همین پرووایدر بماند</sys:String>
+    <sys:String x:Key="S.Failover.Switched">پرووایدر به {0} تغییر کرد</sys:String>
+
     <!-- === Settings === -->
     <sys:String x:Key="S.Settings.Provider">ارائه‌دهندهٔ هوش مصنوعی</sys:String>
     <sys:String x:Key="S.Settings.Model">مدل</sys:String>
@@ -54,18 +81,13 @@
     <sys:String x:Key="S.Settings.ProviderDocs">اسناد ارائه‌دهنده</sys:String>
     <sys:String x:Key="S.Settings.OfficialLinkOnly">وب‌سایت رسمی و تأییدشدهٔ ارائه‌دهنده را باز می‌کند.</sys:String>
     <sys:String x:Key="S.Settings.NoApiKeyRequired">این ارائه‌دهنده به کلید API نیاز ندارد.</sys:String>
-    <sys:String x:Key="S.Settings.LoadModels">بارگذاری مدل‌ها</sys:String>
     <sys:String x:Key="S.Settings.TestConnection">آزمایش اتصال</sys:String>
-    <sys:String x:Key="S.Settings.TestOk">اتصال برقرار است</sys:String>
-    <sys:String x:Key="S.Settings.TestFailed">اتصال ناموفق بود</sys:String>
     <sys:String x:Key="S.Settings.LocalStatus">وضعیت هوش مصنوعی محلی</sys:String>
     <sys:String x:Key="S.Settings.ProbeNow">بررسی کنونی</sys:String>
     <sys:String x:Key="S.Settings.Available">در دسترس</sys:String>
     <sys:String x:Key="S.Settings.NotAvailable">در دسترس نیست</sys:String>
     <sys:String x:Key="S.Settings.PrivacyMode">حالت حریم خصوصی (پیش از هر تماس ابری در دروازهٔ هوش مصنوعی اعمال می‌شود)</sys:String>
-    <sys:String x:Key="S.Settings.Privacy.LocalOnly">فقط محلی — داده هرگز از این کمپیوتر بیرون نمی‌رود</sys:String>
     <sys:String x:Key="S.Settings.Privacy.CloudAllowed">ابری مجاز است</sys:String>
-    <sys:String x:Key="S.Settings.Privacy.AskBeforeSending">پیش از ارسال بپرس (پیش‌فرض پیشنهادی)</sys:String>
     <sys:String x:Key="S.Settings.Appearance">ظاهر</sys:String>
     <sys:String x:Key="S.Settings.Theme.System">سیستم</sys:String>
     <sys:String x:Key="S.Settings.Theme.Light">روشن</sys:String>
@@ -74,26 +96,17 @@
     <sys:String x:Key="S.Settings.HistoryLimits">محدودیت تاریخچهٔ گفت‌وگو</sys:String>
     <sys:String x:Key="S.Settings.History.Messages">حداکثر پیام‌ها</sys:String>
     <sys:String x:Key="S.Settings.History.Days">حداکثر عمر (روز)</sys:String>
-    <sys:String x:Key="S.Settings.ContextLimits">محدودیت متن همراه (در هر درخواست)</sys:String>
-    <sys:String x:Key="S.Settings.Context.Cells">حداکثر خانه‌ها</sys:String>
-    <sys:String x:Key="S.Settings.Context.Tokens">حداکثر توکن‌ها</sys:String>
     <sys:String x:Key="S.Settings.PreferLocal">در صورت دسترسی، هوش مصنوعی محلی را ترجیح بده</sys:String>
     <sys:String x:Key="S.Settings.CustomProvider">ارائه‌دهندهٔ سفارشی (سازگار با OpenAI)</sys:String>
     <sys:String x:Key="S.Settings.CustomName">نام</sys:String>
     <sys:String x:Key="S.Settings.CustomBaseUrl">آدرس پایه (URL)</sys:String>
     <sys:String x:Key="S.Settings.Saved">تنظیمات ذخیره شد</sys:String>
-    <sys:String x:Key="S.Settings.VisionSupported">این ارائه‌دهنده/مدل از تحلیل تصویر (Vision) پشتیبانی می‌کند.</sys:String>
-    <sys:String x:Key="S.Settings.VisionNotSupported">این ارائه‌دهنده/مدل از تحلیل تصویر (Vision) پشتیبانی نمی‌کند.</sys:String>
-    <sys:String x:Key="S.Settings.VisionUnknown">پشتیبانی از Vision نامعلوم است — با یک تصویر آزمایش کنید.</sys:String>
 
     <!-- === Tools === -->
     <sys:String x:Key="S.Tools.ConfirmTitle">OMNIX می‌خواهد این سند را تغییر دهد</sys:String>
     <sys:String x:Key="S.Tools.ConfirmApply">اعمال</sys:String>
     <sys:String x:Key="S.Tools.ConfirmCancel">لغو</sys:String>
-    <sys:String x:Key="S.Tools.UndoHint">با Ctrl+Z می‌توانید آن را برگردانید (برگردان اصلی Office).</sys:String>
-    <sys:String x:Key="S.Tools.UnknownTool">ابزار ناشناخته یا غیرمجاز درخواست شد: {0}</sys:String>
     <sys:String x:Key="S.Tools.Applied">تغییر اعمال شد — برای برگرداندن Ctrl+Z را فشار دهید.</sys:String>
-    <sys:String x:Key="S.Tools.CancelledByUser">تغییر توسط کاربر لغو شد.</sys:String>
 
     <!-- === Errors === -->
     <sys:String x:Key="Err.Network">خطای شبکه هنگام تماس با ارائه‌دهندهٔ هوش مصنوعی. درخواست به مقصد نرسید.</sys:String>
@@ -103,7 +116,7 @@
     <sys:String x:Key="Err.Auth">احراز هویت ناموفق بود — ارائه‌دهنده کلید API را رد کرد.</sys:String>
     <sys:String x:Key="Err.AuthFix">تنظیمات را باز کنید، کلید API این ارائه‌دهنده را دوباره وارد کنید و اتصال را آزمایش کنید.</sys:String>
     <sys:String x:Key="Err.Model">مدل انتخاب‌شده در این ارائه‌دهنده در دسترس نیست.</sys:String>
-    <sys:String x:Key="Err.ModelFix">در تنظیمات از «بارگذاری مدل‌ها» استفاده کنید و مدلی را انتخاب کنید که ارائه‌دهنده واقعاً عرضه می‌کند.</sys:String>
+    <sys:String x:Key="Err.ModelFix">در تنظیمات از «شناسایی مدل‌ها» استفاده کنید و مدلی را انتخاب کنید که ارائه‌دهنده واقعاً عرضه می‌کند.</sys:String>
     <sys:String x:Key="Err.Provider">ارائه‌دهندهٔ هوش مصنوعی خطایی گزارش داد.</sys:String>
     <sys:String x:Key="Err.ProviderFix">دوباره تلاش کنید. اگر ادامه یافت، ارائه‌دهنده/مدل را در تنظیمات تغییر دهید.</sys:String>
     <sys:String x:Key="Err.ProviderPrivacy">ارائه‌دهندهٔ هوش مصنوعی به‌دلیل محدودیت‌های حریم خصوصی/سیاست داده نتوانست این درخواست را هدایت کند.</sys:String>
@@ -124,7 +137,6 @@
 
     <!-- === Installer / misc === -->
     <sys:String x:Key="S.Misc.Version">نسخه</sys:String>
-    <sys:String x:Key="S.Misc.Office">میزبان</sys:String>
     <sys:String x:Key="S.System">سیستم</sys:String>
     <sys:String x:Key="S.Learning.Title">یادگیری و حافظه</sys:String>
     <sys:String x:Key="S.Learning.Explain">دستورهای ساخت (فقط ساختار جدول‌ها — بدون نام و داده) در همین کامپیوتر ذخیره می‌شوند. هیچ‌چیز آپلود نمی‌شود مگر خودتان اشتراک بگذارید.</sys:String>
@@ -141,13 +153,20 @@
     <sys:String x:Key="S.Learning.ShareOpened">GitHub باز شد: دستور را آنجا بررسی کنید و برای اشتراک Submit بزنید. بستن زبانه یعنی هیچ‌چیز اشتراک نشده.</sys:String>
     <sys:String x:Key="S.Learning.Exported">دستورها خروجی گرفته شدند (فقط ساختار).</sys:String>
     <sys:String x:Key="S.Learning.Failed">عملیات یادگیری ناموفق بود.</sys:String>
+    <sys:String x:Key="S.Learning.Import">وارد کردن دستورها</sys:String>
+    <sys:String x:Key="S.Learning.Imported">دستورها وارد شدند: {0} دستور جدید یا به‌روز.</sys:String>
+    <sys:String x:Key="S.Learning.Pause">توقف یادگیری</sys:String>
+    <sys:String x:Key="S.Learning.Resume">ازسرگیری یادگیری</sys:String>
+    <sys:String x:Key="S.Learning.Paused">یادگیری متوقف شد — تا ازسرگیری، هیچ‌چیز ثبت یا استفاده نمی‌شود.</sys:String>
+    <sys:String x:Key="S.Learning.Resumed">یادگیری از سر گرفته شد.</sys:String>
+    <sys:String x:Key="S.Learning.DeleteMemory">حذف دستورهای ذخیره‌شده</sys:String>
+    <sys:String x:Key="S.Learning.Deleted">دستورهای ذخیره‌شده از این کامپیوتر حذف شدند.</sys:String>
     <sys:String x:Key="S.Security.EndpointEmpty">نشانی سرور سفارشی تنظیم نشده است. آن را در تنظیمات وارد کنید.</sys:String>
     <sys:String x:Key="S.Security.EndpointInvalid">نشانی سرور سفارشی باید یک نشانی کامل http:// یا https:// باشد.</sys:String>
     <sys:String x:Key="S.Security.EndpointMetadata">آن نشانی متعلق به متادیتای ابری/شبکهٔ محلی خاص است و برای ایمنی مسدود شده. نشانی سرور هوش مصنوعی خود را وارد کنید.</sys:String>
     <sys:String x:Key="S.Security.EndpointHttps">سرور سفارشی عمومی باید HTTPS باشد. HTTP بدون رمز فقط برای localhost یا شبکهٔ خصوصی شما مجاز است.</sys:String>
     <sys:String x:Key="S.Security.EndpointSecret">نشانی سرور سفارشی نباید نام کاربری، رمز، query یا fragment داشته باشد. کلید API را در تنظیمات OMNIX ذخیره کنید.</sys:String>
     <sys:String x:Key="S.Security.ExportPathInvalid">آن مقصد، مسیر معتبری برای فایل خروجی نیست.</sys:String>
-    <sys:String x:Key="S.Diagnostics">گزارش تشخیص</sys:String>
     <sys:String x:Key="S.BugMonitor.Title">مانیتور باگ</sys:String>
     <sys:String x:Key="S.BugMonitor.Explain">همهٔ خطاهای نصب، بارگذاری و اجرا در یک فایل JSON ثبت می‌شود. همان فایل را کامل برای پشتیبانی بفرستید؛ کلید API و محتوای سند در آن نیست.</sys:String>
     <sys:String x:Key="S.BugMonitor.CopyPath">کپی مسیر فایل باگ</sys:String>
@@ -232,6 +251,7 @@
     <sys:String x:Key="S.Settings.ProbingLocal">در حال بررسی AI محلی…</sys:String>
     <sys:String x:Key="S.Settings.Cancelled">لغو شد.</sys:String>
     <sys:String x:Key="S.Settings.SaveFailed">ذخیرهٔ تنظیمات ناموفق بود؛ دوباره کوشش کنید.</sys:String>
+    <sys:String x:Key="S.Settings.ChangedElsewhere">تنظیمات در پنجرهٔ دیگری از آفیس تغییر کرد. صفحه تازه شد؛ لطفاً بررسی و دوباره ذخیره کنید.</sys:String>
     <sys:String x:Key="S.Chat.ImportTooLarge">فایل متنی خیلی بزرگ است؛ آن را به فایل‌های کوچک‌تر تقسیم کنید.</sys:String>
     <sys:String x:Key="S.Chat.ImportTooLong">متن ترکیبی از 65,536 نویسه بیشتر است؛ چیزی حذف نشد.</sys:String>
     <sys:String x:Key="S.Chat.ImportUnreadable">این فایل متنی خوانده نشد؛ از متن UTF-8 استفاده کنید.</sys:String>
@@ -254,5 +274,65 @@
     <sys:String x:Key="S.Journal.NotReversible">برای این تغییر نسخهٔ پیشین ثبت نشده است، پس OMNIX نمی‌تواند آن را برگرداند. از Ctrl+Z استفاده کنید یا خودتان برگردانید.</sys:String>
     <sys:String x:Key="S.Journal.WillJournal">این تغییر در دفتر برگردان ثبت می‌شود؛ پس از اعمال می‌توانید آن را جداگانه بپذیرید یا رد کنید.</sys:String>
     <sys:String x:Key="S.Journal.Target">هدف: {0}</sys:String>
+    <sys:String x:Key="S.Journal.Partial">نیمه‌کاره اعمال شد (خطا هنگام اعمال) — بررسی کنید، بعد بپذیرید یا رد کنید</sys:String>
     <sys:String x:Key="S.DiagnosticsFailed">صدور گزارش ناموفق بود.</sys:String>
+
+    <!-- === Ribbon / a11y / execution (night UI hardening) === -->
+    <sys:String x:Key="S.Ribbon.GroupAssistant">دستیار هوش مصنوعی</sys:String>
+    <sys:String x:Key="S.Ribbon.GroupTools">ابزارها</sys:String>
+    <sys:String x:Key="S.Ribbon.OpenScreentip">باز کردن محیط کار OMNIX</sys:String>
+    <sys:String x:Key="S.Ribbon.OpenSupertip">محیط کار هوش مصنوعی OMNIX را در کنار این سند باز می‌کند. گفت‌وگو، تنظیمات و ابزارهای مرجع در پنل کناری می‌مانند.</sys:String>
+    <sys:String x:Key="S.Ribbon.SettingsScreentip">باز کردن تنظیمات OMNIX</sys:String>
+    <sys:String x:Key="S.Ribbon.SettingsSupertip">ارائه‌دهنده و مدل هوش مصنوعی، زبان برنامه، پوسته و حالت حریم خصوصی را انتخاب کنید.</sys:String>
+    <sys:String x:Key="S.Settings.Theme">پوسته</sys:String>
+    <sys:String x:Key="S.Dialog.Before">قبل:</sys:String>
+    <sys:String x:Key="S.Dialog.After">بعد:</sys:String>
+    <sys:String x:Key="S.Dialog.AfterExact">بعد — تغییرات دقیق:</sys:String>
+    <sys:String x:Key="S.About.SystemFailed">شناسایی سیستم ناموفق بود</sys:String>
+    <sys:String x:Key="S.About.NoRecentErrors">خطای تازه‌ای نیست ✅</sys:String>
+    <sys:String x:Key="S.About.RecentErrors">آخرین خطاها: {0}</sys:String>
+    <sys:String x:Key="S.About.PreparingReport">در حال ساخت گزارش…</sys:String>
+    <sys:String x:Key="S.About.ReportSaved">گزارش ذخیره شد؛ {0} مسیر اجرا.</sys:String>
+    <sys:String x:Key="S.Execution.Preparing">در حال آماده‌سازی</sys:String>
+    <sys:String x:Key="S.Execution.RequestEnded">درخواست پایان یافت</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Preparing">آماده‌سازی</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Waiting">انتظار مدل</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Processing">پردازش</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Inspecting">بررسی</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Preview">پیش‌نمایش</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Applying">اجرا</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Verifying">بررسی نتیجه</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Verified">طرح تأیید شد</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Incomplete">طرح هنوز کامل نیست</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Complete">ابزار اجرا شد</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Cancelled">متوقف شد</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Failed">خطای ابزار</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Inspect">مقصد واقعی پیش از تغییر بررسی می‌شود.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Preview">محدوده و تغییر پیشنهادی آماده می‌شود.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Apply">ابزار واقعی Office تغییر را اجرا می‌کند.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Verify">محتوا و فرمول‌ها با معیارهای طرح مقایسه می‌شوند.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Incomplete">معیارهای طرح هنوز کامل نیست؛ همان مقصد نیاز به اصلاح دارد.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Verified">همهٔ معیارهای ثبت‌شدهٔ طرح در این بررسی موفق شدند.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Complete">این ابزار پایان یافت؛ تکمیل کل درخواست جدا بررسی می‌شود.</sys:String>
+    <sys:String x:Key="S.Chat.Interrupted">[قطع شد — پیش از کوشش دوباره، تغییرات اعمال‌شده را بررسی کنید.]</sys:String>
+    <sys:String x:Key="S.Reference.SearchTopic">جستجوی نام تابع یا موضوع</sys:String>
+    <sys:String x:Key="S.A11y.ChatView">گفت‌وگوی OMNIX</sys:String>
+    <sys:String x:Key="S.A11y.ExecutionSpeed">سرعت اجرا</sys:String>
+    <sys:String x:Key="S.A11y.Conversation">گفت‌وگوی OMNIX</sys:String>
+    <sys:String x:Key="S.A11y.DismissStatus">بستن پیام وضعیت</sys:String>
+    <sys:String x:Key="S.A11y.RemoveImage">حذف تصویر پیوست‌شده</sys:String>
+    <sys:String x:Key="S.A11y.ChatInput">ورودی گفت‌وگوی OMNIX</sys:String>
+    <sys:String x:Key="S.A11y.Mode">حالت پرسش، برنامه یا ویرایش</sys:String>
+    <sys:String x:Key="S.A11y.Workspace">محیط کار OMNIX</sys:String>
+    <sys:String x:Key="S.A11y.ReferenceHost">برنامهٔ مرجع</sys:String>
+    <sys:String x:Key="S.A11y.ReferenceLanguage">زبان مرجع</sys:String>
+    <sys:String x:Key="S.A11y.ReferenceResults">نتیجه‌های مرجع</sys:String>
+    <sys:String x:Key="S.A11y.UserMessage">پیام کاربر در OMNIX</sys:String>
+    <sys:String x:Key="S.A11y.AssistantMessage">پیام دستیار در OMNIX</sys:String>
+    <sys:String x:Key="S.A11y.UserMessageBody">متن پیام کاربر در OMNIX</sys:String>
+    <sys:String x:Key="S.A11y.AssistantMessageBody">متن پیام دستیار در OMNIX</sys:String>
+    <sys:String x:Key="S.Settings.CustomModel">مدل سفارشی</sys:String>
+    <sys:String x:Key="S.Chat.TextFiles">فایل‌های متنی</sys:String>
+    <sys:String x:Key="S.Learning.Recipes">دستورهای ساخت OMNIX</sys:String>
+    <sys:String x:Key="S.Journal.RevertUnavailable">برگرداندن تغییر در این برنامه ممکن نیست.</sys:String>
 </ResourceDictionary>

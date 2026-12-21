@@ -244,14 +244,24 @@ Steps, in order:
   kills it, and fails with that diagnosis while still running
   clean-removal assertions. Fix: `SuppressibleMsgBox(..., MB_YESNO, IDNO)`
   or skip the prompt when `UninstallSilent`.
-- **Development-certificate store cleanup appears dead:** uninstall removes
-  the dev certificate only if `{app}\dev-cert-thumbprint.txt` exists, but
-  no creator of that file was found in `installer.iss`/`package.ps1` as read
-  on 2026-12-19 (`classify-dev-cert.ps1` is staged but not invoked by the
-  installer). Verify and either stage the marker or remove the dead path.
-- **VSTO deployment leftovers:** uninstall removes OMNIX registry keys but
-  does not call `VSTOInstaller /Uninstall`; ClickOnce cache / inclusion-list
-  entries remain. Decide whether that is acceptable and document it.
+- **Development-certificate store cleanup (fixed in code, unproven on
+  Windows):** `package.ps1` now invokes `classify-dev-cert.ps1` and stages
+  `dev-cert-thumbprint.txt` only for a self-signed development certificate;
+  uninstall validates the hex thumbprint and removes that exact
+  certificate from the current-user TrustedPublisher/Root stores. The
+  smoke workflow asserts the marker is installed and the CurrentUser
+  TrustedPublisher entry is gone after uninstall.
+- **VSTO deployment leftovers (fixed in code, unproven on Windows):**
+  uninstall now calls `install-vsto-trust.ps1 -Uninstall`, which runs
+  Microsoft `VSTOInstaller /Uninstall` for all three hosts (ClickOnce
+  cache / inclusion-list removal) before registry cleanup; install and
+  maintenance also remove the duplicate `OMNIX.<Host>` Addins key the
+  deployment creates beside the canonical `OMNIX` key, and the smoke
+  workflow fails if any duplicate remains.
+- **Trust-pending reporting (fixed in code):** when Microsoft deployment
+  does not complete and the add-in therefore does not connect during
+  post-install verification, Setup reports trust-pending (exit 11, "open
+  Office and choose Install") instead of verification FAILED (exit 10).
 - **Prerequisite acquisition may be unexercised:** if the runner image
   already has the VSTO runtime (likely with Visual Studio Office tools),
   Phase B does not test Lite's download/hash/signature path or Offline's

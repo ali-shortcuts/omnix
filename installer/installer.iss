@@ -60,7 +60,13 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
+; Per-user only, deliberately NO PrivilegesRequiredOverridesAllowed: the
+; dialog/command-line override would let Setup run in admin install mode
+; (possibly as a different account), which would put {localappdata}, the
+; HKCU VSTO registration, the maintenance task and the uninstall entry
+; under that other account while Office runs as the real user — the tab
+; would never appear for them. The only elevation in this installer is
+; the separate Microsoft VSTO Runtime prerequisite (ShellExec 'runas').
 CloseApplications=no
 UninstallDisplayIcon={app}\OMNIX.Excel.dll
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -110,6 +116,7 @@ var
   OlderOfficeDetected: Boolean;
   WindowsBuildDetected: Integer;
   InstallVerificationFailed: Boolean;
+  InstallTrustPending: Boolean;
   VstoRestartNeeded: Boolean;
   MaintenanceTaskInstalled: Boolean;
 
@@ -583,6 +590,48 @@ begin
   InstallLog('Office Resiliency state preserved unchanged.');
 end;
 
+{ Dual-deployment duplicates: Microsoft VSTOInstaller /Install creates its
+  own Addins subkey (typically OMNIX.<Host>) next to the canonical OMNIX
+  key this installer registers with |vstolocal. Left in place, real Office
+  loads the add-in twice (duplicate tab/pane, double startup). Remove only
+  OMNIX-named subkeys that are provably ours: the Manifest references this
+  host's OMNIX.<Host>.vsto, or FriendlyName/Description match the exact
+  pair the host projects ship. A foreign OMNIX-prefixed add-in is kept. }
+function IsOwnedDuplicateAddinKey(const Host, SubKeyName: String): Boolean;
+var
+  Key, Manifest, FriendlyName, Description: String;
+begin
+  Result := False;
+  if CompareText(SubKeyName, 'OMNIX') = 0 then exit;
+  if Pos('OMNIX', Uppercase(SubKeyName)) <> 1 then exit;
+  Key := 'Software\Microsoft\Office\' + Host + '\Addins\' + SubKeyName;
+  Manifest := '';
+  FriendlyName := '';
+  Description := '';
+  RegQueryStringValue(HKCU, Key, 'Manifest', Manifest);
+  RegQueryStringValue(HKCU, Key, 'FriendlyName', FriendlyName);
+  RegQueryStringValue(HKCU, Key, 'Description', Description);
+  Result := (Pos('OMNIX.' + Uppercase(Host) + '.VSTO', Uppercase(Manifest)) > 0) or
+    ((CompareText(FriendlyName, 'OMNIX') = 0) and
+     (CompareText(Description, 'OMNIX AI Office') = 0));
+end;
+
+procedure RemoveDuplicateAddinKeys(const Host: String);
+var
+  Names: TArrayOfString;
+  I: Integer;
+  Key: String;
+begin
+  if not RegGetSubkeyNames(HKCU, 'Software\Microsoft\Office\' + Host + '\Addins', Names) then exit;
+  for I := 0 to GetArrayLength(Names) - 1 do
+    if IsOwnedDuplicateAddinKey(Host, Names[I]) then
+    begin
+      Key := 'Software\Microsoft\Office\' + Host + '\Addins\' + Names[I];
+      RegDeleteKeyIncludingSubkeys(HKCU, Key);
+      InstallLog('Removed duplicate OMNIX add-in key: HKCU\' + Key);
+    end;
+end;
+
 procedure RemoveHostRegistration(const Host: String);
 var Key: String;
 begin
@@ -597,6 +646,7 @@ begin
   if RegKeyExists(HKCU, Key) then RegDeleteKeyIncludingSubkeys(HKCU, Key);
   Key := Format(LegacyRegAddinsFmt, ['15.0', Host]);
   if RegKeyExists(HKCU, Key) then RegDeleteKeyIncludingSubkeys(HKCU, Key);
+  RemoveDuplicateAddinKeys(Host);
 end;
 
 { Canonical manifest URI. Percent-encode the characters that would
@@ -643,6 +693,39 @@ begin
     RemoveOwnedRegistration(Format(CanonicalRegAddinsFmt, [Host]), Host);
     RemoveOwnedRegistration(Format(LegacyRegAddinsFmt, ['16.0', Host]), Host);
     RemoveOwnedRegistration(Format(LegacyRegAddinsFmt, ['15.0', Host]), Host);
+    RemoveDuplicateAddinKeys(Host);
+  end;
+end;
+
+function HostWasDetected(const Host: String): Boolean;
+var I: Integer;
+begin
+  Result := False;
+  if HostList = nil then exit;
+  for I := 0 to HostList.Count - 1 do
+    if CompareText(HostList[I], Host) = 0 then begin Result := True; exit; end;
+end;
+
+{ A host that was registered by an earlier install but is no longer a
+  supported installed Office (uninstalled, or replaced by a pre-2013
+  version) must not keep a live OMNIX registration: a later older Office
+  would try to load an add-in that no longer supports it. Only keys owned
+  by this installation (manifest points into the install folder) or
+  provable duplicates
+  are removed; another installation's registration is preserved. }
+procedure RemoveStaleHostRegistrations();
+var I: Integer; Host: String;
+begin
+  for I := 0 to 2 do
+  begin
+    if I = 0 then Host := 'Excel' else if I = 1 then Host := 'Word' else Host := 'PowerPoint';
+    if not HostWasDetected(Host) then
+    begin
+      RemoveOwnedRegistration(Format(CanonicalRegAddinsFmt, [Host]), Host);
+      RemoveOwnedRegistration(Format(LegacyRegAddinsFmt, ['16.0', Host]), Host);
+      RemoveOwnedRegistration(Format(LegacyRegAddinsFmt, ['15.0', Host]), Host);
+      RemoveDuplicateAddinKeys(Host);
+    end;
   end;
 end;
 
@@ -679,9 +762,18 @@ begin
   Helper := ExpandConstant('{app}') + '\install-maintenance-task.ps1';
   if FileExists(Helper) then
   begin
+    { The helper removes the task only when its action points at this
+      installation's scanner. If it reports failure (or deliberately kept
+      a task owned by another OMNIX installation), never force-delete by
+      name here: that would break the other installation's maintenance. }
     RunSetupPowerShell('-NoProfile -NonInteractive -File "' + Helper + '" -InstallDir "' + ExpandConstant('{app}') + '" -Remove', ResultCode);
-    if ResultCode = 0 then exit;
+    if ResultCode <> 0 then
+      InstallLog('MAINTENANCE_WARNING: maintenance task removal helper exit=' + IntToStr(ResultCode) + '; task left as-is.');
+    exit;
   end;
+  { Helper itself is gone (broken/partial install): the task action would
+    point at a missing script, so removing it by name is the cleanup. }
+  InstallLog('MAINTENANCE_WARNING: install-maintenance-task.ps1 missing; removing maintenance task by name.');
   Exec(ExpandConstant('{sys}') + '\schtasks.exe', '/Delete /TN "' + MaintenanceTaskName + '" /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
@@ -702,7 +794,10 @@ begin
   Result := False;
   ScriptPath := ExpandConstant('{app}') + '\office-registration-maintenance.ps1';
   if not FileExists(ScriptPath) then exit;
-  RunSetupPowerShell('-NoProfile -NonInteractive -File "' + ScriptPath + '" -InstallDir "' + ExpandConstant('{app}') + '" -Quiet', ResultCode);
+  { -RequireInstalledHost: Setup already detected supported hosts, so a
+    maintenance scan that suddenly finds none is a detection divergence
+    and must fail here instead of passing vacuously with zero hosts. }
+  RunSetupPowerShell('-NoProfile -NonInteractive -File "' + ScriptPath + '" -InstallDir "' + ExpandConstant('{app}') + '" -RequireInstalledHost -Quiet', ResultCode);
   Result := (ResultCode = 0);
   InstallLog('Immediate registration maintenance exit=' + IntToStr(ResultCode));
 end;
@@ -714,12 +809,24 @@ begin
   HostList := nil;
   OlderHostList := nil;
   InstallVerificationFailed := False;
+  InstallTrustPending := False;
   VstoRestartNeeded := False;
   MaintenanceTaskInstalled := False;
 
   ForceDirectories(ExpandConstant('{localappdata}') + '\OMNIX\logs');
   InstallStage('InitializeSetup');
   InstallLog('=== OMNIX setup initialized ({#MyAppVersion}{#VariantSuffix}) ===');
+  InstallLog('Install mode: adminInstallMode=' + B2S(IsAdminInstallMode) +
+    ' (per-user install required; admin mode would register OMNIX under the wrong account)');
+  if IsAdminInstallMode then
+  begin
+    InstallLog('ELEVATION_BLOCK: Setup is running in admin install mode; OMNIX is per-user only.');
+    SuppressibleMsgBox('OMNIX installs per user and must not be run as administrator for all users.' + #13#10 +
+      'Close Setup and run it normally (without "Run as administrator") while signed in as the user who uses Office.',
+      mbError, MB_OK, IDOK);
+    Result := False;
+    exit;
+  end;
 
   DetectHosts();
 
@@ -833,9 +940,22 @@ begin
   end;
 end;
 
+{ Setup exit codes beyond Inno Setup's own:
+    0  installed and verified (add-in connected in Office), or a restart
+       was requested by the VSTO Runtime prerequisite;
+    10 installed but verification FAILED (registration, maintenance,
+       payload identity, or the add-in did not connect even though
+       Microsoft deployment/trust completed);
+    11 installed and registered, but VSTO trust is still pending: the
+       Microsoft deployment step did not complete (typically the
+       publisher is not trusted yet) and the add-in therefore did not
+       connect during verification. This is NOT a failed install: open
+       Office once and choose Install when asked to trust OMNIX. }
 function GetCustomSetupExitCode(): Integer;
 begin
-  if InstallVerificationFailed then Result := 10 else Result := 0;
+  if InstallVerificationFailed then Result := 10
+  else if InstallTrustPending then Result := 11
+  else Result := 0;
 end;
 
 function UpdateReadyMemo(const Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
@@ -858,8 +978,8 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  I, ResultCode, TrustResultCode: Integer;
-  AllOk, DeploymentOk: Boolean;
+  I, ResultCode, TrustResultCode, VerifyResultCode: Integer;
+  AllOk, DeploymentOk, RegistrationOk, MaintenanceOk: Boolean;
   CertPath, CertClassifier, DeploymentDetail: String;
   DeploymentDetailRaw: AnsiString;
 begin
@@ -868,6 +988,7 @@ begin
     InstallStage('ssInstall');
     InstallLog('=== OMNIX install begin ===');
     InstallVerificationFailed := True;
+    InstallTrustPending := False;
     RemoveMaintenanceTask();
     PreserveOfficeResiliencyState();
     { Inno Setup owns file replacement and rollback; never delete the install tree here. }
@@ -878,6 +999,10 @@ begin
     InstallStage('ssPostInstall');
     AllOk := True;
     DeploymentOk := True;
+    RegistrationOk := True;
+    MaintenanceOk := False;
+    VerifyResultCode := -1;
+    InstallTrustPending := False;
     TrustResultCode := -1;
 
     CertPath := ExpandConstant('{app}') + '\install-vsto-trust.ps1';
@@ -929,30 +1054,55 @@ begin
           InstallStage('VstoDeploymentDetail ' + DeploymentDetail);
       end;
     end;
+    { RegisterHost also removes the duplicate Addins key VSTOInstaller
+      just created, so exactly one OMNIX registration per host remains. }
     for I := 0 to HostList.Count - 1 do
-      if not RegisterHost(HostList[I]) then AllOk := False;
-    InstallStage('RegistrationDone allOk=' + B2S(AllOk));
+      if not RegisterHost(HostList[I]) then RegistrationOk := False;
+    RemoveStaleHostRegistrations();
+    InstallStage('RegistrationDone registrationOk=' + B2S(RegistrationOk));
 
-    if AllOk then
-      if not RunRegistrationMaintenance() then AllOk := False;
+    if RegistrationOk then
+      MaintenanceOk := RunRegistrationMaintenance();
 
-    if AllOk then
+    { The maintenance task is installed whenever registration is correct,
+      even if deployment/trust or COM verification still needs the user:
+      the logon re-scan is exactly what repairs registration later. }
+    if RegistrationOk and MaintenanceOk then
     begin
       MaintenanceTaskInstalled := InstallMaintenanceTask();
       if not MaintenanceTaskInstalled then
         InstallLog('MAINTENANCE_WARNING: optional current-user re-scan task was not installed.');
     end
-    else InstallLog('MAINTENANCE_SKIPPED: earlier deployment or registration failed.');
-    InstallStage('MaintenanceDone allOk=' + B2S(AllOk) + ' taskInstalled=' + B2S(MaintenanceTaskInstalled));
+    else InstallLog('MAINTENANCE_SKIPPED: registration or immediate maintenance scan failed.');
+    InstallStage('MaintenanceDone maintenanceOk=' + B2S(MaintenanceOk) + ' taskInstalled=' + B2S(MaintenanceTaskInstalled));
 
+    AllOk := RegistrationOk and MaintenanceOk;
     if AllOk and (not VstoRestartNeeded) then
     begin
       if FileExists(ExpandConstant('{app}') + '\post-install-verify.ps1') then
       begin
         if not RunSetupPowerShell('-NoProfile -File "' + ExpandConstant('{app}') + '\post-install-verify.ps1"', ResultCode) then
-          AllOk := False;
-        InstallLog('post-install-verify exit=' + IntToStr(ResultCode));
-        if ResultCode <> 0 then AllOk := False;
+          ResultCode := -1;
+        VerifyResultCode := ResultCode;
+        InstallLog('post-install-verify exit=' + IntToStr(VerifyResultCode));
+        if VerifyResultCode <> 0 then
+        begin
+          { Exit 21 means: payload identity and registration shape are
+            correct, but a registered host did not connect in Office.
+            When Microsoft deployment/trust also did not complete, the
+            expected cause is a pending first-load trust prompt, not a
+            broken install — report trust-pending (exit 11), never
+            FAILED. Any other verify code (20 no registration, 22
+            payload identity, 24 registration shape, launch failure)
+            stays a hard verification failure. }
+          if (VerifyResultCode = 21) and (not DeploymentOk) then
+          begin
+            InstallTrustPending := True;
+            InstallLog('TRUST_PENDING: OMNIX is installed and registered; Office trust is still pending. Open Office once and choose Install when asked to trust OMNIX.');
+          end
+          else
+            AllOk := False;
+        end;
       end
       else
       begin
@@ -961,13 +1111,17 @@ begin
       end;
     end;
 
-    InstallStage('PostInstallHelpersDone allOk=' + B2S(AllOk));
+    InstallStage('PostInstallHelpersDone allOk=' + B2S(AllOk) + ' trustPending=' + B2S(InstallTrustPending));
     InstallVerificationFailed := not AllOk;
-    InstallLog('=== OMNIX install end verified=' + B2S(AllOk) + ' restart=' + B2S(VstoRestartNeeded) + ' ===');
+    InstallLog('=== OMNIX install end verified=' + B2S(AllOk) + ' trustPending=' + B2S(InstallTrustPending) +
+      ' deploymentOk=' + B2S(DeploymentOk) + ' restart=' + B2S(VstoRestartNeeded) + ' ===');
 
     if not AllOk then
       SuppressibleMsgBox('OMNIX files were installed, but Office add-in verification FAILED.' #13#10#13#10 +
              'Send this bug file complete for support: ' + ExpandConstant('{localappdata}') + '\OMNIX\logs\omnix-bugs.json', mbError, MB_OK, IDOK)
+    else if InstallTrustPending then
+      SuppressibleMsgBox('OMNIX was installed and registered for: ' + HostsSummary() + #13#10#13#10 +
+             'One step remains: open Excel, Word or PowerPoint and choose Install when Office asks whether to trust OMNIX. The OMNIX Ribbon tab then loads automatically. This is not a failed install.', mbInformation, MB_OK, IDOK)
     else if VstoRestartNeeded then
       SuppressibleMsgBox('OMNIX was installed. Restart Windows before the first Office test because the Microsoft VSTO Runtime requested a restart.', mbInformation, MB_OK, IDOK)
     else if not DeploymentOk then
@@ -985,32 +1139,77 @@ begin
   if not Result then SuppressibleMsgBox('Close Excel, Word and PowerPoint before uninstalling OMNIX.', mbError, MB_OK, IDOK);
 end;
 
+{ A certificate thumbprint is hex (40 chars for SHA-1, 64 for SHA-256).
+  The marker file is data, not code: anything else must never reach the
+  certutil command line. }
+function IsHexThumbprint(const S: String): Boolean;
+var I: Integer;
+begin
+  Result := (Length(S) = 40) or (Length(S) = 64);
+  if not Result then exit;
+  for I := 1 to Length(S) do
+    if Pos(Uppercase(Copy(S, I, 1)), '0123456789ABCDEF') = 0 then
+    begin
+      Result := False;
+      exit;
+    end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ResultCode: Integer;
-  CertMarker, DevThumbprintText: String;
+  CertMarker, DevThumbprintText, TrustHelper: String;
   DevThumbprintRaw: AnsiString;
 begin
   if CurUninstallStep = usUninstall then
   begin
     RemoveMaintenanceTask();
+    { Dual-deployment residue: install ran Microsoft VSTOInstaller, which
+      left a ClickOnce cache deployment and a VSTO inclusion-list trust
+      entry. Remove that deployment through the same Microsoft tool
+      (all three hosts: a deployment can exist for a host that has since
+      been uninstalled) BEFORE the files and registry keys go away. A
+      failure here is logged and never blocks uninstall; the registry
+      cleanup below still removes every OMNIX Addins key. }
+    TrustHelper := ExpandConstant('{app}') + '\install-vsto-trust.ps1';
+    if FileExists(TrustHelper) then
+    begin
+      RunSetupPowerShell('-NoProfile -NonInteractive -File "' + TrustHelper +
+        '" -InstallDir "' + ExpandConstant('{app}') +
+        '" -HostNames "Excel,Word,PowerPoint" -Uninstall -Silent', ResultCode);
+      if ResultCode <> 0 then
+        InstallLog('UNINSTALL_WARNING: Microsoft VSTO deployment removal exit=' + IntToStr(ResultCode) +
+          '; ClickOnce/inclusion-list residue may remain, registry cleanup continues.');
+    end
+    else
+      InstallLog('UNINSTALL_WARNING: install-vsto-trust.ps1 missing; Microsoft VSTO deployment residue may remain.');
     RemoveAddinRegistry();
     PreserveOfficeResiliencyState();
 
+    { Development-certificate cleanup: package.ps1 stages
+      dev-cert-thumbprint.txt only when the bundled OMNIX.cer is a
+      self-signed development certificate (classify-dev-cert.ps1). A
+      CA/production publisher certificate never gets a marker and is
+      never removed from any store. }
     CertMarker := ExpandConstant('{app}') + '\dev-cert-thumbprint.txt';
     DevThumbprintRaw := '';
     DevThumbprintText := '';
     if FileExists(CertMarker) and LoadStringFromFile(CertMarker, DevThumbprintRaw) then
     begin
       DevThumbprintText := Trim(DevThumbprintRaw);
-      if DevThumbprintText <> '' then
+      StringChange(DevThumbprintText, ' ', '');
+      if IsHexThumbprint(DevThumbprintText) then
       begin
         Exec(ExpandConstant('{cmd}'), '/C certutil -user -delstore ' + TrustedPubStore + ' "' + DevThumbprintText + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+        InstallLog('Dev certificate removal CurrentUser\' + TrustedPubStore + ' exit=' + IntToStr(ResultCode));
         Exec(ExpandConstant('{cmd}'), '/C certutil -user -delstore ' + RootStore + ' "' + DevThumbprintText + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-      end;
+        InstallLog('Dev certificate removal CurrentUser\' + RootStore + ' exit=' + IntToStr(ResultCode));
+      end
+      else
+        InstallLog('UNINSTALL_WARNING: dev-cert-thumbprint.txt did not contain a valid hex thumbprint; no certificate store was touched.');
     end;
 
-    InstallLog('=== OMNIX uninstall: canonical + legacy OMNIX registration removed; Office Resiliency preserved ===');
+    InstallLog('=== OMNIX uninstall: VSTO deployment, canonical + legacy + duplicate OMNIX registration removed; Office Resiliency preserved ===');
   end;
 
   if CurUninstallStep = usPostUninstall then

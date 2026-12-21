@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text;
+using Newtonsoft.Json.Linq;
 
 namespace OMNIX.Core.Agent.Database
 {
@@ -86,7 +87,9 @@ namespace OMNIX.Core.Agent.Database
         public KnowledgeUpdateStatus UpdatePack(Func<string, string> fetcher, out string version)
         {
             var current = LoadCurrentPack();
-            version = current.Version;
+            // Two-number display form only (Ali's version rule): the raw
+            // three-segment pack version is internal comparison data.
+            version = current.DisplayVersion;
             KnowledgePack merged;
             string error;
             bool updated = KnowledgePack.TryUpdate(
@@ -96,7 +99,7 @@ namespace OMNIX.Core.Agent.Database
                 // The merged pack lives only in the saved file; reporting
                 // Updated when the save failed would revert on restart.
                 if (!SavePack(merged)) return KnowledgeUpdateStatus.Rejected;
-                version = merged.Version;
+                version = merged.DisplayVersion;
                 return KnowledgeUpdateStatus.Updated;
             }
             if (error == null) return KnowledgeUpdateStatus.UpToDate;
@@ -140,6 +143,165 @@ namespace OMNIX.Core.Agent.Database
                     ms.Write(buffer, 0, read);
                 }
                 return Encoding.UTF8.GetString(ms.ToArray());
+            }
+        }
+
+        // --- User control (proven-product pattern: Claude/Copilot/ChatGPT
+        // all let the user pause, inspect and delete memory; OMNIX had
+        // count/share/export only). Pause = stop recording AND stop using
+        // memory, keep what is stored; Delete = forget local recipes.
+        // The flag is a file beside the recipes, so it survives restart
+        // and is shared by every Office process without settings storage.
+
+        private string PauseFlagPath
+        {
+            get
+            {
+                string dir = Path.GetDirectoryName(Path.GetFullPath(_recipesPath));
+                return Path.Combine(dir, "learning-paused.txt");
+            }
+        }
+
+        public bool IsPaused
+        {
+            get { try { return File.Exists(PauseFlagPath); } catch { return false; } }
+        }
+
+        public bool SetPaused(bool paused)
+        {
+            try
+            {
+                if (paused)
+                {
+                    Directory.CreateDirectory(
+                        Path.GetDirectoryName(PauseFlagPath));
+                    File.WriteAllText(PauseFlagPath,
+                        "OMNIX learning paused by user. Delete this file or " +
+                        "resume in About to re-enable.\n", new UTF8Encoding(false));
+                }
+                else if (File.Exists(PauseFlagPath))
+                {
+                    File.Delete(PauseFlagPath);
+                }
+                return IsPaused == paused;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>Forget every local recipe. Knowledge pack is untouched.</summary>
+        public bool DeleteAllRecipes()
+        {
+            try { return OpenRecipes().Clear(); }
+            catch { return false; }
+        }
+
+        /// <summary>Forget one local recipe by structural hash.</summary>
+        public bool ForgetRecipe(string hash)
+        {
+            try { return OpenRecipes().Delete(hash); }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// Import an anonymized export (own recipes from another PC).
+        /// Bounded, re-sanitized, idempotent (counts take max). Returns
+        /// how many recipes were new/changed, or -1 on invalid input.
+        /// </summary>
+        public int ImportRecipesJson(string json)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(json) ||
+                    json.Length > RecipeStore.MaxRecipeFileBytes) return -1;
+                JObject root;
+                using (var reader = new Newtonsoft.Json.JsonTextReader(
+                           new StringReader(json)))
+                {
+                    reader.DateParseHandling =
+                        Newtonsoft.Json.DateParseHandling.None;
+                    reader.MaxDepth = 32;
+                    root = JObject.Load(reader);
+                }
+                var recipes = root["recipes"] as JArray;
+                if (recipes == null) return -1;
+                var incoming = recipes
+                    .Take(RecipeStore.MaxRecipes)
+                    .Select(t => BuildRecipe.FromJson(t as JObject))
+                    .Where(r => r != null)
+                    .ToList();
+                return OpenRecipes().Import(incoming);
+            }
+            catch { return -1; }
+        }
+
+        // --- Build-path consumption (RecipeAdvisor): local recipes + the
+        // current pack finally feed back into builds, structure only.
+        // Advisory/fill-missing only; sharing stays opt-in above. ---
+
+        /// <summary>Structural advice for a spec about to be built, or null.</summary>
+        public RecipeAdvice AdviseForSpec(DatabaseSpec spec, string templateName)
+        {
+            if (IsPaused) return null;
+            try { return RecipeAdvisor.AdviseForSpec(spec, templateName, OpenRecipes().Recipes, LoadCurrentPackCached()); }
+            catch { return null; }
+        }
+
+        /// <summary>Proven-template advice for a failed spec retry, or null.</summary>
+        public RecipeAdvice AdviseForRequest(string requestText)
+        {
+            if (IsPaused) return null;
+            try { return RecipeAdvisor.AdviseForRequest(requestText, OpenRecipes().Recipes, LoadCurrentPackCached()); }
+            catch { return null; }
+        }
+
+        /// <summary>Fills missing capacity/language from pack defaults.</summary>
+        public System.Collections.Generic.List<string> ApplyTemplateDefaults(
+            JObject args, string templateName)
+        {
+            if (IsPaused) return new System.Collections.Generic.List<string>();
+            try { return RecipeAdvisor.ApplyTemplateDefaults(args, templateName, LoadCurrentPackCached()); }
+            catch { return new System.Collections.Generic.List<string>(); }
+        }
+
+        /// <summary>Bounded proven-template hint for the system prompt, or null.</summary>
+        public string PromptHint()
+        {
+            if (IsPaused) return null;
+            try
+            {
+                return RecipeAdvisor.PromptHint(
+                    OpenRecipes().Recipes, LoadCurrentPackCached());
+            }
+            catch { return null; }
+        }
+
+        private static readonly object PackCacheLock = new object();
+        private static string _cachedPackKey;
+        private static KnowledgePack _cachedPack;
+
+        /// <summary>
+        /// LoadCurrentPack with a file-stamp cache: the build path calls
+        /// this per build, and rebuilding the bundled pack parses every
+        /// template. The stamp (path+length+mtime) invalidates the cache
+        /// when About fetches a newer pack in the same process.
+        /// </summary>
+        public KnowledgePack LoadCurrentPackCached()
+        {
+            string key;
+            try
+            {
+                var info = new FileInfo(_packPath);
+                key = _packPath + "|" + (info.Exists
+                    ? info.Length + "|" + info.LastWriteTimeUtc.Ticks
+                    : "bundled");
+            }
+            catch { return LoadCurrentPack(); }
+            lock (PackCacheLock)
+            {
+                if (_cachedPack != null && _cachedPackKey == key) return _cachedPack;
+                _cachedPack = LoadCurrentPack();
+                _cachedPackKey = key;
+                return _cachedPack;
             }
         }
 

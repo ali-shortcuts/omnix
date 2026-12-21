@@ -301,6 +301,180 @@ namespace OMNIX.Core.AiGateway.Http
             return Math.Max(250, seconds * 1000);
         }
 
+        /// <summary>Value of "category=..." in redacted technical details, or "".
+        /// Categories are OMNIX's own routing vocabulary (HttpStatusMapper /
+        /// adapters); provider bodies never reach this string.</summary>
+        public static string ProviderCategory(string technicalDetails)
+        {
+            if (string.IsNullOrEmpty(technicalDetails)) return "";
+            const string marker = "category=";
+            int at = technicalDetails.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (at < 0) return "";
+            int start = at + marker.Length;
+            int end = start;
+            while (end < technicalDetails.Length &&
+                   (char.IsLetterOrDigit(technicalDetails[end]) || technicalDetails[end] == '_'))
+                end++;
+            return end == start ? "" : technicalDetails.Substring(start, end - start).ToLowerInvariant();
+        }
+
+        /// <summary>Provider-sent Retry-After seconds from redacted details, or -1.</summary>
+        public static int RetryAfterSecondsFromDetails(string technicalDetails)
+        {
+            if (string.IsNullOrEmpty(technicalDetails)) return -1;
+            const string marker = "retry_after_seconds=";
+            int at = technicalDetails.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (at < 0) return -1;
+            int start = at + marker.Length;
+            int end = start;
+            while (end < technicalDetails.Length && char.IsDigit(technicalDetails[end])) end++;
+            int seconds;
+            if (end == start || !int.TryParse(technicalDetails.Substring(start, end - start), out seconds))
+                return -1;
+            return seconds;
+        }
+
+        /// <summary>
+        /// Immediate circuit-breaker cooldown (seconds) for failures that will
+        /// not heal inside one request, or 0 for "count toward the normal
+        /// threshold instead". A 402 (empty credit) and a long-Retry-After
+        /// 429 (daily free quota; OpenRouter counts failed attempts) must
+        /// stop the NEXT send immediately, per model, instead of burning
+        /// another counted attempt to reach a generic failure threshold.
+        /// Cooldowns are capped at one hour: after that a single probe is
+        /// cheaper than locking a topped-up / refilled account out all day,
+        /// and switching model/provider is never blocked by this state.
+        /// </summary>
+        public static int ImmediateCooldownSeconds(string technicalDetails)
+        {
+            string category = ProviderCategory(technicalDetails);
+            if (category == "payment_required") return 300;
+            if (category == "rate_limit_or_quota")
+            {
+                int retryAfter = RetryAfterSecondsFromDetails(technicalDetails);
+                // Short refill (<=30s) is RetryPolicy's one-retry case, not
+                // a circuit event. Anything longer is quota, not refill.
+                if (retryAfter > 30) return Math.Min(retryAfter, 3600);
+            }
+            return 0;
+        }
+
+        /// <summary>
+        /// True when suggesting a different provider/model can plausibly
+        /// help. Deterministic request errors (400/409/413/422 shapes) are
+        /// excluded: the same request would fail the same way elsewhere,
+        /// and a failover prompt there only teaches the user to ignore it.
+        /// </summary>
+        public static bool FailoverCanHelp(string technicalDetails)
+        {
+            switch (ProviderCategory(technicalDetails))
+            {
+                case "request_rejected":
+                case "request_too_large":
+                case "provider_conflict":
+                case "data_policy_no_eligible_endpoint":
+                    return false;
+                default:
+                    return true;
+            }
+        }
+
+        // ---- Finish reasons -------------------------------------------------
+        // Every dialect names why generation stopped, and the reason changes
+        // what the gateway may claim: "length" means the text/tool args are
+        // truncated, "content_filter"/SAFETY/refusal means the model did not
+        // answer, "error" (OpenRouter) means the upstream failed mid-stream.
+        // Normalizing here keeps that policy in one tested place instead of
+        // each adapter silently treating any terminal marker as success.
+        public const string FinishStop = "stop";
+        public const string FinishToolCalls = "tool_calls";
+        public const string FinishLength = "length";
+        public const string FinishContentFilter = "content_filter";
+        public const string FinishError = "error";
+        /// <summary>Clean EOF with content but no terminal marker (accepted
+        /// text-only; see ShouldAcceptEofWithoutTerminal).</summary>
+        public const string FinishEofUnverified = "eof_unverified";
+
+        public static string NormalizeFinishReason(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            string value = raw.Trim().ToLowerInvariant();
+            switch (value)
+            {
+                case "stop":
+                case "end_turn":
+                case "stop_sequence":
+                case "pause_turn":
+                    return FinishStop;
+                case "tool_calls":
+                case "tool_use":
+                case "function_call":
+                    return FinishToolCalls;
+                case "length":
+                case "max_tokens":
+                case "max_output_tokens":
+                    return FinishLength;
+                case "content_filter":
+                case "safety":
+                case "recitation":
+                case "blocklist":
+                case "prohibited_content":
+                case "spii":
+                case "refusal":
+                case "image_safety":
+                    return FinishContentFilter;
+                case "error":
+                    return FinishError;
+                default:
+                    // Unknown reasons stay visible (bounded, label-safe) for
+                    // diagnostics instead of being folded into "stop".
+                    var chars = new List<char>();
+                    foreach (char c in value)
+                    {
+                        if (chars.Count >= 40) break;
+                        if (char.IsLetterOrDigit(c) || c == '_' || c == '-') chars.Add(c);
+                    }
+                    return chars.Count == 0 ? null : new string(chars.ToArray());
+            }
+        }
+
+        /// <summary>Finish reason carried by one chunk/body in any dialect:
+        /// OpenAI finish_reason, Anthropic stop_reason (message_delta or
+        /// whole body), Gemini finishReason, Ollama done_reason.</summary>
+        public static string ExtractFinishReason(JObject chunk)
+        {
+            if (chunk == null) return null;
+            string raw = SafeString(chunk.SelectToken("choices[0].finish_reason"))
+                ?? SafeString(chunk.SelectToken("delta.stop_reason"))
+                ?? SafeString(chunk["stop_reason"])
+                ?? SafeString(chunk.SelectToken("candidates[0].finishReason"))
+                ?? SafeString(chunk["done_reason"]);
+            return NormalizeFinishReason(raw);
+        }
+
+        /// <summary>
+        /// Strict-terminal-marker risk control. Some OpenAI-compatible
+        /// gateways close a clean stream without [DONE]/finish_reason;
+        /// discarding a complete-looking plain-text answer (and retrying,
+        /// burning counted free-tier attempts) is worse than accepting it
+        /// flagged eof_unverified. Tool calls are never accepted this way:
+        /// truncated tool arguments could execute a half-specified write,
+        /// and an unclosed text-protocol tool block is truncation, not text.
+        /// </summary>
+        public static bool ShouldAcceptEofWithoutTerminal(
+            string text, bool hasNativeToolCalls)
+        {
+            if (hasNativeToolCalls) return false;
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            if (text.IndexOf("```omnix_tool", StringComparison.OrdinalIgnoreCase) >= 0)
+                return false;
+            if (text.IndexOf("<tool_call>", StringComparison.OrdinalIgnoreCase) >= 0)
+                return false;
+            if (text.IndexOf("<|tool_call_start|>", StringComparison.OrdinalIgnoreCase) >= 0)
+                return false;
+            return true;
+        }
+
         /// <summary>Short user-facing error per HTTP status (fa/en), no provider body.</summary>
         public static string ShortError(int statusCode, bool persian)
         {
@@ -358,6 +532,11 @@ namespace OMNIX.Core.AiGateway.Http
         public long DataChars { get; private set; }
         public bool SawTerminal { get; private set; }
         public string LastError { get; private set; }
+        /// <summary>Normalized finish reason (ProviderProtocol.Finish*), or
+        /// null when the provider never sent one ([DONE]-only streams).
+        /// Captured from non-terminal chunks too: Anthropic sends
+        /// stop_reason on message_delta before message_stop.</summary>
+        public string FinishReason { get; private set; }
 
         /// <summary>True only when a real terminal marker was observed.</summary>
         public bool IsComplete { get { return SawTerminal; } }
@@ -399,6 +578,8 @@ namespace OMNIX.Core.AiGateway.Http
                 LastError = "provider streaming error; response body redacted";
                 return ProviderStreamEvent.Error;
             }
+            string finishReason = ProviderProtocol.ExtractFinishReason(chunk);
+            if (finishReason != null) FinishReason = finishReason;
             bool postTerminalPayload = false;
             if (SawTerminal)
             {

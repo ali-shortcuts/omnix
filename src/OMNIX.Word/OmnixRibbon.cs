@@ -17,6 +17,29 @@ namespace OMNIX.Word
         public OmnixRibbon(ThisAddIn addIn)
         {
             _addIn = addIn;
+            // -= first: an add-in reload must not stack duplicate handlers.
+            OMNIX.Core.Localization.Strings.LanguageChanged -= OnLanguageChanged;
+            OMNIX.Core.Localization.Strings.LanguageChanged += OnLanguageChanged;
+            // Language changed in another Office host: follow even when no
+            // pane is open in this host yet (settings watcher reloads it).
+            try
+            {
+                OMNIX.Core.Settings.SettingsManager.Instance.SettingsChanged -= OnSettingsChanged;
+                OMNIX.Core.Settings.SettingsManager.Instance.SettingsChanged += OnSettingsChanged;
+            }
+            catch { /* ribbon must load even if settings cannot */ }
+        }
+
+        private void OnSettingsChanged(object sender,
+            OMNIX.Core.Settings.SettingsChangedEventArgs e)
+        {
+            try
+            {
+                if (e != null && e.HasField("UiLanguage"))
+                    OMNIX.Core.Localization.Strings.SetCurrentLanguage(
+                        OMNIX.Core.Settings.SettingsManager.Instance.Settings.UiLanguage);
+            }
+            catch { /* stale ribbon after an add-in reload */ }
         }
 
         public string GetCustomUI(string ribbonID)
@@ -51,7 +74,22 @@ namespace OMNIX.Word
         public void Ribbon_Load(Office.IRibbonUI ribbonUi)
         {
             _ribbonUi = ribbonUi;
-            try { _ribbonUi.ActivateTab("OmnixTab"); } catch { /* tab auto-select is best-effort */ }
+            // Tab auto-select is best-effort (Office may refuse during
+            // load), but never silent: startup-debug.log / omnix-bugs.json
+            // must show whether it was requested and whether it failed,
+            // so a missing auto-selected tab is diagnosable from the bug
+            // file alone. Real proof is the UI acceptance gate reading
+            // IsSelected before any manual activation.
+            try
+            {
+                _ribbonUi.ActivateTab("OmnixTab");
+                OMNIX.Core.Logging.Logger.Startup("Ribbon_Load: OMNIX tab auto-select requested (OmnixTab)");
+            }
+            catch (Exception ex)
+            {
+                OMNIX.Core.Logging.Logger.Startup(
+                    "Ribbon_Load: OMNIX tab auto-select FAILED: " + ex.GetType().Name + ": " + ex.Message);
+            }
             try { BindAdapterIfReady(); }
             catch (Exception ex)
             {
@@ -66,7 +104,63 @@ namespace OMNIX.Word
             if (visibleHost != null) visibleHost.BindRibbon(_ribbonUi);
         }
         public bool GetVisible(Office.IRibbonControl control) { return true; }
-        public string GetScreentipOpen(Office.IRibbonControl control) { return "Open the OMNIX AI workspace next to this document"; }
+
+        // ---------------------------------------------------- localization
+        // Labels/screentips/supertips resolve from the fa/en dictionaries
+        // through the shared RibbonLabels mapping. Office caches callback
+        // values, so a language switch must Invalidate() to relabel now.
+
+        private void OnLanguageChanged(string language)
+        {
+            try { if (_ribbonUi != null) _ribbonUi.Invalidate(); }
+            catch { /* stale ribbon after an add-in reload: labels re-query on load */ }
+        }
+
+        internal void DetachLanguageSubscription()
+        {
+            OMNIX.Core.Localization.Strings.LanguageChanged -= OnLanguageChanged;
+            try { OMNIX.Core.Settings.SettingsManager.Instance.SettingsChanged -= OnSettingsChanged; }
+            catch { }
+        }
+
+        private static string UiLanguage()
+        {
+            // The ribbon can load before any pane exists, so read the
+            // persisted choice, not Strings.CurrentLanguage (still the
+            // English default at that point).
+            try { return OMNIX.Core.Settings.SettingsManager.Instance.Settings.UiLanguage; }
+            catch { return OMNIX.Core.Localization.Strings.CurrentLanguage; }
+        }
+
+        private static string Localized(string key)
+        {
+            if (key == null) return null;
+            try { return OMNIX.Core.Localization.Strings.T(key, UiLanguage()); }
+            catch (Exception ex)
+            {
+                // A ribbon callback must never throw into Office.
+                OMNIX.Core.Logging.Logger.Error("ui", "Ribbon label lookup failed", ex);
+                return null;
+            }
+        }
+
+        public string GetLabel(Office.IRibbonControl control)
+        {
+            return Localized(OMNIX.Core.Ui.RibbonLabels.LabelKeyFor(
+                control != null ? control.Id : null));
+        }
+
+        public string GetScreentip(Office.IRibbonControl control)
+        {
+            return Localized(OMNIX.Core.Ui.RibbonLabels.ScreentipKeyFor(
+                control != null ? control.Id : null));
+        }
+
+        public string GetSupertip(Office.IRibbonControl control)
+        {
+            return Localized(OMNIX.Core.Ui.RibbonLabels.SupertipKeyFor(
+                control != null ? control.Id : null));
+        }
 
         public void OnOpenWorkspace(Office.IRibbonControl control)
         {

@@ -125,6 +125,12 @@ namespace OMNIX.Core.Agent.Database
     {
         public string Key = "";
         public string Type = "text";
+        // Structural traits only (whitelist tokens, comma-joined, sorted):
+        // required, total, formula, aggregate, provinces, choices:N,
+        // lookup:<entityKey>, autofrom:<entityKey>. Never labels, choice
+        // values or formula text. Empty for recipes recorded before traits
+        // existed, which keeps their hash/checksum byte-identical.
+        public string Traits = "";
     }
 
     public sealed class RecipeEntityShape
@@ -163,7 +169,11 @@ namespace OMNIX.Core.Agent.Database
             {
                 var fields = new JArray();
                 foreach (var field in entity.Fields)
-                    fields.Add(new JObject { ["key"] = field.Key, ["type"] = field.Type });
+                {
+                    var f = new JObject { ["key"] = field.Key, ["type"] = field.Type };
+                    if (!string.IsNullOrEmpty(field.Traits)) f["traits"] = field.Traits;
+                    fields.Add(f);
+                }
                 entities.Add(new JObject { ["key"] = entity.Key, ["fields"] = fields });
             }
             return new JObject
@@ -219,7 +229,8 @@ namespace OMNIX.Core.Agent.Database
                             shape.Fields.Add(new RecipeFieldShape
                             {
                                 Key = RecipeMemory.SanitizeKey(Str(f, "key"), "field"),
-                                Type = RecipeMemory.SanitizeType(Str(f, "type"))
+                                Type = RecipeMemory.SanitizeType(Str(f, "type")),
+                                Traits = RecipeMemory.SanitizeTraits(Str(f, "traits"))
                             });
                         }
                     recipe.Entities.Add(shape);
@@ -321,7 +332,8 @@ namespace OMNIX.Core.Agent.Database
                     shape.Fields.Add(new RecipeFieldShape
                     {
                         Key = SanitizeKey(field.Key, "field"),
-                        Type = SanitizeType(field.Type)
+                        Type = SanitizeType(field.Type),
+                        Traits = TraitsOf(field)
                     });
                 }
                 recipe.Entities.Add(shape);
@@ -330,7 +342,7 @@ namespace OMNIX.Core.Agent.Database
             return recipe;
         }
 
-        /// <summary>Stable hash of shape only: entity keys, field keys+types, language.</summary>
+        /// <summary>Stable hash of shape only: entity keys, field keys+types+traits, language.</summary>
         public static string StructuralHash(DatabaseSpec spec)
         {
             if (spec == null) throw new ArgumentNullException("spec");
@@ -344,7 +356,11 @@ namespace OMNIX.Core.Agent.Database
             {
                 var fields = new JArray();
                 foreach (var field in entity.Fields)
-                    fields.Add(new JObject { ["key"] = field.Key, ["type"] = field.Type });
+                {
+                    var f = new JObject { ["key"] = field.Key, ["type"] = field.Type };
+                    if (!string.IsNullOrEmpty(field.Traits)) f["traits"] = field.Traits;
+                    fields.Add(f);
+                }
                 arr.Add(new JObject { ["key"] = entity.Key, ["fields"] = fields });
             }
             var shape = new JObject
@@ -437,6 +453,56 @@ namespace OMNIX.Core.Agent.Database
             return KnownTypes.Contains(type) ? type : "text";
         }
 
+        /// <summary>Whitelist structural traits of a spec field (no values).</summary>
+        internal static string TraitsOf(DbField field)
+        {
+            var traits = new List<string>();
+            if (field.Required) traits.Add("required");
+            if (field.Total) traits.Add("total");
+            if (!string.IsNullOrWhiteSpace(field.Formula)) traits.Add("formula");
+            if (field.IsAggregate) traits.Add("aggregate");
+            if (field.ChoicesAreProvinces) traits.Add("provinces");
+            if (field.Choices != null && field.Choices.Count > 0)
+                traits.Add("choices:" + Math.Min(99, field.Choices.Count)
+                    .ToString(CultureInfo.InvariantCulture));
+            if (!string.IsNullOrWhiteSpace(field.LookupEntity))
+                traits.Add("lookup:" + SanitizeKey(field.LookupEntity, "entity"));
+            if (!string.IsNullOrWhiteSpace(field.AutoFromEntity))
+                traits.Add("autofrom:" + SanitizeKey(field.AutoFromEntity, "entity"));
+            traits.Sort(StringComparer.Ordinal);
+            return string.Join(",", traits.ToArray());
+        }
+
+        /// <summary>Only whitelist trait tokens survive a stored/fetched recipe.</summary>
+        internal static string SanitizeTraits(string value)
+        {
+            var kept = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (string raw in (value ?? "").Split(','))
+            {
+                string token = raw.Trim().ToLowerInvariant();
+                if (token == "required" || token == "total" || token == "formula" ||
+                    token == "aggregate" || token == "provinces")
+                    kept.Add(token);
+                else if (token.StartsWith("choices:", StringComparison.Ordinal))
+                {
+                    int n;
+                    if (int.TryParse(token.Substring(8), NumberStyles.None,
+                            CultureInfo.InvariantCulture, out n) && n >= 1 && n <= 99)
+                        kept.Add("choices:" + n.ToString(CultureInfo.InvariantCulture));
+                }
+                else if (token.StartsWith("lookup:", StringComparison.Ordinal) ||
+                         token.StartsWith("autofrom:", StringComparison.Ordinal))
+                {
+                    int colon = token.IndexOf(':');
+                    string target = SanitizeKey(token.Substring(colon + 1), "");
+                    if (target.Length > 0)
+                        kept.Add(token.Substring(0, colon + 1) + target);
+                }
+                if (kept.Count >= 8) break;
+            }
+            return string.Join(",", kept.ToArray());
+        }
+
         internal static string SanitizeVersion(string value)
         {
             var sb = new StringBuilder();
@@ -483,6 +549,11 @@ namespace OMNIX.Core.Agent.Database
         public const long MaxRecipeFileBytes = 4L * 1024L * 1024L;
 
         private readonly List<BuildRecipe> _recipes = new List<BuildRecipe>();
+        // File stamp at last Load/Save: Record reloads only when another
+        // Office process changed the file, so concurrent Excel processes
+        // merge instead of overwriting each other's recipes.
+        private string _stamp;
+        private bool _loadFailed;
 
         public string Path { get; private set; }
         public string LastError { get; private set; }
@@ -516,9 +587,10 @@ namespace OMNIX.Core.Agent.Database
         {
             _recipes.Clear();
             LastError = null;
+            _loadFailed = false;
             try
             {
-                if (!File.Exists(Path)) return true;
+                if (!File.Exists(Path)) { _stamp = Stamp(); return true; }
                 if (new FileInfo(Path).Length > MaxRecipeFileBytes)
                     throw new InvalidDataException(
                         "recipes file exceeds the " + (MaxRecipeFileBytes / (1024 * 1024)) + " MB safety limit");
@@ -541,30 +613,107 @@ namespace OMNIX.Core.Agent.Database
                         if (recipe == null) continue;
                         var existing = _recipes.FirstOrDefault(r => r.Hash == recipe.Hash);
                         if (existing == null) { _recipes.Add(recipe); continue; }
-                        existing.SuccessCount = Math.Min(1000000,
-                            existing.SuccessCount + recipe.SuccessCount);
-                        existing.FailureCount = Math.Min(1000000,
-                            existing.FailureCount + recipe.FailureCount);
+                        // Duplicates in one file are copies of one cumulative
+                        // record, not separate evidence: max, never sum.
+                        existing.SuccessCount = Math.Max(
+                            existing.SuccessCount, recipe.SuccessCount);
+                        existing.FailureCount = Math.Max(
+                            existing.FailureCount, recipe.FailureCount);
                         existing.Verified = existing.Verified || recipe.Verified;
+                        if (recipe.FirstSeenUtc.Length > 0 &&
+                            (existing.FirstSeenUtc.Length == 0 ||
+                             string.CompareOrdinal(recipe.FirstSeenUtc, existing.FirstSeenUtc) < 0))
+                            existing.FirstSeenUtc = recipe.FirstSeenUtc;
                         if (string.CompareOrdinal(recipe.LastSeenUtc, existing.LastSeenUtc) > 0)
                             existing.LastSeenUtc = recipe.LastSeenUtc;
                     }
                 Trim(null);
+                _stamp = Stamp();
                 return true;
             }
             catch (Exception ex)
             {
                 _recipes.Clear();
+                _loadFailed = true;
+                _stamp = Stamp();
                 LastError = "recipe memory unreadable, starting empty: " + ex.Message;
                 return false;
             }
         }
 
+        private string Stamp()
+        {
+            try
+            {
+                var info = new FileInfo(Path);
+                return info.Exists
+                    ? info.Length + "|" + info.LastWriteTimeUtc.Ticks
+                    : "missing";
+            }
+            catch { return "unknown"; }
+        }
+
+        // Cross-process write lock (Word/Excel/PowerPoint are separate
+        // processes sharing this file). Bounded wait; null = proceed
+        // without persisting rather than overwrite another process.
+        private FileStream AcquireLock()
+        {
+            try
+            {
+                string dir = System.IO.Path.GetDirectoryName(
+                    System.IO.Path.GetFullPath(Path));
+                Directory.CreateDirectory(dir);
+                for (int attempt = 0; attempt < 40; attempt++)
+                {
+                    try
+                    {
+                        return new FileStream(Path + ".lock", FileMode.OpenOrCreate,
+                            FileAccess.ReadWrite, FileShare.None);
+                    }
+                    catch (IOException)
+                    {
+                        System.Threading.Thread.Sleep(50);
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private void ReloadIfChanged()
+        {
+            if (_stamp != null && Stamp() != _stamp) Load();
+        }
+
         public bool Save()
+        {
+            using (var held = AcquireLock())
+            {
+                if (held == null)
+                {
+                    LastError = "recipe memory busy in another Office process; not saved";
+                    return false;
+                }
+                return SaveLocked();
+            }
+        }
+
+        private bool SaveLocked()
         {
             LastError = null;
             try
             {
+                // A corrupt file is evidence, not trash: keep one quarantined
+                // copy before the first overwrite replaces it.
+                if (_loadFailed && File.Exists(Path))
+                {
+                    try
+                    {
+                        string bak = Path + ".corrupt.bak";
+                        if (!File.Exists(bak)) File.Copy(Path, bak);
+                    }
+                    catch { }
+                }
                 string dir = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(Path));
                 Directory.CreateDirectory(dir);
                 var root = new JObject
@@ -587,6 +736,8 @@ namespace OMNIX.Core.Agent.Database
                 {
                     try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
                 }
+                _loadFailed = false;
+                _stamp = Stamp();
                 return true;
             }
             catch (Exception ex)
@@ -605,6 +756,9 @@ namespace OMNIX.Core.Agent.Database
         {
             var fresh = RecipeMemory.FromSpec(spec, templateName, verified, corrections,
                 stageCount, appVersion, utcStamp);
+            using (var held = AcquireLock())
+            {
+            if (held != null) ReloadIfChanged();
             var existing = _recipes.FirstOrDefault(r => r.Hash == fresh.Hash);
             BuildRecipe result;
             if (existing == null)
@@ -622,12 +776,88 @@ namespace OMNIX.Core.Agent.Database
                 if (existing.Template.Length == 0) existing.Template = fresh.Template;
                 if (existing.Kind == "custom" && fresh.Kind != "custom") existing.Kind = fresh.Kind;
                 if (fresh.AppVersion.Length > 0) existing.AppVersion = fresh.AppVersion;
-                existing.LastSeenUtc = fresh.LastSeenUtc;
+                if (existing.FirstSeenUtc.Length == 0 ||
+                    string.CompareOrdinal(fresh.FirstSeenUtc, existing.FirstSeenUtc) < 0)
+                    existing.FirstSeenUtc = fresh.FirstSeenUtc;
+                if (string.CompareOrdinal(fresh.LastSeenUtc, existing.LastSeenUtc) > 0)
+                    existing.LastSeenUtc = fresh.LastSeenUtc;
                 result = existing;
             }
             Trim(result);
-            Save();
+            if (held != null) SaveLocked();
+            else LastError = "recipe memory busy in another Office process; not saved";
             return result;
+            }
+        }
+
+        /// <summary>User control: forget one recipe by hash. True when removed+persisted.</summary>
+        public bool Delete(string hash)
+        {
+            using (var held = AcquireLock())
+            {
+                if (held == null) return false;
+                ReloadIfChanged();
+                var victim = _recipes.FirstOrDefault(r => r.Hash == hash);
+                if (victim == null) return false;
+                _recipes.Remove(victim);
+                return SaveLocked();
+            }
+        }
+
+        /// <summary>User control: forget every local recipe (pack knowledge stays).</summary>
+        public bool Clear()
+        {
+            using (var held = AcquireLock())
+            {
+                if (held == null) return false;
+                _recipes.Clear();
+                bool saved = SaveLocked();
+                try
+                {
+                    string bak = Path + ".corrupt.bak";
+                    if (File.Exists(bak)) File.Delete(bak);
+                }
+                catch { }
+                return saved;
+            }
+        }
+
+        /// <summary>
+        /// Merge imported recipes (own export from another PC): re-sanitized
+        /// clones, counts take max so re-importing the same export is
+        /// idempotent. Returns how many hashes were new or changed.
+        /// </summary>
+        public int Import(IEnumerable<BuildRecipe> incoming)
+        {
+            using (var held = AcquireLock())
+            {
+                if (held == null || incoming == null) return 0;
+                ReloadIfChanged();
+                int changed = 0;
+                foreach (var raw in incoming.Take(MaxRecipes))
+                {
+                    if (raw == null) continue;
+                    var clean = raw.Clone();
+                    var existing = _recipes.FirstOrDefault(r => r.Hash == clean.Hash);
+                    if (existing == null)
+                    {
+                        _recipes.Add(clean);
+                        changed++;
+                        continue;
+                    }
+                    int before = existing.SuccessCount + existing.FailureCount;
+                    existing.SuccessCount = Math.Max(existing.SuccessCount, clean.SuccessCount);
+                    existing.FailureCount = Math.Max(existing.FailureCount, clean.FailureCount);
+                    existing.Verified = existing.Verified || clean.Verified;
+                    if (existing.Template.Length == 0) existing.Template = clean.Template;
+                    if (string.CompareOrdinal(clean.LastSeenUtc, existing.LastSeenUtc) > 0)
+                        existing.LastSeenUtc = clean.LastSeenUtc;
+                    if (existing.SuccessCount + existing.FailureCount != before) changed++;
+                }
+                Trim(null);
+                SaveLocked();
+                return changed;
+            }
         }
 
         public BuildRecipe FindByHash(string hash)
@@ -651,11 +881,16 @@ namespace OMNIX.Core.Agent.Database
         {
             while (_recipes.Count > MaxRecipes)
             {
-                // Evict the least proven, then oldest, recipe (never the one just recorded).
+                // Evict the least informative, then oldest (never the one
+                // just recorded). A repeated-failure warning is information
+                // too: |success-failure| keeps 0/2 over a single 1/0, where
+                // the old success-minus-failure order evicted warnings first.
                 var victim = _recipes
                     .Where(r => !ReferenceEquals(r, keep))
-                    .OrderBy(r => r.SuccessCount - r.FailureCount)
+                    .OrderBy(r => Math.Abs(r.SuccessCount - r.FailureCount) +
+                                  Math.Min(10, r.SuccessCount + r.FailureCount) * 0.1)
                     .ThenBy(r => r.LastSeenUtc, StringComparer.Ordinal)
+                    .ThenBy(r => r.Hash, StringComparer.Ordinal)
                     .FirstOrDefault();
                 if (victim == null) break;
                 _recipes.Remove(victim);

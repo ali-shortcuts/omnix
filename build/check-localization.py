@@ -6,11 +6,10 @@ embedded-resource wiring that localization depends on cannot regress.
 Allowlisted literals: brand/host names, language names in their own language,
 compatibility mode names, and the spec-mandated About page content.
 
-Known debt is reported as warnings (exit 0) so it stays visible without
-blocking: English AutomationProperties.Name literals (screen-reader names
-not yet localized), hard-coded ribbon labels in the host OmnixRibbon.xml
-files (S.Ribbon.* keys exist but are unused), fa/en ternary literals in UI
-code that bypass the dictionaries, and defined-but-unreferenced keys.
+Screen-reader names, ribbon labels, fa/en ternary literals and
+defined-but-unreferenced keys were once warning-only known debt; they
+are all localized/wired now and every category below is a hard error,
+so the debt cannot silently return.
 """
 import pathlib
 import re
@@ -92,10 +91,12 @@ for view in sorted((ROOT / "src").rglob("*.xaml")):
             value = value.strip()
             if value and re.search(r"[A-Za-z\u0600-\u06FF]{2,}", value) and value not in ALLOW:
                 errors.append(f"hard-coded inner text in {view.name}: {value!r}")
-    # Screen-reader names: known English literals, warn until localized.
-    for value in re.findall(r'AutomationProperties\.Name="([^"{]{2,})"', text):
-        if value not in ALLOW:
-            warnings.append(f"AutomationProperties.Name not localized in {view.name}: {value!r}")
+    # Screen-reader names/help text must be DynamicResource (brand
+    # names in ALLOW stay literal, identical in fa/en).
+    for attr in ("Name", "HelpText"):
+        for value in re.findall(rf'AutomationProperties\.{attr}="([^"{{]{{2,}})"', text):
+            if value not in ALLOW:
+                errors.append(f"AutomationProperties.{attr} not localized in {view.name}: {value!r}")
 
 # Code-behind: visible text must come from Strings.T / DynamicResource in the
 # selected language, never a hard-coded literal (fa/en ternaries and symbols
@@ -113,10 +114,10 @@ for source in sorted((ROOT / "src/OMNIX.Core/Ui").rglob("*.cs")):
         for value in pattern.findall(text):
             errors.append(f"hard-coded visible string in {source.name}: {value!r}")
     for value in re.findall(r'SetName\([^,]+,\s*"([^"]+)"\)', text):
-        warnings.append(f"AutomationProperties.SetName not localized in {source.name}: {value!r}")
+        errors.append(f"AutomationProperties.SetName not localized in {source.name}: {value!r}")
     ternaries = len(re.findall(r'\?\s*"[^"]*[\u0600-\u06FF][^"]*"\s*:\s*"', text))
     if ternaries:
-        warnings.append(
+        errors.append(
             f"{source.name}: {ternaries} fa/en ternary literal(s) bypass the dictionaries")
 
 # Every key referenced from code/XAML must exist in both dictionaries
@@ -133,7 +134,7 @@ for view in sorted((ROOT / "src").rglob("*.xaml")):
 for key in sorted(referenced - set(en)):
     errors.append(f"referenced key missing from dictionaries: {key}")
 for key in sorted(set(en) - referenced):
-    warnings.append(f"defined but never referenced: {key}")
+    errors.append(f"defined but never referenced: {key}")
 
 # --- Embedded-resource wiring traps -------------------------------------
 # Strings-*.xml must stay EmbeddedResource (parsed as raw XML by
@@ -190,12 +191,22 @@ for host in ("Excel", "Word", "PowerPoint"):
     if len(matches) != 1 or matches[0].get("LogicalName") != f"OMNIX.{host}.OmnixRibbon.xml":
         errors.append(f"OMNIX.{host}.csproj: OmnixRibbon.xml needs "
                       f"<LogicalName>OMNIX.{host}.OmnixRibbon.xml</LogicalName>, got {matches}")
-    # Known debt: ribbon labels/screentips are hard-coded English while
-    # S.Ribbon.* keys exist unused (needs getLabel callbacks + invalidate).
+    # Ribbon text must come from getLabel/getScreentip/getSupertip
+    # callbacks over the fa/en dictionaries, invalidated on a language
+    # switch — never a hard-coded label/screentip/supertip literal.
     ribbon = (ROOT / f"src/OMNIX.{host}/OmnixRibbon.xml").read_text(encoding="utf-8")
-    for label in re.findall(r'label="([^"]+)"', ribbon):
-        if label != "OMNIX":
-            warnings.append(f"OMNIX.{host} ribbon label not localized: {label!r}")
+    for attr, value in re.findall(r'(label|screentip|supertip)="([^"]+)"', ribbon):
+        errors.append(f"OMNIX.{host} ribbon {attr} not localized: {value!r}")
+    for callback in ("GetLabel", "GetScreentip", "GetSupertip"):
+        if f'get{callback[3:]}="{callback}"' not in ribbon:
+            errors.append(f"OMNIX.{host} ribbon XML missing {callback} callback")
+    ribbon_cs = (ROOT / f"src/OMNIX.{host}/OmnixRibbon.cs").read_text(encoding="utf-8")
+    for needle in ("public string GetLabel(", "public string GetScreentip(",
+                   "public string GetSupertip(", "RibbonLabels.",
+                   "Strings.LanguageChanged +=", "_ribbonUi.Invalidate()"):
+        if needle not in ribbon_cs:
+            errors.append(f"OMNIX.{host} OmnixRibbon.cs missing {needle!r} "
+                          "(localized ribbon + immediate language switch)")
 
 # Every pack://…;component/<path> URI must target a Page item in Core
 # (BAML); a Resource/EmbeddedResource entry would not resolve the same way.
@@ -207,7 +218,7 @@ for source in sorted((ROOT / "src").rglob("*.xaml")) + sorted((ROOT / "src").rgl
             errors.append(f"{source.name}: pack URI {uri} is not a Page item in OMNIX.Core.csproj")
 
 if warnings:
-    print(f"Localization warnings ({len(warnings)}, known debt, not blocking):")
+    print(f"Localization warnings ({len(warnings)}):")
     for w in warnings:
         print(" ~", w)
 if errors:

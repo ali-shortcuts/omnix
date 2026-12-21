@@ -30,6 +30,39 @@
                     </Trigger>
                 </Style.Triggers>
             </Style>
+            <Style x:Key="AboutButton" TargetType="Button">
+                <Setter Property="Background" Value="{DynamicResource B.Background}" />
+                <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Padding" Value="10,6" />
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="bd" Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="bd" Property="Opacity" Value="0.85" />
+                                </Trigger>
+                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                    <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource B.Foreground}" />
+                                    <Setter TargetName="bd" Property="BorderThickness" Value="2" />
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter TargetName="bd" Property="Opacity" Value="0.45" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
             <Style x:Key="LinkName" TargetType="TextBlock">
                 <Setter Property="FontSize" Value="12" />
                 <Setter Property="FontWeight" Value="SemiBold" />
@@ -72,15 +105,9 @@
                     <TextBlock x:Name="BugFilePathText" FontSize="11" TextWrapping="Wrap"
                                FlowDirection="LeftToRight" TextAlignment="Left"
                                Foreground="{DynamicResource B.Foreground}" Margin="0,0,0,6" />
-                    <Button x:Name="DiagnosticsButton" Content="{DynamicResource S.BugMonitor.Export}" Click="ExportDiagnostics"
-                            Padding="10,6" Margin="0,0,0,6"
-                            Foreground="{DynamicResource B.Foreground}" Background="{DynamicResource B.Background}" />
-                    <Button Content="{DynamicResource S.BugMonitor.CopyPath}" Click="CopyBugFilePath"
-                            Padding="10,6" Margin="0,0,0,6"
-                            Foreground="{DynamicResource B.Foreground}" Background="{DynamicResource B.Background}" />
-                    <Button Content="{DynamicResource S.BugMonitor.OpenFolder}" Click="OpenBugFileFolder"
-                            Padding="10,6"
-                            Foreground="{DynamicResource B.Foreground}" Background="{DynamicResource B.Background}" />
+                    <Button x:Name="DiagnosticsButton" Content="{DynamicResource S.BugMonitor.Export}" Click="ExportDiagnostics" Style="{StaticResource AboutButton}" Margin="0,0,0,6" />
+                    <Button Content="{DynamicResource S.BugMonitor.CopyPath}" Click="CopyBugFilePath" Style="{StaticResource AboutButton}" Margin="0,0,0,6" />
+                    <Button Content="{DynamicResource S.BugMonitor.OpenFolder}" Click="OpenBugFileFolder" Style="{StaticResource AboutButton}" />
                     <TextBlock x:Name="DiagnosticsStatus" TextWrapping="Wrap" Margin="0,6,0,0"
                                Foreground="{DynamicResource B.ForegroundDim}" />
                 </StackPanel>
@@ -95,23 +122,26 @@
                     <TextBlock x:Name="LearningStatus" FontSize="12" TextWrapping="Wrap"
                                Foreground="{DynamicResource B.Foreground}" Margin="0,6,0,6" />
                     <Button x:Name="LearningUpdateButton" Content="{DynamicResource S.Learning.Update}"
-                            Click="UpdateKnowledge" Padding="10,6" Margin="0,0,0,6"
-                            Foreground="{DynamicResource B.Foreground}" Background="{DynamicResource B.Background}" />
+                            Click="UpdateKnowledge" Style="{StaticResource AboutButton}" Margin="0,0,0,6" />
                     <Button x:Name="LearningShareButton" Content="{DynamicResource S.Learning.Share}"
-                            Click="ShareRecipe" Padding="10,6" Margin="0,0,0,6"
-                            Foreground="{DynamicResource B.Foreground}" Background="{DynamicResource B.Background}" />
+                            Click="ShareRecipe" Style="{StaticResource AboutButton}" Margin="0,0,0,6" />
                     <Button x:Name="LearningExportButton" Content="{DynamicResource S.Learning.Export}"
-                            Click="ExportRecipes" Padding="10,6"
-                            Foreground="{DynamicResource B.Foreground}" Background="{DynamicResource B.Background}" />
+                            Click="ExportRecipes" Style="{StaticResource AboutButton}" Margin="0,0,0,6" />
+                    <Button x:Name="LearningImportButton" Content="{DynamicResource S.Learning.Import}"
+                            Click="ImportRecipes" Style="{StaticResource AboutButton}" Margin="0,0,0,6" />
+                    <Button x:Name="LearningPauseButton" Content="{DynamicResource S.Learning.Pause}"
+                            Click="ToggleLearningPause" Style="{StaticResource AboutButton}" Margin="0,0,0,6" />
+                    <Button x:Name="LearningDeleteButton" Content="{DynamicResource S.Learning.DeleteMemory}"
+                            Click="DeleteLearningMemory" Style="{StaticResource AboutButton}" />
                 </StackPanel>
             </Border>
 
-            <TextBlock Text="Powered by Mr Ali" FontSize="15" FontWeight="SemiBold"
+            <TextBlock Text="{DynamicResource S.About.Title}" FontSize="15" FontWeight="SemiBold"
                        Foreground="{DynamicResource B.Foreground}" Margin="0,0,0,6" />
 
             <TextBlock FontSize="11.5" TextWrapping="Wrap" LineHeight="17"
                        Foreground="{DynamicResource B.ForegroundDim}"
-                       Text="Created and developed by Mr Ali, an independent developer building practical digital tools, automation solutions, and useful projects. Follow the channels above for updates, new projects, and useful content." />
+                       Text="{DynamicResource S.About.Text}" />
 
             <TextBlock Text="Email" Style="{StaticResource LinkName}" Margin="0,14,0,4" />
             <Border Style="{StaticResource LinkCard}" Tag="Email" KeyDown="LinkCard_KeyDown" AutomationProperties.Name="Email" MouseLeftButtonUp="Open_Email">
@@ -136,7 +166,7 @@
                 </StackPanel>
             </Border>
 
-            <Border Style="{StaticResource LinkCard}" Tag="TelegramChannel" KeyDown="LinkCard_KeyDown" AutomationProperties.Name="TelegramChannel" MouseLeftButtonUp="Open_TelegramChannel">
+            <Border Style="{StaticResource LinkCard}" Tag="TelegramChannel" KeyDown="LinkCard_KeyDown" AutomationProperties.Name="Telegram Channel" MouseLeftButtonUp="Open_TelegramChannel">
                 <StackPanel Orientation="Horizontal">
                     <Path Width="18" Height="18" Fill="{DynamicResource B.Accent}"
                           Data="{StaticResource IconGeometry.TelegramChannel}" Stretch="Uniform" Margin="0,0,10,0" />

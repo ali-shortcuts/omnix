@@ -116,6 +116,31 @@ $cert = Join-Path $root 'build\cert\OMNIX.cer'
 if (Test-Path -LiteralPath $cert -PathType Leaf) {
     Copy-Item -LiteralPath $cert -Destination $payload -Force
     Write-Host 'OMNIX.cer staged (public certificate only).'
+    # Stage the exact-thumbprint marker the uninstaller needs to remove a
+    # DEVELOPMENT certificate from the current-user stores. Without this
+    # the uninstaller's cert cleanup is dead code. classify-dev-cert.ps1
+    # writes the marker only for a self-signed development certificate
+    # (exit 0); a CA/production publisher certificate exits 2 and gets no
+    # marker, so uninstall never touches its trust. It runs in a child
+    # process because the classifier exits with its classification code.
+    $classifyScript = Join-Path $root 'build\classify-dev-cert.ps1'
+    $thumbprintMarker = Join-Path $payload 'dev-cert-thumbprint.txt'
+    $powerShellExe = (Get-Process -Id $PID).Path
+    & $powerShellExe -NoProfile -NonInteractive -File $classifyScript `
+        -CertPath (Join-Path $payload 'OMNIX.cer') -OutputPath $thumbprintMarker
+    $classifyExit = $LASTEXITCODE
+    if ($classifyExit -eq 0) {
+        $thumbprint = (Get-Content -LiteralPath $thumbprintMarker -Raw).Trim()
+        if ($thumbprint -notmatch '^[0-9A-Fa-f]{40}$|^[0-9A-Fa-f]{64}$') {
+            throw 'CERT_MARKER_GUARD: dev-cert-thumbprint.txt does not contain a valid hex thumbprint.'
+        }
+        Write-Host 'dev-cert-thumbprint.txt staged (self-signed development certificate; uninstall removes it from current-user stores).'
+    } elseif ($classifyExit -eq 2) {
+        if (Test-Path -LiteralPath $thumbprintMarker) { Remove-Item -LiteralPath $thumbprintMarker -Force }
+        Write-Host 'Publisher certificate is not self-signed; no dev-cert marker staged (uninstall will not touch certificate stores).'
+    } else {
+        throw "CERT_MARKER_GUARD: classify-dev-cert.ps1 failed with exit $classifyExit; refusing to package an unclassified publisher certificate."
+    }
 } else {
     Write-Warning 'No OMNIX.cer found — the installer will run without the development certificate trust helper.'
 }
@@ -182,7 +207,9 @@ $readmeFirst = Join-Path $payload 'README-first.txt'
 OMNIX — what to do next
 =======================
 1) Close and reopen Excel / Word / PowerPoint.
-2) Look for the OMNIX ribbon entry supported by your Office host/version.
+2) If Office asks whether to trust/install OMNIX the first time, choose
+   Install. The OMNIX ribbon tab (right after Home) then loads and is
+   selected automatically.
 3) Click "Open Workspace" - the panel opens docked to the right of your document.
 4) Open Settings inside the panel, choose a provider, paste your API key
    (it is stored encrypted with Windows DPAPI) and press "Test connection".

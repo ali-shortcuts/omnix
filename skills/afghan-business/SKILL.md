@@ -2,7 +2,7 @@
 name: afghan-business
 id: afghan-business
 description: Afghan business rules and Dari terms for تانگ تیل, طلا فروشی, خوراکه فروشی, دواخانه, موبایل فروشی, رستورانت and shops. Use for any Afghan shop, sales, قرض, stock, gold or AFN work.
-version: 2.4.0
+version: 2.4
 host: any
 title_en: Afghan business
 title_fa: کسب‌وکار افغانستانی

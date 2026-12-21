@@ -92,6 +92,7 @@ namespace OMNIX.Core.Ui
             _controller = controller;
             InitSpeedBox();
             InitModeBox();
+            RefreshSkillPicker();
             RefreshQuickActions();
         }
 
@@ -105,8 +106,11 @@ namespace OMNIX.Core.Ui
         /// which Office selection events already drive). Rebuilds only on change.</summary>
         public void RefreshQuickActions(string hostName, bool hasSelection)
         {
+            bool hostChanged = !string.Equals(_quickHost, hostName,
+                StringComparison.OrdinalIgnoreCase);
             _quickHost = hostName;
             _quickHasSelection = hasSelection;
+            if (hostChanged) RefreshSkillPicker();
             RebuildQuickActions(false);
         }
 
@@ -122,7 +126,9 @@ namespace OMNIX.Core.Ui
         /// pane FlowDirection are swapped by WorkspaceController.ApplyLanguage.</summary>
         public void RefreshLanguage()
         {
+            RefreshSkillPicker();
             foreach (var bubble in _bubbles) bubble.RefreshLanguage();
+            ApplyExecutionDetails(ExecutionDetails.Visibility == Visibility.Visible);
             UpdateEarlierButton();
             UpdateJumpButton();
         }
@@ -161,8 +167,6 @@ namespace OMNIX.Core.Ui
             QuickChipsBorder.Visibility = chips.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        // S.Chat.JumpToBottom / S.Chat.ShowEarlier live in Localization/; the
-        // short fa/en fallback stays as a safety net in the selected language.
         private static string UiLanguage
         {
             get
@@ -172,16 +176,17 @@ namespace OMNIX.Core.Ui
             }
         }
 
-        private static string Local(string key, string fa, string en)
-        {
-            string lang = UiLanguage;
-            string value = Localization.Strings.T(key, lang);
-            if (!string.IsNullOrEmpty(value) && value != key) return value;
-            return Localization.Strings.IsPersian(lang) ? fa : en;
-        }
-
         // In-pane execution speed: writes the same setting the Settings page edits,
         // so staged builds can be slowed down or sped up while they run.
+        /// <summary>Mode/speed changed in another pane or Office host:
+        /// re-read the persisted values into the combo boxes (guarded, so
+        /// this cannot trigger a save).</summary>
+        public void RefreshModeSpeedBoxes()
+        {
+            InitSpeedBox();
+            InitModeBox();
+        }
+
         private bool _speedInit;
         private void InitSpeedBox()
         {
@@ -242,6 +247,74 @@ namespace OMNIX.Core.Ui
                 OMNIX.Core.Settings.SettingsManager.Instance.Save();
             }
             catch { }
+        }
+
+        // ------------------------------------------------------- skill picker + handoff
+
+        private bool _skillInit;
+
+        /// <summary>Rebuild picker options for the current host/language,
+        /// preserving the controller's pin when it is still valid here
+        /// (an other-host pin falls back to Auto in the UI and controller).</summary>
+        public void RefreshSkillPicker()
+        {
+            try
+            {
+                bool persian = Localization.Strings.IsPersian(UiLanguage);
+                var host = Agent.SkillPackParser.ParseHost(_quickHost);
+                var options = Agent.SkillPicker.Options(
+                    Agent.Skills.Packs, host, persian,
+                    Localization.Strings.T("S.Skill.Auto", UiLanguage));
+                string pinned = _controller != null ? _controller.PinnedSkillId : null;
+                _skillInit = true;
+                SkillBox.Items.Clear();
+                int selected = 0;
+                for (int i = 0; i < options.Count; i++)
+                {
+                    SkillBox.Items.Add(new ComboBoxItem
+                    {
+                        Content = options[i].Label,
+                        Tag = options[i].Id
+                    });
+                    if (pinned != null && string.Equals(options[i].Id, pinned,
+                            StringComparison.OrdinalIgnoreCase))
+                        selected = i;
+                }
+                SkillBox.SelectedIndex = selected;
+                _skillInit = false;
+                if (_controller != null && selected == 0 && pinned != null)
+                    _controller.PinnedSkillId = null; // pin not valid in this host
+                SkillBox.IsEnabled = !_busy;
+                ShareContextButton.IsEnabled = !_busy;
+                ReceiveContextButton.IsEnabled = !_busy;
+            }
+            catch { _skillInit = false; }
+        }
+
+        private void OnSkillChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_skillInit || _controller == null) return;
+            try
+            {
+                var item = SkillBox.SelectedItem as ComboBoxItem;
+                _controller.PinnedSkillId = item != null
+                    ? Convert.ToString(item.Tag) : null;
+                if (string.IsNullOrWhiteSpace(_controller.PinnedSkillId))
+                    _controller.PinnedSkillId = null;
+            }
+            catch { }
+        }
+
+        private void OnShareContext(object sender, RoutedEventArgs e)
+        {
+            if (_controller == null || _busy) return;
+            _controller.ShareCrossAppContext();
+        }
+
+        private void OnReceiveContext(object sender, RoutedEventArgs e)
+        {
+            if (_controller == null || _busy) return;
+            _controller.ReceiveCrossAppContext();
         }
 
         private void RefreshConversationTheme()
@@ -469,7 +542,7 @@ namespace OMNIX.Core.Ui
         {
             ShowEarlierBorder.Visibility = _windowStart > 0 ? Visibility.Visible : Visibility.Collapsed;
             ShowEarlierButton.Content =
-                "↑ " + Local("S.Chat.ShowEarlier", "پیام‌های قبلی", "Earlier messages")
+                "↑ " + Localization.Strings.T("S.Chat.ShowEarlier", UiLanguage)
                 + " (" + _windowStart + ")";
         }
 
@@ -606,7 +679,7 @@ namespace OMNIX.Core.Ui
             JumpToBottomButton.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             if (show)
             {
-                JumpToBottomButton.Content = "↓ " + Local("S.Chat.JumpToBottom", "پایین", "Bottom")
+                JumpToBottomButton.Content = "↓ " + Localization.Strings.T("S.Chat.JumpToBottom", UiLanguage)
                     + (_unseenCount > 0 ? " · " + _unseenCount : "");
             }
         }
@@ -700,7 +773,10 @@ namespace OMNIX.Core.Ui
         private void ApplyExecutionDetails(bool expanded)
         {
             ExecutionDetails.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-            ExecutionToggle.Content = expanded ? "▾" : "▸";
+            // Collapsed chevron points toward the reading direction:
+            // right in English, left in Persian RTL.
+            ExecutionToggle.Content = expanded ? "▾"
+                : Localization.Strings.IsPersian(UiLanguage) ? "◂" : "▸";
         }
 
         private void OnExecutionToggle(object sender, RoutedEventArgs e)
@@ -721,7 +797,7 @@ namespace OMNIX.Core.Ui
                 _lastOperationPhase = "preparing";
                 _operationHistory.Clear();
                 ExecutionHistory.Clear();
-                ExecutionText.Text = UiLanguage == "fa" ? "در حال آماده‌سازی" : "Preparing";
+                ExecutionText.Text = Localization.Strings.T("S.Execution.Preparing", UiLanguage);
                 ExecutionText.ToolTip = ExecutionText.Text;
                 ExecutionText.SetResourceReference(TextBlock.ForegroundProperty, "B.Foreground");
                 ExecutionBorder.Visibility = Visibility.Visible;
@@ -730,10 +806,13 @@ namespace OMNIX.Core.Ui
             }
             else if (_operationHistory.Count == 0 || _lastOperationPhase == "preparing" || _lastOperationPhase == "waiting" || _lastOperationPhase == "processing")
             {
-                ExecutionText.Text = UiLanguage == "fa" ? "درخواست پایان یافت" : "Request ended";
+                ExecutionText.Text = Localization.Strings.T("S.Execution.RequestEnded", UiLanguage);
                 ExecutionText.ToolTip = ExecutionText.Text;
             }
             if (!busy) ExecutionBorder.Visibility = Visibility.Collapsed;
+            SkillBox.IsEnabled = !busy;
+            ShareContextButton.IsEnabled = !busy;
+            ReceiveContextButton.IsEnabled = !busy;
             SendButton.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
             StopButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
             if (busy)
@@ -762,28 +841,28 @@ namespace OMNIX.Core.Ui
             }
             if (!_busy) return;
             _lastOperationPhase = phase;
-            bool fa = UiLanguage == "fa";
-            string label;
+            string labelKey;
             switch (phase)
             {
-                case "preparing": label = fa ? "آماده‌سازی" : "Preparing"; break;
-                case "waiting": label = fa ? "انتظار مدل" : "Waiting for model"; break;
-                case "processing": label = fa ? "پردازش" : "Processing"; break;
-                case "inspect": label = fa ? "بررسی" : "Inspecting"; break;
-                case "preview": label = fa ? "پیش‌نمایش" : "Preview"; break;
-                case "apply": label = fa ? "اجرا" : "Applying"; break;
-                case "verify": label = fa ? "بررسی نتیجه" : "Verifying"; break;
-                case "visual": label = Localization.Strings.T("S.Visual.Checking", UiLanguage); break;
-                case "verified": label = fa ? "طرح تأیید شد" : "Plan verified"; break;
-                case "incomplete": label = fa ? "طرح هنوز کامل نیست" : "Plan incomplete"; break;
-                case "complete": label = fa ? "ابزار اجرا شد" : "Tool completed"; break;
-                case "cancelled": label = fa ? "متوقف شد" : "Stopped"; break;
-                default: label = fa ? "خطای ابزار" : "Tool failed"; break;
+                case "preparing": labelKey = "S.Execution.Phase.Preparing"; break;
+                case "waiting": labelKey = "S.Execution.Phase.Waiting"; break;
+                case "processing": labelKey = "S.Execution.Phase.Processing"; break;
+                case "inspect": labelKey = "S.Execution.Phase.Inspecting"; break;
+                case "preview": labelKey = "S.Execution.Phase.Preview"; break;
+                case "apply": labelKey = "S.Execution.Phase.Applying"; break;
+                case "verify": labelKey = "S.Execution.Phase.Verifying"; break;
+                case "visual": labelKey = "S.Visual.Checking"; break;
+                case "verified": labelKey = "S.Execution.Phase.Verified"; break;
+                case "incomplete": labelKey = "S.Execution.Phase.Incomplete"; break;
+                case "complete": labelKey = "S.Execution.Phase.Complete"; break;
+                case "cancelled": labelKey = "S.Execution.Phase.Cancelled"; break;
+                default: labelKey = "S.Execution.Phase.Failed"; break;
             }
+            string label = Localization.Strings.T(labelKey, UiLanguage);
             string line = label + " · " + operation;
             ExecutionText.Text = line;
             ExecutionText.ToolTip = line; // full text when the one-line status ellipsizes
-            string lesson = TeachingLesson(phase, fa);
+            string lesson = TeachingLesson(phase, UiLanguage);
             bool teaching = OMNIX.Core.Settings.SettingsManager.Instance.Settings.ExecutionTeachingMode && !string.IsNullOrEmpty(lesson);
             ExecutionLesson.Text = teaching ? lesson : "";
             ExecutionLesson.Visibility = teaching ? Visibility.Visible : Visibility.Collapsed;
@@ -796,19 +875,21 @@ namespace OMNIX.Core.Ui
             ExecutionBorder.Visibility = Visibility.Visible;
         }
 
-        internal static string TeachingLesson(string phase,bool fa)
+        internal static string TeachingLesson(string phase, string language)
         {
-            switch(phase)
+            string key;
+            switch (phase)
             {
-                case "inspect": return fa ? "مقصد واقعی پیش از تغییر بررسی می‌شود." : "Inspect the actual target before changing it.";
-                case "preview": return fa ? "محدوده و تغییر پیشنهادی آماده می‌شود." : "Prepare the target range and proposed change.";
-                case "apply": return fa ? "ابزار واقعی Office تغییر را اجرا می‌کند." : "The actual Office tool applies the change.";
-                case "verify": return fa ? "محتوا و فرمول‌ها با معیارهای طرح مقایسه می‌شوند." : "Compare actual content and formulas with the plan criteria.";
-                case "incomplete": return fa ? "معیارهای طرح هنوز کامل نیست؛ همان مقصد نیاز به اصلاح دارد." : "Some plan criteria still fail; inspect and repair the existing target.";
-                case "verified": return fa ? "همهٔ معیارهای ثبت‌شدهٔ طرح در این بررسی موفق شدند." : "All recorded plan criteria passed this check.";
-                case "complete": return fa ? "این ابزار پایان یافت؛ تکمیل کل درخواست جدا بررسی می‌شود." : "This tool ended; completion of the whole request is checked separately.";
+                case "inspect": key = "S.Execution.Lesson.Inspect"; break;
+                case "preview": key = "S.Execution.Lesson.Preview"; break;
+                case "apply": key = "S.Execution.Lesson.Apply"; break;
+                case "verify": key = "S.Execution.Lesson.Verify"; break;
+                case "incomplete": key = "S.Execution.Lesson.Incomplete"; break;
+                case "verified": key = "S.Execution.Lesson.Verified"; break;
+                case "complete": key = "S.Execution.Lesson.Complete"; break;
                 default: return "";
             }
+            return Localization.Strings.T(key, language);
         }
 
         public void SetContextText(string text)
@@ -914,7 +995,7 @@ namespace OMNIX.Core.Ui
 
         private void OnImportText(object sender, RoutedEventArgs e)
         {
-            var picker = new Microsoft.Win32.OpenFileDialog { Filter = "Text files (*.txt)|*.txt", Multiselect = false };
+            var picker = new Microsoft.Win32.OpenFileDialog { Filter = Localization.Strings.T("S.Chat.TextFiles", UiLanguage) + " (*.txt)|*.txt", Multiselect = false };
             if (picker.ShowDialog() != true) return;
             try
             {

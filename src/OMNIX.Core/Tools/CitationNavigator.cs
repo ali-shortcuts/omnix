@@ -1,48 +1,48 @@
 using System;
-using Newtonsoft.Json.Linq;
 using OMNIX.Core.Agent.Database;
 using OMNIX.Core.Context;
 
 namespace OMNIX.Core.Tools
 {
     /// <summary>
-    /// Clickable citation navigation: selecting a cited sheet/range in Excel.
-    /// Reuses the existing visible-execution reveal hook — the Excel adapter
-    /// already activates the sheet and selects the range for highlight_range
-    /// arguments ({sheet, address}) — so no new Office code path is introduced
-    /// and nothing is written. UI wiring: render ToolResult.Citations (or
-    /// WritePreview.Diff entries) as chips; on click call TryNavigate with the
-    /// current host adapter. Must be called on the Office UI thread, like all
-    /// adapter calls. Returns false when the host cannot reveal ranges
-    /// (Word/PowerPoint) or the citation is incomplete.
+    /// Clickable citation navigation for every host: Excel sheet/range,
+    /// Word paragraph, PowerPoint slide/shape. Read-only by construction —
+    /// the target is validated by ReadOnlyCitations.TryParseNavigation and
+    /// revealed through the adapter's existing inspect/read reveal path
+    /// (highlight_range / read_document_section), never a write tool, in
+    /// any Ask/Plan/Edit mode. Must be called on the Office UI thread, like
+    /// all adapter calls. Returns false for a stale, malformed, qualified
+    /// or other-host citation instead of guessing.
     /// </summary>
     public static class CitationNavigator
     {
         public static bool TryNavigate(IHostAdapter adapter, CellCitation citation)
         {
-            if (citation == null) return false;
-            return TryNavigate(adapter, citation.Sheet, citation.Address);
-        }
-
-        public static bool TryNavigate(IHostAdapter adapter, string sheet, string address)
-        {
-            if (adapter == null || adapter.Host != HostType.Excel) return false;
-            if (string.IsNullOrWhiteSpace(sheet) || string.IsNullOrWhiteSpace(address)) return false;
+            if (adapter == null || citation == null) return false;
+            var target = ReadOnlyCitations.TryParseNavigation(adapter.Host, citation);
+            if (target == null) return false;
             var visible = adapter as IVisibleOfficeExecutionHost;
             if (visible == null) return false;
             try
             {
-                var args = new JObject { ["sheet"] = sheet, ["address"] = address };
-                visible.RevealOperation(ToolNames.HighlightRange,
-                    ToolArguments.Parse(args.ToString(Newtonsoft.Json.Formatting.None)),
+                visible.RevealOperation(target.ToolName,
+                    ToolArguments.Parse(target.ArgumentsJson),
                     OfficeExecutionStage.Inspect);
                 return true;
             }
             catch
             {
-                // Navigation is UX only; a stale sheet name must never fail the chat.
+                // Navigation is UX only; a stale target must never fail the chat.
                 return false;
             }
+        }
+
+        public static bool TryNavigate(IHostAdapter adapter, string sheet, string address)
+        {
+            return TryNavigate(adapter, new CellCitation
+            {
+                Sheet = sheet, Address = address, Kind = CitationKind.GeneralTarget
+            });
         }
     }
 }

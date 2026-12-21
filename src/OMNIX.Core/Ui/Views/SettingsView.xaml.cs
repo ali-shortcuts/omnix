@@ -92,7 +92,20 @@ namespace OMNIX.Core.Ui
 
         public void OnShown()
         {
+            // Pick up another host's changes even if the watcher missed one.
+            try { SettingsManager.Instance.ReloadIfChanged(); } catch { }
             if (!_loading) LoadFromSettings();
+        }
+
+        /// <summary>Another Office host saved settings while this page is
+        /// visible: refresh controls from the newest state so this page
+        /// cannot clobber it on Save. A typed-but-unsaved API key is kept.</summary>
+        public void RefreshFromExternalChange()
+        {
+            if (_loading) return;
+            string typedKey = ApiKeyBox.Password;
+            LoadFromSettings();
+            if (!string.IsNullOrEmpty(typedKey)) ApiKeyBox.Password = typedKey;
         }
 
         /// <summary>fa/en switch while Settings is visible: code-set status
@@ -100,6 +113,17 @@ namespace OMNIX.Core.Ui
         /// language; XAML DynamicResource text swaps via the dictionary.</summary>
         public void RefreshLanguage()
         {
+            // Re-label the custom-model entry in place; discovered model
+            // IDs and the current selection/text are preserved.
+            var items = ModelCombo.Items.Cast<object>()
+                .Select(i => i as string).ToList();
+            if (items.Any(IsCustomModelItem))
+            {
+                string text = ModelCombo.Text;
+                ModelCombo.ItemsSource = items
+                    .Select(i => IsCustomModelItem(i) ? CustomModelLabel : i).ToList();
+                ModelCombo.Text = IsCustomModelItem(text) ? CustomModelLabel : text;
+            }
             UpdateLocalStatusText();
             if (_modelVerification.Count > 0)
                 RenderVerificationSummary(_modelVerification.Count, _discoveredModels.Count);
@@ -128,10 +152,10 @@ namespace OMNIX.Core.Ui
                 VisibleStepsCheck.IsChecked = settings.ExecutionStepDelayMs > 0;
                 TeachingModeCheck.IsChecked = settings.ExecutionTeachingMode;
                 VisionCombo.SelectedIndex = Math.Max(0, Math.Min(2, (int)settings.VisionOverride));
-                LanguageCombo.SelectedIndex = settings.UiLanguage == "fa" ? 1 : 0;
+                LanguageCombo.SelectedIndex = Localization.Strings.IsPersian(settings.UiLanguage) ? 1 : 0;
                 StepDelaySlider.Value = settings.ExecutionStepDelayMs > 0 ? settings.ExecutionStepDelayMs : 350;
                 BusinessLocaleBox.Text = settings.BusinessLocale ?? "Afghanistan; Dari; currency AFN";
-                ModelCombo.ItemsSource = new[] { "Custom Model" };
+                ModelCombo.ItemsSource = new[] { CustomModelLabel };
                 ManualModelBox.Visibility = Visibility.Collapsed;
                 if (selected != null)
                 {
@@ -242,15 +266,30 @@ namespace OMNIX.Core.Ui
             return string.Empty;
         }
 
+        // The custom-model entry is a localized label, not a model ID;
+        // accept the legacy English sentinel too (saved selections,
+        // acceptance harness) so it can never be sent as a model name.
+        private static string CustomModelLabel
+        {
+            get { return Localization.Strings.T("S.Settings.CustomModel"); }
+        }
+
+        private static bool IsCustomModelItem(string value)
+        {
+            return value == "Custom Model"
+                || value == Localization.Strings.T("S.Settings.CustomModel", "en")
+                || value == Localization.Strings.T("S.Settings.CustomModel", "fa");
+        }
+
         private string EffectiveModelId
         {
-            get { return (ModelCombo.Text == "Custom Model" ? ManualModelBox.Text : ModelCombo.Text).Trim(); }
+            get { return (IsCustomModelItem(ModelCombo.Text) ? ManualModelBox.Text : ModelCombo.Text).Trim(); }
         }
 
         private void OnModelChanged(object sender, SelectionChangedEventArgs e)
         {
             if (ManualModelBox == null) return;
-            bool manual = string.Equals(ModelCombo.SelectedItem as string, "Custom Model", StringComparison.Ordinal);
+            bool manual = IsCustomModelItem(ModelCombo.SelectedItem as string);
             ManualModelBox.Visibility = manual ? Visibility.Visible : Visibility.Collapsed;
             if (manual) ManualModelBox.Focus();
         }
@@ -295,7 +334,7 @@ namespace OMNIX.Core.Ui
             }
             settings.SelectedProviderId = info.Id;
             string model;
-            ModelCombo.ItemsSource = new[] { "Custom Model" };
+            ModelCombo.ItemsSource = new[] { CustomModelLabel };
                 ManualModelBox.Visibility = Visibility.Collapsed;
             ModelCombo.Text = settings.Models != null && settings.Models.TryGetValue(info.Id, out model) ? model : info.DefaultModel;
 
@@ -717,7 +756,7 @@ namespace OMNIX.Core.Ui
                 });
 
             string catalogCurrent = WorkingModelsOnlyCheck.IsChecked == true ? null : current;
-            var options = new[] { "Custom Model" }
+            var options = new[] { CustomModelLabel }
                 .Concat(ProviderDiagnostics.ModelOptions(source, catalogCurrent))
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
@@ -828,6 +867,7 @@ namespace OMNIX.Core.Ui
             var info = ProviderCombo.SelectedItem as ProviderInfo;
             if (info != null) UpdateProviderUi(info); // optional-key label follows language
             if (_controller != null) _controller.ApplyLanguage(lang);
+            else Localization.Strings.SetCurrentLanguage(lang); // harness/no-controller: ribbon + dialogs still follow
         }
 
         private void OnThemeChanged(object sender, SelectionChangedEventArgs e)
@@ -854,9 +894,21 @@ namespace OMNIX.Core.Ui
 
         private void OnSave(object sender, RoutedEventArgs e)
         {
+            // If another host changed settings since this page loaded, the
+            // controls are stale: refresh them (event handler) and let the
+            // user review/re-apply instead of silently clobbering the
+            // other host's provider/privacy/key changes.
+            bool remoteChanged = false;
+            try { remoteChanged = SettingsManager.Instance.ReloadIfChanged(); } catch { }
+            if (remoteChanged)
+            {
+                RefreshFromExternalChange();
+                TestResultText.Text = Localization.Strings.T("S.Settings.ChangedElsewhere");
+                return;
+            }
             SaveProviderFields();
             SaveGeneralFields();
-            SettingsManager.Instance.Save();
+            SettingsManager.Instance.SaveExplicit();
             if (!SettingsManager.Instance.LastSaveSucceeded)
             {
                 TestResultText.Text = Localization.Strings.T("S.Settings.SaveFailed");

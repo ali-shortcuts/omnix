@@ -96,34 +96,6 @@ namespace OMNIX.Core.AiGateway.Adapters
             return msg;
         }
 
-        private static JObject BuildNativeTool()
-        {
-            var names = new JArray();
-            foreach (string name in ToolNames.AllWhitelisted) names.Add(name);
-            return new JObject
-            {
-                { "type", "function" },
-                { "function", new JObject
-                    {
-                        { "name", "omnix_tool" },
-                        { "description", "Execute exactly one approved OMNIX Office tool. Use one tool call per turn." },
-                        { "parameters", new JObject
-                            {
-                                { "type", "object" },
-                                { "properties", new JObject
-                                    {
-                                        { "tool", new JObject { { "type", "string" }, { "enum", names } } },
-                                        { "args", new JObject { { "type", "object" } } }
-                                    }
-                                },
-                                { "required", new JArray("tool", "args") }
-                            }
-                        }
-                    }
-                }
-            };
-        }
-
         private static ProviderToolCall DecodeOllamaToolCall(JObject call)
         {
             if (call == null) return null;
@@ -182,7 +154,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                 { "stream", true }
             };
             if (request.UseNativeTools)
-                payload["tools"] = new JArray(BuildNativeTool());
+                payload["tools"] = ToolSchemas.BuildOpenAiTools(); // per-tool typed schemas; wrapper decode kept for compatibility
             return payload.ToString(Formatting.None);
         }
 
@@ -285,9 +257,14 @@ namespace OMNIX.Core.AiGateway.Adapters
                         }
 
                         if (!tracker.IsComplete)
-                            throw OmnixException.Provider("Ollama stream ended before completion (truncated response).");
-                        if (sb.Length == 0 && nativeCalls.Count == 0)
-                            throw OmnixException.Provider("Ollama returned no assistant text or tool calls. Check the selected model.");
+                            throw OmnixException.Provider("Ollama stream ended before completion (truncated response)." +
+                                "; category=stream_truncated; provider_response_body=REDACTED");
+                        if (sb.Length == 0 && nativeCalls.Count == 0 &&
+                            tracker.FinishReason != ProviderProtocol.FinishLength &&
+                            tracker.FinishReason != ProviderProtocol.FinishContentFilter &&
+                            tracker.FinishReason != ProviderProtocol.FinishError)
+                            throw OmnixException.Provider("Ollama returned no assistant text or tool calls. Check the selected model." +
+                                "; category=empty_response; provider_response_body=REDACTED");
                         if (nativeCalls.Count > 0)
                             Logger.Gateway("Ollama response contains native tool call(s): count=" + nativeCalls.Count);
 
@@ -295,6 +272,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                         {
                             Text = sb.ToString(),
                             Model = Model,
+                            FinishReason = tracker.FinishReason,
                             ToolCalls = nativeCalls.Count > 0 ? nativeCalls : null
                         };
                     }

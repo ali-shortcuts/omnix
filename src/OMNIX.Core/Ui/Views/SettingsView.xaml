@@ -34,7 +34,9 @@
                                 <Setter TargetName="bd" Property="Opacity" Value="0.85" />
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource B.Accent}" />
+                                <!-- Foreground, not Accent: on the accent-filled
+                                     primary button an accent border is invisible. -->
+                                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource B.Foreground}" />
                                 <Setter TargetName="bd" Property="BorderThickness" Value="2" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
@@ -60,16 +62,30 @@
             <Setter Property="Background" Value="{DynamicResource B.Surface}" />
             <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
             <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CaretBrush" Value="{DynamicResource B.Foreground}" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Padding" Value="4,3" />
+            <Style.Triggers>
+                <Trigger Property="IsKeyboardFocused" Value="True">
+                    <Setter Property="BorderBrush" Value="{DynamicResource B.Accent}" />
+                    <Setter Property="BorderThickness" Value="2" />
+                </Trigger>
+            </Style.Triggers>
         </Style>
         <Style x:Key="Secret" TargetType="PasswordBox">
             <Setter Property="Background" Value="{DynamicResource B.Surface}" />
             <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
             <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Padding" Value="4,3" />
+            <Style.Triggers>
+                <Trigger Property="IsKeyboardFocused" Value="True">
+                    <Setter Property="BorderBrush" Value="{DynamicResource B.Accent}" />
+                    <Setter Property="BorderThickness" Value="2" />
+                </Trigger>
+            </Style.Triggers>
         </Style>
         <Style x:Key="Radio" TargetType="RadioButton">
             <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
@@ -90,7 +106,7 @@
 
             <!-- ============ Provider ============ -->
             <TextBlock Text="{DynamicResource S.Settings.Provider}" Style="{StaticResource Section}" />
-            <ComboBox x:Name="ProviderCombo" AutomationProperties.Name="Provider" Style="{StaticResource OmnixCombo}"
+            <ComboBox x:Name="ProviderCombo" AutomationProperties.Name="{DynamicResource S.Settings.Provider}" Style="{StaticResource OmnixCombo}"
                       DisplayMemberPath="DisplayName" Margin="0,4,0,0"
                       SelectionChanged="OnProviderChanged" DropDownOpened="OnProvidersOpened" />
 
@@ -98,24 +114,24 @@
             <StackPanel x:Name="CustomProviderSection" Visibility="Collapsed">
             <TextBlock Text="{DynamicResource S.Settings.CustomProvider}" Style="{StaticResource Section}" TextWrapping="Wrap" />
             <TextBlock Text="{DynamicResource S.Settings.CustomName}" Style="{StaticResource FieldLabel}" />
-            <TextBox x:Name="CustomNameBox" AutomationProperties.Name="Custom provider name" Style="{StaticResource Input}" />
+            <TextBox x:Name="CustomNameBox" AutomationProperties.Name="{DynamicResource S.Settings.CustomName}" Style="{StaticResource Input}" />
             <TextBlock Text="{DynamicResource S.Settings.Endpoint}" Style="{StaticResource FieldLabel}" />
-            <ComboBox x:Name="CustomApiTypeCombo" AutomationProperties.Name="Custom provider API type" Style="{StaticResource OmnixCombo}" SelectedIndex="0">
+            <ComboBox x:Name="CustomApiTypeCombo" AutomationProperties.Name="{DynamicResource S.Settings.Endpoint}" Style="{StaticResource OmnixCombo}" SelectedIndex="0">
                 <ComboBoxItem Content="OpenAI-compatible" />
                 <ComboBoxItem Content="Anthropic-compatible" />
                 <ComboBoxItem Content="Gemini-compatible" />
             </ComboBox>
             <TextBlock Text="{DynamicResource S.Settings.CustomBaseUrl}" Style="{StaticResource FieldLabel}" />
-            <TextBox x:Name="CustomBaseUrlBox" AutomationProperties.Name="Custom provider base URL" Style="{StaticResource Input}" />
+            <TextBox x:Name="CustomBaseUrlBox" AutomationProperties.Name="{DynamicResource S.Settings.CustomBaseUrl}" Style="{StaticResource Input}" />
 
             </StackPanel>
 
             <StackPanel x:Name="CloudflareSection" Visibility="Collapsed">
                 <TextBlock Text="{DynamicResource S.Settings.AccountId}" Style="{StaticResource FieldLabel}" />
-                <TextBox x:Name="CloudflareAccountBox" AutomationProperties.Name="Cloudflare account ID" Style="{StaticResource Input}" />
+                <TextBox x:Name="CloudflareAccountBox" AutomationProperties.Name="{DynamicResource S.Settings.AccountId}" Style="{StaticResource Input}" />
             </StackPanel>
             <TextBlock x:Name="ApiKeyLabel" Text="{DynamicResource S.Settings.ApiKey}" Style="{StaticResource FieldLabel}" />
-            <PasswordBox x:Name="ApiKeyBox" AutomationProperties.Name="API key" Style="{StaticResource Secret}" />
+            <PasswordBox x:Name="ApiKeyBox" AutomationProperties.Name="{DynamicResource S.Settings.ApiKey}" Style="{StaticResource Secret}" />
             <TextBlock x:Name="KeyStateText" Text="{DynamicResource S.Settings.ApiKeyStored}"
                        FontSize="10" Foreground="{DynamicResource B.Success}" Margin="0,2,0,0" />
 
@@ -125,12 +141,12 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <ComboBox x:Name="ModelCombo" AutomationProperties.Name="Model" Style="{StaticResource OmnixCombo}" IsEditable="True" SelectionChanged="OnModelChanged" />
+                <ComboBox x:Name="ModelCombo" AutomationProperties.Name="{DynamicResource S.Settings.Model}" Style="{StaticResource OmnixCombo}" IsEditable="True" SelectionChanged="OnModelChanged" />
                 <Button x:Name="LoadModelsButton" Grid.Column="1" Style="{StaticResource SetButton}"
                         Content="{DynamicResource S.Settings.DetectModels}" Margin="4,0,0,0" Click="OnLoadModels" />
             </Grid>
 
-            <TextBox x:Name="ManualModelBox" AutomationProperties.Name="Exact model ID" Style="{StaticResource Input}" Visibility="Collapsed" ToolTip="{DynamicResource S.Settings.ExactModelId}" Margin="0,4,0,0" />
+            <TextBox x:Name="ManualModelBox" AutomationProperties.Name="{DynamicResource S.Settings.ExactModelId}" Style="{StaticResource Input}" Visibility="Collapsed" ToolTip="{DynamicResource S.Settings.ExactModelId}" Margin="0,4,0,0" />
 
             <StackPanel x:Name="ProviderLinksPanel" Orientation="Horizontal" Margin="0,7,0,0">
                 <Button x:Name="GetApiKeyButton" Style="{StaticResource SetButton}"
@@ -159,7 +175,7 @@
                       Checked="OnWorkingModelsFilterChanged" Unchecked="OnWorkingModelsFilterChanged" />
             <TextBlock x:Name="TestResultText" FontSize="11" Margin="0,6,0,0"
                        Foreground="{DynamicResource B.ForegroundDim}" TextWrapping="Wrap" />
-            <TextBox x:Name="VerifiedModelSearch" AutomationProperties.Name="Search verified models" Style="{StaticResource Input}" ToolTip="{DynamicResource S.Settings.SearchVerified}" TextChanged="OnVerifiedModelSearch" Margin="0,4,0,0" />
+            <TextBox x:Name="VerifiedModelSearch" AutomationProperties.Name="{DynamicResource S.Settings.SearchVerified}" Style="{StaticResource Input}" ToolTip="{DynamicResource S.Settings.SearchVerified}" TextChanged="OnVerifiedModelSearch" Margin="0,4,0,0" />
             <ScrollViewer x:Name="ModelVerificationScroll" Visibility="Collapsed" MaxHeight="220" HorizontalScrollBarVisibility="Auto"
                           VerticalScrollBarVisibility="Auto" Margin="0,4,0,0">
                 <StackPanel>
@@ -192,18 +208,20 @@
             <CheckBox x:Name="VisibleStepsCheck" Content="{DynamicResource S.Settings.VisibleSteps}" Foreground="{DynamicResource B.Foreground}" />
             <CheckBox x:Name="TeachingModeCheck" Content="{DynamicResource S.Settings.TeachingMode}" Foreground="{DynamicResource B.Foreground}" ToolTip="{DynamicResource S.Settings.TeachingHint}" />
             <TextBlock Text="{DynamicResource S.Settings.StagePause}" Style="{StaticResource FieldLabel}" />
-            <Slider x:Name="StepDelaySlider" AutomationProperties.Name="Stage pause" Minimum="100" Maximum="2000" TickFrequency="100" IsSnapToTickEnabled="True" ToolTip="{DynamicResource S.Settings.StagePauseHint}" />
+            <Slider x:Name="StepDelaySlider" AutomationProperties.Name="{DynamicResource S.Settings.StagePause}" Minimum="100" Maximum="2000" TickFrequency="100" IsSnapToTickEnabled="True" ToolTip="{DynamicResource S.Settings.StagePauseHint}" />
             <TextBlock Text="{Binding ElementName=StepDelaySlider, Path=Value, StringFormat={}{0:0} ms}" Foreground="{DynamicResource B.Foreground}" />
             <TextBlock Text="{DynamicResource S.Settings.Vision}" Style="{StaticResource FieldLabel}" />
-            <ComboBox x:Name="VisionCombo" AutomationProperties.Name="Vision" Style="{StaticResource OmnixCombo}" ToolTip="{DynamicResource S.Settings.VisionHint}">
+            <ComboBox x:Name="VisionCombo" AutomationProperties.Name="{DynamicResource S.Settings.Vision}" Style="{StaticResource OmnixCombo}" ToolTip="{DynamicResource S.Settings.VisionHint}">
                 <ComboBoxItem Content="{DynamicResource S.Settings.Vision.Auto}" Tag="Auto" />
                 <ComboBoxItem Content="{DynamicResource S.Settings.Vision.Yes}" Tag="Yes" />
                 <ComboBoxItem Content="{DynamicResource S.Settings.Vision.No}" Tag="No" />
             </ComboBox>
             <TextBlock Text="{DynamicResource S.Settings.BusinessDefaults}" Style="{StaticResource Section}" />
-            <TextBox x:Name="BusinessLocaleBox" AutomationProperties.Name="Business defaults" Style="{StaticResource Input}" />
+            <TextBox x:Name="BusinessLocaleBox" AutomationProperties.Name="{DynamicResource S.Settings.BusinessDefaults}" Style="{StaticResource Input}" />
             <!-- ============ Privacy ============ -->
             <TextBlock Text="{DynamicResource S.Settings.Privacy}" Style="{StaticResource Section}" />
+            <TextBlock Text="{DynamicResource S.Settings.PrivacyMode}" FontSize="10.5" TextWrapping="Wrap"
+                       Foreground="{DynamicResource B.ForegroundDim}" Margin="0,0,0,4" />
             <RadioButton x:Name="PrivacyLocalOnly" Style="{StaticResource Radio}"
                          GroupName="OmnixPrivacy" Content="{DynamicResource S.Settings.LocalOnly}" />
             <RadioButton x:Name="PrivacyCloudAllowed" Style="{StaticResource Radio}"
@@ -213,13 +231,14 @@
 
             <!-- ============ Appearance ============ -->
             <TextBlock Text="{DynamicResource S.Settings.Appearance}" Style="{StaticResource Section}" />
-            <ComboBox x:Name="ThemeCombo" AutomationProperties.Name="Theme" Style="{StaticResource OmnixCombo}" SelectionChanged="OnThemeChanged">
+            <TextBlock Text="{DynamicResource S.Settings.Theme}" Style="{StaticResource FieldLabel}" />
+            <ComboBox x:Name="ThemeCombo" AutomationProperties.Name="{DynamicResource S.Settings.Theme}" Style="{StaticResource OmnixCombo}" SelectionChanged="OnThemeChanged">
                 <ComboBoxItem Content="{DynamicResource S.Settings.Theme.System}" Tag="System" />
                 <ComboBoxItem Content="{DynamicResource S.Settings.Theme.Light}" Tag="Light" />
                 <ComboBoxItem Content="{DynamicResource S.Settings.Theme.Dark}" Tag="Dark" />
             </ComboBox>
             <TextBlock Text="{DynamicResource S.Settings.Language}" Style="{StaticResource FieldLabel}" />
-            <ComboBox x:Name="LanguageCombo" AutomationProperties.Name="Language" Style="{StaticResource OmnixCombo}" SelectedIndex="0" SelectionChanged="OnLanguageChanged">
+            <ComboBox x:Name="LanguageCombo" AutomationProperties.Name="{DynamicResource S.Settings.Language}" Style="{StaticResource OmnixCombo}" SelectedIndex="0" SelectionChanged="OnLanguageChanged">
                 <ComboBoxItem Content="English" Tag="en" />
                 <ComboBoxItem Content="فارسی" Tag="fa" />
             </ComboBox>
@@ -230,9 +249,9 @@
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="80" /></Grid.ColumnDefinitions>
                 <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                 <TextBlock Text="{DynamicResource S.Settings.History.Messages}" Style="{StaticResource FieldLabel}" />
-                <TextBox x:Name="MaxMessagesBox" AutomationProperties.Name="History maximum messages" Grid.Column="1" Style="{StaticResource Input}" Margin="0,4,0,0" />
+                <TextBox x:Name="MaxMessagesBox" AutomationProperties.Name="{DynamicResource S.Settings.History.Messages}" Grid.Column="1" Style="{StaticResource Input}" Margin="0,4,0,0" />
                 <TextBlock Text="{DynamicResource S.Settings.History.Days}" Grid.Row="1" Style="{StaticResource FieldLabel}" />
-                <TextBox x:Name="MaxDaysBox" AutomationProperties.Name="History maximum days" Grid.Row="1" Grid.Column="1" Style="{StaticResource Input}" Margin="0,4,0,0" />
+                <TextBox x:Name="MaxDaysBox" AutomationProperties.Name="{DynamicResource S.Settings.History.Days}" Grid.Row="1" Grid.Column="1" Style="{StaticResource Input}" Margin="0,4,0,0" />
             </Grid>
 
             </StackPanel></Expander>

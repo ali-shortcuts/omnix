@@ -159,7 +159,7 @@ internal static class DesignTests
         Check(spec != null, "design fa: spec parses", string.Join("; ", errors));
         if (spec == null) return;
         var plan = DatabaseCompiler.Compile(spec);
-        Check(plan.Stages.Count <= 80, "design fa: within stage bound", plan.Stages.Count + " stages");
+        Check(plan.Stages.Count <= DatabaseCompiler.MaxCompiledStages, "design fa: within stage bound", plan.Stages.Count + " stages");
         Check(plan.Stages.Select(s => s.Id).Distinct().Count() == plan.Stages.Count,
             "design fa: stage ids unique");
 
@@ -292,7 +292,7 @@ internal static class DesignTests
         Check(spec != null, "design en: spec parses", string.Join("; ", errors));
         if (spec == null) return;
         var plan = DatabaseCompiler.Compile(spec);
-        Check(plan.Stages.Count <= 80, "design en: within stage bound", plan.Stages.Count + " stages");
+        Check(plan.Stages.Count <= DatabaseCompiler.MaxCompiledStages, "design en: within stage bound", plan.Stages.Count + " stages");
         var design = DesignOf(Stage(plan, "db-create-books"));
         Eq(false, (bool)design["rtl"], "design en: no RTL");
         Eq("Calibri", (string)design["font"], "design en: font");

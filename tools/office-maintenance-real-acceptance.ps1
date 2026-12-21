@@ -94,20 +94,53 @@ function Get-ResiliencyFingerprint {
     return [pscustomobject]@{ EntryCount=$all.Count; Sha256=(Get-Sha256Hex $bytes) }
 }
 
-function Get-RegistrationRow([string]$version,[string]$officeHostName) {
-    $path = "HKCU:\Software\Microsoft\Office\$version\$officeHostName\Addins\OMNIX"
+function Get-RegistrationRow([string]$officeHostName) {
+    # Canonical versionless path only. The old versioned
+    # Office\<version>\<Host>\Addins\OMNIX shape is the legacy bug the
+    # installer/maintenance remove; accepting it here would pass a
+    # registration Office never loads from.
+    $path = "HKCU:\Software\Microsoft\Office\$officeHostName\Addins\OMNIX"
+    $legacyExists = $false
+    foreach ($version in @('16.0','15.0')) {
+        if (Test-Path -LiteralPath "HKCU:\Software\Microsoft\Office\$version\$officeHostName\Addins\OMNIX") {
+            $legacyExists = $true
+        }
+    }
+    $duplicateNames = @()
+    $addinsRoot = "HKCU:\Software\Microsoft\Office\$officeHostName\Addins"
+    if (Test-Path -LiteralPath $addinsRoot -PathType Container) {
+        $duplicateNames = @(Get-ChildItem -LiteralPath $addinsRoot -ErrorAction SilentlyContinue |
+            ForEach-Object { [string]$_.PSChildName } |
+            Where-Object { $_ -like 'OMNIX*' -and $_ -ne 'OMNIX' })
+    }
     if (-not (Test-Path -LiteralPath $path -PathType Container)) {
-        return [pscustomobject]@{ Version=$version; Host=$officeHostName; Exists=$false; LoadBehavior=$null; ManifestOk=$false; Pass=$false }
+        return [pscustomobject]@{
+            Host=$officeHostName; Exists=$false; LoadBehavior=$null; ManifestOk=$false
+            LegacyExists=$legacyExists; DuplicateNames=$duplicateNames; Pass=$false
+        }
     }
     $p = Get-ItemProperty -LiteralPath $path -ErrorAction Stop
     $manifest = [string]$p.Manifest
     $manifestFile = Join-Path $InstallDir ("OMNIX.$officeHostName.vsto")
     $uri = New-Object System.Uri -ArgumentList $manifestFile
     $expected = ($uri.AbsoluteUri + '|vstolocal')
+    $manifestOk = [string]::Equals($manifest,$expected,[StringComparison]::OrdinalIgnoreCase)
+    if (-not $manifestOk) {
+        try {
+            $manifestOk = [string]::Equals(
+                [Uri]::UnescapeDataString($manifest),
+                [Uri]::UnescapeDataString($expected),
+                [StringComparison]::OrdinalIgnoreCase)
+        } catch { $manifestOk = $false }
+    }
     return [pscustomobject]@{
-        Version=$version; Host=$officeHostName; Exists=$true; LoadBehavior=$p.LoadBehavior
-        ManifestOk=[string]::Equals($manifest,$expected,[StringComparison]::OrdinalIgnoreCase)
-        Pass=($p.LoadBehavior -eq 3 -and [string]::Equals($manifest,$expected,[StringComparison]::OrdinalIgnoreCase))
+        Host=$officeHostName; Exists=$true; LoadBehavior=$p.LoadBehavior
+        ManifestOk=$manifestOk
+        LegacyExists=$legacyExists; DuplicateNames=$duplicateNames
+        Pass=($p.LoadBehavior -eq 3 -and $manifestOk -and
+            [string]$p.FriendlyName -eq 'OMNIX' -and
+            [string]$p.Description -eq 'OMNIX AI Office' -and
+            -not $legacyExists -and $duplicateNames.Count -eq 0)
     }
 }
 
@@ -171,7 +204,7 @@ try {
         '-InstallDir',$InstallDir,'-OutputPath',$maintenanceReport,'-Quiet') -Wait -PassThru -WindowStyle Hidden
     if (-not (Test-Path -LiteralPath $maintenanceReport -PathType Leaf)) { throw "Maintenance scanner produced no report (exit=$($proc.ExitCode))." }
     $maintenance = Get-Content -LiteralPath $maintenanceReport -Raw | ConvertFrom-Json
-    $result.MaintenanceRunPass = ($proc.ExitCode -eq 0 -and $maintenance.TestId -eq 'OFFICE-REGISTRATION-MAINTENANCE-001' -and [int]$maintenance.EvidenceSchema -ge 2 -and [bool]$maintenance.OverallPass)
+    $result.MaintenanceRunPass = ($proc.ExitCode -eq 0 -and $maintenance.TestId -eq 'OFFICE-REGISTRATION-MAINTENANCE-002' -and [int]$maintenance.EvidenceSchema -ge 4 -and [bool]$maintenance.OverallPass)
     $result.InstalledRegistrationCount = [int]$maintenance.InstalledHostCount
     $result.InstalledHostCount = [int]$maintenance.UniqueInstalledHostCount
     if (-not $result.MaintenanceRunPass) { $failures += 'Installed Office registration maintenance scanner failed.' }
@@ -180,7 +213,7 @@ try {
     $rows = @()
     foreach ($mrow in @($maintenance.Results)) {
         if (-not [bool]$mrow.Installed) { continue }
-        $rows += (Get-RegistrationRow ([string]$mrow.Version) ([string]$mrow.Host))
+        $rows += (Get-RegistrationRow ([string]$mrow.Host))
     }
     $result.RegistrationResults = $rows
     $passingHosts = @($rows | Where-Object { $_.Pass } | Select-Object -ExpandProperty Host -Unique)

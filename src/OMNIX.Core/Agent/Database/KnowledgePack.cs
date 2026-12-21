@@ -242,12 +242,12 @@ namespace OMNIX.Core.Agent.Database
         }
 
         /// <summary>
-        /// Union of two packs: recipes merged by hash with counts summed,
-        /// template defaults unioned with the remote value winning per key ONLY
-        /// when the remote pack is newer, version never downgrades. Inputs are
-        /// not mutated. Note: merging the same remote pack twice would sum its
-        /// counts twice — callers must merge each fetched pack at most once
-        /// (TryUpdate already only merges when the remote is newer).
+        /// Union of two packs: recipes merged by hash with counts taking the
+        /// max (pack counts are cumulative snapshots, so summing would
+        /// double-count on every version bump and merging the same pack
+        /// twice must be idempotent), template defaults unioned with the
+        /// remote value winning per key ONLY when the remote pack is newer,
+        /// version never downgrades. Inputs are not mutated.
         /// </summary>
         public static KnowledgePack Merge(KnowledgePack local, KnowledgePack remote)
         {
@@ -271,8 +271,8 @@ namespace OMNIX.Core.Agent.Database
                     byHash[recipe.Hash] = recipe.Clone();
                     continue;
                 }
-                existing.SuccessCount = Math.Min(1000000, existing.SuccessCount + recipe.SuccessCount);
-                existing.FailureCount = Math.Min(1000000, existing.FailureCount + recipe.FailureCount);
+                existing.SuccessCount = Math.Max(existing.SuccessCount, recipe.SuccessCount);
+                existing.FailureCount = Math.Max(existing.FailureCount, recipe.FailureCount);
                 existing.Verified = existing.Verified || recipe.Verified;
                 existing.Corrections = Math.Min(existing.Corrections, recipe.Corrections);
                 existing.StageCount = Math.Max(existing.StageCount, recipe.StageCount);
@@ -380,8 +380,8 @@ namespace OMNIX.Core.Agent.Database
         /// </summary>
         public static KnowledgePack BundledPack()
         {
-            const string stamp = "2026-12-19T00:00:00Z";
-            var pack = new KnowledgePack { Version = "1.0.0", GeneratedUtc = stamp };
+            const string stamp = "2026-12-21T00:00:00Z";
+            var pack = new KnowledgePack { Version = "1.2.0", GeneratedUtc = stamp };
             pack.TemplateDefaults["default.language"] = "fa";
             pack.TemplateDefaults["default.capacity"] = "200";
             foreach (string name in DatabaseTemplates.Names)

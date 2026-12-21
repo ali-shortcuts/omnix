@@ -136,6 +136,7 @@ namespace OMNIX.Core.Diagnostics
             {
                 { "SUM", 12 }, { "AVERAGE", 12 }, { "COUNTA", 12 }, { "COUNT", 12 },
                 { "COUNTIF", 12 }, { "SUMIF", 12 }, { "COUNTIFS", 12 }, { "SUMIFS", 12 },
+                { "AVERAGEIFS", 12 }, { "OR", 12 }, { "AND", 12 },
                 { "IF", 12 }, { "IFERROR", 12 }, { "INDEX", 12 }, { "MATCH", 12 },
                 { "VLOOKUP", 12 }, { "MAX", 12 }, { "MIN", 12 }, { "ROUND", 12 },
                 { "TEXT", 12 }, { "TODAY", 12 }, { "ROW", 12 }, { "COLUMN", 12 }, { "IFNA", 15 },

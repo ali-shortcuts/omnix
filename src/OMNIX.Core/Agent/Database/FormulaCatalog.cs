@@ -112,6 +112,59 @@ namespace OMNIX.Core.Agent.Database
                    "," + Range(sheet, sumColumn, dataStartRow, dataEndRow) + ")";
         }
 
+        /// <summary>
+        /// SUMIFS over criteria (column -> literal, "<>لغو" excludes).
+        /// Derived stock and accounting totals share this: cancelled rows
+        /// and other currencies never enter a sum. Excel 2007+.
+        /// </summary>
+        public static string SumIfs(string sheet, string sumColumn,
+            int dataStartRow, int dataEndRow,
+            IList<KeyValuePair<string, string>> criteria)
+        {
+            return "=SUMIFS(" + Range(sheet, sumColumn, dataStartRow, dataEndRow) +
+                   CriteriaArgs(sheet, dataStartRow, dataEndRow, criteria) + ")";
+        }
+
+        public static string CountIfs(string sheet,
+            int dataStartRow, int dataEndRow,
+            IList<KeyValuePair<string, string>> criteria)
+        {
+            return "=COUNTIFS(" +
+                   CriteriaArgs(sheet, dataStartRow, dataEndRow, criteria).TrimStart(',') + ")";
+        }
+
+        public static string AverageIfs(string sheet, string averageColumn,
+            int dataStartRow, int dataEndRow,
+            IList<KeyValuePair<string, string>> criteria)
+        {
+            string range = Range(sheet, averageColumn, dataStartRow, dataEndRow);
+            return "=IF(COUNTIFS(" +
+                   CriteriaArgs(sheet, dataStartRow, dataEndRow, criteria).TrimStart(',') +
+                   ")=0,\"\",AVERAGEIFS(" + range +
+                   CriteriaArgs(sheet, dataStartRow, dataEndRow, criteria) + "))";
+        }
+
+        private static string CriteriaArgs(string sheet, int start, int end,
+            IList<KeyValuePair<string, string>> criteria)
+        {
+            var sb = new System.Text.StringBuilder();
+            if (criteria != null)
+                foreach (var pair in criteria)
+                    sb.Append(',').Append(Range(sheet, pair.Key, start, end))
+                      .Append(',').Append(QuoteCriteria(pair.Value));
+            return sb.ToString();
+        }
+
+        private static string QuoteCriteria(string criteria)
+        {
+            criteria = criteria ?? "";
+            string prefix = "";
+            if (criteria.StartsWith("<>")) { prefix = "<>"; criteria = criteria.Substring(2); }
+            string literal = criteria
+                .Replace("~", "~~").Replace("*", "~*").Replace("?", "~?");
+            return "\"" + prefix + literal.Replace("\"", "\"\"") + "\"";
+        }
+
         public static string Range(string sheet, string column, int dataStartRow, int dataEndRow)
         {
             return DatabaseCompiler.SheetRef(sheet) + "!$" + column + "$" + dataStartRow +

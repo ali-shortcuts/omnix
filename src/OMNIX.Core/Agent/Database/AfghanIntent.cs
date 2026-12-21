@@ -24,6 +24,17 @@ namespace OMNIX.Core.Agent.Database
         public bool IsKnownDomain { get { return DomainFa != null; } }
     }
 
+    /// <summary>One lexicon domain, exposed read-only so skill routing,
+    /// slice keywords and prompt text derive from this single source
+    /// instead of hand-copied alias lists drifting apart.</summary>
+    public sealed class AfghanDomain
+    {
+        public string Template;
+        public string DomainFa;
+        public string FallbackTemplate;
+        public string[] Aliases;
+    }
+
     public static class AfghanIntent
     {
         private sealed class Entry
@@ -136,6 +147,45 @@ namespace OMNIX.Core.Agent.Database
         public static IEnumerable<string> AllAliases
         {
             get { return Lexicon.SelectMany(e => e.Aliases); }
+        }
+
+        /// <summary>All domains (template + known-no-template), lexicon order.</summary>
+        public static List<AfghanDomain> Domains
+        {
+            get
+            {
+                return Lexicon.Select(e => new AfghanDomain
+                {
+                    Template = e.Template,
+                    DomainFa = e.DomainFa,
+                    FallbackTemplate = e.Fallback,
+                    Aliases = e.Aliases.ToArray()
+                }).ToList();
+            }
+        }
+
+        /// <summary>Aliases of the domain detected in text (empty if none):
+        /// skill-slice keyword expansion derives from here.</summary>
+        public static List<string> KeywordsForText(string text)
+        {
+            var detected = Detect(text);
+            if (detected.MatchedAlias == null) return new List<string>();
+            var entry = Lexicon.FirstOrDefault(e =>
+                e.DomainFa == detected.DomainFa && e.Template == detected.Template);
+            var keywords = new List<string>();
+            if (entry == null) return keywords;
+            keywords.Add(entry.DomainFa);
+            keywords.AddRange(entry.Aliases);
+            return keywords;
+        }
+
+        /// <summary>"تانگ تیل=fuel_station, طلا فروشی=gold_shop, …" for the
+        /// model-facing template contract, generated from the lexicon.</summary>
+        public static string TemplatePromptList()
+        {
+            return string.Join(", ", Lexicon
+                .Where(e => e.Template != null)
+                .Select(e => e.DomainFa + "=" + e.Template).ToArray());
         }
 
         /// <summary>Template for a lexicon alias, or null when the alias is a

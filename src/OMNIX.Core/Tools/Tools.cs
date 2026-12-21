@@ -159,7 +159,8 @@ namespace OMNIX.Core.Tools
         private static readonly string[] HighRiskMarkers =
         {
             "protect", "password", "delete", "remove_all", "accept_all",
-            "reject_all", "find_replace", "header.set", "footer.set",
+            "reject_all", "review.accept", "review.reject", "find_replace",
+            "header.set", "footer.set", "header.first_page", "footer.first_page",
             "picture.insert", "image.insert", "slide.delete",
             "worksheet.delete", "clear_all", "unprotect"
         };
@@ -210,6 +211,32 @@ namespace OMNIX.Core.Tools
                            "shows a preview and needs the user's approval before it is " +
                            "applied; if the user cancels, do not retry without asking why.";
             }
+        }
+    }
+
+    /// <summary>
+    /// Execution-plan step bounds, shared by ExecutionPlan (COM-side)
+    /// and the pure tests. A model-authored plan is capped at 36 steps
+    /// (12 initial + appends) so a weak model cannot queue an unbounded
+    /// job; a deterministically compiled plan (database engine) may run
+    /// to 160 stages because code authored every step. A Stop
+    /// checkpoint must therefore resume up to the compiled bound: the
+    /// old resume path re-imposed the 36-step model bound (and the
+    /// 60,000-char model-plan size cap), so every interrupted database
+    /// build over 36 stages silently failed to resume at all.
+    /// </summary>
+    public static class PlanLimits
+    {
+        public const int MaxInitialModelSteps = 12;
+        public const int MaxModelPlanSteps = 36;
+        public const int MaxCompiledPlanSteps = 160;
+        public const int MaxCheckpointSteps = MaxCompiledPlanSteps;
+        public const int MaxModelPlanChars = 60000;
+        public const int MaxCheckpointChars = 250000;
+
+        public static bool IsResumableStepCount(int steps)
+        {
+            return steps >= 1 && steps <= MaxCheckpointSteps;
         }
     }
 
@@ -324,12 +351,11 @@ namespace OMNIX.Core.Tools
 
         // Domain/alias -> skill id, ordered: specific domains before generic
         // host words so "gold shop database" resolves to afghan-business.
+        // Afghan domain aliases are single-sourced in AfghanIntent (see
+        // Resolve/IsAfghanDomain); only non-domain money words live here.
         private static readonly string[][] Aliases =
         {
-            new[] { "تانگ", "طلا", "خوراکه", "دواخانه", "زرگری", "دکان", "قرض",
-                    "فاکتور", "fuel", "petrol", "diesel", "gold", "grocery",
-                    "khoraka", "pharmacy", "mobile shop", "restaurant",
-                    "afghan", "fuel_station", "gold_shop" },
+            new[] { "قرض", "فاکتور", "afghan" },
             new[] { "formula", "فرمول" },
             new[] { "powerpoint", "deck", "slide", "presentation", "سلاید",
                     "اسلاید", "ارائه", "پاورپوینت" },
@@ -442,6 +468,13 @@ namespace OMNIX.Core.Tools
         {
             if (string.IsNullOrWhiteSpace(requestText)) return false;
             if (!packs.Any(p => p.Id == "afghan-business")) return false;
+            var detected = Agent.Database.AfghanIntent.Detect(requestText);
+            // Afghan-domain businesses + known no-template domains need the
+            // lexicon; generic school/clinic/attendance templates do not
+            // (excel-database satisfies those gates).
+            if (detected.IsKnownDomain &&
+                (detected.Template == null || AfghanTemplates.Contains(detected.Template)))
+                return true;
             return Agent.SkillSelector.ScoreAll(packs, host, requestText)
                 .Any(s => s.Pack.Id == "afghan-business");
         }
@@ -471,6 +504,35 @@ namespace OMNIX.Core.Tools
         }
 
         /// <summary>
+        /// Primary + second skill for auto-load / domain load_skill: a
+        /// request often needs two packs (Excel Afghan database =
+        /// afghan-business + excel-database; Word Afghan letter =
+        /// word-document + afghan-business lexicon). Loading only the
+        /// primary left the second checklist/lexicon behind and the gate
+        /// still passed, so the gap was invisible. Order: Primary first,
+        /// then the highest-ranked remaining selected pack.
+        /// </summary>
+        public static List<Agent.SkillPack> OrderedForAutoLoad(
+            IList<Agent.SkillPack> selected, Agent.SkillHost host)
+        {
+            var ordered = new List<Agent.SkillPack>();
+            var primary = Primary(selected, host);
+            if (primary == null) return ordered;
+            ordered.Add(primary);
+            var second = selected.FirstOrDefault(p =>
+                !string.Equals(p.Id, primary.Id, StringComparison.OrdinalIgnoreCase));
+            if (second != null) ordered.Add(second);
+            return ordered;
+        }
+
+        public static Agent.SkillPack Secondary(
+            IList<Agent.SkillPack> selected, Agent.SkillHost host)
+        {
+            var ordered = OrderedForAutoLoad(selected, host);
+            return ordered.Count > 1 ? ordered[1] : null;
+        }
+
+        /// <summary>
         /// Resolves a load_skill argument: skill id ("afghan-business"),
         /// domain term ("تانگ تیل", "fuel", "طلا فروشی") or empty (detect
         /// from the request). Host-incompatible packs never resolve.
@@ -493,6 +555,14 @@ namespace OMNIX.Core.Tools
             var byId = compatible.FirstOrDefault(p =>
                 string.Equals(p.Id, normalizedId, StringComparison.OrdinalIgnoreCase));
             if (byId != null) return byId;
+
+            // Afghan domain term (تانگ تیل / tang tel / gold shop / …):
+            // single-source lexicon decides, before generic aliases.
+            var afghan = compatible.FirstOrDefault(p => p.Id == "afghan-business");
+            if (afghan != null &&
+                (Agent.Database.AfghanIntent.ResolveTemplateName(q) != null ||
+                 Agent.Database.AfghanIntent.Detect(q).IsKnownDomain))
+                return afghan;
 
             string lowered = Agent.SkillSelector.NormalizeText(q);
             for (int i = 0; i < Aliases.Length; i++)
@@ -568,7 +638,7 @@ namespace OMNIX.Core.Tools
             if (maxChars < 400) maxChars = 400;
             var keywords = DomainKeywords(query);
 
-            string header = "SKILL LOADED [" + pack.Id + " v" + pack.Version +
+            string header = "SKILL LOADED [" + pack.Id + " v" + pack.DisplayVersion +
                             " — " + pack.Title(persian) +
                             "] Follow this checklist and its examples EXACTLY; " +
                             "do not invent headings, formulas, terms or design. " +
@@ -730,25 +800,31 @@ namespace OMNIX.Core.Tools
                 if (token.Length >= 2 && !keywords.Contains(token)) keywords.Add(token);
 
             // Expand a domain term to its lexicon so the slice keeps the
-            // lines that govern that domain. One row per domain: match
-            // terms first, then the extra lexicon words they pull in.
+            // lines that govern that domain. Domain aliases are
+            // single-sourced in AfghanIntent; only supplementary
+            // non-alias words (units, اجرت/عیار, …) live here.
+            foreach (string word in Agent.Database.AfghanIntent.KeywordsForText(query))
+                foreach (string token in Agent.SkillSelector.NormalizeText(word)
+                             .Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                    if (token.Length >= 2 && !keywords.Contains(token))
+                        keywords.Add(token);
+            var detected = Agent.Database.AfghanIntent.Detect(query);
+            string[][] supplementary =
+            {
+                new[] { "gold_shop", "اجرت", "عیار", "مثقال", "گرام" },
+                new[] { "grocery", "کیلو", "سیر", "کارتن" },
+                new[] { "clinic", "مریض", "patient" },
+                new[] { "gov_payroll", "قابل", "تادیه" },
+                new[] { "shop", "فروش", "قرض", "مشتری", "انبار" },
+                new[] { "school", "متعلم", "صنف" },
+            };
+            foreach (string[] row in supplementary)
+                if (detected.Template == row[0])
+                    foreach (string word in row.Skip(1))
+                        if (!keywords.Contains(word)) keywords.Add(word);
+            // Non-database domains have no AfghanIntent template.
             string[][] domains =
             {
-                new[] { "تانگ", "تیل", "fuel", "petrol", "diesel",
-                        "پترول", "دیزل", "گاز" },
-                new[] { "طلا", "gold", "زرگری", "اجرت", "عیار", "مثقال", "گرام" },
-                new[] { "خوراکه", "grocery", "khoraka", "کیلو", "سیر", "کارتن" },
-                new[] { "دواخانه", "pharmacy", "دوا" },
-                new[] { "موبایل", "mobile" },
-                new[] { "رستورانت", "restaurant", "هوتل" },
-                new[] { "مکتب", "school" },
-                new[] { "کلینیک", "clinic", "مریض", "patient" },
-                new[] { "دولتی", "معاش", "بست", "قدم", "شعبه", "ریاست",
-                        "وزارت", "حاضری", "gov", "payroll", "قابل تادیه" },
-                new[] { "وارده", "صادره", "مکتوب", "دوسیه", "correspondence" },
-                new[] { "تحویلخانه", "گدام", "warehouse", "موجودی" },
-                new[] { "دکان", "shop", "فروش", "قرض", "مشتری", "انبار" },
-                new[] { "مکتب", "school", "متعلم", "صنف" },
                 new[] { "نامه", "رسمی", "عریضه", "letter", "امضا", "مهر" },
                 new[] { "صورت", "جلسه", "minutes", "فیصله" },
                 new[] { "آموزش", "درس", "تدریس", "training", "lesson" },

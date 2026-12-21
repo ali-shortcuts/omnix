@@ -29,11 +29,29 @@
     <sys:String x:Key="S.Chat.UploadImage">Upload image file…</sys:String>
     <sys:String x:Key="S.Chat.AttachedImage">Image attached</sys:String>
     <sys:String x:Key="S.Chat.ContextSee">AI sees:</sys:String>
+    <sys:String x:Key="S.Skill.Picker">Skill:</sys:String>
+    <sys:String x:Key="S.Skill.Auto">Auto</sys:String>
+    <sys:String x:Key="S.Skill.PickerTip">Auto picks the skill for each request. Picking one pins it for this pane until you change it back to Auto.</sys:String>
+    <sys:String x:Key="S.Handoff.Share">Share context</sys:String>
+    <sys:String x:Key="S.Handoff.ShareTip">Share a previewed, redacted snapshot of this document context with OMNIX in another Office app. Nothing is shared until you confirm the exact preview.</sys:String>
+    <sys:String x:Key="S.Handoff.Receive">Receive context</sys:String>
+    <sys:String x:Key="S.Handoff.ReceiveTip">Attach context you shared from another Office app to your next message. You preview it first; it is used once.</sys:String>
+    <sys:String x:Key="S.Handoff.ShareTitle">Share context to another Office app?</sys:String>
+    <sys:String x:Key="S.Handoff.ShareText">Exactly this preview (secrets and file paths removed) will be stored on this computer, protected for your Windows user, for 30 minutes, so OMNIX in another Office app can attach it to one message. It is not sent anywhere now.</sys:String>
+    <sys:String x:Key="S.Handoff.ReceiveTitle">Attach shared context?</sys:String>
+    <sys:String x:Key="S.Handoff.ReceiveText">This context was shared from another Office app. Attach attaches it to your next message only, then deletes the stored copy. Discard deletes it without using it.</sys:String>
+    <sys:String x:Key="S.Handoff.ConfirmShare">Share</sys:String>
+    <sys:String x:Key="S.Handoff.Attach">Attach to next message</sys:String>
+    <sys:String x:Key="S.Handoff.Discard">Discard</sys:String>
+    <sys:String x:Key="S.Handoff.Shared">Context shared. Open OMNIX in the other Office app and choose Receive context within 30 minutes.</sys:String>
+    <sys:String x:Key="S.Handoff.Attached">Shared context attached to your next message: {0}</sys:String>
+    <sys:String x:Key="S.Handoff.None">No shared context from another Office app is waiting (it may have expired).</sys:String>
+    <sys:String x:Key="S.Handoff.Empty">There is no document context to share yet. Select something or open a document first.</sys:String>
+    <sys:String x:Key="S.Handoff.Failed">Sharing failed; nothing was stored.</sys:String>
     <sys:String x:Key="S.Mode.Ask">Ask</sys:String>
     <sys:String x:Key="S.Mode.Plan">Plan</sys:String>
     <sys:String x:Key="S.Mode.Edit">Edit</sys:String>
     <sys:String x:Key="S.Mode.Tip">Ask: answers only, no changes. Plan: preview and approve each change. Edit: apply changes directly.</sys:String>
-    <sys:String x:Key="S.Chat.Thinking">Thinking…</sys:String>
     <sys:String x:Key="S.Chat.Cancelled">(cancelled)</sys:String>
     <sys:String x:Key="S.Chat.Copied">Copied to clipboard</sys:String>
     <sys:String x:Key="S.Chat.NothingToCopy">Nothing to copy</sys:String>
@@ -47,6 +65,15 @@
     <sys:String x:Key="S.Privacy.SessionRemember">Don't ask again for this session</sys:String>
     <sys:String x:Key="S.Privacy.LocalOnlyBlocked">Privacy Mode is "Local Only" — this request was blocked because the selected provider "{0}" is a cloud provider. Switch to a local AI provider (Ollama / LM Studio) or change Privacy Mode in Settings.</sys:String>
 
+    <!-- === Provider failover suggestion === -->
+    <sys:String x:Key="S.Failover.Title">Switch provider?</sys:String>
+    <sys:String x:Key="S.Failover.TextRetry">The selected provider failed. OMNIX found a usable alternative: "{0}". Switch to it and send this request again? Nothing was written to the document yet.</sys:String>
+    <sys:String x:Key="S.Failover.TextSwitchOnly">The selected provider failed after some changes were already applied. OMNIX found a usable alternative: "{0}". Switch to it for your next message? OMNIX will not re-send this request automatically, so applied changes are not duplicated.</sys:String>
+    <sys:String x:Key="S.Failover.SwitchRetry">Switch and retry</sys:String>
+    <sys:String x:Key="S.Failover.SwitchOnly">Switch provider</sys:String>
+    <sys:String x:Key="S.Failover.KeepCurrent">Keep current</sys:String>
+    <sys:String x:Key="S.Failover.Switched">Provider switched to {0}</sys:String>
+
     <!-- === Settings === -->
     <sys:String x:Key="S.Settings.Provider">AI Provider</sys:String>
     <sys:String x:Key="S.Settings.Model">Model</sys:String>
@@ -56,18 +83,13 @@
     <sys:String x:Key="S.Settings.ProviderDocs">Provider docs</sys:String>
     <sys:String x:Key="S.Settings.OfficialLinkOnly">Opens the provider's verified official website.</sys:String>
     <sys:String x:Key="S.Settings.NoApiKeyRequired">No API key required for this provider.</sys:String>
-    <sys:String x:Key="S.Settings.LoadModels">Load models</sys:String>
     <sys:String x:Key="S.Settings.TestConnection">Test connection</sys:String>
-    <sys:String x:Key="S.Settings.TestOk">Connection OK</sys:String>
-    <sys:String x:Key="S.Settings.TestFailed">Connection failed</sys:String>
     <sys:String x:Key="S.Settings.LocalStatus">Local AI status</sys:String>
     <sys:String x:Key="S.Settings.ProbeNow">Probe now</sys:String>
     <sys:String x:Key="S.Settings.Available">Available</sys:String>
     <sys:String x:Key="S.Settings.NotAvailable">Not available</sys:String>
     <sys:String x:Key="S.Settings.PrivacyMode">Privacy Mode (applied in the AI Gateway before any cloud call)</sys:String>
-    <sys:String x:Key="S.Settings.Privacy.LocalOnly">Local Only — data never leaves this PC</sys:String>
     <sys:String x:Key="S.Settings.Privacy.CloudAllowed">Cloud Allowed</sys:String>
-    <sys:String x:Key="S.Settings.Privacy.AskBeforeSending">Ask before sending (recommended default)</sys:String>
     <sys:String x:Key="S.Settings.Appearance">Appearance</sys:String>
     <sys:String x:Key="S.Settings.Theme.System">System</sys:String>
     <sys:String x:Key="S.Settings.Theme.Light">Light</sys:String>
@@ -76,26 +98,17 @@
     <sys:String x:Key="S.Settings.HistoryLimits">Chat history limits</sys:String>
     <sys:String x:Key="S.Settings.History.Messages">Max messages</sys:String>
     <sys:String x:Key="S.Settings.History.Days">Max age (days)</sys:String>
-    <sys:String x:Key="S.Settings.ContextLimits">Context limits (per request)</sys:String>
-    <sys:String x:Key="S.Settings.Context.Cells">Max cells</sys:String>
-    <sys:String x:Key="S.Settings.Context.Tokens">Max tokens</sys:String>
     <sys:String x:Key="S.Settings.PreferLocal">Prefer Local AI when available</sys:String>
     <sys:String x:Key="S.Settings.CustomProvider">Custom provider (OpenAI-compatible)</sys:String>
     <sys:String x:Key="S.Settings.CustomName">Name</sys:String>
     <sys:String x:Key="S.Settings.CustomBaseUrl">Base URL</sys:String>
     <sys:String x:Key="S.Settings.Saved">Settings saved</sys:String>
-    <sys:String x:Key="S.Settings.VisionSupported">This provider/model supports image analysis (Vision).</sys:String>
-    <sys:String x:Key="S.Settings.VisionNotSupported">This provider/model does NOT support image analysis (Vision).</sys:String>
-    <sys:String x:Key="S.Settings.VisionUnknown">Vision support unknown — test with an image to find out.</sys:String>
 
     <!-- === Tools === -->
     <sys:String x:Key="S.Tools.ConfirmTitle">OMNIX wants to modify this document</sys:String>
     <sys:String x:Key="S.Tools.ConfirmApply">Apply</sys:String>
     <sys:String x:Key="S.Tools.ConfirmCancel">Cancel</sys:String>
-    <sys:String x:Key="S.Tools.UndoHint">You can undo this with Ctrl+Z (native Office undo).</sys:String>
-    <sys:String x:Key="S.Tools.UnknownTool">Unknown or non-whitelisted tool requested: {0}</sys:String>
     <sys:String x:Key="S.Tools.Applied">Change applied — press Ctrl+Z to undo.</sys:String>
-    <sys:String x:Key="S.Tools.CancelledByUser">The change was cancelled by the user.</sys:String>
 
     <!-- === Errors === -->
     <sys:String x:Key="Err.Network">Network error while contacting the AI provider. The request could not reach the endpoint.</sys:String>
@@ -105,7 +118,7 @@
     <sys:String x:Key="Err.Auth">Authentication failed — the provider rejected the API key.</sys:String>
     <sys:String x:Key="Err.AuthFix">Open Settings, re-enter the API key for this provider and test the connection.</sys:String>
     <sys:String x:Key="Err.Model">The selected model is not available on this provider.</sys:String>
-    <sys:String x:Key="Err.ModelFix">Use "Load models" in Settings and pick a model the provider actually offers.</sys:String>
+    <sys:String x:Key="Err.ModelFix">Use "Detect models" in Settings and pick a model the provider actually offers.</sys:String>
     <sys:String x:Key="Err.Provider">The AI provider reported an error.</sys:String>
     <sys:String x:Key="Err.ProviderFix">Retry. If it persists, switch provider/model in Settings.</sys:String>
     <sys:String x:Key="Err.ProviderPrivacy">The AI provider could not route this request because of its privacy/data-policy restrictions.</sys:String>
@@ -126,7 +139,6 @@
 
     <!-- === Installer / misc === -->
     <sys:String x:Key="S.Misc.Version">Version</sys:String>
-    <sys:String x:Key="S.Misc.Office">Host</sys:String>
     <sys:String x:Key="S.System">System</sys:String>
     <sys:String x:Key="S.Learning.Title">Learning &amp; memory</sys:String>
     <sys:String x:Key="S.Learning.Explain">Build recipes (table structure only — no names or data) are saved on this PC. Nothing is uploaded unless you share it yourself.</sys:String>
@@ -143,13 +155,20 @@
     <sys:String x:Key="S.Learning.ShareOpened">GitHub opened: review the recipe there and press Submit to share. Closing the tab shares nothing.</sys:String>
     <sys:String x:Key="S.Learning.Exported">Recipes exported (structure only).</sys:String>
     <sys:String x:Key="S.Learning.Failed">Learning action failed.</sys:String>
+    <sys:String x:Key="S.Learning.Import">Import recipes</sys:String>
+    <sys:String x:Key="S.Learning.Imported">Recipes imported: {0} new or updated.</sys:String>
+    <sys:String x:Key="S.Learning.Pause">Pause learning</sys:String>
+    <sys:String x:Key="S.Learning.Resume">Resume learning</sys:String>
+    <sys:String x:Key="S.Learning.Paused">Learning paused — nothing is recorded or used until you resume.</sys:String>
+    <sys:String x:Key="S.Learning.Resumed">Learning resumed.</sys:String>
+    <sys:String x:Key="S.Learning.DeleteMemory">Delete saved recipes</sys:String>
+    <sys:String x:Key="S.Learning.Deleted">Saved recipes deleted from this PC.</sys:String>
     <sys:String x:Key="S.Security.EndpointEmpty">Custom provider Base URL is not configured. Set it in Settings.</sys:String>
     <sys:String x:Key="S.Security.EndpointInvalid">Custom provider Base URL must be an absolute http:// or https:// URL.</sys:String>
     <sys:String x:Key="S.Security.EndpointMetadata">That address is a cloud metadata/link-local endpoint and is blocked for safety. Use your AI server address instead.</sys:String>
     <sys:String x:Key="S.Security.EndpointHttps">Public custom providers must use HTTPS. Clear-text HTTP is allowed only for localhost or your private LAN.</sys:String>
     <sys:String x:Key="S.Security.EndpointSecret">Custom provider Base URL must not embed a username, password, query or fragment. Store the API key in OMNIX Settings instead.</sys:String>
     <sys:String x:Key="S.Security.ExportPathInvalid">That destination is not a valid export file path.</sys:String>
-    <sys:String x:Key="S.Diagnostics">Diagnostic report</sys:String>
     <sys:String x:Key="S.BugMonitor.Title">Bug monitor</sys:String>
     <sys:String x:Key="S.BugMonitor.Explain">Every install, load and runtime error is recorded in one JSON file. Send that file complete for support; it has no API keys or document content.</sys:String>
     <sys:String x:Key="S.BugMonitor.CopyPath">Copy bug file path</sys:String>
@@ -232,6 +251,7 @@
     <sys:String x:Key="S.Settings.ProbingLocal">Probing local AI…</sys:String>
     <sys:String x:Key="S.Settings.Cancelled">Cancelled.</sys:String>
     <sys:String x:Key="S.Settings.SaveFailed">Could not save settings. Please try again.</sys:String>
+    <sys:String x:Key="S.Settings.ChangedElsewhere">Settings were changed in another Office window. The page was refreshed — please review and save again.</sys:String>
     <sys:String x:Key="S.Chat.ImportTooLarge">Text file is too large. Split it into smaller files.</sys:String>
     <sys:String x:Key="S.Chat.ImportTooLong">Combined text exceeds 65,536 characters. Nothing was removed.</sys:String>
     <sys:String x:Key="S.Chat.ImportUnreadable">Could not read this text file. Use UTF-8 text.</sys:String>
@@ -254,5 +274,65 @@
     <sys:String x:Key="S.Journal.NotReversible">No before-snapshot for this change, so OMNIX cannot revert it. Use Ctrl+Z or undo it manually.</sys:String>
     <sys:String x:Key="S.Journal.WillJournal">This change will be recorded in the undo journal; after applying you can accept or reject it on its own.</sys:String>
     <sys:String x:Key="S.Journal.Target">Target: {0}</sys:String>
+    <sys:String x:Key="S.Journal.Partial">Applied only partly (error during apply) — inspect, then accept or reject</sys:String>
     <sys:String x:Key="S.DiagnosticsFailed">Report export failed.</sys:String>
+
+    <!-- === Ribbon / a11y / execution (night UI hardening) === -->
+    <sys:String x:Key="S.Ribbon.GroupAssistant">AI Assistant</sys:String>
+    <sys:String x:Key="S.Ribbon.GroupTools">Tools</sys:String>
+    <sys:String x:Key="S.Ribbon.OpenScreentip">Open OMNIX workspace</sys:String>
+    <sys:String x:Key="S.Ribbon.OpenSupertip">Opens the OMNIX AI workspace beside this document. Chat, settings and reference tools stay in the task pane.</sys:String>
+    <sys:String x:Key="S.Ribbon.SettingsScreentip">Open OMNIX settings</sys:String>
+    <sys:String x:Key="S.Ribbon.SettingsSupertip">Choose the AI provider and model, interface language, theme and privacy mode.</sys:String>
+    <sys:String x:Key="S.Settings.Theme">Theme</sys:String>
+    <sys:String x:Key="S.Dialog.Before">Before:</sys:String>
+    <sys:String x:Key="S.Dialog.After">After:</sys:String>
+    <sys:String x:Key="S.Dialog.AfterExact">After — exact changes:</sys:String>
+    <sys:String x:Key="S.About.SystemFailed">System detection failed</sys:String>
+    <sys:String x:Key="S.About.NoRecentErrors">No recent errors ✅</sys:String>
+    <sys:String x:Key="S.About.RecentErrors">Recent errors: {0}</sys:String>
+    <sys:String x:Key="S.About.PreparingReport">Preparing report…</sys:String>
+    <sys:String x:Key="S.About.ReportSaved">Report saved: {0} traces.</sys:String>
+    <sys:String x:Key="S.Execution.Preparing">Preparing</sys:String>
+    <sys:String x:Key="S.Execution.RequestEnded">Request ended</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Preparing">Preparing</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Waiting">Waiting for model</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Processing">Processing</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Inspecting">Inspecting</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Preview">Preview</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Applying">Applying</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Verifying">Verifying</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Verified">Plan verified</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Incomplete">Plan incomplete</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Complete">Tool completed</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Cancelled">Stopped</sys:String>
+    <sys:String x:Key="S.Execution.Phase.Failed">Tool failed</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Inspect">Inspect the actual target before changing it.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Preview">Prepare the target range and proposed change.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Apply">The actual Office tool applies the change.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Verify">Compare actual content and formulas with the plan criteria.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Incomplete">Some plan criteria still fail; inspect and repair the existing target.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Verified">All recorded plan criteria passed this check.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Complete">This tool ended; completion of the whole request is checked separately.</sys:String>
+    <sys:String x:Key="S.Chat.Interrupted">[Interrupted — check applied changes before retrying.]</sys:String>
+    <sys:String x:Key="S.Reference.SearchTopic">Search function name or topic</sys:String>
+    <sys:String x:Key="S.A11y.ChatView">OMNIX Chat</sys:String>
+    <sys:String x:Key="S.A11y.ExecutionSpeed">Execution speed</sys:String>
+    <sys:String x:Key="S.A11y.Conversation">OMNIX conversation</sys:String>
+    <sys:String x:Key="S.A11y.DismissStatus">Dismiss status</sys:String>
+    <sys:String x:Key="S.A11y.RemoveImage">Remove attached image</sys:String>
+    <sys:String x:Key="S.A11y.ChatInput">OMNIX chat input</sys:String>
+    <sys:String x:Key="S.A11y.Mode">Ask Plan Edit mode</sys:String>
+    <sys:String x:Key="S.A11y.Workspace">OMNIX Workspace</sys:String>
+    <sys:String x:Key="S.A11y.ReferenceHost">Reference host</sys:String>
+    <sys:String x:Key="S.A11y.ReferenceLanguage">Reference language</sys:String>
+    <sys:String x:Key="S.A11y.ReferenceResults">Reference results</sys:String>
+    <sys:String x:Key="S.A11y.UserMessage">OMNIX user message</sys:String>
+    <sys:String x:Key="S.A11y.AssistantMessage">OMNIX assistant message</sys:String>
+    <sys:String x:Key="S.A11y.UserMessageBody">OMNIX user message body</sys:String>
+    <sys:String x:Key="S.A11y.AssistantMessageBody">OMNIX assistant message body</sys:String>
+    <sys:String x:Key="S.Settings.CustomModel">Custom Model</sys:String>
+    <sys:String x:Key="S.Chat.TextFiles">Text files</sys:String>
+    <sys:String x:Key="S.Learning.Recipes">OMNIX recipes</sys:String>
+    <sys:String x:Key="S.Journal.RevertUnavailable">Revert is unavailable in this host.</sys:String>
 </ResourceDictionary>

@@ -327,7 +327,7 @@ function Test-HostAiE2E($officeHost) {
         Start-Sleep -Milliseconds 450
 
         $open = Find-UiElementByExactName $root 'Open Workspace'
-        if ($null -eq $open) { $open = Find-UiElementByNameFragment $root @('Open Workspace') }
+        if ($null -eq $open) { $open = Find-UiElementByNameFragment $root @('Open Workspace', (-join @([char]0x628,[char]0x627,[char]0x632,[char]0x20,[char]0x6a9,[char]0x631,[char]0x62f,[char]0x646,[char]0x20,[char]0x645,[char]0x62d,[char]0x6cc,[char]0x637,[char]0x20,[char]0x6a9,[char]0x627,[char]0x631))) }
         if ($null -eq $open -or -not (Activate-UiElement $open)) { throw 'Open Workspace could not be invoked.' }
         Start-Sleep -Milliseconds $WorkspaceDelayMs
 

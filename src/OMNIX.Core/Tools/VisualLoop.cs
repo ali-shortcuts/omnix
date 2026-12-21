@@ -107,11 +107,24 @@ namespace OMNIX.Core.Tools
             };
 
         // execute_office_capability ids whose result is a visible object
-        // (chart/table/textbox/shape/picture): worth one final look.
+        // or a layout change a picture/structural read can judge. Every
+        // id here must exist in the capability registry (the old list
+        // carried the dead id "image.insert" and missed the real
+        // shape.textbox / table.add / chart.insert / pivot.create).
+        // Deliberately NOT here: paragraph.write, shape.text and
+        // table.cell_text — document/deck builds repeat them per
+        // paragraph/slide, per-step captures would burn the whole
+        // budget on step 3, and the finished result is captured once
+        // at verify_execution_plan (FinalResult) instead.
         private static readonly string[] LayoutCapabilityIds =
         {
-            "chart.create", "table.create", "table.insert", "textbox.add",
-            "shape.add", "picture.insert", "image.insert", "slide.add"
+            "chart.create", "chart.insert", "table.create", "table.insert",
+            "table.add", "textbox.add", "shape.textbox", "shape.add",
+            "shape.duplicate", "line.add", "connector.add",
+            "picture.insert", "pivot.create", "sparkline.add",
+            "slide.add", "slide.duplicate", "slide.layout",
+            "slide.background", "toc.insert", "caption.insert",
+            "content_control.add", "header.set", "footer.set"
         };
 
         public static bool IsLayoutSensitiveCapability(string capabilityId)
@@ -191,9 +204,15 @@ namespace OMNIX.Core.Tools
                 (toolName == "execute_office_capability" &&
                  IsLayoutSensitiveCapability(capabilityId)))
             {
-                return success
-                    ? Yes(VisualCaptureTrigger.LayoutWriteComplete)
-                    : Yes(VisualCaptureTrigger.Failure);
+                if (!success) return Yes(VisualCaptureTrigger.Failure);
+                // Reserve the last capture for the finished result
+                // (verify_execution_plan FinalResult) or a failure: a
+                // deck/doc build repeats layout writes per slide, and
+                // spending all 3 on the first slides left nothing to
+                // look at the completed job with.
+                if (capturesAlreadyUsed >= MaxCapturesPerRequest - 1)
+                    return No("capture_reserved_for_final");
+                return Yes(VisualCaptureTrigger.LayoutWriteComplete);
             }
 
             return No("not_layout_sensitive");

@@ -32,7 +32,18 @@ namespace OMNIX.Core.Agent
     public sealed class SkillPack
     {
         public string Id;
-        public string Version;          // major.minor.patch
+        public string Version;          // major.minor (legacy major.minor.patch still parses)
+
+        /// <summary>Two-number version for anything user/model-visible;
+        /// a legacy patch part stays internal to ordering only.</summary>
+        public string DisplayVersion
+        {
+            get
+            {
+                var parts = (Version ?? "0.0").Split('.');
+                return parts.Length >= 2 ? parts[0] + "." + parts[1] : Version;
+            }
+        }
         public SkillHost Host;
         public string TitleEn;
         public string TitleFa;
@@ -104,7 +115,7 @@ namespace OMNIX.Core.Agent
         private static readonly Regex IdPattern =
             new Regex("^[a-z0-9]+(-[a-z0-9]+)*$", RegexOptions.Compiled);
         private static readonly Regex VersionPattern =
-            new Regex("^[0-9]+\\.[0-9]+\\.[0-9]+$", RegexOptions.Compiled);
+            new Regex("^[0-9]+\\.[0-9]+(\\.[0-9]+)?$", RegexOptions.Compiled);
 
         public static SkillPack Parse(string text, string source, out string error)
         {
@@ -141,7 +152,7 @@ namespace OMNIX.Core.Agent
             if (id == null || id.Length > 64 || !IdPattern.IsMatch(id))
             { error = "invalid or missing id"; return null; }
 
-            string version = Get(meta, "version") ?? "0.0.0";
+            string version = Get(meta, "version") ?? "0.0";
             if (!VersionPattern.IsMatch(version))
             { error = "invalid version '" + version + "'"; return null; }
 
@@ -522,14 +533,14 @@ namespace OMNIX.Core.Agent
                 if (!replace)
                 {
                     Report(diagnostics, log,
-                        "skills: kept " + existing.Id + " v" + existing.Version +
-                        " from " + existing.Source + " over v" + pack.Version +
+                        "skills: kept " + existing.Id + " v" + existing.DisplayVersion +
+                        " from " + existing.Source + " over v" + pack.DisplayVersion +
                         " from " + source);
                     return;
                 }
                 Report(diagnostics, log,
-                    "skills: " + pack.Id + " v" + pack.Version + " from " + source +
-                    " overrides v" + existing.Version + " from " + existing.Source);
+                    "skills: " + pack.Id + " v" + pack.DisplayVersion + " from " + source +
+                    " overrides v" + existing.DisplayVersion + " from " + existing.Source);
             }
             byId[pack.Id] = pack;
         }

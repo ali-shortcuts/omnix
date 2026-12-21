@@ -199,6 +199,7 @@ namespace OMNIX.Excel
                 Logger.Error("startup-debug", "Excel pane shutdown cleanup failed", ex);
             }
 
+            try { if (Ribbon != null) Ribbon.DetachLanguageSubscription(); } catch { }
             UnregisterDispatcherHandler();
             AppDomain.CurrentDomain.UnhandledException -= OnUnhandledException;
             System.Threading.Tasks.TaskScheduler.UnobservedTaskException -= OnUnobservedTaskException;

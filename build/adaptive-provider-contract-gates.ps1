@@ -40,7 +40,7 @@ foreach ($needle in @(
     'AverageLatencyMs',
     'CircuitOpenUntilUtc',
     'ShouldOpenCircuit(OmnixException error)',
-    'RecordFailure(string providerId, OmnixException error)',
+    'RecordFailure(string providerId, string model, OmnixException error)',
     'category=provider_unavailable',
     'category=rate_limit_or_quota'
 )) { Require $health $needle 'adaptive provider state/classification drifted.' }
@@ -49,9 +49,9 @@ Forbid $health 'ApiKey' 'health telemetry must never retain provider secrets.'
 
 foreach ($needle in @(
     'ProviderHealthTracker _health',
-    '_health.RecordFailure(provider.Info.Id, ex)',
-    '_health.RecordSuccess(provider.Info.Id, sw.ElapsedMilliseconds)',
-    '_health.IsCircuitOpen(provider.Info.Id)',
+    '_health.RecordFailure(provider.Info.Id, providerCredentials.Model, ex)',
+    '_health.RecordSuccess(provider.Info.Id, providerCredentials.Model, sw.ElapsedMilliseconds)',
+    '_health.IsCircuitOpen(provider.Info.Id, providerCredentials.Model)',
     'SuggestAlternative(provider, req.HasImages',
     'never silently moves Office data'
 )) { Require $gateway $needle 'Gateway must use the adaptive provider engine without silent cloud failover.' }
@@ -62,11 +62,14 @@ if ($privacyIndex -lt 0 -or $sendIndex -lt 0 -or $privacyIndex -gt $sendIndex) {
     $failures.Add('AiGateway privacy ordering changed: privacy confirmation must remain before provider SendAsync.')
 }
 
-Require $router 'ThenBy(x => _health != null ? _health.GetRoutingPenalty(x.Info.Id) : 0)' 'compatible local providers must be health-ranked.'
-Require $router '_health.IsCircuitOpen(provider.Info.Id)' 'router must exclude local providers with an open circuit.'
+Require $router 'ThenBy(x => _health != null ? _health.GetRoutingPenalty(x.Info.Id, LocalModel(x.Info.Id)) : 0)' 'compatible local providers must be health-ranked.'
+Require $router '_health.IsCircuitOpen(provider.Info.Id, LocalModel(provider.Info.Id))' 'router must exclude local providers with an open circuit.'
 Require $resilience 'IsRetryable(OmnixException ex)' 'retry classification must remain centralized.'
 Require $resilience 'provider_response_body=REDACTED' 'unexpected transport diagnostics must remain redacted.'
 Require 'src/OMNIX.Core/OMNIX.Core.csproj' 'AiGateway\ProviderHealth.cs' 'adaptive provider source must compile into OMNIX.Core.'
+Require 'src/OMNIX.Core/OMNIX.Core.csproj' 'Tools\ToolSchemas.cs' 'per-tool provider schemas must compile into OMNIX.Core.'
+Require 'src/OMNIX.Core/Ui/WorkspaceController.cs' '_gateway.SuggestFailover += OnSuggestFailover' 'failover suggestion must reach the UI, never apply silently.'
+Require 'src/OMNIX.Core/Ui/WorkspaceController.cs' 'FailoverPolicy.Decide(' 'failover retry offer must stay policy-gated (no auto-retry after writes).'
 
 foreach ($needle in @(
     'PROVIDER-ADAPTIVE-RESILIENCE-RUNTIME-001',

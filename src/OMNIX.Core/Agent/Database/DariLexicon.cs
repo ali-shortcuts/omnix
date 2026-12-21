@@ -156,6 +156,14 @@ namespace OMNIX.Core.Agent.Database
                 foreach (string v in entry.Variants)
                     if (AfghanIntent.Normalize(v) == n)
                         return entry.Canonical;
+            // Forbidden substitutes are single-sourced in
+            // AfghanIntent.ForbiddenTerms: a typed بنزین فروشی / داروخانه
+            // normalizes to the correct Dari term even if no lexicon
+            // variant lists it.
+            string replacement;
+            string forbidden = AfghanIntent.ForbiddenTermIn(typed, out replacement);
+            if (forbidden != null && AfghanIntent.Normalize(forbidden) == n)
+                return replacement;
             return null;
         }
 

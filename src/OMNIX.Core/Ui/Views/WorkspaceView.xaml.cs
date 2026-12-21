@@ -79,9 +79,9 @@ namespace OMNIX.Core.Ui
 
             ReferenceText.FlowDirection = persian ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
             ReferenceQuery.FlowDirection = persian ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
-            ReferenceQuery.ToolTip = persian ? "جستجوی نام تابع یا موضوع" : "Search function name or topic";
-            ReferencePreviousButton.Content = persian ? "قبلی" : "Previous";
-            ReferenceNextButton.Content = persian ? "بعدی" : "Next";
+            ReferenceQuery.ToolTip = Localization.Strings.T("S.Reference.SearchTopic", language);
+            ReferencePreviousButton.Content = Localization.Strings.T("S.Previous", language);
+            ReferenceNextButton.Content = Localization.Strings.T("S.Next", language);
             // Tab label stays on the selected UI language (DynamicResource
             // S.Tab.Learn); only the reference content follows this picker.
 

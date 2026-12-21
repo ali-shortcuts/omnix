@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using Newtonsoft.Json.Linq;
+using OMNIX.Core.Agent;
 using OMNIX.Core.Agent.Database;
 using OMNIX.Core.Tools;
 
@@ -182,7 +184,7 @@ internal static class JournalTests
 
         var slide = WriteTargeting.Derive("PowerPoint", ToolNames.AddSpeakerNotes,
             "{\"slide\":3,\"notes\":\"hi\"}");
-        Eq("Slide 3", slide.Label, "targeting: slide label");
+        Eq("Slide 3 notes", slide.Label, "targeting: slide notes label");
 
         var shape = WriteTargeting.Derive("PowerPoint", ToolNames.ExecuteOfficeCapability,
             "{\"capability\":\"shape.text\",\"args\":{\"slide\":2,\"shape\":\"Title 1\",\"text\":\"x\"}}");
@@ -199,5 +201,192 @@ internal static class JournalTests
             "{\"text\":\"new\"}");
         Eq(0, noTarget.Citations.Count,
             "targeting: selection rewrite has no arg-derived citation (adapter refines)");
+
+        // --- targeting: slide.add index, capability case, Word scopes ---
+        var slideAdd = WriteTargeting.Derive("PowerPoint", ToolNames.ExecuteOfficeCapability,
+            "{\"capability\":\"slide.add\",\"args\":{\"index\":5,\"layout\":\"text\"}}");
+        Eq("Slide 5 (new)", slideAdd.Label, "targeting: slide.add names insertion index");
+        var mixedCase = WriteTargeting.Derive("PowerPoint", ToolNames.ExecuteOfficeCapability,
+            "{\"capability\":\"Shape.Text\",\"args\":{\"slide\":2,\"shape\":\"Title 1\",\"text\":\"x\"}}");
+        Eq("Slide 2 / Title 1", mixedCase.Label,
+            "targeting: capability case normalized like the engine");
+        Eq("shape.text", mixedCase.Citations[0].Label,
+            "targeting: citation label is the normalized capability id");
+        var header = WriteTargeting.Derive("Word", ToolNames.ExecuteOfficeCapability,
+            "{\"capability\":\"header.set\",\"args\":{\"text\":\"x\"}}");
+        Eq("Header (current section)", header.Label, "targeting: header scope named");
+        Eq(0, header.Citations.Count, "targeting: scope label invents no citation");
+        var findReplace = WriteTargeting.Derive("Word", ToolNames.ExecuteOfficeCapability,
+            "{\"capability\":\"text.find_replace\",\"args\":{\"find\":\"a\",\"replace\":\"b\"}}");
+        Eq("Document (find/replace, main story)", findReplace.Label,
+            "targeting: find/replace document scope named");
+        var selection = WriteTargeting.Derive("Word", ToolNames.ExecuteOfficeCapability,
+            "{\"capability\":\"selection.font\",\"args\":{\"bold\":true}}");
+        Eq("Selection", selection.Label, "targeting: selection scope named");
+        var wordCell = WriteTargeting.Derive("Word", ToolNames.ExecuteOfficeCapability,
+            "{\"capability\":\"table.cell_text\",\"args\":{\"row\":2,\"column\":3,\"text\":\"x\"}}");
+        Eq("Table cell R2C3 (current table)", wordCell.Label,
+            "targeting: word table cell named");
+        var pptCell = WriteTargeting.Derive("PowerPoint", ToolNames.ExecuteOfficeCapability,
+            "{\"capability\":\"table.cell_text\",\"args\":{\"slide\":4,\"shape\":\"Table 1\",\"row\":2,\"column\":3,\"text\":\"x\"}}");
+        Eq("Slide 4 / Table 1 cell R2C3", pptCell.Label,
+            "targeting: ppt table cell named");
+
+        // --- partial-COM journal: guard-safe snapshots only ---
+        var partialWord = new JournalSnapshot
+        {
+            Kind = JournalRevertKind.WordRangeText, WordStart = 10,
+            BeforeText = "old", AfterText = "new"
+        };
+        Check(!partialWord.ForPartialFailure().Truncated,
+            "partial: guarded word snapshot stays reversible");
+        Check(!partialWord.Truncated,
+            "partial: ForPartialFailure does not mutate the input");
+        var unguardedNotes = new JournalSnapshot
+        {
+            Kind = JournalRevertKind.PowerPointNotesText, SlideIndex = 2,
+            BeforeText = "old notes"
+        };
+        Check(unguardedNotes.ForPartialFailure().Truncated,
+            "partial: text snapshot without after-guard is not reversible");
+        var guardedShape = new JournalSnapshot
+        {
+            Kind = JournalRevertKind.PowerPointShapeText, SlideIndex = 2,
+            ShapeName = "Title 1", BeforeText = "old", AfterText = "new"
+        };
+        Check(!guardedShape.ForPartialFailure().Truncated,
+            "partial: guarded shape snapshot stays reversible");
+        var newSheets = new JournalSnapshot
+        {
+            Kind = JournalRevertKind.ExcelNewSheets,
+            Sheets = new List<string> { "Data" }
+        };
+        Check(newSheets.ForPartialFailure().Truncated,
+            "partial: failed sheet creation never offers delete-revert");
+        var newSlideNoId = new JournalSnapshot
+        {
+            Kind = JournalRevertKind.PowerPointNewSlide, SlideIndex = 3,
+            AfterText = "Title"
+        };
+        Check(newSlideNoId.ForPartialFailure().Truncated,
+            "partial: new slide without stable id is not reversible");
+        var newSlideWithId = new JournalSnapshot
+        {
+            Kind = JournalRevertKind.PowerPointNewSlide, SlideIndex = 3,
+            SlideId = 257, AfterText = "Title"
+        };
+        Check(!newSlideWithId.ForPartialFailure().Truncated,
+            "partial: new slide with captured SlideID stays reversible");
+        var excelRange = new JournalSnapshot
+        {
+            Kind = JournalRevertKind.ExcelRange, Sheet = "Data", Address = "A1"
+        };
+        Check(!excelRange.ForPartialFailure().Truncated,
+            "partial: excel range restore is safe when nothing landed");
+
+        var partialEntry = ExcelEntry("partial", now, JournalState.PendingReview);
+        partialEntry.PartialFailure = new string('e', 900);
+        ChangeJournalStore.Prepare(partialEntry);
+        Check(partialEntry.IsPartial, "partial: entry reports IsPartial");
+        Check(partialEntry.PartialFailure.Length <= 501,
+            "partial: failure text capped for storage");
+        Check(partialEntry.Accept(), "partial: accept keeps whatever landed");
+
+        // --- visual loop: real layout ids + final-capture reserve ---
+        foreach (string id in new[]
+            { "shape.textbox", "table.add", "chart.insert", "pivot.create",
+              "slide.duplicate", "toc.insert", "header.set" })
+            Check(VisualLoop.IsLayoutSensitiveCapability(id),
+                "visual: layout capability " + id);
+        Check(!VisualLoop.IsLayoutSensitiveCapability("image.insert"),
+            "visual: dead capability id removed");
+        Check(!VisualLoop.IsLayoutSensitiveCapability("paragraph.write"),
+            "visual: paragraph.write captured at final verify, not per step");
+        Check(VisualLoop.Decide("insert_slide", true, false,
+                VisualLoop.MaxCapturesPerRequest - 2, false, true, true).Capture,
+            "visual: layout capture allowed before reserve");
+        var reserved = VisualLoop.Decide("insert_slide", true, false,
+            VisualLoop.MaxCapturesPerRequest - 1, false, true, true);
+        Check(!reserved.Capture && reserved.Reason == "capture_reserved_for_final",
+            "visual: last capture reserved for final result");
+        Check(VisualLoop.Decide("verify_execution_plan", true, false,
+                VisualLoop.MaxCapturesPerRequest - 1, false, true, true).Capture,
+            "visual: final result uses the reserved capture");
+        Check(VisualLoop.Decide("insert_slide", false, false,
+                VisualLoop.MaxCapturesPerRequest - 1, false, true, true).Capture,
+            "visual: failure uses the reserved capture");
+
+        // --- plan/checkpoint bounds ---
+        Check(PlanLimits.IsResumableStepCount(36),
+            "plan: 36-step checkpoint resumable");
+        Check(PlanLimits.IsResumableStepCount(113),
+            "plan: compiled-size checkpoint resumable (was rejected)");
+        Check(!PlanLimits.IsResumableStepCount(PlanLimits.MaxCheckpointSteps + 1),
+            "plan: oversized checkpoint rejected");
+        Check(!PlanLimits.IsResumableStepCount(0),
+            "plan: empty checkpoint rejected");
+        Eq(PlanLimits.MaxCompiledPlanSteps, PlanLimits.MaxCheckpointSteps,
+            "plan: checkpoint bound mirrors compiled bound");
+
+        // --- deterministic document/deck compiler ---
+        var deck = DocumentCompiler.CompileDeck(JArray.Parse(
+            "[{\"title\":\"عنوان\",\"body\":\"نکتهٔ اول\\nنکتهٔ دوم\",\"notes\":\"یادداشت\"}," +
+            "{\"title\":\"خلاصه\",\"body\":\"پایان\"}]"), 4);
+        Eq(3, deck.Count, "compiler: deck steps = slides + notes step");
+        Eq("slide-4", (string)deck[0]["id"], "compiler: slide id at startIndex");
+        Eq("insert_slide", (string)deck[0]["tool"], "compiler: slide tool");
+        Eq("4", (string)deck[0]["args"]["index"], "compiler: slide index arg");
+        Eq("notes-4", (string)deck[1]["id"], "compiler: notes step follows its slide");
+        Eq("slide-5", (string)deck[2]["id"], "compiler: second slide index advances");
+        var deckChecks = (JArray)deck[0]["checks"];
+        Check(deckChecks.OfType<JObject>().Any(c =>
+                (string)c["kind"] == "text" && (bool?)c["exact"] == true &&
+                (int)c["shape"] == 1),
+            "compiler: exact title check on shape 1");
+        Check(deckChecks.OfType<JObject>().Any(c =>
+                (string)c["kind"] == "text" && (int)c["shape"] == 2),
+            "compiler: exact body check on shape 2");
+        Check(!deck.OfType<JObject>().Any(s =>
+                (string)s["args"]["capability"] == "text.paragraph"),
+            "compiler: no alignment steps fighting insert_slide design");
+
+        var doc = DocumentCompiler.CompileWordSections("گزارش",
+            JArray.Parse("[{\"heading\":\"مقدمه\",\"body\":\"متن\"}]"), true);
+        Eq(3, doc.Count, "compiler: word title+heading+body steps");
+        Eq(true, (bool)doc[0]["args"]["args"]["requireBlankDocument"],
+            "compiler: first paragraph carries blank guard");
+        Eq(false, (bool)doc[1]["args"]["args"]["requireBlankDocument"],
+            "compiler: later paragraphs do not re-require blank");
+        Eq("", (string)doc[1]["args"]["args"]["expectedBefore"],
+            "compiler: append paragraphs expect empty target");
+        var docChecks = (JArray)doc[1]["checks"];
+        Check(docChecks.OfType<JObject>().Any(c =>
+                (string)c["kind"] == "paragraph_style" && (int)c["styleId"] == -2),
+            "compiler: heading style id check");
+        Check(docChecks.OfType<JObject>().Any(c =>
+                (string)c["kind"] == "paragraph_format" &&
+                (string)c["alignment"] == "right" && (bool)c["rtl"]),
+            "compiler: rtl paragraph format check");
+
+        Check(Throws(() => DocumentCompiler.CompileDeck(
+                JArray.Parse("[{\"title\":\"\",\"body\":\"\"}]"), 1)),
+            "compiler: empty slide rejected with repair hint");
+        Check(Throws(() => DocumentCompiler.CompileWordSections("t",
+                JArray.Parse("[{\"heading\":\"h\",\"body\":\"\"}]"), true)),
+            "compiler: empty section body rejected");
+        Check(Throws(() => DocumentCompiler.CompileWordParagraphs(
+                JArray.Parse("[{\"text\":\"x\",\"role\":\"quote\"}]"), true)),
+            "compiler: unknown paragraph role rejected");
+        var manySlides = new JArray();
+        for (int i = 0; i < PlanLimits.MaxModelPlanSteps + 1; i++)
+            manySlides.Add(new JObject { ["title"] = "s" + i, ["body"] = "b" });
+        Check(Throws(() => DocumentCompiler.CompileDeck(manySlides, 1)),
+            "compiler: deck beyond one plan rejected, split requested");
+    }
+
+    private static bool Throws(Action action)
+    {
+        try { action(); return false; }
+        catch (ArgumentException) { return true; }
     }
 }

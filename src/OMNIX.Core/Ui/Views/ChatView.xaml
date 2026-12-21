@@ -6,7 +6,7 @@
              mc:Ignorable="d"
              d:DesignWidth="360" d:DesignHeight="600"
              AutomationProperties.AutomationId="OMNIX.ChatView"
-             AutomationProperties.Name="OMNIX Chat"
+             AutomationProperties.Name="{DynamicResource S.A11y.ChatView}"
              Background="{DynamicResource B.Background}"
              SizeChanged="OnChatViewSizeChanged">
 
@@ -38,7 +38,8 @@
                                 <Setter TargetName="bd" Property="Opacity" Value="0.85" />
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource B.Accent}" />
+                                <!-- Foreground, not Accent: visible on accent-filled Send/Jump too. -->
+                                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource B.Foreground}" />
                                 <Setter TargetName="bd" Property="BorderThickness" Value="2" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
@@ -116,6 +117,7 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
         <!-- Execution status: one compact line; details (speed / lesson / steps) collapse. -->
@@ -131,12 +133,13 @@
                     <TextBlock x:Name="ExecutionText" Grid.Column="0" FontSize="13" FontWeight="Bold"
                                Foreground="{DynamicResource B.Foreground}"
                                TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
-                               AutomationProperties.AutomationId="OMNIX.ExecutionStatus" />
+                               AutomationProperties.AutomationId="OMNIX.ExecutionStatus"
+                               AutomationProperties.LiveSetting="Polite" />
                     <Button x:Name="ExecutionToggle" Grid.Column="1" Style="{StaticResource MiniButton}"
                             Content="▾" Padding="6,0" FontSize="11" Margin="6,0,0,0"
                             ToolTip="{DynamicResource S.Chat.Steps}" Click="OnExecutionToggle"
                             AutomationProperties.AutomationId="OMNIX.ExecutionToggle"
-                            AutomationProperties.Name="Execution details" />
+                            AutomationProperties.Name="{DynamicResource S.Chat.Steps}" />
                 </Grid>
                 <StackPanel x:Name="ExecutionDetails">
                     <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
@@ -145,7 +148,7 @@
                         <ComboBox x:Name="SpeedBox" Style="{StaticResource OmnixCombo}" MinHeight="24" FontSize="11" MinWidth="92" Padding="4,1"
                                   ToolTip="{DynamicResource S.Speed.TeachingFloor}"
                                   AutomationProperties.AutomationId="OMNIX.ExecutionSpeed"
-                                  AutomationProperties.Name="Execution speed"
+                                  AutomationProperties.Name="{DynamicResource S.A11y.ExecutionSpeed}"
                                   SelectionChanged="OnSpeedChanged">
                             <ComboBoxItem Content="{DynamicResource S.Speed.Slow}" Tag="1500" />
                             <ComboBoxItem Content="{DynamicResource S.Speed.Normal}" Tag="800" />
@@ -188,7 +191,7 @@
                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                          Background="{DynamicResource B.Background}" Foreground="{DynamicResource B.Foreground}"
                          BorderThickness="0" Padding="10,6" FontSize="13"
-                         AutomationProperties.AutomationId="OMNIX.ConversationBody" AutomationProperties.Name="OMNIX conversation">
+                         AutomationProperties.AutomationId="OMNIX.ConversationBody" AutomationProperties.Name="{DynamicResource S.A11y.Conversation}">
                 <FlowDocument PagePadding="0" ColumnWidth="Infinity" FontFamily="Segoe UI" FontSize="13" LineHeight="17.5" />
             </RichTextBox>
             <Button x:Name="JumpToBottomButton" Style="{StaticResource JumpButtonStyle}"
@@ -208,11 +211,11 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="StatusText" Grid.Column="0" FontSize="11" TextWrapping="Wrap"
                            AutomationProperties.AutomationId="OMNIX.StatusText"
-                           AutomationProperties.Name="OMNIX status"
+                           AutomationProperties.LiveSetting="Polite"
                            Foreground="{DynamicResource B.Danger}" />
                 <Button x:Name="StatusClose" Grid.Column="1" Style="{StaticResource MiniButton}"
                         AutomationProperties.AutomationId="OMNIX.StatusCloseButton"
-                        AutomationProperties.Name="Dismiss status"
+                        AutomationProperties.Name="{DynamicResource S.A11y.DismissStatus}"
                         Content="✕" Click="OnStatusClose" VerticalAlignment="Top" />
             </Grid>
         </Border>
@@ -223,13 +226,14 @@
                 Background="{DynamicResource B.Surface}" Padding="8,3">
             <StackPanel Orientation="Horizontal">
                 <Image x:Name="PendingImage" Width="56" Height="40" Stretch="Uniform"
+                       AutomationProperties.Name="{DynamicResource S.Chat.AttachedImage}"
                        AutomationProperties.AutomationId="OMNIX.PendingImage" />
                 <TextBlock x:Name="PendingImageLabel" Text="{DynamicResource S.Chat.AttachedImage}"
                            FontSize="10.5" VerticalAlignment="Center" Margin="6,0,6,0"
                            Foreground="{DynamicResource B.ForegroundDim}" />
                 <Button x:Name="RemovePendingImage" Style="{StaticResource MiniButton}"
                         AutomationProperties.AutomationId="OMNIX.RemovePendingImageButton"
-                        AutomationProperties.Name="Remove attached image"
+                        AutomationProperties.Name="{DynamicResource S.A11y.RemoveImage}"
                         Content="✕" Click="OnRemovePendingImage" VerticalAlignment="Center" />
             </StackPanel>
         </Border>
@@ -245,8 +249,42 @@
             </ScrollViewer>
         </Border>
 
+        <!-- Skill picker + cross-app handoff: explicit user choices only.
+             Auto = deterministic routing; a picked skill pins that pack for
+             this pane. Share/Receive always preview + confirm first. -->
+        <Border x:Name="SkillHandoffBorder" Grid.Row="6" Padding="6,2,6,0"
+                Background="{DynamicResource B.Background}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="{DynamicResource S.Skill.Picker}"
+                           FontSize="10.5" Foreground="{DynamicResource B.ForegroundDim}"
+                           VerticalAlignment="Center" Margin="0,0,5,0" />
+                <ComboBox x:Name="SkillBox" Style="{StaticResource OmnixCombo}" Grid.Column="1"
+                          MinHeight="24" FontSize="11" Padding="4,1" VerticalAlignment="Center"
+                          ToolTip="{DynamicResource S.Skill.PickerTip}"
+                          AutomationProperties.AutomationId="OMNIX.SkillPicker"
+                          AutomationProperties.Name="{DynamicResource S.Skill.Picker}"
+                          SelectionChanged="OnSkillChanged" />
+                <Button x:Name="ShareContextButton" Grid.Column="2" Style="{StaticResource MiniButton}"
+                        Content="{DynamicResource S.Handoff.Share}" Margin="6,0,0,0" Padding="7,2"
+                        ToolTip="{DynamicResource S.Handoff.ShareTip}" Click="OnShareContext"
+                        AutomationProperties.AutomationId="OMNIX.ShareContextButton"
+                        AutomationProperties.Name="{DynamicResource S.Handoff.Share}" />
+                <Button x:Name="ReceiveContextButton" Grid.Column="3" Style="{StaticResource MiniButton}"
+                        Content="{DynamicResource S.Handoff.Receive}" Margin="4,0,0,0" Padding="7,2"
+                        ToolTip="{DynamicResource S.Handoff.ReceiveTip}" Click="OnReceiveContext"
+                        AutomationProperties.AutomationId="OMNIX.ReceiveContextButton"
+                        AutomationProperties.Name="{DynamicResource S.Handoff.Receive}" />
+            </Grid>
+        </Border>
+
         <!-- Input row: auto-grows with the draft, never a fixed tall box. -->
-        <Border Grid.Row="6" Padding="6,5,6,3" Background="{DynamicResource B.Background}">
+        <Border Grid.Row="7" Padding="6,5,6,3" Background="{DynamicResource B.Background}">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
@@ -257,27 +295,43 @@
                 <StackPanel Grid.Column="0" Orientation="Vertical" VerticalAlignment="Bottom" Margin="0,0,4,0">
                     <Button x:Name="AttachDocButton" Style="{StaticResource MiniButton}"
                             AutomationProperties.AutomationId="OMNIX.AttachDocumentButton"
-                            AutomationProperties.Name="Attach document image"
+                            AutomationProperties.Name="{DynamicResource S.Chat.AttachImage}"
                             Content="📎" ToolTip="{DynamicResource S.Chat.AttachImage}"
                             Click="OnAttachFromDocument" Padding="5,1" />
                     <Button x:Name="UploadButton" Style="{StaticResource MiniButton}"
                             AutomationProperties.AutomationId="OMNIX.UploadImageButton"
-                            AutomationProperties.Name="Upload image"
+                            AutomationProperties.Name="{DynamicResource S.Chat.UploadImage}"
                             Content="＋" ToolTip="{DynamicResource S.Chat.UploadImage}"
                             Click="OnUploadImage" Margin="0,2,0,0" Padding="5,1" />
                 </StackPanel>
 
                 <TextBox x:Name="InputBox" Grid.Column="1"
                          AutomationProperties.AutomationId="OMNIX.ChatInput"
-                         AutomationProperties.Name="OMNIX chat input"
+                         AutomationProperties.Name="{DynamicResource S.A11y.ChatInput}"
+                         AutomationProperties.HelpText="{DynamicResource S.Chat.InputPlaceholder}"
+                         ToolTip="{DynamicResource S.Chat.InputPlaceholder}"
                          Background="{DynamicResource B.Surface}"
                          Foreground="{DynamicResource B.Foreground}"
-                         BorderBrush="{DynamicResource B.Border}"
                          CaretBrush="{DynamicResource B.Foreground}"
                          AcceptsReturn="True" TextWrapping="Wrap"
                          FontSize="13.5" MinHeight="38" MaxHeight="120" VerticalScrollBarVisibility="Auto"
                          VerticalContentAlignment="Top" Padding="8,6"
-                         PreviewKeyDown="OnInputKeyDown" TextChanged="OnInputTextChanged" />
+                         PreviewKeyDown="OnInputKeyDown" TextChanged="OnInputTextChanged">
+                    <TextBox.Style>
+                        <Style TargetType="TextBox">
+                            <!-- BorderBrush lives in the style, not as a local
+                                 value, or the focus trigger could not override it. -->
+                            <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
+                            <Setter Property="BorderThickness" Value="1" />
+                            <Style.Triggers>
+                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                    <Setter Property="BorderBrush" Value="{DynamicResource B.Accent}" />
+                                    <Setter Property="BorderThickness" Value="2" />
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBox.Style>
+                </TextBox>
 
                 <Button x:Name="SendButton" Grid.Column="2" Margin="4,0,0,0"
                         AutomationProperties.AutomationId="OMNIX.SendButton"
@@ -291,7 +345,7 @@
         </Border>
 
         <!-- Context bar: one thin line, what the AI currently "sees". -->
-        <Border Grid.Row="7" Background="{DynamicResource B.Surface}"
+        <Border Grid.Row="8" Background="{DynamicResource B.Surface}"
                 BorderBrush="{DynamicResource B.Border}" BorderThickness="0,1,0,0" Padding="8,2">
             <Grid>
                 <Grid.ColumnDefinitions>
@@ -304,7 +358,6 @@
                            VerticalAlignment="Center" Margin="0,0,5,0" />
                 <TextBlock x:Name="ContextText" Grid.Column="1" Text="—" FontSize="9.5"
                            AutomationProperties.AutomationId="OMNIX.ContextText"
-                           AutomationProperties.Name="OMNIX Office context"
                            Foreground="{DynamicResource B.ForegroundDim}" TextTrimming="CharacterEllipsis"
                            VerticalAlignment="Center" />
                 <!-- Ask/Plan/Edit permission mode: always visible, persisted. -->
@@ -312,7 +365,7 @@
                           Padding="4,1" Margin="6,1,0,1" VerticalAlignment="Center"
                           ToolTip="{DynamicResource S.Mode.Tip}"
                           AutomationProperties.AutomationId="OMNIX.AgentMode"
-                          AutomationProperties.Name="Ask Plan Edit mode"
+                          AutomationProperties.Name="{DynamicResource S.A11y.Mode}"
                           SelectionChanged="OnModeChanged">
                     <ComboBoxItem Content="{DynamicResource S.Mode.Ask}" Tag="Ask" />
                     <ComboBoxItem Content="{DynamicResource S.Mode.Plan}" Tag="Plan" />

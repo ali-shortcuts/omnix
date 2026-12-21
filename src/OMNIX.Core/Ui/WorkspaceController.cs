@@ -55,6 +55,7 @@ namespace OMNIX.Core.Ui
             lock (_turnsGate) _turns = turns ?? new List<ChatTurn>();
         }
         private string _docKey = "unnamed";
+        private string _appliedLanguage;
         private bool _busy;
         // Set synchronously in SendMessage before queueing onto the
         // dispatcher: _busy only flips inside the queued core, so without
@@ -67,6 +68,11 @@ namespace OMNIX.Core.Ui
         private bool _pendingContextRefresh;
         private int _documentScopeVersion;
         private string _requestTraceId = "no-trace";
+        // Candidate from AiGateway.SuggestFailover during the current
+        // request. Offered to the user after the request settles; never
+        // applied silently (Office data must not move cloud providers
+        // without an explicit click).
+        private IProviderAdapter _pendingFailover;
         private string _activeOperation = "request";
         private string _activePhase = "preparing";
 
@@ -90,7 +96,19 @@ namespace OMNIX.Core.Ui
         public void NoteToolCitations(IList<Agent.Database.CellCitation> citations)
         {
             if (citations == null || citations.Count == 0) return;
-            lock (_citationGate) _pendingCitations.AddRange(citations);
+            lock (_citationGate)
+            {
+                // Dedupe (repeated reads of one section) and cap chips.
+                foreach (var citation in citations)
+                {
+                    if (citation == null || _pendingCitations.Count >= 24) continue;
+                    bool dupe = _pendingCitations.Any(c =>
+                        c.Kind == citation.Kind
+                        && string.Equals(c.Sheet, citation.Sheet, StringComparison.Ordinal)
+                        && string.Equals(c.Address, citation.Address, StringComparison.Ordinal));
+                    if (!dupe) _pendingCitations.Add(citation);
+                }
+            }
         }
 
         private void AttachPendingCitations(ChatBubble bubble)
@@ -134,7 +152,7 @@ namespace OMNIX.Core.Ui
                     string error = null;
                     bool reverted = false;
                     var reverter = _adapter as Context.IChangeReverter;
-                    if (reverter == null) error = "Revert is unavailable in this host.";
+                    if (reverter == null) error = Localization.Strings.T("S.Journal.RevertUnavailable");
                     else
                     {
                         try { reverted = reverter.TryRevertChange(entry, out error); }
@@ -168,6 +186,15 @@ namespace OMNIX.Core.Ui
                 catch { /* navigation is UX only */ }
             });
         }
+
+        /// <summary>Skill pinned in the picker for this pane (null = Auto).
+        /// Per-window only, never persisted; validated per request.</summary>
+        public string PinnedSkillId { get; set; }
+
+        // Cross-app handoff the user attached for the NEXT message only.
+        // Cleared when captured into a request, on document switch and on
+        // New/Clear chat — it must never leak into another document/chat.
+        private string _pendingHandoffText;
 
         public WorkspaceView View { get; private set; }
         public AiGateway.AiGateway Gateway { get { return _gateway; } }
@@ -229,6 +256,7 @@ namespace OMNIX.Core.Ui
 
             // This callback now belongs only to THIS workspace's PrivacyGate, so "remember for this
             // session" cannot silently approve a different document window.
+            _gateway.SuggestFailover += OnSuggestFailover;
             _gateway.Privacy.CloudConfirmationCallback = providerName =>
                 RunOnUiThread(() =>
                 {
@@ -240,6 +268,16 @@ namespace OMNIX.Core.Ui
             Theming.ThemeManager.Instance.ApplyTo(View);
             ApplyLanguage(Settings.SettingsManager.Instance.Settings.UiLanguage);
             Theming.ThemeManager.Instance.ThemeChanged += OnThemeChanged;
+            // A language switch in another document window relabels this
+            // pane too (and the ribbon, via the hosts' own subscription).
+            Localization.Strings.LanguageChanged -= OnLanguageChanged;
+            Localization.Strings.LanguageChanged += OnLanguageChanged;
+            // Cross-process sync: a change saved in another Office host
+            // (Excel/Word/PowerPoint) reloads into this process and lands
+            // here — language, theme, mode/speed boxes, privacy session and
+            // a visible Settings page all follow without a restart.
+            SettingsManager.Instance.SettingsChanged -= OnSettingsChanged;
+            SettingsManager.Instance.SettingsChanged += OnSettingsChanged;
             RefreshContextBar(initial: true);
             ObserveBackground(Task.Run(() => _gateway.ProbeLocalAsync()), "initial local provider probe");
         }
@@ -251,6 +289,9 @@ namespace OMNIX.Core.Ui
         public void ApplyLanguage(string language)
         {
             string lang = Localization.Strings.Normalize(language);
+            // Record before raising LanguageChanged so this pane's own
+            // handler does not re-enter ApplyLanguage for the same switch.
+            _appliedLanguage = lang;
             Localization.Strings.SetCurrentLanguage(lang);
             var dictionaries = View.Resources.MergedDictionaries;
             // Remove by identity of content, not instance: DictionaryFor
@@ -331,6 +372,15 @@ namespace OMNIX.Core.Ui
 
                 _docKey = newKey;
 
+                if (docChanged)
+                {
+                    // Attached handoff/pin belong to the previous document's
+                    // pane state; never carry them across documents.
+                    _pendingHandoffText = null;
+                    PinnedSkillId = null;
+                    if (View != null && View.Chat != null)
+                        View.Chat.RefreshSkillPicker();
+                }
                 if (docChanged || initial)
                 {
                     ReplaceTurns(_historyStore.Load(_docKey));
@@ -363,6 +413,8 @@ namespace OMNIX.Core.Ui
             CancelActiveRequest();
             _cts = null;
 
+            _gateway.SuggestFailover -= OnSuggestFailover;
+            _pendingFailover = null;
             _gateway.Privacy.ResetSession();
             _gateway.Privacy.CloudConfirmationCallback = null;
             // Detach executor callbacks capturing this controller/View so a
@@ -372,6 +424,59 @@ namespace OMNIX.Core.Ui
             _toolExecutor.ConversationSearch = null;
             _toolExecutor.WriteConfirmation = null;
             Theming.ThemeManager.Instance.ThemeChanged -= OnThemeChanged;
+            Localization.Strings.LanguageChanged -= OnLanguageChanged;
+            SettingsManager.Instance.SettingsChanged -= OnSettingsChanged;
+        }
+
+        private void OnSettingsChanged(object sender, SettingsChangedEventArgs e)
+        {
+            if (_disposed || View == null || e == null) return;
+            if (!View.Dispatcher.CheckAccess())
+            {
+                if (View.Dispatcher.HasShutdownStarted) return;
+                try { View.Dispatcher.BeginInvoke(new Action(() => OnSettingsChanged(sender, e))); }
+                catch (InvalidOperationException) { /* shutdown race */ }
+                return;
+            }
+            try
+            {
+                var settings = SettingsManager.Instance.Settings;
+                if (e.HasField("UiLanguage") &&
+                    Localization.Strings.Normalize(settings.UiLanguage) != _appliedLanguage)
+                    ApplyLanguage(settings.UiLanguage);
+                if (e.HasField("Theme"))
+                    Theming.ThemeManager.Instance.NotifySettingsChanged();
+                if (e.HasField("AgentMode") || e.HasField("ExecutionStepDelayMs"))
+                    View.Chat.RefreshModeSpeedBoxes();
+                // A provider/endpoint/privacy/key change in another host
+                // invalidates this window's remembered cloud consent.
+                if (e.HasField("Privacy") || e.HasField("SelectedProviderId") ||
+                    e.HasField("CustomProvider") || e.HasField("AgentRouter") ||
+                    e.HasField("ApiKeys"))
+                    _gateway.Privacy.ResetSession();
+                // Visible Settings page: refresh stale controls on a remote
+                // change so a later Save cannot clobber the other host.
+                // (Local saves originate from this process's own UI and must
+                // not wipe in-progress verification state.)
+                if (e.Source == SettingsChangeSource.RemoteReload &&
+                    View.Settings != null && View.Settings.Visibility == Visibility.Visible)
+                    View.Settings.RefreshFromExternalChange();
+            }
+            catch (Exception ex) { Logger.Error("ui", "Settings change apply failed", ex); }
+        }
+
+        private void OnLanguageChanged(string language)
+        {
+            if (_disposed || View == null || language == _appliedLanguage) return;
+            if (!View.Dispatcher.CheckAccess())
+            {
+                if (View.Dispatcher.HasShutdownStarted) return;
+                try { View.Dispatcher.BeginInvoke(new Action(() => OnLanguageChanged(language))); }
+                catch (InvalidOperationException) { /* shutdown race */ }
+                return;
+            }
+            try { ApplyLanguage(language); }
+            catch (Exception ex) { Logger.Error("ui", "Language apply failed", ex); }
         }
 
         private void OnThemeChanged()
@@ -428,6 +533,94 @@ namespace OMNIX.Core.Ui
             catch
             {
                 return false;
+            }
+        }
+
+        // ------------------------------------------------- cross-app handoff (opt-in)
+
+        /// <summary>Share button: build the packet, show its exact preview,
+        /// store only on explicit confirm. Nothing is sent to a provider
+        /// or another app by sharing.</summary>
+        public void ShareCrossAppContext()
+        {
+            if (_disposed || _busy) return;
+            try
+            {
+                var ctx = _adapter.ReadContext();
+                // Provisional preview packet: stored only after confirm.
+                var packet = CrossAppHandoff.CreatePreview(ctx, DateTime.UtcNow);
+                if (packet == null)
+                {
+                    View.Chat.SetStatus(Localization.Strings.T("S.Handoff.Empty"));
+                    return;
+                }
+                int choice = OmnixDialogs.ConfirmHandoff(
+                    Localization.Strings.T("S.Handoff.ShareTitle"),
+                    Localization.Strings.T("S.Handoff.ShareText"),
+                    CrossAppHandoff.PreviewText(packet),
+                    Localization.Strings.T("S.Handoff.ConfirmShare"),
+                    offerDiscard: false);
+                if (choice != 1) return; // cancelled: nothing stored
+                if (!CrossAppHandoffStore.Default.Save(packet))
+                {
+                    View.Chat.ShowError(Localization.Strings.T("S.Handoff.Failed"));
+                    return;
+                }
+                View.Chat.SetStatus(Localization.Strings.T("S.Handoff.Shared"));
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Cross-app share failed", ex);
+                View.Chat.ShowError(Localization.Strings.T("S.Handoff.Failed"));
+            }
+        }
+
+        /// <summary>Receive button: preview a packet shared from another
+        /// Office app; Attach consumes it (stored copy deleted) into the
+        /// next message only, Discard deletes it, Cancel leaves it.</summary>
+        public void ReceiveCrossAppContext()
+        {
+            if (_disposed || _busy) return;
+            try
+            {
+                var packet = CrossAppHandoffStore.Default.Peek(
+                    _adapter.Host, DateTime.UtcNow);
+                if (packet == null)
+                {
+                    View.Chat.SetStatus(Localization.Strings.T("S.Handoff.None"));
+                    return;
+                }
+                int choice = OmnixDialogs.ConfirmHandoff(
+                    Localization.Strings.T("S.Handoff.ReceiveTitle"),
+                    Localization.Strings.T("S.Handoff.ReceiveText"),
+                    CrossAppHandoff.PreviewText(packet),
+                    Localization.Strings.T("S.Handoff.Attach"),
+                    offerDiscard: true);
+                if (choice == 2)
+                {
+                    CrossAppHandoffStore.Default.Discard();
+                    View.Chat.SetStatus(Localization.Strings.T("S.Handoff.None"));
+                    return;
+                }
+                if (choice != 1) return; // cancelled: packet stays until expiry
+                var consumed = CrossAppHandoffStore.Default.Consume(
+                    _adapter.Host, true, DateTime.UtcNow);
+                if (consumed == null)
+                {
+                    View.Chat.SetStatus(Localization.Strings.T("S.Handoff.None"));
+                    return;
+                }
+                _pendingHandoffText = CrossAppHandoff.RenderForModel(consumed);
+                View.Chat.SetStatus(string.Format(
+                    Localization.Strings.T("S.Handoff.Attached"),
+                    Localization.BidiText.ForUi(consumed.SourceLabel,
+                        Localization.Strings.IsPersian(
+                            SettingsManager.Instance.Settings.UiLanguage))));
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Cross-app receive failed", ex);
+                View.Chat.ShowError(Localization.Strings.T("S.Handoff.Failed"));
             }
         }
 
@@ -497,6 +690,7 @@ namespace OMNIX.Core.Ui
             try
             {
                 _busy = true;
+                _pendingFailover = null;
                 // Both queues: journal entries left by a request that ended
                 // via disposal/document-switch must not attach (accept/
                 // reject!) to the next request's bubble, possibly in
@@ -611,12 +805,18 @@ namespace OMNIX.Core.Ui
                 _toolExecutor.Execution.SaveCheckpoint = checkpointText => _historyStore.Save(checkpointKey,
                     new List<ChatTurn> { new ChatTurn { Role = ChatRole.Assistant, Text = checkpointText, TimestampUtc = DateTime.UtcNow } });
                 var historySnapshot = TurnsSnapshot();
+                // One-shot: capture then clear, so a retry/follow-up never
+                // silently re-sends the other app's context.
+                string handoffText = _pendingHandoffText;
+                _pendingHandoffText = null;
                 var request = new ChatRequest
                 {
                     SystemPrompt = AiGateway.AiGateway.BuildSystemPrompt(_adapter, _adapter.ReadContext()),
                     History = historySnapshot
                         .Take(Math.Max(0, historySnapshot.Count - 1)).ToList(),
-                    UserTurn = userTurn
+                    UserTurn = userTurn,
+                    PinnedSkillId = PinnedSkillId,
+                    CrossAppHandoffText = handoffText
                 };
 
                 var response = await _gateway.ChatAsync(
@@ -654,9 +854,11 @@ namespace OMNIX.Core.Ui
 
                 assistantTurn.Text = sb.Length > 0 ? sb.ToString() : Localization.Strings.T("S.Chat.Cancelled");
                 bubble.ReplaceText(assistantTurn.Text);
+                bool failoverWritesApplied = WritesAppliedThisRequest();
                 AttachPendingCitations(bubble);
                 AddTurn(assistantTurn);
                 Persist(requestDocKey);
+                QueueFailoverOffer(requestDocKey, requestScopeVersion, failoverWritesApplied);
             }
             catch (OperationCanceledException)
             {
@@ -681,14 +883,14 @@ namespace OMNIX.Core.Ui
                 streamTimer.Stop();
                 flushDeltas();
                 assistantTurn.Text = sb.ToString() + Environment.NewLine +
-                    (Localization.Strings.IsPersian(SettingsManager.Instance.Settings.UiLanguage)
-                        ? "[قطع شد — پیش از کوشش دوباره، تغییرات اعمال‌شده را بررسی کنید.]"
-                        : "[Interrupted — check applied changes before retrying.]");
+Localization.Strings.T("S.Chat.Interrupted");
                 bubble.ReplaceText(assistantTurn.Text);
+                bool failoverWritesApplied = WritesAppliedThisRequest();
                 AttachPendingCitations(bubble);
                 AddTurn(assistantTurn);
                 Persist(requestDocKey);
                 View.Chat.ShowError(ErrorPresenter.Format(ex));
+                QueueFailoverOffer(requestDocKey, requestScopeVersion, failoverWritesApplied);
             }
             catch (Exception ex)
             {
@@ -698,9 +900,7 @@ namespace OMNIX.Core.Ui
                 streamTimer.Stop();
                 flushDeltas();
                 assistantTurn.Text = sb.ToString() + Environment.NewLine +
-                    (Localization.Strings.IsPersian(SettingsManager.Instance.Settings.UiLanguage)
-                        ? "[قطع شد — پیش از کوشش دوباره، تغییرات اعمال‌شده را بررسی کنید.]"
-                        : "[Interrupted — check applied changes before retrying.]");
+Localization.Strings.T("S.Chat.Interrupted");
                 bubble.ReplaceText(assistantTurn.Text);
                 AttachPendingCitations(bubble);
                 AddTurn(assistantTurn);
@@ -736,6 +936,64 @@ namespace OMNIX.Core.Ui
             }
         }
 
+        private void OnSuggestFailover(IProviderAdapter candidate)
+        {
+            if (!_disposed && candidate != null && candidate.Info != null)
+                _pendingFailover = candidate;
+        }
+
+        private bool WritesAppliedThisRequest()
+        {
+            lock (_citationGate)
+            {
+                if (_pendingJournal.Count > 0 || _pendingCitations.Count > 0)
+                    return true;
+            }
+            try { return _toolExecutor.Execution.VerifiedStepCount > 0; }
+            catch { return true; } // unknown: never offer auto-retry
+        }
+
+        /// <summary>
+        /// Offer the gateway's failover candidate once the request has
+        /// settled (queued past the finally that clears _busy, so
+        /// RetryLast can actually run). Switch+retry only when nothing
+        /// was written; after applied writes the offer is switch-only
+        /// for the next message (FailoverPolicy).
+        /// </summary>
+        private void QueueFailoverOffer(string requestDocKey, int requestScopeVersion,
+            bool writesApplied)
+        {
+            var candidate = _pendingFailover;
+            _pendingFailover = null;
+            if (candidate == null || _disposed || View == null) return;
+            var offer = FailoverPolicy.Decide(
+                SettingsManager.Instance.Settings.SelectedProviderId,
+                candidate.Info.Id, writesApplied, false);
+            if (offer == FailoverOffer.None) return;
+            try
+            {
+                View.Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (_disposed || _busy ||
+                        !IsRequestScopeVersionValid(requestDocKey, requestScopeVersion))
+                        return;
+                    bool retry = offer == FailoverOffer.SwitchAndRetry;
+                    if (!OmnixDialogs.ConfirmFailover(candidate.Info.DisplayName, retry))
+                        return;
+                    SettingsManager.Instance.Settings.SelectedProviderId = candidate.Info.Id;
+                    SettingsManager.Instance.Save();
+                    RuntimeDiagnosticJournal.Event("provider_failover", null,
+                        retry ? "switch_and_retry" : "switch_only", null, null,
+                        "candidate=" + candidate.Info.Id);
+                    View.Chat.SetStatus(string.Format(
+                        Localization.Strings.T("S.Failover.Switched"),
+                        candidate.Info.DisplayName));
+                    if (retry) RetryLast();
+                }));
+            }
+            catch (InvalidOperationException) { /* dispatcher shutdown race */ }
+        }
+
         public void StopStreaming()
         {
             if (!_busy && Volatile.Read(ref _sendPending) != 0)
@@ -751,6 +1009,7 @@ namespace OMNIX.Core.Ui
         public void NewChat()
         {
             if (_disposed || _busy || Volatile.Read(ref _sendPending) != 0) return;
+            _pendingHandoffText = null;
             ReplaceTurns(new List<ChatTurn>());
             _gateway.Privacy.ResetSession();
             View.Chat.ReloadMessages(TurnsSnapshot());
@@ -760,6 +1019,7 @@ namespace OMNIX.Core.Ui
         public void ClearChat()
         {
             if (_disposed || _busy || Volatile.Read(ref _sendPending) != 0) return;
+            _pendingHandoffText = null;
             ReplaceTurns(new List<ChatTurn>());
             _historyStore.Delete(_docKey);
             _historyStore.Delete(_docKey + "|execution-plan");

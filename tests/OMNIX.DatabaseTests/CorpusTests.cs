@@ -615,9 +615,9 @@ internal static class CorpusTests
             var summaryStage = plan.Stages.FirstOrDefault(s => s.Id == "db-summary");
             if (summaryStage == null) { Fail(where, "no summary stage"); continue; }
             string needle = metric.Aggregate == "countif" ? "COUNTIF("
-                : metric.Aggregate == "sumif" ? "SUMIF("
-                : metric.Aggregate == "average" ? "AVERAGE("
-                : metric.Aggregate == "count" ? "COUNTA(" : "SUM(";
+                : metric.Aggregate == "sumif" ? "SUMIFS("
+                : metric.Aggregate == "average" ? "AVERAGE"
+                : metric.Aggregate == "count" ? "COUNTA(" : "SUM";
             if (!FormulasIn(summaryStage.Args).Any(f => f.Contains(needle)))
                 Fail(where, "summary metric " + metric.Label + " missing " + needle);
         }
@@ -663,6 +663,7 @@ internal static class CorpusTests
 
     private static readonly string[] AllowedFunctions =
         { "IF", "IFERROR", "COUNT", "COUNTA", "COUNTIF", "SUM", "SUMIF",
+          "SUMIFS", "COUNTIFS", "AVERAGEIFS", "OR", "AND",
           "AVERAGE", "INDEX", "MATCH", "ROW", "MAX", "MIN", "ROUND" };
 
     /// <summary>Formula syntax invariants; returns a problem or null.</summary>
@@ -710,6 +711,49 @@ internal static class CorpusTests
         if (depth > 12) return null;
         var field = entity.Field(fieldKey);
         if (field == null) return null;
+        if (field.IsAggregate)
+        {
+            // Independent derived-stock recomputation: base +/- movement
+            // rows matched on the self key, excluded statuses skipped.
+            if (row[field.AggregateSelfMatchField] == null) return null;
+            string selfKey = row[field.AggregateSelfMatchField].ToString();
+            double total = 0;
+            if (field.AggregateBaseField != null)
+            {
+                double? baseValue = Resolve(spec, entity, row,
+                    field.AggregateBaseField, depth + 1);
+                if (baseValue == null) return null;
+                total = baseValue.Value;
+            }
+            foreach (var term in field.AggregateTerms)
+            {
+                var target = spec.Entity(term.Entity);
+                if (target == null) return null;
+                string[] excluded = term.ExcludeValues;
+                string excludeField = term.ExcludeField;
+                if (excludeField == null)
+                {
+                    var status = AccountingSemantics.ExcludedStatusField(target, out excluded);
+                    if (status != null) excludeField = status.Key;
+                }
+                double termSum = 0;
+                foreach (var movement in target.Rows)
+                {
+                    if (movement[term.MatchField] == null ||
+                        movement[term.MatchField].ToString() != selfKey) continue;
+                    if (excludeField != null && excluded != null &&
+                        movement[excludeField] != null &&
+                        excluded.Contains(movement[excludeField].ToString().Trim()))
+                        continue;
+                    if (term.ValueField == null) { termSum += 1; continue; }
+                    double? value = Resolve(spec, target, movement,
+                        term.ValueField, depth + 1);
+                    if (value != null) termSum += value.Value;
+                }
+                total += term.Sign * termSum;
+            }
+            return total;
+        }
         if (field.Type == "formula")
         {
             var parser = new Eval(field.Formula, key =>
@@ -835,6 +879,7 @@ internal static class CorpusTests
             case "average":
             {
                 var values = entity.Rows
+                    .Where(r => !AccountingSemantics.IsExcludedRow(entity, r))
                     .Select(r => Resolve(spec, entity, r, metric.Field, 0))
                     .Where(v => v != null).Select(v => v.Value).ToList();
                 if (metric.Aggregate == "sum") return values.Sum();
@@ -845,6 +890,7 @@ internal static class CorpusTests
                     r[metric.Field].ToString() == metric.Criteria);
             case "sumif":
                 return entity.Rows
+                    .Where(r => !AccountingSemantics.IsExcludedRow(entity, r))
                     .Where(r => r[metric.Field] != null &&
                                 r[metric.Field].ToString() == metric.Criteria)
                     .Select(r => Resolve(spec, entity, r, metric.SumField, 0))

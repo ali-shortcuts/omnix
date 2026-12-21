@@ -275,10 +275,12 @@ namespace OMNIX.Core.AiGateway.Adapters
                         var sb = new StringBuilder();
                         var nativeCalls = new List<ProviderToolCall>();
                         bool streamComplete = false;
+                        string finishReason = null;
                         if (onDelta == null)
                         {
                             string full = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
                             var root = ProviderProtocol.ParseObjectBounded(full);
+                            finishReason = ProviderProtocol.ExtractFinishReason(root);
                             foreach (JObject part in root.SelectTokens("candidates[0].content.parts[*]").OfType<JObject>())
                             {
                                 if (ProviderProtocol.SafeBool(part["thought"]) == true) continue;
@@ -346,13 +348,19 @@ namespace OMNIX.Core.AiGateway.Adapters
                                 }
                             }
                             streamComplete = tracker.IsComplete;
+                            finishReason = tracker.FinishReason;
                         }
 
                         if (onDelta != null && !streamComplete)
-                            throw OmnixException.Provider("Gemini stream ended before completion (truncated response).");
-                        if (sb.Length == 0 && nativeCalls.Count == 0)
+                            throw OmnixException.Provider("Gemini stream ended before completion (truncated response)." +
+                                "; category=stream_truncated; provider_response_body=REDACTED");
+                        if (sb.Length == 0 && nativeCalls.Count == 0 &&
+                            finishReason != ProviderProtocol.FinishContentFilter &&
+                            finishReason != ProviderProtocol.FinishLength &&
+                            finishReason != ProviderProtocol.FinishError)
                             throw OmnixException.Provider(
-                                "Gemini returned no assistant text or tool calls (possible safety block). Check the model and prompt.");
+                                "Gemini returned no assistant text or tool calls (possible safety block). Check the model and prompt." +
+                                "; category=empty_response; provider_response_body=REDACTED");
                         if (nativeCalls.Count > 0)
                             Logger.Gateway("Gemini response contains native tool call(s): count=" + nativeCalls.Count);
 
@@ -360,6 +368,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                         {
                             Text = sb.ToString(),
                             Model = Model,
+                            FinishReason = finishReason,
                             ToolCalls = nativeCalls.Count > 0 ? nativeCalls : null
                         };
                     }

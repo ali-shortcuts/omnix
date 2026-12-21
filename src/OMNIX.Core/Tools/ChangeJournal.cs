@@ -40,7 +40,80 @@ namespace OMNIX.Core.Tools
         /// <summary>Delete the slide this change inserted (by slide id).</summary>
         PowerPointNewSlide = 5,
         /// <summary>Restore a shape's text (shape.text / table.cell_text).</summary>
-        PowerPointShapeText = 6
+        PowerPointShapeText = 6,
+        /// <summary>Restore a section header/footer's text (header.set /
+        /// footer.set / first-page variants), resolved by section index +
+        /// story — never by main-story offset, which would hit body text.</summary>
+        WordHeaderFooterText = 7,
+        /// <summary>Undo a plain-text find/replace occurrence by occurrence,
+        /// only when the whole main story still hashes to the expected
+        /// after-text (WordReview.SimulateFindReplace).</summary>
+        WordFindReplace = 8,
+        /// <summary>Restore the changed fields of a shape (position, format,
+        /// font, visibility, flip, hyperlink, table-cell format, ...),
+        /// only if they still match the expected after-state.</summary>
+        PowerPointShapeState = 9,
+        /// <summary>Restore a table's dimensions and cell texts after an
+        /// add/delete row/column, guarded by the expected after-state.</summary>
+        PowerPointTableState = 10,
+        /// <summary>Restore changed slide/presentation fields (layout,
+        /// master background, background colour, hidden, slide size).</summary>
+        PowerPointSlideState = 11,
+        /// <summary>Delete the shape this change created (textbox, shape,
+        /// table, line, connector, duplicate, picture, chart), identified
+        /// by the stable shape id stamped after apply.</summary>
+        PowerPointCreatedShape = 12
+    }
+
+    /// <summary>Captured PowerPoint shape state. Tri-state fields use
+    /// -1 = unknown/unreadable, 0 = no, 1 = yes; an unknown value can
+    /// never satisfy a revert guard. Colours are OLE values as invariant
+    /// text ("" = none/unknown). Only the fields named in the snapshot's
+    /// ChangedFields are guarded and restored.</summary>
+    public sealed class JournalPptShapeState
+    {
+        public string Name;
+        public double Left, Top, Width, Height, Rotation;
+        public int Visible = -1, LockAspect = -1, ShadowVisible = -1;
+        public int BulletVisible = -1, HorizontalFlip = -1, VerticalFlip = -1;
+        public int LineVisible = -1, FillType = -1;
+        public string FillColorOle, LineColorOle, FontColorOle;
+        public double FillTransparency = -1, LineWeight = -1;
+        public string FontName;
+        public double FontSize = -1;
+        public int Bold = -1, Italic = -1, Alignment = -1, AutoSize = -1;
+        public double MarginLeft = -1, MarginRight = -1;
+        public double MarginTop = -1, MarginBottom = -1;
+        public int ZOrderPosition;
+        public string HyperlinkAddress; // null = unknown, "" = none
+    }
+
+    /// <summary>Captured PowerPoint table state: dimensions, every cell
+    /// text (row-major) and row heights / column widths, bounded by the
+    /// adapter; over-cap tables are marked truncated, never partial.</summary>
+    public sealed class JournalPptTableState
+    {
+        public int Rows, Columns;
+        public List<string> CellTexts;
+        public List<double> RowHeights;
+        public List<double> ColumnWidths;
+    }
+
+    /// <summary>Captured slide/presentation state for master-related
+    /// changes. LayoutIndex is 1-based in the slide master's custom
+    /// layouts (0 = unknown); DesignName records which master/theme the
+    /// slide belonged to so a layout restore never crosses masters.</summary>
+    public sealed class JournalPptSlideState
+    {
+        public string LayoutName;
+        public int LayoutIndex;
+        public string DesignName;
+        public int FollowMasterBackground = -1;
+        public int FollowMasterGraphics = -1;
+        public int BackgroundFillType = -1;
+        public string BackgroundColorOle;
+        public int Hidden = -1;
+        public double SlideWidth, SlideHeight;
     }
 
     /// <summary>One captured Excel cell: value/formula plus the style subset
@@ -75,13 +148,123 @@ namespace OMNIX.Core.Tools
         public string BeforeText;                  // Word/PowerPoint text kinds
         public string AfterText;                   // WordRangeText guard
         public int SlideIndex;                     // PowerPoint kinds, 1-based at capture
-        public int SlideId;                        // PowerPointNewSlide, stable id
+        public int SlideId;                        // PowerPoint kinds, stable SlideID (0 = unknown)
         public string ShapeName;                   // PowerPointShapeText
+        public int ShapeId;                        // PowerPointShapeText, stable shape id (0 = unknown)
         public int TableRow;                       // PowerPointShapeText, 0 = shape text
         public int TableColumn;
+        public int WordSectionIndex;               // WordHeaderFooterText, 1-based at capture
+        public string WordStory;                   // WordHeaderFooterText story name
+        public List<int> WordOccurrences;          // WordFindReplace, starts in after-text
+        public string WordGuardHash;               // WordFindReplace, SHA-256 of after-text
+        public int WordGuardLength;                // WordFindReplace, after-text length
+        public string CapabilityId;                // PowerPoint state kinds: guard flavour
+        public List<string> ChangedFields;         // PowerPoint state kinds
+        public JournalPptShapeState ShapeBefore;   // PowerPointShapeState
+        public JournalPptShapeState ShapeAfter;    // expected after-state guard
+        public JournalPptTableState TableBefore;   // PowerPointTableState
+        public JournalPptTableState TableAfter;    // expected after-state guard
+        public JournalPptSlideState SlideBefore;   // PowerPointSlideState
+        public JournalPptSlideState SlideAfter;    // expected after-state guard
+        public List<int> ExistingShapeIds;         // PowerPointCreatedShape, at preview
         /// <summary>True when the target exceeded the capture cap: the entry is
         /// journalled for review but must not offer a partial revert.</summary>
         public bool Truncated;
+
+        /// <summary>The snapshot to store when the apply FAILED part-way.
+        /// A failed apply may have mutated nothing (validation threw
+        /// first) or almost everything (last COM call threw), so Reject
+        /// is only safe when the revert itself verifies the after-state
+        /// before touching anything:
+        /// - WordRangeText / PowerPoint text kinds revert only when the
+        ///   exact after-text is still in place (adapters enforce this;
+        ///   a snapshot without AfterText cannot prove it, so it is
+        ///   disabled here);
+        /// - ExcelRange restores captured before-cells, which is a no-op
+        ///   when nothing landed;
+        /// - creation kinds (ExcelNewSheets / PowerPointNewSlide) are
+        ///   NEVER safe after a failure: if creation threw because the
+        ///   sheet/slide already existed, Reject would delete the user's
+        ///   pre-existing sheet/slide. The one exception is a new slide
+        ///   whose stable SlideId was captured from the slide this apply
+        ///   actually inserted.
+        /// Unsafe snapshots are kept as evidence but marked truncated so
+        /// no revert is offered. The input is not mutated.</summary>
+        public JournalSnapshot ForPartialFailure()
+        {
+            var copy = new JournalSnapshot
+            {
+                Kind = Kind, Sheet = Sheet, Address = Address,
+                Cells = Cells, Sheets = Sheets, WordStart = WordStart,
+                BeforeText = BeforeText, AfterText = AfterText,
+                SlideIndex = SlideIndex, SlideId = SlideId,
+                ShapeName = ShapeName, ShapeId = ShapeId,
+                TableRow = TableRow, TableColumn = TableColumn,
+                WordSectionIndex = WordSectionIndex, WordStory = WordStory,
+                WordOccurrences = WordOccurrences,
+                WordGuardHash = WordGuardHash, WordGuardLength = WordGuardLength,
+                CapabilityId = CapabilityId, ChangedFields = ChangedFields,
+                ShapeBefore = ShapeBefore, ShapeAfter = ShapeAfter,
+                TableBefore = TableBefore, TableAfter = TableAfter,
+                SlideBefore = SlideBefore, SlideAfter = SlideAfter,
+                ExistingShapeIds = ExistingShapeIds,
+                Truncated = Truncated
+            };
+            switch (Kind)
+            {
+                case JournalRevertKind.ExcelRange:
+                    break;
+                case JournalRevertKind.WordRangeText:
+                case JournalRevertKind.WordHeaderFooterText:
+                case JournalRevertKind.PowerPointNotesText:
+                case JournalRevertKind.PowerPointShapeText:
+                    if (AfterText == null) copy.Truncated = true;
+                    break;
+                case JournalRevertKind.WordFindReplace:
+                    // The guard hash proves the exact after-state at revert
+                    // time, so a partial apply (hash mismatch) refuses
+                    // safely and a completed one reverts exactly.
+                    if (AfterText == null || WordOccurrences == null ||
+                        string.IsNullOrEmpty(WordGuardHash))
+                        copy.Truncated = true;
+                    break;
+                case JournalRevertKind.PowerPointNewSlide:
+                    if (SlideId == 0) copy.Truncated = true;
+                    break;
+                case JournalRevertKind.PowerPointShapeState:
+                    // Guarded like text: revert only when the changed
+                    // fields still match the expected after-state, so a
+                    // failed apply that landed nothing (or a later user
+                    // edit) is never overwritten. Align/zorder have no
+                    // exact expected value, so a partial failure there
+                    // cannot prove the change landed: disable.
+                    if (ShapeBefore == null || ShapeAfter == null ||
+                        ChangedFields == null || ChangedFields.Count == 0 ||
+                        CapabilityId == "shape.align" ||
+                        CapabilityId == "shape.zorder")
+                        copy.Truncated = true;
+                    break;
+                case JournalRevertKind.PowerPointTableState:
+                    if (TableBefore == null || TableAfter == null)
+                        copy.Truncated = true;
+                    break;
+                case JournalRevertKind.PowerPointSlideState:
+                    if (SlideBefore == null || SlideAfter == null ||
+                        ChangedFields == null || ChangedFields.Count == 0)
+                        copy.Truncated = true;
+                    break;
+                case JournalRevertKind.PowerPointCreatedShape:
+                    // Same rule as a new slide: only the shape id stamped
+                    // from the object this apply actually created is safe
+                    // to delete after a partial failure.
+                    if (ShapeId == 0) copy.Truncated = true;
+                    break;
+                default:
+                    copy.Truncated = true;
+                    break;
+            }
+            return copy;
+        }
     }
 
     /// <summary>
@@ -105,6 +288,18 @@ namespace OMNIX.Core.Tools
         public JournalSnapshot Snapshot;
         public JournalState State;
         public string RevertError;
+        /// <summary>Set when the apply threw part-way through a COM write:
+        /// some or all of the change may already be in the document. The
+        /// entry stays reviewable (Accept keeps whatever landed, Reject
+        /// reverts from the guarded snapshot) instead of vanishing with
+        /// the exception, which is what happened before: a partial
+        /// insert_slide / paragraph.write left no journal trace at all.</summary>
+        public string PartialFailure;
+
+        public bool IsPartial
+        {
+            get { return !string.IsNullOrEmpty(PartialFailure); }
+        }
 
         public bool Reversible
         {
@@ -176,6 +371,11 @@ namespace OMNIX.Core.Tools
                 // inside the write-preview path and a cast failure would
                 // fail an otherwise valid previewed write.
                 capability = Text(root, "capability");
+                // Registry ids are lowercase and the engines normalize
+                // case; targeting must agree or "Shape.Text" previews
+                // with no slide/shape target and no journal snapshot.
+                if (capability != null)
+                    capability = capability.ToLowerInvariant();
                 args = root["args"] as JObject ?? root;
             }
             string sheet = Text(args, "sheet");
@@ -225,7 +425,10 @@ namespace OMNIX.Core.Tools
                 return target;
             }
             string slide = Text(args, "slide");
-            if (toolName == ToolNames.InsertSlide) slide = Text(args, "index");
+            // insert_slide and the slide.add capability name the new
+            // slide by insertion index, not by an existing slide number.
+            if (toolName == ToolNames.InsertSlide || capability == "slide.add")
+                slide = Text(args, "index");
             int slideNumber;
             if (!string.IsNullOrEmpty(slide) &&
                 int.TryParse(slide, out slideNumber) && slideNumber > 0)
@@ -234,6 +437,19 @@ namespace OMNIX.Core.Tools
                 string shape = Text(args, "shape");
                 target.Label = "Slide " + slide +
                     (string.IsNullOrEmpty(shape) ? "" : " / " + shape);
+                if (capability == "notes.set" || capability == "notes.clear" ||
+                    toolName == ToolNames.AddSpeakerNotes)
+                    target.Label += " notes";
+                else if (capability == "table.cell_text" ||
+                         capability == "table.cell_format")
+                {
+                    string row = Text(args, "row"), column = Text(args, "column");
+                    if (!string.IsNullOrEmpty(row) && !string.IsNullOrEmpty(column))
+                        target.Label += " cell R" + row + "C" + column;
+                }
+                else if (capability == "slide.add" ||
+                         toolName == ToolNames.InsertSlide)
+                    target.Label += " (new)";
                 target.Citations.Add(new CellCitation
                 {
                     Sheet = target.Label, Address = null,
@@ -257,8 +473,80 @@ namespace OMNIX.Core.Tools
                 });
                 return target;
             }
-            target.Label = capability ?? toolName;
+            // Word/PowerPoint capabilities whose target is a story, the
+            // selection, or the whole document/presentation: name that
+            // scope honestly instead of showing the raw capability id as
+            // if it were a location. No citation: these are not exact
+            // navigable targets, and inventing one would be worse.
+            string scope = ScopeLabel(host, capability, args);
+            target.Label = scope ?? capability ?? toolName;
             return target;
+        }
+
+        private static string ScopeLabel(string host, string capability, JObject args)
+        {
+            if (capability == null) return null;
+            switch (capability)
+            {
+                case "header.set":
+                case "header.first_page":
+                    return "Header (current section)";
+                case "footer.set":
+                case "footer.first_page":
+                    return "Footer (current section)";
+                case "bookmark.add":
+                case "bookmark.delete":
+                    string bookmark = Text(args, "name");
+                    return string.IsNullOrEmpty(bookmark)
+                        ? "Bookmark" : "Bookmark \"" + bookmark + "\"";
+                case "table.cell_text":
+                case "table.cell_shading":
+                case "table.cell_alignment":
+                    if (host == "Word")
+                    {
+                        string row = Text(args, "row"), column = Text(args, "column");
+                        return !string.IsNullOrEmpty(row) && !string.IsNullOrEmpty(column)
+                            ? "Table cell R" + row + "C" + column + " (current table)"
+                            : "Table cell (current table)";
+                    }
+                    return null;
+                case "text.find_replace":
+                    return "Document (find/replace, main story)";
+                case "review.accept_all":
+                    return "Document (accept all revisions)";
+                case "review.reject_all":
+                    return "Document (reject all revisions)";
+                case "review.accept_selection":
+                    return "Selection (accept revisions)";
+                case "review.reject_selection":
+                    return "Selection (reject revisions)";
+                case "review.track_changes":
+                    return "Document (track changes on/off)";
+                case "comment.delete_all":
+                    return "Document (all comments)";
+                case "toc.insert":
+                case "toc.update":
+                    return "Document (table of contents)";
+                case "fields.update":
+                    return "Document (all fields)";
+                case "presentation.size":
+                    return "Presentation (slide size)";
+                case "section.add":
+                    return "Presentation (new section)";
+            }
+            if (capability.StartsWith("selection.", StringComparison.Ordinal) ||
+                capability.StartsWith("text.insert_", StringComparison.Ordinal) ||
+                capability.StartsWith("table.", StringComparison.Ordinal) && host == "Word" ||
+                capability.StartsWith("break.", StringComparison.Ordinal) ||
+                capability == "comment.add" || capability == "hyperlink.add" && host == "Word" ||
+                capability == "field.insert" || capability == "footnote.add" ||
+                capability == "endnote.add" || capability == "picture.insert" && host == "Word" ||
+                capability == "textbox.add" || capability == "caption.insert" ||
+                capability.StartsWith("content_control.", StringComparison.Ordinal))
+                return "Selection";
+            if (capability.StartsWith("page.", StringComparison.Ordinal))
+                return host == "Word" ? "Section (page setup)" : null;
+            return null;
         }
 
         private static string Text(JObject obj, string key)
@@ -346,6 +634,8 @@ namespace OMNIX.Core.Tools
             entry.After = Cap(entry.After, MaxBeforeAfterChars);
             entry.Title = Cap(entry.Title, 300);
             entry.TargetLabel = Cap(entry.TargetLabel, 300);
+            entry.PartialFailure = Cap(entry.PartialFailure, 500);
+            entry.RevertError = Cap(entry.RevertError, 500);
             if (entry.Citations != null && entry.Citations.Count > 60)
                 entry.Citations = entry.Citations.Take(60).ToList();
             var snapshot = entry.Snapshot;
@@ -380,6 +670,34 @@ namespace OMNIX.Core.Tools
                     snapshot.Truncated = true;
                     snapshot.Sheets = snapshot.Sheets.Take(40).ToList();
                 }
+                if (snapshot.WordOccurrences != null &&
+                    snapshot.WordOccurrences.Count > WordReview.MaxSnapshotMatches)
+                {
+                    snapshot.Truncated = true;
+                    snapshot.WordOccurrences = snapshot.WordOccurrences
+                        .Take(WordReview.MaxSnapshotMatches).ToList();
+                }
+                snapshot.WordStory = Cap(snapshot.WordStory, 40);
+                snapshot.WordGuardHash = Cap(snapshot.WordGuardHash, 128);
+                // PowerPoint state snapshots: an over-cap table (cells or
+                // total text) is evidence only, never a partial restore.
+                foreach (var table in new[] { snapshot.TableBefore, snapshot.TableAfter })
+                {
+                    if (table == null || table.CellTexts == null) continue;
+                    if (table.CellTexts.Count > 400 ||
+                        table.CellTexts.Sum(t => t == null ? 0 : t.Length) > 20000)
+                        snapshot.Truncated = true;
+                }
+                if (snapshot.ExistingShapeIds != null &&
+                    snapshot.ExistingShapeIds.Count > 2000)
+                {
+                    snapshot.Truncated = true;
+                    snapshot.ExistingShapeIds =
+                        snapshot.ExistingShapeIds.Take(2000).ToList();
+                }
+                if (snapshot.ChangedFields != null &&
+                    snapshot.ChangedFields.Count > 32)
+                    snapshot.Truncated = true;
             }
             return entry;
         }

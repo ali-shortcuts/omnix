@@ -94,10 +94,10 @@ namespace OMNIX.Core.Context
             Add(x,HostType.Word,"toc.update","References","Update all tables of contents.","");
             Add(x,HostType.Word,"fields.update","Fields","Update all document fields.","");
             Add(x,HostType.Word,"comment.delete_all","Review","Delete all comments in document.","");
-            Add(x,HostType.Word,"review.accept_selection","Review","Accept revisions in current selection.","");
-            Add(x,HostType.Word,"review.reject_selection","Review","Reject revisions in current selection.","");
-            Add(x,HostType.Word,"header.first_page","Headers/Footers","Set first-page header text in current section.","text");
-            Add(x,HostType.Word,"footer.first_page","Headers/Footers","Set first-page footer text in current section.","text");
+            Add(x,HostType.Word,"review.accept_selection","Review","Accept revisions in current selection. Preview lists them first; cannot be journal-reverted.","");
+            Add(x,HostType.Word,"review.reject_selection","Review","Reject revisions in current selection. Preview lists them first; cannot be journal-reverted.","");
+            Add(x,HostType.Word,"header.first_page","Headers/Footers","Set first-page header text in current section (enables Different First Page). Preview shows current text; text-only headers are journal-reversible.","text");
+            Add(x,HostType.Word,"footer.first_page","Headers/Footers","Set first-page footer text in current section (enables Different First Page). Preview shows current text; text-only footers are journal-reversible.","text");
             Add(x,HostType.Word,"page.first_page_different","Page Layout","Enable/disable different first-page header/footer.","enabled=true|false");
             Add(x,HostType.Word,"page.odd_even_headers","Page Layout","Enable/disable different odd/even headers.","enabled=true|false");
             Add(x,HostType.Word,"page.numbers","Headers/Footers","Add page numbers to primary footer.","alignment=left|center|right");

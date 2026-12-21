@@ -197,7 +197,21 @@ foreach ($wf in Get-ChildItem (Join-Path $root '.github/workflows') -Filter '*.y
 }
 foreach ($officeHost in @('Excel','Word','PowerPoint')) {
     Require-Contains "src/OMNIX.$officeHost/OmnixRibbon.cs" 'ActivateTab("OmnixTab")' "$officeHost must auto-select the OMNIX tab on load."
+    Require-Contains "src/OMNIX.$officeHost/OmnixRibbon.cs" 'tab auto-select FAILED' "$officeHost tab auto-select failure must be logged, never silently swallowed."
+    Require-Contains "src/OMNIX.$officeHost/OmnixRibbon.cs" 'tab auto-select requested' "$officeHost tab auto-select request must leave startup-log evidence."
 }
+# Auto-select proof must read IsSelected before any manual activation;
+# selecting the tab in the harness and then reporting it selected proves
+# nothing about Ribbon_Load.
+Require-Contains 'tools/real-office-ui-acceptance.ps1' 'RibbonTabAutoSelected' 'UI gate must record tab auto-selection separately from manual activation.'
+Require-Contains 'tools/real-office-ui-acceptance.ps1' 'Test-UiElementSelected $tab' 'UI gate must read the tab SelectionItem state as auto-select proof.'
+Require-Contains 'tools/real-office-ui-acceptance.ps1' 'ControlType]::TabItem' 'UI gate must identify the actual Ribbon tab element, not any OMNIX-named element.'
+
+# 12. Per-user installer boundary, trust-pending reporting, dead-code paths.
+Require-NotContains 'installer/installer.iss' 'PrivilegesRequiredOverridesAllowed=dialog' 'Per-user installer must not offer the admin/all-users override dialog.'
+Require-Contains 'installer/installer.iss' 'TRUST_PENDING' 'A pending first-load trust prompt must not be reported as a failed install.'
+Require-Contains 'build/package.ps1' 'dev-cert-thumbprint.txt' 'Packaging must stage the dev-cert marker the uninstaller consumes.'
+Require-Contains 'build/install-vsto-trust.ps1' '/Uninstall' 'Uninstall must remove the Microsoft VSTO deployment residue.'
 
 if ($failures.Count -gt 0) {
     Write-Host 'OMNIX CONTRACT GATE: FAIL' -ForegroundColor Red

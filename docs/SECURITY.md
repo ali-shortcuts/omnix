@@ -15,7 +15,13 @@ exports, settings load, log redaction and knowledge-pack verification.
   custom-endpoint config, …) are migrated into the DPAPI store on load and
   the file is immediately re-saved without them (`LegacyKeyMigration`).
 - A corrupt settings file is **not** copied to a `.corrupt-*` backup: it may
-  contain legacy plaintext keys. It is reset and overwritten on next save.
+  contain legacy plaintext keys. Cross-process (Excel/Word/PowerPoint share
+  one file): a watcher reloads other hosts' changes live, saves merge
+  three-way under a named mutex so a stale host cannot revert another
+  host's privacy/mode/provider/key changes, a corrupt external file never
+  replaces the last good in-memory state and is overwritten only by an
+  explicit Settings-page save, and keys that fail DPAPI unprotect are
+  preserved as ciphertext instead of being deleted by the next save.
 - In memory, keys exist as strings in `ProviderCredentials` for the request;
   capability-evidence cache keys are SHA-256 hashes, never persisted/logged.
 

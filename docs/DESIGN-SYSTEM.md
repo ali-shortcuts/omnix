@@ -88,7 +88,7 @@ lookup 22 · money/formula 18 (`#,##0 افغانی` into tens of millions) ·
 number 14 · text 20, name-like 26, address/note 36. Widths travel in
 `design.columns[]` and are applied exactly by `ExcelTableBuilder.ApplyDesign`
 (after its AutoFit clamp, overriding it; one `range.column_width` stage per
-column would blow the 80-stage bound).
+column would blow the stage bound).
 
 ## Number formats
 
@@ -125,7 +125,8 @@ reference/lists sheets get the grey tab, data sheets teal.
 ## How it is applied (stage budget)
 
 Finishing stages run after the build stages, in priority tiers, each tier
-appended only if it fits the 80-stage compiled-plan bound (a huge spec
+appended only if it fits the 160-stage compiled-plan bound (the old
+80 cap silently dropped all design tiers for large templates; a huge spec
 degrades to header/tab/print design instead of failing; the full contract is
 always in `args["design"]`):
 
@@ -191,7 +192,15 @@ en left; playbook/coverage checks use the same plan), `table.insert`
 applies accent header shading + white bold + banding + header repeat,
 `insert_slide`/textbox/table capabilities apply `DesignSystem.Ppt.PlanFor`
 (32 accent title, 20 ink body, 18pt floor, alignment by script, accent
-bar on inserted slides).
+bar on inserted slides) **only on the default Office theme**. A themed
+deck's slide master owns fonts/colours/table style: new slides are
+created from the neighbouring slide's master custom layout
+(`Slides.AddSlide`, layout chosen by placeholder types in
+`PowerPointFidelity.ChooseLayout`), placeholders/text boxes/tables are
+not repainted, no accent bar is added, and only Persian script
+alignment is applied. The document map reports each slide's
+design/layout/follow-master-background so the model can see the master
+it must preserve.
 
 Still documented, not applied:
 

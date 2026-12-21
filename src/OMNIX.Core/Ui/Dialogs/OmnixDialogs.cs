@@ -156,6 +156,75 @@ namespace OMNIX.Core.Ui.Dialogs
             return Tuple.Create(allowed, remember);
         }
 
+        /// <summary>
+        /// Cross-app handoff confirmation with the EXACT preview that would
+        /// be stored (share) or attached (receive). Returns 1 = confirm,
+        /// 2 = discard (only when offered), 0 = cancel. Esc/Enter mean the
+        /// safe choice (cancel); a dialog failure is also cancel — sharing
+        /// or attaching must be a deliberate click.
+        /// </summary>
+        public static int ConfirmHandoff(string title, string explanation,
+            string preview, string confirmLabel, bool offerDiscard)
+        {
+            int choice = 0;
+            string lang = Lang;
+            bool fa = Localization.Strings.IsPersian(lang);
+            var window = BuildShell(title);
+            window.FlowDirection = fa ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+            var panel = new StackPanel { Margin = new Thickness(16), MinWidth = Math.Min(380, SystemParameters.WorkArea.Width * 0.9) };
+            panel.Children.Add(new ThemeText(title, 14, bold: true));
+            panel.Children.Add(new ThemeText(explanation, 11.5, dim: true));
+            var previewBox = new TextBox
+            {
+                Text = preview ?? "",
+                IsReadOnly = true,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                MaxHeight = 260,
+                FontSize = 11.5,
+                Margin = new Thickness(0, 8, 0, 4),
+                Background = Safe("B.Surface"),
+                Foreground = Safe("B.Foreground", Brushes.Black),
+                BorderBrush = Safe("B.Border"),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(8, 6, 8, 6)
+            };
+            System.Windows.Automation.AutomationProperties.SetAutomationId(
+                previewBox, "OMNIX.HandoffPreview");
+            panel.Children.Add(previewBox);
+            var buttons = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0, 12, 0, 0)
+            };
+            var cancel = MakeButton(Localization.Strings.T("S.Privacy.Cancel", lang), false);
+            cancel.IsCancel = true; cancel.IsDefault = true;
+            System.Windows.Automation.AutomationProperties.SetAutomationId(cancel, "OMNIX.HandoffCancel");
+            cancel.Click += delegate { window.DialogResult = false; window.Close(); };
+            buttons.Children.Add(cancel);
+            if (offerDiscard)
+            {
+                var discard = MakeButton(Localization.Strings.T("S.Handoff.Discard", lang), false);
+                System.Windows.Automation.AutomationProperties.SetAutomationId(discard, "OMNIX.HandoffDiscard");
+                discard.Click += delegate { choice = 2; window.DialogResult = true; window.Close(); };
+                buttons.Children.Add(discard);
+            }
+            var confirm = MakeButton(confirmLabel, true);
+            System.Windows.Automation.AutomationProperties.SetAutomationId(confirm, "OMNIX.HandoffConfirm");
+            confirm.Click += delegate { choice = 1; window.DialogResult = true; window.Close(); };
+            buttons.Children.Add(confirm);
+            panel.Children.Add(buttons);
+            window.Content = panel;
+            try { ShowOwned(window); }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Handoff confirmation dialog failed", ex);
+                return 0;
+            }
+            return choice;
+        }
+
         /// <summary>Write tool preview (before/after) — returns true when user applies.</summary>
         public static bool ConfirmWritePreview(Tools.WritePreview preview)
         {
@@ -184,7 +253,7 @@ namespace OMNIX.Core.Ui.Dialogs
                     string.Format(Localization.Strings.T("S.Journal.Target", lang),
                         Localization.BidiText.ForUi(targetLabel, fa)), 11.5, dim: true));
 
-            panel.Children.Add(new ThemeText(fa ? "قبل:" : "Before:", 12, dim: true));
+            panel.Children.Add(new ThemeText(Localization.Strings.T("S.Dialog.Before", lang), 12, dim: true));
             var before = new TextBox
             {
                 FlowDirection = Markdown.MarkdownRenderer.DetectFlowDirection(preview.Before),
@@ -197,11 +266,13 @@ namespace OMNIX.Core.Ui.Dialogs
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 Background = Safe("B.Surface")
             };
+            System.Windows.Automation.AutomationProperties.SetAutomationId(before, "OMNIX.WritePreviewBefore");
+            System.Windows.Automation.AutomationProperties.SetName(
+                before, Localization.Strings.T("S.Dialog.Before", lang));
             panel.Children.Add(before);
 
-            panel.Children.Add(new ThemeText(
-                hasDiff ? (fa ? "بعد — تغییرات دقیق:" : "After — exact changes:")
-                        : (fa ? "بعد:" : "After:"), 12, dim: true));
+            panel.Children.Add(new ThemeText(Localization.Strings.T(
+                hasDiff ? "S.Dialog.AfterExact" : "S.Dialog.After", lang), 12, dim: true));
             // preview.After already ends with the exact preview-diff text
             // (DatabaseCompiler.PreviewText); give it a tall, scrollable area
             // so every change can be read before confirming.
@@ -219,6 +290,8 @@ namespace OMNIX.Core.Ui.Dialogs
                 Background = Safe("B.Surface")
             };
             System.Windows.Automation.AutomationProperties.SetAutomationId(after, "OMNIX.WritePreviewAfter");
+            System.Windows.Automation.AutomationProperties.SetName(
+                after, Localization.Strings.T("S.Dialog.After", lang));
             panel.Children.Add(after);
 
             bool journalled = preview.JournalSnapshot != null &&
@@ -259,6 +332,60 @@ namespace OMNIX.Core.Ui.Dialogs
                 return false;
             }
             return confirmed;
+        }
+
+        /// <summary>
+        /// Provider failover suggestion (AiGateway.SuggestFailover). OMNIX
+        /// never silently moves Office data to another provider: switching
+        /// is this explicit click, and Esc/Enter keep the current provider.
+        /// retry=true offers switch+resend (nothing written yet);
+        /// retry=false offers switch-only for the next message.
+        /// </summary>
+        public static bool ConfirmFailover(string candidateDisplayName, bool retry)
+        {
+            bool accepted = false;
+            string lang = Lang;
+            bool fa = Localization.Strings.IsPersian(lang);
+            var window = BuildShell(Localization.Strings.T("S.Failover.Title", lang));
+            window.FlowDirection = fa ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+            var panel = new StackPanel { Margin = new Thickness(16) };
+            panel.Children.Add(new ThemeText(
+                string.Format(
+                    Localization.Strings.T(
+                        retry ? "S.Failover.TextRetry" : "S.Failover.TextSwitchOnly", lang),
+                    Localization.BidiText.ForUi(candidateDisplayName, fa)),
+                13, bold: true));
+
+            var buttons = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0, 12, 0, 0)
+            };
+            var keep = MakeButton(Localization.Strings.T("S.Failover.KeepCurrent", lang), false);
+            var switchButton = MakeButton(
+                Localization.Strings.T(
+                    retry ? "S.Failover.SwitchRetry" : "S.Failover.SwitchOnly", lang), true);
+            keep.IsCancel = true; keep.IsDefault = true;
+            System.Windows.Automation.AutomationProperties.SetAutomationId(keep, "OMNIX.FailoverKeep");
+            System.Windows.Automation.AutomationProperties.SetAutomationId(switchButton, "OMNIX.FailoverSwitch");
+            keep.Click += delegate { window.DialogResult = false; window.Close(); };
+            switchButton.Click += delegate { accepted = true; window.DialogResult = true; window.Close(); };
+            buttons.Children.Add(keep);
+            buttons.Children.Add(switchButton);
+            panel.Children.Add(buttons);
+            window.Content = panel;
+            try
+            {
+                ShowOwned(window);
+            }
+            catch (Exception ex)
+            {
+                // A dialog that could not be shown is a "keep current".
+                Logger.Error("ui", "Failover confirmation dialog failed", ex);
+                return false;
+            }
+            return accepted;
         }
 
         private static void ShowOwned(Window window)

@@ -19,7 +19,7 @@ namespace OMNIX.Core.Agent.Database
     /// finishing stages (header/title
     /// style, tab colour, print orientation, totals row, banding/negative
     /// conditional formatting) with the existing whitelisted tools, in priority
-    /// tiers inside the 80-stage compiled-plan bound.
+    /// tiers inside the 160-stage compiled-plan bound.
     /// </summary>
     public static class DesignSystem
     {

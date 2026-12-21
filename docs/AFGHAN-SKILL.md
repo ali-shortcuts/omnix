@@ -4,7 +4,7 @@ Goal: even a weak/free model produces clean Afghan business systems. The
 model only picks a template (or fills a small spec); deterministic code does
 terms, units, formulas, قرض tracking and validation. Three layers:
 
-1. **Skill pack** `skills/afghan-business/SKILL.md` (v2.0.0) — strict
+1. **Skill pack** `skills/afghan-business/SKILL.md` (content version 2.4) — strict
    step checklist, mandatory Dari terms, forbidden-mistakes list, fill-in
    spec skeleton, few-shot Persian examples. Selected deterministically by
    trigger words (تانگ تیل، طلا، خوراکه، دواخانه، رستورانت، قرض …).

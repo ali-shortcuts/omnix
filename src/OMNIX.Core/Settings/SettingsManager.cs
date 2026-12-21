@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using OMNIX.Core.Security;
@@ -10,157 +12,193 @@ using OMNIX.Core.Logging;
 
 namespace OMNIX.Core.Settings
 {
-    /// <summary>
-    /// Layer 8 (Storage): settings + DPAPI-encrypted API keys at %LOCALAPPDATA%\OMNIX\settings.dat.
-    /// API keys are never stored in plain text and never logged. Schema migrations preserve
-    /// explicit user choices and only replace model ids that exactly match known obsolete OMNIX defaults.
-    /// </summary>
-    public sealed class SettingsManager
+    public enum SettingsChangeSource
     {
-        private static readonly object Gate = new object();
-        private static SettingsManager _instance;
-        public static SettingsManager Instance
+        /// <summary>This process saved (possibly adopting other hosts' fields via merge).</summary>
+        LocalSave,
+        /// <summary>Another Office host (or external writer) changed settings.dat.</summary>
+        RemoteReload
+    }
+
+    public sealed class SettingsChangedEventArgs : EventArgs
+    {
+        public SettingsChangedEventArgs(string[] changedFields, SettingsChangeSource source)
         {
-            get
-            {
-                if (_instance == null)
-                {
-                    lock (Gate)
-                    {
-                        if (_instance == null) _instance = new SettingsManager();
-                    }
-                }
-                return _instance;
-            }
+            ChangedFields = changedFields ?? new string[0];
+            Source = source;
         }
 
+        /// <summary>Top-level field names that changed ("ApiKeys" when the
+        /// stored-key set changed). Values are never included.</summary>
+        public string[] ChangedFields { get; private set; }
+        public SettingsChangeSource Source { get; private set; }
+
+        public bool HasField(string name)
+        {
+            foreach (string field in ChangedFields)
+                if (string.Equals(field, name, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+    }
+
+    /// <summary>Key protection seam. Production: DPAPI CurrentUser
+    /// (DpapiSettingsProtector.cs, Windows-only file). Tests inject a fake so
+    /// the full cross-process logic runs on any OS; the fake never ships.</summary>
+    internal interface ISettingsProtector
+    {
+        byte[] Protect(byte[] plain);
+        byte[] Unprotect(byte[] protectedBytes);
+    }
+
+    /// <summary>
+    /// Settings + DPAPI-encrypted API keys at %LOCALAPPDATA%\OMNIX\settings.dat,
+    /// shared by the Excel, Word and PowerPoint processes.
+    ///
+    /// Cross-process contract (each host is a separate process with its own
+    /// in-memory copy):
+    /// - A FileSystemWatcher (plus a 5s stat poll fallback) reloads external
+    ///   changes within ~300ms and raises SettingsChanged, so language, mode,
+    ///   provider, privacy, theme and keys propagate between hosts without a
+    ///   restart. Previously each process loaded once at startup: a
+    ///   LocalOnly/Ask choice in Excel left Word still sending to cloud /
+    ///   auto-applying writes until restarted.
+    /// - Save() re-reads the file under a named cross-process mutex and
+    ///   three-way merges (base = last disk state seen, current = in-memory,
+    ///   remote = disk now; see SettingsMerge), so a save from a stale host
+    ///   can no longer revert other hosts' changes or resurrect/delete keys.
+    /// - A corrupt external file never replaces the last good in-memory
+    ///   state and is never overwritten by a routine save (the next
+    ///   legitimate save from the owning host, or an explicit save after a
+    ///   corrupt initial load, recovers it). Corrupt initial load still
+    ///   fails safe to AskBeforeSending.
+    /// - API keys that fail DPAPI unprotect (profile/credential transient)
+    ///   are preserved as opaque ciphertext through saves instead of being
+    ///   silently deleted by the next save.
+    /// API keys are never stored in plain text and never logged.
+    /// </summary>
+    public sealed partial class SettingsManager : IDisposable
+    {
         private static readonly byte[] Magic = Encoding.ASCII.GetBytes("OMNIXS01");
-        private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("OMNIX::v1::DPAPI");
+        private const int MaxFileBytes = 4 * 1024 * 1024;
+        private const int MaxProtectedKeys = 200;
 
         private readonly string _path;
-        private readonly Dictionary<string, string> _plainKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly ISettingsProtector _protector;
+        private readonly bool _watchEnabled;
+        private readonly object _gate = new object();
+
+        private readonly Dictionary<string, string> _plainKeys =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // Ciphertext we could not unprotect: carried through saves verbatim.
+        private Dictionary<string, string> _preservedProtected =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        // Merge base: the disk state this process last loaded or wrote.
+        private JObject _baseSettings;
+        private Dictionary<string, string> _baseKeys =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private string _lastStamp;          // SHA-256 of last known-good file bytes
+        private long _lastStatLength = -1;  // poll fallback stat cache
+        private long _lastStatTicks;
+        private bool _fileExistedAtBase;
+        private bool _hasGoodState;
+        private string _corruptStampAtLoad;
+        private string _lastCorruptStampLogged;
+        private int _missingReloads;
+        private volatile bool _diskCorrupt;
+        private volatile bool _lastSaveSucceeded;
+        private volatile bool _disposed;
+
+        private FileSystemWatcher _watcher;
+        private Timer _debounceTimer;
+        private Timer _pollTimer;
 
         public OmnixSettings Settings { get; private set; }
-
-        public SettingsManager()
-        {
-            _path = Path.Combine(Logger.BaseDir, "settings.dat");
-            Load();
-        }
-
         public string SettingsFilePath { get { return _path; } }
+        public bool LastSaveSucceeded { get { return _lastSaveSucceeded; } }
+        /// <summary>True when settings.dat on disk is currently unreadable/
+        /// corrupt and the last good in-memory state is being kept.</summary>
+        public bool DiskStateCorrupt { get { return _diskCorrupt; } }
 
-        private void Load()
+        /// <summary>Raised after effective settings change (local save or
+        /// remote reload), outside all locks. Handlers are isolated: one
+        /// faulty handler cannot block the rest or the save/reload.</summary>
+        public event EventHandler<SettingsChangedEventArgs> SettingsChanged;
+
+        internal SettingsManager(string path, bool enableWatch, ISettingsProtector protector)
         {
-            try
-            {
-                if (!File.Exists(_path))
-                {
-                    Settings = OmnixSettings.CreateDefaults();
-                    Logger.Startup("settings.dat not found — defaults created (privacy=CloudAllowed)");
-                    return;
-                }
-
-                // Size gate BEFORE reading: ReadAllBytes on a huge/corrupt
-                // settings.dat would allocate it whole inside Office.
-                if (new FileInfo(_path).Length > 4 * 1024 * 1024)
-                {
-                    BackupCorrupt("oversized");
-                    Settings = CorruptDefaults();
-                    return;
-                }
-                byte[] blob = File.ReadAllBytes(_path);
-                if (blob.Length < Magic.Length + 4 || !StartsWith(blob, Magic))
-                {
-                    BackupCorrupt("bad magic");
-                    Settings = CorruptDefaults();
-                    return;
-                }
-
-                string json = Encoding.UTF8.GetString(blob, Magic.Length, blob.Length - Magic.Length);
-                var dto = JsonConvert.DeserializeObject<SettingsDto>(json,
-                    new JsonSerializerSettings { MaxDepth = 32 });
-                if (dto == null || dto.Settings == null)
-                {
-                    BackupCorrupt("null payload");
-                    Settings = CorruptDefaults();
-                    return;
-                }
-
-                Settings = dto.Settings;
-                bool migrated = MigrateSettingsIfNeeded();
-                bool foundPlaintextKeys;
-                JObject settingsRoot;
-                using (var reader = new JsonTextReader(new StringReader(json)))
-                {
-                    reader.MaxDepth = 32;
-                    settingsRoot = JObject.Load(reader);
-                }
-                var legacyKeys = LegacyKeyMigration.ExtractPlaintextKeys(
-                    settingsRoot, out foundPlaintextKeys);
-
-                lock (_plainKeys)
-                {
-                    _plainKeys.Clear();
-                    if (dto.ProtectedKeys != null)
-                    {
-                        int keyBudget = 100;
-                        foreach (var kv in dto.ProtectedKeys)
-                        {
-                            if (--keyBudget < 0 || kv.Key == null || kv.Key.Length > 64 ||
-                                kv.Value == null || kv.Value.Length > 16384)
-                                continue;
-                            try
-                            {
-                                byte[] prot = Convert.FromBase64String(kv.Value);
-                                byte[] plain = ProtectedData.Unprotect(prot, Entropy, DataProtectionScope.CurrentUser);
-                                try
-                                {
-                                    _plainKeys[kv.Key] = Encoding.UTF8.GetString(plain);
-                                }
-                                finally
-                                {
-                                    Array.Clear(plain, 0, plain.Length);
-                                    Array.Clear(prot, 0, prot.Length);
-                                }
-                            }
-                            catch (Exception ex)
-                            {
-                                Logger.Error("settings", "Could not unprotect API key for provider '" + kv.Key + "' — key reset.", ex);
-                            }
-                        }
-                    }
-                }
-
-                if (foundPlaintextKeys)
-                {
-                    // Lift legacy plaintext keys into the DPAPI store (protected
-                    // values win) and re-save so no plaintext key remains on disk.
-                    lock (_plainKeys)
-                    {
-                        foreach (var kv in legacyKeys)
-                            if (!_plainKeys.ContainsKey(kv.Key)) _plainKeys[kv.Key] = kv.Value;
-                    }
-                    Save();
-                    Logger.Startup("legacy plaintext API key fields migrated to DPAPI storage and purged from settings.dat");
-                }
-                else if (migrated)
-                {
-                    Save();
-                    Logger.Startup("settings schema migrated to v" + Settings.SchemaVersion + " without replacing explicit user model choices");
-                }
-
-                Logger.Startup("settings loaded: provider=" + Settings.SelectedProviderId + " privacy=" + Settings.Privacy);
-            }
-            catch (Exception ex)
-            {
-                Logger.Error("settings", "Failed to load settings — fail-safe defaults used.", ex);
-                Settings = CorruptDefaults();
-            }
+            if (string.IsNullOrEmpty(path)) throw new ArgumentNullException("path");
+            if (protector == null) throw new ArgumentNullException("protector");
+            _path = path;
+            _watchEnabled = enableWatch;
+            _protector = protector;
+            Settings = OmnixSettings.CreateDefaults();
+            bool needsPurgeSave = LoadInitial();
+            if (_watchEnabled) StartWatching();
+            // Legacy-plaintext purge / schema migration re-save, as before.
+            // Merge-on-save makes this safe against a concurrent host.
+            if (needsPurgeSave) Save();
         }
 
-        // Corruption must never fail open to cloud sending: a corrupt file
-        // may have erased LocalOnly/AskBeforeSending, so default to asking.
+        // ------------------------------------------------------------ load
+
+        private sealed class ParsedFile
+        {
+            public bool Missing;
+            public bool Corrupt;
+            public string CorruptReason;
+            public string Stamp;
+            public OmnixSettings Settings;
+            public Dictionary<string, string> PlainKeys =
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            public Dictionary<string, string> PreservedProtected =
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            public bool FoundPlaintextKeys;
+            public bool Migrated;
+        }
+
+        private bool LoadInitial()
+        {
+            ParsedFile parsed = ReadDisk();
+            if (parsed.Missing)
+            {
+                Settings = OmnixSettings.CreateDefaults();
+                _baseSettings = SettingsJson(Settings);
+                _baseKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                _fileExistedAtBase = false;
+                _hasGoodState = true;
+                Logger.Startup("settings.dat not found — defaults created (privacy=CloudAllowed)");
+                return false;
+            }
+            if (parsed.Corrupt)
+            {
+                // Fail safe, never open: corruption may have erased a
+                // LocalOnly/AskBeforeSending choice.
+                Settings = CorruptDefaults();
+                _baseSettings = SettingsJson(Settings);
+                _baseKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                _fileExistedAtBase = true;
+                _hasGoodState = false;
+                _corruptStampAtLoad = parsed.Stamp;
+                _diskCorrupt = true;
+                Logger.Startup("settings.dat corrupt (" + parsed.CorruptReason +
+                    ") — fail-safe defaults; raw file not retained in a backup (may contain credentials) " +
+                    "and not overwritten until an explicit save.");
+                return false;
+            }
+
+            Settings = parsed.Settings;
+            ReplaceKeys(parsed.PlainKeys, parsed.PreservedProtected);
+            _baseSettings = SettingsJson(parsed.Settings);
+            _baseKeys = CopyKeys(parsed.PlainKeys);
+            _lastStamp = parsed.Stamp;
+            _fileExistedAtBase = true;
+            _hasGoodState = true;
+            Logger.Startup("settings loaded: provider=" + Settings.SelectedProviderId +
+                " privacy=" + Settings.Privacy);
+            return parsed.FoundPlaintextKeys || parsed.Migrated;
+        }
+
         private static OmnixSettings CorruptDefaults()
         {
             var s = OmnixSettings.CreateDefaults();
@@ -168,232 +206,387 @@ namespace OMNIX.Core.Settings
             return s;
         }
 
-        private bool MigrateSettingsIfNeeded()
+        /// <summary>Read + parse settings.dat without touching manager state.
+        /// Never throws: every failure is Missing or Corrupt.</summary>
+        private ParsedFile ReadDisk()
         {
-            bool changed = false;
-            if (Settings == null) return false;
-
-            if (Settings.Models == null)
+            var parsed = new ParsedFile();
+            byte[] blob;
+            try
             {
-                Settings.Models = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                changed = true;
-            }
-
-            // v1 -> v2: replace only the exact cloud defaults previously shipped by OMNIX.
-            if (Settings.SchemaVersion < 2)
-            {
-                string model;
-                if (!Settings.Models.TryGetValue("gemini", out model) || string.IsNullOrWhiteSpace(model) ||
-                    string.Equals(model, "gemini-2.0-flash", StringComparison.OrdinalIgnoreCase))
-                    Settings.Models["gemini"] = "gemini-3.6-flash";
-
-                if (!Settings.Models.TryGetValue("groq", out model) || string.IsNullOrWhiteSpace(model) ||
-                    string.Equals(model, "llama-3.3-70b-versatile", StringComparison.OrdinalIgnoreCase))
-                    Settings.Models["groq"] = "openai/gpt-oss-120b";
-
-                if (!Settings.Models.ContainsKey("openrouter") || string.IsNullOrWhiteSpace(Settings.Models["openrouter"]))
-                    Settings.Models["openrouter"] = "openrouter/auto";
-
-                EnsureCommonDefaults();
-                Settings.SchemaVersion = 2;
-                changed = true;
-            }
-
-            // v2 -> v3: add researched cloud providers and update OMNIX-owned old defaults only.
-            if (Settings.SchemaVersion < 3)
-            {
-                string model;
-                if (!Settings.Models.TryGetValue("gemini", out model) || string.IsNullOrWhiteSpace(model) ||
-                    string.Equals(model, "gemini-3.6-flash", StringComparison.OrdinalIgnoreCase))
-                    Settings.Models["gemini"] = "gemini-3.8-flash";
-
-                if (!Settings.Models.TryGetValue("openrouter", out model) || string.IsNullOrWhiteSpace(model) ||
-                    string.Equals(model, "openrouter/auto", StringComparison.OrdinalIgnoreCase))
-                    Settings.Models["openrouter"] = "openrouter/free";
-
-                if (!Settings.Models.ContainsKey("mistral"))
-                    Settings.Models["mistral"] = "mistral-small-latest";
-                if (!Settings.Models.ContainsKey("cerebras"))
-                    Settings.Models["cerebras"] = "gpt-oss-120b";
-
-                EnsureCommonDefaults();
-                Settings.SchemaVersion = 3;
-                changed = true;
-            }
-
-            // v3 -> v4: add Hugging Face Inference Providers. Existing users keep every prior
-            // provider/model/API-key choice; this migration only introduces the new model slot.
-            if (Settings.SchemaVersion < 4)
-            {
-                if (!Settings.Models.ContainsKey("huggingface") ||
-                    string.IsNullOrWhiteSpace(Settings.Models["huggingface"]))
-                    Settings.Models["huggingface"] = "openai/gpt-oss-120b:fastest";
-
-                EnsureCommonDefaults();
-                Settings.SchemaVersion = 4;
-                changed = true;
-            }
-
-            // Legacy "confirm every edit" checkbox removed: Ask/Plan/Edit
-            // supersede it. Consume+clear the saved flag once (Plan, the
-            // default, already confirms every write; an explicit Ask/Edit
-            // choice is preserved). Old files load unchanged otherwise.
-            if (OmnixSettings.ConsumeLegacyConfirmEveryWrite(Settings))
-                changed = true;
-
-            if (Settings.SavedModels == null)
-            {
-                Settings.SavedModels = new Dictionary<string, List<string>>();
-                // Only fill gaps: overwriting a user's explicit delay/locale
-                // just because SavedModels was absent loses their choice.
-                if (Settings.ExecutionStepDelayMs == 0) Settings.ExecutionStepDelayMs = 350;
-                if (string.IsNullOrWhiteSpace(Settings.BusinessLocale))
-                    Settings.BusinessLocale = "Afghanistan; Dari; currency AFN";
-                changed = true;
-            }
-            // Current-schema files can still carry null/empty essentials
-            // (hand-edited or partially written); heal them every load.
-            if (Settings.CustomProvider == null)
-            {
-                Settings.CustomProvider = new CustomProviderConfig
+                if (!File.Exists(_path))
                 {
-                    Name = "My Endpoint",
-                    BaseUrl = "http://localhost:8080/v1",
-                    Model = ""
-                };
-                changed = true;
+                    parsed.Missing = true;
+                    return parsed;
+                }
+                // Size gate BEFORE reading: a huge/corrupt file must not be
+                // allocated whole inside Office.
+                if (new FileInfo(_path).Length > MaxFileBytes)
+                {
+                    parsed.Corrupt = true;
+                    parsed.CorruptReason = "oversized";
+                    parsed.Stamp = "oversized:" + new FileInfo(_path).Length;
+                    return parsed;
+                }
+                blob = ReadAllBytesShared(_path);
             }
-            if (string.IsNullOrWhiteSpace(Settings.SelectedProviderId))
-            { Settings.SelectedProviderId = "zai"; changed = true; }
-            if (string.IsNullOrWhiteSpace(Settings.PreferredLocalProviderId))
-            { Settings.PreferredLocalProviderId = "ollama"; changed = true; }
-            if (string.IsNullOrWhiteSpace(Settings.UiLanguage))
-            { Settings.UiLanguage = "en"; changed = true; }
-            // Every load, every schema: numeric ceilings (see ClampLimits).
-            if (Settings.ClampLimits()) changed = true;
-            return changed;
+            catch (Exception ex)
+            {
+                parsed.Corrupt = true;
+                parsed.CorruptReason = "unreadable (" + ex.GetType().Name + ")";
+                return parsed;
+            }
+
+            parsed.Stamp = StampOf(blob);
+            try
+            {
+                if (blob.Length < Magic.Length + 4 || !StartsWith(blob, Magic))
+                {
+                    parsed.Corrupt = true;
+                    parsed.CorruptReason = "bad magic";
+                    return parsed;
+                }
+                string json = Encoding.UTF8.GetString(blob, Magic.Length, blob.Length - Magic.Length);
+                var dto = JsonConvert.DeserializeObject<SettingsDto>(json,
+                    new JsonSerializerSettings { MaxDepth = 32 });
+                if (dto == null || dto.Settings == null)
+                {
+                    parsed.Corrupt = true;
+                    parsed.CorruptReason = "null payload";
+                    return parsed;
+                }
+
+                parsed.Settings = dto.Settings;
+                parsed.Migrated = MigrateSettingsIfNeeded(parsed.Settings);
+
+                JObject root;
+                using (var reader = new JsonTextReader(new StringReader(json)))
+                {
+                    reader.MaxDepth = 32;
+                    root = JObject.Load(reader);
+                }
+                bool foundPlaintext;
+                var legacyKeys = LegacyKeyMigration.ExtractPlaintextKeys(root, out foundPlaintext);
+                parsed.FoundPlaintextKeys = foundPlaintext;
+
+                if (dto.ProtectedKeys != null)
+                {
+                    int budget = MaxProtectedKeys;
+                    foreach (var kv in dto.ProtectedKeys)
+                    {
+                        if (kv.Key == null || kv.Key.Length == 0 || kv.Key.Length > 64 ||
+                            kv.Value == null)
+                            continue;
+                        if (--budget < 0 || kv.Value.Length > 16384)
+                        {
+                            // Over budget / oversized: preserve verbatim
+                            // instead of deleting on the next save.
+                            parsed.PreservedProtected[kv.Key] = kv.Value;
+                            continue;
+                        }
+                        byte[] prot;
+                        try { prot = Convert.FromBase64String(kv.Value); }
+                        catch (FormatException)
+                        {
+                            Logger.Error("settings", "Stored API key for provider '" + kv.Key +
+                                "' is not valid base64 — entry dropped.", null);
+                            continue;
+                        }
+                        try
+                        {
+                            byte[] plain = _protector.Unprotect(prot);
+                            try { parsed.PlainKeys[kv.Key] = Encoding.UTF8.GetString(plain); }
+                            finally { Array.Clear(plain, 0, plain.Length); }
+                        }
+                        catch (Exception ex)
+                        {
+                            // DPAPI transient (profile not loaded, credential
+                            // store hiccup): keep the ciphertext so a later
+                            // save cannot permanently delete the key.
+                            parsed.PreservedProtected[kv.Key] = kv.Value;
+                            Logger.Error("settings", "Could not unprotect API key for provider '" +
+                                kv.Key + "' — ciphertext preserved, key unavailable this session.", ex);
+                        }
+                        finally { Array.Clear(prot, 0, prot.Length); }
+                    }
+                }
+                foreach (var kv in legacyKeys)
+                    if (!parsed.PlainKeys.ContainsKey(kv.Key) &&
+                        !parsed.PreservedProtected.ContainsKey(kv.Key))
+                        parsed.PlainKeys[kv.Key] = kv.Value;
+                return parsed;
+            }
+            catch (Exception ex)
+            {
+                parsed.Corrupt = true;
+                parsed.CorruptReason = "parse failed (" + ex.GetType().Name + ")";
+                parsed.Settings = null;
+                return parsed;
+            }
+            finally
+            {
+                Array.Clear(blob, 0, blob.Length);
+            }
         }
 
-        private void EnsureCommonDefaults()
+        private static byte[] ReadAllBytesShared(string path)
         {
-            if (!Settings.Models.ContainsKey("gemini")) Settings.Models["gemini"] = "gemini-3.8-flash";
-            if (!Settings.Models.ContainsKey("groq")) Settings.Models["groq"] = "openai/gpt-oss-120b";
-            if (!Settings.Models.ContainsKey("openrouter")) Settings.Models["openrouter"] = "openrouter/free";
-            if (!Settings.Models.ContainsKey("mistral")) Settings.Models["mistral"] = "mistral-small-latest";
-            if (!Settings.Models.ContainsKey("huggingface")) Settings.Models["huggingface"] = "openai/gpt-oss-120b:fastest";
-            if (!Settings.Models.ContainsKey("cerebras")) Settings.Models["cerebras"] = "gpt-oss-120b";
-            if (!Settings.Models.ContainsKey("kilo")) Settings.Models["kilo"] = "kilo-auto/free";
-            if (!Settings.Models.ContainsKey("zai")) Settings.Models["zai"] = "glm-4.7-flash";
-            if (!Settings.Models.ContainsKey("cohere")) Settings.Models["cohere"] = "command-a-plus-05-2026";
-            if (!Settings.Models.ContainsKey("qwen")) Settings.Models["qwen"] = "qwen3.8-flash";
-            if (!Settings.Models.ContainsKey("sambanova")) Settings.Models["sambanova"] = "gpt-oss-120b";
-            if (!Settings.Models.ContainsKey("nvidia")) Settings.Models["nvidia"] = "nvidia/nemotron-3.5-lightning-30b-a3b";
-            if (!Settings.Models.ContainsKey("siliconflow")) Settings.Models["siliconflow"] = "deepseek-ai/DeepSeek-V4-Flash";
-            if (!Settings.Models.ContainsKey("cloudflare")) Settings.Models["cloudflare"] = "@cf/openai/gpt-oss-120b";
-            if (!Settings.Models.ContainsKey("ollama")) Settings.Models["ollama"] = "";
-            if (!Settings.Models.ContainsKey("lmstudio")) Settings.Models["lmstudio"] = "";
-            if (!Settings.Models.ContainsKey("custom")) Settings.Models["custom"] = "gpt-4o-mini";
-
-            if (string.IsNullOrWhiteSpace(Settings.PreferredLocalProviderId)) Settings.PreferredLocalProviderId = "ollama";
-            // Free-first default matches OmnixSettings.CreateDefaults (Z.ai);
-            // Gemini is not offered in Afghanistan, so it must never be the fallback.
-            if (string.IsNullOrWhiteSpace(Settings.SelectedProviderId)) Settings.SelectedProviderId = "zai";
-            if (string.IsNullOrWhiteSpace(Settings.UiLanguage)) Settings.UiLanguage = "en";
-
-            if (Settings.CustomProvider == null)
+            // FileShare.ReadWrite|Delete so a concurrent atomic Replace in
+            // another host is not blocked by our read (the cross-process
+            // mutex is the primary guard; this is belt-and-braces for
+            // writers that do not take it, e.g. an older build).
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete))
             {
-                Settings.CustomProvider = new CustomProviderConfig
+                if (stream.Length > MaxFileBytes)
+                    throw new InvalidDataException("oversized");
+                var bytes = new byte[stream.Length];
+                int offset = 0;
+                while (offset < bytes.Length)
                 {
-                    Name = "My Endpoint",
-                    BaseUrl = "http://localhost:8080/v1",
-                    Model = "gpt-4o-mini"
-                };
+                    int read = stream.Read(bytes, offset, bytes.Length - offset);
+                    if (read == 0) break;
+                    offset += read;
+                }
+                if (offset != bytes.Length) Array.Resize(ref bytes, offset);
+                return bytes;
             }
-
-            Settings.ClampLimits();
         }
 
-        public bool LastSaveSucceeded { get; private set; }
-
-        private static readonly object SaveGate = new object();
+        // ------------------------------------------------------------ save
 
         public void Save()
         {
-            // Serialize saves in-process: concurrent Save() calls shared one
-            // fixed ".tmp" name and could replace each other's half-written
-            // settings (losing API keys).
-            lock (SaveGate) SaveLocked();
+            SaveCore(false);
         }
 
-        private void SaveLocked()
+        /// <summary>Explicit user save (Settings page Save button). Unlike a
+        /// routine save (mode/speed toggle, failover), this may overwrite a
+        /// corrupt settings.dat with the last good in-memory state — that is
+        /// the recovery path when the file was damaged externally.</summary>
+        public void SaveExplicit()
         {
-            LastSaveSucceeded = false;
+            SaveCore(true);
+        }
+
+        private void SaveCore(bool explicitUserSave)
+        {
+            SettingsChangedEventArgs pending = null;
+            lock (_gate)
+            {
+                _lastSaveSucceeded = false;
+                if (_disposed) return;
+                using (var mutex = AcquireCrossProcessMutex(3000))
+                {
+                    if (mutex == null)
+                    {
+                        Logger.Error("settings",
+                            "Save skipped: another OMNIX host holds the settings lock.", null);
+                        return;
+                    }
+                    pending = SaveLocked(explicitUserSave);
+                }
+            }
+            RaiseSettingsChanged(pending);
+        }
+
+        /// <summary>Caller holds _gate and the cross-process mutex.</summary>
+        private SettingsChangedEventArgs SaveLocked(bool explicitUserSave)
+        {
+            ParsedFile remote = ReadDisk();
+            JObject remoteJson;
+            Dictionary<string, string> remoteKeys;
+            Dictionary<string, string> remotePreserved;
+
+            if (remote.Corrupt)
+            {
+                _diskCorrupt = true;
+                bool mayOverwrite = explicitUserSave ||
+                    (!_hasGoodState && remote.Stamp != null &&
+                     remote.Stamp == _corruptStampAtLoad);
+                if (!mayOverwrite)
+                {
+                    // Never destroy a file we cannot parse: it may hold the
+                    // only copy of another host's keys/settings, and the
+                    // corruption may be transient. Keep last good state.
+                    Logger.Error("settings", "Save refused: settings.dat is corrupt (" +
+                        remote.CorruptReason + "); keeping last good in-memory settings.", null);
+                    return null;
+                }
+                // Corrupt at initial load and unchanged since: this explicit
+                // save is the recovery path.
+                remoteJson = _baseSettings;
+                remoteKeys = _baseKeys;
+                remotePreserved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            }
+            else if (remote.Missing)
+            {
+                // Deleted externally (or first run). Merge against fail-safe
+                // defaults so a deletion that wiped keys/privacy is honoured
+                // for fields this process did not just change, instead of a
+                // stale host resurrecting everything on its next toggle.
+                remoteJson = _fileExistedAtBase
+                    ? SettingsJson(CorruptDefaults())
+                    : _baseSettings;
+                remoteKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                remotePreserved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            }
+            else
+            {
+                _diskCorrupt = false;
+                remoteJson = SettingsJson(remote.Settings);
+                remoteKeys = remote.PlainKeys;
+                remotePreserved = remote.PreservedProtected;
+            }
+
+            JObject currentJson = SettingsJson(Settings);
+            JObject mergedJson = SettingsMerge.MergeSettings(_baseSettings, currentJson, remoteJson);
+            Dictionary<string, string> mergedKeys =
+                SettingsMerge.MergeKeys(_baseKeys, _plainKeys, remoteKeys);
+            Dictionary<string, string> preserved =
+                ComputePreserved(remotePreserved, mergedKeys);
+
+            OmnixSettings mergedSettings = mergedJson.ToObject<OmnixSettings>() ??
+                CorruptDefaults();
+            MigrateSettingsIfNeeded(mergedSettings);
+            mergedJson = SettingsJson(mergedSettings);
+
+            List<string> changed = ApplyState(mergedSettings, mergedKeys, preserved);
+
+            string writtenStamp;
+            if (!TryWriteFile(mergedSettings, mergedKeys, preserved, out writtenStamp))
+            {
+                // Adopt the remote state as the new merge base: local diffs
+                // remain diffs and a retry save re-applies them.
+                _baseSettings = remoteJson;
+                _baseKeys = CopyKeys(remoteKeys);
+                if (!remote.Missing && !remote.Corrupt)
+                {
+                    _lastStamp = remote.Stamp;
+                    _fileExistedAtBase = true;
+                }
+                return ChangedArgs(changed, SettingsChangeSource.LocalSave);
+            }
+
+            _baseSettings = mergedJson;
+            _baseKeys = CopyKeys(mergedKeys);
+            _lastStamp = writtenStamp;
+            _fileExistedAtBase = true;
+            _hasGoodState = true;
+            _corruptStampAtLoad = null;
+            _diskCorrupt = false;
+            _missingReloads = 0;
+            UpdateStatCache();
+            _lastSaveSucceeded = true;
+            return ChangedArgs(changed, SettingsChangeSource.LocalSave);
+        }
+
+        private Dictionary<string, string> ComputePreserved(
+            Dictionary<string, string> remotePreserved,
+            Dictionary<string, string> mergedKeys)
+        {
+            var preserved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            // Start from what is on disk now; add our own preserved entries
+            // the disk does not know (e.g. first save after a corrupt-load
+            // recovery). Drop any provider this process explicitly set or
+            // deleted since base, and any now present as plaintext.
+            foreach (var kv in remotePreserved) preserved[kv.Key] = kv.Value;
+            foreach (var kv in _preservedProtected)
+                if (!preserved.ContainsKey(kv.Key)) preserved[kv.Key] = kv.Value;
+
+            var drop = new List<string>();
+            foreach (string provider in preserved.Keys)
+            {
+                string baseKey, currentKey;
+                bool hadBase = _baseKeys.TryGetValue(provider, out baseKey);
+                bool hasCurrent = _plainKeys.TryGetValue(provider, out currentKey);
+                bool locallyTouched = hadBase != hasCurrent ||
+                    (hadBase && hasCurrent && baseKey != currentKey) ||
+                    (!hadBase && hasCurrent);
+                if (locallyTouched || mergedKeys.ContainsKey(provider)) drop.Add(provider);
+            }
+            foreach (string provider in drop) preserved.Remove(provider);
+            return preserved;
+        }
+
+        private bool TryWriteFile(OmnixSettings settings,
+            Dictionary<string, string> plainKeys,
+            Dictionary<string, string> preserved, out string stamp)
+        {
+            stamp = null;
             string tmp = null;
             var sensitiveBuffers = new List<byte[]>();
             try
             {
-                var dto = new SettingsDto { Settings = Settings };
-
-                lock (_plainKeys)
+                var dto = new SettingsDto { Settings = settings };
+                dto.ProtectedKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in preserved) dto.ProtectedKeys[kv.Key] = kv.Value;
+                foreach (var kv in plainKeys)
                 {
-                    dto.ProtectedKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var kv in _plainKeys)
+                    byte[] plain = Encoding.UTF8.GetBytes(kv.Value ?? "");
+                    byte[] prot = null;
+                    sensitiveBuffers.Add(plain);
+                    try
                     {
-                        byte[] plain = Encoding.UTF8.GetBytes(kv.Value ?? "");
-                        byte[] prot = null;
-                        sensitiveBuffers.Add(plain);
-                        try
-                        {
-                            prot = ProtectedData.Protect(plain, Entropy, DataProtectionScope.CurrentUser);
-                            dto.ProtectedKeys[kv.Key] = Convert.ToBase64String(prot);
-                        }
-                        finally
-                        {
-                            if (prot != null) Array.Clear(prot, 0, prot.Length);
-                        }
+                        prot = _protector.Protect(plain);
+                        dto.ProtectedKeys[kv.Key] = Convert.ToBase64String(prot);
+                    }
+                    finally
+                    {
+                        if (prot != null) Array.Clear(prot, 0, prot.Length);
                     }
                 }
 
                 string json = JsonConvert.SerializeObject(dto, Formatting.Indented);
-                Directory.CreateDirectory(Path.GetDirectoryName(_path));
+                string directory = Path.GetDirectoryName(_path);
+                if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
                 tmp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 byte[] fileBytes = Concat(Magic, Encoding.UTF8.GetBytes(json));
                 try
                 {
-                    using (var stream = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                    stamp = StampOf(fileBytes);
+                    using (var stream = new FileStream(tmp, FileMode.Create,
+                        FileAccess.Write, FileShare.None))
                     {
                         stream.Write(fileBytes, 0, fileBytes.Length);
                         stream.Flush(true);
                     }
                 }
-                finally
-                {
-                    Array.Clear(fileBytes, 0, fileBytes.Length);
-                }
+                finally { Array.Clear(fileBytes, 0, fileBytes.Length); }
 
-                if (File.Exists(_path))
+                // Atomic same-volume replacement; brief retries absorb
+                // antivirus/indexer sharing violations. The cross-process
+                // mutex already excludes other OMNIX hosts.
+                for (int attempt = 0; ; attempt++)
                 {
-                    // Same-volume atomic replacement avoids the old delete-then-move window where
-                    // an Office/process crash could leave the user with no settings.dat at all.
-                    File.Replace(tmp, _path, null);
-                }
-                else
-                {
-                    File.Move(tmp, _path);
+                    try
+                    {
+                        if (File.Exists(_path)) File.Replace(tmp, _path, null);
+                        else File.Move(tmp, _path);
+                        break;
+                    }
+                    catch (IOException) when (attempt < 5)
+                    {
+                        Thread.Sleep(50 * (attempt + 1));
+                    }
+                    catch (UnauthorizedAccessException) when (attempt < 5)
+                    {
+                        Thread.Sleep(50 * (attempt + 1));
+                    }
                 }
                 tmp = null;
-                LastSaveSucceeded = true;
+                return true;
             }
             catch (Exception ex)
             {
                 Logger.Error("settings", "Failed to save settings.", ex);
+                stamp = null;
+                return false;
             }
             finally
             {
                 foreach (var buffer in sensitiveBuffers)
-                {
                     if (buffer != null) Array.Clear(buffer, 0, buffer.Length);
-                }
                 if (!string.IsNullOrEmpty(tmp))
                 {
                     try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
@@ -401,20 +594,260 @@ namespace OMNIX.Core.Settings
             }
         }
 
+        // ---------------------------------------------------------- reload
+
+        /// <summary>Re-read settings.dat if another host changed it. Returns
+        /// true when a remote change was applied to in-memory state. Safe to
+        /// call any time (watcher, poll, before showing/saving settings).</summary>
+        public bool ReloadIfChanged()
+        {
+            SettingsChangedEventArgs pending = null;
+            bool applied = false;
+            bool purgePlaintext = false;
+            lock (_gate)
+            {
+                if (_disposed) return false;
+                using (var mutex = AcquireCrossProcessMutex(1000))
+                {
+                    if (mutex == null)
+                    {
+                        ScheduleReload(500);
+                        return false;
+                    }
+                    applied = ReloadLocked(out pending, out purgePlaintext);
+                }
+            }
+            RaiseSettingsChanged(pending);
+            // A legacy plaintext key found on disk must not linger: re-save
+            // (merge-protected) to purge it into DPAPI storage.
+            if (purgePlaintext) Save();
+            return applied;
+        }
+
+        /// <summary>Caller holds _gate and the cross-process mutex.</summary>
+        private bool ReloadLocked(out SettingsChangedEventArgs pending, out bool purgePlaintext)
+        {
+            pending = null;
+            purgePlaintext = false;
+            ParsedFile remote = ReadDisk();
+
+            if (remote.Missing)
+            {
+                UpdateStatCache();
+                if (!_fileExistedAtBase) return false;
+                // Debounce deletion: a non-atomic external replace is
+                // delete+create; only honour a deletion that persists.
+                if (++_missingReloads < 2)
+                {
+                    ScheduleReload(1000);
+                    return false;
+                }
+                _missingReloads = 0;
+                JObject baseline = SettingsJson(CorruptDefaults());
+                var emptyKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                JObject mergedJson = SettingsMerge.MergeSettings(
+                    _baseSettings, SettingsJson(Settings), baseline);
+                Dictionary<string, string> mergedKeys =
+                    SettingsMerge.MergeKeys(_baseKeys, _plainKeys, emptyKeys);
+                OmnixSettings merged = mergedJson.ToObject<OmnixSettings>() ?? CorruptDefaults();
+                MigrateSettingsIfNeeded(merged);
+                List<string> changed = ApplyState(merged, mergedKeys,
+                    new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+                _baseSettings = baseline;
+                _baseKeys = emptyKeys;
+                _lastStamp = null;
+                _fileExistedAtBase = false;
+                Logger.Startup("settings.dat deleted externally — reset to fail-safe defaults " +
+                    "(unsaved local edits kept).");
+                pending = ChangedArgs(changed, SettingsChangeSource.RemoteReload);
+                return changed.Count > 0;
+            }
+            _missingReloads = 0;
+
+            if (remote.Corrupt)
+            {
+                // Keep last good state; never fail open and never overwrite.
+                _diskCorrupt = true;
+                UpdateStatCache();
+                if (remote.Stamp != _lastCorruptStampLogged)
+                {
+                    _lastCorruptStampLogged = remote.Stamp;
+                    Logger.Error("settings", "settings.dat changed externally but is corrupt (" +
+                        remote.CorruptReason + "); keeping last good in-memory settings.", null);
+                }
+                return false;
+            }
+
+            _diskCorrupt = false;
+            if (remote.Stamp != null && remote.Stamp == _lastStamp)
+            {
+                UpdateStatCache();
+                return false; // our own write, or already applied
+            }
+
+            JObject remoteJson = SettingsJson(remote.Settings);
+            JObject mergedSettingsJson = SettingsMerge.MergeSettings(
+                _baseSettings, SettingsJson(Settings), remoteJson);
+            Dictionary<string, string> mergedKeySet =
+                SettingsMerge.MergeKeys(_baseKeys, _plainKeys, remote.PlainKeys);
+            Dictionary<string, string> preserved =
+                ComputePreserved(remote.PreservedProtected, mergedKeySet);
+
+            OmnixSettings mergedSettings = mergedSettingsJson.ToObject<OmnixSettings>() ??
+                CorruptDefaults();
+            MigrateSettingsIfNeeded(mergedSettings);
+            List<string> changedFields = ApplyState(mergedSettings, mergedKeySet, preserved);
+
+            _baseSettings = remoteJson;
+            _baseKeys = CopyKeys(remote.PlainKeys);
+            _lastStamp = remote.Stamp;
+            _fileExistedAtBase = true;
+            _hasGoodState = true;
+            UpdateStatCache();
+            purgePlaintext = remote.FoundPlaintextKeys;
+            pending = ChangedArgs(changedFields, SettingsChangeSource.RemoteReload);
+            if (changedFields.Count > 0)
+                Logger.Startup("settings reloaded from another host: " +
+                    string.Join(",", changedFields.ToArray()));
+            return changedFields.Count > 0;
+        }
+
+        // --------------------------------------------------------- watcher
+
+        private void StartWatching()
+        {
+            try
+            {
+                string directory = Path.GetDirectoryName(_path);
+                if (string.IsNullOrEmpty(directory)) return;
+                Directory.CreateDirectory(directory);
+                UpdateStatCache();
+
+                _debounceTimer = new Timer(delegate { SafeReload(); }, null,
+                    Timeout.Infinite, Timeout.Infinite);
+                // Poll fallback: FileSystemWatcher can miss events (buffer
+                // overflow, some filesystems). A stat every 5s is negligible
+                // inside Office and bounds staleness even then.
+                _pollTimer = new Timer(delegate { PollTick(); }, null, 5000, 5000);
+                StartWatcher(directory);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("settings", "Settings watcher could not start; " +
+                    "cross-host changes will apply on next save/restart.", ex);
+            }
+        }
+
+        private void StartWatcher(string directory)
+        {
+            try
+            {
+                if (_watcher != null)
+                {
+                    _watcher.EnableRaisingEvents = false;
+                    _watcher.Dispose();
+                }
+                _watcher = new FileSystemWatcher(directory, Path.GetFileName(_path));
+                _watcher.NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName |
+                    NotifyFilters.Size;
+                _watcher.Changed += OnFileEvent;
+                _watcher.Created += OnFileEvent;
+                _watcher.Renamed += OnFileEvent;
+                _watcher.Deleted += OnFileEvent;
+                _watcher.Error += delegate
+                {
+                    Logger.Error("settings", "Settings watcher error; restarting watcher.", null);
+                    try { StartWatcher(directory); } catch { }
+                    ScheduleReload(300);
+                };
+                _watcher.EnableRaisingEvents = true;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("settings", "Settings watcher failed to start.", ex);
+            }
+        }
+
+        private void OnFileEvent(object sender, FileSystemEventArgs e)
+        {
+            ScheduleReload(300);
+        }
+
+        private void ScheduleReload(int delayMs)
+        {
+            if (_disposed || _debounceTimer == null) return;
+            try { _debounceTimer.Change(delayMs, Timeout.Infinite); }
+            catch (ObjectDisposedException) { }
+        }
+
+        private void SafeReload()
+        {
+            try { ReloadIfChanged(); }
+            catch (Exception ex) { Logger.Error("settings", "Settings reload failed.", ex); }
+        }
+
+        private void PollTick()
+        {
+            if (_disposed) return;
+            try
+            {
+                long length = -1, ticks = 0;
+                var info = new FileInfo(_path);
+                if (info.Exists)
+                {
+                    length = info.Length;
+                    ticks = info.LastWriteTimeUtc.Ticks;
+                }
+                if (length != _lastStatLength || ticks != _lastStatTicks)
+                    ScheduleReload(50);
+            }
+            catch { /* stat failure: next poll retries */ }
+        }
+
+        private void UpdateStatCache()
+        {
+            try
+            {
+                var info = new FileInfo(_path);
+                if (info.Exists)
+                {
+                    _lastStatLength = info.Length;
+                    _lastStatTicks = info.LastWriteTimeUtc.Ticks;
+                }
+                else
+                {
+                    _lastStatLength = -1;
+                    _lastStatTicks = 0;
+                }
+            }
+            catch { }
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            try { if (_watcher != null) _watcher.Dispose(); } catch { }
+            try { if (_debounceTimer != null) _debounceTimer.Dispose(); } catch { }
+            try { if (_pollTimer != null) _pollTimer.Dispose(); } catch { }
+        }
+
+        // ------------------------------------------------------------ keys
+
         public string GetApiKey(string providerId)
         {
             if (string.IsNullOrEmpty(providerId)) return null;
-            lock (_plainKeys)
+            lock (_gate)
             {
-                string v;
-                return _plainKeys.TryGetValue(providerId, out v) ? v : null;
+                string value;
+                return _plainKeys.TryGetValue(providerId, out value) ? value : null;
             }
         }
 
         public void SetApiKey(string providerId, string plainKey)
         {
             if (string.IsNullOrWhiteSpace(providerId)) return;
-            lock (_plainKeys)
+            lock (_gate)
             {
                 if (string.IsNullOrEmpty(plainKey)) _plainKeys.Remove(providerId);
                 else _plainKeys[providerId] = plainKey;
@@ -427,13 +860,125 @@ namespace OMNIX.Core.Settings
             return !string.IsNullOrEmpty(GetApiKey(providerId));
         }
 
-        private void BackupCorrupt(string reason)
+        // ---------------------------------------------------------- helpers
+
+        private sealed class MutexLease : IDisposable
         {
-            // Deliberately no raw backup copy: a corrupt/legacy settings.dat may
-            // contain plaintext API keys, and retaining it would keep them on
-            // disk indefinitely. The next Save() overwrites it with DPAPI-only
-            // content; the reason is logged for diagnosis.
-            Logger.Startup("settings.dat corrupt (" + reason + ") — reset to defaults; raw file not retained (may contain credentials).");
+            private Mutex _mutex;
+            public MutexLease(Mutex mutex) { _mutex = mutex; }
+            public void Dispose()
+            {
+                if (_mutex == null) return;
+                try { _mutex.ReleaseMutex(); } catch { }
+                try { _mutex.Dispose(); } catch { }
+                _mutex = null;
+            }
+        }
+
+        /// <summary>Named mutex serializing settings.dat access across the
+        /// Excel/Word/PowerPoint processes (same user session). Returns null
+        /// on timeout: callers must not write without it.</summary>
+        private MutexLease AcquireCrossProcessMutex(int timeoutMs)
+        {
+            Mutex mutex = null;
+            try
+            {
+                string name = "Local\\OMNIX.Settings." +
+                    StampOf(Encoding.UTF8.GetBytes(_path.ToLowerInvariant())).Substring(0, 16);
+                mutex = new Mutex(false, name);
+                bool acquired;
+                try { acquired = mutex.WaitOne(timeoutMs); }
+                catch (AbandonedMutexException) { acquired = true; } // previous holder died
+                if (!acquired)
+                {
+                    mutex.Dispose();
+                    return null;
+                }
+                return new MutexLease(mutex);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("settings", "Cross-process settings lock unavailable.", ex);
+                if (mutex != null) { try { mutex.Dispose(); } catch { } }
+                return null;
+            }
+        }
+
+        private static readonly PropertyInfo[] SettingsProperties =
+            typeof(OmnixSettings).GetProperties(BindingFlags.Public | BindingFlags.Instance);
+
+        /// <summary>Apply merged state into the live Settings object in place
+        /// (identity preserved, so references already held by views/gateway
+        /// see new values) and return changed top-level field names.</summary>
+        private List<string> ApplyState(OmnixSettings merged,
+            Dictionary<string, string> mergedKeys,
+            Dictionary<string, string> preserved)
+        {
+            List<string> changed = SettingsMerge.DiffFields(
+                SettingsJson(Settings), SettingsJson(merged));
+            if (!SettingsMerge.KeysEqual(_plainKeys, mergedKeys) &&
+                !changed.Contains("ApiKeys"))
+                changed.Add("ApiKeys");
+
+            foreach (PropertyInfo prop in SettingsProperties)
+            {
+                if (!prop.CanRead || !prop.CanWrite) continue;
+                prop.SetValue(Settings, prop.GetValue(merged, null), null);
+            }
+            ReplaceKeys(mergedKeys, preserved);
+            return changed;
+        }
+
+        private void ReplaceKeys(Dictionary<string, string> plain,
+            Dictionary<string, string> preserved)
+        {
+            _plainKeys.Clear();
+            foreach (var kv in plain) _plainKeys[kv.Key] = kv.Value;
+            _preservedProtected =
+                new Dictionary<string, string>(preserved, StringComparer.OrdinalIgnoreCase);
+        }
+
+        private static Dictionary<string, string> CopyKeys(IDictionary<string, string> keys)
+        {
+            return new Dictionary<string, string>(keys, StringComparer.OrdinalIgnoreCase);
+        }
+
+        private static JObject SettingsJson(OmnixSettings settings)
+        {
+            return JObject.FromObject(settings);
+        }
+
+        private static SettingsChangedEventArgs ChangedArgs(List<string> changed,
+            SettingsChangeSource source)
+        {
+            if (changed == null || changed.Count == 0) return null;
+            return new SettingsChangedEventArgs(changed.ToArray(), source);
+        }
+
+        private void RaiseSettingsChanged(SettingsChangedEventArgs args)
+        {
+            if (args == null) return;
+            EventHandler<SettingsChangedEventArgs> handlers = SettingsChanged;
+            if (handlers == null) return;
+            foreach (EventHandler<SettingsChangedEventArgs> handler in handlers.GetInvocationList())
+            {
+                try { handler(this, args); }
+                catch (Exception ex)
+                {
+                    Logger.Error("settings", "SettingsChanged handler failed.", ex);
+                }
+            }
+        }
+
+        private static string StampOf(byte[] bytes)
+        {
+            using (var sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(bytes);
+                var sb = new StringBuilder(hash.Length * 2);
+                foreach (byte b in hash) sb.Append(b.ToString("x2"));
+                return sb.ToString();
+            }
         }
 
         private static bool StartsWith(byte[] blob, byte[] prefix)
@@ -458,6 +1003,132 @@ namespace OMNIX.Core.Settings
 
             [JsonProperty("protectedKeys")]
             public Dictionary<string, string> ProtectedKeys { get; set; }
+        }
+
+        // -------------------------------------------------------- migration
+        // (unchanged semantics; parameterized so a remote file parsed during
+        // reload/save-merge is migrated exactly like the initial load)
+
+        private static bool MigrateSettingsIfNeeded(OmnixSettings settings)
+        {
+            bool changed = false;
+            if (settings == null) return false;
+
+            if (settings.Models == null)
+            {
+                settings.Models = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                changed = true;
+            }
+
+            if (settings.SchemaVersion < 2)
+            {
+                string model;
+                if (!settings.Models.TryGetValue("gemini", out model) || string.IsNullOrWhiteSpace(model) ||
+                    string.Equals(model, "gemini-2.0-flash", StringComparison.OrdinalIgnoreCase))
+                    settings.Models["gemini"] = "gemini-3.6-flash";
+                if (!settings.Models.TryGetValue("groq", out model) || string.IsNullOrWhiteSpace(model) ||
+                    string.Equals(model, "llama-3.3-70b-versatile", StringComparison.OrdinalIgnoreCase))
+                    settings.Models["groq"] = "openai/gpt-oss-120b";
+                if (!settings.Models.ContainsKey("openrouter") || string.IsNullOrWhiteSpace(settings.Models["openrouter"]))
+                    settings.Models["openrouter"] = "openrouter/auto";
+                EnsureCommonDefaults(settings);
+                settings.SchemaVersion = 2;
+                changed = true;
+            }
+
+            if (settings.SchemaVersion < 3)
+            {
+                string model;
+                if (!settings.Models.TryGetValue("gemini", out model) || string.IsNullOrWhiteSpace(model) ||
+                    string.Equals(model, "gemini-3.6-flash", StringComparison.OrdinalIgnoreCase))
+                    settings.Models["gemini"] = "gemini-3.8-flash";
+                if (!settings.Models.TryGetValue("openrouter", out model) || string.IsNullOrWhiteSpace(model) ||
+                    string.Equals(model, "openrouter/auto", StringComparison.OrdinalIgnoreCase))
+                    settings.Models["openrouter"] = "openrouter/free";
+                if (!settings.Models.ContainsKey("mistral"))
+                    settings.Models["mistral"] = "mistral-small-latest";
+                if (!settings.Models.ContainsKey("cerebras"))
+                    settings.Models["cerebras"] = "gpt-oss-120b";
+                EnsureCommonDefaults(settings);
+                settings.SchemaVersion = 3;
+                changed = true;
+            }
+
+            if (settings.SchemaVersion < 4)
+            {
+                if (!settings.Models.ContainsKey("huggingface") ||
+                    string.IsNullOrWhiteSpace(settings.Models["huggingface"]))
+                    settings.Models["huggingface"] = "openai/gpt-oss-120b:fastest";
+                EnsureCommonDefaults(settings);
+                settings.SchemaVersion = 4;
+                changed = true;
+            }
+
+            if (OmnixSettings.ConsumeLegacyConfirmEveryWrite(settings))
+                changed = true;
+
+            if (settings.SavedModels == null)
+            {
+                settings.SavedModels = new Dictionary<string, List<string>>();
+                if (settings.ExecutionStepDelayMs == 0) settings.ExecutionStepDelayMs = 350;
+                if (string.IsNullOrWhiteSpace(settings.BusinessLocale))
+                    settings.BusinessLocale = "Afghanistan; Dari; currency AFN";
+                changed = true;
+            }
+            if (settings.CustomProvider == null)
+            {
+                settings.CustomProvider = new CustomProviderConfig
+                {
+                    Name = "My Endpoint",
+                    BaseUrl = "http://localhost:8080/v1",
+                    Model = ""
+                };
+                changed = true;
+            }
+            if (string.IsNullOrWhiteSpace(settings.SelectedProviderId))
+            { settings.SelectedProviderId = "kilo"; changed = true; }
+            if (string.IsNullOrWhiteSpace(settings.PreferredLocalProviderId))
+            { settings.PreferredLocalProviderId = "ollama"; changed = true; }
+            if (string.IsNullOrWhiteSpace(settings.UiLanguage))
+            { settings.UiLanguage = "en"; changed = true; }
+            if (settings.ClampLimits()) changed = true;
+            return changed;
+        }
+
+        private static void EnsureCommonDefaults(OmnixSettings settings)
+        {
+            if (!settings.Models.ContainsKey("gemini")) settings.Models["gemini"] = "gemini-3.8-flash";
+            if (!settings.Models.ContainsKey("groq")) settings.Models["groq"] = "openai/gpt-oss-120b";
+            if (!settings.Models.ContainsKey("openrouter")) settings.Models["openrouter"] = "openrouter/free";
+            if (!settings.Models.ContainsKey("mistral")) settings.Models["mistral"] = "mistral-small-latest";
+            if (!settings.Models.ContainsKey("huggingface")) settings.Models["huggingface"] = "openai/gpt-oss-120b:fastest";
+            if (!settings.Models.ContainsKey("cerebras")) settings.Models["cerebras"] = "gpt-oss-120b";
+            if (!settings.Models.ContainsKey("kilo")) settings.Models["kilo"] = "kilo-auto/free";
+            if (!settings.Models.ContainsKey("zai")) settings.Models["zai"] = "glm-4.7-flash";
+            if (!settings.Models.ContainsKey("cohere")) settings.Models["cohere"] = "command-a-plus-05-2026";
+            if (!settings.Models.ContainsKey("qwen")) settings.Models["qwen"] = "qwen3.8-flash";
+            if (!settings.Models.ContainsKey("sambanova")) settings.Models["sambanova"] = "gpt-oss-120b";
+            if (!settings.Models.ContainsKey("nvidia")) settings.Models["nvidia"] = "nvidia/nemotron-3.5-lightning-30b-a3b";
+            if (!settings.Models.ContainsKey("siliconflow")) settings.Models["siliconflow"] = "deepseek-ai/DeepSeek-V4-Flash";
+            if (!settings.Models.ContainsKey("cloudflare")) settings.Models["cloudflare"] = "@cf/openai/gpt-oss-120b";
+            if (!settings.Models.ContainsKey("ollama")) settings.Models["ollama"] = "";
+            if (!settings.Models.ContainsKey("lmstudio")) settings.Models["lmstudio"] = "";
+            if (!settings.Models.ContainsKey("custom")) settings.Models["custom"] = "gpt-4o-mini";
+
+            if (string.IsNullOrWhiteSpace(settings.PreferredLocalProviderId)) settings.PreferredLocalProviderId = "ollama";
+            if (string.IsNullOrWhiteSpace(settings.SelectedProviderId)) settings.SelectedProviderId = "kilo";
+            if (string.IsNullOrWhiteSpace(settings.UiLanguage)) settings.UiLanguage = "en";
+
+            if (settings.CustomProvider == null)
+            {
+                settings.CustomProvider = new CustomProviderConfig
+                {
+                    Name = "My Endpoint",
+                    BaseUrl = "http://localhost:8080/v1",
+                    Model = "gpt-4o-mini"
+                };
+            }
+            settings.ClampLimits();
         }
     }
 }

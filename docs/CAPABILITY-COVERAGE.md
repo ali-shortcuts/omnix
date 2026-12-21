@@ -28,7 +28,22 @@ read-only capability (reads go through the bounded read tools).
   Ctrl+Z reverses one capability in those hosts. None of this is proven on a real
   Windows/Office machine yet.
 - Most pre-existing capabilities do not read back their result; the 14 new ones do
-  (postcondition check, partial object removed on failure).
+  (postcondition check, partial object removed on failure). Night hardening added
+  read-back to the older text writes (`paragraph.write`, `insert_slide`
+  title/body, `add_speaker_notes`, `shape.text`, `table.cell_text`, `notes.set`)
+  and journal before-snapshots with after-text guards for `paragraph.write`,
+  `slide.add`, `notes.clear` (plus stable SlideID/shape-id revert resolution and
+  partial-apply journalling). Document-wide Word ops now preview concretely
+  (find/replace match count, header/footer current text, accept/reject
+  revision list; `read_document_map` lists tracked changes) and journal-
+  revert where a faithful snapshot exists: plain-text `text.find_replace`
+  (occurrence positions + whole-text hash guard; not with ^ codes, tracked
+  changes, fields, >500 matches or >2M chars) and text-only header/footer
+  set/first-page (section+story snapshot; not with fields/shapes/tables/
+  tracked changes). Review accept/reject has no faithful snapshot (author/
+  date/format history is consumed), so Reject stays honestly disabled
+  there, as for PowerPoint shape creation (`shape.textbox/add`,
+  `table.add`).
 
 ## Excel (92)
 
@@ -67,7 +82,7 @@ read-only capability (reads go through the bounded read tools).
 | Pictures / shapes | Partial (new) | `picture.insert` (new, inline, alt text), `textbox.add` | No floating picture placement/wrap control, no SmartArt, no shape gallery beyond text box |
 | Charts | Partial (new) | `chart.insert` (new, native chart + embedded data, column/bar/line/pie/area) | No chart edit after insert, no scatter (needs XY semantics), no linked Excel charts |
 | TOC & references | Partial | `toc.insert/update`, `caption.insert`, `footnote.add`, `endnote.add` | No table of figures/authorities, index, bibliography/citations, cross-reference insert (field codes can approximate) |
-| Track changes / comments | Covered | `review.track_changes/accept_all/reject_all/accept_selection/reject_selection`, `comment.add/delete_all` | No comment reply/resolve, no compare/combine documents, no revision display options |
+| Track changes / comments | Covered | `review.track_changes/accept_all/reject_all/accept_selection/reject_selection`, `comment.add/delete_all` | Revision list via `read_document_map` + accept/reject previews; no comment reply/resolve, no compare/combine documents, no revision display options, accept/reject not journal-reversible |
 | Mail merge | Missing / excluded | — | No merge-field insert, data-source attach or merge execution. Executing a merge (especially to email/printer) and attaching external data sources stay excluded; merge-field insertion alone is a possible future addition |
 | Fields | Partial | `field.insert` (arbitrary field code — the widest existing surface; keep an eye on it), `fields.update` | No field delete/lock/unlink, no form-field (legacy) creation |
 | Bookmarks / links | Covered | `bookmark.add/delete`, `hyperlink.add/remove_selection` | No cross-reference to bookmark UI, no internal-link target picker |
@@ -80,15 +95,15 @@ read-only capability (reads go through the bounded read tools).
 
 | Area | Status | Covered | Partial / missing |
 |---|---|---|---|
-| Slides / layouts | Covered | `slide.add/delete/duplicate/move/hidden/layout/background/follow_master_background`, `presentation.size`, `section.add` (new) | `slide.add` layouts limited to blank/title/text (existing layouts via `slide.layout` index); no section rename/delete/reorder, no slide master editing |
+| Slides / layouts | Covered | `slide.add/delete/duplicate/move/hidden/layout/background/follow_master_background`, `presentation.size`, `section.add` (new) | `slide.add` layouts limited to blank/title/text, mapped onto the neighbouring master's custom layouts (existing layouts via `slide.layout` index); no section rename/delete/reorder, no slide master editing |
 | Shapes / text | Covered | `shape.textbox/add/delete/text/position/format/zorder/align/duplicate/rename/rotate/lock_aspect/transparency/line_weight/shadow/visible/flip_*`, `line.add`, `connector.add`, `text.font/paragraph/bullets/autofit/margins` | AutoShapes limited to rectangle/ellipse/rounded/arrow; no freeform, SmartArt, grouping/ungrouping, connector attach-to-shape |
 | Pictures | Partial (new) | `picture.insert` (new, local file, alt text) | No cropping, picture styles, background removal, icons, 3D models |
 | Charts | Partial (new) | `chart.insert` (new, native chart + embedded data) | No chart edit after insert, no scatter, no linked charts |
-| Tables | Covered | `table.add/cell_text/add_row/add_column/delete_row/delete_column/cell_format` | No merge/split cells, no table style/banding control |
+| Tables | Covered | `table.add/cell_text/add_row/add_column/delete_row/delete_column/cell_format` | No merge/split cells, no table style/banding control. Journal Reject now snapshots shape state (position/format/font/visibility/flip/hyperlink/cell format), table dimensions+cell texts (add/delete row/column), slide state (layout/background/hidden/size) and created shapes (textbox/shape/table/line/connector/duplicate/picture/chart), each guarded by the expected after-state; `shape.delete` is evidence-only, animation/transition/section/slide-delete/duplicate/move remain non-revertible |
 | Animations | Partial | `animation.fade/appear/fly/clear` | No timing/trigger control, no motion paths, emphasis/exit effects, no animation painter |
 | Transitions | Partial (new) | `transition.fade/duration/advance`, `transition.set` (new: none/fade/push/wipe/split/blinds/checkerboard/cover/dissolve + duration) | No Morph (needs shape matching), no transition sound, no apply-to-all |
 | Notes | Covered | `notes.set/clear` | No notes master, no handout settings |
-| Themes / masters | Missing | `slide.background`, `presentation.size` only | No theme apply, no master/layout editing, no color/font scheme change — high blast radius, needs its own design |
+| Themes / masters | Partial | Master-faithful creation: `insert_slide`/`slide.add` use the neighbouring slide's master custom layout (`Slides.AddSlide`), document map reports design/layout/follow-master per slide, design-system formatting applies only on the default Office theme (themed decks keep master fonts/colours/table style; Persian alignment still applied) | No theme apply, no master/layout editing, no color/font scheme change — high blast radius, needs its own design |
 | Sections | Partial (new) | `section.add` (new) | No rename/delete/move section |
 | Media | Missing / deferred | — | No audio/video insert. `AddMediaObject2` with the same local-file validation as pictures is feasible but codec/size behaviour needs real-machine testing first |
 | Show / export | Excluded | — | No slideshow run, no export to PDF/video/images (file-system side effects), no kiosk/presenter settings |

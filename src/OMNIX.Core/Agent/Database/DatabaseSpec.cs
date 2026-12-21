@@ -70,11 +70,21 @@ namespace OMNIX.Core.Agent.Database
         public bool ChoicesAreProvinces;
         public string LookupEntity;    // lookup: target entity key
         public string LookupPrimitive; // lookup: target primitive id (resolved in Normalize)
+        public string[] LookupPrimitiveAlternatives; // fallback digits, e.g. attendance -> employee|gov_employee
         public string LookupField;     // lookup: target field key whose values are offered
         public string Formula;         // formula: arithmetic over {fieldKey} placeholders
         public string AutoFromEntity;  // autoFrom: INDEX/MATCH pull from another entity
         public string AutoFromMatchField;
         public string AutoFromValueField;
+        // aggregate: derived cross-sheet total, e.g. stock =
+        // opening_stock + SUMIF(purchases) - SUMIF(sales). Code generates
+        // SUMIFS/COUNTIFS; the model never writes references. This is how
+        // موجودی stays derived (Odoo/QuickBooks stock-move pattern)
+        // instead of a typed number that sales never decrement.
+        public string AggregateBaseField;   // same-row base, e.g. opening_stock
+        public string AggregateSelfMatchField; // same-row key matched in terms
+        public List<AggregateTerm> AggregateTerms;
+        public bool AggregateOptional; // primitive-sourced: downgrade if movements absent
 
         public bool IsNumeric
         {
@@ -83,6 +93,101 @@ namespace OMNIX.Core.Agent.Database
         public bool IsComputed
         {
             get { return Type == "id" || Type == "formula" || AutoFromEntity != null; }
+        }
+        public bool IsAggregate
+        {
+            get { return AggregateTerms != null && AggregateTerms.Count > 0; }
+        }
+    }
+
+    /// <summary>One signed SUMIFS/COUNTIFS term of an aggregate field.</summary>
+    public sealed class AggregateTerm
+    {
+        public string Entity;        // movement entity, e.g. sales
+        public string MatchField;    // field there matching the self key
+        public string ValueField;    // numeric field to sum; null = count rows
+        public int Sign = -1;        // +1 in, -1 out
+        public string ExcludeField;  // e.g. status
+        public string[] ExcludeValues; // e.g. لغو / برگشتی never move stock
+    }
+
+    /// <summary>
+    /// Accounting semantics shared by totals rows and summary metrics:
+    /// cancelled/returned/rejected rows never enter money totals, and
+    /// افغانی/دالر amounts are never summed together (payment primitive
+    /// rule). Detection is structural: a status/state choice containing
+    /// a cancelled-like value, a currency choice with currency values.
+    /// </summary>
+    public static class AccountingSemantics
+    {
+        private static readonly string[] ExcludedValues =
+        {
+            "لغو", "لغوشده", "لغو‌شده", "برگشتی", "رد", "حذف‌شده",
+            "cancelled", "canceled", "returned", "rejected", "void", "deleted"
+        };
+        private static readonly string[] CurrencyValues =
+            { "افغانی", "دالر", "کلدار", "afn", "usd", "pkr" };
+
+        /// <summary>Status field + its excluded values, or null.</summary>
+        public static DbField ExcludedStatusField(DbEntity entity, out string[] values)
+        {
+            values = null;
+            if (entity == null || entity.Fields == null) return null;
+            foreach (var field in entity.Fields)
+            {
+                if (field.Type != "choice" || field.Choices == null) continue;
+                bool statusLike = field.Key == "status" || field.Key == "state" ||
+                    field.Key == "approved" ||
+                    (field.Label ?? "").Contains("حالت") ||
+                    (field.Label ?? "").Contains("وضعیت") ||
+                    (field.Label ?? "").Contains("اجراات");
+                if (!statusLike) continue;
+                var found = field.Choices
+                    .Where(c => ExcludedValues.Any(v =>
+                        string.Equals((c ?? "").Trim(), v, StringComparison.OrdinalIgnoreCase)))
+                    .ToArray();
+                if (found.Length > 0) { values = found; return field; }
+            }
+            return null;
+        }
+
+        public static bool IsExcludedRow(DbEntity entity, JObject row)
+        {
+            string[] values;
+            var field = ExcludedStatusField(entity, out values);
+            if (field == null || row == null) return false;
+            var token = row[field.Key];
+            return token != null && values.Any(v =>
+                string.Equals(token.ToString().Trim(), v, StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>Currency choice field, or null when single-currency.</summary>
+        public static DbField CurrencyField(DbEntity entity)
+        {
+            if (entity == null || entity.Fields == null) return null;
+            foreach (var field in entity.Fields)
+            {
+                if (field.Type != "choice" || field.Choices == null) continue;
+                bool currencyLike = field.Key == "currency" ||
+                    (field.Label ?? "").Contains("واحد پول") ||
+                    (field.Label ?? "").ToLowerInvariant().Contains("currency");
+                if (!currencyLike) continue;
+                int known = field.Choices.Count(c => CurrencyValues.Any(v =>
+                    string.Equals((c ?? "").Trim(), v, StringComparison.OrdinalIgnoreCase)));
+                if (known >= 2) return field;
+            }
+            return null;
+        }
+
+        public static bool IsMoneyLike(DbField field)
+        {
+            if (field == null) return false;
+            if (field.Type == "money") return true;
+            string label = field.Label ?? "";
+            return field.IsNumeric &&
+                   (label.Contains("افغانی") || label.Contains("دالر") ||
+                    label.IndexOf("AFN", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    label.IndexOf("USD", StringComparison.OrdinalIgnoreCase) >= 0);
         }
     }
 
@@ -220,6 +325,41 @@ namespace OMNIX.Core.Agent.Database
                     else if (token is JObject) entities.Add(token);
                     else errors.Add("compose entries must be primitive ids or objects. Known primitives: " +
                                     CompositionPrimitives.KnownIds + ".");
+                }
+            }
+            // Composition completion in the parser too (not only in the
+            // skill slice): a composed transaction without the payment
+            // digit loses قرض/باقی‌مانده tracking. Auto-add payment when
+            // there is room; at the entity cap, name the fix precisely
+            // instead of silently dropping it.
+            if (compose != null && entities != null && entities.Count >= 1)
+            {
+                var composedIds = new List<string>();
+                foreach (var token in entities)
+                {
+                    var obj = token as JObject;
+                    string pid = obj == null ? null : (string)obj["primitive"];
+                    var prim = pid == null ? null : CompositionPrimitives.ById(pid);
+                    if (prim != null) composedIds.Add(prim.Id);
+                }
+                bool hasTransaction = composedIds.Any(id =>
+                {
+                    var prim = CompositionPrimitives.ById(id);
+                    return prim != null && (prim.Category == "transaction" ||
+                                            id == "appointment" || id == "patient_record");
+                });
+                // A gov payroll composition tracks money in gov_payroll
+                // itself; forcing a customer payment sheet there is wrong.
+                bool govOnly = CompositionPrimitives.IsGovOnlyComposition(composedIds);
+                if (hasTransaction && !govOnly && !composedIds.Contains("payment"))
+                {
+                    if (entities.Count < MaxEntities)
+                        entities.Add(new JObject { ["primitive"] = "payment" });
+                    else
+                        errors.Add("compose: transaction digits need the \"payment\" digit " +
+                                   "for قرض/باقی‌مانده tracking, but the spec already has " +
+                                   MaxEntities + " tables. Fix: drop a less important digit " +
+                                   "and add \"payment\".");
                 }
             }
             if (entities == null || entities.Count < 1 || entities.Count > MaxEntities)
@@ -429,6 +569,48 @@ namespace OMNIX.Core.Agent.Database
                 field.AutoFromMatchField = Str(autoFrom, "matchField", null, errors, at + ".autoFrom.matchField");
                 field.AutoFromValueField = Str(autoFrom, "valueField", null, errors, at + ".autoFrom.valueField");
             }
+            var aggregate = obj["aggregate"] as JObject;
+            if (obj["aggregate"] != null && obj["aggregate"].Type != JTokenType.Null &&
+                aggregate == null)
+                errors.Add(at + ".aggregate must be an object {\"baseField\":\"opening_stock\"," +
+                           "\"selfMatchField\":\"name\",\"terms\":[{\"entity\":\"sales\"," +
+                           "\"matchField\":\"good\",\"valueField\":\"qty\",\"sign\":-1}]}; it was not applied.");
+            if (aggregate != null)
+            {
+                field.AggregateBaseField = Str(aggregate, "baseField", null, errors, at + ".aggregate.baseField");
+                field.AggregateSelfMatchField = Str(aggregate, "selfMatchField", null, errors, at + ".aggregate.selfMatchField");
+                field.AggregateTerms = new List<AggregateTerm>();
+                var terms = aggregate["terms"] as JArray;
+                if (terms == null && aggregate["entity"] != null)
+                    terms = new JArray(aggregate); // single-term shorthand
+                if (terms == null || terms.Count < 1 || terms.Count > 4)
+                    errors.Add(at + ".aggregate.terms must list 1..4 movement terms. " +
+                               "Fix: e.g. purchases sign 1, sales sign -1.");
+                else
+                    foreach (var token in terms)
+                    {
+                        var term = token as JObject;
+                        if (term == null)
+                        {
+                            errors.Add(at + ".aggregate.terms entries must be objects.");
+                            continue;
+                        }
+                        var parsed = new AggregateTerm
+                        {
+                            Entity = Str(term, "entity", null, errors, at + ".aggregate.entity"),
+                            MatchField = Str(term, "matchField", null, errors, at + ".aggregate.matchField"),
+                            ValueField = Str(term, "valueField", null, errors, at + ".aggregate.valueField"),
+                            ExcludeField = Str(term, "excludeField", null, errors, at + ".aggregate.excludeField")
+                        };
+                        parsed.Sign = Int(term, "sign", -1, errors, at + ".aggregate.sign");
+                        var exclude = term["excludeValues"] as JArray;
+                        if (exclude != null)
+                            parsed.ExcludeValues = exclude.Take(8)
+                                .Where(t => t.Type == JTokenType.String)
+                                .Select(t => (string)t).ToArray();
+                        field.AggregateTerms.Add(parsed);
+                    }
+            }
             return field;
         }
 
@@ -447,10 +629,24 @@ namespace OMNIX.Core.Agent.Database
                 foreach (var field in entity.Fields)
                 {
                     if (field.LookupPrimitive == null) continue;
-                    DbEntity target;
-                    if (byPrimitive.TryGetValue(field.LookupPrimitive, out target) &&
-                        target.Key != entity.Key &&
-                        target.Field(field.LookupField ?? "") != null)
+                    // Primary digit first, then alternatives: gov attendance
+                    // composes gov_employee (not employee), so a single
+                    // target silently downgraded حاضری to free text.
+                    DbEntity target = null;
+                    foreach (string candidate in new[] { field.LookupPrimitive }
+                                 .Concat(field.LookupPrimitiveAlternatives ?? new string[0]))
+                    {
+                        DbEntity found;
+                        if (candidate != null &&
+                            byPrimitive.TryGetValue(candidate, out found) &&
+                            found.Key != entity.Key &&
+                            found.Field(field.LookupField ?? "") != null)
+                        {
+                            target = found;
+                            break;
+                        }
+                    }
+                    if (target != null)
                     {
                         field.Type = "lookup";
                         field.LookupEntity = target.Key;
@@ -461,6 +657,18 @@ namespace OMNIX.Core.Agent.Database
                         field.LookupEntity = null;
                     }
                 }
+            // Optional (primitive) aggregates whose movement digits were
+            // not composed in downgrade to a typed number instead of
+            // failing validation: product alone still builds, product +
+            // sale/purchase gets derived stock.
+            foreach (var entity in spec.Entities)
+                foreach (var field in entity.Fields)
+                    if (field.IsAggregate && field.AggregateOptional &&
+                        field.AggregateTerms.Any(t => spec.Entity(t.Entity ?? "") == null))
+                    {
+                        field.AggregateTerms = null;
+                        field.Type = "number";
+                    }
             foreach (var entity in spec.Entities)
             {
                 if (!entity.Fields.Any(f => f.Type == "id"))
@@ -490,14 +698,33 @@ namespace OMNIX.Core.Agent.Database
                         Entity = entity.Key,
                         Aggregate = "count"
                     });
+                    var currency = AccountingSemantics.CurrencyField(entity);
                     foreach (var field in entity.Fields.Where(f => f.Total && f.IsNumeric))
-                        spec.Summary.Metrics.Add(new DbMetric
+                    {
+                        // Mixed currency: one metric per currency, never a
+                        // combined افغانی+دالر sum.
+                        if (currency != null && AccountingSemantics.IsMoneyLike(field))
                         {
-                            Label = field.Label + " (" + entity.Sheet + ")",
-                            Entity = entity.Key,
-                            Field = field.Key,
-                            Aggregate = "sum"
-                        });
+                            foreach (string choice in currency.Choices)
+                                spec.Summary.Metrics.Add(new DbMetric
+                                {
+                                    Label = field.Label + " [" + choice + "] (" + entity.Sheet + ")",
+                                    Entity = entity.Key,
+                                    Field = currency.Key,
+                                    SumField = field.Key,
+                                    Criteria = choice,
+                                    Aggregate = "sumif"
+                                });
+                        }
+                        else
+                            spec.Summary.Metrics.Add(new DbMetric
+                            {
+                                Label = field.Label + " (" + entity.Sheet + ")",
+                                Entity = entity.Key,
+                                Field = field.Key,
+                                Aggregate = "sum"
+                            });
+                    }
                 }
             }
             if (string.IsNullOrWhiteSpace(spec.Summary.Sheet))
@@ -593,8 +820,15 @@ namespace OMNIX.Core.Agent.Database
                     }
                     if (field.Type == "lookup" && (string.IsNullOrEmpty(field.LookupEntity) || string.IsNullOrEmpty(field.LookupField)))
                         errors.Add(fat + ": lookup needs {\"lookup\":{\"entity\":\"<entity key>\",\"field\":\"<field key>\"}}.");
-                    if (field.Type == "formula" && string.IsNullOrWhiteSpace(field.Formula))
+                    if (field.Type == "formula" && string.IsNullOrWhiteSpace(field.Formula) &&
+                        !field.IsAggregate)
                         errors.Add(fat + ": formula needs e.g. \"formula\":\"{fee}-{paid}\".");
+                    if (field.IsAggregate && field.Type != "formula")
+                        errors.Add(fat + ": aggregate derived fields use type \"formula\" " +
+                                   "(code generates the SUMIFS). Fix: set type formula and keep aggregate.");
+                    if (field.IsAggregate && !string.IsNullOrWhiteSpace(field.Formula))
+                        errors.Add(fat + ": aggregate and formula are alternatives. " +
+                                   "Fix: keep aggregate for cross-sheet stock, or formula for same-row arithmetic.");
                     if (field.AutoFromEntity != null && field.Type != "number" && field.Type != "money" && field.Type != "text")
                         errors.Add(fat + ": autoFrom is only for number/money/text fields.");
                     string labelReplacement;
@@ -656,6 +890,45 @@ namespace OMNIX.Core.Agent.Database
                                            "' offers. Fix: set matchField to that lookup's field.");
                         }
                     }
+                    if (field.IsAggregate)
+                    {
+                        if (field.AggregateBaseField != null &&
+                            (entity.Field(field.AggregateBaseField) == null ||
+                             !entity.Field(field.AggregateBaseField).IsNumeric ||
+                             entity.Field(field.AggregateBaseField).IsComputed))
+                            errors.Add(fat + ": aggregate baseField \"" + field.AggregateBaseField +
+                                       "\" must be a typed numeric field here (e.g. opening_stock).");
+                        if (string.IsNullOrWhiteSpace(field.AggregateSelfMatchField) ||
+                            entity.Field(field.AggregateSelfMatchField) == null)
+                            errors.Add(fat + ": aggregate selfMatchField must name the key field here " +
+                                       "(e.g. \"name\") that movement rows match.");
+                        foreach (var term in field.AggregateTerms)
+                        {
+                            if (term.Sign != 1 && term.Sign != -1)
+                                errors.Add(fat + ": aggregate sign must be 1 (in) or -1 (out).");
+                            var target = spec.Entity(term.Entity ?? "");
+                            if (target == null)
+                            {
+                                errors.Add(fat + ": aggregate entity \"" + term.Entity + "\" does not exist.");
+                                continue;
+                            }
+                            if (target.Key == entity.Key)
+                                errors.Add(fat + ": aggregate cannot sum its own entity (circular stock).");
+                            if (target.Field(term.MatchField ?? "") == null)
+                                errors.Add(fat + ": aggregate matchField \"" + term.MatchField +
+                                           "\" does not exist in '" + target.Key + "'.");
+                            if (term.ValueField != null &&
+                                (target.Field(term.ValueField) == null ||
+                                 !target.Field(term.ValueField).IsNumeric))
+                                errors.Add(fat + ": aggregate valueField \"" + term.ValueField +
+                                           "\" must be a numeric field in '" + target.Key +
+                                           "' (omit it to count rows).");
+                            if (term.ExcludeField != null &&
+                                target.Field(term.ExcludeField) == null)
+                                errors.Add(fat + ": aggregate excludeField \"" + term.ExcludeField +
+                                           "\" does not exist in '" + target.Key + "'.");
+                        }
+                    }
                     if (field.Type == "formula" && !string.IsNullOrWhiteSpace(field.Formula))
                         ValidateFormula(entity, field, fat, errors);
                 }
@@ -715,6 +988,14 @@ namespace OMNIX.Core.Agent.Database
                     if (metric.Aggregate == "sum" || metric.Aggregate == "average")
                     {
                         var field = entity.Field(metric.Field ?? "");
+                        var currencyField = AccountingSemantics.CurrencyField(entity);
+                        if (field != null && currencyField != null &&
+                            AccountingSemantics.IsMoneyLike(field))
+                            errors.Add("summary metric \"" + metric.Label + "\": '" + entity.Key +
+                                       "' mixes currencies; a plain " + metric.Aggregate +
+                                       " would add افغانی and دالر together. Fix: one sumif " +
+                                       "metric per currency (field \"" + currencyField.Key +
+                                       "\", criteria the currency, sumField \"" + field.Key + "\").");
                         if (field == null)
                             errors.Add("summary metric \"" + metric.Label + "\": field \"" + metric.Field + "\" does not exist in '" + entity.Key + "'.");
                         else if (!field.IsNumeric)

@@ -16,11 +16,15 @@
                         <ContentPresenter />
                     </Border>
                     <ControlTemplate.Triggers>
-                        <Trigger Property="IsHighlighted" Value="True">
-                            <Setter Property="Background" Value="{DynamicResource B.Accent}" />
-                            <Setter Property="Foreground" Value="{DynamicResource B.AccentForeground}" />
-                        </Trigger>
+                        <!-- Selected (bold, on Background) stays distinguishable
+                             from the keyboard/mouse highlight (accent fill);
+                             both used to be the same accent block. -->
                         <Trigger Property="IsSelected" Value="True">
+                            <Setter Property="Background" Value="{DynamicResource B.Background}" />
+                            <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
+                            <Setter Property="FontWeight" Value="Bold" />
+                        </Trigger>
+                        <Trigger Property="IsHighlighted" Value="True">
                             <Setter Property="Background" Value="{DynamicResource B.Accent}" />
                             <Setter Property="Foreground" Value="{DynamicResource B.AccentForeground}" />
                         </Trigger>
@@ -89,7 +93,9 @@
                             <Setter TargetName="PART_EditableTextBox" Property="FlowDirection" Value="RightToLeft" />
                             <Setter TargetName="DropDownBorder" Property="FlowDirection" Value="RightToLeft" />
                         </Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True">
+                        <!-- FocusWithin: an editable combo's keyboard focus sits
+                             in PART_EditableTextBox, not on the ComboBox itself. -->
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
                             <Setter TargetName="ComboBorder" Property="BorderBrush" Value="{DynamicResource B.Accent}" />
                             <Setter TargetName="ComboBorder" Property="BorderThickness" Value="2" />
                         </Trigger>

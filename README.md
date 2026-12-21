@@ -4,7 +4,7 @@ Native AI workspace for Microsoft Office.
 
 OMNIX is a Windows Office AI bridge: a native **C# / WPF / VSTO** add-in that connects **Excel, Word and PowerPoint** to local AI runtimes, cloud providers and custom OpenAI/Anthropic/Gemini-compatible endpoints from one docked workspace inside Office.
 
-> **Release status: v0.1.** Built and hardened in Windows CI (3,771 tests passing), but real desktop Excel/Word/PowerPoint validation is still pending — green hosted CI is not a substitute for a real Office machine. Version numbers are always exactly two numbers (v0.1, then v0.2 …); upgrades collect under v0.1 until proven on real Office.
+> **Release status: v0.1.** Built and hardened in Windows CI (4,773 tests passing), but real desktop Excel/Word/PowerPoint validation is still pending — green hosted CI is not a substitute for a real Office machine. Version numbers are always exactly two numbers (v0.1, then v0.2 …); upgrades collect under v0.1 until proven on real Office.
 
 ## Download and install
 
@@ -23,7 +23,7 @@ Download from the [v0.1 release](https://github.com/ali-shortcuts/omnix/releases
 
 **Database engine:** asking for a database (school, clinic, attendance/payroll, shop, or a custom system) now goes through a deterministic compiler: the model fills a compact spec or picks an Afghan template, and code generates sheets, formulas, drop-downs, Jalali dates, AFN formats and a summary in visible, verified stages. See [docs/DATABASE-ENGINE.md](docs/DATABASE-ENGINE.md) and the [real-machine checklist](docs/DATABASE-REAL-MACHINE-TEST.md). Pure-logic tests run in CI on Linux; real Excel behaviour still requires the machine gates above.
 
-**Status:** CI builds and automated checks pass (3,771 tests). Actual Office UI behaviour on a real machine remains to be proven; report what you see with the bug-monitor file above.
+**Status:** CI builds and automated checks pass (4,773 tests). Actual Office UI behaviour on a real machine remains to be proven; report what you see with the bug-monitor file above.
 
 ## Repository guide
 
@@ -35,6 +35,8 @@ Download from the [v0.1 release](https://github.com/ali-shortcuts/omnix/releases
 | `tools/` | Diagnostics and real-machine acceptance |
 | `docs/` | Architecture and operating guides |
 | `.github/workflows/` | Automated builds and releases |
+
+Full documentation index: [docs/README.md](docs/README.md).
 
 Develop on **`main`**. See [unified development](docs/UNIFIED-DEVELOPMENT.md), [isolated Office testing](docs/ISOLATED-OFFICE-LAB.md), and [production acceptance](docs/PRODUCTION-EVIDENCE-RUNBOOK.md).
 
@@ -99,8 +101,8 @@ Free providers / free tiers first, not paid-only. Full dated matrix with limits 
 
 | Provider | Kind | API key | Notes |
 | --- | --- | --- | --- |
-| Kilo Gateway | Cloud | **No key needed** | Keyless free models |
-| Z.ai (GLM) | Cloud | Yes | Free Flash models; default provider |
+| Kilo Gateway | Cloud | **No key needed** | Keyless free models; **default provider** (works on first run without a key) |
+| Z.ai (GLM) | Cloud | Yes | Free Flash models |
 | Groq | Cloud | Yes | Free plan, account-dependent limits |
 | OpenRouter | Cloud | Yes | Live discovery; `:free` routes preferred |
 | Cloudflare Workers AI | Cloud | Token + account ID | Daily free allowance |

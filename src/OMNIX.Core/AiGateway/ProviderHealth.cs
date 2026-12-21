@@ -11,6 +11,12 @@ namespace OMNIX.Core.AiGateway
     public sealed class ProviderHealthSnapshot
     {
         public string ProviderId { get; internal set; }
+        /// <summary>Model this state belongs to ("" = provider-level state
+        /// from local probes / legacy callers). Free-tier quotas are
+        /// per model on Groq/OpenRouter/Kilo, so health is too: one
+        /// model's exhausted quota must not block another model on the
+        /// same provider, and vice versa.</summary>
+        public string Model { get; internal set; }
         public int SuccessCount { get; internal set; }
         public int FailureCount { get; internal set; }
         public int ConsecutiveAvailabilityFailures { get; internal set; }
@@ -26,8 +32,11 @@ namespace OMNIX.Core.AiGateway
     /// <summary>
     /// Adaptive, in-memory provider health engine.
     ///
-    /// - Tracks every provider independently instead of using one global failure counter.
+    /// - Tracks every provider+model independently instead of using one global failure counter.
     /// - Opens a short circuit only for availability/outage or rate-limit pressure.
+    /// - 402 (empty credit) and long-Retry-After 429 (daily quota) open the
+    ///   per-model circuit immediately (ProviderProtocol.ImmediateCooldownSeconds)
+    ///   so the next send does not burn another counted free-tier attempt.
     /// - Deterministic request/config errors never poison provider availability.
     /// - Uses bounded exponential cooldowns so a broken provider cannot repeatedly stall Office.
     /// - Maintains a latency EWMA used only to rank compatible failover/local candidates.
@@ -72,10 +81,15 @@ namespace OMNIX.Core.AiGateway
 
         public void RecordSuccess(string providerId, long latencyMs)
         {
+            RecordSuccess(providerId, null, latencyMs);
+        }
+
+        public void RecordSuccess(string providerId, string model, long latencyMs)
+        {
             if (string.IsNullOrWhiteSpace(providerId)) return;
             lock (_gate)
             {
-                var state = GetOrCreate(providerId);
+                var state = GetOrCreate(providerId, model);
                 state.SuccessCount++;
                 state.ConsecutiveAvailabilityFailures = 0;
                 state.LastSuccessUtc = DateTime.UtcNow;
@@ -97,7 +111,12 @@ namespace OMNIX.Core.AiGateway
         /// </summary>
         public void RecordFailure(string providerId, ErrorCode code)
         {
-            RecordFailureCore(providerId, code, IsAvailabilityFailure(code));
+            RecordFailureCore(providerId, null, code, IsAvailabilityFailure(code), 0);
+        }
+
+        public void RecordFailure(string providerId, string model, ErrorCode code)
+        {
+            RecordFailureCore(providerId, model, code, IsAvailabilityFailure(code), 0);
         }
 
         /// <summary>
@@ -106,12 +125,18 @@ namespace OMNIX.Core.AiGateway
         /// </summary>
         public void RecordFailure(string providerId, OmnixException error)
         {
+            RecordFailure(providerId, null, error);
+        }
+
+        public void RecordFailure(string providerId, string model, OmnixException error)
+        {
             if (error == null)
             {
-                RecordFailureCore(providerId, ErrorCode.PROVIDER_ERROR, true);
+                RecordFailureCore(providerId, model, ErrorCode.PROVIDER_ERROR, true, 0);
                 return;
             }
-            RecordFailureCore(providerId, error.Code, ShouldOpenCircuit(error));
+            RecordFailureCore(providerId, model, error.Code, ShouldOpenCircuit(error),
+                Http.ProviderProtocol.ImmediateCooldownSeconds(error.TechnicalDetails));
         }
 
         public bool IsCircuitOpen(string providerId)
@@ -119,12 +144,23 @@ namespace OMNIX.Core.AiGateway
             return GetSnapshot(providerId).IsCircuitOpen;
         }
 
+        public bool IsCircuitOpen(string providerId, string model)
+        {
+            return GetSnapshot(providerId, model).IsCircuitOpen;
+        }
+
         public TimeSpan GetRemainingCooldown(string providerId)
+        {
+            return GetRemainingCooldown(providerId, null);
+        }
+
+        public TimeSpan GetRemainingCooldown(string providerId, string model)
         {
             lock (_gate)
             {
                 State state;
-                if (string.IsNullOrWhiteSpace(providerId) || !_states.TryGetValue(providerId, out state) ||
+                if (string.IsNullOrWhiteSpace(providerId) ||
+                    !_states.TryGetValue(Key(providerId, model), out state) ||
                     !state.CircuitOpenUntilUtc.HasValue)
                     return TimeSpan.Zero;
 
@@ -138,17 +174,29 @@ namespace OMNIX.Core.AiGateway
             return GetSnapshot(providerId).RoutingPenalty;
         }
 
+        public int GetRoutingPenalty(string providerId, string model)
+        {
+            return GetSnapshot(providerId, model).RoutingPenalty;
+        }
+
         public ProviderHealthSnapshot GetSnapshot(string providerId)
         {
+            return GetSnapshot(providerId, null);
+        }
+
+        public ProviderHealthSnapshot GetSnapshot(string providerId, string model)
+        {
             string id = providerId ?? string.Empty;
+            string modelId = (model ?? string.Empty).Trim();
             lock (_gate)
             {
                 State state;
-                if (!_states.TryGetValue(id, out state))
+                if (!_states.TryGetValue(Key(id, modelId), out state))
                 {
                     return new ProviderHealthSnapshot
                     {
                         ProviderId = id,
+                        Model = modelId,
                         LastErrorCode = ErrorCode.None,
                         RoutingPenalty = 0,
                         IsCircuitOpen = false
@@ -181,6 +229,7 @@ namespace OMNIX.Core.AiGateway
                 return new ProviderHealthSnapshot
                 {
                     ProviderId = id,
+                    Model = modelId,
                     SuccessCount = state.SuccessCount,
                     FailureCount = state.FailureCount,
                     ConsecutiveAvailabilityFailures = state.ConsecutiveAvailabilityFailures,
@@ -212,22 +261,39 @@ namespace OMNIX.Core.AiGateway
             return details.IndexOf("category=provider_unavailable", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    details.IndexOf("category=provider_timeout", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    details.IndexOf("category=rate_limit_or_quota", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   details.IndexOf("category=payment_required", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   details.IndexOf("category=stream_truncated", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   details.IndexOf("category=empty_response", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    details.IndexOf("category=circuit_open", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
-        private void RecordFailureCore(string providerId, ErrorCode code, bool availabilityFailure)
+        private void RecordFailureCore(string providerId, string model, ErrorCode code,
+            bool availabilityFailure, int immediateCooldownSeconds)
         {
             if (string.IsNullOrWhiteSpace(providerId)) return;
             lock (_gate)
             {
-                var state = GetOrCreate(providerId);
+                var state = GetOrCreate(providerId, model);
                 state.FailureCount++;
                 state.LastFailureUtc = DateTime.UtcNow;
                 state.LastErrorCode = code;
 
                 if (!availabilityFailure)
                 {
+                    // Deterministic errors (auth/model/request shape) do
+                    // not poison availability — and do not erase an
+                    // outage streak either: a 401 between two 503s is
+                    // not evidence the provider recovered.
+                    return;
+                }
+
+                if (immediateCooldownSeconds > 0)
+                {
                     state.ConsecutiveAvailabilityFailures = 0;
+                    DateTime until = DateTime.UtcNow.AddSeconds(immediateCooldownSeconds);
+                    if (!state.CircuitOpenUntilUtc.HasValue ||
+                        state.CircuitOpenUntilUtc.Value < until)
+                        state.CircuitOpenUntilUtc = until;
                     return;
                 }
 
@@ -242,13 +308,20 @@ namespace OMNIX.Core.AiGateway
             }
         }
 
-        private State GetOrCreate(string providerId)
+        private static string Key(string providerId, string model)
         {
+            return (providerId ?? string.Empty).Trim() + "\n" +
+                   (model ?? string.Empty).Trim();
+        }
+
+        private State GetOrCreate(string providerId, string model)
+        {
+            string key = Key(providerId, model);
             State state;
-            if (!_states.TryGetValue(providerId, out state))
+            if (!_states.TryGetValue(key, out state))
             {
                 state = new State();
-                _states[providerId] = state;
+                _states[key] = state;
             }
             return state;
         }

@@ -58,9 +58,29 @@ namespace OMNIX.Core.Localization
 
         public static string CurrentLanguage { get { return _currentLanguage; } }
 
+        /// <summary>Raised only on an actual fa/en change, after
+        /// CurrentLanguage already holds the new value. Ribbon hosts
+        /// subscribe to Invalidate() their cached getLabel values and
+        /// every open pane re-applies the language, so a switch in one
+        /// document window relabels the ribbon and the other panes
+        /// immediately instead of waiting for a restart. Handlers run
+        /// on the caller's thread (the Settings UI thread for a user
+        /// switch) and are isolated: one faulty handler cannot block
+        /// the rest or the switch itself.</summary>
+        public static event Action<string> LanguageChanged;
+
         public static void SetCurrentLanguage(string language)
         {
-            _currentLanguage = Normalize(language);
+            string normalized = Normalize(language);
+            if (normalized == _currentLanguage) return;
+            _currentLanguage = normalized;
+            Action<string> handlers = LanguageChanged;
+            if (handlers == null) return;
+            foreach (Action<string> handler in handlers.GetInvocationList())
+            {
+                try { handler(normalized); }
+                catch { /* a listener must never break the language switch */ }
+            }
         }
 
         private static Dictionary<string, string> LoadValues(string resourceName)
