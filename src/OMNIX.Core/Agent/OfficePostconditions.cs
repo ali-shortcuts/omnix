@@ -189,7 +189,17 @@ namespace OMNIX.Core.Agent
             var p=app.ActivePresentation; string kind=(string)c["kind"];
             if(kind=="slide_count") return p.Slides.Count==(int)c["count"]?null:"Slide count differs from the plan.";
             var slide=p.Slides[Index(c,"slide",1,p.Slides.Count)];
-            var shape=slide.Shapes[Index(c,"shape",1,slide.Shapes.Count)];
+            Ppt.Shape shape;
+            if(c["placeholder"]!=null)
+            {
+                // Resolve by placeholder type, exactly as insert_slide
+                // wrote it; shape indices are the master's to order.
+                Ppt.Shape titleShape, bodyShape;
+                PowerPointMasterCom.FindTitleBody(slide,out titleShape,out bodyShape);
+                shape=(string)c["placeholder"]=="title"?titleShape:bodyShape;
+                if(shape==null) return "Slide has no "+(string)c["placeholder"]+" placeholder to check.";
+            }
+            else shape=slide.Shapes[Index(c,"shape",1,slide.Shapes.Count)];
             if(kind=="shape_bounds") return shape.Width>0 && shape.Height>0 && shape.Left>=0 && shape.Top>=0 && shape.Left+shape.Width<=p.PageSetup.SlideWidth+1 && shape.Top+shape.Height<=p.PageSetup.SlideHeight+1?null:"Shape extends outside the slide.";
             if(kind=="table_content")
             {

@@ -85,6 +85,56 @@ namespace OMNIX.Core.Agent.Database
             return Format(DateTime.Today);
         }
 
+        /// <summary>Days in a Jalali month: 31×6, 30×5, حوت 29 (30 leap).</summary>
+        public static int DaysInMonth(int year, int month)
+        {
+            if (year < 1200 || year > 1600 || month < 1 || month > 12)
+                throw new ArgumentException(
+                    "Invalid Jalali year/month: " + year + "/" + month + ".");
+            return Calendar.GetDaysInMonth(year, month);
+        }
+
+        public static bool IsLeapYear(int year)
+        {
+            if (year < 1200 || year > 1600)
+                throw new ArgumentException("Invalid Jalali year: " + year + ".");
+            return Calendar.IsLeapYear(year);
+        }
+
+        /// <summary>
+        /// Date arithmetic through the Gregorian pivot, so month/year
+        /// rollover and leap حوت are exact by construction
+        /// (1403/12/30 + 1 = 1404/01/01; 1404/12/29 + 1 = 1405/01/01).
+        /// Throws when the result leaves the supported 1200..1600 range.
+        /// </summary>
+        public static void AddDays(int year, int month, int day, int days,
+            out int resultYear, out int resultMonth, out int resultDay)
+        {
+            DateTime shifted = ToGregorian(year, month, day).AddDays(days);
+            FromGregorian(shifted, out resultYear, out resultMonth, out resultDay);
+            if (!IsValid(resultYear, resultMonth, resultDay))
+                throw new ArgumentOutOfRangeException("days",
+                    "Result leaves the supported Jalali range 1200..1600.");
+        }
+
+        public static string AddDays(string jalaliDate, int days)
+        {
+            int y, m, d;
+            if (!TryParse(jalaliDate, out y, out m, out d))
+                throw new ArgumentException("Invalid Jalali date: " + jalaliDate + ".");
+            int ry, rm, rd;
+            AddDays(y, m, d, days, out ry, out rm, out rd);
+            return Format(ry, rm, rd);
+        }
+
+        /// <summary>Signed days from the first date to the second.</summary>
+        public static int DaysBetween(int year1, int month1, int day1,
+            int year2, int month2, int day2)
+        {
+            return (ToGregorian(year2, month2, day2) -
+                    ToGregorian(year1, month1, day1)).Days;
+        }
+
         /// <summary>Converts Persian (۰-۹) and Arabic-Indic (٠-٩) digits to ASCII.</summary>
         public static string NormalizeDigits(string text)
         {

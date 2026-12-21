@@ -45,10 +45,22 @@ namespace OMNIX.Core.Agent.Database
         {
             get
             {
-                var parts = (Version ?? "").Split('.');
-                return parts.Length >= 2 ? parts[0] + "." + parts[1] : Version;
+                // Always exactly two numbers, even for a one-segment or
+                // empty internal version a hand-built pack may carry.
+                var parts = (Version ?? "").Trim()
+                    .Split('+')[0].Split('-')[0].Split('.');
+                return DisplayPart(parts, 0) + "." + DisplayPart(parts, 1);
             }
         }
+        private static string DisplayPart(string[] parts, int index)
+        {
+            int value;
+            return index < parts.Length &&
+                   int.TryParse(parts[index], NumberStyles.None,
+                       CultureInfo.InvariantCulture, out value) && value >= 0
+                ? value.ToString(CultureInfo.InvariantCulture) : "0";
+        }
+
         public string GeneratedUtc = "";        // ISO-8601 UTC stamp
         public List<BuildRecipe> Recipes = new List<BuildRecipe>();
         public Dictionary<string, string> TemplateDefaults =
@@ -57,20 +69,46 @@ namespace OMNIX.Core.Agent.Database
 
         public JObject ToJson(bool includeChecksum = true)
         {
+            // Serialize the sanitized form (recipes cloned, defaults
+            // whitelist-filtered, version/timestamp sanitized): the public
+            // fields are mutable, and a pack persisted from mutated fields
+            // must still parse and verify on the next launch instead of
+            // silently reverting to the bundled pack.
             var defaults = new JObject();
-            foreach (var pair in TemplateDefaults.OrderBy(p => p.Key, StringComparer.Ordinal))
+            foreach (var pair in CleanDefaults(TemplateDefaults)
+                         .OrderBy(p => p.Key, StringComparer.Ordinal))
                 defaults[pair.Key] = pair.Value;
+            string version = RecipeMemory.SanitizeVersion(Version);
             var root = new JObject
             {
-                ["version"] = Version,
-                ["generatedUtc"] = GeneratedUtc,
-                ["recipes"] = new JArray(Recipes
-                    .OrderBy(r => r.Hash, StringComparer.Ordinal)
+                ["version"] = ParseVersion(version) != null ? version : "0.0.0",
+                ["generatedUtc"] = RecipeMemory.SanitizeTimestamp(GeneratedUtc),
+                ["recipes"] = new JArray(DedupedRecipes()
                     .Select(r => (JToken)r.ToJson()).ToArray()),
                 ["templateDefaults"] = defaults
             };
             if (includeChecksum) root["checksum"] = Checksum;
             return root;
+        }
+
+        // Hand-built packs may carry duplicate hashes; serializing them
+        // verbatim produced a pack the parser itself rejects (so Clone
+        // threw). Merge duplicates cumulatively, sorted by hash.
+        private List<BuildRecipe> DedupedRecipes()
+        {
+            var byHash = new Dictionary<string, BuildRecipe>(StringComparer.Ordinal);
+            foreach (var raw in Recipes ?? new List<BuildRecipe>())
+            {
+                if (raw == null) continue;
+                var clean = raw.Clone();
+                BuildRecipe existing;
+                if (byHash.TryGetValue(clean.Hash, out existing))
+                    RecipeMemory.MergeCumulative(existing, clean);
+                else
+                    byHash[clean.Hash] = clean;
+            }
+            return byHash.Values
+                .OrderBy(r => r.Hash, StringComparer.Ordinal).ToList();
         }
 
         public string Serialize()
@@ -105,9 +143,17 @@ namespace OMNIX.Core.Agent.Database
             KnowledgePack copy;
             string error;
             // Round-trip through JSON so no list/dictionary is shared with the source.
-            if (!TryParse(Serialize(), out copy, out error))
-                throw new InvalidOperationException("pack clone failed: " + error);
-            return copy;
+            if (TryParse(Serialize(), out copy, out error)) return copy;
+            // A hand-built pack may carry no generatedUtc yet; stamp the
+            // copy (never the source) instead of failing the clone.
+            var root = ToJson(includeChecksum: false);
+            if (RecipeMemory.SanitizeTimestamp((string)root["generatedUtc"]).Length == 0)
+            {
+                root["generatedUtc"] = RecipeMemory.UtcNowStamp();
+                if (TryParse(root.ToString(), out copy, out error))
+                    return copy.StampChecksum();
+            }
+            throw new InvalidOperationException("pack clone failed: " + error);
         }
 
         /// <summary>Parses pack JSON; null on any schema error. Checksum is NOT verified here.</summary>
@@ -155,6 +201,10 @@ namespace OMNIX.Core.Agent.Database
             var recipesToken = root["recipes"] as JArray;
             if (recipesToken == null) { error = "knowledge pack recipes must be an array"; return false; }
             if (recipesToken.Count > MaxRecipes) { error = "knowledge pack has too many recipes"; return false; }
+            // Schema (docs/LEARNING.md) always carries generatedUtc; a pack
+            // without a valid stamp is not a maintainer-published pack.
+            if (RecipeMemory.SanitizeTimestamp(Str(root, "generatedUtc")).Length == 0)
+            { error = "knowledge pack generatedUtc missing or invalid"; return false; }
             string checksum = Str(root, "checksum").Trim();
             if (checksum.Length > 0 && !IsHex64(checksum))
             { error = "knowledge pack checksum is not sha-256 hex"; return false; }
@@ -170,6 +220,16 @@ namespace OMNIX.Core.Agent.Database
             {
                 var recipe = BuildRecipe.FromJson(token as JObject);
                 if (recipe == null) { error = "knowledge pack recipe entry is not an object"; return false; }
+                // Zero-entity / duplicate-key shapes are junk identity,
+                // not knowledge; over-cap shapes would silently truncate
+                // in FromJson and change identity under the checksum.
+                var rawEntities = ((JObject)token)["entities"] as JArray;
+                if (rawEntities == null || rawEntities.Count > 32 ||
+                    rawEntities.Any(e => !((e as JObject) != null &&
+                        ((JObject)e)["fields"] is JArray &&
+                        ((JArray)((JObject)e)["fields"]).Count <= 64)) ||
+                    !RecipeMemory.HasValidShape(recipe))
+                { error = "knowledge pack recipe shape is invalid"; return false; }
                 if (!seenHashes.Add(recipe.Hash))
                 { error = "knowledge pack contains duplicate recipe hashes"; return false; }
                 result.Recipes.Add(recipe);
@@ -186,7 +246,10 @@ namespace OMNIX.Core.Agent.Database
                 foreach (var prop in defaults.Properties())
                 {
                     if (prop.Name.Length == 0 || prop.Name.Length > MaxDefaultKeyChars ||
-                        prop.Name.Any(c => !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        // Lowercase only: the advisor looks defaults up by
+                        // lowercase template key, so an uppercase key would
+                        // be dead weight that still passes the checksum.
+                        prop.Name.Any(c => !((c >= 'a' && c <= 'z') ||
                                             (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')))
                     { error = "knowledge pack default key is invalid"; return false; }
                     // String values only: keeps canonical form identical across tools.
@@ -210,7 +273,12 @@ namespace OMNIX.Core.Agent.Database
             return CompareVersions(Version, localVersion) > 0;
         }
 
-        /// <summary>Numeric dotted comparison ("1.10.0" &gt; "1.9.9"); suffixes after '-' ignored.</summary>
+        /// <summary>
+        /// Numeric dotted comparison ("1.10.0" &gt; "1.9.9"). A prerelease
+        /// suffix sorts below the same core version ("1.2.0-beta" &lt;
+        /// "1.2.0"), so a release pack can replace its own prerelease;
+        /// suffixes compare ordinally otherwise.
+        /// </summary>
         public static int CompareVersions(string a, string b)
         {
             int[] va = ParseVersion(a) ?? new int[0];
@@ -221,13 +289,26 @@ namespace OMNIX.Core.Agent.Database
                 int y = i < vb.Length ? vb[i] : 0;
                 if (x != y) return x < y ? -1 : 1;
             }
-            return 0;
+            string suffixA = VersionSuffix(a);
+            string suffixB = VersionSuffix(b);
+            if (suffixA.Length == 0 && suffixB.Length == 0) return 0;
+            if (suffixA.Length == 0) return 1;
+            if (suffixB.Length == 0) return -1;
+            return string.CompareOrdinal(suffixA, suffixB);
+        }
+
+        private static string VersionSuffix(string version)
+        {
+            // Prerelease suffix only; "+build" metadata never orders.
+            string text = (version ?? "").Trim().Split('+')[0];
+            int dash = text.IndexOf('-');
+            return dash < 0 ? "" : text.Substring(dash + 1);
         }
 
         private static int[] ParseVersion(string version)
         {
             if (string.IsNullOrWhiteSpace(version) || version.Length > 32) return null;
-            string core = version.Trim().Split('-')[0];
+            string core = version.Trim().Split('+')[0].Split('-')[0];
             var parts = core.Split('.');
             if (parts.Length == 0 || parts.Length > 4) return null;
             var numbers = new int[parts.Length];
@@ -242,76 +323,80 @@ namespace OMNIX.Core.Agent.Database
         }
 
         /// <summary>
-        /// Union of two packs: recipes merged by hash with counts summed,
-        /// template defaults unioned with the remote value winning per key ONLY
-        /// when the remote pack is newer, version never downgrades. Inputs are
-        /// not mutated. Note: merging the same remote pack twice would sum its
-        /// counts twice — callers must merge each fetched pack at most once
-        /// (TryUpdate already only merges when the remote is newer).
+        /// Union of two packs: recipes merged by hash with counts taking the
+        /// max (pack counts are cumulative snapshots, so summing would
+        /// double-count on every version bump and merging the same pack
+        /// twice must be idempotent), template defaults unioned with the
+        /// remote value winning per key ONLY when the remote pack is newer,
+        /// version never downgrades. Inputs are not mutated.
         /// </summary>
         public static KnowledgePack Merge(KnowledgePack local, KnowledgePack remote)
         {
-            if (local == null) return remote == null ? BundledPack() : remote.Clone().StampChecksum();
+            // Null means "no pack yet", never "downgrade below bundled":
+            // merging only an old remote still keeps the bundled seeds.
+            if (local == null && remote == null) return BundledPack();
+            if (local == null) local = BundledPack();
             if (remote == null) return local.Clone().StampChecksum();
 
             bool remoteNewer = remote.IsNewerThan(local.Version);
+            string mergedVersion = RecipeMemory.SanitizeVersion(
+                remoteNewer ? remote.Version : local.Version);
             var merged = new KnowledgePack
             {
-                Version = remoteNewer ? remote.Version : local.Version,
-                GeneratedUtc = remoteNewer ? remote.GeneratedUtc : local.GeneratedUtc
+                Version = ParseVersion(mergedVersion) != null ? mergedVersion : "0.0.0",
+                GeneratedUtc = RecipeMemory.SanitizeTimestamp(
+                    remoteNewer ? remote.GeneratedUtc : local.GeneratedUtc)
             };
 
             var byHash = new Dictionary<string, BuildRecipe>(StringComparer.Ordinal);
-            foreach (var recipe in local.Recipes) byHash[recipe.Hash] = recipe.Clone();
-            foreach (var recipe in remote.Recipes)
+            foreach (var rawRecipe in (local.Recipes ?? new List<BuildRecipe>())
+                         .Concat(remote.Recipes ?? new List<BuildRecipe>()))
             {
+                if (rawRecipe == null) continue;
+                var recipe = rawRecipe.Clone();
                 BuildRecipe existing;
-                if (!byHash.TryGetValue(recipe.Hash, out existing))
-                {
-                    byHash[recipe.Hash] = recipe.Clone();
-                    continue;
-                }
-                existing.SuccessCount = Math.Min(1000000, existing.SuccessCount + recipe.SuccessCount);
-                existing.FailureCount = Math.Min(1000000, existing.FailureCount + recipe.FailureCount);
-                existing.Verified = existing.Verified || recipe.Verified;
-                existing.Corrections = Math.Min(existing.Corrections, recipe.Corrections);
-                existing.StageCount = Math.Max(existing.StageCount, recipe.StageCount);
-                if (existing.Template.Length == 0) existing.Template = recipe.Template;
-                if (existing.Kind == "custom" && recipe.Kind != "custom") existing.Kind = recipe.Kind;
-                if (recipe.FirstSeenUtc.Length > 0 &&
-                    (existing.FirstSeenUtc.Length == 0 ||
-                     string.CompareOrdinal(recipe.FirstSeenUtc, existing.FirstSeenUtc) < 0))
-                    existing.FirstSeenUtc = recipe.FirstSeenUtc;
-                if (string.CompareOrdinal(recipe.LastSeenUtc, existing.LastSeenUtc) > 0)
-                {
-                    existing.LastSeenUtc = recipe.LastSeenUtc;
-                    if (recipe.AppVersion.Length > 0) existing.AppVersion = recipe.AppVersion;
-                }
+                if (byHash.TryGetValue(recipe.Hash, out existing))
+                    RecipeMemory.MergeCumulative(existing, recipe);
+                else
+                    byHash[recipe.Hash] = recipe;
             }
             // The merged pack must still satisfy the parser caps, or the
             // persisted update would be rejected on next launch. Keep the
             // most-proven, most-recent recipes when over the cap.
+            // Keep proven shapes and repeated-failure warnings first (both
+            // are information), then the most evidence, then most recent.
             merged.Recipes = byHash.Values
-                .OrderByDescending(r => r.SuccessCount - r.FailureCount)
+                .OrderByDescending(r => (r.SuccessCount > r.FailureCount ? 2 : 0) +
+                                        (r.SuccessCount == 0 && r.FailureCount >= 2 ? 1 : 0))
+                .ThenByDescending(r => Math.Abs(r.SuccessCount - r.FailureCount))
                 .ThenByDescending(r => r.LastSeenUtc, StringComparer.Ordinal)
                 .ThenBy(r => r.Hash, StringComparer.Ordinal)
                 .Take(MaxRecipes)
                 .OrderBy(r => r.Hash, StringComparer.Ordinal).ToList();
 
-            foreach (var pair in local.TemplateDefaults) merged.TemplateDefaults[pair.Key] = pair.Value;
-            foreach (var pair in remote.TemplateDefaults)
+            var remoteDefaults = CleanDefaults(remote.TemplateDefaults);
+            foreach (var pair in CleanDefaults(local.TemplateDefaults))
+                merged.TemplateDefaults[pair.Key] = pair.Value;
+            foreach (var pair in remoteDefaults)
                 if (remoteNewer || !merged.TemplateDefaults.ContainsKey(pair.Key))
                     merged.TemplateDefaults[pair.Key] = pair.Value;
             if (merged.TemplateDefaults.Count > MaxTemplateDefaults)
             {
-                // Deterministic trim: sorted keys, remote-newer values were
-                // already applied above for the keys that survive.
+                // Deterministic trim that keeps the defaults the advisor
+                // can actually consume (default.* and *.capacity/language)
+                // and, within a class, remote-newer keys, instead of
+                // letting alphabetically-early junk evict default.language.
                 var keep = new HashSet<string>(merged.TemplateDefaults.Keys
-                    .OrderBy(k => k, StringComparer.Ordinal).Take(MaxTemplateDefaults),
+                    .OrderBy(k => DefaultRank(k))
+                    .ThenByDescending(k => remoteNewer && remoteDefaults.ContainsKey(k))
+                    .ThenBy(k => k, StringComparer.Ordinal)
+                    .Take(MaxTemplateDefaults),
                     StringComparer.Ordinal);
                 foreach (string key in merged.TemplateDefaults.Keys.ToList())
                     if (!keep.Contains(key)) merged.TemplateDefaults.Remove(key);
             }
+            if (RecipeMemory.SanitizeTimestamp(merged.GeneratedUtc).Length == 0)
+                merged.GeneratedUtc = RecipeMemory.UtcNowStamp();
 
             return merged.StampChecksum();
         }
@@ -335,10 +420,16 @@ namespace OMNIX.Core.Agent.Database
             Uri packUri;
             EndpointClass packClass;
             EndpointError packError;
+            // Public HTTPS only: a pack URL pointing at loopback/LAN
+            // (https://127.0.0.1/…, https://192.168.…/…) would turn the
+            // update check into an SSRF-shaped fetch of a local service
+            // and let a local impostor serve a "newer" pack. The real
+            // caller uses the fixed public GitHub raw URL.
             if (!EndpointPolicy.TryValidateCustomEndpoint(url, out packUri, out packClass, out packError) ||
-                !string.Equals(packUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                !string.Equals(packUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+                packClass != EndpointClass.Public)
             {
-                error = "knowledge pack URL must be https";
+                error = "knowledge pack URL must be public https";
                 return false;
             }
             string json;
@@ -365,6 +456,18 @@ namespace OMNIX.Core.Agent.Database
                 error = "knowledge pack checksum mismatch; keeping current pack";
                 return false;
             }
+            // A future-dated pack is not a maintainer publish; accepting
+            // it would also poison the no-downgrade comparison.
+            DateTime generated;
+            if (DateTime.TryParseExact(remote.GeneratedUtc,
+                    "yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                    out generated) &&
+                generated > DateTime.UtcNow.AddDays(1))
+            {
+                error = "knowledge pack generatedUtc is in the future; keeping current pack";
+                return false;
+            }
             // No current pack still means "never downgrade below bundled".
             var baseline = currentPack ?? BundledPack();
             if (!remote.IsNewerThan(baseline.Version))
@@ -374,14 +477,14 @@ namespace OMNIX.Core.Agent.Database
         }
 
         /// <summary>
-        /// Pack shipped inside the app: the four tested Afghan templates as seed
+        /// Pack shipped inside the app: the thirteen tested Afghan templates as seed
         /// recipes plus their defaults, so learning works fully offline and a
         /// failed fetch changes nothing. Mirrors knowledge/knowledge-pack.json.
         /// </summary>
         public static KnowledgePack BundledPack()
         {
-            const string stamp = "2026-12-19T00:00:00Z";
-            var pack = new KnowledgePack { Version = "1.0.0", GeneratedUtc = stamp };
+            const string stamp = "2026-12-21T00:00:00Z";
+            var pack = new KnowledgePack { Version = "1.2.0", GeneratedUtc = stamp };
             pack.TemplateDefaults["default.language"] = "fa";
             pack.TemplateDefaults["default.capacity"] = "200";
             foreach (string name in DatabaseTemplates.Names)
@@ -397,6 +500,38 @@ namespace OMNIX.Core.Agent.Database
             }
             pack.Recipes = pack.Recipes.OrderBy(r => r.Hash, StringComparer.Ordinal).ToList();
             return pack.StampChecksum();
+        }
+
+        private static int DefaultRank(string key)
+        {
+            if (key == "default.capacity" || key == "default.language") return 0;
+            if (key.EndsWith(".capacity", StringComparison.Ordinal) ||
+                key.EndsWith(".language", StringComparison.Ordinal)) return 1;
+            return 2;
+        }
+
+        /// <summary>Whitelist-filtered defaults (same rules as TryParse).</summary>
+        private static Dictionary<string, string> CleanDefaults(
+            Dictionary<string, string> defaults)
+        {
+            var clean = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (defaults == null) return clean;
+            foreach (var pair in defaults)
+            {
+                string key = pair.Key ?? "";
+                string value = pair.Value ?? "";
+                if (key.Length == 0 || key.Length > MaxDefaultKeyChars ||
+                    key.Any(c => !((c >= 'a' && c <= 'z') ||
+                                   (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')))
+                    continue;
+                if (value.Length > MaxDefaultValueChars ||
+                    value.Any(c => c < 0x20 || c == 0x7f ||
+                        (c >= '\u202A' && c <= '\u202E') ||
+                        (c >= '\u2066' && c <= '\u2069')))
+                    continue;
+                clean[key] = value;
+            }
+            return clean;
         }
 
         private static bool IsHex64(string value)

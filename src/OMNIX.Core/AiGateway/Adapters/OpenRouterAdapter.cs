@@ -76,8 +76,12 @@ namespace OMNIX.Core.AiGateway.Adapters
             {
                 using (var req = new HttpRequestMessage(HttpMethod.Get, "https://openrouter.ai/api/v1/models"))
                 {
-                    if (!string.IsNullOrEmpty(ApiKey))
-                        req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", ApiKey);
+                    string catalogKey;
+                    if (!ProviderProtocol.TryCleanApiKey(ApiKey, out catalogKey))
+                        throw OmnixException.Auth("OpenRouter API key contains invalid characters (spaces or line breaks). Re-enter the key in Settings." +
+                            "; category=invalid_api_key_format");
+                    if (catalogKey != null)
+                        req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", catalogKey);
 
                     using (var response = await _probeClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
                     {
@@ -143,10 +147,12 @@ namespace OMNIX.Core.AiGateway.Adapters
             }
             catch (HttpRequestException ex)
             {
-                throw OmnixException.Network("OpenRouter models: " + ex.Message);
+                throw OmnixException.Network(
+                    ProviderProtocol.TransportErrorDetails("OpenRouter", ex.GetType().Name));
             }
             catch (OmnixException) { throw; }
-            catch (Exception ex) { throw OmnixException.Provider("OpenRouter model discovery failure: " + ex.Message); }
+            catch (Exception ex)
+            { throw OmnixException.Provider(ProviderProtocol.TransportErrorDetails("OpenRouter", ex.GetType().Name)); }
         }
 
         private static bool IsFreeModel(JToken model, string id)

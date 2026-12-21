@@ -19,7 +19,7 @@ namespace OMNIX.Core.Agent.Database
     /// finishing stages (header/title
     /// style, tab colour, print orientation, totals row, banding/negative
     /// conditional formatting) with the existing whitelisted tools, in priority
-    /// tiers inside the 80-stage compiled-plan bound.
+    /// tiers inside the 160-stage compiled-plan bound.
     /// </summary>
     public static class DesignSystem
     {
@@ -162,10 +162,53 @@ namespace OMNIX.Core.Agent.Database
         // and the Jalali calendar survive untouched.
         public const string MoneyFormatFa = "#,##0\" افغانی\";[Red](#,##0\" افغانی\")";
         public const string MoneyFormatEn = "#,##0\" AFN\";[Red](#,##0\" AFN\")";
+        // Per-currency formats for the split summary/totals rows, where the
+        // row's currency is known: a مجموع دالر row must not wear افغانی.
+        public const string MoneyFormatUsdFa = "#,##0.00\" دالر\";[Red](#,##0.00\" دالر\")";
+        public const string MoneyFormatUsdEn = "#,##0.00\" USD\";[Red](#,##0.00\" USD\")";
+        public const string MoneyFormatPkrFa = "#,##0\" کلدار\";[Red](#,##0\" کلدار\")";
+        public const string MoneyFormatPkrEn = "#,##0\" PKR\";[Red](#,##0\" PKR\")";
+
+        /// <summary>Money format for one known currency choice, or null.</summary>
+        public static string MoneyFormatForCurrency(DatabaseSpec spec, string currency)
+        {
+            string value = (currency ?? "").Trim();
+            if (value.Contains("دالر") ||
+                string.Equals(value, "USD", StringComparison.OrdinalIgnoreCase))
+                return spec.IsPersian ? MoneyFormatUsdFa : MoneyFormatUsdEn;
+            if (value.Contains("کلدار") ||
+                string.Equals(value, "PKR", StringComparison.OrdinalIgnoreCase))
+                return spec.IsPersian ? MoneyFormatPkrFa : MoneyFormatPkrEn;
+            if (value.Contains("افغانی") ||
+                string.Equals(value, "AFN", StringComparison.OrdinalIgnoreCase))
+                return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
+            return null;
+        }
         public const string IntegerFormat = "#,##0;[Red](#,##0)";
         public const string DecimalFormat = "#,##0.00;[Red](#,##0.00)";
         public const string PercentFormat = "0.0%;[Red](0.0%)";
         public const string IdFormat = "0";
+
+        /// <summary>
+        /// Format in entity context. A sheet with a واحد پول choice holds
+        /// افغانی and دالر rows side by side; stamping every amount with
+        /// the افغانی suffix (the old behaviour) mislabels each دالر row.
+        /// Mixed-currency money therefore gets a plain decimal format —
+        /// the currency column and the (افغانی/دالر) heading carry the
+        /// unit, and cents survive for دالر amounts.
+        /// </summary>
+        public static string NumberFormatFor(DatabaseSpec spec,
+            IList<DbField> entityFields, DbField field)
+        {
+            var probe = entityFields == null ? null
+                : new DbEntity { Fields = new List<DbField>(entityFields) };
+            if (probe != null && field != null &&
+                AccountingSemantics.CurrencyField(probe) != null &&
+                AccountingSemantics.IsMoneyLike(probe, field) &&
+                !HasHint(field, "percent", "pct", "فیصد", "درصد", "%"))
+                return DecimalFormat;
+            return NumberFormatFor(spec, field);
+        }
 
         public static string NumberFormatFor(DatabaseSpec spec, DbField field)
         {
@@ -231,9 +274,19 @@ namespace OMNIX.Core.Agent.Database
 
         public static string NotesText(DatabaseSpec spec)
         {
-            return spec.IsPersian
+            string note = spec.IsPersian
                 ? "یادداشت: ستون‌های زرد فرمول خودکارند؛ در آن‌ها تایپ نکنید. ردیف‌های نمونه را حذف کنید."
                 : "Note: pale-yellow columns are automatic formulas; do not type in them. Delete the sample rows.";
+            // نرخ ثابت هر فروش guidance wherever a snapshot column exists:
+            // نرخ فعلی defaults a new row; the stored snapshot is what
+            // totals read, so later price changes leave past rows alone.
+            bool hasSnapshot = spec.Entities != null && spec.Entities.Any(e =>
+                e.Fields != null && e.Fields.Any(f => f.SnapshotFromEntity != null));
+            if (hasSnapshot)
+                note += spec.IsPersian
+                    ? " نرخ فعلی فقط پیش‌فرض فروش جدید است؛ آن را در «نرخ ثابت هر فروش» همان ردیف بنویسید تا تغییر قیمت جنس، فروش‌های گذشته را تغییر ندهد."
+                    : " Current rate only defaults a new sale; write it into that row's fixed rate so later price changes never rewrite past sales.";
+            return note;
         }
 
         // ---------- WCAG contrast (computed, asserted in tests) ----------
@@ -287,26 +340,70 @@ namespace OMNIX.Core.Agent.Database
                     ["alignment"] = AlignmentFor(f, fa),
                     ["verticalAlignment"] = "center",
                     ["wrapText"] = WrapFor(f),
-                    ["numberFormat"] = NumberFormatFor(spec, f),
+                    ["numberFormat"] = NumberFormatFor(spec, fields, f),
                     ["derived"] = f.IsComputed,
                     ["total"] = f.Total && f.IsNumeric
                 });
             }
+            // Totals contract mirrors the compiler's totals stages exactly:
+            // cancelled/returned rows excluded, mixed-currency money split
+            // into one row per currency. The old plain =SUM contract
+            // contradicted the applied stages (and any consumer of this
+            // object would have summed لغو rows and افغانی+دالر together).
+            var probe = new DbEntity { Fields = fields };
+            var totalFields = fields.Where(f => f.Total && f.IsNumeric).ToList();
+            var currencyField = AccountingSemantics.CurrencyField(probe);
+            bool splitCurrency = currencyField != null &&
+                                 totalFields.Any(f => AccountingSemantics.IsMoneyLike(probe, f));
+            var totalsRows = new List<KeyValuePair<string, string>>();
+            if (!splitCurrency)
+                totalsRows.Add(new KeyValuePair<string, string>(
+                    fa ? "مجموع" : "Total", null));
+            else
+                foreach (string choice in currencyField.Choices)
+                    totalsRows.Add(new KeyValuePair<string, string>(
+                        (fa ? "مجموع " : "Total ") + choice, choice));
+            var statusFields = AccountingSemantics.ExcludedStatusFields(probe);
             var totals = new JArray();
-            for (int c = 0; c < fields.Count; c++)
-            {
-                var f = fields[c];
-                if (!f.Total || !f.IsNumeric) continue;
-                string col = DatabaseCompiler.ColumnLetter(c + 1);
-                totals.Add(new JObject
+            for (int r = 0; r < totalsRows.Count; r++)
+                foreach (var f in totalFields)
                 {
-                    ["column"] = col,
-                    ["key"] = f.Key,
-                    ["formula"] = "=SUM(" + col + DatabaseCompiler.DataStartRow +
-                                  ":" + col + dataEnd + ")",
-                    ["numberFormat"] = NumberFormatFor(spec, f)
-                });
-            }
+                    bool money = AccountingSemantics.IsMoneyLike(probe, f);
+                    if (splitCurrency && !money && r > 0) continue;
+                    string col = DatabaseCompiler.ColumnLetter(fields.IndexOf(f) + 1);
+                    var criteria = new List<KeyValuePair<string, string>>();
+                    foreach (var pair in statusFields)
+                        foreach (string value in pair.Value)
+                            criteria.Add(new KeyValuePair<string, string>(
+                                DatabaseCompiler.ColumnLetter(
+                                    fields.IndexOf(pair.Key) + 1), "<>" + value));
+                    if (splitCurrency && money)
+                        criteria.Add(new KeyValuePair<string, string>(
+                            DatabaseCompiler.ColumnLetter(
+                                fields.IndexOf(currencyField) + 1),
+                            totalsRows[r].Value));
+                    string formula = criteria.Count == 0
+                        ? "=SUM(" + col + DatabaseCompiler.DataStartRow +
+                          ":" + col + dataEnd + ")"
+                        : FormulaCatalog.SumIfsLocal(col,
+                              DatabaseCompiler.DataStartRow, dataEnd, criteria);
+                    string format = NumberFormatFor(spec, fields, f);
+                    if (splitCurrency && money)
+                        format = MoneyFormatForCurrency(spec, totalsRows[r].Value) ?? format;
+                    totals.Add(new JObject
+                    {
+                        ["column"] = col,
+                        ["key"] = f.Key,
+                        ["row"] = totalsRow + r,
+                        ["label"] = totalsRows[r].Key,
+                        ["formula"] = formula,
+                        ["numberFormat"] = format
+                    });
+                }
+            // Notes sit below every totals row (a 3-currency sheet has
+            // three), with one blank separator row.
+            int notesRow = totalsRow +
+                (totalFields.Count > 0 ? totalsRows.Count : 1) + 1;
             return new JObject
             {
                 ["version"] = 1,
@@ -358,7 +455,8 @@ namespace OMNIX.Core.Agent.Database
                 ["totalsRow"] = new JObject
                 {
                     ["row"] = totalsRow,
-                    ["label"] = fa ? "مجموع" : "Total",
+                    ["rows"] = totalFields.Count > 0 ? totalsRows.Count : 0,
+                    ["label"] = totalsRows[0].Key,
                     ["bold"] = true, ["fillColor"] = AccentTint, ["fontColor"] = Ink,
                     ["border"] = "thin", ["borderTop"] = "medium",
                     ["alignment"] = "right", ["rowHeight"] = TotalsRowHeight,
@@ -366,7 +464,7 @@ namespace OMNIX.Core.Agent.Database
                 },
                 ["notes"] = new JObject
                 {
-                    ["row"] = totalsRow + 2,
+                    ["row"] = notesRow,
                     ["text"] = NotesText(spec),
                     ["fontSize"] = SmallFontSize, ["italic"] = true,
                     ["fontColor"] = Muted, ["alignment"] = StartAlignment(fa),
@@ -390,13 +488,19 @@ namespace OMNIX.Core.Agent.Database
                     ["dangerText"] = DangerText, ["dangerFill"] = DangerFill,
                     ["negativeRule"] = "cell_value lessThan 0 -> dangerFill (formula/balance columns)"
                 },
-                ["actionMap"] = ActionMap(spec, fields, dataEnd, lastCol, totalsRow)
+                ["actionMap"] = ActionMap(spec, fields, dataEnd, lastCol, totalsRow, notesRow)
             };
         }
 
         /// <summary>Where the agent may look/click/write, and where it must not.</summary>
         public static JObject ActionMap(DatabaseSpec spec, List<DbField> fields,
             int dataEnd, string lastCol, int totalsRow)
+        {
+            return ActionMap(spec, fields, dataEnd, lastCol, totalsRow, totalsRow + 2);
+        }
+
+        public static JObject ActionMap(DatabaseSpec spec, List<DbField> fields,
+            int dataEnd, string lastCol, int totalsRow, int notesRow)
         {
             string data = "A" + DatabaseCompiler.DataStartRow + ":" + lastCol + dataEnd;
             var derived = new JArray();
@@ -418,7 +522,7 @@ namespace OMNIX.Core.Agent.Database
                     "A" + TitleRow + ":" + lastCol + SpacerRow,   // title/subtitle/spacer
                     "A" + DatabaseCompiler.HeaderRow + ":" + lastCol +
                         DatabaseCompiler.HeaderRow,               // headers
-                    "A" + totalsRow + ":" + lastCol + (totalsRow + 2), // totals + notes
+                    "A" + totalsRow + ":" + lastCol + notesRow, // totals + notes
                     "outside A:" + lastCol),
                 ["derivedDoNotType"] = derived,
                 ["derivedMarking"] = "pale-yellow fill + italic; locked when sheet protection is enabled"
