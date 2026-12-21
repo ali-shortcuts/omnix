@@ -9,19 +9,19 @@
 ## Install
 
 1. Download the installer: **Lite** (default, small; downloads the Microsoft VSTO runtime only if missing, after your consent, with hash + signature verification) or **Offline** (larger, runtime bundled, for USB/no-internet installs).
-2. Run it. If SmartScreen shows **"Windows protected your PC"**: click *More info* → *Run anyway* (see honesty note in README — the temporary self-signed certificate causes this; a real Authenticode certificate removes it).
+2. Run it normally as the user who uses Office — **not** "Run as administrator" and not for all users. OMNIX is a per-user install; Setup refuses admin/all-users mode because the registration would land under the wrong account and the tab would never appear. If SmartScreen shows **"Windows protected your PC"**: click *More info* → *Run anyway* (see honesty note in README — the temporary self-signed certificate causes this; a real Authenticode certificate removes it).
 3. Close Office if it is running, then finish the installer.
    - If the **VSTO Runtime** is missing, it is downloaded from Microsoft and installed — this is the only step that may show an Administrator prompt.
-4. Open Excel (or Word / PowerPoint). You will find the **OMNIX** tab right after **Home**.
+4. Open Excel (or Word / PowerPoint). If Office asks whether to trust/install OMNIX the first time, choose **Install** — that pending trust prompt is not a failed install (Setup exit code 11). You will find the **OMNIX** tab right after **Home**, selected automatically.
 5. Click **Open Workspace** — the docked panel opens on the right side of your document.
 6. Open **Settings** in the panel:
-   - Choose a provider, paste your API key (stored DPAPI-encrypted), click **Test connection**.
-   - Privacy Mode: `Local Only`, `Cloud Allowed`, or `Ask before sending` (default).
+   - The default provider is **Kilo Gateway (keyless)** — it works on first run with no API key. To use another provider, choose it, paste your API key (stored DPAPI-encrypted), and click **Test connection**.
+   - Privacy Mode: `Local Only`, `Cloud Allowed` (fresh-install default), or `Ask before sending`. Existing explicit choices are preserved on upgrade.
 7. Chat! The bottom bar shows exactly what the AI currently "sees" of your document.
 
 ## Uninstall
 
-Start Menu → OMNIX → Uninstall OMNIX. It removes the registry registrations and, after your confirmation, deletes settings and history. It does not change certificate trust or Office Resiliency/DisabledItems. Office Resiliency/DisabledItems are left untouched. Anonymized learning recipes in `%AppData%\OMNIX\memory` survive uninstall.
+Start Menu → OMNIX → Uninstall OMNIX. It removes the Microsoft VSTO deployment (ClickOnce cache / inclusion-list entry), every OMNIX registry registration (canonical, legacy and duplicate keys), the maintenance task, and — for development builds only — the exact self-signed development certificate from your current-user stores; after your confirmation it also deletes settings and history. A production/CA publisher certificate is never removed, and Office Resiliency/DisabledItems are left untouched. Anonymized learning recipes in `%AppData%\OMNIX\memory` survive uninstall.
 
 ## Troubleshooting
 
@@ -52,7 +52,7 @@ Start Menu → OMNIX → Uninstall OMNIX. It removes the registry registrations 
 ۳. برنامه‌های Office را ببندید و نصب را تمام کنید. در صورت نبود VSTO Runtime، فقط همان مرحله ممکن است اجازهٔ Administrator بخواهد.
 ۴. Excel/Word/PowerPoint را باز کنید — تب **OMNIX** بعد از تب Home است.
 ۵. دکمهٔ **Open Workspace** را بزنید — پنل کنار سند باز می‌شود (نه تمام‌صفحه).
-۶. در تب Settings پرووایدر و کلید API را وارد و تست کنید. حالت حریم خصوصی پیش‌فرض «Ask before sending» است.
+۶. در تب Settings پرووایدر و کلید API را وارد و تست کنید. ارائه‌دهندهٔ پیش‌فرض Kilo است و کلید نمی‌خواهد؛ حالت حریم خصوصی پیش‌فرض در نصب تازه «Cloud Allowed» است.
 ۷. برای عیب‌یابی، لاگ‌ها در `%LOCALAPPDATA%\OMNIX\logs` هستند.
 
 نکتهٔ صداقت: تا زمان امضای واقعی (Authenticode) هشدار SmartScreen ممکن است دیده شود و این در README صادقانه ذکر شده است.

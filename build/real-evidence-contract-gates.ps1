@@ -16,20 +16,20 @@ function Read-RepoFile([string]$relative) {
         $failures.Add("Missing required file: $relative")
         return ''
     }
-    return Get-Content -LiteralPath $path -Raw
+    return Get-Content -LiteralPath $path -Raw -Encoding UTF8
 }
 
 function Require-Contains([string]$relative, [string]$needle, [string]$reason) {
     $text = Read-RepoFile $relative
     if ($text -notlike "*$needle*") {
-        $failures.Add("${relative}: missing '$needle' — $reason")
+        $failures.Add("${relative}: missing '$needle' -- $reason")
     }
 }
 
 function Require-NotContains([string]$relative, [string]$needle, [string]$reason) {
     $text = Read-RepoFile $relative
     if ($text -like "*$needle*") {
-        $failures.Add("${relative}: forbidden '$needle' — $reason")
+        $failures.Add("${relative}: forbidden '$needle' -- $reason")
     }
 }
 
@@ -43,7 +43,7 @@ function Require-PowerShellParses([string]$relative) {
     $errors = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
     foreach ($parseError in @($errors)) {
-        $failures.Add("${relative}: PowerShell parser error — $($parseError.Message)")
+        $failures.Add("${relative}: PowerShell parser error -- $($parseError.Message)")
     }
 }
 

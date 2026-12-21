@@ -2,7 +2,7 @@
 
 Canonical Afghan Dari headings for databases/registers, with the
 variants, spellings and transliterations users type. Encoded in
-`src/OMNIX.Core/Agent/Database/DariLexicon.cs` (85+ entries);
+`src/OMNIX.Core/Agent/Database/DariLexicon.cs` (130+ entries);
 `NormalizeHeading` maps a typed variant to the canonical heading,
 and the spec validator rejects forbidden Iranian/foreign
 substitutes in generated output (`AfghanIntent.ForbiddenTerms`).
@@ -26,6 +26,13 @@ School/clinic: مکتب، شاگرد، استاد، شفاخانه، مریض، 
 Everyday: موتر، دکان، کرایه، گروی/رهن، خوراکه، تانگ تیل، دواخانه،
 رستورانت، موبایل، پوهنتون.
 
+Printed headings normalize to themselves (پیش‌پرداخت, باقی‌مانده,
+قابل تادیه, مجموع استحقاق, اصل معاش, شماره تماس, ثبت‌کننده,
+مرسل‌الیه, تعداد ضمایم, امضای معتمد, مانده رخصتی/نقدی, عریضه,
+دفتر نقدی, دارایی ثابت, تحویل‌گیرنده), and a trailing unit suffix
+is stripped before lookup (مبلغ (افغانی) → مبلغ, نرخ فی واحد
+(افغانی) → نرخ فی واحد).
+
 Variants accepted on input include Arabic-script spellings
 (ي/ك/ة normalized), ZWNJ variants, common synonyms (نام→اسم,
 شماره→نمبر, آدرس→سکونت, پرونده→دوسیه) and transliterations
@@ -36,6 +43,9 @@ Variants accepted on input include Arabic-script spellings
 | Never | Afghan canonical |
 |---|---|
 | بنزین فروشی / پمپ بنزین | تانگ تیل |
+| بنزین | پطرول |
+| گازوئیل | دیزل |
+| نام خانوادگی | تخلص |
 | داروخانه | دواخانه |
 | رستوران | رستورانت |
 | بیمارستان | شفاخانه |

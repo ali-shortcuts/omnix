@@ -161,10 +161,10 @@ sources and citations are computed by code.
   plus user packs from `%AppData%\OMNIX\skills` (override by id).
   `excel-formulas` is loadable/auto-loadable but never gate-required
   (single-formula edits are exempt by design).
-- **Capabilities: 216 registry descriptors** (Excel 92, Word 69,
-  PowerPoint 55; 199 unique ids, zero duplicates), every one with a
+- **Capabilities: 323 registry descriptors** (Excel 161, Word 83,
+  PowerPoint 79; zero duplicates per host), every one with a
   handler case reachable via `list_office_capabilities` →
-  `execute_office_capability` (Engine → Extensions → Media dispatch,
+  `execute_office_capability` (Engine → Extensions → Excel/Media dispatch,
   registry-validated per host at preview). Documented internal-only
   capability use: compiled database stages call `validation.list`,
   `range.fill_down`, `window.freeze_panes` (plus `create_data_table`,
@@ -187,6 +187,11 @@ sources and citations are computed by code.
 | Gate auto-load slice for a vague request may truncate the domain example (query has no domain keywords) | Accepted: checklist + template name still delivered; domain-queried slices keep examples first |
 
 ## Test evidence
+
+> Snapshot from the wiring audit: the counts in this section (including
+> "all 10 templates" below, before the government family landed) describe
+> that audit, not the current suite. Current totals live in
+> `REQUIREMENTS-TRACEABILITY.md`; there are now 13 templates.
 
 `WiringTests.Run` (registered in `Program.Main`) drives a scripted mock
 model through the chain: happy Dari تانگ تیل build (intent → auto-load →

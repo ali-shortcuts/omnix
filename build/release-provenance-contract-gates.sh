@@ -16,7 +16,7 @@ need() {
     return
   fi
   if ! grep -F -- "$needle" "$file" >/dev/null; then
-    failures+=("${file#$root/}: missing '$needle' — $reason")
+    failures+=("${file#$root/}: missing '$needle' -- $reason")
   fi
 }
 
@@ -25,11 +25,13 @@ forbid() {
   local needle="$2"
   local reason="$3"
   if [[ -f "$file" ]] && grep -F -- "$needle" "$file" >/dev/null; then
-    failures+=("${file#$root/}: forbidden '$needle' — $reason")
+    failures+=("${file#$root/}: forbidden '$needle' -- $reason")
   fi
 }
 
 need "$workflow" 'release-provenance-contract' 'preview publication must wait for the exact-head provenance workflow.'
+need "$workflow" 'database-tests' 'preview publication must wait for the exact-head database test suite.'
+need "$workflow" 'DatabaseTests' 'CI provenance must record the database-tests run id.'
 need "$workflow" 'runtime_run=' 'preview publication must retain the exact successful runtime workflow run id.'
 need "$workflow" 'omnix-runtime-hardening-evidence' 'release must download the exact runtime-hardening artifact.'
 need "$workflow" 'package-runtime-release-evidence.sh' 'downloaded runtime reports must pass the fail-closed packager.'

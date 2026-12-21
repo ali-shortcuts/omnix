@@ -14,8 +14,8 @@
 # and builds against the copy with normal ClickOnce/VSTO manifest signing still
 # enabled. The installed Visual Studio/MSBuild files are NEVER modified.
 #
-# Strategy 2 — direct signed MSBuild against the installed targets.
-# Strategy 3 — Visual Studio/devenv signed build against the installed targets.
+# Strategy 2 -- direct signed MSBuild against the installed targets.
+# Strategy 3 -- Visual Studio/devenv signed build against the installed targets.
 #
 # There is deliberately NO SignManifests=false fallback: VSTO application-level
 # projects require signed ClickOnce manifests, so an unsigned build cannot count
@@ -36,9 +36,21 @@
 $ErrorActionPreference = 'Continue'
 Set-StrictMode -Version Latest
 
-$Solution = $env:SOLUTION
-$Config   = $env:CONFIGURATION
+# CI sets SOLUTION/CONFIGURATION; local runs (build/build.bat, manual) must
+# not silently build empty-configuration bin paths from unset env vars.
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
+$Solution = if ([string]::IsNullOrWhiteSpace($env:SOLUTION)) { 'OMNIX.sln' } else { $env:SOLUTION }
+$Config   = if ([string]::IsNullOrWhiteSpace($env:CONFIGURATION)) { 'Release' } else { $env:CONFIGURATION }
 $Thumb    = $args[0]
+if ([string]::IsNullOrWhiteSpace([string]$Thumb) -or [string]$Thumb -notmatch '^[0-9A-Fa-f]{40}$') {
+    Write-Host 'BUILD_GUARD: a 40-hex manifest-signing certificate thumbprint argument is required (see build/create-signing-cert.ps1).'
+    exit 1
+}
+if (-not (Test-Path -LiteralPath (Join-Path $root $Solution) -PathType Leaf)) {
+    Write-Host "BUILD_GUARD: solution not found: $Solution"
+    exit 1
+}
 $TimestampUri = 'http://timestamp.digicert.com'
 $handoffRoot = Join-Path $PSScriptRoot 'compiled-payload'
 $overlayRoot = Join-Path $PSScriptRoot 'vsto-xml-ribbon-overlay'
@@ -265,6 +277,32 @@ function Stage-ValidatedArtifacts {
         throw 'COMPILED_HANDOFF_GUARD: OMNIX.Core.dll is absent from the validated build handoff.'
     }
 
+    # Bind the handoff to the exact source it was built from. package.ps1
+    # refuses a handoff whose commit differs from HEAD, so a stale
+    # compiled-payload can never be packaged under a newer commit identity.
+    $sourceCommit = ''
+    $sourceDirty = $true
+    try {
+        $candidate = (& git -C $root rev-parse HEAD 2>$null | Select-Object -First 1)
+        if ($LASTEXITCODE -eq 0 -and [string]$candidate -match '^[0-9a-fA-F]{40}$') {
+            $sourceCommit = ([string]$candidate).Trim().ToLowerInvariant()
+            $porcelain = @(& git -C $root status --porcelain --untracked-files=no 2>$null)
+            $sourceDirty = ($LASTEXITCODE -ne 0 -or $porcelain.Count -gt 0)
+        }
+    } catch { }
+    $handoff = [ordered]@{
+        TestId = 'OMNIX-COMPILED-HANDOFF-001'
+        SourceCommit = $sourceCommit
+        SourceDirty = [bool]$sourceDirty
+        Configuration = $Config
+        CoreSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $coreMatches[0].FullName).Hash.ToLowerInvariant()
+    }
+    $handoff | ConvertTo-Json -Depth 4 |
+        Set-Content -LiteralPath (Join-Path $handoffRoot 'handoff.json') -Encoding ASCII
+    if ($sourceDirty) {
+        Write-Host 'WARNING: working tree is dirty or unresolvable; handoff is stamped SourceDirty=true and must not be used as release evidence.'
+    }
+
     Write-Host 'OMNIX COMPILED HANDOFF: PASS'
 }
 
@@ -366,7 +404,7 @@ if (-not $ok) {
 }
 
 try {
-    Write-Host "`n=== BUILD SUCCEEDED — validating and snapshotting outputs ==="
+    Write-Host "`n=== BUILD SUCCEEDED -- validating and snapshotting outputs ==="
     Show-ValidatedArtifacts
     Stage-ValidatedArtifacts
     exit 0

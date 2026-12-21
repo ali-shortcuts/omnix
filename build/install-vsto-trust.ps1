@@ -1,11 +1,19 @@
 [CmdletBinding()]
-param([Parameter(Mandatory=$true)][string]$InstallDir,[Parameter(Mandatory=$true)][string]$HostNames,[switch]$Silent)
+param([Parameter(Mandatory=$true)][string]$InstallDir,[Parameter(Mandatory=$true)][string]$HostNames,[switch]$Silent,[switch]$Uninstall)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $logRoot=Join-Path $env:LOCALAPPDATA 'OMNIX\logs'
 New-Item -ItemType Directory -Force $logRoot | Out-Null
 $scriptStart=Get-Date
 
+# Install mode (default): Microsoft VSTOInstaller /Install per host, which
+# owns the deployment trust prompt. Uninstall mode (-Uninstall, called by
+# the OMNIX uninstaller before files/registry are removed): the same
+# Microsoft tool removes the ClickOnce-cache deployment and its VSTO
+# inclusion-list trust entry, so no dual-deployment residue remains.
+# Every requested host is attempted even when an earlier host fails; the
+# failures are aggregated into one diagnostic and exit 10.
+#
 # Diagnostics only: report whether the publisher certificate shipped beside
 # the manifests (OMNIX.cer) is present in the stores Microsoft documents for
 # promptless ClickOnce/VSTO deployment. This helper never imports, removes,
@@ -101,12 +109,15 @@ try {
     }
     $installer=$candidates | Where-Object {Test-Path -LiteralPath $_ -PathType Leaf} | Select-Object -First 1
     if(-not $installer){throw 'Microsoft VSTOInstaller.exe was not found. Repair the VSTO Runtime.'}
+    $failures=@()
     foreach($officeName in $HostNames.Split(',')) {
+      try {
         if($officeName -notin @('Excel','Word','PowerPoint')){throw 'Unsupported Office host.'}
         $manifest=Join-Path $InstallDir ("OMNIX.$officeName.vsto")
         if(-not(Test-Path -LiteralPath $manifest -PathType Leaf)){throw "Missing $officeName manifest."}
-        $arguments='/Install "'+$manifest+'"'
-        if($Silent){$arguments+=' /Silent'}
+        $verb=if($Uninstall){'/Uninstall'}else{'/Install'}
+        $arguments=$verb+' "'+$manifest+'"'
+        if($Silent -or $Uninstall){$arguments+=' /Silent'}
         # Launch via ProcessStartInfo so the argument string reaches
         # VSTOInstaller.exe exactly as written (Start-Process re-quotes its
         # -ArgumentList and Windows PowerShell 5.1 can lose the ExitCode of
@@ -151,10 +162,18 @@ try {
             $eventDetail=Get-VstoEventDetail
             $storeState=Get-PublisherStoreState
             $manifestDetail=Get-ManifestDetail -ManifestPath $manifest -OfficeName $officeName
-            throw "Microsoft VSTO deployment for $officeName returned $exitCode (0x$($exitCode.ToString('X8'))) installer=$installer manifest=$manifest silent=$([bool]$Silent) $storeState.$manifestDetail$detail$eventDetail Review its deployment/trust error; security policy was not changed."
+            throw "Microsoft VSTO deployment for $officeName returned $exitCode (0x$($exitCode.ToString('X8'))) installer=$installer manifest=$manifest silent=$([bool]$Silent) uninstall=$([bool]$Uninstall) $storeState.$manifestDetail$detail$eventDetail Review its deployment/trust error; security policy was not changed."
         }
+      } catch {
+        # Attempt every host: one host's trust refusal must not leave the
+        # other hosts undeployed (install) or their residue behind
+        # (uninstall). Aggregate and report once at the end.
+        $failures+=($_.Exception.Message)
+      }
     }
-    'Microsoft VSTO deployment succeeded.' | Set-Content (Join-Path $logRoot 'vsto-deployment.log')
+    if($failures.Count -gt 0){throw ($failures -join ' | ')}
+    if($Uninstall){'Microsoft VSTO deployment removed.' | Set-Content (Join-Path $logRoot 'vsto-deployment.log')}
+    else{'Microsoft VSTO deployment succeeded.' | Set-Content (Join-Path $logRoot 'vsto-deployment.log')}
     exit 0
 }catch {
     $_.Exception.Message | Set-Content (Join-Path $logRoot 'vsto-deployment.log')

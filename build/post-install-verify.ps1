@@ -1,7 +1,18 @@
 # ============================================================================
 # post-install-verify.ps1
-# OMNIX v3: verify installed payload identity + every Office host registered at
-# HKCU\Software\Microsoft\Office\<Host>\Addins\OMNIX
+# OMNIX v0.1: verify installed payload identity, the exact registration
+# shape at HKCU\Software\Microsoft\Office\<Host>\Addins\OMNIX (values, no
+# legacy versioned key, no duplicate OMNIX Addins key), and that every
+# registered host actually connects in Office.
+#
+# Exit codes (the installer maps these; keep them stable):
+#   0  payload, registration shape and automatic connect all pass
+#   20 no canonical OMNIX registration for any host
+#   21 a registered host did not automatically connect in Office
+#      (with a failed Microsoft deployment step this is trust-pending,
+#      not a failed install -- see installer.iss GetCustomSetupExitCode)
+#   22 installed payload identity verification failed
+#   24 registration shape is wrong (values, legacy or duplicate keys)
 # ============================================================================
 
 $ErrorActionPreference = 'Stop'
@@ -86,6 +97,63 @@ function Verify-BuildIdentity {
 
 function Get-OmnixRegistrationPath([string]$hostName) { "HKCU:\Software\Microsoft\Office\$hostName\Addins\OMNIX" }
 function Test-OmnixRegistration([string]$hostName) { Test-Path -LiteralPath (Get-OmnixRegistrationPath $hostName) }
+
+function Get-RegistrationValue([string]$path, [string]$name) {
+    $item = Get-ItemProperty -LiteralPath $path -ErrorAction SilentlyContinue
+    if ($null -eq $item -or $null -eq $item.PSObject.Properties[$name]) { return $null }
+    $item.$name
+}
+
+function Test-RegistrationShape([string]$hostName) {
+    # Exactly one OMNIX registration per host, with the values the
+    # installer writes. A legacy versioned key or a duplicate OMNIX.*
+    # key (the shape Microsoft VSTOInstaller deployment leaves) means
+    # Office would load the add-in twice; that is a shape failure (24),
+    # never something to mask as trust-pending.
+    $problems = @()
+    $canonical = Get-OmnixRegistrationPath $hostName
+    if (Test-Path -LiteralPath $canonical -PathType Container) {
+        $manifestPath = Join-Path $installDir ("OMNIX.$hostName.vsto")
+        $expectedManifest = ((New-Object System.Uri -ArgumentList $manifestPath).AbsoluteUri + '|vstolocal')
+        $actualManifest = [string](Get-RegistrationValue $canonical 'Manifest')
+        $manifestOk = [string]::Equals($actualManifest, $expectedManifest, [StringComparison]::OrdinalIgnoreCase)
+        if (-not $manifestOk -and -not [string]::IsNullOrEmpty($actualManifest)) {
+            try {
+                $manifestOk = [string]::Equals(
+                    [Uri]::UnescapeDataString($actualManifest),
+                    [Uri]::UnescapeDataString($expectedManifest),
+                    [StringComparison]::OrdinalIgnoreCase)
+            } catch { $manifestOk = $false }
+        }
+        if (-not $manifestOk) { $problems += "Manifest='$actualManifest' does not point at this installation" }
+        if ((Get-RegistrationValue $canonical 'LoadBehavior') -ne 3) { $problems += 'LoadBehavior is not 3' }
+        if ([string](Get-RegistrationValue $canonical 'FriendlyName') -ne 'OMNIX') { $problems += 'FriendlyName is not OMNIX' }
+        if ([string](Get-RegistrationValue $canonical 'Description') -ne 'OMNIX AI Office') { $problems += 'Description is not OMNIX AI Office' }
+    }
+    foreach ($version in @('16.0','15.0')) {
+        $legacy = "HKCU:\Software\Microsoft\Office\$version\$hostName\Addins\OMNIX"
+        if (Test-Path -LiteralPath $legacy) { $problems += "legacy versioned key exists: $legacy" }
+    }
+    $addinsRoot = "HKCU:\Software\Microsoft\Office\$hostName\Addins"
+    if (Test-Path -LiteralPath $addinsRoot -PathType Container) {
+        foreach ($child in @(Get-ChildItem -LiteralPath $addinsRoot -ErrorAction SilentlyContinue)) {
+            $name = [string]$child.PSChildName
+            if ($name -eq 'OMNIX' -or -not $name.StartsWith('OMNIX', [StringComparison]::OrdinalIgnoreCase)) { continue }
+            $childPath = Join-Path $addinsRoot $name
+            $childManifest = [string](Get-RegistrationValue $childPath 'Manifest')
+            $owned = ($childManifest.IndexOf("OMNIX.$hostName.vsto", [StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+                ([string](Get-RegistrationValue $childPath 'FriendlyName') -eq 'OMNIX' -and
+                 [string](Get-RegistrationValue $childPath 'Description') -eq 'OMNIX AI Office')
+            if ($owned) { $problems += "duplicate OMNIX add-in key exists: $childPath" }
+        }
+    }
+    if ($problems.Count -gt 0) {
+        Log "FAIL [$hostName]: registration shape: $($problems -join '; ')"
+        return $false
+    }
+    Log "PASS [$hostName]: registration shape (single canonical key, correct values, no legacy/duplicate keys)."
+    return $true
+}
 function Release-ComObject($obj) { if ($null -ne $obj) { try { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($obj) } catch {} } }
 function Get-ComAddIns($app) {
     $collection = $app.COMAddIns; $items = @()
@@ -95,7 +163,7 @@ function Get-ComAddIns($app) {
 
 function Verify-Host([string]$hostName, [string]$progId) {
     if (-not (Test-OmnixRegistration $hostName)) { Log "SKIP [$hostName]: no canonical OMNIX VSTO registry registration exists."; return $true }
-    $app = $null; $comAddIns = $null; $addinItems = @(); $found = $false; $connected = $false
+    $app = $null; $comAddIns = $null; $addinItems = @(); $found = $false; $connected = $false; $matchCount = 0; $matchedAddin = $null
     try {
         Log "START [$hostName]: creating $progId COM automation object..."
         $app = New-Object -ComObject $progId
@@ -105,19 +173,25 @@ function Verify-Host([string]$hostName, [string]$progId) {
             try {
                 $description = [string]$addin.Description; $addinProgId = [string]$addin.ProgId
                 if (($description -like '*OMNIX*') -or ($addinProgId -like '*OMNIX*')) {
-                    $found = $true; $connected = [bool]$addin.Connect
-                    Log "FOUND [$hostName]: Description='$description' ProgId='$addinProgId' Connect=$connected"
-                    if (-not $connected) {
-                        Log "DIAGNOSTIC [$hostName]: automatic load failed; attempting Connect=true only to capture the actual VSTO load result. This does NOT convert the automatic-load failure into PASS."
-                        try { $addin.Connect = $true; Log "DIAGNOSTIC [$hostName]: Connect after manual diagnostic request=$([bool]$addin.Connect)" }
-                        catch { Log "ERROR [$hostName]: Connect=true threw $($_.Exception.GetType().FullName): $($_.Exception.Message)"; if ($_.Exception.InnerException) { Log "ERROR [$hostName]: inner=$($_.Exception.InnerException.Message)" } }
+                    # Count every match: stopping at the first would hide a
+                    # duplicate deployment loading OMNIX twice.
+                    $matchCount++
+                    if (-not $found) {
+                        $found = $true; $connected = [bool]$addin.Connect; $matchedAddin = $addin
                     }
-                    break
+                    Log "FOUND [$hostName]: Description='$description' ProgId='$addinProgId' Connect=$([bool]$addin.Connect)"
                 }
             } catch { Log "WARN [$hostName]: COMAddIns item inspection failed: $($_.Exception.Message)" }
         }
         if (-not $found) { Log "FAIL [$hostName]: canonical registry entry exists but Application.COMAddIns does not expose OMNIX."; Log "HINT [$hostName]: inspect VSTO runtime, deployment/application manifest trust, dependent DLLs, Office Disabled Items, and startup-debug.log."; return $false }
-        if (-not $connected) { Log "FAIL [$hostName]: OMNIX was found but was NOT automatically Connect=True at Office startup."; return $false }
+        if ($matchCount -gt 1) { Log "FAIL [$hostName]: OMNIX appears $matchCount times in Application.COMAddIns (duplicate deployment/registration)."; return $false }
+        if (-not $connected) {
+            Log "FAIL [$hostName]: OMNIX was found but was NOT automatically Connect=True at Office startup."
+            Log "DIAGNOSTIC [$hostName]: attempting Connect=true only to capture the actual VSTO load result. This does NOT convert the automatic-load failure into PASS."
+            try { $matchedAddin.Connect = $true; Log "DIAGNOSTIC [$hostName]: Connect after manual diagnostic request=$([bool]$matchedAddin.Connect)" }
+            catch { Log "ERROR [$hostName]: Connect=true threw $($_.Exception.GetType().FullName): $($_.Exception.Message)"; if ($_.Exception.InnerException) { Log "ERROR [$hostName]: inner=$($_.Exception.InnerException.Message)" } }
+            return $false
+        }
         Log "PASS [$hostName]: OMNIX discovered and automatically connected."; return $true
     }
     catch { Log "FAIL [$hostName]: verification exception $($_.Exception.GetType().FullName): $($_.Exception.Message)"; return $false }
@@ -131,6 +205,16 @@ function Verify-Host([string]$hostName, [string]$progId) {
 Log '=== OMNIX post-install verification starting ==='
 $payloadIdentityPass = Verify-BuildIdentity
 if (-not $payloadIdentityPass) { Log 'FAIL: installed payload identity verification failed.'; exit 22 }
+
+$shapeResults = @()
+foreach ($hostName in @('Excel','Word','PowerPoint')) {
+    $shapeResults += [pscustomobject]@{ Host=$hostName; Passed=(Test-RegistrationShape $hostName) }
+}
+$shapeFailed = @($shapeResults | Where-Object { -not $_.Passed })
+if ($shapeFailed.Count -gt 0) {
+    Log "FAIL: OMNIX registration shape verification failed for: $(($shapeFailed | ForEach-Object { $_.Host }) -join ', ')"
+    exit 24
+}
 
 $results = @()
 $results += [pscustomobject]@{ Host='Excel'; Passed=(Verify-Host 'Excel' 'Excel.Application') }

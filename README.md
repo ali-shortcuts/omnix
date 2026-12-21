@@ -4,7 +4,7 @@ Native AI workspace for Microsoft Office.
 
 OMNIX is a Windows Office AI bridge: a native **C# / WPF / VSTO** add-in that connects **Excel, Word and PowerPoint** to local AI runtimes, cloud providers and custom OpenAI/Anthropic/Gemini-compatible endpoints from one docked workspace inside Office.
 
-> **Release status: v0.1.** Built and hardened in Windows CI (3,771 tests passing), but real desktop Excel/Word/PowerPoint validation is still pending — green hosted CI is not a substitute for a real Office machine. Version numbers are always exactly two numbers (v0.1, then v0.2 …); upgrades collect under v0.1 until proven on real Office.
+> **Release status: v0.1.** Built and hardened in Windows CI (8,661 tests passing), but real desktop Excel/Word/PowerPoint validation is still pending — green hosted CI is not a substitute for a real Office machine. Version numbers are always exactly two numbers (v0.1, then v0.2 …); upgrades collect under v0.1 until proven on real Office.
 
 ## Download and install
 
@@ -23,7 +23,7 @@ Download from the [v0.1 release](https://github.com/ali-shortcuts/omnix/releases
 
 **Database engine:** asking for a database (school, clinic, attendance/payroll, shop, or a custom system) now goes through a deterministic compiler: the model fills a compact spec or picks an Afghan template, and code generates sheets, formulas, drop-downs, Jalali dates, AFN formats and a summary in visible, verified stages. See [docs/DATABASE-ENGINE.md](docs/DATABASE-ENGINE.md) and the [real-machine checklist](docs/DATABASE-REAL-MACHINE-TEST.md). Pure-logic tests run in CI on Linux; real Excel behaviour still requires the machine gates above.
 
-**Status:** CI builds and automated checks pass (3,771 tests). Actual Office UI behaviour on a real machine remains to be proven; report what you see with the bug-monitor file above.
+**Status:** CI builds and automated checks pass (8,661 tests). Actual Office UI behaviour on a real machine remains to be proven; report what you see with the bug-monitor file above.
 
 ## Repository guide
 
@@ -35,6 +35,8 @@ Download from the [v0.1 release](https://github.com/ali-shortcuts/omnix/releases
 | `tools/` | Diagnostics and real-machine acceptance |
 | `docs/` | Architecture and operating guides |
 | `.github/workflows/` | Automated builds and releases |
+
+Full documentation index: [docs/README.md](docs/README.md).
 
 Develop on **`main`**. See [unified development](docs/UNIFIED-DEVELOPMENT.md), [isolated Office testing](docs/ISOLATED-OFFICE-LAB.md), and [production acceptance](docs/PRODUCTION-EVIDENCE-RUNBOOK.md).
 
@@ -90,8 +92,9 @@ OMNIX is the bridge, not the destination. The user works in Office; OMNIX obtain
 - **Whitelisted Office tools only** — no unrestricted PowerShell, CMD, registry, process-control or arbitrary filesystem tool is exposed to the model.
 - **Fail-closed writes** — a write tool requires a before/after preview and explicit user approval. If the confirmation callback is unavailable or the user denies the preview, no write is applied.
 - **Categorized errors** — network/auth/model/privacy/provider/local-runtime failures are kept distinct instead of turning every failure into “check your Internet.”
-- **Bilingual UI** — full Persian RTL / English LTR, switchable without restarting Office (234 localization keys, fa/en parity checked in CI).
+- **Bilingual UI** — full Persian RTL / English LTR, switchable without restarting Office (348 localization keys, fa/en parity checked in CI).
 - **Bug monitor** — failures recorded automatically to `%LOCALAPPDATA%\OMNIX\logs\omnix-bugs.json` (redacted, capped, nothing uploaded) so one file can be sent for support.
+- **Learning & memory (opt-in sharing)** — database builds save anonymized structure-only recipes on this PC (`%AppData%\OMNIX\memory\recipes.json`, no names/labels/values) that advise later builds; About → Learning & memory can pause, export, import or delete them, fetch the read-only knowledge pack, or open a prefilled GitHub recipe form the user reviews and submits themselves. Nothing is uploaded silently. See [docs/LEARNING.md](docs/LEARNING.md).
 
 ## Provider matrix
 
@@ -99,8 +102,8 @@ Free providers / free tiers first, not paid-only. Full dated matrix with limits 
 
 | Provider | Kind | API key | Notes |
 | --- | --- | --- | --- |
-| Kilo Gateway | Cloud | **No key needed** | Keyless free models |
-| Z.ai (GLM) | Cloud | Yes | Free Flash models; default provider |
+| Kilo Gateway | Cloud | **No key needed** | Keyless free models; **default provider** (works on first run without a key) |
+| Z.ai (GLM) | Cloud | Yes | Free Flash models |
 | Groq | Cloud | Yes | Free plan, account-dependent limits |
 | OpenRouter | Cloud | Yes | Live discovery; `:free` routes preferred |
 | Cloudflare Workers AI | Cloud | Token + account ID | Daily free allowance |
@@ -290,6 +293,15 @@ MIT — see [LICENSE](./LICENSE).
 
 **Powered by Mr Ali**
 
-Creator/support: [Telegram @Ali_silent0](https://t.me/Ali_silent0) · [Telegram channel](https://t.me/Ali_shortcuts) · [Email](mailto:Ali.hekmati2026@gmail.com)
+Creator/support:
+
+- Email: [Ali.hekmati2026@gmail.com](mailto:Ali.hekmati2026@gmail.com)
+- Telegram: [@Ali_silent0](https://t.me/Ali_silent0)
+- Telegram Channel: [@Ali_shortcuts](https://t.me/Ali_shortcuts)
+- Facebook: [AliShortcuts](https://www.facebook.com/AliShortcuts)
+- TikTok: [@ali_shortcuts](https://www.tiktok.com/@ali_shortcuts)
+- Instagram: [@ali_shortcuts](https://www.instagram.com/ali_shortcuts)
+- YouTube: [@Ali_Shortcuts](https://www.youtube.com/@Ali_Shortcuts)
+- GitHub: [ali-shortcuts](https://github.com/ali-shortcuts)
 
 OMNIX is developed as an independent Office/AI integration project. Public contact links should be maintained in the product's About view and repository documentation as current, user-approved project metadata.

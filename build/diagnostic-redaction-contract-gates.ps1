@@ -13,22 +13,22 @@ function Read-Repo([string]$relative) {
         $failures.Add("Missing: $relative")
         return ''
     }
-    return Get-Content -LiteralPath $path -Raw
+    return Get-Content -LiteralPath $path -Raw -Encoding UTF8
 }
 function Require([string]$relative,[string]$needle,[string]$reason) {
     $text = Read-Repo $relative
-    if (-not $text.Contains($needle)) { $failures.Add("${relative}: missing '$needle' — $reason") }
+    if (-not $text.Contains($needle)) { $failures.Add("${relative}: missing '$needle' -- $reason") }
 }
 function Forbid([string]$relative,[string]$needle,[string]$reason) {
     $text = Read-Repo $relative
-    if ($text.Contains($needle)) { $failures.Add("${relative}: forbidden '$needle' — $reason") }
+    if ($text.Contains($needle)) { $failures.Add("${relative}: forbidden '$needle' -- $reason") }
 }
 function Parse-Ps([string]$relative) {
     $path = Join-Path $root $relative
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { $failures.Add("Missing: $relative"); return }
     $tokens=$null; $errors=$null
     [void][System.Management.Automation.Language.Parser]::ParseFile($path,[ref]$tokens,[ref]$errors)
-    foreach($e in @($errors)){ $failures.Add("${relative}: parser error — $($e.Message)") }
+    foreach($e in @($errors)){ $failures.Add("${relative}: parser error -- $($e.Message)") }
 }
 
 $contracts = 'src/OMNIX.Core/AiGateway/ProviderContracts.cs'

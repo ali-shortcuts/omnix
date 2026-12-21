@@ -16,6 +16,12 @@ packages/
 installer/payload/
 installer/Output/
 build/cert/
+build/compiled-payload/
+build/artifact/
+build/nuget.exe
+build/vsto-xml-ribbon-overlay/
+build_output_*.txt
+build/defender-report.txt
 !build/cert/.gitkeep
 dist/
 
@@ -30,3 +36,22 @@ Thumbs.db
 *.pfx
 *.pfx.bak
 settings.dat
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# ---------- Local OMNIX user data (never commit) ----------
+# Bug-monitor exports, exported learning recipes and local memory files
+# belong to the user who produced them, not to this repository.
+omnix-bugs.json
+omnix-recipes*.json
+recipes.json
+recipes.json.corrupt.bak
+learning-paused.txt
+
+# ---------- Test outputs ----------
+TestResults/
+*.trx
+coverage/

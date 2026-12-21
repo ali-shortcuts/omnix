@@ -131,14 +131,14 @@ nothing instead of 0/#DIV/0!.
 
 | Pattern | Spec formula | Generated Excel (row 5) | Status in code |
 |---|---|---|---|
-| Line total مجموع سطر | `{qty}*{unit_price}` | `=IF(COUNT($D5,$E5)<2,"",$D5*$E5)` | existing `GuardedArithmetic`; golden in CorpusTests |
+| Line total مجموع سطر | `{qty}*{unit_price}` | `=IF(COUNT($D5,$E5)<2,"",IFERROR($D5*$E5,""))` | existing `GuardedArithmetic`; golden in CorpusTests |
 | Balance باقی‌مانده | `{total}-{paid}` | `=IF(COUNT($F5,$G5)<2,"",$F5-$G5)` | existing; negative kept (overpayment = credit) |
 | Stock موجودی | `{opening}+{stock_in}-{stock_out}` | `=IF(COUNT($C5,$D5,$E5)<3,"",$C5+$D5-$E5)` | `FormulaCatalogue.StockOnHand`; fuel tanks derive book stock, other templates still type stock by hand (gap) |
 | Fuel litres sold | `{meter_current}-{meter_start}` | `=IF(COUNT($G5,$F5)<2,"",$G5-$F5)` | existing in fuel template; named in catalogue |
 | Tank book stock / variance | `{opening}+{received}-{sold}`, `{dip}-{book_stock}` | guarded arithmetic | catalogue + fuel template columns (موجودی دفتری، کسری/اضافه) |
 | Gold net weight وزن خالص | `{gross_weight}-{stone_weight}` | guarded arithmetic | existing in gold template |
 | اجرت مجموع | `{net_weight}*{making_per_gram}` | guarded arithmetic | catalogue + gold template derives `making_total` from `making_per_gram` |
-| Gold total مجموع طلا | `{net_weight}*{rate_per_gram}+{making_total}` | `=IF(COUNT($F5,$H5,$I5)<3,"",$F5*$H5+$I5)` | existing shape; عیار is a choice, purity ×0 — validator rejects `{purity…}` in formulas |
+| Gold total مجموع طلا | `{net_weight}*{rate_per_gram}+{making_total}` | `=IF(COUNT($F5,$H5,$I5)<3,"",IFERROR($F5*$H5+$I5,""))` | existing shape; عیار is a choice, purity ×0 — validator rejects `{purity…}` in formulas |
 | Payroll net معاش خالص | `{base}+{overtime}-{deduction}` | guarded arithmetic | existing in payroll template |
 | Attendance % فیصدی حاضری | `{present_days}/{total_days}` | `=IF(COUNT($P5,$T5)<2,"",IF($T5=0,"",$P5/$T5))` | `AttendancePercent` named shape; spec division compiles with COUNT+IFERROR guards (blank on zero denominator) |
 | SUMIF / COUNTIF summaries | summary metric `aggregate:sumif/countif` | `=SUMIF('فروش'!$G$5:$G$204,"قرضی",'فروش'!$F$5:$F$204)` | `FormulaCatalog`; shipped templates use them (حاضر/غایب counts, فروش پترول sumif, موجود counts) |
@@ -163,10 +163,12 @@ pattern's invariants + that no pattern contains a purity factor.
 3. **COUNTIF/SUMIF in templates — FIXED.** School/attendance حاضر/غایب
    counts + guarded averages, fuel فروش پترول SUMIF, gold/pharmacy/mobile/
    restaurant status COUNTIFs are shipped summary metrics.
-4. **Typed stock — PARTIAL.** Fuel tanks now derive موجودی دفتری
-   (`{opening_stock}+{received}-{sold}`) with کسری/اضافه variance; grocery
-   goods, pharmacy medicines, mobile phones and shop products still store
-   موجودی as a typed number, which can drift from sales/purchases.
+4. **Typed stock — FIXED (except fuel period figures).** Grocery goods,
+   pharmacy medicines, mobile phones, shop products and clinic medicine
+   derive موجودی from opening + purchases − sales (لغو/برگشتی excluded).
+   Fuel tanks derive موجودی دفتری (`{opening_stock}+{received}-{sold}`)
+   with کسری/اضافه variance; received/sold are typed period figures the
+   dip measurement reconciles, not yet aggregated from خرید/فروش sheets.
 5. **Typed اجرت — FIXED.** Gold sales derive
    `making_total = {net_weight}*{making_per_gram}`.
 6. **Fuel variance columns — FIXED.** Opening/received/sold/dip/book/
@@ -190,17 +192,19 @@ in real execution. A regression test now asserts every template fits.
 ## Synthetic corpus (what was actually run)
 
 `CorpusTests.Run` (deterministic LCG, seed 20261219; same corpus on every
-machine): **1,316 cases, 31,856 generated formulas checked, 13,812 values
-independently reconciled, 0 failures, ≈4.7 s**; full suite
-**1,530 passed, 0 failed** at the 2026-12-19 traceability audit
+machine). The measured totals below are the 2026-12-19 snapshot, before
+the government template family landed: **1,316 cases, 31,856 generated
+formulas checked, 13,812 values independently reconciled, 0 failures,
+≈4.7 s**; full suite **1,530 passed, 0 failed** at that audit
 (`~/.dotnet-sdk8/dotnet build tests/OMNIX.DatabaseTests -c Release`, then
 `~/.dotnet-sdk/dotnet tests/OMNIX.DatabaseTests/bin/Release/net8.0/OMNIX.DatabaseTests.dll`;
 counts include parallel areas' tests and will move as they land).
 
-- **240 template cases**: all 10 templates (school, clinic,
-  attendance_payroll, shop, fuel_station, gold_shop, grocery, pharmacy,
-  mobile_shop, restaurant) × organization (none/احمد/English) × capacity
-  (20/50/200/500) × sampleData on/off.
+- **Template cases**: at the snapshot, 240 cases = the then-10 templates
+  × organization (none/احمد/English) × capacity (20/50/200/500) ×
+  sampleData on/off. The same matrix now runs over all 13 templates
+  (adding gov_payroll, correspondence, warehouse) = 312 template cases;
+  the snapshot formula/value totals above were not re-measured for it.
 - **900 custom cases**: 10 generated domain builders (fuel, gold, grocery
   with lookup/autoFrom + COUNTIF/SUMIF/AVERAGE summary, pharmacy stock
   in-out, school fees, payroll, attendance %, fuel meter+variance chain,

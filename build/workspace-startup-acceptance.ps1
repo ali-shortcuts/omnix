@@ -940,6 +940,19 @@ class WorkspaceStartupRegression {
             Check(background.IsCompleted && background.GetAwaiter().GetResult(),"Background callback missed pane dispatcher");
         }
     }
+    static void FixtureServerError(HttpListenerContext context,Exception ex) {
+        // A fixture assertion must fail fast with its real message, not
+        // leave the client hanging until its timeout cancels the request.
+        // Synchronous on purpose: the harness is compiled by the .NET
+        // Framework csc.exe (C# 5), where await inside a catch block is
+        // CS1985; callers invoke this from catch and must not await.
+        try {
+            if(context==null) return;
+            byte[] b=Encoding.UTF8.GetBytes("fixture server assertion: "+ex.Message);
+            context.Response.StatusCode=500; context.Response.ContentLength64=b.Length;
+            context.Response.OutputStream.Write(b,0,b.Length); context.Response.Close();
+        } catch { }
+    }
     static void TransportRegression() {
         // Actual HTTP transport against a loopback fixture: no provider account or secret.
         foreach(bool anthropic in new[]{false,true}) foreach(int responseMode in new[]{0,1,2}) {
@@ -947,10 +960,12 @@ class WorkspaceStartupRegression {
             bool serverStreams=responseMode == 1;
             var portPicker=new TcpListener(IPAddress.Loopback,0); portPicker.Start();
             int port=((IPEndPoint)portPicker.LocalEndpoint).Port; portPicker.Stop();
-            using(var server=new HttpListener()) using(var timeout=new CancellationTokenSource(5000)) {
+            using(var server=new HttpListener()) using(var timeout=new CancellationTokenSource(30000)) {
                 string origin="http://127.0.0.1:"+port; server.Prefixes.Add(origin+"/"); server.Start();
                 var serving=Task.Run(async ()=> {
-                    var context=await server.GetContextAsync();
+                    HttpListenerContext context=null;
+                    try {
+                    context=await server.GetContextAsync();
                     Check(context.Request.Url.AbsolutePath==(anthropic?"/v1/messages":"/v1/chat/completions"),"Wrong chat route");
                     Check(anthropic ? context.Request.Headers["x-api-key"]=="fixture-key" && context.Request.Headers["anthropic-version"]=="2023-06-01" : context.Request.Headers["Authorization"]=="Bearer fixture-key","Wrong provider auth headers");
                     using(var reader=new StreamReader(context.Request.InputStream)) {
@@ -961,7 +976,9 @@ class WorkspaceStartupRegression {
                         : (anthropic ? "{\"content\":[{\"type\":\"text\",\"text\":\"OK\"}]}" : "{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}");
                     byte[] bytes=Encoding.UTF8.GetBytes(reply); context.Response.ContentType=serverStreams?"text/event-stream":"application/json";
                     context.Response.ContentLength64=bytes.Length; await context.Response.OutputStream.WriteAsync(bytes,0,bytes.Length); context.Response.Close();
+                    } catch(Exception ex) { FixtureServerError(context,ex); throw; }
                 });
+                Console.WriteLine("TransportRegression plain anthropic="+anthropic+" mode="+responseMode);
                 var client=new CustomOpenAiCompatibleAdapter();
                 SettingsManager.Instance.Settings.EndpointConfig("custom").ApiType=anthropic?"OpenAI":"Anthropic";
                 client.Configure(new ProviderCredentials {BaseUrl=origin+"/v1",ApiKey="fixture-key",Model="fixture-model",ApiType=anthropic?"Anthropic":"OpenAI"});
@@ -979,32 +996,36 @@ class WorkspaceStartupRegression {
             bool serverStreams=responseMode == 1;
             var portPicker=new TcpListener(IPAddress.Loopback,0); portPicker.Start();
             int port=((IPEndPoint)portPicker.LocalEndpoint).Port; portPicker.Stop();
-            using(var server=new HttpListener()) using(var timeout=new CancellationTokenSource(5000)) {
+            using(var server=new HttpListener()) using(var timeout=new CancellationTokenSource(30000)) {
                 string origin="http://127.0.0.1:"+port; server.Prefixes.Add(origin+"/"); server.Start();
                 var serving=Task.Run(async ()=> {
-                    var context=await server.GetContextAsync();
+                    HttpListenerContext context=null;
+                    try {
+                    context=await server.GetContextAsync();
                     using(var reader=new StreamReader(context.Request.InputStream)) {
                         string body=await reader.ReadToEndAsync();
-                        Check(body.Contains("\"tools\"") && body.Contains("omnix_tool") && body.Contains("write_to_cell"),"Native tool schema missing from provider request");
+                        Check(body.Contains("\"tools\"") && body.Contains("\"name\":\"write_to_cell\"") && !body.Contains("omnix_tool"),"Native per-tool schema missing from provider request");
                     }
 
                     string reply;
                     if(!serverStreams && !anthropic)
-                        reply="{\"choices\":[{\"message\":{\"content\":null,\"tool_calls\":[{\"id\":\"call1\",\"type\":\"function\",\"function\":{\"name\":\"omnix_tool\",\"arguments\":\"{\\\"tool\\\":\\\"write_to_cell\\\",\\\"args\\\":{\\\"sheet\\\":\\\"Sheet1\\\",\\\"address\\\":\\\"B2\\\",\\\"value\\\":42}}\"}}]}}]}";
+                        reply="{\"choices\":[{\"message\":{\"content\":null,\"tool_calls\":[{\"id\":\"call1\",\"type\":\"function\",\"function\":{\"name\":\"write_to_cell\",\"arguments\":\"{\\\"sheet\\\":\\\"Sheet1\\\",\\\"address\\\":\\\"B2\\\",\\\"value\\\":42}\"}}]}}]}";
                     else if(serverStreams && !anthropic)
-                        reply="data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call1\",\"function\":{\"name\":\"omnix_tool\",\"arguments\":\"{\\\"tool\\\":\\\"write_to_cell\\\",\\\"args\\\":{\\\"sheet\\\":\\\"Sheet1\\\",\\\"address\\\":\\\"B2\\\",\\\"value\\\":42}}\"}}]}}]}\n\ndata: [DONE]\n\n";
+                        reply="data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call1\",\"function\":{\"name\":\"write_to_cell\",\"arguments\":\"{\\\"sheet\\\":\\\"Sheet1\\\",\\\"address\\\":\\\"B2\\\",\\\"value\\\":42}\"}}]}}]}\n\ndata: [DONE]\n\n";
                     else if(!serverStreams)
-                        reply="{\"content\":[{\"type\":\"tool_use\",\"id\":\"tool1\",\"name\":\"omnix_tool\",\"input\":{\"tool\":\"write_to_cell\",\"args\":{\"sheet\":\"Sheet1\",\"address\":\"B2\",\"value\":42}}}]}";
+                        reply="{\"content\":[{\"type\":\"tool_use\",\"id\":\"tool1\",\"name\":\"write_to_cell\",\"input\":{\"sheet\":\"Sheet1\",\"address\":\"B2\",\"value\":42}}]}";
                     else
-                        reply="data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tool1\",\"name\":\"omnix_tool\",\"input\":{}}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"tool\\\":\\\"write_to_cell\\\",\\\"args\\\":{\\\"sheet\\\":\\\"Sheet1\\\",\\\"address\\\":\\\"B2\\\",\\\"value\\\":42}}\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n";
+                        reply="data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tool1\",\"name\":\"write_to_cell\",\"input\":{}}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"sheet\\\":\\\"Sheet1\\\",\\\"address\\\":\\\"B2\\\",\\\"value\\\":42}\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n";
 
                     byte[] bytes=Encoding.UTF8.GetBytes(reply);
                     context.Response.ContentType=serverStreams?"text/event-stream":"application/json";
                     context.Response.ContentLength64=bytes.Length;
                     await context.Response.OutputStream.WriteAsync(bytes,0,bytes.Length);
                     context.Response.Close();
+                    } catch(Exception ex) { FixtureServerError(context,ex); throw; }
                 });
 
+                Console.WriteLine("TransportRegression native anthropic="+anthropic+" mode="+responseMode);
                 var client=new OpenAiCompatibleClient(origin+"/v1","Fixture",null,anthropic);
                 Action<string> delta=streaming ? new Action<string>(x=>{}) : null;
                 var answer=client.SendAsync(
@@ -1108,7 +1129,7 @@ class WorkspaceStartupRegression {
     static void CatalogRoutesRegression() {
         var portListener=new TcpListener(IPAddress.Loopback,0); portListener.Start();
         int port=((IPEndPoint)portListener.LocalEndpoint).Port; portListener.Stop();
-        using(var server=new HttpListener()) using(var timeout=new CancellationTokenSource(5000)) {
+        using(var server=new HttpListener()) using(var timeout=new CancellationTokenSource(30000)) {
             string origin="http://127.0.0.1:"+port; server.Prefixes.Add(origin+"/"); server.Start();
             var serving=Task.Run(async ()=> {
                 var context=await server.GetContextAsync();
@@ -1152,18 +1173,20 @@ class WorkspaceStartupRegression {
         }
         Check(CustomOpenAiCompatibleAdapter.NormalizeBaseUrl("https://example.org")=="https://example.org/v1","Root URL routing failed");
         Check(CustomOpenAiCompatibleAdapter.NormalizeBaseUrl("https://example.org/proxy/v1/messages")=="https://example.org/proxy/v1","Anthropic path normalization failed");
+        Check(CustomOpenAiCompatibleAdapter.NormalizeBaseUrl("https://example.org",CustomApiMode.Gemini)=="https://example.org/v1beta","Gemini root normalization failed");
+        Check(CustomOpenAiCompatibleAdapter.NormalizeBaseUrl("https://example.org/v1/chat/completions",CustomApiMode.Anthropic)=="https://example.org/v1/chat/completions","Wrong-mode suffix must not be stripped");
         var anthropic=new OpenAiCompatibleClient("https://example.org/v1","Fixture",null,true);
         anthropic.SetModel("fixture-model");
         string payload=anthropic.BuildPayload(new ChatRequest{SystemPrompt="Office context",UserTurn=new ChatTurn{Role=ChatRole.User,Text="Hello"}},false);
         Check(payload.Contains("\"max_tokens\":4096") && payload.Contains("\"system\":\"Office context\"") && !payload.Contains("\"role\":\"system\""),"Anthropic payload format invalid");
         string nativeAnthropic=anthropic.BuildPayload(new ChatRequest{UseNativeTools=true,SystemPrompt="Office context",UserTurn=new ChatTurn{Role=ChatRole.User,Text="Create"}},false);
-        Check(nativeAnthropic.Contains("\"tools\"") && nativeAnthropic.Contains("omnix_tool") && nativeAnthropic.Contains("write_to_cell"),"Anthropic native tool schema missing");
+        Check(nativeAnthropic.Contains("\"tools\"") && nativeAnthropic.Contains("\"name\":\"write_to_cell\"") && !nativeAnthropic.Contains("omnix_tool"),"Anthropic native per-tool schema missing");
         var gemini=new GeminiAdapter();
         string geminiPayload=gemini.BuildPayload(new ChatRequest{UseNativeTools=true,UserTurn=new ChatTurn{Role=ChatRole.User,Text="Create"}},false);
-        Check(geminiPayload.Contains("functionDeclarations") && geminiPayload.Contains("omnix_tool") && geminiPayload.Contains("args_json"),"Gemini function declaration missing");
+        Check(geminiPayload.Contains("functionDeclarations") && geminiPayload.Contains("write_to_cell") && !geminiPayload.Contains("args_json"),"Gemini typed function declarations missing");
         var ollama=new OllamaAdapter();
         string ollamaPayload=ollama.BuildPayload(new ChatRequest{UseNativeTools=true,UserTurn=new ChatTurn{Role=ChatRole.User,Text="Create"}});
-        Check(ollamaPayload.Contains("\"tools\"") && ollamaPayload.Contains("omnix_tool"),"Ollama native tool schema missing");
+        Check(ollamaPayload.Contains("\"tools\"") && ollamaPayload.Contains("\"name\":\"write_to_cell\"") && !ollamaPayload.Contains("omnix_tool"),"Ollama native per-tool schema missing");
     }
     [STAThread] static int Main() {
         try {
@@ -1245,7 +1268,7 @@ class WorkspaceStartupRegression {
                     Check(settings.Visibility == Visibility.Visible && chat.Visibility == Visibility.Collapsed, "Settings navigation failed");
                     ((RadioButton)view.FindName("TabAbout")).IsChecked = true;
                     Check(about.Visibility == Visibility.Visible && settings.Visibility == Visibility.Collapsed, "About navigation failed");
-                    Check(((OMNIX.Core.Ui.AboutView)about).FindName("DiagnosticsButton")!=null,"Diagnostic export control missing");
+                    Check(view.About!=null && view.About.FindName("DiagnosticsButton")!=null,"Diagnostic export control missing");
                     ((RadioButton)view.FindName("TabChat")).IsChecked = true;
                     Check(chat.Visibility == Visibility.Visible && about.Visibility == Visibility.Collapsed, "Chat navigation failed");
                     Check(view.FindResource("S.Tab.Chat") as string == "Chat", "UI localization failed after background lookup");

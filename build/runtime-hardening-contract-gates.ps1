@@ -13,15 +13,15 @@ function Read-Repo([string]$relative) {
         $failures.Add("Missing: $relative")
         return ''
     }
-    return Get-Content -LiteralPath $path -Raw
+    return Get-Content -LiteralPath $path -Raw -Encoding UTF8
 }
 function Require([string]$relative,[string]$needle,[string]$reason) {
     $text = Read-Repo $relative
-    if (-not $text.Contains($needle)) { $failures.Add("${relative}: missing '$needle' — $reason") }
+    if (-not $text.Contains($needle)) { $failures.Add("${relative}: missing '$needle' -- $reason") }
 }
 function Forbid([string]$relative,[string]$needle,[string]$reason) {
     $text = Read-Repo $relative
-    if ($text.Contains($needle)) { $failures.Add("${relative}: forbidden '$needle' — $reason") }
+    if ($text.Contains($needle)) { $failures.Add("${relative}: forbidden '$needle' -- $reason") }
 }
 
 # Excel writes: one-cell text/formula tools, bounded contiguous highlights, payload limits.
@@ -95,13 +95,13 @@ Require $resilience 'IsRetryable(OmnixException ex)' 'retry behavior must be cen
 Require $resilience 'category=provider_unavailable' 'provider outages may be retried.'
 Require $resilience 'provider_response_body=REDACTED' 'unexpected transport errors must not surface provider payload text.'
 Require $gateway 'ProviderHealthTracker _health' 'AI Gateway must own adaptive health state.'
-Require $gateway '_health.IsCircuitOpen(provider.Info.Id)' 'open circuits must fail fast before a provider send.'
+Require $gateway '_health.IsCircuitOpen(provider.Info.Id, providerCredentials.Model)' 'open circuits must fail fast before a provider send.'
 Require $gateway 'Stopwatch.StartNew()' 'real request latency must feed adaptive health.'
 Require $gateway '_health.RecordSuccess(provider.Info.Id' 'successful calls must recover provider health.'
 Require $gateway 'SuggestAlternative' 'failover remains an explicit suggestion path.'
 Require $gateway 'never silently moves Office data' 'cloud failover must remain user-controlled.'
-Require $router 'ThenBy(x => _health != null ? _health.GetRoutingPenalty(x.Info.Id) : 0)' 'local routing must consider live health within compatible candidates.'
-Require $router '_health.IsCircuitOpen(provider.Info.Id)' 'local routing must exclude open circuits.'
+Require $router 'ThenBy(x => _health != null ? _health.GetRoutingPenalty(x.Info.Id, LocalModel(x.Info.Id)) : 0)' 'local routing must consider live health within compatible candidates.'
+Require $router '_health.IsCircuitOpen(provider.Info.Id, LocalModel(provider.Info.Id))' 'local routing must exclude open circuits.'
 Require 'src/OMNIX.Core/OMNIX.Core.csproj' 'AiGateway\ProviderHealth.cs' 'adaptive health source must be part of the compiled Core assembly.'
 Require 'tools/provider-resilience-acceptance.ps1' 'PROVIDER-ADAPTIVE-RESILIENCE-RUNTIME-001' 'adaptive resilience must have compiled runtime acceptance.'
 Require '.github/workflows/request-budget.yml' 'Execute adaptive provider resilience acceptance' 'adaptive resilience acceptance must run in CI.'

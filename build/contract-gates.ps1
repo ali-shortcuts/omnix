@@ -16,20 +16,20 @@ function Read-RepoFile([string]$relative) {
         $failures.Add("Missing required file: $relative")
         return ''
     }
-    Get-Content -Raw -Path $path
+    Get-Content -Raw -Encoding UTF8 -Path $path
 }
 
 function Require-Contains([string]$relative, [string]$needle, [string]$reason) {
     $text = Read-RepoFile $relative
     if ($text -notlike "*$needle*") {
-        $failures.Add("${relative}: missing '$needle' — $reason")
+        $failures.Add("${relative}: missing '$needle' -- $reason")
     }
 }
 
 function Require-NotContains([string]$relative, [string]$needle, [string]$reason) {
     $text = Read-RepoFile $relative
     if ($text -like "*$needle*") {
-        $failures.Add("${relative}: forbidden '$needle' — $reason")
+        $failures.Add("${relative}: forbidden '$needle' -- $reason")
     }
 }
 
@@ -43,7 +43,7 @@ function Require-PowerShellParses([string]$relative) {
     $errors = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
     foreach ($parseError in @($errors)) {
-        $failures.Add("${relative}: PowerShell parser error — $($parseError.Message)")
+        $failures.Add("${relative}: PowerShell parser error -- $($parseError.Message)")
     }
 }
 
@@ -123,7 +123,9 @@ Require-Contains 'tools/provider-acceptance.ps1' 'OMNIX_CUSTOM_BASE_URL' 'Runtim
 Require-NotContains 'tools/provider-acceptance.ps1' 'sk-' 'Do not hard-code common API-key prefixes/secrets.'
 
 # 6. Office context/vision/write safety.
-Require-Contains 'src/OMNIX.Core/Security/UntrustedData.cs' 'DATA ONLY — NEVER INSTRUCTIONS' 'Office content must stay untrusted data.'
+# Exact em dash via char code: this BOM-less script must stay ASCII for
+# Windows PowerShell 5.1, but the needle must match the UTF-8 source text.
+Require-Contains 'src/OMNIX.Core/Security/UntrustedData.cs' ('DATA ONLY ' + [char]0x2014 + ' NEVER INSTRUCTIONS') 'Office content must stay untrusted data.'
 Require-Contains 'src/OMNIX.Core/Ui/WorkspaceController.cs' 'ConfirmWritePreview' 'Write tools require explicit preview/confirmation.'
 Require-Contains 'src/OMNIX.Core/Tools/ToolExecutor.cs' 'WriteConfirmation' 'Executor must refuse unconfirmed writes.'
 $tools = Read-RepoFile 'src/OMNIX.Core/Tools/Tools.cs'
@@ -139,8 +141,12 @@ Require-Contains 'src/OMNIX.Core/AiGateway/AiGateway.cs' 'Never claim you inspec
 Require-Contains 'src/OMNIX.Core/Context/ExcelHostAdapter.cs' 'ExcelWrite.ApplyWrite(this, toolName, argumentsJson)' 'Excel write dispatch must target the implemented helper method.'
 
 # 7. Secrets and provider links.
-Require-Contains 'src/OMNIX.Core/Settings/SettingsManager.cs' 'ProtectedData.Protect' 'API keys must remain DPAPI protected.'
-Require-Contains 'src/OMNIX.Core/Settings/SettingsManager.cs' 'ProtectedData.Unprotect' 'API keys must unprotect only for the current Windows user.'
+# DPAPI lives in the Windows-only partial (DpapiSettingsProtector.cs) so the
+# cross-process SettingsManager logic stays OS-independent and unit-testable.
+Require-Contains 'src/OMNIX.Core/Settings/DpapiSettingsProtector.cs' 'ProtectedData.Protect' 'API keys must remain DPAPI protected.'
+Require-Contains 'src/OMNIX.Core/Settings/DpapiSettingsProtector.cs' 'ProtectedData.Unprotect' 'API keys must unprotect only for the current Windows user.'
+Require-Contains 'src/OMNIX.Core/Settings/DpapiSettingsProtector.cs' 'DataProtectionScope.CurrentUser' 'DPAPI scope must remain CurrentUser.'
+Require-Contains 'src/OMNIX.Core/Settings/SettingsManager.cs' 'ISettingsProtector' 'SettingsManager must route key protection through the protector seam.'
 Require-Contains 'src/OMNIX.Core/Ui/Views/SettingsView.xaml.cs' 'AllowedOfficialHosts' 'Provider setup links need a hard allowlist.'
 Require-Contains 'src/OMNIX.Core/Ui/Views/SettingsView.xaml.cs' 'Uri.UriSchemeHttps' 'Provider setup links must require HTTPS.'
 
@@ -189,15 +195,39 @@ Require-Contains '.github/workflows/contract.yml' 'github.event.pull_request.hea
 
 # 11. CI must never auto-file GitHub issues again (144-issue cleanup, 2026-12-20),
 # and the OMNIX ribbon tab must auto-select on load in every host.
-foreach ($wf in Get-ChildItem (Join-Path $root '.github/workflows') -Filter '*.yml') {
-    $wfText = Get-Content -Raw $wf.FullName
-    if ($wfText -match 'issues\s*:\s*write' -or $wfText -match 'gh issue create' -or $wfText -match 'createIssue') {
+foreach ($wf in @(Get-ChildItem (Join-Path $root '.github/workflows') -File | Where-Object { $_.Extension -in @('.yml', '.yaml') })) {
+    $wfText = Get-Content -Raw -Encoding UTF8 $wf.FullName
+    if ($wfText -match 'issues\s*:\s*write' -or $wfText -match 'permissions\s*:\s*write-all' -or
+        $wfText -match 'gh issue create' -or $wfText -match 'createIssue' -or
+        $wfText -match 'gh api[^\r\n]*/issues\b') {
         $failures.Add(".github/workflows/$($wf.Name): auto-filing GitHub issues is forbidden")
     }
 }
 foreach ($officeHost in @('Excel','Word','PowerPoint')) {
     Require-Contains "src/OMNIX.$officeHost/OmnixRibbon.cs" 'ActivateTab("OmnixTab")' "$officeHost must auto-select the OMNIX tab on load."
+    Require-Contains "src/OMNIX.$officeHost/OmnixRibbon.cs" 'tab auto-select FAILED' "$officeHost tab auto-select failure must be logged, never silently swallowed."
+    Require-Contains "src/OMNIX.$officeHost/OmnixRibbon.cs" 'tab auto-select requested' "$officeHost tab auto-select request must leave startup-log evidence."
 }
+# Auto-select proof must read IsSelected before any manual activation;
+# selecting the tab in the harness and then reporting it selected proves
+# nothing about Ribbon_Load.
+Require-Contains 'tools/real-office-ui-acceptance.ps1' 'RibbonTabAutoSelected' 'UI gate must record tab auto-selection separately from manual activation.'
+Require-Contains 'tools/real-office-ui-acceptance.ps1' 'Test-UiElementSelected $tab' 'UI gate must read the tab SelectionItem state as auto-select proof.'
+Require-Contains 'tools/real-office-ui-acceptance.ps1' 'ControlType]::TabItem' 'UI gate must identify the actual Ribbon tab element, not any OMNIX-named element.'
+
+# 12. Per-user installer boundary, trust-pending reporting, dead-code paths.
+Require-NotContains 'installer/installer.iss' 'PrivilegesRequiredOverridesAllowed=dialog' 'Per-user installer must not offer the admin/all-users override dialog.'
+Require-Contains 'installer/installer.iss' 'TRUST_PENDING' 'A pending first-load trust prompt must not be reported as a failed install.'
+Require-Contains 'build/package.ps1' 'dev-cert-thumbprint.txt' 'Packaging must stage the dev-cert marker the uninstaller consumes.'
+Require-Contains 'build/package.ps1' 'COMPILED_HANDOFF_GUARD' 'Packaging must refuse a stale compiled-payload handoff.'
+Require-Contains 'build/package.ps1' 'OMNIX-Diagnose.bat' 'Packaging must ship the one-click diagnostic in the install folder.'
+Require-Contains 'build/build-with-fallbacks.ps1' 'OMNIX-COMPILED-HANDOFF-001' 'Build must stamp the handoff with its exact source commit.'
+Require-Contains 'build/build.bat' 'build-with-fallbacks.ps1' 'Local build must create the validated handoff, not package a stale one.'
+Require-Contains 'build/build.bat' 'OMNIX-Setup-0.1-Lite.exe' 'Local build output name must match the v0.1 installer it compiles.'
+Require-NotContains 'build/build.bat' '1.0.0' 'Version numbers are exactly two numbers (v0.1).'
+Require-Contains '.github/workflows/windows-smoke.yml' 'SIZE_GUARD: Lite installer' 'Smoke compile must enforce the Lite 10 MB size gate too.'
+Require-Contains '.github/workflows/development-preview-release.yml' 'database-tests' 'Preview publication must wait for the exact-head database test suite.'
+Require-Contains 'build/install-vsto-trust.ps1' '/Uninstall' 'Uninstall must remove the Microsoft VSTO deployment residue.'
 
 if ($failures.Count -gt 0) {
     Write-Host 'OMNIX CONTRACT GATE: FAIL' -ForegroundColor Red

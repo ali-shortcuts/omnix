@@ -9,6 +9,17 @@
 # installation evidence and repairs ONLY OMNIX-owned HKCU registration. It never
 # clears Office Resiliency/DisabledItems, changes Trust Center, launches Office,
 # elevates, reads documents, or touches provider credentials.
+#
+# Detection deliberately mirrors (and is a superset of) the installer's
+# DetectHostOffice in installer/installer.iss: App Paths in HKLM (both
+# registry views) and HKCU with the OfficeNN path segment as version
+# evidence, standard Office16/Office15 folders, MSI Common and per-host
+# InstallRoot keys in every view, and Click-to-Run VersionToReport /
+# ClientVersionToReport to version a host executable in a custom folder.
+# A host counts only with positive Office 2013+ (major >= 15) evidence;
+# an older Office side-by-side never registers. If this detection were
+# narrower than the installer's, the logon task would silently skip hosts
+# Setup registered, and stale registration would never be repaired.
 
 [CmdletBinding()]
 param(
@@ -16,6 +27,7 @@ param(
     [string]$OutputPath = "$env:LOCALAPPDATA\OMNIX\logs\office-registration-maintenance.json",
     [switch]$AuditOnly,
     [switch]$Remove,
+    [switch]$RequireInstalledHost,
     [switch]$Quiet
 )
 
@@ -33,7 +45,8 @@ function Open-Hklm([Microsoft.Win32.RegistryView]$View) {
     [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $View)
 }
 
-function Get-HklmString([string]$SubKey, [string]$ValueName) {
+function Get-HklmStrings([string]$SubKey, [string]$ValueName) {
+    $values = @()
     foreach ($view in @([Microsoft.Win32.RegistryView]::Registry64,[Microsoft.Win32.RegistryView]::Registry32)) {
         $base = $null; $key = $null
         try {
@@ -41,7 +54,7 @@ function Get-HklmString([string]$SubKey, [string]$ValueName) {
             $key = $base.OpenSubKey($SubKey, $false)
             if ($null -ne $key) {
                 $value = [string]$key.GetValue($ValueName, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-                if (-not [string]::IsNullOrWhiteSpace($value)) { return $value.Trim('"') }
+                if (-not [string]::IsNullOrWhiteSpace($value)) { $values += $value.Trim('"') }
             }
         } catch { }
         finally {
@@ -49,6 +62,12 @@ function Get-HklmString([string]$SubKey, [string]$ValueName) {
             if ($null -ne $base) { $base.Dispose() }
         }
     }
+    $values
+}
+
+function Get-HklmString([string]$SubKey, [string]$ValueName) {
+    $values = @(Get-HklmStrings $SubKey $ValueName)
+    if ($values.Count -gt 0) { return $values[0] }
     $null
 }
 
@@ -64,6 +83,39 @@ function Get-HkcuString([string]$SubKey, [string]$ValueName) {
     finally { if ($null -ne $key) { $key.Dispose() } }
 }
 
+function Get-OfficeMajorFromVersion([string]$Version) {
+    if ([string]::IsNullOrWhiteSpace($Version)) { return 0 }
+    $head = ($Version.Trim() -split '\.')[0]
+    $major = 0
+    if ([int]::TryParse($head, [ref]$major) -and $major -gt 0) { return $major }
+    0
+}
+
+function Get-OfficeSegmentMajor([string]$Segment) {
+    if ($Segment -match '^(?i)Office([0-9]+)$') {
+        $major = [int]$Matches[1]
+        if ($major -gt 0 -and $major -le 30) { return $major }
+    }
+    0
+}
+
+function Get-OfficeMajorFromPath([string]$Path) {
+    # Mirrors OfficeMajorFromPath in installer/runtime-policy.iss: only the
+    # folder directly containing the executable (or a trailing OfficeNN
+    # folder) is evidence ('...\root\Office16\EXCEL.EXE' -> 16). An
+    # ancestor folder merely named Office16 (profile, backup tree) must
+    # not make a custom/older install look supported.
+    if ([string]::IsNullOrWhiteSpace($Path)) { return 0 }
+    $segments = @($Path.Trim().Trim('"') -split '[\\/]' | Where-Object { $_ -ne '' })
+    for ($i = $segments.Count - 1; $i -ge 0; $i--) {
+        $major = Get-OfficeSegmentMajor $segments[$i]
+        if ($major -gt 0) { return $major }
+        if ($i -eq 0) { break }
+        return (Get-OfficeSegmentMajor $segments[$i - 1])
+    }
+    0
+}
+
 function Get-KnownOfficeExePaths([string]$Version, [string]$Exe) {
     $folder = if ($Version -eq '16.0') { 'Office16' } else { 'Office15' }
     $paths = @()
@@ -75,38 +127,73 @@ function Get-KnownOfficeExePaths([string]$Version, [string]$Exe) {
     $paths
 }
 
-function Get-InstallRootExe([string]$Version, $OfficeHost) {
-    $sub = "SOFTWARE\Microsoft\Office\$Version\$($OfficeHost.Name)\InstallRoot"
-    $root = Get-HklmString $sub 'Path'
-    if ([string]::IsNullOrWhiteSpace($root)) {
-        $root = Get-HkcuString ("Software\Microsoft\Office\$Version\$($OfficeHost.Name)\InstallRoot") 'Path'
+function Get-InstallRootExeCandidates([string]$Version, $OfficeHost) {
+    # Both the installer's Common\InstallRoot and the per-host
+    # <Host>\InstallRoot, in HKLM (both views) and HKCU. Every candidate
+    # is tried: a stale first value must not mask a valid later one.
+    $candidates = @()
+    foreach ($leaf in @('Common', $OfficeHost.Name)) {
+        $roots = @()
+        $roots += @(Get-HklmStrings "SOFTWARE\Microsoft\Office\$Version\$leaf\InstallRoot" 'Path')
+        $hkcuRoot = Get-HkcuString "Software\Microsoft\Office\$Version\$leaf\InstallRoot" 'Path'
+        if (-not [string]::IsNullOrWhiteSpace($hkcuRoot)) { $roots += $hkcuRoot }
+        foreach ($root in $roots) {
+            if ([string]::IsNullOrWhiteSpace($root)) { continue }
+            $candidates += (Join-Path ([Environment]::ExpandEnvironmentVariables($root)) $OfficeHost.Exe)
+        }
     }
-    if ([string]::IsNullOrWhiteSpace($root)) { return $null }
-    Join-Path ([Environment]::ExpandEnvironmentVariables($root)) $OfficeHost.Exe
+    $candidates
 }
 
-function Test-OfficeHostInstalledForVersion([string]$Version, $OfficeHost) {
-    $installRootExe = Get-InstallRootExe $Version $OfficeHost
-    if (-not [string]::IsNullOrWhiteSpace($installRootExe) -and (Test-Path -LiteralPath $installRootExe -PathType Leaf)) { return $true }
+function Get-AppPathCandidates($OfficeHost) {
+    $candidates = @()
+    $candidates += @(Get-HklmStrings "SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$($OfficeHost.Exe)" '')
+    $hkcuPath = Get-HkcuString "Software\Microsoft\Windows\CurrentVersion\App Paths\$($OfficeHost.Exe)" ''
+    if (-not [string]::IsNullOrWhiteSpace($hkcuPath)) { $candidates += $hkcuPath }
+    @($candidates | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) } | Select-Object -Unique)
+}
 
-    foreach ($candidate in Get-KnownOfficeExePaths $Version $OfficeHost.Exe) {
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $true }
+function Get-ClickToRunMajor {
+    # The installer reads VersionToReport; older/other C2R registrations
+    # expose ClientVersionToReport. Accept either, both registry views.
+    foreach ($valueName in @('VersionToReport','ClientVersionToReport')) {
+        foreach ($value in @(Get-HklmStrings 'SOFTWARE\Microsoft\Office\ClickToRun\Configuration' $valueName)) {
+            $major = Get-OfficeMajorFromVersion $value
+            if ($major -gt 0) { return $major }
+        }
     }
-
-    $appPath = Get-HklmString ("SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$($OfficeHost.Exe)") ''
-    if (-not [string]::IsNullOrWhiteSpace($appPath) -and (Test-Path -LiteralPath $appPath -PathType Leaf)) {
-        $client = Get-HklmString 'SOFTWARE\Microsoft\Office\ClickToRun\Configuration' 'ClientVersionToReport'
-        if ($Version -eq '16.0' -and $client -match '^16\.') { return $true }
-        if ($Version -eq '15.0' -and $client -match '^15\.') { return $true }
-    }
-    $false
+    0
 }
 
 function Test-OfficeHostInstalled($OfficeHost) {
     foreach ($version in $SupportedVersions) {
-        if (Test-OfficeHostInstalledForVersion $version $OfficeHost) { return $true }
+        foreach ($candidate in Get-KnownOfficeExePaths $version $OfficeHost.Exe) {
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $true }
+        }
+        foreach ($candidate in Get-InstallRootExeCandidates $version $OfficeHost) {
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $true }
+        }
+    }
+
+    foreach ($appPath in Get-AppPathCandidates $OfficeHost) {
+        if (-not (Test-Path -LiteralPath $appPath -PathType Leaf)) { continue }
+        $major = Get-OfficeMajorFromPath $appPath
+        if ($major -ge 15) { return $true }
+        if ($major -eq 0) {
+            # Custom install folder: version it from Click-to-Run data,
+            # exactly like the installer; never guess from the folder name.
+            if ((Get-ClickToRunMajor) -ge 15) { return $true }
+        }
+        # $major 1..14: an older Office owns this App Path; it is not
+        # supported evidence and must not be overridden by C2R data.
     }
     $false
+}
+
+function Get-ManifestUriValue([string]$HostName) {
+    $path = Join-Path $InstallDir ("OMNIX.$HostName.vsto")
+    $uri = New-Object System.Uri -ArgumentList $path
+    ($uri.AbsoluteUri + '|vstolocal')
 }
 
 function Get-ManifestUri([string]$HostName) {
@@ -114,12 +201,32 @@ function Get-ManifestUri([string]$HostName) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Required VSTO deployment manifest is missing: OMNIX.$HostName.vsto"
     }
-    $uri = New-Object System.Uri -ArgumentList $path
-    ($uri.AbsoluteUri + '|vstolocal')
+    Get-ManifestUriValue $HostName
+}
+
+function Test-ManifestMatches([string]$Actual, [string]$Expected) {
+    # The installer percent-encodes only %, space and #; System.Uri (used to
+    # build the expected value) also UTF-8-encodes non-ASCII profile folders.
+    # Compare unescaped equivalence so such an install is recognised as
+    # correct instead of being rewritten on every logon scan (which would
+    # also strand the key at uninstall, whose expected form is the
+    # installer's). A genuinely different path still compares unequal.
+    if ([string]::IsNullOrEmpty($Actual)) { return $false }
+    if ([string]::Equals($Actual, $Expected, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    try {
+        return [string]::Equals(
+            [Uri]::UnescapeDataString($Actual),
+            [Uri]::UnescapeDataString($Expected),
+            [StringComparison]::OrdinalIgnoreCase)
+    } catch { return $false }
 }
 
 function Get-CanonicalRegistrationPath([string]$HostName) {
     "HKCU:\Software\Microsoft\Office\$HostName\Addins\OMNIX"
+}
+
+function Get-AddinsRootPath([string]$HostName) {
+    "HKCU:\Software\Microsoft\Office\$HostName\Addins"
 }
 
 function Get-LegacyRegistrationPaths([string]$HostName) {
@@ -129,45 +236,97 @@ function Get-LegacyRegistrationPaths([string]$HostName) {
     )
 }
 
-function Remove-LegacyRegistration([string]$HostName) {
-    foreach ($legacy in Get-LegacyRegistrationPaths $HostName) {
-        if (Test-Path -LiteralPath $legacy) {
-            Remove-Item -LiteralPath $legacy -Recurse -Force
+function Get-RegistrationValues([string]$Path) {
+    $values = [pscustomobject]@{ LoadBehavior=$null; Manifest=$null; FriendlyName=$null; Description=$null }
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $values }
+    $item = Get-ItemProperty -LiteralPath $Path -ErrorAction SilentlyContinue
+    # StrictMode: reading a missing registry value as a property throws, which
+    # would turn a partially-written key into a permanent audit failure that
+    # the repair path never reaches. Read through PSObject.Properties.
+    if ($null -ne $item) {
+        foreach ($name in @('LoadBehavior','Manifest','FriendlyName','Description')) {
+            if ($null -ne $item.PSObject.Properties[$name]) { $values.$name = $item.$name }
         }
     }
+    $values
+}
+
+function Test-OwnedRegistrationKey([string]$Path, [string]$HostName, [string]$ExpectedManifest) {
+    # Ours only when the manifest is this installation's, or the exact
+    # FriendlyName/Description pair the host projects ship points at this
+    # host's OMNIX.<Host>.vsto (the shape a Microsoft VSTOInstaller
+    # ClickOnce deployment leaves behind). Another installation's or a
+    # foreign add-in's key is preserved.
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $false }
+    $values = Get-RegistrationValues $Path
+    $manifest = [string]$values.Manifest
+    if (Test-ManifestMatches $manifest $ExpectedManifest) { return $true }
+    if ([string]::Equals([string]$values.FriendlyName, 'OMNIX', [StringComparison]::OrdinalIgnoreCase) -and
+        [string]::Equals([string]$values.Description, 'OMNIX AI Office', [StringComparison]::OrdinalIgnoreCase) -and
+        $manifest.IndexOf("OMNIX.$HostName.vsto", [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        return $true
+    }
+    $false
+}
+
+function Get-OwnedLegacyRegistrationPaths([string]$HostName, [string]$ExpectedManifest) {
+    @(Get-LegacyRegistrationPaths $HostName | Where-Object {
+        Test-OwnedRegistrationKey $_ $HostName $ExpectedManifest
+    })
+}
+
+function Get-OwnedDuplicateRegistrationPaths([string]$HostName, [string]$ExpectedManifest) {
+    # Dual-deployment duplicates: VSTOInstaller /Install creates its own
+    # Addins subkey (typically OMNIX.<Host>) beside the canonical OMNIX
+    # key. Left in place, Office loads the add-in twice.
+    $root = Get-AddinsRootPath $HostName
+    if (-not (Test-Path -LiteralPath $root -PathType Container)) { return @() }
+    $paths = @()
+    foreach ($child in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
+        $name = [string]$child.PSChildName
+        if ([string]::Equals($name, 'OMNIX', [StringComparison]::OrdinalIgnoreCase)) { continue }
+        if (-not $name.StartsWith('OMNIX', [StringComparison]::OrdinalIgnoreCase)) { continue }
+        $path = Join-Path $root $name
+        if (Test-OwnedRegistrationKey $path $HostName $ExpectedManifest) { $paths += $path }
+    }
+    $paths
+}
+
+function Remove-RegistrationPaths([string[]]$Paths) {
+    $removed = 0
+    foreach ($path in $Paths) {
+        if (Test-Path -LiteralPath $path) {
+            Remove-Item -LiteralPath $path -Recurse -Force
+            $removed++
+        }
+    }
+    $removed
 }
 
 function Get-RegistrationState([string]$HostName, [string]$ExpectedManifest) {
     $path = Get-CanonicalRegistrationPath $HostName
+    $legacyCount = @(Get-OwnedLegacyRegistrationPaths $HostName $ExpectedManifest).Count
+    $duplicateCount = @(Get-OwnedDuplicateRegistrationPaths $HostName $ExpectedManifest).Count
     if (-not (Test-Path -LiteralPath $path -PathType Container)) {
-        return [pscustomobject]@{ Exists=$false; Correct=$false; LoadBehavior=$null; Manifest=$null; Path=$path }
+        return [pscustomobject]@{
+            Exists=$false; Correct=$false; LoadBehavior=$null; Manifest=$null; Path=$path
+            LegacyCount=$legacyCount; DuplicateCount=$duplicateCount
+        }
     }
-    $item = Get-ItemProperty -LiteralPath $path -ErrorAction SilentlyContinue
-    # StrictMode: reading a missing registry value as a property throws, which
-    # would turn a partially-written key into a permanent audit failure that
-    # the repair path never reaches. Read through PSObject.Properties.
-    $load = $null; $manifest = $null
-    if ($null -ne $item) {
-        if ($null -ne $item.PSObject.Properties['LoadBehavior']) { $load = $item.LoadBehavior }
-        if ($null -ne $item.PSObject.Properties['Manifest']) { $manifest = [string]$item.Manifest }
+    $values = Get-RegistrationValues $path
+    # Correct means the full registration the installer writes -- not just
+    # LoadBehavior/Manifest -- and no legacy or duplicate OMNIX key beside
+    # it. Anything less is repaired (or fails audit) instead of passing.
+    $correct = ($values.LoadBehavior -eq 3 -and
+        (Test-ManifestMatches ([string]$values.Manifest) $ExpectedManifest) -and
+        [string]::Equals([string]$values.FriendlyName, 'OMNIX', [StringComparison]::OrdinalIgnoreCase) -and
+        [string]::Equals([string]$values.Description, 'OMNIX AI Office', [StringComparison]::OrdinalIgnoreCase) -and
+        $legacyCount -eq 0 -and $duplicateCount -eq 0)
+    [pscustomobject]@{
+        Exists=$true; Correct=$correct; LoadBehavior=$values.LoadBehavior
+        Manifest=[string]$values.Manifest; Path=$path
+        LegacyCount=$legacyCount; DuplicateCount=$duplicateCount
     }
-    # The installer percent-encodes only %, space and #; System.Uri (used to
-    # build the expected value) also UTF-8-encodes non-ASCII profile folders.
-    # Compare unescaped equivalence so such an install is recognised as
-    # correct instead of being rewritten on every logon scan (which would
-    # also strand the key at uninstall, whose expected form is the
-    # installer's). A genuinely different path still compares unequal.
-    $manifestMatches = [string]::Equals($manifest, $ExpectedManifest, [StringComparison]::OrdinalIgnoreCase)
-    if (-not $manifestMatches -and -not [string]::IsNullOrEmpty($manifest)) {
-        try {
-            $manifestMatches = [string]::Equals(
-                [Uri]::UnescapeDataString($manifest),
-                [Uri]::UnescapeDataString($ExpectedManifest),
-                [StringComparison]::OrdinalIgnoreCase)
-        } catch { $manifestMatches = $false }
-    }
-    $correct = ($load -eq 3 -and $manifestMatches)
-    [pscustomobject]@{ Exists=$true; Correct=$correct; LoadBehavior=$load; Manifest=$manifest; Path=$path }
 }
 
 function Ensure-Registration([string]$HostName, [string]$Manifest) {
@@ -179,27 +338,45 @@ function Ensure-Registration([string]$HostName, [string]$Manifest) {
     New-ItemProperty -LiteralPath $path -Name 'Manifest' -Value $Manifest -PropertyType String -Force | Out-Null
 }
 
-function Remove-OmnixRegistration([string]$HostName) {
+function Remove-OmnixRegistration([string]$HostName, [string]$ExpectedManifest) {
+    # Only keys owned by this installation (see Test-OwnedRegistrationKey);
+    # returns how many keys were actually removed.
+    $removed = 0
     $canonical = Get-CanonicalRegistrationPath $HostName
-    if (Test-Path -LiteralPath $canonical) { Remove-Item -LiteralPath $canonical -Recurse -Force }
-    Remove-LegacyRegistration $HostName
+    if (Test-OwnedRegistrationKey $canonical $HostName $ExpectedManifest) {
+        $removed += Remove-RegistrationPaths @($canonical)
+    }
+    $removed += Remove-RegistrationPaths @(Get-OwnedLegacyRegistrationPaths $HostName $ExpectedManifest)
+    $removed += Remove-RegistrationPaths @(Get-OwnedDuplicateRegistrationPaths $HostName $ExpectedManifest)
+    $removed
+}
+
+function Get-OwnedRegistrationKeyCount([string]$HostName, [string]$ExpectedManifest) {
+    $count = @(Get-OwnedLegacyRegistrationPaths $HostName $ExpectedManifest).Count
+    $count += @(Get-OwnedDuplicateRegistrationPaths $HostName $ExpectedManifest).Count
+    if (Test-OwnedRegistrationKey (Get-CanonicalRegistrationPath $HostName) $HostName $ExpectedManifest) { $count++ }
+    $count
 }
 
 $report = [ordered]@{
     TestId = 'OFFICE-REGISTRATION-MAINTENANCE-002'
-    EvidenceSchema = 3
+    EvidenceSchema = 4
     TimestampUtc = [DateTime]::UtcNow.ToString('o')
     AuditOnly = [bool]$AuditOnly
     Remove = [bool]$Remove
+    RequireInstalledHost = [bool]$RequireInstalledHost
     RegistrationPathModel = 'HKCU\Software\Microsoft\Office\<Host>\Addins\OMNIX'
     InstalledHostCount = 0
+    UniqueInstalledHostCount = 0
     CorrectBeforeCount = 0
     RepairedCount = 0
     CorrectAfterCount = 0
     RemovedCount = 0
+    DuplicateRemovedCount = 0
+    StaleRemovedCount = 0
     Failures = @()
     Results = @()
-    Safety = 'Executable-backed detection; versionless Microsoft-documented VSTO Addins path; per-user OMNIX-owned keys only; no Office Resiliency/Trust Center/document/network/provider-secret changes.'
+    Safety = 'Executable-backed detection mirroring the installer; versionless Microsoft-documented VSTO Addins path; per-user OMNIX-owned keys only (canonical, legacy and duplicate); no Office Resiliency/Trust Center/document/network/provider-secret changes.'
     OverallPass = $false
 }
 
@@ -214,9 +391,14 @@ try {
     foreach ($officeHost in $Hosts) {
         if ($Remove) {
             try {
-                Remove-OmnixRegistration $officeHost.Name
-                $report.RemovedCount++
-                $rows += [pscustomobject]@{ Host=$officeHost.Name; Installed=$null; CorrectBefore=$null; Changed=$true; CorrectAfter=$null; Pass=$true }
+                $expectedManifest = Get-ManifestUriValue $officeHost.Name
+                $removed = Remove-OmnixRegistration $officeHost.Name $expectedManifest
+                $report.RemovedCount += $removed
+                $rows += [pscustomobject]@{
+                    Host=$officeHost.Name; Installed=$null; CorrectBefore=$null
+                    Changed=[bool]($removed -gt 0); RemovedKeyCount=$removed
+                    CorrectAfter=$null; Pass=$true
+                }
             } catch {
                 $failures += "$($officeHost.Name): removal failed: $($_.Exception.Message)"
             }
@@ -224,7 +406,37 @@ try {
         }
 
         $installed = Test-OfficeHostInstalled $officeHost
-        if (-not $installed) { continue }
+        if (-not $installed) {
+            # No supported host: a registration owned by this installation
+            # is stale (Office uninstalled or replaced by a pre-2013
+            # version) and must not stay live for a later older Office.
+            try {
+                $expectedManifest = Get-ManifestUriValue $officeHost.Name
+                $staleCount = Get-OwnedRegistrationKeyCount $officeHost.Name $expectedManifest
+                $changed = $false
+                $pass = ($staleCount -eq 0)
+                if (-not $AuditOnly -and $staleCount -gt 0) {
+                    $removed = Remove-OmnixRegistration $officeHost.Name $expectedManifest
+                    $report.StaleRemovedCount += $removed
+                    $report.RemovedCount += $removed
+                    $changed = ($removed -gt 0)
+                    $pass = ((Get-OwnedRegistrationKeyCount $officeHost.Name $expectedManifest) -eq 0)
+                }
+                if (-not $pass) {
+                    $failures += "$($officeHost.Name) has stale OMNIX registration but no supported Office host was detected."
+                }
+                if ($staleCount -gt 0 -or $changed) {
+                    $rows += [pscustomobject]@{
+                        Host=$officeHost.Name; Installed=$false; StaleKeyCount=$staleCount
+                        CorrectBefore=[bool]($staleCount -eq 0); Changed=[bool]$changed
+                        CorrectAfter=[bool]$pass; Pass=[bool]$pass
+                    }
+                }
+            } catch {
+                $failures += "$($officeHost.Name): $($_.Exception.Message)"
+            }
+            continue
+        }
         $report.InstalledHostCount++
 
         try {
@@ -233,13 +445,14 @@ try {
             if ($before.Correct) { $report.CorrectBeforeCount++ }
             $changed = $false
 
-            if (-not $AuditOnly) {
-                Remove-LegacyRegistration $officeHost.Name
-                if (-not $before.Correct) {
-                    Ensure-Registration $officeHost.Name $manifest
-                    $changed = $true
-                    $report.RepairedCount++
-                }
+            if (-not $AuditOnly -and -not $before.Correct) {
+                $removedLegacy = Remove-RegistrationPaths @(Get-OwnedLegacyRegistrationPaths $officeHost.Name $manifest)
+                $removedDuplicates = Remove-RegistrationPaths @(Get-OwnedDuplicateRegistrationPaths $officeHost.Name $manifest)
+                $report.DuplicateRemovedCount += $removedDuplicates
+                $report.RemovedCount += ($removedLegacy + $removedDuplicates)
+                Ensure-Registration $officeHost.Name $manifest
+                $changed = $true
+                $report.RepairedCount++
             }
 
             $after = Get-RegistrationState $officeHost.Name $manifest
@@ -254,6 +467,8 @@ try {
                 CorrectBefore=[bool]$before.Correct
                 Changed=[bool]$changed
                 CorrectAfter=[bool]$after.Correct
+                LegacyKeyCount=[int]$after.LegacyCount
+                DuplicateKeyCount=[int]$after.DuplicateCount
                 Pass=[bool]$pass
             }
         }
@@ -261,6 +476,11 @@ try {
             $failures += "$($officeHost.Name): $($_.Exception.Message)"
             $rows += [pscustomobject]@{ Host=$officeHost.Name; Installed=$true; CorrectBefore=$false; Changed=$false; CorrectAfter=$false; Pass=$false }
         }
+    }
+
+    $report.UniqueInstalledHostCount = $report.InstalledHostCount
+    if ($RequireInstalledHost -and -not $Remove -and $report.InstalledHostCount -eq 0) {
+        $failures += 'No supported Excel, Word or PowerPoint host was detected (RequireInstalledHost).'
     }
 }
 catch {

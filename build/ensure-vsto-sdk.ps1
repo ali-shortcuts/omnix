@@ -1,5 +1,5 @@
 # ============================================================================
-# ensure-vsto-sdk.ps1 — verifies the machine can build VSTO projects.
+# ensure-vsto-sdk.ps1 -- verifies the machine can build VSTO projects.
 # If the VSTO targets are missing (e.g., a fresh CI runner without the Office
 # development workload), the Visual Studio installer adds it silently.
 # Run once before msbuild. Writes nothing when everything is present.
@@ -8,7 +8,7 @@ $ErrorActionPreference = "Continue"
 
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 if (-not (Test-Path $vswhere)) {
-    Write-Error "vswhere.exe not found — is Visual Studio installed on this machine?"
+    Write-Error "vswhere.exe not found -- is Visual Studio installed on this machine?"
     exit 1
 }
 
@@ -27,7 +27,7 @@ if ($targets) {
     exit 0
 }
 
-Write-Host "VSTO targets NOT found — installing the Office development tools (this can take several minutes)…"
+Write-Host "VSTO targets NOT found -- installing the Office development tools (this can take several minutes)..."
 $setup = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe"
 $proc = Start-Process $setup -ArgumentList @(
     "modify", "--installPath", "`"$vsPath`"",

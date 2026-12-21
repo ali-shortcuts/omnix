@@ -12,8 +12,12 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
+ACTIONS = ROOT / ".github" / "actions"  # composite actions run with caller token
 FORBIDDEN = [
     (re.compile(r"issues\s*:\s*write"), "issues: write permission"),
+    (re.compile(r"permissions\s*:\s*write-all"), "write-all permission (includes issues)"),
+    (re.compile(r"gh\s+api[^\n]*/issues\b"), "gh api issues endpoint"),
+    (re.compile(r"/repos/[^\s'\"]+/issues\b"), "REST issues endpoint"),
     (re.compile(r"gh\s+issue\s+create"), "gh issue create"),
     (re.compile(r"createIssue"), "createIssue API call"),
     (re.compile(r"TEMP VSTO diagnostic"), "TEMP VSTO diagnostic auto-issue"),
@@ -23,11 +27,14 @@ FORBIDDEN = [
 
 def main() -> int:
     failures = []
-    for path in sorted(WORKFLOWS.glob("*.yml")):
+    paths = sorted(WORKFLOWS.glob("*.yml")) + sorted(WORKFLOWS.glob("*.yaml"))
+    if ACTIONS.is_dir():
+        paths += sorted(ACTIONS.rglob("*.yml")) + sorted(ACTIONS.rglob("*.yaml"))
+    for path in paths:
         text = path.read_text(encoding="utf-8", errors="replace")
         for pattern, label in FORBIDDEN:
             if pattern.search(text):
-                failures.append(f"{path.name}: forbidden {label}")
+                failures.append(f"{path.relative_to(ROOT)}: forbidden {label}")
     if failures:
         print("FAIL: workflow auto-issue mechanism detected")
         for f in failures:

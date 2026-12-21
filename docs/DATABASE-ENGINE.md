@@ -45,8 +45,14 @@ with Jalali validation in code), `phone`, `choice` (inline list or
 `"provinces"` = 34 Afghan provinces via a reference sheet), `lookup`
 (drop-down from another entity's column), `formula` (arithmetic over
 `{fieldKey}` placeholders only; code generates guarded references).
-`autoFrom` on a number/money/text field generates an `INDEX/MATCH` pull
-(e.g. sale unit price from products). `total:true` fields feed the automatic
+`autoFrom` on a number/money/text field generates a live `INDEX/MATCH`
+display pull. A live money pull may never feed a total/balance/summary
+(validator repair hint): changing the catalogue price would rewrite past
+sales. Transaction rates use `snapshotFrom` (نرخ ثابت هر فروش): the row
+stores its own rate, totals read that snapshot, and code inserts a live
+نرخ فعلی / Current rate helper column defaulting new rows to today's
+price (shop/grocery/pharmacy/mobile/restaurant/clinic prescriptions/
+payroll base, sale/purchase primitives). `total:true` fields feed the automatic
 summary sheet (counts + sums; explicit `summary.metrics` override).
 
 Layout convention matches existing templates: title rows 1–2, header row 4,
@@ -81,13 +87,61 @@ amounts are labelled examples.
 `tests/OMNIX.DatabaseTests` compiles the exact pure-logic sources shipped in
 `OMNIX.Core` against net8.0 and runs golden tests: every template compiles
 to a staged plan with dependency order, exact code-computed formulas
-(balance, autoFrom INDEX/MATCH, summary SUM over capacity), validation
+(balance, نرخ فعلی helper INDEX/MATCH, summary SUM over capacity), validation
 sources, postconditions on every stage; 3 custom specs (Persian school,
 English library, minimal); validation-error repair hints; Jalali known
 dates and leap years; province/phone reference data.
 Run: `dotnet run --project tests/OMNIX.DatabaseTests -c Release`
 (CI: `.github/workflows/database-tests.yml`, Ubuntu; Windows build remains
 in `build.yml`.)
+
+Focus2 hardening (v0.1): purchase برگشتی/لغو status across primitives
+and Afghan templates (stock/totals/گزارش exclude it, rows kept);
+mixed-currency sheets head money (افغانی/دالر), format amounts without
+an افغانی suffix, and split summary/totals per currency with that
+currency's format (design-contract totals now mirror the applied
+SUMIFS stages, notes below every totals row); MATCH/SUMIFS key criteria
+are wildcard-escaped so a جنس name containing `*`/`?` matches literally;
+average metrics guard on numeric non-cancelled cells (no #DIV/0! on an
+emptied table); duplicate sample keys for autoFrom/stock matching are
+rejected with a repair hint; preview-diff lists the reference-lists
+table and the totals rows actually in the plan.
+
+Lane database/Afghan audit (v0.1): reference-list columns are shared by
+identical choice lists (one ولایت column, unique headers — duplicate
+headers previously made 7 templates fail plan submission in Excel);
+compiled stage ids are capped at 40 chars; oversized reference lists are
+a compile-time repair hint; summary count/countif exclude cancelled/
+soft-deleted rows and an explicit لغو sumif is not self-excluding; all
+status fields (حالت فروش + حالت ثبت) exclude, not only the first;
+aggregate exclusions derive whichever half a weak model omitted;
+autoFrom matches through the lookup offering its matchField; fuel
+فروش روزانه and clinic نوبت‌ها gained حالت لغو/برگشتی; gold موجودی
+weight counts only موجود items; payment/gov-payroll/procurement status
+can mark لغو; مانده رخصتی and تحویلخانه موجودی are cumulative
+aggregates per employee/جنس; short intent aliases (بست/قدم) no longer
+match inside بسته‌بندی/مقدمه; بنزین→پطرول and نام خانوادگی→تخلص are
+forbidden in generated output; Dari/transliterated template names
+require afghan-business at the skill gate; composition/skill slices
+reserve digits, NEVER rules, examples and the build instruction inside
+the 2,600-char cap. Regression evidence: `LaneDatabaseTests.cs`
+(compiled-plan invariants for every template included).
+
+Math hardening (v0.1, lane 11): computed money is stored `ROUND`-ed to
+its currency precision (AFN/PKR whole, USD and mixed افغانی/دالر cents;
+percent/gram/division formulas keep full precision) so displayed lines
+add to the displayed total — display formatting alone never rounds.
+A formula derived from money fields counts as money even when its
+heading names no currency, so a bare باقی‌مانده in a mixed sheet splits
+totals/summary per currency; a `sumif` on a non-currency field or an
+aggregate summing mixed-currency money is rejected with a repair hint.
+`countif` metrics exclude لغو/برگشتی like `sumif`, while explicitly
+counting/summing لغو itself is not self-cancelled. Multiplication joins
+division under `IFERROR` (overflow shows blank, not `#NUM!`); key
+matching in expected values is case-insensitive like Excel MATCH/SUMIFS.
+Jalali date math (`AddDays`/`DaysBetween`/`DaysInMonth`/`IsLeapYear`)
+goes through the Gregorian pivot, so month/year/leap-حوت rollover is
+exact. Seeded property tests: `tests/OMNIX.DatabaseTests/LaneMathTests.cs`.
 
 ## Honest limits
 

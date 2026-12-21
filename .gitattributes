@@ -10,7 +10,10 @@
 *.ps1 text
 *.bat text eol=crlf
 *.md text
-*.yml text
+*.yml text eol=lf
+*.yaml text eol=lf
+*.sh text eol=lf
+*.py text eol=lf
 *.json text
 *.png binary
 *.ico binary

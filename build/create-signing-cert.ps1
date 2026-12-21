@@ -1,5 +1,5 @@
 # ============================================================================
-# create-signing-cert.ps1 — creates/reuses a temporary self-signed code-signing
+# create-signing-cert.ps1 -- creates/reuses a temporary self-signed code-signing
 # certificate for DEVELOPMENT/CI VSTO manifest signing only.
 #
 # Security rule: the private key stays in the CurrentUser certificate store.

@@ -1,6 +1,6 @@
 # ============================================================================
-# defender-check.ps1 — spec Phase 2.9: run an HONEST Windows Defender check on
-# the produced installer (Defender stays ENABLED — it is never disabled for this test).
+# defender-check.ps1 -- spec Phase 2.9: run an HONEST Windows Defender check on
+# the produced installer (Defender stays ENABLED -- it is never disabled for this test).
 # The result is written to build/defender-report.txt and uploaded as a CI artifact.
 #
 # HONEST LIMITATION (Rule 9): GitHub runners are not consumer machines. A clean
@@ -38,7 +38,7 @@ if ($mp) {
     Log "AntivirusEnabled: $($mp.AntivirusEnabled)"
     Log "AntivirusSignatureLastUpdated: $($mp.AntivirusSignatureLastUpdated)"
     if (-not $mp.RealTimeProtectionEnabled) {
-        Log "WARNING: real-time protection is OFF on this runner — the scan ran but is NOT the consumer-realistic scenario (Rule 9 honesty note)."
+        Log "WARNING: real-time protection is OFF on this runner -- the scan ran but is NOT the consumer-realistic scenario (Rule 9 honesty note)."
     }
 } else {
     Log "WARNING: Get-MpComputerStatus unavailable on this runner image. Continuing with a passive signature + threat check."
