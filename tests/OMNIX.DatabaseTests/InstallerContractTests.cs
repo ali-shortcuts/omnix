@@ -295,6 +295,31 @@ internal static class InstallerContractTests
               !runtimePolicyPs.Contains("-Wait -PassThru") &&
               !setupPsPs.Contains("-Wait -PassThru"),
             "harness preflight: ISCC/installer acceptance runs bounded, no Start-Process -Wait");
+        // PR209 c5d45a2: embedded C# was clean C# 5; the Start-Process
+        // csc wrapper discarded compiler output and read a possibly
+        // $null ExitCode under PS5.1, throwing anonymously. Pin the
+        // captured-output invocation on all three child-run sites.
+        check(!harnessPs.Contains("Start-Process (Join-Path") &&
+              harnessPs.Contains("'/langversion:5'") &&
+              harnessPs.Contains("RedirectStandardOutput") &&
+              harnessPs.Contains("::error title=WPF harness csc compile") &&
+              harnessPs.Contains("compile input missing"),
+            "harness: csc output captured+annotated, langversion pinned, refs checked, no Start-Process");
+        check(!runtimePolicyPs.Contains("Start-Process $File") &&
+              !setupPsPs.Contains("Start-Process $File") &&
+              runtimePolicyPs.Contains("ReadToEndAsync") &&
+              setupPsPs.Contains("ReadToEndAsync"),
+            "harness preflight: ISCC/installer child output captured, exit code trustworthy");
+        // PR209 c5d45a2: IntToHex is Delphi SysUtils, never registered
+        // in Inno Pascal Script (ISCC abort line 840); Format %.2x is.
+        check(installer.Contains("Format('%.2x', [B])") &&
+              !installer.Contains("IntToHex(B"),
+            "installer: percent-encoding uses registered Format %.2x, not Delphi IntToHex");
+        check(installer.Contains("HighSurrogate") &&
+              installer.Contains("'{commonpf32}'") &&
+              installer.Contains("'{commonpf64}'") &&
+              !installer.Contains("'{pf32}'") && !installer.Contains("'{pf64}'"),
+            "installer: no ROPS-special High local, canonical commonpf constants");
         string redactorCs = Read(root, "src/OMNIX.Core/Logging/LogRedactor.cs");
         string formulaCs = Read(root, "src/OMNIX.Core/Agent/Database/FormulaCatalog.cs");
         string markdownCs = Read(root, "src/OMNIX.Core/Ui/Markdown/MarkdownRenderer.cs");

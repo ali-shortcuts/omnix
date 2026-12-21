@@ -294,10 +294,10 @@ SUPPORT = {
     "expandconstant": (1, {}), "extracttemporaryfile": (1, {}),
     "fileexists": (1, {}), "filesize64": (2, {1: "Int64"}),
     "forcedirectories": (1, {}), "format": (2, {}),
-    "getarraylength": (1, {}), "getdatetimestring": (3, {}),
+    "getarraylength": (1, {0: "TArrayOfString"}), "getdatetimestring": (3, {}),
     "getexceptionmessage": (0, {}),
     "getwindowsversionex": (1, {0: "TWindowsVersion"}),
-    "inttohex": (2, {}), "inttostr": (1, {}),
+    "inttostr": (1, {}),
     "isdotnetinstalled": (2, {}), "length": (1, {}), "log": (1, {}),
     "loadstringfromfile": (2, {1: "AnsiString"}),
     "lowercase": (1, {}), "msgbox": (3, {}), "ord": (1, {}),
@@ -313,8 +313,27 @@ SUPPORT = {
     "strtointdef": (2, {}), "stringchange": (3, {0: "String"}),
     "suppressiblemsgbox": (4, {}), "trim": (1, {}), "uppercase": (1, {}),
 }
-# Forbidden outright: 32-bit FileSize (var Integer) -- line 223 class.
-FORBIDDEN_CALLS = {"filesize": "use FileSize64 with an Int64 variable"}
+# Forbidden outright: 32-bit FileSize (var Integer) -- line 223 class;
+# Delphi SysUtils identifiers Inno Pascal Script never registers
+# (IntToHex aborted ISCC 6.7.1 at installer.iss:840 -- the SUPPORT
+# table above must only contain names verified against the pinned
+# Inno 6.7.1 surface, never Delphi-from-memory names).
+FORBIDDEN_CALLS = {
+    "filesize": "use FileSize64 with an Int64 variable",
+    "inttohex": "not registered in Inno Pascal Script; use Format('%.2x', [B])",
+    "showmessage": "Delphi VCL, not registered in Inno Pascal Script; use MsgBox",
+    "formatdatetime": "Delphi SysUtils, not registered in Inno Pascal Script; use GetDateTimeString",
+    "inttohex64": "not registered in Inno Pascal Script; use Format",
+    "strtoint": "not registered in Inno Pascal Script; use StrToIntDef",
+}
+# ROPS special identifiers: user declarations must never shadow these
+# (a local named High was unproven past the line-840 abort).
+ROPS_SPECIALS = {"high", "low", "sizeof", "succ", "pred", "inc", "dec",
+                 "include", "exclude", "chr", "ord", "exit", "result"}
+# ExpandConstant names this script may use (renamed pf32/pf64 aliases
+# are deprecated in Inno 6; commonpf32/commonpf64 are canonical).
+ALLOWED_CONSTANTS = {"app", "tmp", "sys", "cmd", "localappdata",
+                     "commonpf32", "commonpf64"}
 KEYWORDS = {"if", "then", "else", "while", "for", "to", "downto", "do",
             "and", "or", "not", "div", "mod", "shr", "shl", "begin",
             "end", "var", "const", "function", "procedure", "exit",
@@ -535,6 +554,38 @@ def check_code(lines, label):
 
     def in_decl(idx):
         return any(s <= idx < e for s, e, _ in decl_spans)
+
+    # No user declaration (function, parameter, variable) may shadow a
+    # ROPS special or a support function: Pascal Script resolves the
+    # special first, so e.g. a local named High is unproven behaviour.
+    declared = set(functions)
+    for _, _, types, _ in scopes:
+        declared.update(types)
+    for name in sorted(declared & (ROPS_SPECIALS | set(SUPPORT))):
+        fail("[%s] declaration shadows Inno/ROPS identifier %s -- rename it"
+             % (label, name))
+    # ExpandConstant('{...}') names must be canonical Inno constants.
+    for where, text in code:
+        for cm in re.finditer(r"ExpandConstant\(\s*'\{([A-Za-z0-9_]+)\}'", text):
+            if cm.group(1).lower() not in ALLOWED_CONSTANTS:
+                fail("[%s] %s: ExpandConstant('{%s}') is not an allowed "
+                     "canonical Inno constant" % (label, where, cm.group(1)))
+    # CustomMessage('Name') must exist in [CustomMessages].
+    defined_msgs = set()
+    in_msgs = False
+    for _, text in lines:
+        if re.match(r"\s*\[.+\]\s*$", text):
+            in_msgs = text.strip().lower() == "[custommessages]"
+            continue
+        if in_msgs:
+            mm = re.match(r"\s*(?:[A-Za-z_]+\.)?([A-Za-z_][A-Za-z0-9_]*)\s*=", text)
+            if mm:
+                defined_msgs.add(mm.group(1).lower())
+    for where, text in code:
+        for cm in re.finditer(r"CustomMessage\(\s*'([A-Za-z_][A-Za-z0-9_]*)'", text):
+            if cm.group(1).lower() not in defined_msgs:
+                fail("[%s] %s: CustomMessage('%s') has no [CustomMessages] entry"
+                     % (label, where, cm.group(1)))
 
     # Every call site.
     call_re = re.compile(r"(?<![\w.])([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(")

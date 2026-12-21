@@ -4,7 +4,7 @@ Native AI workspace for Microsoft Office.
 
 OMNIX is a Windows Office AI bridge: a native **C# / WPF / VSTO** add-in that connects **Excel, Word and PowerPoint** to local AI runtimes, cloud providers and custom OpenAI/Anthropic/Gemini-compatible endpoints from one docked workspace inside Office.
 
-> **Release status: v0.1.** Built and hardened in Windows CI (8,710 tests passing), but real desktop Excel/Word/PowerPoint validation is still pending — green hosted CI is not a substitute for a real Office machine. Version numbers are always exactly two numbers (v0.1, then v0.2 …); upgrades collect under v0.1 until proven on real Office.
+> **Release status: v0.1.** Built and hardened in Windows CI (8,714 tests passing), but real desktop Excel/Word/PowerPoint validation is still pending — green hosted CI is not a substitute for a real Office machine. Version numbers are always exactly two numbers (v0.1, then v0.2 …); upgrades collect under v0.1 until proven on real Office.
 
 ## Download and install
 
@@ -23,7 +23,7 @@ Download from the [v0.1 release](https://github.com/ali-shortcuts/omnix/releases
 
 **Database engine:** asking for a database (school, clinic, attendance/payroll, shop, or a custom system) now goes through a deterministic compiler: the model fills a compact spec or picks an Afghan template, and code generates sheets, formulas, drop-downs, Jalali dates, AFN formats and a summary in visible, verified stages. See [docs/DATABASE-ENGINE.md](docs/DATABASE-ENGINE.md) and the [real-machine checklist](docs/DATABASE-REAL-MACHINE-TEST.md). Pure-logic tests run in CI on Linux; real Excel behaviour still requires the machine gates above.
 
-**Status:** CI builds and automated checks pass (8,710 tests). Actual Office UI behaviour on a real machine remains to be proven; report what you see with the bug-monitor file above.
+**Status:** CI builds and automated checks pass (8,714 tests). Actual Office UI behaviour on a real machine remains to be proven; report what you see with the bug-monitor file above.
 
 ## Repository guide
 

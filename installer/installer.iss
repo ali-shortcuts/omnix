@@ -481,20 +481,20 @@ begin
   if AppPath <> '' then
     NoteOfficeEvidence(OfficeMajorFromPath(AppPath), SupportedMajor, OlderMajor);
 
-  CheckOfficeFolder(ExpandConstant('{pf32}'), 'root\Office16', Exe, 16, SupportedMajor, OlderMajor);
-  CheckOfficeFolder(ExpandConstant('{pf32}'), 'Office16', Exe, 16, SupportedMajor, OlderMajor);
-  CheckOfficeFolder(ExpandConstant('{pf32}'), 'root\Office15', Exe, 15, SupportedMajor, OlderMajor);
-  CheckOfficeFolder(ExpandConstant('{pf32}'), 'Office15', Exe, 15, SupportedMajor, OlderMajor);
-  CheckOfficeFolder(ExpandConstant('{pf32}'), 'Office14', Exe, 14, SupportedMajor, OlderMajor);
-  CheckOfficeFolder(ExpandConstant('{pf32}'), 'Office12', Exe, 12, SupportedMajor, OlderMajor);
+  CheckOfficeFolder(ExpandConstant('{commonpf32}'), 'root\Office16', Exe, 16, SupportedMajor, OlderMajor);
+  CheckOfficeFolder(ExpandConstant('{commonpf32}'), 'Office16', Exe, 16, SupportedMajor, OlderMajor);
+  CheckOfficeFolder(ExpandConstant('{commonpf32}'), 'root\Office15', Exe, 15, SupportedMajor, OlderMajor);
+  CheckOfficeFolder(ExpandConstant('{commonpf32}'), 'Office15', Exe, 15, SupportedMajor, OlderMajor);
+  CheckOfficeFolder(ExpandConstant('{commonpf32}'), 'Office14', Exe, 14, SupportedMajor, OlderMajor);
+  CheckOfficeFolder(ExpandConstant('{commonpf32}'), 'Office12', Exe, 12, SupportedMajor, OlderMajor);
   if IsWin64 then
   begin
-    CheckOfficeFolder(ExpandConstant('{pf64}'), 'root\Office16', Exe, 16, SupportedMajor, OlderMajor);
-    CheckOfficeFolder(ExpandConstant('{pf64}'), 'Office16', Exe, 16, SupportedMajor, OlderMajor);
-    CheckOfficeFolder(ExpandConstant('{pf64}'), 'root\Office15', Exe, 15, SupportedMajor, OlderMajor);
-    CheckOfficeFolder(ExpandConstant('{pf64}'), 'Office15', Exe, 15, SupportedMajor, OlderMajor);
-    CheckOfficeFolder(ExpandConstant('{pf64}'), 'Office14', Exe, 14, SupportedMajor, OlderMajor);
-    CheckOfficeFolder(ExpandConstant('{pf64}'), 'Office12', Exe, 12, SupportedMajor, OlderMajor);
+    CheckOfficeFolder(ExpandConstant('{commonpf64}'), 'root\Office16', Exe, 16, SupportedMajor, OlderMajor);
+    CheckOfficeFolder(ExpandConstant('{commonpf64}'), 'Office16', Exe, 16, SupportedMajor, OlderMajor);
+    CheckOfficeFolder(ExpandConstant('{commonpf64}'), 'root\Office15', Exe, 15, SupportedMajor, OlderMajor);
+    CheckOfficeFolder(ExpandConstant('{commonpf64}'), 'Office15', Exe, 15, SupportedMajor, OlderMajor);
+    CheckOfficeFolder(ExpandConstant('{commonpf64}'), 'Office14', Exe, 14, SupportedMajor, OlderMajor);
+    CheckOfficeFolder(ExpandConstant('{commonpf64}'), 'Office12', Exe, 12, SupportedMajor, OlderMajor);
   end;
 
   { MSI installs in custom folders: versioned InstallRoot + host exe. }
@@ -837,7 +837,10 @@ end;
   repair rewrote it, instead of preserving it as another installation's. }
 procedure AppendPercentByte(var Encoded: String; const B: Integer);
 begin
-  Encoded := Encoded + '%' + IntToHex(B, 2);
+    { IntToHex is Delphi SysUtils, NOT registered in Inno Pascal Script
+    (ISCC 6.7.1 abort, line 840). Format %.2x is the registered form:
+    zero-padded two-digit uppercase hex, matching System.Uri. }
+  Encoded := Encoded + '%' + Format('%.2x', [B]);
 end;
 
 procedure AppendPercentUtf8(var Encoded: String; const Cp: Integer);
@@ -866,7 +869,7 @@ end;
 function ManifestUriEncoded(const Host: String): String;
 var
   P, Encoded: String;
-  I, Code, NextCode, High: Integer;
+  I, Code, NextCode, HighSurrogate: Integer;
 begin
   P := ManifestFilePath(Host);
   StringChange(P, '\', '/');
@@ -882,8 +885,8 @@ begin
     if (Code >= $D800) and (Code <= $DBFF) and
        (NextCode >= $DC00) and (NextCode <= $DFFF) then
     begin
-      High := Code;
-      Code := $10000 + ((High - $D800) shl 10) + (NextCode - $DC00);
+      HighSurrogate := Code;
+      Code := $10000 + ((HighSurrogate - $D800) shl 10) + (NextCode - $DC00);
       AppendPercentUtf8(Encoded, Code);
       I := I + 2;
     end

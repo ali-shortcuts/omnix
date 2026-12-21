@@ -1461,15 +1461,48 @@ $refs = @('System.dll','System.Core.dll','System.Xaml.dll','System.Windows.Forms
 $refs += @('WindowsBase.dll','PresentationCore.dll','PresentationFramework.dll','WindowsFormsIntegration.dll') | ForEach-Object { Join-Path $wpf $_ }
 $refs += Join-Path $bin 'OMNIX.Core.dll'
 $refs += Join-Path $bin 'Newtonsoft.Json.dll'
-$args = @('/nologo','/target:exe',('/out:' + $exe)) + @($refs | ForEach-Object { '/reference:' + $_ }) + @($file)
-# Bounded compile: a hung csc.exe must fail named, not eat the job budget.
-$quotedArgs = @($args | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } })
-$csc = Start-Process (Join-Path $framework 'csc.exe') -ArgumentList $quotedArgs -NoNewWindow -PassThru
+$cscExe = Join-Path $framework 'csc.exe'
+foreach ($ref in @($cscExe) + $refs) {
+    if (-not (Test-Path -LiteralPath $ref)) { throw "WPF harness compile input missing: $ref" }
+}
+$cscArgs = @('/nologo','/langversion:5','/fullpaths','/target:exe',('/out:' + $exe)) + @($refs | ForEach-Object { '/reference:' + $_ }) + @($file)
+# Bounded compile with captured output. The previous Start-Process form
+# discarded csc stdout/stderr AND read $csc.ExitCode after only a timed
+# WaitForExit: under Windows PowerShell 5.1 ExitCode is $null when the
+# handle was never cached before exit, and $null -ne 0 threw 'failed to
+# compile' anonymously (PR209 c5d45a2) even though the embedded C# is
+# clean C# 5 (proven by local Roslyn /langversion:5 compile against
+# net48 refs + OMNIX.Core). ProcessStartInfo + async reads + no-arg
+# WaitForExit makes the exit code trustworthy and any real csc error
+# named in the annotation.
+$quotedArgs = @($cscArgs | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '(\\+)"', '$1$1\"') + '"' } else { $_ } })
+$cscInfo = New-Object Diagnostics.ProcessStartInfo
+$cscInfo.FileName = $cscExe
+$cscInfo.Arguments = $quotedArgs -join ' '
+$cscInfo.UseShellExecute = $false
+$cscInfo.RedirectStandardOutput = $true
+$cscInfo.RedirectStandardError = $true
+$csc = New-Object Diagnostics.Process
+$csc.StartInfo = $cscInfo
+[void]$csc.Start()
+$cscOutRead = $csc.StandardOutput.ReadToEndAsync()
+$cscErrRead = $csc.StandardError.ReadToEndAsync()
 if (-not $csc.WaitForExit(120000)) {
     try { $csc.Kill() } catch { }
     throw 'WPF regression harness compile exceeded 120 seconds.'
 }
-if ($csc.ExitCode -ne 0) { throw 'WPF regression harness failed to compile.' }
+$csc.WaitForExit()
+$cscOut = $cscOutRead.Result; $cscErr = $cscErrRead.Result
+if ($cscOut) { Write-Host $cscOut }
+if ($cscErr) { Write-Host $cscErr }
+if ($null -eq $csc.ExitCode) { throw 'WPF harness csc exit code unavailable (process handle lost).' }
+if ($csc.ExitCode -ne 0) {
+    $detail = (($cscOut + "`n" + $cscErr) -replace '%','%25' -replace "`r",'%0D' -replace "`n",'%0A')
+    if ($detail.Length -gt 1500) { $detail = $detail.Substring(0,1500) }
+    Write-Host "::error title=WPF harness csc compile (exit $($csc.ExitCode))::$detail"
+    throw "WPF regression harness failed to compile (csc exit $($csc.ExitCode))."
+}
+if (-not (Test-Path -LiteralPath $exe)) { throw 'csc reported success but workspace-startup-test.exe is missing.' }
 $stdout = Join-Path $bin 'workspace-startup-test.stdout'
 $stderr = Join-Path $bin 'workspace-startup-test.stderr'
 $info = New-Object Diagnostics.ProcessStartInfo

@@ -115,6 +115,64 @@ for name in ("runtime-policy-acceptance.ps1", "setup-powershell-acceptance.ps1")
 check("WaitForExit(120000)" in harness,
       "harness: csc.exe compile bounded at 120s")
 
+# --- embedded C# is Framework C# 5 + compile invocation contract ---------
+# PR209 c5d45a2: ps1 threw 'failed to compile' anonymously. The embedded
+# C# was clean C# 5 (Roslyn /langversion:5 vs net48 + OMNIX.Core); the
+# Start-Process wrapper discarded csc output and read a possibly-$null
+# ExitCode under PS5.1. Pin both halves so neither recurs unnamed.
+src_m = re.search(r"\$source = @'\n(.*?)\n'@\n", harness, re.S)
+check(src_m is not None, "harness: embedded C# here-string extractable")
+embedded = src_m.group(1) if src_m else ""
+# Strip string/char literals + comments for the token scan.
+stripped = re.sub(r'@"(?:[^"]|"")*"', '""', embedded)
+stripped = re.sub(r'"(?:\\.|[^"\\])*"', '""', stripped)
+stripped = re.sub(r"'(?:\\.|[^'\\])'", "''", stripped)
+stripped = re.sub(r"//[^\n]*", "", stripped)
+stripped = re.sub(r"/\*.*?\*/", "", stripped, flags=re.S)
+for label, pat in (
+        ("string interpolation", r'\$"'),
+        ("nameof", r"\bnameof\s*\("),
+        ("null-conditional", r"\?\.|\?\["),
+        ("out var / out declaration", r"\bout\s+(var|[A-Z][\w.]*)\s+\w"),
+        ("pattern matching is", r"\bis\s+[A-Z][\w.]*\s+[a-z_]\w*\b"),
+        ("using static", r"\busing\s+static\b"),
+        ("digit separator / binary literal", r"\d_\d|\b0b[01]"),
+        ("post-net48 API", r"Task\.CompletedTask|Array\.Empty|ToHashSet|ValueTuple"),
+):
+    check(not re.search(pat, stripped),
+          "embedded C#: no %s (Framework csc is C# 5)" % label)
+# await inside catch/finally is CS1985 on Framework csc.
+cs1985 = False
+for m in re.finditer(r"\b(catch|finally)\b[^{]*\{", stripped):
+    depth, i = 1, m.end()
+    while i < len(stripped) and depth:
+        depth += {"{": 1, "}": -1}.get(stripped[i], 0)
+        i += 1
+    if re.search(r"\bawait\b", stripped[m.end():i]):
+        cs1985 = True
+check(not cs1985, "embedded C#: no await in catch/finally (CS1985 class)")
+for name, text in (("workspace-startup-acceptance.ps1", harness),) + tuple(
+        (n, (ROOT / "build" / n).read_text(encoding="utf-8-sig"))
+        for n in ("runtime-policy-acceptance.ps1",
+                  "setup-powershell-acceptance.ps1")):
+    code = "\n".join(ln for ln in text.splitlines()
+                     if not ln.lstrip().startswith("#"))
+    check("Start-Process" not in code,
+          "%s: no Start-Process child (ExitCode $null class)" % name)
+    check("RedirectStandardOutput" in code and "RedirectStandardError" in code
+          and "ReadToEndAsync" in code,
+          "%s: child stdout/stderr captured (no anonymous failure)" % name)
+    check(".WaitForExit()" in code,
+          "%s: no-arg WaitForExit flushes exit code before reading it" % name)
+    check("$null -eq" in code and "ExitCode" in code,
+          "%s: $null exit code is a named failure, not a false compile error" % name)
+check("'/langversion:5'" in harness,
+      "harness: csc language level pinned to C# 5")
+check("compile input missing" in harness,
+      "harness: every csc reference Test-Path checked before compile")
+check("::error title=WPF harness csc compile" in harness,
+      "harness: csc failure annotated with captured compiler output")
+
 # --- quadratic regex sites stay bounded -----------------------------------
 redactor = (ROOT / "src/OMNIX.Core/Logging/LogRedactor.cs").read_text()
 check(redactor.count("[A-Za-z0-9]{1,32}[_-]){0,8}") == 3,
