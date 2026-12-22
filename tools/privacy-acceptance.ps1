@@ -225,7 +225,7 @@ public static class PrivacyAcceptanceHarness
             int blocked = 0;
             foreach (var id in cloudIds)
             {
-                settings.SelectedProviderId = id;
+                settings.SelectedProviderId = id; settings.Models[id] = "fixture-model";
                 var gateway = new AiGateway(registry);
                 if (CallExpectPrivacyBlock(gateway)) blocked++;
             }
@@ -235,7 +235,7 @@ public static class PrivacyAcceptanceHarness
                 failures.Add("LocalOnly did not block every registered cloud provider route.");
 
             fakeCloud.Reset();
-            settings.SelectedProviderId = fakeCloud.Info.Id;
+            settings.SelectedProviderId = fakeCloud.Info.Id; settings.Models[fakeCloud.Info.Id] = "fixture-model"; settings.Models[fakeLocal.Info.Id] = "fixture-model";
             var localOnlyFakeGateway = new AiGateway(registry);
             bool fakeBlocked = CallExpectPrivacyBlock(localOnlyFakeGateway);
             result.LocalOnlyFakeCloudSendPrevented = fakeBlocked && fakeCloud.SendCount == 0;
@@ -245,7 +245,7 @@ public static class PrivacyAcceptanceHarness
             // 2) AskBeforeSending denied: callback must run and SendAsync must remain untouched.
             fakeCloud.Reset();
             settings.Privacy = PrivacyMode.AskBeforeSending;
-            settings.SelectedProviderId = fakeCloud.Info.Id;
+            settings.SelectedProviderId = fakeCloud.Info.Id; settings.Models[fakeCloud.Info.Id] = "fixture-model"; settings.Models[fakeLocal.Info.Id] = "fixture-model";
             var denyGateway = new AiGateway(registry);
             int denyConfirmCount = 0;
             denyGateway.Privacy.CloudConfirmationCallback = name =>
@@ -313,7 +313,7 @@ public static class PrivacyAcceptanceHarness
             fakeCloud.Reset();
             fakeLocal.Reset();
             settings.Privacy = PrivacyMode.LocalOnly;
-            settings.SelectedProviderId = fakeCloud.Info.Id;
+            settings.SelectedProviderId = fakeCloud.Info.Id; settings.Models[fakeCloud.Info.Id] = "fixture-model"; settings.Models[fakeLocal.Info.Id] = "fixture-model";
             settings.PreferredLocalProviderId = fakeLocal.Info.Id;
             registry.SetLocalAvailability(fakeLocal.Info.Id, true);
             var localGateway = new AiGateway(registry);
