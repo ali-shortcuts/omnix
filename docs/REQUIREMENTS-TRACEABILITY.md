@@ -20,7 +20,7 @@ current behaviour; other rows remain the 2026-12-19 snapshot.
 
 **Lane integration round (2026-12-21):** database/Afghan, providers/
 security, UI fa/en RTL, installer/settings/bug-monitor, learning and
-About-socials lanes integrated onto the reconciled v0.1 base; pure-logic
+About-socials lanes integrated onto the reconciled v0.2 base; pure-logic
 suite **5,502 passed, 0 failed**; localization **328 keys fa+en**.
 Word/PPT, docs-sweep and competitor-implementation lanes were not
 included (awaiting Ali's go-ahead). Real Windows/Office behaviour remains
@@ -28,7 +28,7 @@ included (awaiting Ali's go-ahead). Real Windows/Office behaviour remains
 
 **Lane integration round 2 (2026-12-21):** math, skill-eval, perf,
 security-deep, startup/memory, old-hosts, old-UI, old-build, old-core and
-size-payload lanes integrated onto the reconciled v0.1 base; pure-logic
+size-payload lanes integrated onto the reconciled v0.2 base; pure-logic
 suite **7,082 passed, 0 failed**; localization **328 keys fa+en**.
 Word/PPT, docs-sweep, competitor-implementation, capability and compat
 lanes were not included. Real Windows/Office behaviour remains
@@ -49,11 +49,11 @@ expansion + analysis planner, Word lane, PowerPoint expansion, docs sweep,
 competitor gaps (tracked-changes review list, per-app standing
 instructions, @skill), coverage guard, Office compatibility, price
 snapshot (نرخ ثابت هر فروش — past sales frozen), db/skill, provider/
-security, UI and installer lanes integrated onto the reconciled v0.1
+security, UI and installer lanes integrated onto the reconciled v0.2
 base. Registry **323 capabilities** (Excel 161 / Word 83 / PowerPoint 79,
 zero duplicates; `review.accept_one`/`review.reject_one` exist once, with
 the identity-key guard and pane review list); pure-logic
-suite **10,301 passed, 0 failed**; localization **342 keys fa+en**.
+suite **28,037 passed, 0 failed**; localization **343 keys fa+en**.
 ExcelAnalysis planner is library-only (adapter to capability JSON tested;
 no model/UI entry point yet). Real Windows/Office behaviour remains
 **UNPROVEN**.
@@ -67,8 +67,8 @@ typed schema, whitelist now 27 tools) and privacy evidence binding from
 `TimestampUtc` + `CoreEvidenceBinding` source/Core hash; final gate
 passes `-PrivacyReport` to the binding guard, which now accepts and
 validates it — schema/freshness ≤72h/source/Core — fail-closed).
-Capability registry unchanged (323); localization 342 keys;
-pure-logic suite **10,301 passed, 0 failed**.
+Capability registry unchanged (323); localization 343 keys;
+pure-logic suite **28,037 passed, 0 failed**.
 Real Windows/Office search behaviour remains **UNPROVEN** (#53).
 
 Legend: DONE = in code + tested · PARTIAL = works with stated limits ·

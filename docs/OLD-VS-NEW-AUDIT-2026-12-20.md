@@ -1,6 +1,6 @@
-# OMNIX old vs new audit — 2026-12-20 (v0.1)
+# OMNIX old vs new audit — 2026-12-20 (v0.2)
 
-Old base `1cec6c5` (pre-rebuild) vs current v0.1. 219 files changed,
+Old base `1cec6c5` (pre-rebuild) vs current v0.2. 219 files changed,
 +45,191/−1,979 lines, 117 added, 1 deleted. Ali's report verified:
 the old installer did auto-register the tab (`LoadBehavior=3`, ribbon
 after Home, pane auto-shown) and models did connect — database building
@@ -32,7 +32,7 @@ executes in verified stages and repairs.
 - Dead `VstoHostItemResolver` (168 lines, zero references) removed.
 - Knowledge-pack version displayed two-number ("1.0"); internal
   no-downgrade version unchanged.
-- `docs/INSTALL.md`: v0.1 Lite/Offline names, no false
+- `docs/INSTALL.md`: v0.2 Lite/Offline names, no false
   untrust/Disabled-Items-cleaning claims, bug-monitor path.
 
 Verification: 3,824 tests passed, 0 failed; localization gate OK

@@ -1,9 +1,9 @@
 # OMNIX Engineering Playbook
 
-> How OMNIX v0.1 was built, what broke, how each bug class was fixed,
+> How OMNIX v0.2 was built, what broke, how each bug class was fixed,
 > and the exact checklist for every future upgrade.
 >
-> **Honest status:** OMNIX v0.1 is proven by automated tests and CI.
+> **Honest status:** OMNIX v0.2 is proven by automated tests and CI.
 > Real Microsoft Office behaviour is **not yet proven**. That proof is
 > tracked in issue #53 and remains open until OMNIX is installed and
 > exercised in real Word, Excel, and PowerPoint on Windows.
@@ -12,10 +12,10 @@
 
 | Item | Value |
 |---|---|
-| Release | v0.1 |
+| Release | v0.2 |
 | Main commit | `10c250e` |
-| Automated tests | 10,301 |
-| UI language keys | 342 fa/en keys |
+| Automated tests | 28,037 |
+| UI language keys | 343 fa/en keys |
 | Capabilities | 323 total |
 | Excel capabilities | 161 |
 | Word capabilities | 83 |
@@ -23,7 +23,7 @@
 | Real Office proof | **Unproven — issue #53** |
 
 Version rule: user-visible versions always use exactly two numbers,
-for example v0.1. OMNIX stays on v0.1 through upgrade rounds until
+for example v0.2. OMNIX stays on v0.2 through upgrade rounds until
 real-Office behaviour is proven. Only then may the version move.
 
 ---
@@ -90,7 +90,7 @@ government offices (بست/قدم, وارده/صادره, تحویلخانه, ت
 A lexicon of 130+ canonical headings is enforced in code: forbidden
 substitutes are rejected in generated output. Persian UI is fully RTL
 and English fully LTR, selected never mixed, with bidi isolation;
-342 fa/en keys are kept in exact parity by a localization gate.
+343 fa/en keys are kept in exact parity by a localization gate.
 Unverified official rates are never invented; they stay configurable.
 
 ### 1.5 Parallel lanes plus integration
@@ -279,7 +279,7 @@ remains separate from mocked proof.
 
 ### 2.13 Task-pane chrome is Office-owned (dropdown arrow + X)
 
-Real-Excel feedback (v0.1) asked to remove the task-pane title-bar
+Real-Excel feedback (v0.2) asked to remove the task-pane title-bar
 dropdown arrow (Move / Resize / Close) and keep only one button.
 Investigated against Microsoft's own documentation; the honest
 answer is that Office owns that chrome and there is **no supported**
@@ -401,7 +401,7 @@ previous round was green.
 ### 4.4 Merge and release
 
 - [ ] Merge only after exact-head CI 10/10; record new `main`.
-- [ ] Refresh the same **v0.1** Lite/Offline/SHA256SUMS assets while
+- [ ] Refresh the same **v0.2** Lite/Offline/SHA256SUMS assets while
       real Office is unproven; verify hashes after download.
 - [ ] Release notes (fa/en): test count, fa/en keys, capability
       split, honest real-Office status with issue #53.
@@ -417,14 +417,14 @@ previous round was green.
       tests; verify stock derivation and sale-rate snapshot live.
 - [ ] Any failure: send `omnix-bugs.json` complete (plus
       `install-events.jsonl` if the tab never appears).
-- [ ] Only after this proof may the version move past v0.1 and #53
+- [ ] Only after this proof may the version move past v0.2 and #53
       close, together with the signing decision.
 
 ### 4.6 Cleanup policy
 
 - [ ] After merge: delete the merged branch and finished worktrees;
       close superseded PRs and genuinely resolved issues.
-- [ ] Keep issue #53 and the v0.1 release until real-Office proof.
+- [ ] Keep issue #53 and the v0.2 release until real-Office proof.
 - [ ] Delete stale docs/logs only when proven dead (no references);
       git history retains them. Keep useful runbooks and audit records.
 - [ ] PR/issue history cannot be deleted; do not promise otherwise.
@@ -451,7 +451,7 @@ previous round was green.
 3. Fix the bug class, not only the reported instance; simulate CI in
    preflight; push once.
 4. Tests are not live proof. Real Office proof is issue #53.
-5. Versions are two numbers only; OMNIX stays v0.1 until real-Office
+5. Versions are two numbers only; OMNIX stays v0.2 until real-Office
    proof justifies a move.
 6. Every printed number needs a gate.
 7. If it fails or looks wrong, the bug monitor JSON should say so.

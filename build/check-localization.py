@@ -77,7 +77,7 @@ for key in sorted(set(en) | set(fa)):
                       f"{key}: {fa[key]!r}")
 
 ALLOW = {
-    "OMNIX", "v0.1", "Excel", "Word", "PowerPoint", "English", "فارسی",
+    "OMNIX", "v0.2", "Excel", "Word", "PowerPoint", "English", "فارسی",
     "OpenAI-compatible", "Anthropic-compatible", "Gemini-compatible",
     # About page: fixed content mandated by spec Section 8.
     "Powered by Mr Ali", "Email", "Telegram", "Telegram Channel", "Facebook",

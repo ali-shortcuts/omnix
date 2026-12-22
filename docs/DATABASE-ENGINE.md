@@ -95,7 +95,7 @@ Run: `dotnet run --project tests/OMNIX.DatabaseTests -c Release`
 (CI: `.github/workflows/database-tests.yml`, Ubuntu; Windows build remains
 in `build.yml`.)
 
-Focus2 hardening (v0.1): purchase برگشتی/لغو status across primitives
+Focus2 hardening (v0.2): purchase برگشتی/لغو status across primitives
 and Afghan templates (stock/totals/گزارش exclude it, rows kept);
 mixed-currency sheets head money (افغانی/دالر), format amounts without
 an افغانی suffix, and split summary/totals per currency with that
@@ -107,7 +107,7 @@ emptied table); duplicate sample keys for autoFrom/stock matching are
 rejected with a repair hint; preview-diff lists the reference-lists
 table and the totals rows actually in the plan.
 
-Lane database/Afghan audit (v0.1): reference-list columns are shared by
+Lane database/Afghan audit (v0.2): reference-list columns are shared by
 identical choice lists (one ولایت column, unique headers — duplicate
 headers previously made 7 templates fail plan submission in Excel);
 compiled stage ids are capped at 40 chars; oversized reference lists are
@@ -127,7 +127,7 @@ reserve digits, NEVER rules, examples and the build instruction inside
 the 2,600-char cap. Regression evidence: `LaneDatabaseTests.cs`
 (compiled-plan invariants for every template included).
 
-Math hardening (v0.1, lane 11): computed money is stored `ROUND`-ed to
+Math hardening (v0.2, lane 11): computed money is stored `ROUND`-ed to
 its currency precision (AFN/PKR whole, USD and mixed افغانی/دالر cents;
 percent/gram/division formulas keep full precision) so displayed lines
 add to the displayed total — display formatting alone never rounds.

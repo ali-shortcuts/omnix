@@ -1,9 +1,9 @@
-# OMNIX v0.1 — Release Notes / یادداشت انتشار
+# OMNIX v0.2 — Release Notes / یادداشت انتشار
 
-> Released 2026-12-20 as **v0.1** (Lite and Offline installers). Product version reset by owner decision:
-> **v0.1** everywhere user-visible (installer `MyAppVersion` default `0.1`;
+> Released 2026-12-20 as **v0.2** (Lite and Offline installers). Product version reset by owner decision:
+> **v0.2** everywhere user-visible (installer `MyAppVersion` default `0.1`;
 > the internal assembly version keeps the extra segments .NET requires and
-> is never displayed; About/installer/tag show v0.1). Earlier preview tags
+> is never displayed; About/installer/tag show v0.2). Earlier preview tags
 > were development previews, not product versions. Knowledge-pack
 > and skill versions are independent content versions (see below).
 
@@ -46,7 +46,7 @@ OMNIX یک افزونهٔ هوش مصنوعی برای Microsoft Word، Excel و
 
 ### صادقانه بدانید
 - رفتار واقعی داخل Windows/Office هنوز روی کامپیوتر واقعی آزمایش نهایی
-  نشده است؛ تست خودکار (۱۰٬۳۰۱ تست) و بیلد ویندوز در CI انجام شده، اما
+  نشده است؛ تست خودکار (۲۸٬۰۳۷ تست) و بیلد ویندوز در CI انجام شده، اما
   آزمایش پنج دستور روی Office واقعی قدم بعدی است.
 - نرخ‌ها و اعداد رسمی دولتی که از منبع مطمئن ثابت نشده، ساخته نشده‌اند؛
   فیلد قابل تنظیم‌اند.
@@ -97,7 +97,7 @@ and document building from Persian or English instructions.
 
 ### Honest notes
 - Real Windows/Office behaviour has not yet had its final real-machine
-  validation; automated tests (10,301) and Windows CI builds pass, and the
+  validation; automated tests (28,037) and Windows CI builds pass, and the
   five-prompt real-Office test is the next step.
 - Official government rates that could not be verified from reliable
   sources were not invented; they are configurable fields.

@@ -1,4 +1,4 @@
-# Cross-app handoff, read-only citations, skill picker (v0.1)
+# Cross-app handoff, read-only citations, skill picker (v0.2)
 
 Three user-controlled additions in the chat pane toolbar (skill picker +
 Share/Receive context), all opt-in and bounded. Real Windows/Office

@@ -21,7 +21,7 @@
 4. Per-user copy to `%LOCALAPPDATA%\Programs\OMNIX` (no admin).
 5. Clean previous install: program folder and OMNIX-owned `Addins\OMNIX` keys only. Shared Office `Resiliency\DisabledItems`/`CrashingAddinList` state is **preserved unchanged** — OMNIX never clears it to force itself enabled.
 6. VSTO Runtime only if genuinely missing: **Lite** downloads it from Microsoft after consent (SHA-256 + Authenticode checked); **Offline** bundles it. This is the only step that may show an Administrator prompt.
-7. Deployment trust goes through Microsoft's VSTO deployment installer with normal trust validation. The installer does **not** silently import a certificate into `TrustedPublisher`/`Root`; trust rejection stops integration. (v0.1 uses a temporary development manifest certificate — development-only, not the production trust model.)
+7. Deployment trust goes through Microsoft's VSTO deployment installer with normal trust validation. The installer does **not** silently import a certificate into `TrustedPublisher`/`Root`; trust rejection stops integration. (v0.2 uses a temporary development manifest certificate — development-only, not the production trust model.)
 8. Write the canonical versionless `HKCU\Software\Microsoft\Office\{host}\Addins\OMNIX` with `LoadBehavior=3` + `Manifest=file:///…|vstolocal`, only for hosts found on the machine. Legacy versioned OMNIX keys are cleanup-only.
 9. Verify by reading back every value and the installed `OMNIX-build-identity.json` hashes → `install-debug.log`; post-install verification failure returns exit code `10`.
 
@@ -43,6 +43,6 @@ User message
 ## Decisions consciously made (per spec 4.4 / section 11)
 
 - Ribbon tab placed **after Home** (`insertAfterMso="TabHome"`), keytip `OX`.
-- Theme default **Dark** (black background); full Persian RTL / English LTR UI (342 localization keys, fa/en parity gated in CI), switchable without restarting Office.
+- Theme default **Dark** (black background); full Persian RTL / English LTR UI (343 localization keys, fa/en parity gated in CI), switchable without restarting Office.
 - Privacy default on fresh install is **CloudAllowed** so the keyless default provider works immediately; `LocalOnly` and `AskBeforeSending` remain available and existing explicit choices are preserved on upgrade. Enforcement is in the Gateway before any cloud call.
 - Tool protocol: native function-calling where the provider supports it, with a portable fenced-block fallback so weak/free models work the same way. Write tools are whitelisted, previewed and confirmed (Ask/Plan/Edit modes), and journalled for per-change accept/reject.

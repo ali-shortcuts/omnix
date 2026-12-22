@@ -1,6 +1,6 @@
 # ============================================================================
 # post-install-verify.ps1
-# OMNIX v0.1: verify installed payload identity, the exact registration
+# OMNIX v0.2: verify installed payload identity, the exact registration
 # shape at HKCU\Software\Microsoft\Office\<Host>\Addins\OMNIX (values, no
 # legacy versioned key, no duplicate OMNIX Addins key), and that every
 # registered host actually connects in Office.

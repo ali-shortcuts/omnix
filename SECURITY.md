@@ -4,11 +4,11 @@
 
 | Version | Supported |
 | ------- | --------- |
-| v0.1    | ✅ Yes    |
+| v0.2    | ✅ Yes    |
 | Older / unreleased builds | ❌ No |
 
-Only the current **v0.1** release receives security fixes. Please update to
-the latest v0.1 build before reporting an issue, and include the exact build
+Only the current **v0.2** release receives security fixes. Please update to
+the latest v0.2 build before reporting an issue, and include the exact build
 you tested in your report.
 
 ## Reporting a vulnerability
@@ -20,7 +20,7 @@ Report it privately through GitHub Security Advisories:
 1. Go to the repository's **Security** tab.
 2. Choose **Advisories → Report a vulnerability**
    (or open <https://github.com/ali-shortcuts/omnix/security/advisories/new>).
-3. Describe the issue, the affected version (v0.1), the Windows and Office
+3. Describe the issue, the affected version (v0.2), the Windows and Office
    versions involved, and clear steps to reproduce it.
 
 Private reporting keeps users safe while a fix is prepared. Please do not
@@ -28,7 +28,7 @@ post exploit details, API keys, personal documents, or diagnostic files
 containing private data in public issues, discussions, or pull requests.
 
 You can expect an acknowledgement of a private report, an assessment of
-whether it is accepted, and — for accepted reports — a fix in a v0.1 update
+whether it is accepted, and — for accepted reports — a fix in a v0.2 update
 with credit in the release notes if you would like it.
 
 ## Scope

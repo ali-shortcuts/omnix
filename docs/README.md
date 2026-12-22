@@ -1,6 +1,6 @@
 # OMNIX documentation index
 
-Current product version is **v0.1** (Lite and Offline installers; version
+Current product version is **v0.2** (Lite and Offline installers; version
 numbers are always exactly two numbers). Start with the repository
 [README](../README.md), then use this index. Documents are grouped so a
 dated historical record is never mistaken for current guidance.
@@ -8,7 +8,7 @@ dated historical record is never mistaken for current guidance.
 ## Users
 
 - [INSTALL.md](INSTALL.md) — install (Lite/Offline), first run, troubleshooting.
-- [RELEASE-NOTES.md](RELEASE-NOTES.md) — v0.1 release notes (fa/en).
+- [RELEASE-NOTES.md](RELEASE-NOTES.md) — v0.2 release notes (fa/en).
 - [DIAGNOSTICS.md](DIAGNOSTICS.md) — bug monitor: send `omnix-bugs.json` complete.
 - [PROVIDER_MATRIX.md](PROVIDER_MATRIX.md) — free-first providers, keys, Afghanistan notes.
 - [DATABASE-REAL-MACHINE-TEST.md](DATABASE-REAL-MACHINE-TEST.md) — real-Office database checklist.
@@ -29,7 +29,7 @@ dated historical record is never mistaken for current guidance.
 - [SECURITY.md](SECURITY.md), [REQUIREMENTS-TRACEABILITY.md](REQUIREMENTS-TRACEABILITY.md),
   [SPEC-COMPLIANCE.md](SPEC-COMPLIANCE.md), [COMPETITOR-RESEARCH.md](COMPETITOR-RESEARCH.md),
   [OPENCODE-FEASIBILITY.md](OPENCODE-FEASIBILITY.md).
-- [ENGINEERING-PLAYBOOK.md](ENGINEERING-PLAYBOOK.md) — how v0.1 was built, bug
+- [ENGINEERING-PLAYBOOK.md](ENGINEERING-PLAYBOOK.md) — how v0.2 was built, bug
   classes fixed, future risks, exact upgrade checklist, cleanup policy.
 - [CROSS-APP-HANDOFF.md](CROSS-APP-HANDOFF.md), [PERFORMANCE.md](PERFORMANCE.md),
   [STARTUP-MEMORY.md](STARTUP-MEMORY.md), [OFFICE-COMPATIBILITY.md](OFFICE-COMPATIBILITY.md)

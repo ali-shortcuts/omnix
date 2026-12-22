@@ -340,12 +340,12 @@ gate, and a hard daily call cap. Each step needs real-Office proof on
 ## 12. Re-check against proven products (2026-12-20)
 
 Web re-check of the four reference products named for OMNIX hardening.
-OMNIX status is from the code at v0.1 (10,301 tests, 323 capabilities,
-342 fa/en keys; ranks 1+4 implemented 2026-12-21, see §13); real Windows/Office behaviour remains unproven, which is
+OMNIX status is from the code at v0.2 (28,037 tests, 323 capabilities,
+343 fa/en keys; ranks 1+4 implemented 2026-12-21, see §13); real Windows/Office behaviour remains unproven, which is
 itself the largest gap versus every product below — they are all generally
 available and field-proven, OMNIX is not yet.
 
-| Proven pattern | Who proves it | OMNIX v0.1 | Remaining gap |
+| Proven pattern | Who proves it | OMNIX v0.2 | Remaining gap |
 |---|---|---|---|
 | Word tracked-changes review list + comment-thread work | Claude for Word: edits land as revisions, accept/reject in Word's review pane, comment threads answered with what changed and why | `review.track_changes` capability + comment count/story in context + per-change journal accept/reject | **Implemented 2026-12-21 (§13):** pane review list + `review.accept_one`/`review.reject_one` with identity-key guard and destructive confirmation in every mode. Remaining: edits do not land *as* tracked changes by default (model is prompted to enable `review.track_changes` first for redline requests), and no comment-thread loop. |
 | Cross-app shared conversation | Claude: one conversation across Excel/PowerPoint/Word/Outlook; ChatGPT upgraded add-in shares history/memory/plugins | Per-window isolated controllers; history per document | **Gap (rank 2):** no opt-in cross-document context handoff (e.g. Excel figures → PowerPoint deck). Isolation is a safety feature; add explicit, user-approved handoff, not silent sharing. Outlook host is out of scope. |
@@ -371,9 +371,9 @@ scripts — the stage OMNIX deliberately omits).
 
 ## 13. Implemented 2026-12-21 — review list, standing instructions, @skill
 
-Feasible gaps from §12 ranks 1+4 (P3/P9), implemented locally at v0.1
-(10,301 tests, 323 capabilities — Excel 161 / Word 83 / PowerPoint 79 —
-342 fa/en keys, after the capabilities integration). Real Windows/Office behaviour remains unproven.
+Feasible gaps from §12 ranks 1+4 (P3/P9), implemented locally at v0.2
+(28,037 tests, 323 capabilities — Excel 161 / Word 83 / PowerPoint 79 —
+343 fa/en keys, after the capabilities integration). Real Windows/Office behaviour remains unproven.
 
 - **Tracked-changes review list (Word pane).** A "Tracked changes" button
   (Word only) opens a bounded list beside the chat: total count, Track

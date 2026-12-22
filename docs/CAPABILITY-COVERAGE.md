@@ -9,7 +9,7 @@ After: **216** (92 Excel, 69 Word, 55 PowerPoint), then the Excel expansion
 lane added 69, the Word lane added 12 and the PowerPoint lane added 24, and
 the competitor lane added `review.accept_one`/`review.reject_one` (the one
 identity-key-guarded implementation, also served by the pane review list):
-**323** (161 Excel, 83 Word, 79 PowerPoint), with 342 localization keys fa+en.
+**323** (161 Excel, 83 Word, 79 PowerPoint), with 343 localization keys fa+en.
 Counts are registry descriptors only;
 the separate bounded read tools, Vision captures, `create_data_table`, `write_to_cell`,
 `insert_formula`, `format_range`, `rewrite_selected_text`, `insert_slide`,
@@ -159,7 +159,7 @@ graphics, footer, slide number and notes direction slide-state;
 notes append text-guarded. Group/ungroup, merge/split, section
 rename/delete, transition apply-to-all and animation.set have no
 faithful snapshot and keep Reject honestly disabled. Localization keys
-342 fa+en after the capabilities integration (competitor + UI lanes
+343 fa+en after the capabilities integration (competitor + UI lanes
 added the new UI strings); fa/en behaviour is also in the direction
 capabilities and bilingual previews.
 
@@ -194,7 +194,7 @@ in-workbook formula validator. No VBA, shell, external links/connections
 or arbitrary files. Real-Office behaviour of the new COM calls is UNPROVEN
 until tested on Windows/Office.
 
-## Word lane (12, v0.1) + competitor review (2)
+## Word lane (12, v0.2) + competitor review (2)
 
 `document.template_letter`, `document.template_minutes`, `selection.direction`,
 `comment.delete_one`, `table.delete`,

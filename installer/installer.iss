@@ -18,7 +18,7 @@
 
 #define MyAppName "OMNIX"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1"
+  #define MyAppVersion "0.2"
 #endif
 #define MyAppPublisher "Mr Ali"
 
@@ -31,13 +31,13 @@
 ;           Bundles payload\vstor_redist.exe; needs no network at install.
 ; CI pins the expected SHA-256 of the Microsoft download with
 ; /DVstoSha256=<hex> (computed from its signature-verified copy), and
-; passes the version the same bare way (/DMyAppVersion=0.1-smoke).
+; passes the version the same bare way (/DMyAppVersion=0.2-smoke).
 ; An ISCC /D<name>=<value> value is stored as a RAW string, not parsed
 ; as an ISPP expression (ISPP ParseDefinition: MakeStr(Value, V)), so
-; it must NOT be quoted: /DMyAppVersion='0.1-smoke' makes the quote
+; it must NOT be quoted: /DMyAppVersion='0.2-smoke' makes the quote
 ; characters part of the value, and every {#...} emission then carries
 ; them literally -- in [Code] the appVersion line expanded to
-; '... "v'0.1-smoke",' and Pascal Script aborted ("comma expected",
+; '... "v'0.2-smoke",' and Pascal Script aborted ("comma expected",
 ; PR209 windows-smoke lines 175, then 187 after a Copy()-based
 ; normalization that could not help because the quotes are content,
 ; not syntax). When the hash define is empty, the downloaded file is

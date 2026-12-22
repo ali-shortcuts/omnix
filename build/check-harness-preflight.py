@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Preflight class audit for the WPF workspace-startup harness (v0.1).
+"""Preflight class audit for the WPF workspace-startup harness (v0.2).
 
 PR209 CI repeatedly burned the full 240s outer kill on hangs that were
 anonymous or misattributed (template steps, segment duplicate breaker,
