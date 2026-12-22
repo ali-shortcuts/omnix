@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
 using OMNIX.Core.Logging;
+using OMNIX.Core.Settings;
 using OMNIX.Core.Storage;
 
 namespace OMNIX.Core.Ui
@@ -75,19 +76,23 @@ namespace OMNIX.Core.Ui
             double available = ActualHeight > 0 ? ActualHeight - 48 : 380;
             menu.MaxHeight = Math.Max(160, Math.Min(380, available));
         }
+        // NOTE: SettingsManager/ThemeMode stay unqualified (via the
+        // OMNIX.Core.Settings using). The namespace-qualified form
+        // would bind to this class's Settings property (a
+        // SettingsView), which shadows the namespace (CS1061).
         private void SyncThemeToggle()
         {
-            bool dark = Settings.SettingsManager.Instance.Settings.Theme !=
-                Settings.ThemeMode.Light;
+            bool dark = SettingsManager.Instance.Settings.Theme !=
+                ThemeMode.Light;
             ThemeToggleButton.Content = dark ? "☀" : "☾";
             ThemeToggleButton.ToolTip = dark ? "Day" : "Night";
         }
         private void OnThemeToggle(object sender, RoutedEventArgs e)
         {
-            var settings = Settings.SettingsManager.Instance.Settings;
-            settings.Theme = settings.Theme == Settings.ThemeMode.Light
-                ? Settings.ThemeMode.Dark : Settings.ThemeMode.Light;
-            Settings.SettingsManager.Instance.SaveExplicit();
+            var settings = SettingsManager.Instance.Settings;
+            settings.Theme = settings.Theme == ThemeMode.Light
+                ? ThemeMode.Dark : ThemeMode.Light;
+            SettingsManager.Instance.SaveExplicit();
             Theming.ThemeManager.Instance.NotifySettingsChanged();
             SyncThemeToggle();
         }
