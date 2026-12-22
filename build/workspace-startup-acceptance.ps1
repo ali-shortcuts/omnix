@@ -289,6 +289,8 @@ class WorkspaceStartupRegression {
             string liveLanguage=SettingsManager.Instance.Settings.UiLanguage;
             SettingsManager.Instance.Settings.UiLanguage="en";
             liveChat.SetBusy(true);
+            liveChat.SetExecutionProvider("Kilo Gateway","model-x");
+            liveChat.ShowOperation("waiting for model · Kilo Gateway · model-x · round 1","provider_request_sent");
             liveChat.ShowOperation("load_skill · excel-database","skill_load");
             liveChat.ShowOperation("3/12 · Headers · Sales!A1:F1 · tool=create_data_table · ribbon=Home · action=apply","stage_execution");
             // Heartbeat/phase-only report must not wipe the stage label.
@@ -301,7 +303,7 @@ class WorkspaceStartupRegression {
             // stage label lives in the chronological history below.
             Check(liveText.Text=="Waiting for model","Live activity header must be Waiting for model only: "+liveText.Text);
             var liveHistory=(TextBox)liveChat.FindName("ExecutionHistory");
-            Check(liveHistory.Text.Contains("Skill · excel-database") && liveHistory.Text.Contains("3/12") && liveHistory.Text.Contains("Tool=create_data_table") && !liveHistory.Text.Contains("load_skill"),"Live activity history missing localized skill/stage lines: "+liveHistory.Text);
+            Check(liveHistory.Text.Contains("Skill · excel-database") && liveHistory.Text.Contains("3/12") && liveHistory.Text.Contains("Tool=create_data_table") && !liveHistory.Text.Contains("load_skill") && !liveHistory.Text.Contains("Ctrl+C"),"Live activity history missing localized skill/stage lines: "+liveHistory.Text);
             Check(liveText.FontFamily.Source.Contains("Arial") && liveHistory.FontFamily.Source.Contains("Arial"),"Activity font is not Arial");
             Check(((FrameworkElement)liveChat.FindName("ComposerFrame")).MaxHeight>=210,"Busy composer cap too small");
             liveChat.SetBusy(false);
@@ -1081,11 +1083,10 @@ class WorkspaceStartupRegression {
             view.SetBusy(true);
             view.SetExecutionProvider("Kilo Gateway","model-x");
             view.ShowOperation("request","provider_request_sent");
-            // Provider/model lives in the tooltip + history, never the
-            // one-line status text (appending it truncated "Waiting for
-            // model" in the real pane).
+            // Header is exactly "Waiting for model" (Ali): provider,
+            // model, operation and Ctrl+C never append to it.
             var waitingText=(System.Windows.Controls.TextBlock)view.FindName("ExecutionText");
-            Check(waitingText.Text.Contains("Waiting") && !waitingText.Text.Contains("Kilo Gateway"),"Compact waiting row must show phase only: "+terminal+" text="+waitingText.Text);
+            Check(waitingText.Text=="Waiting for model","Live activity header must be Waiting for model only: "+terminal+" text="+waitingText.Text);
             Check(waitingText.ToolTip==null,"Waiting label must have no provider/other text: "+terminal);
             view.ShowOperation("request",terminal);
             Check(!((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Contains("Waiting"),"Terminal phase still displayed waiting: "+terminal);
