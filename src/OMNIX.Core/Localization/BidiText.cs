@@ -81,7 +81,7 @@ namespace OMNIX.Core.Localization
         /// code-formatted counts/times must too — a Latin "14:30" or "(12)"
         /// in an otherwise Persian pane is a half-localized leak. Apply
         /// only to pure number/time text we format ourselves, never to
-        /// model ids, addresses or version strings (v0.1 stays Latin).
+        /// model ids, addresses or version strings (v0.2 stays Latin).
         /// </summary>
         public static string LocalizeDigits(string text, bool persianUi)
         {

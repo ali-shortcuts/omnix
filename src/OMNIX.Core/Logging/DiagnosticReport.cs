@@ -28,7 +28,10 @@ namespace OMNIX.Core.Logging
             "settings_provider_changed","settings_language_changed",
             "settings_theme_changed","pane_visibility","pane_show_requested",
             "pane_show_failed","pane_show_failed_final","pane_visible_still_false",
-            "pane_create_start","pane_create_ok","pane_create_null","pane_create_fallback" }, StringComparer.Ordinal);
+            "pane_create_start","pane_create_ok","pane_create_null","pane_create_fallback",
+            // Export outcome particles + formula work:
+            "export_diagnostics","export_recipes","export_report",
+            "formula_apply","formula_verify" }, StringComparer.Ordinal);
         private static readonly HashSet<string> Statuses = new HashSet<string>(new[] {
             "plan_required","plan_mismatch","start","end","success","error","exception","omnix_error","failed","cancelled","selected",
             "verified","incomplete","blocked","allowed","shown","accepted","declined","write","read",
@@ -45,7 +48,12 @@ namespace OMNIX.Core.Logging
             "provider_request_sent","provider_resolved","first_token","tool_call_received",
             "context_read","skill_loaded_waiting_build","stage_execution","stage_verify",
             "confirmation_wait","plan_compile","deterministic_rescue","not_eligible",
-            "first_token_90s","stream_stall_75s","switch_and_retry","kept","unkept","working","saved"
+            "first_token_90s","stream_stall_75s","switch_and_retry","kept","unkept","working","saved",
+            // Ambiguous outcomes and export outcomes (never success):
+            "ambiguous","ambiguous_unverified","uncertain","unverified",
+            "unknown_outcome","no_verified_progress","final_before_readback",
+            "model_tools_not_verified","cancelled","invalid_path","built",
+            "export_diagnostics","export_recipes"
         }, StringComparer.Ordinal);
         public static JObject Analyze(IEnumerable<JObject> input)
         {
@@ -73,7 +81,8 @@ namespace OMNIX.Core.Logging
                     if(name=="executor_dispatch") pending["executor|"+tool]=e;
                     if(name=="executor_result") pending.Remove("executor|"+tool);
                     string code=null;
-                    if(e["errorCode"]!=null || new[]{"error","exception","omnix_error","failed","blocked","not_shown","verification_failed","apply_failed","final_verify_failed","incomplete_visible","plan_submit_failed_visible"}.Contains(status)) code="recorded_failure";
+                    if((string)e["outcome"]=="ambiguous" || new[]{"ambiguous","ambiguous_unverified","uncertain","unverified","unknown_outcome","no_verified_progress","final_before_readback","model_tools_not_verified","partial","incomplete"}.Contains(status)) code="ambiguous_outcome";
+                    else if(e["errorCode"]!=null || new[]{"error","exception","omnix_error","failed","blocked","not_shown","verification_failed","apply_failed","final_verify_failed","incomplete_visible","plan_submit_failed_visible"}.Contains(status)) code="recorded_failure";
                     else if(name=="ui_dispatcher_gap") code="ui_delay_observed";
                     else if(name=="write_verification" && status=="incomplete") code="result_not_verified";
                     else if(name=="execution_plan_reject") code="execution_plan_rejected";
@@ -93,13 +102,15 @@ namespace OMNIX.Core.Logging
             var report=new JObject(); report["schema"]=1; report["generatedUtc"]=DateTime.UtcNow.ToString("o");
             report["coreVersion"]=typeof(DiagnosticReport).Assembly.GetName().Version.ToString(2);
             report["retainedEvents"]=retained.Count; report["ignoredEvents"]=ignored; report["evictedEvents"]=evicted; report["omittedTraces"]=omitted;
+            report["droppedEvents"]=ignored+evicted;
             report["limitations"]="A missing end event may mean an active request, log rotation, interruption or crash; it does not prove a root cause. Timing thresholds are diagnostic heuristics. No document, prompt, endpoint, model ID, raw exception or credential content is exported.";
             var allFindings=requests.OfType<JObject>().SelectMany(r=>((JArray)r["findings"]).OfType<JObject>()).ToList();
             var summary=new JObject();summary["traces"]=requests.Count;
-            foreach(string code in new[]{"recorded_failure","ui_delay_observed","result_not_verified","execution_plan_rejected","request_without_terminal_event","stage_without_end_event","long_stage_observed","tool_protocol_rejected"})
+            foreach(string code in new[]{"recorded_failure","ambiguous_outcome","ui_delay_observed","result_not_verified","execution_plan_rejected","request_without_terminal_event","stage_without_end_event","long_stage_observed","tool_protocol_rejected"})
                 summary[code]=allFindings.Count(f=>(string)f["code"]==code);
             report["summary"]=summary;
-            var guide=new JObject();guide["recorded_failure"]="خطا در این مرحله ثبت شده؛ کد خطا و نخستین شکست را بررسی کنید.";
+            var guide=new JObject();guide["ambiguous_outcome"]="نتیجه مبهم است و موفقیت محسوب نمی‌شود؛ با خواندن دوباره بررسی شود.";
+            guide["recorded_failure"]="خطا در این مرحله ثبت شده؛ کد خطا و نخستین شکست را بررسی کنید.";
             guide["ui_delay_observed"]="تأخیر رابط مشاهده شده؛ به‌تنهایی علت هنگ را ثابت نمی‌کند.";
             guide["result_not_verified"]="درستی نتیجه تأیید نشده؛ بررسی بومی و مرحلهٔ ساخت را مقایسه کنید.";
             guide["request_without_terminal_event"]="پایان درخواست ثبت نشده؛ درخواست فعال، قطع یا چرخش لاگ هم ممکن است.";
@@ -112,7 +123,7 @@ namespace OMNIX.Core.Logging
         private static JObject Finding(string code,JObject e,string evidence)
         {
             var o=new JObject();o["code"]=code;o["evidence"]=evidence;o["event"]=e["event"];
-            foreach(string key in new[]{"tool","tsUtc","elapsedMs","errorCode","processId","hresult"}) if(e[key]!=null) o[key]=e[key].DeepClone();
+            foreach(string key in new[]{"tool","capability","skill","mode","outcome","category","host","tsUtc","elapsedMs","errorCode","processId","hresult"}) if(e[key]!=null) o[key]=e[key].DeepClone();
             return o;
         }
         private static JObject Clean(JObject raw)
@@ -133,6 +144,12 @@ namespace OMNIX.Core.Logging
             if(raw["host"]!=null && raw["host"].Type==JTokenType.String && new[]{"Excel","Word","PowerPoint"}.Contains((string)raw["host"])) e["host"]=raw["host"].DeepClone();
             if(raw["tool"]!=null && raw["tool"].Type==JTokenType.String && (ToolNames.IsWhitelisted((string)raw["tool"]) || new[]{"cell_value","formula","heading","table","no_errors","format","text","paragraph_style","table_count","table_content","paragraph_format","slide_count","shape_bounds","text_alignment"}.Contains((string)raw["tool"]))) e["tool"]=raw["tool"].DeepClone();
             if(raw["status"]!=null && raw["status"].Type==JTokenType.String && Statuses.Contains((string)raw["status"])) e["status"]=raw["status"].DeepClone();
+            // Structured particles: ids/enums only, pattern-validated.
+            if(raw["capability"]!=null && raw["capability"].Type==JTokenType.String && Regex.IsMatch((string)raw["capability"],@"\A[a-z0-9_]+\.[a-z0-9_]+\z")) e["capability"]=raw["capability"].DeepClone();
+            if(raw["skill"]!=null && raw["skill"].Type==JTokenType.String && Regex.IsMatch((string)raw["skill"],@"\A[a-z0-9][a-z0-9+\-]*\z")) e["skill"]=raw["skill"].DeepClone();
+            if(raw["mode"]!=null && raw["mode"].Type==JTokenType.String && new[]{"plan","ask","edit","agent"}.Contains((string)raw["mode"])) e["mode"]=raw["mode"].DeepClone();
+            if(raw["outcome"]!=null && raw["outcome"].Type==JTokenType.String && new[]{"success","failure","ambiguous","other"}.Contains((string)raw["outcome"])) e["outcome"]=raw["outcome"].DeepClone();
+            if(raw["category"]!=null && raw["category"].Type==JTokenType.String && new[]{"install","uninstall","startup","ribbon","pane","ui","activity","settings","provider","model","skill","plan","confirmation","stage","reveal","verify","undo","performance","tool","formula","export","chat","error","request","general"}.Contains((string)raw["category"])) e["category"]=raw["category"].DeepClone();
             int hr;
             if(raw["hresult"]!=null && raw["hresult"].Type==JTokenType.Integer && int.TryParse(raw["hresult"].ToString(),out hr)) e["hresult"]=hr;
             ErrorCode error;

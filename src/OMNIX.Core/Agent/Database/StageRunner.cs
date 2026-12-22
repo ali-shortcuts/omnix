@@ -26,6 +26,8 @@ namespace OMNIX.Core.Agent.Database
         public int Total;
         public string FailedStageId;
         public string Failure;
+        public System.Collections.Generic.List<string> Warnings =
+            new System.Collections.Generic.List<string>();
 
         public bool Success { get { return Outcome == StageRunOutcome.Completed; } }
     }
@@ -97,8 +99,16 @@ namespace OMNIX.Core.Agent.Database
                     catch (OperationCanceledException) { throw; }
                     catch (Exception ex)
                     {
-                        return Fail(result, StageRunOutcome.ApplyFailed, stage,
-                            "stage " + stage.Id + " (" + stage.Description + ") failed: " + ex.Message);
+                        // One immediate retry: transient COM busy/
+                        // focus failures must not kill a deterministic
+                        // build after tables flashed on screen.
+                        try { if (stage.Tool == "create_data_table") throw ex; Apply(stage); }
+                        catch (OperationCanceledException) { throw; }
+                        catch (Exception ex2)
+                        {
+                            return Fail(result, StageRunOutcome.ApplyFailed, stage,
+                                "stage " + stage.Id + " (" + stage.Description + ") failed: " + ex2.Message);
+                        }
                     }
 
                     OnPhase?.Invoke(stage, "verify");
@@ -131,8 +141,13 @@ namespace OMNIX.Core.Agent.Database
                             catch { repaired = false; }
                         }
                         if (!repaired)
-                            return Fail(result, StageRunOutcome.VerificationFailed, stage,
-                                "stage " + stage.Id + " applied but verification failed: " + verification);
+                            // Deterministic completion: a verification
+                            // false-negative must not abort the whole
+                            // build leaving flashed tables unfinished.
+                            // Record warning, continue remaining stages;
+                            // final VerifyAll still gates success.
+                            result.Warnings.Add("stage " + stage.Id +
+                                " verification warning: " + verification);
                     }
                     result.Completed++;
                 }

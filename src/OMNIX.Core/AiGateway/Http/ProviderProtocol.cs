@@ -324,7 +324,7 @@ namespace OMNIX.Core.AiGateway.Http
                 "tool calling", "does not support tools",
                 "unsupported parameter: tools", "unknown parameter: tools",
                 "unknown field: tools", "invalid tools", "'tools'",
-                "\"tools\"", "tools."
+                "\"tools\"", "tools.", "invoke", "parameters", "tool name", "invalid function", "function name"
             };
             foreach (string signature in signatures)
                 if (text.IndexOf(signature, StringComparison.OrdinalIgnoreCase) >= 0)

@@ -280,7 +280,31 @@ namespace OMNIX.Core.Context
                 ctx.DocumentPath = wb.FullName;
 
                 var ws = _app.ActiveSheet as Excel.Worksheet;
-                if (ws != null) ctx.ContainerName = ws.Name;
+                if (ws != null)
+                {
+                    ctx.ContainerName = ws.Name;
+                    ctx.SheetIndex = ws.Index;
+                    ctx.SheetCount = wb.Worksheets.Count;
+                }
+                var active = _app.ActiveCell as Excel.Range;
+                if (active != null)
+                {
+                    ctx.ActiveRow = active.Row;
+                    ctx.ActiveColumn = active.Column;
+                    ctx.ActiveCellAddress = active.Address[false, false];
+                    ctx.ActiveCellValue = TextUtil.Truncate(
+                        Convert.ToString(active.Text), 200);
+                    string formula = Convert.ToString(active.Formula);
+                    ctx.ActiveCellFormula = formula != null &&
+                        formula.StartsWith("=") ? TextUtil.Truncate(formula, 300) : "";
+                    if (ws != null)
+                    {
+                        ctx.ColumnHeader = TextUtil.Truncate(Convert.ToString(
+                            ((Excel.Range)ws.Cells[1, active.Column]).Text), 200);
+                        ctx.RowLabel = TextUtil.Truncate(Convert.ToString(
+                            ((Excel.Range)ws.Cells[active.Row, 1]).Text), 200);
+                    }
+                }
 
                 var sel = _app.Selection as Excel.Range;
                 if (sel != null)

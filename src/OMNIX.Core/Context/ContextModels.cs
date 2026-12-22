@@ -26,6 +26,30 @@ namespace OMNIX.Core.Context
         /// <summary>Excel: "$A$1:$F$50". Word/PPT: first words of selection.</summary>
         public string SelectionAddress { get; set; }
         public string SelectionText { get; set; }
+        public int SheetIndex { get; set; }
+        public int SheetCount { get; set; }
+        public int ActiveRow { get; set; }
+        public int ActiveColumn { get; set; }
+        public string ActiveCellAddress { get; set; }
+        public string ActiveCellValue { get; set; }
+        public string ActiveCellFormula { get; set; }
+        public string ColumnHeader { get; set; }
+        public string RowLabel { get; set; }
+
+        public string ExactLocationText()
+        {
+            if (Host != HostType.Excel) return SelectionAddress ?? "";
+            return "workbook=" + (DocumentName ?? "") +
+                "; sheet=" + (ContainerName ?? "") +
+                " (" + SheetIndex + "/" + SheetCount + ")" +
+                "; activeCell=" + (ActiveCellAddress ?? SelectionAddress ?? "") +
+                "; column=" + ActiveColumn + "; row=" + ActiveRow +
+                "; selection=" + (SelectionAddress ?? "") +
+                "; value=" + (ActiveCellValue ?? "") +
+                "; formula=" + (ActiveCellFormula ?? "") +
+                "; columnHeader=" + (ColumnHeader ?? "") +
+                "; rowLabel=" + (RowLabel ?? "");
+        }
 
         public string ValuesPreview { get; set; }
         public string FormulasPreview { get; set; }
@@ -66,7 +90,9 @@ namespace OMNIX.Core.Context
             {
                 case HostType.Excel:
                     return "Excel: " + DocumentName + " / " + (ContainerName ?? "?")
-                         + ExactCellText(SelectionAddress, persianDigits);
+                         + ExactCellText(SelectionAddress, persianDigits) +
+                         (string.IsNullOrEmpty(ActiveCellValue) ? "" :
+                          " = " + ActiveCellValue);
                 case HostType.Word:
                     return "Word: " + DocumentName
                          + (string.IsNullOrEmpty(SelectionAddress) ? "" : " / " + SelectionAddress);

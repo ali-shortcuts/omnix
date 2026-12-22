@@ -137,7 +137,19 @@ namespace OMNIX.Core.Agent
             _plan = plan;
             _host = host.ToString();
             Checkpoint();
-            return "Plan accepted. Execute the next pending step exactly; a native check follows each write. " + Summary();
+            return "Plan accepted. OMNIX executes every pending step itself deterministically; the model must not re-call them. " + Summary();
+        }
+
+        // Deterministic self-execution (Ali photo 2026-12-22): after
+        // submit_execution_plan the model often never called the next
+        // execute_office_capability step, so Excel stayed unchanged.
+        // OMNIX now runs the accepted plan itself; each step still
+        // passes mode/confirmation/skill gates and native checks.
+        public List<ToolCall> PendingStepCalls()
+        {
+            return Steps.Where(s => !_passed.Contains((string)s["id"]))
+                .Select(s => new ToolCall { Name = (string)s["tool"],
+                    ArgumentsJson = s["args"].ToString(Formatting.None) }).ToList();
         }
 
         public bool HasStartedOrApplied { get { return _started.Count > 0 || _applied.Count > 0; } }

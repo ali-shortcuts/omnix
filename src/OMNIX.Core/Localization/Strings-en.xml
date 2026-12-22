@@ -12,6 +12,7 @@
     <sys:String x:Key="S.Menu">Menu</sys:String>
     <sys:String x:Key="S.Pane.Menu">Pane</sys:String>
     <sys:String x:Key="S.Pane.Close">Close pane</sys:String>
+    <sys:String x:Key="S.Pane.Default">Default</sys:String>
     <sys:String x:Key="S.Pane.DockRight">Dock right</sys:String>
     <sys:String x:Key="S.Pane.DockLeft">Dock left</sys:String>
     <sys:String x:Key="S.Pane.Float">Float (undock)</sys:String>
@@ -23,7 +24,7 @@
 
     <!-- === Chat === -->
     <sys:String x:Key="S.Chat.Send">Send</sys:String>
-    <sys:String x:Key="S.Chat.Stop">Stop</sys:String>
+    <sys:String x:Key="S.Chat.Stop">Press Ctrl+C to stop</sys:String>
     <sys:String x:Key="S.Chat.Stopping">Stopping…</sys:String>
     <sys:String x:Key="S.Chat.SendHint">Enter to send, Shift+Enter for a new line</sys:String>
     <sys:String x:Key="S.Chat.NewChat">New Chat</sys:String>
@@ -153,7 +154,7 @@
     <!-- === About (exact, fixed content — spec Section 8) === -->
     <sys:String x:Key="S.About.Title">Powered by Mr Ali</sys:String>
     <sys:String x:Key="S.About.GitHub">GitHub</sys:String>
-    <sys:String x:Key="S.About.Text">Created and developed by Mr Ali, an independent developer building practical digital tools, automation solutions, and useful projects. Follow the channels below for updates, new projects, and useful content.</sys:String>
+    <sys:String x:Key="S.About.Text">Created and developed by Mr Ali, an independent developer building practical digital tools, automation solutions, and useful projects. Follow the channels below for updates, new projects, and useful content. Guide: press Ctrl+C to stop a running request.</sys:String>
 
     <!-- === Installer / misc === -->
     <sys:String x:Key="S.Misc.Version">Version</sys:String>

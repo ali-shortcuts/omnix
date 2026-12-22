@@ -49,6 +49,17 @@ namespace OMNIX.Core.Logging
         public const long DiskWarnBytes = 200L * 1024 * 1024;
         public const long DiskFailBytes = 50L * 1024 * 1024;
 
+        // Capability surface baselines (registry totals, v0.2):
+        // a drop below these means a surface silently vanished.
+        public const int ExcelCapabilityBaseline = 161;
+        public const int WordCapabilityBaseline = 83;
+        public const int PowerPointCapabilityBaseline = 79;
+        // Skill slice budget (SkillSelector.DefaultMaxChars): packs
+        // whose instructions exceed it are slice-truncated at load.
+        public const int SkillSliceBudgetChars =
+            SkillSelector.DefaultMaxChars;
+        public const int SkillTitleCapChars = 120;
+
         private static readonly object Gate = new object();
         private static bool _ranThisSession;
         private static JObject _lastReport;
@@ -214,8 +225,14 @@ namespace OMNIX.Core.Logging
             if (settings != null)
                 checksRun += Run(findings, "settings",
                     () => AuditSettings(settings, findings));
+            int bundledSkillTexts = -1, unparsedSkillTexts = 0;
+            IList<SkillPack> packs = skillPacks;
+            if (packs == null)
+                packs = LoadBundledPacks(out bundledSkillTexts,
+                    out unparsedSkillTexts);
+            IList<SkillPack> packsForAudit = packs;
             checksRun += Run(findings, "skill", () =>
-                AuditSkills(skillPacks ?? LoadBundledPacks(), findings));
+                AuditSkills(packsForAudit, findings));
             checksRun += Run(findings, "provider", () => AuditProviderStats(findings));
             checksRun += Run(findings, "performance", () => AuditTimingStats(findings));
 
@@ -234,7 +251,7 @@ namespace OMNIX.Core.Logging
             var report = new JObject
             {
                 ["kind"] = "omnix-proactive-audit",
-                ["appVersion"] = "v0.1",
+                ["appVersion"] = "v0.2",
                 ["overall"] = errors > 0 ? "fail" : warnings > 0 ? "warn" : "pass",
                 ["checksRun"] = checksRun,
                 ["findingCount"] = findings.Count,
@@ -242,7 +259,18 @@ namespace OMNIX.Core.Logging
                 ["warnings"] = warnings,
                 ["infos"] = infos,
                 ["findings"] = new JArray(findings.ToArray()),
-                ["performance"] = PerformanceSnapshot()
+                ["performance"] = PerformanceSnapshot(),
+                ["capabilityBaselines"] = new JObject
+                {
+                    ["Excel"] = ExcelCapabilityBaseline,
+                    ["Word"] = WordCapabilityBaseline,
+                    ["PowerPoint"] = PowerPointCapabilityBaseline
+                },
+                ["capabilityCounts"] = capabilities == null
+                    ? new JObject { ["audit"] = "not_run" }
+                    : CapabilityCounts(capabilities),
+                ["skillInventory"] = SkillInventory(packs,
+                    bundledSkillTexts, unparsedSkillTexts)
             };
             lock (Gate) _lastReport = (JObject)report.DeepClone();
             BugMonitor.RecordEvent(errors > 0 ? "warning" : "info", "self_check",
@@ -571,10 +599,10 @@ namespace OMNIX.Core.Logging
                 Version v = Assembly.GetExecutingAssembly().GetName().Version;
                 if (v != null && (v.Major != 0 || v.Minor != 1))
                     Add(findings, "warning", "version", "version.assembly_mismatch",
-                        "نسخهٔ داخلی برنامه با v0.1 یکی نیست؛ نصب ناقص یا مخلوط است.",
-                        "Internal assembly version does not match v0.1; install may be mixed.",
-                        Evidence("assemblyVersion", v.ToString(2), "expected", "0.1"),
-                        "نصاب v0.1 را دوباره اجرا کنید.", "Re-run the v0.1 installer.");
+                        "نسخهٔ داخلی برنامه با v0.2 یکی نیست؛ نصب ناقص یا مخلوط است.",
+                        "Internal assembly version does not match v0.2; install may be mixed.",
+                        Evidence("assemblyVersion", v.ToString(2), "expected", "0.2"),
+                        "نصاب v0.2 را دوباره اجرا کنید.", "Re-run the v0.2 installer.");
             }
             catch { }
         }
@@ -684,9 +712,10 @@ namespace OMNIX.Core.Logging
                         "قالب category.action را نگه دارید.", "Keep the category.action format.");
             }
             // Baseline completeness: a drop means a surface silently vanished.
-            CheckCount(findings, counts, "Excel", 92);
-            CheckCount(findings, counts, "Word", 69);
-            CheckCount(findings, counts, "PowerPoint", 55);
+            CheckCount(findings, counts, "Excel", ExcelCapabilityBaseline);
+            CheckCount(findings, counts, "Word", WordCapabilityBaseline);
+            CheckCount(findings, counts, "PowerPoint",
+                PowerPointCapabilityBaseline);
         }
 
         private static void CheckCount(List<JObject> findings,
@@ -701,6 +730,19 @@ namespace OMNIX.Core.Logging
                 Evidence("host", host, "count", count, "baseline", baseline),
                 "قابلیت‌های حذف‌شده را برگردانید یا دلیل را مستند کنید.",
                 "Restore removed capabilities or document why.");
+        }
+
+        internal static JObject CapabilityCounts(IList<string[]> rows)
+        {
+            var counts = new JObject();
+            foreach (string[] row in rows ?? new List<string[]>())
+            {
+                if (row == null || row.Length < 2) continue;
+                string host = SafeToken(row[0], 32);
+                counts[host] = ((int?)counts[host] ?? 0) + 1;
+            }
+            counts["total"] = rows == null ? 0 : rows.Count;
+            return counts;
         }
 
         // ------------------------------------------------------------------
@@ -798,18 +840,79 @@ namespace OMNIX.Core.Logging
 
         private static List<SkillPack> LoadBundledPacks()
         {
+            int texts, unparsed;
+            return LoadBundledPacks(out texts, out unparsed);
+        }
+
+        private static List<SkillPack> LoadBundledPacks(
+            out int bundledTexts, out int unparsedTexts)
+        {
+            bundledTexts = 0;
+            unparsedTexts = 0;
             var packs = new List<SkillPack>();
             try
             {
                 foreach (string text in SkillLoader.BundledTexts(typeof(BugMonitorAudit).Assembly))
                 {
+                    bundledTexts++;
                     string error;
                     SkillPack pack = SkillPackParser.Parse(text, "bundled", out error);
+                    // A bundled pack that fails to parse is a missing
+                    // skill, counted in the inventory, never silent.
                     if (pack != null) packs.Add(pack);
+                    else unparsedTexts++;
                 }
             }
             catch { }
             return packs;
+        }
+
+        /// <summary>Skill inventory for the sendable report: count,
+        /// per-host counts, bounded id list (explicit truncation flag
+        /// + omitted count), instruction-size totals and slice/title
+        /// truncation risk. Ids and counts only, never instructions.</summary>
+        internal static JObject SkillInventory(IList<SkillPack> packs,
+            int bundledTexts, int unparsedTexts)
+        {
+            packs = packs ?? new List<SkillPack>();
+            var byHost = new JObject();
+            var ids = new JArray();
+            long totalChars = 0;
+            int maxChars = 0, overSlice = 0, titleAtCap = 0;
+            const int MaxIds = 128;
+            foreach (SkillPack pack in packs)
+            {
+                if (pack == null) continue;
+                string host = pack.Host.ToString();
+                byHost[host] = ((int?)byHost[host] ?? 0) + 1;
+                if (ids.Count < MaxIds) ids.Add(SafeToken(pack.Id, 80));
+                int chars = (pack.Instructions ?? "").Length;
+                totalChars += chars;
+                if (chars > maxChars) maxChars = chars;
+                if (chars > SkillSliceBudgetChars) overSlice++;
+                if ((pack.TitleEn ?? "").Length >= SkillTitleCapChars ||
+                    (pack.TitleFa ?? "").Length >= SkillTitleCapChars)
+                    titleAtCap++;
+            }
+            var inventory = new JObject
+            {
+                ["count"] = packs.Count,
+                ["byHost"] = byHost,
+                ["ids"] = ids,
+                ["idsTruncated"] = packs.Count > ids.Count,
+                ["idsOmitted"] = Math.Max(0, packs.Count - ids.Count),
+                ["totalInstructionChars"] = totalChars,
+                ["maxInstructionChars"] = maxChars,
+                ["sliceBudgetChars"] = SkillSliceBudgetChars,
+                ["packsOverSliceBudget"] = overSlice,
+                ["titlesAtCap"] = titleAtCap
+            };
+            if (bundledTexts >= 0)
+            {
+                inventory["bundledTexts"] = bundledTexts;
+                inventory["unparsedBundledTexts"] = unparsedTexts;
+            }
+            return inventory;
         }
 
         internal static void AuditSkills(IList<SkillPack> packs, List<JObject> findings)
@@ -876,6 +979,31 @@ namespace OMNIX.Core.Logging
                         Evidence("id", id, "version", pack.Version ?? ""),
                         "نسخه را اصلاح کنید.", "Fix the version.");
             }
+            // Slice truncation, aggregated: instructions over the slice
+            // budget are truncated at load; titles at the parser cap
+            // may already have been truncated. One finding, not per pack.
+            int overSlice = 0, titleAtCap = 0, maxChars = 0;
+            foreach (SkillPack pack in packs)
+            {
+                if (pack == null) continue;
+                int chars = (pack.Instructions ?? "").Length;
+                if (chars > maxChars) maxChars = chars;
+                if (chars > SkillSliceBudgetChars) overSlice++;
+                if ((pack.TitleEn ?? "").Length >= SkillTitleCapChars ||
+                    (pack.TitleFa ?? "").Length >= SkillTitleCapChars)
+                    titleAtCap++;
+            }
+            if (overSlice > 0 || titleAtCap > 0)
+                Add(findings, "info", "skill", "skill.slice_truncation_risk",
+                    "دستورهای برخی اسکل‌ها از بودجهٔ برش بزرگ‌تر است و هنگام بار شدن بریده می‌شود.",
+                    "Some skill instructions exceed the slice budget and are truncated at load.",
+                    Evidence("packsOverSliceBudget", overSlice,
+                             "sliceBudgetChars", SkillSliceBudgetChars,
+                             "maxInstructionChars", maxChars,
+                             "titlesAtCap", titleAtCap,
+                             "packCount", packs.Count),
+                    "بخش‌های کلیدی را اول دستورها بیاورید تا در برش بماند.",
+                    "Put key guidance first so it survives the slice.");
             // Routing probes: fixed fa/en requests must select the right pack.
             Probe(findings, packs, SkillHost.Excel, "یک دیتابیس تانگ تیل بساز", "afghan-business");
             Probe(findings, packs, SkillHost.Excel, "build a shop database", "excel-database");

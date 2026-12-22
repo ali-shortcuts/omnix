@@ -94,6 +94,8 @@ namespace OMNIX.Core.Logging
         private static Timer _deferredTimer;
         private static bool _deferredTimerArmed;
         private static int _droppedDeferredInfo;
+        private static int _droppedBreadcrumbs;
+        private static int _dedupedEventsSession;
         private static long _documentWrites;
         private static long _trimSerializations;
 
@@ -131,6 +133,28 @@ namespace OMNIX.Core.Logging
             get { lock (Gate) return _droppedPendingBatches; }
         }
 
+        internal static int DroppedBreadcrumbCount
+        {
+            get { lock (Gate) return _droppedBreadcrumbs; }
+        }
+
+        internal static int DedupedEventSessionCount
+        {
+            get { lock (Gate) return _dedupedEventsSession; }
+        }
+
+        /// <summary>Caller holds Gate. Breadcrumb queue is bounded;
+        /// evictions are counted, never silent.</summary>
+        private static void EnqueueBreadcrumbLocked(JObject ev)
+        {
+            Breadcrumbs.Enqueue((JObject)ev.DeepClone());
+            while (Breadcrumbs.Count > MaxBreadcrumbs)
+            {
+                Breadcrumbs.Dequeue();
+                _droppedBreadcrumbs++;
+            }
+        }
+
         // Tests point the monitor at a temp folder. Production never sets this.
         internal static string OverrideLogsDir
         {
@@ -147,6 +171,8 @@ namespace OMNIX.Core.Logging
                     _deferredEnvironment = null;
                     _droppedPendingBatches = 0;
                     _droppedDeferredInfo = 0;
+                    _droppedBreadcrumbs = 0;
+                    _dedupedEventsSession = 0;
                     _documentWrites = 0;
                     _trimSerializations = 0;
                     _sequence = 0;
@@ -256,6 +282,20 @@ namespace OMNIX.Core.Logging
                     (string)finding["titleEn"] ?? checkId,
                     null, host, officeVersion, null);
                 ev["checkId"] = checkId;
+                ev["auditCategory"] =
+                    CleanToken((string)finding["category"], 32);
+                // Capability/skill audit evidence ids become structured
+                // fields so byCapability/bySkill count audit findings too.
+                var auditEvidence = finding["evidence"] as JObject;
+                string auditId = auditEvidence == null ? null
+                    : (string)auditEvidence["id"];
+                if (!string.IsNullOrEmpty(auditId) &&
+                    (string)finding["category"] == "capability")
+                    ev["capability"] = CleanToken(auditId, 100);
+                if (!string.IsNullOrEmpty(auditId) &&
+                    (string)finding["category"] == "skill")
+                    ev["skill"] = CleanToken(auditId, 160);
+                ev["outcome"] = severity == "info" ? "other" : "failure";
                 ev["titleFa"] = CleanText((string)finding["titleFa"], 300);
                 ev["titleEn"] = CleanText((string)finding["titleEn"], 300);
                 ev["fixHintFa"] = CleanText((string)finding["fixHintFa"], 300);
@@ -271,11 +311,7 @@ namespace OMNIX.Core.Logging
                 ev["fingerprint"] = FingerprintText(checkId + "|" +
                     (finding["evidence"] == null ? "" : finding["evidence"].ToString(
                         Newtonsoft.Json.Formatting.None)));
-                lock (Gate)
-                {
-                    Breadcrumbs.Enqueue((JObject)ev.DeepClone());
-                    while (Breadcrumbs.Count > MaxBreadcrumbs) Breadcrumbs.Dequeue();
-                }
+                lock (Gate) EnqueueBreadcrumbLocked(ev);
                 return ev;
             }
             catch { return null; }
@@ -320,11 +356,11 @@ namespace OMNIX.Core.Logging
                 if (!string.IsNullOrWhiteSpace(detail))
                     ev["detail"] = CleanText(detail, 900);
                 ev["durationMs"] = Math.Max(0, durationMs);
-                lock (Gate)
-                {
-                    Breadcrumbs.Enqueue((JObject)ev.DeepClone());
-                    while (Breadcrumbs.Count > MaxBreadcrumbs) Breadcrumbs.Dequeue();
-                }
+                AddStructuredFields(ev, detail);
+                if ((string)ev["outcome"] == "ambiguous" &&
+                    severity == "info")
+                { severity = "warning"; ev["severity"] = "warning"; }
+                lock (Gate) EnqueueBreadcrumbLocked(ev);
                 if (!persist) return true;
                 // Attach the recent flight-recorder trail to failures so the
                 // steps immediately before the bug survive a crash/restart.
@@ -370,17 +406,42 @@ namespace OMNIX.Core.Logging
                     ev["whyNoValidAnswer"] = CleanToken(why, 80);
                 if (!string.IsNullOrEmpty(evidence))
                     ev["evidence"] = CleanText(evidence, 900);
-                lock (Gate)
-                {
-                    Breadcrumbs.Enqueue((JObject)ev.DeepClone());
-                    while (Breadcrumbs.Count > MaxBreadcrumbs)
-                        Breadcrumbs.Dequeue();
-                }
+                AddStructuredFields(ev, detail);
+                if ((string)ev["outcome"] == "ambiguous" &&
+                    severity == "info")
+                { severity = "warning"; ev["severity"] = "warning"; }
+                lock (Gate) EnqueueBreadcrumbLocked(ev);
                 if (severity == "error" || severity == "warning")
                     ev["breadcrumbs"] = BreadcrumbSnapshot(20);
                 return Persist(ev, null);
             }
             catch { return false; }
+        }
+
+        /// <summary>Structured tool/capability/skill/mode/outcome fields
+        /// from the detail tokens callers already emit, so the summary
+        /// counts byTool/byCapability/bySkill/byMode and ambiguous
+        /// outcomes are never folded into success. Tokens only (ids and
+        /// enums); values pass CleanToken, never free text.</summary>
+        private static void AddStructuredFields(JObject ev, string detail)
+        {
+            string tool = RuntimeDiagnosticJournal.ExtractDetailToken(detail, "tool");
+            if (!string.IsNullOrEmpty(tool)) ev["tool"] = CleanToken(tool, 100);
+            string capability = RuntimeDiagnosticJournal.ExtractDetailToken(detail, "capability");
+            if (!string.IsNullOrEmpty(capability))
+                ev["capability"] = CleanToken(capability, 100);
+            string skill = RuntimeDiagnosticJournal.ExtractDetailToken(detail, "skill");
+            if (!string.IsNullOrEmpty(skill)) ev["skill"] = CleanToken(skill, 160);
+            string mode = RuntimeDiagnosticJournal.ExtractDetailToken(detail, "mode");
+            if (!string.IsNullOrEmpty(mode))
+                ev["mode"] = CleanToken(mode.ToLowerInvariant(), 32);
+            string outcome = RuntimeDiagnosticJournal.OutcomeOf(
+                (string)ev["status"], detail);
+            string severity = (string)ev["severity"];
+            if (outcome == "other" && (severity == "error" ||
+                severity == "fatal" || severity == "warning"))
+                outcome = "failure";
+            ev["outcome"] = outcome;
         }
 
         public static bool SetEnvironment(EnvironmentInfo env)
@@ -394,11 +455,7 @@ namespace OMNIX.Core.Logging
                     env.IsReady ? "Environment ready" : "Environment needs check",
                     null, env.CurrentHost, env.OfficeVersionRaw, null);
                 ev["environment"] = snapshot.DeepClone();
-                lock (Gate)
-                {
-                    Breadcrumbs.Enqueue((JObject)ev.DeepClone());
-                    while (Breadcrumbs.Count > MaxBreadcrumbs) Breadcrumbs.Dequeue();
-                }
+                lock (Gate) EnqueueBreadcrumbLocked(ev);
                 return Persist(ev, snapshot);
             }
             catch { return false; }
@@ -521,7 +578,7 @@ namespace OMNIX.Core.Logging
                 ["schema"] = SchemaVersion,
                 ["kind"] = "omnix-bug-report",
                 ["app"] = "OMNIX",
-                ["appVersion"] = "v0.1",
+                ["appVersion"] = "v0.2",
                 ["buildStamp"] = BuildStamp(),
                 ["generatedUtc"] = UtcNow(),
                 ["generatedLocal"] = FormatLocal(DateTime.UtcNow),
@@ -542,6 +599,13 @@ namespace OMNIX.Core.Logging
                 ["performance"] = BugMonitorAudit.PerformanceSnapshot(),
                 ["pendingPersistBatches"] = PendingBatchCount,
                 ["droppedPendingBatches"] = DroppedPendingBatchCount,
+                ["droppedDeferredInfo"] = DroppedDeferredInfoCount,
+                ["droppedBreadcrumbs"] = DroppedBreadcrumbCount,
+                ["dedupedEventsSession"] = DedupedEventSessionCount,
+                ["suppressedUiRepeats"] =
+                    RuntimeDiagnosticJournal.SuppressedUiRepeatsTotal,
+                ["droppedEvents"] = (int?)doc["droppedEvents"] ?? 0,
+                ["dedupedEvents"] = (int?)doc["dedupedEvents"] ?? 0,
                 ["recentStructuredErrors"] = ReadJsonLines(Path.Combine(LogsDir, "errors.jsonl"), 200),
                 ["breadcrumbs"] = BreadcrumbSnapshot(MaxBreadcrumbs),
                 ["logTails"] = new JObject
@@ -699,6 +763,9 @@ namespace OMNIX.Core.Logging
             if (text.Contains(" pane ") || text.Contains(" taskpane ") || text.Contains(" workspace ")) return "pane";
             if (text.Contains(" provider ") || text.Contains(" gateway ") || text.Contains(" api ") ||
                 text.Contains(" http ")) return "provider";
+            if (text.Contains(" export ") || text.Contains(" diagnostics export ")) return "export";
+            if (text.Contains(" formula ") || text.Contains(" formulas ") ||
+                text.Contains(" insert formula ")) return "formula";
             if (text.Contains(" tool ") || text.Contains(" executor ") || text.Contains(" execution plan ") ||
                 text.Contains(" build database ") || text.Contains(" capability ")) return "tool";
             if (exception != null && IsComException(exception)) return "com";
@@ -873,15 +940,23 @@ namespace OMNIX.Core.Logging
                     var events = doc["events"] as JArray;
                     if (events == null) { events = new JArray(); doc["events"] = events; }
 
-                    foreach (JObject ev in batch) AppendEventLocked(events, ev);
+                    int dedupedNow = 0;
+                    foreach (JObject ev in batch)
+                        if (AppendEventLocked(events, ev)) dedupedNow++;
+                    if (dedupedNow > 0)
+                    {
+                        doc["dedupedEvents"] =
+                            ((int?)doc["dedupedEvents"] ?? 0) + dedupedNow;
+                        _dedupedEventsSession += dedupedNow;
+                    }
                     Trim(doc, priorBytes, batch, environment);
                     // Refresh stamp on every persist: an existing bug
                     // file must never keep a stale/missing buildStamp.
                     doc["buildStamp"] = BuildStamp();
-                    doc["appVersion"] = "v0.1";
+                    doc["appVersion"] = "v0.2";
                     doc["updatedUtc"] = UtcNow();
                     doc["updatedLocal"] = FormatLocal(DateTime.UtcNow);
-                    doc["summary"] = Summary(events);
+                    doc["summary"] = Summary(events, doc);
                     // Serialize once (indented, the written form). The
                     // byte cap was defined on the compact form, and
                     // indented >= compact, so an indented document under
@@ -901,7 +976,7 @@ namespace OMNIX.Core.Logging
                             events.RemoveAt(0); dropped++;
                         }
                         doc["droppedEvents"] = dropped;
-                        doc["summary"] = Summary(events);
+                        doc["summary"] = Summary(events, doc);
                         serialized = doc.ToString(Formatting.Indented);
                     }
                     if (WriteDocumentLocked(serialized))
@@ -929,7 +1004,7 @@ namespace OMNIX.Core.Logging
         }
 
         /// <summary>Caller holds Gate and the cross-process mutex.</summary>
-        private static void AppendEventLocked(JArray events, JObject ev)
+        private static bool AppendEventLocked(JArray events, JObject ev)
         {
             string operation = (string)ev["operation"];
             bool snapshotImport = operation == "install_events_import" ||
@@ -945,7 +1020,7 @@ namespace OMNIX.Core.Logging
                         (string)ev["fingerprint"], StringComparison.Ordinal))
                 { last = candidate; break; }
             }
-            if (last != null && snapshotImport) return; // already imported
+            if (last != null && snapshotImport) return true; // already imported
             bool deduped = false;
             if (last != null &&
                 ((string)ev["severity"] == "error" || (string)ev["severity"] == "warning" ||
@@ -970,6 +1045,7 @@ namespace OMNIX.Core.Logging
                 ev["lastSeenLocal"] = ev["tsLocal"];
                 events.Add(ev.DeepClone());
             }
+            return deduped;
         }
 
         /// <summary>Caller holds Gate.</summary>
@@ -1076,13 +1152,20 @@ namespace OMNIX.Core.Logging
             return Encoding.UTF8.GetByteCount(doc.ToString(Formatting.None));
         }
 
-        private static JObject Summary(JArray events)
+        private static JObject Summary(JArray events, JObject doc)
         {
             var bySeverity = new JObject();
             var byCategory = new JObject();
             var byOperation = new JObject();
             var byStatus = new JObject();
             var byCheck = new JObject();
+            var byTool = new JObject();
+            var byCapability = new JObject();
+            var bySkill = new JObject();
+            var byMode = new JObject();
+            var byHost = new JObject();
+            var byAuditCategory = new JObject();
+            var outcomeCounts = new JObject();
             var durationByCategory = new JObject();
             var waitPhaseMs = new JObject();
             var slowest = new List<JObject>();
@@ -1091,6 +1174,10 @@ namespace OMNIX.Core.Logging
             string firstTsUtc = null, lastTsUtc = null;
             long totalDurationMs = 0;
             int failureCount = 0;
+            int ambiguousCount = 0;
+            int successCount = 0;
+            int truncatedCount = 0;
+            int repeatTotal = 0;
             foreach (JToken token in events)
             {
                 var ev = token as JObject;
@@ -1105,6 +1192,44 @@ namespace OMNIX.Core.Logging
                 Increment(byStatus, status);
                 string checkId = (string)ev["checkId"];
                 if (!string.IsNullOrEmpty(checkId)) Increment(byCheck, checkId);
+                // Structured fields, with detail-token fallback so bug
+                // files written before these fields existed still count.
+                string evDetail = (string)ev["detail"] ?? "";
+                string tool = (string)ev["tool"] ??
+                    RuntimeDiagnosticJournal.ExtractDetailToken(evDetail, "tool");
+                if (!string.IsNullOrEmpty(tool))
+                    IncrementBounded(byTool, tool, 512);
+                string capability = (string)ev["capability"] ??
+                    RuntimeDiagnosticJournal.ExtractDetailToken(evDetail, "capability");
+                if (!string.IsNullOrEmpty(capability))
+                    IncrementBounded(byCapability, capability, 512);
+                string skill = (string)ev["skill"] ??
+                    RuntimeDiagnosticJournal.ExtractDetailToken(evDetail, "skill");
+                if (!string.IsNullOrEmpty(skill))
+                    foreach (string one in skill.Split('+'))
+                        if (one.Trim().Length > 0)
+                            IncrementBounded(bySkill, one.Trim(), 512);
+                string mode = (string)ev["mode"] ??
+                    RuntimeDiagnosticJournal.ExtractDetailToken(evDetail, "mode");
+                if (!string.IsNullOrEmpty(mode))
+                    IncrementBounded(byMode, mode.ToLowerInvariant(), 64);
+                string host = (string)ev["host"];
+                if (!string.IsNullOrEmpty(host))
+                    IncrementBounded(byHost, host, 64);
+                string auditCategory = (string)ev["auditCategory"];
+                if (!string.IsNullOrEmpty(auditCategory))
+                    IncrementBounded(byAuditCategory, auditCategory, 64);
+                string outcome = (string)ev["outcome"] ??
+                    RuntimeDiagnosticJournal.OutcomeOf(status, evDetail);
+                if (outcome == "other" && (severity == "error" ||
+                    severity == "fatal" || severity == "warning"))
+                    outcome = "failure";
+                Increment(outcomeCounts, outcome);
+                if (outcome == "ambiguous") ambiguousCount++;
+                else if (outcome == "success") successCount++;
+                if (ev["truncated"] != null && (bool)ev["truncated"])
+                    truncatedCount++;
+                repeatTotal += Math.Max(0, ((int?)ev["repeatCount"] ?? 1) - 1);
                 string tsUtc = (string)ev["tsUtc"];
                 if (firstTsUtc == null) firstTsUtc = tsUtc;
                 if (tsUtc != null) lastTsUtc = tsUtc;
@@ -1120,6 +1245,9 @@ namespace OMNIX.Core.Logging
                         ["operation"] = CleanToken(operation, 80),
                         ["category"] = CleanToken(category, 32),
                         ["status"] = CleanToken(status, 64),
+                        ["tool"] = tool == null ? null : CleanToken(tool, 100),
+                        ["capability"] = capability == null ? null
+                            : CleanToken(capability, 100),
                         ["durationMs"] = duration,
                         ["tsUtc"] = tsUtc,
                         ["tsLocal"] = (string)ev["tsLocal"]
@@ -1168,10 +1296,22 @@ namespace OMNIX.Core.Logging
                     {
                         "errorType", "exceptionMessage", "evidence",
                         "whyNoValidAnswer", "provider", "model",
-                        "errorCode", "hresult", "checkId"
+                        "errorCode", "hresult", "checkId", "tool",
+                        "capability", "skill", "mode", "outcome",
+                        "auditCategory"
                     })
                         if (ev[field] != null)
                             lastFailure[field] = ev[field].DeepClone();
+                    if (lastFailure["tool"] == null && tool != null)
+                        lastFailure["tool"] = CleanToken(tool, 100);
+                    if (lastFailure["capability"] == null && capability != null)
+                        lastFailure["capability"] = CleanToken(capability, 100);
+                    if (lastFailure["skill"] == null && skill != null)
+                        lastFailure["skill"] = CleanToken(skill, 160);
+                    if (lastFailure["mode"] == null && mode != null)
+                        lastFailure["mode"] = CleanToken(mode, 32);
+                    if (lastFailure["outcome"] == null)
+                        lastFailure["outcome"] = outcome;
                     var nestedInstall = ev["installEvents"] as JArray;
                     if (nestedInstall != null)
                     {
@@ -1224,12 +1364,27 @@ namespace OMNIX.Core.Logging
             {
                 ["eventCount"] = events.Count,
                 ["failureCount"] = failureCount,
+                ["ambiguousCount"] = ambiguousCount,
+                ["successCount"] = successCount,
+                ["outcomeCounts"] = outcomeCounts,
+                ["truncatedEvents"] = truncatedCount,
+                ["repeatCountTotal"] = repeatTotal,
+                ["droppedEvents"] = doc == null ? 0
+                    : (int?)doc["droppedEvents"] ?? 0,
+                ["dedupedEvents"] = doc == null ? 0
+                    : (int?)doc["dedupedEvents"] ?? 0,
                 ["totalDurationMs"] = totalDurationMs,
                 ["bySeverity"] = bySeverity,
                 ["byCategory"] = byCategory,
                 ["byOperation"] = byOperation,
                 ["byStatus"] = byStatus,
                 ["byCheck"] = byCheck,
+                ["byTool"] = byTool,
+                ["byCapability"] = byCapability,
+                ["bySkill"] = bySkill,
+                ["byMode"] = byMode,
+                ["byHost"] = byHost,
+                ["byAuditCategory"] = byAuditCategory,
                 ["durationMsByCategory"] = durationByCategory,
                 ["waitPhaseMs"] = waitPhaseMs,
                 ["slowestEvents"] = slowestTop
@@ -1254,6 +1409,15 @@ namespace OMNIX.Core.Logging
             return end > start ? text.Substring(start, end - start) : null;
         }
 
+        private static void IncrementBounded(JObject obj, string key, int maxKeys)
+        {
+            // Model-supplied tokens must not grow the summary without
+            // bound; overflow folds into "other" (counted, not lost).
+            string clean = CleanToken(key, 100);
+            if (obj[clean] == null && obj.Count >= maxKeys) clean = "other";
+            obj[clean] = ((int?)obj[clean] ?? 0) + 1;
+        }
+
         private static void Increment(JObject obj, string key)
         {
             // 64, not 32: real checkIds exceed 32 chars
@@ -1270,7 +1434,7 @@ namespace OMNIX.Core.Logging
                 ["schema"] = SchemaVersion,
                 ["kind"] = "omnix-bug-monitor",
                 ["app"] = "OMNIX",
-                ["appVersion"] = "v0.1",
+                ["appVersion"] = "v0.2",
                 ["buildStamp"] = BuildStamp(),
                 ["createdUtc"] = UtcNow(),
                 ["createdLocal"] = FormatLocal(DateTime.UtcNow),
@@ -1280,6 +1444,7 @@ namespace OMNIX.Core.Logging
                 ["privacy"] = "Redacted. No API keys, prompts or document content intentionally stored.",
                 ["environment"] = new JObject(),
                 ["droppedEvents"] = 0,
+                ["dedupedEvents"] = 0,
                 ["summary"] = new JObject { ["eventCount"] = 0 },
                 ["events"] = new JArray()
             };
@@ -1584,7 +1749,7 @@ namespace OMNIX.Core.Logging
                 string when = string.IsNullOrEmpty(loc) ? "unknown"
                     : System.IO.File.GetLastWriteTimeUtc(loc)
                         .ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
-                // Two-number version only (Ali rule): v0.1@<UTC ISO>.
+                // Two-number version only (Ali rule): v0.2@<UTC ISO>.
                 return "v" + asm.GetName().Version.ToString(2) + "@" + when;
             }
             catch { return "unknown"; }
@@ -1682,7 +1847,7 @@ namespace OMNIX.Core.Logging
             foreach (char ch in (value ?? "").Trim())
             {
                 if (sb.Length >= max) break;
-                if (char.IsLetterOrDigit(ch) || ch == '_' || ch == '-' || ch == '.' || ch == ':')
+                if (char.IsLetterOrDigit(ch) || ch == '_' || ch == '-' || ch == '.' || ch == ':' || ch == '+')
                     sb.Append(ch);
             }
             return sb.Length == 0 ? "unknown" : sb.ToString();

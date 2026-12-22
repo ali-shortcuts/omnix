@@ -16,7 +16,7 @@
 
     <!-- === Chat === -->
     <sys:String x:Key="S.Chat.Send">ارسال</sys:String>
-    <sys:String x:Key="S.Chat.Stop">توقف</sys:String>
+    <sys:String x:Key="S.Chat.Stop">برای توقف Ctrl+C را بزنید</sys:String>
     <sys:String x:Key="S.Chat.Stopping">در حال توقف…</sys:String>
     <sys:String x:Key="S.Chat.SendHint">Enter برای ارسال، Shift+Enter برای خط جدید</sys:String>
     <sys:String x:Key="S.Chat.NewChat">گفت‌وگوی جدید</sys:String>
@@ -146,7 +146,7 @@
     <!-- === About (exact, fixed content — spec Section 8) === -->
     <sys:String x:Key="S.About.Title">ساختهٔ آقای علی</sys:String>
     <sys:String x:Key="S.About.GitHub">گیت‌هاب (GitHub)</sys:String>
-    <sys:String x:Key="S.About.Text">ساخته و توسعه‌یافته توسط آقای علی، توسعه‌دهندهٔ مستقلی که ابزارهای دیجیتالی کاربردی، راه‌حل‌های خودکارسازی و پروژه‌های مفید می‌سازد. برای به‌روزرسانی‌ها، پروژه‌های جدید و محتوای مفید، کانال‌های پایین را دنبال کنید.</sys:String>
+    <sys:String x:Key="S.About.Text">ساخته و توسعه‌یافته توسط آقای علی، توسعه‌دهندهٔ مستقلی که ابزارهای دیجیتالی کاربردی، راه‌حل‌های خودکارسازی و پروژه‌های مفید می‌سازد. برای به‌روزرسانی‌ها، پروژه‌های جدید و محتوای مفید، کانال‌های پایین را دنبال کنید. راهنما: برای توقف درخواست در حال اجرا Ctrl+C را بزنید.</sys:String>
 
     <!-- === Installer / misc === -->
     <sys:String x:Key="S.Misc.Version">نسخه</sys:String>
@@ -219,6 +219,7 @@
     <sys:String x:Key="S.Menu">منو</sys:String>
     <sys:String x:Key="S.Pane.Menu">پنجره</sys:String>
     <sys:String x:Key="S.Pane.Close">بستن پنجره</sys:String>
+    <sys:String x:Key="S.Pane.Default">پیش‌فرض</sys:String>
     <sys:String x:Key="S.Pane.DockRight">چسباندن به راست</sys:String>
     <sys:String x:Key="S.Pane.DockLeft">چسباندن به چپ</sys:String>
     <sys:String x:Key="S.Pane.Float">شناور کردن (جدا کردن)</sys:String>
