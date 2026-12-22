@@ -47,6 +47,7 @@ internal static class MonitorGapsTests
         SkillInventory(check);
         StructuredSummary(check);
         ExportParticles(check);
+        V02RootFixes(check);
     }
 
     private static void Baselines(Action<bool, string> check)
@@ -327,5 +328,70 @@ internal static class MonitorGapsTests
                 (string)e["outcome"] == "success")
                 kept = true;
         check(kept, "gaps: export whitelist keeps structured particles");
+    }
+
+    private static void V02RootFixes(Action<bool, string> check)
+    {
+        check(BugMonitor.MaxEvents >= 5000 &&
+              BugMonitor.MaxBreadcrumbs >= 3000 &&
+              BugMonitor.MaxDocumentBytes >= 16L * 1024 * 1024,
+            "v02: monitor capacity massively raised");
+        var fields = new JObject { ["event"] = "page_setup", ["status"] = "warning_continued" };
+        RuntimeDiagnosticJournal.AddStructuredFields(fields, "build_database",
+            "stage=db-lists;sheet=Shop;range=A1:I304;property=FitToPagesTall;" +
+            "provider=nvidia;model=test/model;rootCause=page_setup_cosmetic;" +
+            "successfulWrites=0;failedWrites=1;verified=False");
+        check((string)fields["stage"] == "db-lists" &&
+              (string)fields["sheet"] == "Shop" &&
+              (string)fields["range"] == "A1:I304" &&
+              (string)fields["property"] == "FitToPagesTall" &&
+              (bool)fields["critical"],
+            "v02: monitor structured stage/sheet/range/property/critical");
+        check(MonitorIntelligence.Diagnose("stage", "page_setup",
+                "warning_continued", "property=FitToPagesTall").RootCause ==
+                "page_setup_cosmetic",
+            "v02: monitor intelligence PageSetup root cause");
+        string root = Directory.GetCurrentDirectory();
+        while (!File.Exists(Path.Combine(root, "OMNIX.sln")) &&
+               Directory.GetParent(root) != null)
+            root = Directory.GetParent(root).FullName;
+        Func<string,string> read = rel => File.ReadAllText(Path.Combine(root, rel));
+        string bubble = read("src/OMNIX.Core/Ui/ChatBubble.cs");
+        int selectionCount = bubble.Split(new[]{"SelectionBrush"}, StringSplitOptions.None).Length - 1;
+        check(selectionCount == 1,
+            "v02: SelectionBrush only on RichTextBox, never Button");
+        string settings = read("src/OMNIX.Core/Ui/Views/SettingsView.xaml.cs");
+        check(settings.Contains("ApplyExternalSettings") &&
+              settings.Contains("FocusProviderApiKey") &&
+              settings.Contains("ApplyProviderPreset") &&
+              settings.Contains("MarkConnectionTestSuccess") &&
+              settings.Contains("MarkConnectionTestFailure") &&
+              settings.Contains("MarkConnectionTestStale"),
+            "v02: SettingsView WorkspaceView methods exist");
+        string builder = read("src/OMNIX.Core/Tools/ExcelTableBuilder.cs");
+        string capability = read("src/OMNIX.Core/Context/OfficeCapabilityEngine.cs");
+        check(builder.Contains("TryPageSetup(sheet, area, \"FitToPagesTall\"") &&
+              capability.Contains("TryPageSetupCapability(sheet,\"FitToPagesTall\""),
+            "v02: FitToPagesTall isolated in builder and capability");
+        string executor = read("src/OMNIX.Core/Tools/ToolExecutor.cs");
+        check(executor.Contains("skill_gate_auto_loaded;continued=true") &&
+              executor.Contains("rootCause=plan_missing;continued=true"),
+            "v02: skill/plan gates auto-continue");
+        string gateway = read("src/OMNIX.Core/AiGateway/AiGateway.cs");
+        check(gateway.Contains("mutationRequested && successfulWrites == 0"),
+            "v02: mutation success requires verified writes");
+        var report = DiagnosticReport.Analyze(new List<JObject>
+        {
+            new JObject
+            {
+                ["event"]="page_setup", ["traceId"]="0123456789abcdef",
+                ["status"]="warning_continued", ["category"]="stage",
+                ["stage"]="db-lists", ["sheet"]="Shop",
+                ["range"]="A1:I304", ["property"]="FitToPagesTall",
+                ["critical"]=true, ["hresult"]=-2146827284
+            }
+        });
+        check((int)report["summary"]["page_setup_warning_continued"] == 1,
+            "v02: diagnostic export keeps PageSetup particle");
     }
 }

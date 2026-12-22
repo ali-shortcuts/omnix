@@ -761,7 +761,7 @@ internal static class FuzzTests
         };
         var createResult = Run(createRunner,
             new List<CompiledStage> { Stage("create-x", "create_data_table") });
-        Check(createResult.Success && createResult.Warnings.Count == 1 &&
+        Check(!createResult.Success && createResult.Warnings.Count == 1 &&
               createApplies == 1 && createResult.Completed == 1,
             "fuzz: failed creation verification never replays creation (no duplicate sheet)");
 
@@ -785,7 +785,7 @@ internal static class FuzzTests
         };
         var stubbornResult = Run(stubbornRunner,
             new List<CompiledStage> { Stage("fmt-y", "format_range"), Stage("fmt-z", "format_range") });
-        Check(stubbornResult.Success && stubbornResult.Warnings.Count == 2 &&
+        Check(!stubbornResult.Success && stubbornResult.Warnings.Count == 2 &&
               stubbornApplies == 4 && stubbornResult.Completed == 2,
             "fuzz: repair is bounded to one re-apply, then exact partial report");
 

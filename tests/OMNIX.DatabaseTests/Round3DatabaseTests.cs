@@ -212,7 +212,7 @@ public static class Round3DatabaseTests
         {
             new CompiledStage { Id = "s1", Tool = "format_range", Description = "fmt" }
         }).GetAwaiter().GetResult();
-        Check(result.Success && result.Warnings.Count == 1 &&
+        Check(!result.Success && result.Warnings.Count == 1 &&
               result.Completed == 1 && applies == 2,
             "r3 stages: null verification -> VerificationFailed after one repair");
 
