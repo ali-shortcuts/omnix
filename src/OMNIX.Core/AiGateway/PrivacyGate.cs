@@ -239,7 +239,7 @@ namespace OMNIX.Core.AiGateway
                     return model;
             }
             catch { }
-            return _registry.GetLocalModelHint(providerId);
+            return null; // detected hint is display-only, never a selection
         }
 
         private bool AnyLocalAvailable()
@@ -283,11 +283,9 @@ namespace OMNIX.Core.AiGateway
                     break;
                 case "ollama":
                     creds.BaseUrl = "http://localhost:11434";
-                    creds.Model = string.IsNullOrEmpty(creds.Model) ? _registry.GetLocalModelHint("ollama") : creds.Model;
                     break;
                 case "lmstudio":
                     creds.BaseUrl = "http://localhost:1234/v1";
-                    if (string.IsNullOrEmpty(creds.Model)) creds.Model = _registry.GetLocalModelHint("lmstudio");
                     break;
                 case "custom":
                 case "agentrouter":

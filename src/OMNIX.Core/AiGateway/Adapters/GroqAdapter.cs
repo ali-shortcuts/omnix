@@ -26,7 +26,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                 DisplayName = "Groq",
                 Kind = ProviderKind.Cloud,
                 Vision = VisionSupport.DependsOnModel,
-                DefaultModel = "openai/gpt-oss-120b",
+                DefaultModel = "",
                 RequiresApiKey = true,
                 Notes = "Very fast text models. Vision only with vision-capable models."
             };
@@ -40,7 +40,7 @@ namespace OMNIX.Core.AiGateway.Adapters
             _client.SetModel(_creds.Model);
         }
 
-        private string Model { get { return _creds == null || string.IsNullOrWhiteSpace(_creds.Model) ? Info.DefaultModel : _creds.Model.Trim(); } }
+        private string Model { get { return _creds == null || string.IsNullOrWhiteSpace(_creds.Model) ? "" : _creds.Model.Trim(); } }
 
         private string ApiKey { get { return _creds != null ? _creds.ApiKey : null; } }
 

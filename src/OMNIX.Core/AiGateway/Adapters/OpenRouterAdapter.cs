@@ -41,7 +41,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                 DisplayName = "OpenRouter — free models available",
                 Kind = ProviderKind.Cloud,
                 Vision = VisionSupport.DependsOnModel,
-                DefaultModel = "openrouter/free",
+                DefaultModel = "",
                 RequiresApiKey = true,
                 AccessProfile = ProviderAccessProfile.FreeModelsAvailable,
                 AccessNotes = "openrouter/free automatically selects from currently available free models; individual :free variants are also listed first.",
@@ -57,7 +57,7 @@ namespace OMNIX.Core.AiGateway.Adapters
             _client.SetModel(Model);
         }
 
-        private string Model { get { return _creds == null || string.IsNullOrEmpty(_creds.Model) ? Info.DefaultModel : _creds.Model; } }
+        private string Model { get { return _creds == null || string.IsNullOrEmpty(_creds.Model) ? "" : _creds.Model.Trim(); } }
         private string ApiKey { get { return _creds != null ? _creds.ApiKey : null; } }
 
         public async Task<ChatResponse> SendAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)

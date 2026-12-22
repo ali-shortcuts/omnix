@@ -54,6 +54,20 @@ namespace OMNIX.Core.Settings
             set { _executionStepDelayMs = value; }
         }
         public bool ExecutionTeachingMode { get; set; }
+        /// <summary>Temporary debugging (Ali, explicit): the local bug
+        /// monitor records the FULL chat text — every user message and
+        /// every model reply, start to end — so a failure can be
+        /// reconstructed exactly. Default ON, including settings files
+        /// written before this field existed (missing = on; only an
+        /// explicit false opts out). Secrets/API keys are redacted
+        /// before writing and are never recorded. Disclosed in
+        /// Settings next to the opt-out checkbox and inside the bug
+        /// report itself; turn it off there any time.</summary>
+        public bool? MonitorFullChatText { get; set; } = true;
+        public bool MonitorFullChatTextEnabled
+        {
+            get { return MonitorFullChatText != false; }
+        }
         /// <summary>Vision override for the final-result screenshot check:
         /// Auto (known-model table + provider flags), Yes (model sees images),
         /// No (never send an image; structural layout check instead).
@@ -237,7 +251,7 @@ namespace OMNIX.Core.Settings
         public static OmnixSettings CreateDefaults()
         {
             var s = new OmnixSettings();
-            s.SchemaVersion = 5;
+            s.SchemaVersion = 6;
             s.Privacy = PrivacyMode.CloudAllowed;
             s.SavedModels = new Dictionary<string, List<string>>();
             s.ExecutionStepDelayMs = 250;
@@ -247,22 +261,25 @@ namespace OMNIX.Core.Settings
             s.UiLanguage = "en";
             s.SelectedProviderId = "kilo"; // keyless free-first: works on first run without an API key
             s.PreferredLocalProviderId = "ollama";
+            // No preselected/default model for any provider (incl.
+            // NVIDIA Nemotron): Settings shows only "Custom model"
+            // until the user selects a detected model or types one.
             s.Models = new Dictionary<string, string>
             {
-                { "gemini", "gemini-3.8-flash" },
-                { "groq", "openai/gpt-oss-120b" },
-                { "openrouter", "openrouter/free" },
-                { "mistral", "mistral-small-latest" },
-                { "huggingface", "openai/gpt-oss-120b:fastest" },
-                { "cerebras", "gpt-oss-120b" },
-                { "kilo", "kilo-auto/free" },
-                { "zai", "glm-4.7-flash" },
-                { "cohere", "command-a-plus-05-2026" },
-                { "qwen", "qwen3.8-flash" },
-                { "sambanova", "gpt-oss-120b" },
-                { "nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b" },
-                { "siliconflow", "deepseek-ai/DeepSeek-V4-Flash" },
-                { "cloudflare", "@cf/openai/gpt-oss-120b" },
+                { "gemini", "" },
+                { "groq", "" },
+                { "openrouter", "" },
+                { "mistral", "" },
+                { "huggingface", "" },
+                { "cerebras", "" },
+                { "kilo", "" },
+                { "zai", "" },
+                { "cohere", "" },
+                { "qwen", "" },
+                { "sambanova", "" },
+                { "nvidia", "" },
+                { "siliconflow", "" },
+                { "cloudflare", "" },
                 { "ollama", "" },
                 { "lmstudio", "" },
                 { "custom", "" }

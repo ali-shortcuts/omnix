@@ -156,7 +156,7 @@ Require-Contains 'src/OMNIX.Core/AiGateway/Adapters/OpenRouterAdapter.cs' 'openr
 Require-Contains 'src/OMNIX.Core/AiGateway/Adapters/OpenRouterAdapter.cs' ':free' 'OpenRouter free variants must remain discoverable.'
 Require-Contains 'src/OMNIX.Core/AiGateway/Adapters/HuggingFaceAdapter.cs' 'router.huggingface.co/v1' 'Use the official Hugging Face OpenAI-compatible router.'
 Require-Contains 'src/OMNIX.Core/AiGateway/Adapters/HuggingFaceAdapter.cs' 'is_free' 'Keep live free-route metadata support.'
-Require-Contains 'src/OMNIX.Core/Settings/OmnixSettings.cs' 'SchemaVersion = 5' 'Provider expansion requires settings schema v5.'
+Require-Contains 'src/OMNIX.Core/Settings/OmnixSettings.cs' 'SchemaVersion = 6' 'Provider expansion requires settings schema v6.'
 Require-Contains 'src/OMNIX.Core/AiGateway/ProviderPresets.cs' 'Unknown = 0' 'Unknown access must remain the safe default.'
 Require-Contains 'src/OMNIX.Core/AiGateway/ProviderPresets.cs' 'FreeCreditsAvailable' 'Limited credits must not be mislabeled unlimited free.'
 Require-PowerShellParses 'tools/provider-acceptance.ps1'

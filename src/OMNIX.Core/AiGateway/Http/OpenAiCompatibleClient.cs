@@ -540,6 +540,9 @@ namespace OMNIX.Core.AiGateway.Http
                         var nativeCalls = new List<ProviderToolCall>();
                         string model = _configuredModel;
                         string finishReason = null;
+                        int httpStatus = (int)response.StatusCode;
+                        int reasoningChars = 0;
+                        int promptTokens = 0, completionTokens = 0;
 
                         // Some compatible gateways return JSON even when stream=true.
                         string mediaType = response.Content.Headers.ContentType != null
@@ -561,6 +564,13 @@ namespace OMNIX.Core.AiGateway.Http
                                     ProviderProtocol.EmbeddedRetryAfterSeconds(root));
                             model = ProviderProtocol.SafeString(root.SelectToken("model")) ?? model;
                             finishReason = ProviderProtocol.ExtractFinishReason(root);
+                            promptTokens = ProviderProtocol.SafeInt(root.SelectToken("usage.prompt_tokens")) ?? 0;
+                            completionTokens = ProviderProtocol.SafeInt(root.SelectToken("usage.completion_tokens")) ?? 0;
+                            string reasoningText =
+                                ProviderProtocol.SafeString(root.SelectToken("choices[0].message.reasoning_content")) ??
+                                ProviderProtocol.SafeString(root.SelectToken("choices[0].message.reasoning"));
+                            if (reasoningText != null)
+                                reasoningChars += reasoningText.Length;
                             string text;
                             if (_mode == CustomApiMode.Gemini)
                             {
@@ -619,6 +629,15 @@ namespace OMNIX.Core.AiGateway.Http
                                     onDelta(string.Empty);
 
                                     model = ProviderProtocol.SafeString(chunk.SelectToken("model")) ?? model;
+                                    int? chunkPrompt = ProviderProtocol.SafeInt(chunk.SelectToken("usage.prompt_tokens"));
+                                    if (chunkPrompt.HasValue) promptTokens = chunkPrompt.Value;
+                                    int? chunkCompletion = ProviderProtocol.SafeInt(chunk.SelectToken("usage.completion_tokens"));
+                                    if (chunkCompletion.HasValue) completionTokens = chunkCompletion.Value;
+                                    string reasoningDelta =
+                                        ProviderProtocol.SafeString(chunk.SelectToken("choices[0].delta.reasoning_content")) ??
+                                        ProviderProtocol.SafeString(chunk.SelectToken("choices[0].delta.reasoning"));
+                                    if (reasoningDelta != null)
+                                        reasoningChars += reasoningDelta.Length;
 
                                     if (_mode == CustomApiMode.Gemini)
                                     {
@@ -750,6 +769,10 @@ namespace OMNIX.Core.AiGateway.Http
                             Text = sb.ToString(),
                             Model = model,
                             FinishReason = finishReason,
+                            HttpStatus = httpStatus,
+                            ReasoningChars = reasoningChars,
+                            PromptTokens = promptTokens,
+                            CompletionTokens = completionTokens,
                             ToolCalls = nativeCalls.Count > 0 ? nativeCalls : null
                         };
                     }

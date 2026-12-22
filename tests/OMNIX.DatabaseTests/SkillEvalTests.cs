@@ -147,6 +147,68 @@ internal static class SkillEvalTests
         EdgeRoutingEval(packs);
         CatalogueEval();
         GateBudgetEval(packs);
+        AccessConversationLearnEval(packs);
+    }
+
+    // Standard structure + governed access + conversation + safe learning:
+    // every pack carries the same sections, and the slice surfaces the
+    // exact-question/no-reintro/no-garbled rule, the settings access map
+    // and the learn/self-improve guardrails on their queries, in cap.
+    private static void AccessConversationLearnEval(List<SkillPack> packs)
+    {
+        string[] sections = { "## access map", "## conversation rules",
+            "## learn / self-improve", "## dari dictionary" };
+        foreach (var pack in packs)
+        {
+            string instructions = (pack.Instructions ?? "").ToLowerInvariant();
+            foreach (string section in sections)
+                Check(instructions.Contains(section),
+                    "skilleval standard section " + section + ": " + pack.Id);
+            Check(instructions.Contains("exact question") &&
+                  instructions.Contains("reintroduce") &&
+                  instructions.Contains("garbled"),
+                "skilleval conversation rule: " + pack.Id);
+            Check(instructions.Contains("list_omnix_tools") &&
+                  instructions.Contains("read_omnix_settings") &&
+                  instructions.Contains("update_omnix_settings") &&
+                  instructions.Contains("list_office_capabilities") &&
+                  instructions.Contains("show_office_tool") &&
+                  instructions.Contains("search_document"),
+                "skilleval access map tools: " + pack.Id);
+            Check(instructions.Contains("never silently self-modify") &&
+                  instructions.Contains("verified success") &&
+                  instructions.Contains("anonymized"),
+                "skilleval safe learning: " + pack.Id);
+            // Forbidden check guarantees the rule survives any slice.
+            string slice = SkillGate.RenderSlice(pack, pack.Id, true);
+            Check(slice.Length <= 2600 &&
+                  slice.Contains("reintroduce") &&
+                  slice.Contains("garbled") &&
+                  slice.Contains("API keys"),
+                "skilleval slice conversation/access: " + pack.Id,
+                slice.Length.ToString());
+            string settings = SkillGate.RenderSlice(pack,
+                "تنظیمات مدل زبان settings", true);
+            Check(settings.Length <= 2600 &&
+                  settings.Contains("update_omnix_settings"),
+                "skilleval slice settings access: " + pack.Id,
+                settings.Length.ToString());
+            string learn = SkillGate.RenderSlice(pack,
+                "یادگیری learn success pattern", true);
+            Check(learn.Length <= 2600 && learn.Contains("LEARN"),
+                "skilleval slice learn: " + pack.Id,
+                learn.Length.ToString());
+        }
+        // Deep Afghan dictionary surfaces by domain.
+        var afghan = packs.First(p => p.Id == "afghan-business");
+        string gov = SkillGate.RenderSlice(afghan,
+            "معاش دولتی کارمندان شعبه را بساز", true);
+        Check(gov.Contains("بست") && gov.Contains("قابل تادیه"),
+            "skilleval dictionary gov payroll surfaces");
+        string gold = SkillGate.RenderSlice(afghan,
+            "دیتابیس طلا فروشی احمد", true);
+        Check(gold.Contains("عیار") && gold.Contains("اجرت"),
+            "skilleval dictionary gold surfaces");
     }
     // ---- weak-model mocked end-to-end: slice skeleton -> compose -> compile ----
 

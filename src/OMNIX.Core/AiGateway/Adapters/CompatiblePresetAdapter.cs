@@ -32,7 +32,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                 Kind = ProviderKind.Cloud,
                 Vision = VisionSupport.DependsOnModel,
                 RequiresApiKey = preset.RequiresApiKey,
-                DefaultModel = preset.DefaultModel ?? "",
+                DefaultModel = "", // never preselect from preset
                 AccessProfile = preset.AccessProfile,
                 AccessNotes = preset.AccessNotes,
                 OfficialWebsiteUrl = preset.WebsiteUrl,
@@ -53,7 +53,7 @@ namespace OMNIX.Core.AiGateway.Adapters
             get
             {
                 return string.IsNullOrWhiteSpace(_credentials.Model)
-                    ? Info.DefaultModel : _credentials.Model;
+                    ? "" : _credentials.Model.Trim();
             }
         }
 

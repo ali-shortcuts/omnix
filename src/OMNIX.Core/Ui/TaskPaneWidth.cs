@@ -14,8 +14,8 @@ namespace OMNIX.Core.Ui
     /// scale at apply time. The persisted width is DIP, so moving between
     /// monitors with different scaling keeps the same visual size.
     ///
-    /// Default: 560 DIP (was a fixed 360px in every host, which real-Office
-    /// use showed is too narrow for chat, tables and code). 560 DIP leaves
+    /// Default: 420 DIP (was a fixed 360px in every host, which real-Office
+    /// use showed is too narrow for chat, tables and code). 420 DIP leaves
     /// about 800 DIP of document on a 1366-wide laptop and about 1360 DIP
     /// on a 1920-wide desktop, while the host-fraction caps below keep the
     /// pane from swallowing a small or non-maximized Office window: a
@@ -26,8 +26,8 @@ namespace OMNIX.Core.Ui
     /// </summary>
     public static class TaskPaneWidth
     {
-        /// <summary>Default width when the user has never resized: 560 DIP.</summary>
-        public const int DefaultWidthDip = 560;
+        /// <summary>Default width when the user has never resized: 420 DIP.</summary>
+        public const int DefaultWidthDip = 420;
         /// <summary>Narrowest width ever applied or restored.</summary>
         public const int MinWidthDip = 260;
         /// <summary>Widest width ever applied or restored (was a 640px clamp).</summary>

@@ -86,6 +86,16 @@ namespace OMNIX.Core.Context
         string ReadOfficeAccess();
     }
 
+    /// <summary>Governed exact-tab navigation (show_office_tool): activate
+    /// one mapped native Ribbon tab through the real IRibbonUI. Only
+    /// OfficeRibbonMap tab ids for this host may be activated; the Ribbon
+    /// control itself is never ExecuteMso-clicked. Returns false with a
+    /// reason instead of pretending the tab was shown.</summary>
+    public interface IOfficeRibbonHost
+    {
+        bool TryActivateRibbonTab(string tabIdMso, out string error);
+    }
+
     public interface IOfficeCapabilityHost
     {
         string ListCapabilities(string query, int offset);

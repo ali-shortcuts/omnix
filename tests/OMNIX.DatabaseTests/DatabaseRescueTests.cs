@@ -193,7 +193,7 @@ internal static class DatabaseRescueTests
               gateway.Contains("first_token_90s") &&
               gateway.Contains("stream_stall_75s") &&
               gateway.Contains("failed_not_started_fallthrough") &&
-              gateway.Contains("TryResolveGuarded"),
+              gateway.Contains("TryResolveBuild"),
             "rescue: gateway deterministic/timeout paths wired");
         string evidence = File.ReadAllText(Path.Combine(root,
             "src/OMNIX.Core/AiGateway/ModelCapabilityEvidence.cs"));

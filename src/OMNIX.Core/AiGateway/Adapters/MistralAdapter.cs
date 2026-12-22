@@ -25,7 +25,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                 DisplayName = "Mistral",
                 Kind = ProviderKind.Cloud,
                 Vision = VisionSupport.DependsOnModel,
-                DefaultModel = "mistral-small-latest",
+                DefaultModel = "",
                 RequiresApiKey = true,
                 AccessProfile = ProviderAccessProfile.AccountDependent,
                 AccessNotes = "Paid API since Nov 2026: Free mode excludes API access (HTTP 402) until prepaid credits are enabled. See ProviderRegistry for dated evidence.",
@@ -47,7 +47,7 @@ namespace OMNIX.Core.AiGateway.Adapters
             {
                 return _creds != null && !string.IsNullOrWhiteSpace(_creds.Model)
                     ? _creds.Model
-                    : Info.DefaultModel;
+                    : "";
             }
         }
 

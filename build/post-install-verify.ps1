@@ -39,7 +39,10 @@ function Log([string]$msg) {
     Write-Host $line
     # Bug monitor: structured install event, merged/redacted by OMNIX export.
     try {
+        # failed=0 in a SUMMARY line is success, not an error
+        # (Ali bug file: SUMMARY ... failed=0 classified error).
         $severity = if ($msg -match 'FATAL') { 'fatal' }
+            elseif ($msg -match 'failed=0(\s|$)') { 'info' }
             elseif ($msg -match 'FAIL|ERROR') { 'error' }
             elseif ($msg -match 'WARN|HINT|DIAGNOSTIC') { 'warning' } else { 'info' }
         $safe = $msg

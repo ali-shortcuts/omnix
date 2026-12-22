@@ -74,7 +74,7 @@ foreach ($service in $taskPaneServices) {
     Forbid $service 'pane.WidthChanged +=' 'CustomTaskPane exposes no WidthChanged event; this would not compile against the VSTO API.'
 }
 $paneWidth = 'src/OMNIX.Core/Ui/TaskPaneWidth.cs'
-Require $paneWidth 'public const int DefaultWidthDip = 560;' 'default pane width is 560 DIP.'
+Require $paneWidth 'public const int DefaultWidthDip = 420;' 'default pane width is 420 DIP.'
 Require $paneWidth 'ResolveInitialWidthPx' 'initial width must be host/DPI responsive.'
 Require $paneWidth 'ClampResizeWidthPx' 'live resizes must stay clamped to the host window.'
 $paneWidthHost = 'src/OMNIX.Core/Ui/TaskPaneWidthHost.cs'

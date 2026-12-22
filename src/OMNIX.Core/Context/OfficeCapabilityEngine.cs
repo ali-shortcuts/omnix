@@ -66,8 +66,26 @@ namespace OMNIX.Core.Context
             foreach (var item in matches.Skip(offset).Take(take))
                 sb.AppendLine(item.Id + " | " + item.Category + " | " + item.Description +
                               (string.IsNullOrEmpty(item.DescriptionFa) ? "" : " | fa: " + item.DescriptionFa) +
-                              " | args: " + item.Arguments);
+                              " | args: " + item.Arguments +
+                              " | ribbon: " + OfficeRibbonMap.LocationFor(host, item.Id));
             sb.AppendLine("nextOffset=" + (offset + take < matches.Count ? (offset + take).ToString() : "none"));
+            // Tab/group/control names are searchable too: "Sort", "Data" or
+            // "PivotTable" finds the mapped control and its wiring even when
+            // no capability id contains the word. Bounded to one page.
+            if (query.Length > 0)
+            {
+                var mapMatches = OfficeRibbonMap.ForHost(host).Where(e =>
+                    e.Tab.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    e.Group.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    e.Control.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
+                    .Take(15).ToList();
+                if (mapMatches.Count > 0)
+                {
+                    sb.AppendLine("Ribbon map matches (show_office_tool activates the exact tab; execution stays with the wired capability/tool):");
+                    foreach (var e in mapMatches)
+                        sb.AppendLine(OfficeRibbonMap.Describe(e));
+                }
+            }
             sb.AppendLine("Only capabilities listed here are executable. Trust Center, macro/VBA execution, arbitrary shell/files, and unrestricted ExecuteMso are intentionally not exposed.");
             return sb.ToString();
         }

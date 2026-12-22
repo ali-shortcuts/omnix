@@ -393,12 +393,17 @@ internal static class SkillGateTests
               AgentModePolicy.IsWriteBlocked(AgentMode.Ask, "write_to_cell") &&
               AgentModePolicy.IsWriteBlocked(AgentMode.Ask, "execute_office_capability"),
             "mode: Ask blocks every write tool");
-        Check(!AgentModePolicy.IsWriteBlocked(AgentMode.Ask, "load_skill") &&
-              !AgentModePolicy.IsWriteBlocked(AgentMode.Ask, "read_selection"),
-            "mode: Ask still allows read tools incl. load_skill");
+        Check(ToolNames.AllWhitelisted.All(t =>
+                  AgentModePolicy.IsToolBlocked(AgentMode.Ask, t)) &&
+              AgentModePolicy.IsToolBlocked(AgentMode.Ask, "load_skill") &&
+              AgentModePolicy.IsToolBlocked(AgentMode.Ask, "read_selection") &&
+              AgentModePolicy.IsToolBlocked(AgentMode.Ask, "read_omnix_settings") &&
+              !AgentModePolicy.IsToolBlocked(AgentMode.Plan, "load_skill") &&
+              !AgentModePolicy.IsToolBlocked(AgentMode.Edit, "build_database"),
+            "mode: Ask is Q&A only — every tool blocked, no access at all");
         Check(!AgentModePolicy.IsWriteBlocked(AgentMode.Plan, "build_database") &&
               !AgentModePolicy.IsWriteBlocked(AgentMode.Edit, "build_database"),
-            "mode: Plan/Edit do not block writes");
+            "mode: Plan/Full access do not block writes");
         Check(AgentModePolicy.RequiresConfirmation(AgentMode.Plan, "create_data_table") &&
               AgentModePolicy.RequiresConfirmation(AgentMode.Plan, "build_database") &&
               AgentModePolicy.RequiresConfirmation(AgentMode.Plan, "format_range"),
@@ -406,15 +411,42 @@ internal static class SkillGateTests
         Check(!AgentModePolicy.RequiresConfirmation(AgentMode.Edit, "build_database") &&
               !AgentModePolicy.RequiresConfirmation(AgentMode.Ask, "build_database") &&
               !AgentModePolicy.RequiresConfirmation(AgentMode.Plan, "read_selection"),
-            "mode: Edit auto-applies, Ask never confirms, reads never confirm");
+            "mode: Full access auto-applies routine, Ask never confirms, reads never confirm");
         string blocked = AgentModePolicy.BlockedText("build_database");
         Check(blocked.Contains("ASK MODE") && blocked.Contains("nothing was changed") &&
               blocked.Contains("Do not retry"),
             "mode: Ask block text is recoverable and explicit", blocked);
-        Check(AgentModePolicy.PromptRule(AgentMode.Ask).Contains("read-only") &&
-              AgentModePolicy.PromptRule(AgentMode.Plan).Contains("approval") &&
+        Check(AgentModePolicy.PromptRule(AgentMode.Ask).Contains("Q&A only") &&
+              AgentModePolicy.PromptRule(AgentMode.Ask).Contains("NO access") &&
+              AgentModePolicy.PromptRule(AgentMode.Ask).Contains("switch to Plan or Full access") &&
+              AgentModePolicy.PromptRule(AgentMode.Plan).Contains("database") &&
+              AgentModePolicy.PromptRule(AgentMode.Plan).Contains("confirmation") &&
+              AgentModePolicy.PromptRule(AgentMode.Edit).Contains("Full access") &&
+              AgentModePolicy.PromptRule(AgentMode.Edit).Contains("every section") &&
               AgentModePolicy.PromptRule(AgentMode.Edit).Contains("without a confirmation"),
-            "mode: prompt rule names each mode's contract");
+            "mode: prompt rule names each mode's exact contract");
+        Check(AgentModePolicy.Parse("Full access") == AgentMode.Edit &&
+              AgentModePolicy.Parse("FullAccess") == AgentMode.Edit &&
+              AgentModePolicy.Parse("دسترسی کامل") == AgentMode.Edit &&
+              AgentModePolicy.Parse("Edit") == AgentMode.Edit &&
+              AgentModePolicy.DisplayName(AgentMode.Edit, false) == "Full access" &&
+              AgentModePolicy.DisplayName(AgentMode.Edit, true) == "دسترسی کامل",
+            "mode: Full access parses (legacy Edit kept), displays renamed");
+        string redirectFa = AgentModePolicy.AskBuildRedirect(
+            "برای دوکانم دیتابیس بساز");
+        string redirectEn = AgentModePolicy.AskBuildRedirect(
+            "build a database for my shop");
+        Check(redirectFa != null && redirectFa.Contains("برنامه") &&
+              redirectFa.Contains("دسترسی کامل") &&
+              redirectEn != null && redirectEn.Contains("Plan") &&
+              redirectEn.Contains("Full access") &&
+              AgentModePolicy.AskBuildRedirect(
+                  "چطور دیتابیس بسازم؟") == null &&
+              AgentModePolicy.AskBuildRedirect(
+                  "how do I build a database?") == null &&
+              AgentModePolicy.AskBuildRedirect(
+                  "فرمول جمع چیست؟") == null,
+            "mode: Ask build request redirects to Plan/Full access, Q&A answered");
 
         // --- Ali bug file 2026-12-21: weak-model tolerance ---
         string planSource = System.IO.File.ReadAllText(

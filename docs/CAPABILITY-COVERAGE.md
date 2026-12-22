@@ -9,7 +9,7 @@ After: **216** (92 Excel, 69 Word, 55 PowerPoint), then the Excel expansion
 lane added 69, the Word lane added 12 and the PowerPoint lane added 24, and
 the competitor lane added `review.accept_one`/`review.reject_one` (the one
 identity-key-guarded implementation, also served by the pane review list):
-**323** (161 Excel, 83 Word, 79 PowerPoint), with 335 localization keys fa+en.
+**323** (161 Excel, 83 Word, 79 PowerPoint), with 342 localization keys fa+en.
 Counts are registry descriptors only;
 the separate bounded read tools, Vision captures, `create_data_table`, `write_to_cell`,
 `insert_formula`, `format_range`, `rewrite_selected_text`, `insert_slide`,
@@ -159,7 +159,7 @@ graphics, footer, slide number and notes direction slide-state;
 notes append text-guarded. Group/ungroup, merge/split, section
 rename/delete, transition apply-to-all and animation.set have no
 faithful snapshot and keep Reject honestly disabled. Localization keys
-335 fa+en after the capabilities integration (competitor + UI lanes
+342 fa+en after the capabilities integration (competitor + UI lanes
 added the new UI strings); fa/en behaviour is also in the direction
 capabilities and bilingual previews.
 
@@ -260,6 +260,26 @@ in this doc, and no doc advertises an unregistered capability.
   303 have no in-Apply read-back; success means the COM call did not throw,
   and the model is instructed to read the affected area back afterwards.
   This is a known honesty limit, not proof of effect on real Office.
+
+## Office map and governed exact-tab access
+
+`src/OMNIX.Core/Context/OfficeRibbonMap.cs` maps every core tab, group and
+principal control of the three hosts (165 entries: 59 Excel, 55 Word,
+51 PowerPoint; see `docs/OFFICE-MAP.md`, generated from the registry) with
+the properties/options each control sets and its wiring. All 323
+capabilities (161/83/79) are wired to a mapped control — no map entry is an
+extra power, and controls without wiring stay labelled not-implemented or
+excluded. In tool-calling, `list_office_capabilities` now prints each
+capability's exact Ribbon location and matches tab/group/control names, and
+the read/navigation tool `show_office_tool` activates the exact native tab
+(real ActivateTabMso through the host adapter, map-whitelisted tab ids only)
+and returns the wired execution path. The Ribbon button itself is never
+ExecuteMso-clicked or simulated; execution remains the catalogued capability
+or whitelisted tool behind preview/confirmation, and Ask mode blocks
+`show_office_tool` like every tool. Capability reveal now activates the
+wired control's exact tab from the map instead of a prefix guess. Backstage
+and contextual tabs cannot be activated directly and the tool says so.
+Tab activation is unproven on real Windows/Office until Ali's machine test.
 
 ## Verification status
 

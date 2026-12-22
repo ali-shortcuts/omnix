@@ -47,6 +47,10 @@ namespace OMNIX.Core.Ui
         private bool _stopRequested;
         private readonly Queue<string> _operationHistory = new Queue<string>();
         private string _lastHistoryContent = "";
+        // Elapsed-watch reading when the latest activity line started:
+        // next line's step duration + live current-step clock.
+        private TimeSpan _lastStepStartElapsed = TimeSpan.Zero;
+        private bool _hasStepStart;
 
         // Rendered-window model: _allTurns is the full history; _bubbles/_parts are
         // the rendered slice starting at _windowStart, kept index-parallel.
@@ -147,6 +151,20 @@ namespace OMNIX.Core.Ui
             {
                 T hit = current as T;
                 if (hit != null) return hit;
+                // OriginalSource inside a RichTextBox is often a
+                // Paragraph/Run (FrameworkContentElement, not a Visual):
+                // VisualTreeHelper.GetParent throws InvalidOperation-
+                // Exception there (Ali bug file ui-dispatcher x3).
+                // Walk content elements logically, visuals visually.
+                var content = current as FrameworkContentElement;
+                if (content != null)
+                {
+                    current = content.Parent;
+                    continue;
+                }
+                if (!(current is System.Windows.Media.Visual) &&
+                    !(current is System.Windows.Media.Media3D.Visual3D))
+                    return null;
                 current = VisualTreeHelper.GetParent(current);
             }
             return null;
@@ -469,33 +487,132 @@ namespace OMNIX.Core.Ui
             try
             {
                 var mode = OMNIX.Core.Settings.SettingsManager.Instance.Settings.AgentMode;
-                ModeAskButton.IsChecked = mode == OMNIX.Core.Tools.AgentMode.Ask;
-                ModeEditButton.IsChecked = mode == OMNIX.Core.Tools.AgentMode.Edit;
-                ModePlanButton.IsChecked = mode != OMNIX.Core.Tools.AgentMode.Ask &&
-                                           mode != OMNIX.Core.Tools.AgentMode.Edit;
+                string key = mode == OMNIX.Core.Tools.AgentMode.Ask ? "S.Mode.Ask" :
+                    mode == OMNIX.Core.Tools.AgentMode.Edit ? "S.Mode.Edit" : "S.Mode.Plan";
+                ModeMenuButton.Content = Localization.Strings.T(key, UiLanguage) + " ▾";
+                SyncModelButton();
             }
             catch { }
         }
 
-        private void OnModeSelected(object sender, RoutedEventArgs e)
+        private void SyncModelButton()
         {
-            RuntimeDiagnosticJournal.Ui("on_mode_selected");
+            try
+            {
+                var settings = OMNIX.Core.Settings.SettingsManager.Instance.Settings;
+                string current = null;
+                if (settings.Models != null && settings.SelectedProviderId != null)
+                    settings.Models.TryGetValue(settings.SelectedProviderId, out current);
+                ModelMenuButton.Content = Localization.Strings.T("S.Settings.Models", UiLanguage) + " ▾";
+                ModelMenuButton.ToolTip = string.IsNullOrWhiteSpace(current)
+                    ? Localization.Strings.T("S.Settings.Models", UiLanguage) : current;
+            }
+            catch { }
+        }
+
+        private static void OpenMenu(Button button, ContextMenu menu)
+        {
+            menu.PlacementTarget = button;
+            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
+            menu.IsOpen = true;
+        }
+
+        private void OnAttachMenu(object sender, RoutedEventArgs e)
+        {
+            RuntimeDiagnosticJournal.Ui("on_attach_menu");
+            var menu = new ContextMenu();
+            var fromDoc = new MenuItem { Header = Localization.Strings.T("S.Chat.AttachImage", UiLanguage) };
+            fromDoc.Click += OnAttachFromDocument;
+            var upload = new MenuItem { Header = Localization.Strings.T("S.Chat.UploadImage", UiLanguage) };
+            upload.Click += OnUploadImage;
+            menu.Items.Add(fromDoc); menu.Items.Add(upload);
+            OpenMenu(AttachMenuButton, menu);
+        }
+
+        private void OnModeMenu(object sender, RoutedEventArgs e)
+        {
+            RuntimeDiagnosticJournal.Ui("on_mode_menu");
+            var current = OMNIX.Core.Settings.SettingsManager.Instance.Settings.AgentMode;
+            var menu = new ContextMenu();
+            foreach (var mode in new[] { OMNIX.Core.Tools.AgentMode.Ask,
+                    OMNIX.Core.Tools.AgentMode.Plan, OMNIX.Core.Tools.AgentMode.Edit })
+            {
+                var captured = mode;
+                string key = mode == OMNIX.Core.Tools.AgentMode.Ask ? "S.Mode.Ask" :
+                    mode == OMNIX.Core.Tools.AgentMode.Edit ? "S.Mode.Edit" : "S.Mode.Plan";
+                var item = new MenuItem { Header = Localization.Strings.T(key, UiLanguage),
+                    IsCheckable = true, IsChecked = mode == current,
+                    FontSize = 11, FontWeight = FontWeights.Normal };
+                System.Windows.Media.TextOptions.SetTextFormattingMode(item,
+                    System.Windows.Media.TextFormattingMode.Ideal);
+                item.Click += (s2, e2) => OnModeSelected(captured);
+                menu.Items.Add(item);
+            }
+            OpenMenu(ModeMenuButton, menu);
+        }
+
+        private void OnModeSelected(OMNIX.Core.Tools.AgentMode mode)
+        {
+            RuntimeDiagnosticJournal.Ui("on_mode_selected",
+                "mode=" + mode);
             try
             {
                 if (_busy) { SyncModeSelector(); return; }
-                var button = sender as RadioButton;
-                if (button == null) return;
                 var settings = OMNIX.Core.Settings.SettingsManager.Instance.Settings;
-                var mode = OMNIX.Core.Tools.AgentModePolicy.Parse(
-                    Convert.ToString(button.Tag));
                 if (settings.AgentMode != mode)
                 {
                     settings.AgentMode = mode;
-                    OMNIX.Core.Settings.SettingsManager.Instance.QueueSave(); // routine toggle: debounced background persistence
+                    OMNIX.Core.Settings.SettingsManager.Instance.QueueSave();
                 }
-                // Exactly one segment checked, matching settings, even
-                // if the radio group state was disturbed.
                 SyncModeSelector();
+            }
+            catch { }
+        }
+
+        private void OnModelMenu(object sender, RoutedEventArgs e)
+        {
+            RuntimeDiagnosticJournal.Ui("on_model_menu");
+            var settings = OMNIX.Core.Settings.SettingsManager.Instance.Settings;
+            var menu = new ContextMenu();
+            string current = null;
+            if (settings.Models != null && settings.SelectedProviderId != null)
+                settings.Models.TryGetValue(settings.SelectedProviderId, out current);
+            int count = 0;
+            if (settings.SavedModels != null)
+            {
+                foreach (var pair in settings.SavedModels.OrderBy(p => p.Key))
+                {
+                    if (pair.Value == null) continue;
+                    foreach (var model in pair.Value.Where(m => !string.IsNullOrWhiteSpace(m)).Distinct())
+                    {
+                        string provider = pair.Key, captured = model;
+                        var item = new MenuItem { Header = provider + " · " + model,
+                            IsCheckable = true,
+                            IsChecked = provider == settings.SelectedProviderId && model == current };
+                        item.Click += (s2, e2) => SelectSavedModel(provider, captured);
+                        menu.Items.Add(item); count++;
+                    }
+                }
+            }
+            if (count == 0)
+                menu.Items.Add(new MenuItem { Header = Localization.Strings.T("S.Settings.Models", UiLanguage), IsEnabled = false });
+            OpenMenu(ModelMenuButton, menu);
+        }
+
+        private void SelectSavedModel(string provider, string model)
+        {
+            RuntimeDiagnosticJournal.Ui("on_model_selected");
+            try
+            {
+                if (_busy) return;
+                var settings = OMNIX.Core.Settings.SettingsManager.Instance.Settings;
+                settings.SelectedProviderId = provider;
+                if (settings.Models == null) settings.Models = new Dictionary<string, string>();
+                settings.Models[provider] = model;
+                var cfg = settings.EndpointConfig(provider);
+                if (cfg != null && (provider == "custom" || provider == "agentrouter")) cfg.Model = model;
+                OMNIX.Core.Settings.SettingsManager.Instance.QueueSave();
+                SyncModelButton();
             }
             catch { }
         }
@@ -1350,7 +1467,9 @@ namespace OMNIX.Core.Ui
             StopButton.Content = Localization.Strings.T(
                 "S.Chat.Stop", UiLanguage);
             ApplyComposerMaxHeight();
-            ModeSelector.IsEnabled = !busy;
+            ModeMenuButton.IsEnabled = !busy;
+            ModelMenuButton.IsEnabled = !busy;
+            AttachMenuButton.IsEnabled = !busy;
             if (!busy) SyncModeSelector();
             ExecutionLesson.Text = ""; ExecutionLesson.Visibility = Visibility.Collapsed;
             if (busy && !wasBusy)
@@ -1366,6 +1485,8 @@ namespace OMNIX.Core.Ui
                 _executionProviderLabel = "";
                 _operationHistory.Clear();
                 _lastHistoryContent = "";
+                _lastStepStartElapsed = TimeSpan.Zero;
+                _hasStepStart = false;
                 ExecutionHistory.Clear();
                 _activityUserCollapsed = false;
                 // Live activity box open by default while busy
@@ -1416,7 +1537,30 @@ namespace OMNIX.Core.Ui
             else RefreshQuickActions();
             foreach (var item in ActionsMenu.Items.OfType<MenuItem>())
                 if (new[]{"NewChatButton","ClearButton","RetryButton"}.Contains(item.Name)) item.IsEnabled = !busy;
-            if (_pinned) QueueScrollToBottom();
+            if (busy && _pinned) QueueScrollToBottom();
+            else if (!busy && wasBusy) ScrollToAssistantAnswerStart();
+        }
+
+        private void ScrollToAssistantAnswerStart()
+        {
+            try
+            {
+                if (_bubbles.Count == 0) return;
+                var bubble = _bubbles[_bubbles.Count - 1];
+                if (bubble.IsUser) return;
+                _pinned = false;
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    try
+                    {
+                        double y = bubble.TranslatePoint(new Point(0, 0), MessagesPanel).Y;
+                        MessagesScroll.ScrollToVerticalOffset(Math.Max(0, y - 4));
+                        UpdateJumpButton();
+                    }
+                    catch { }
+                }), DispatcherPriority.Background);
+            }
+            catch { }
         }
 
         internal static bool IsTerminalExecutionPhase(string phase)
@@ -1477,9 +1621,18 @@ namespace OMNIX.Core.Ui
             }
             TimeSpan elapsed = _elapsedWatch != null
                 ? _elapsedWatch.Elapsed : TimeSpan.Zero;
+            // Total clock + live duration of the current step, so a
+            // long model wait shows its own speed ticking, not only
+            // the request total.
+            string clock = ExecutionSpeed.FormatElapsed(elapsed);
+            if (_hasStepStart)
+                clock += " · " +
+                    Localization.Strings.T("S.Activity.Step", UiLanguage) +
+                    " " +
+                    Localization.ActivityLabels.FormatDuration(
+                        elapsed - _lastStepStartElapsed, UiLanguage);
             ExecutionElapsed.Text = Localization.BidiText.LocalizeDigits(
-                ExecutionSpeed.FormatElapsed(elapsed),
-                Localization.Strings.IsPersian(UiLanguage));
+                clock, Localization.Strings.IsPersian(UiLanguage));
         }
 
         /// <summary>Resolved provider/model for the waiting row (metadata
@@ -1533,7 +1686,7 @@ namespace OMNIX.Core.Ui
             ExecutionText.ToolTip = null;
             ExecutionText.SetResourceReference(TextBlock.ForegroundProperty,
                 "B.Foreground");
-            ExecutionElapsed.Text = "";
+            RenderElapsed();
         }
 
         public void ShowOperation(string operation, string phase)
@@ -1610,7 +1763,9 @@ namespace OMNIX.Core.Ui
             if (!string.IsNullOrEmpty(rawOperation) &&
                 (phase == "inspect" || phase == "preview" ||
                  phase == "complete" || phase == "failed" ||
-                 phase == "cancelled" || phase == "visual"))
+                 phase == "cancelled" || phase == "visual" ||
+                 phase == "verify" || phase == "apply" ||
+                 phase == "repair"))
                 rawOperation += " · " + phase;
             string content = !string.IsNullOrEmpty(rawOperation) &&
                     rawOperation != "request"
@@ -1619,12 +1774,28 @@ namespace OMNIX.Core.Ui
                     key => Localization.Strings.T(key, UiLanguage))
                 : ExecutionText.Text;
             string historyKey = (phase ?? "") + "|" + content;
+            long stepMs = 0, totalMs = 0;
             if (historyKey != _lastHistoryContent)
             {
                 _lastHistoryContent = historyKey;
+                // Chronological, old top / latest bottom. Minute
+                // timestamp + speed: previous step's duration and
+                // request total at this step's start.
+                TimeSpan elapsedNow = _elapsedWatch != null
+                    ? _elapsedWatch.Elapsed : TimeSpan.Zero;
+                TimeSpan stepSpan = _hasStepStart
+                    ? elapsedNow - _lastStepStartElapsed : elapsedNow;
+                if (stepSpan < TimeSpan.Zero) stepSpan = TimeSpan.Zero;
+                stepMs = (long)stepSpan.TotalMilliseconds;
+                totalMs = (long)elapsedNow.TotalMilliseconds;
+                _lastStepStartElapsed = elapsedNow;
+                _hasStepStart = true;
+                string timing = Localization.ActivityLabels.FormatStepTiming(
+                    stepSpan, elapsedNow, UiLanguage);
                 _operationHistory.Enqueue(Localization.BidiText.LocalizeDigits(
-                    DateTime.Now.ToString("HH:mm:ss"),
-                    Localization.Strings.IsPersian(UiLanguage)) + "  " + content);
+                    DateTime.Now.ToString("HH:mm") + " " + timing,
+                    Localization.Strings.IsPersian(UiLanguage)) +
+                    " " + content);
                 while (_operationHistory.Count > 400) _operationHistory.Dequeue();
                 ExecutionHistory.Text = string.Join(Environment.NewLine, _operationHistory);
                 // Scroll after layout so wrapped lines are measured:
@@ -1634,6 +1805,9 @@ namespace OMNIX.Core.Ui
                 {
                     ExecutionHistory.CaretIndex = ExecutionHistory.Text.Length;
                     ExecutionHistory.ScrollToEnd();
+                    // One-line (NoWrap) entries: never let the end
+                    // scroll hide the start of every line.
+                    ExecutionHistory.ScrollToHorizontalOffset(0);
                 }), DispatcherPriority.Background);
             }
             // Rendered proof on every new activity line (and first
@@ -1654,6 +1828,7 @@ namespace OMNIX.Core.Ui
                         (ComposerStatusRow.Visibility == Visibility.Visible) +
                     ";headerShown=" + (ExecutionText.Text.Length > 0) +
                     ";userCollapsed=" + _activityUserCollapsed +
+                    ";stepMs=" + stepMs + ";totalMs=" + totalMs +
                     ";generation=" + generation);
             }
             if (terminal)

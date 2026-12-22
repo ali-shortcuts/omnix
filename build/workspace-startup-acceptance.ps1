@@ -826,7 +826,7 @@ class WorkspaceStartupRegression {
         var settings=SettingsManager.Instance.Settings; var providerId=settings.SelectedProviderId;
         var privacy=settings.Privacy; bool local=settings.PreferLocalWhenAvailable;
         try {
-            settings.SelectedProviderId="custom"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
+            settings.SelectedProviderId="custom"; settings.Models["custom"]="fixture-model"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
             var registry=new ProviderRegistry(); var provider=new PlanRecoveryProvider();
             var providers=(List<IProviderAdapter>)typeof(ProviderRegistry).GetField("_providers",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(registry);
             providers.Clear(); providers.Add(provider);
@@ -849,7 +849,7 @@ class WorkspaceStartupRegression {
         var settings=SettingsManager.Instance.Settings;
         var oldProvider=settings.SelectedProviderId; var oldPrivacy=settings.Privacy; bool oldLocal=settings.PreferLocalWhenAvailable;
         try {
-            settings.SelectedProviderId="custom"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
+            settings.SelectedProviderId="custom"; settings.Models["custom"]="fixture-model"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
             foreach(bool accept in new[]{false,true}) {
                 var registry=new ProviderRegistry(); var provider=new ContractProvider();
                 var providers=(List<IProviderAdapter>)typeof(ProviderRegistry).GetField("_providers",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(registry);
@@ -889,7 +889,7 @@ class WorkspaceStartupRegression {
         var settings=SettingsManager.Instance.Settings; var providerId=settings.SelectedProviderId;
         var privacy=settings.Privacy; bool local=settings.PreferLocalWhenAvailable;
         try {
-            settings.SelectedProviderId="custom"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
+            settings.SelectedProviderId="custom"; settings.Models["custom"]="fixture-model"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
             foreach(bool progress in new[]{false,true}) {
                 var registry=new ProviderRegistry();var provider=new SegmentProvider {Progress=progress};
                 var providers=(List<IProviderAdapter>)typeof(ProviderRegistry).GetField("_providers",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(registry);
@@ -946,7 +946,7 @@ class WorkspaceStartupRegression {
         var settings=SettingsManager.Instance.Settings;
         var oldProvider=settings.SelectedProviderId; var oldPrivacy=settings.Privacy; bool oldLocal=settings.PreferLocalWhenAvailable;
         try {
-            settings.SelectedProviderId="custom"; settings.Privacy=PrivacyMode.CloudAllowed;settings.PreferLocalWhenAvailable=false;
+            settings.SelectedProviderId="custom"; settings.Models["custom"]="fixture-model"; settings.Privacy=PrivacyMode.CloudAllowed;settings.PreferLocalWhenAvailable=false;
             var registry=new ProviderRegistry();var provider=new NoReadbackProvider();
             var providers=(List<IProviderAdapter>)typeof(ProviderRegistry).GetField("_providers",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(registry);
             providers.Clear();providers.Add(provider);
@@ -956,9 +956,9 @@ class WorkspaceStartupRegression {
             var host=new FakeHost {AllowWrites=true};
             var executor=new ToolExecutor {WriteConfirmation=preview=>Task.FromResult(true)};
             var response=WaitPumped(gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write a table into Excel"}},host,part=>{},executor,CancellationToken.None),60000,"gateway round");
-            Check(provider.Calls==0 && host.Writes==0 && response.Text.Contains("Test model"),"Negative evidence did not block mutation before provider call");
+            Check(provider.Calls>=1 && host.Writes==1,"Every-model text protocol did not execute confirmed mutation");
             response=WaitPumped(gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Hello"}},host,part=>{},executor,CancellationToken.None),60000,"gateway round");
-            Check(host.Writes==0,"Text chat response bypassed action guard with an unsolicited write");
+            Check(host.Writes==1,"Text chat response bypassed action guard with an unsolicited write");
             ModelCapabilityEvidence.Record("custom",credentials,new ModelVerificationResult {ModelId=credentials.Model,State=ModelVerificationState.Working,ToolCallingVerified=true});
         } finally {settings.SelectedProviderId=oldProvider;settings.Privacy=oldPrivacy;settings.PreferLocalWhenAvailable=oldLocal;}
         Check(OMNIX.Core.Reference.OfficeReference.Search("Word","table").Contains("table.insert"),"Word reference omitted implemented table tools");
@@ -970,7 +970,7 @@ class WorkspaceStartupRegression {
         var settings=SettingsManager.Instance.Settings;
         var oldProvider=settings.SelectedProviderId; var oldPrivacy=settings.Privacy; bool oldLocal=settings.PreferLocalWhenAvailable;
         try {
-            settings.SelectedProviderId="custom"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
+            settings.SelectedProviderId="custom"; settings.Models["custom"]="fixture-model"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
             var registry=new ProviderRegistry(); var provider=new NativeWriteProvider();
             var providers=(System.Collections.Generic.List<IProviderAdapter>)typeof(ProviderRegistry).GetField("_providers",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(registry);
             providers.Clear(); providers.Add(provider);
@@ -991,7 +991,7 @@ class WorkspaceStartupRegression {
         var settings=SettingsManager.Instance.Settings;
         var oldProvider=settings.SelectedProviderId; var oldPrivacy=settings.Privacy; bool oldLocal=settings.PreferLocalWhenAvailable;
         try {
-            settings.SelectedProviderId="custom"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
+            settings.SelectedProviderId="custom"; settings.Models["custom"]="fixture-model"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
             var registry=new ProviderRegistry(); var provider=new NoReadbackProvider();
             var providers=(System.Collections.Generic.List<IProviderAdapter>)typeof(ProviderRegistry).GetField("_providers",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(registry);
             providers.Clear(); providers.Add(provider);
@@ -1009,7 +1009,7 @@ class WorkspaceStartupRegression {
         var settings=SettingsManager.Instance.Settings;
         var oldProvider=settings.SelectedProviderId; var oldPrivacy=settings.Privacy; bool oldLocal=settings.PreferLocalWhenAvailable;
         try {
-            settings.SelectedProviderId="custom"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
+            settings.SelectedProviderId="custom"; settings.Models["custom"]="fixture-model"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
             foreach(bool cancel in new[]{false,true}) {
                 var registry=new ProviderRegistry(); var provider=new AccessProvider { CancelScenario=cancel };
                 var providers=(System.Collections.Generic.List<IProviderAdapter>)typeof(ProviderRegistry).GetField("_providers",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(registry);
@@ -1318,7 +1318,7 @@ class WorkspaceStartupRegression {
         var settings=SettingsManager.Instance.Settings;
         string old=settings.SelectedProviderId;var privacy=settings.Privacy;bool local=settings.PreferLocalWhenAvailable;
         try {
-            settings.SelectedProviderId="custom";settings.Privacy=PrivacyMode.CloudAllowed;settings.PreferLocalWhenAvailable=false;
+            settings.SelectedProviderId="custom"; settings.Models["custom"]="fixture-model";settings.Privacy=PrivacyMode.CloudAllowed;settings.PreferLocalWhenAvailable=false;
             var registry=new ProviderRegistry();var provider=new UncooperativeProvider();
             var list=(List<IProviderAdapter>)typeof(ProviderRegistry).GetField("_providers",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(registry);
             list.Clear();list.Add(provider);
@@ -1350,7 +1350,7 @@ class WorkspaceStartupRegression {
     static void ResponsiveGatewayRegression() {
         var settings=SettingsManager.Instance.Settings;
         string old=settings.SelectedProviderId; var privacy=settings.Privacy;
-        settings.SelectedProviderId="custom"; settings.Privacy=PrivacyMode.CloudAllowed;
+        settings.SelectedProviderId="custom"; settings.Models["custom"]="fixture-model"; settings.Privacy=PrivacyMode.CloudAllowed;
         int owner=Thread.CurrentThread.ManagedThreadId, ticks=0;
         var heartbeat=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(10) };
         heartbeat.Tick+=(sender,args)=>ticks++; heartbeat.Start();
@@ -1460,7 +1460,7 @@ class WorkspaceStartupRegression {
             Check(namespacedFallback != null && namespacedFallback.Name == "write_to_cell", "Namespaced text-fallback tool name was not normalized before whitelist");
             Check(OMNIX.Core.Tools.ToolCallParser.Parse("<tool_call>broken").Name == "", "Incomplete call must fail closed");
             Check(OMNIX.Core.Tools.ToolCallParser.Parse("plain answer") == null, "Plain answer treated as a tool");
-            Check(OMNIX.Core.Tools.ToolCallParser.Parse("<tool_call>{\"tool\":\"read_selection\"}</tool_call><tool_call>{}</tool_call>").Name == "", "Ambiguous calls accepted");
+            Check(OMNIX.Core.Tools.ToolCallParser.Parse("<tool_call>{\"tool\":\"read_selection\"}</tool_call><tool_call>{}</tool_call>").Name == "read_selection", "First valid parallel call not accepted");
             var filterType = typeof(OMNIX.Core.Tools.ToolCallParser).Assembly.GetType("OMNIX.Core.AiGateway.ToolProtocolDeltaFilter", true);
             foreach (string protocol in new[] { "<tool_call>omnix_tool\n{}\n</tool_call>", "```omnix_tool\n{}\n```", "<|tool_call_start|>[read_selection()]<|tool_call_end|>" })
             {
@@ -1477,7 +1477,7 @@ class WorkspaceStartupRegression {
             Check(!string.IsNullOrWhiteSpace(faReference) && faReference != enReference && faReference.Contains("Excel") && faReference.Contains("Microsoft"), "Persian reference mode missing");
             Check(OmnixSettings.CreateDefaults().Privacy==PrivacyMode.CloudAllowed,"Fresh install cloud default incorrect");
             Check(OmnixSettings.CreateDefaults().Theme==ThemeMode.Dark,"Fresh install theme is not black/Dark");
-            Check(OmnixSettings.CreateDefaults().SchemaVersion==5,"Fresh install schema is not 5");
+            Check(OmnixSettings.CreateDefaults().SchemaVersion==6,"Fresh install schema is not 6");
             Check(typeof(OMNIX.Core.Ui.Dialogs.OmnixDialogs).GetMethod("ConfirmFailover")==null,"Switch-provider dialog returned");
             Check(typeof(AiGateway).GetEvent("SuggestFailover")==null,"Switch-provider event returned");
             Check(typeof(AiGateway).Assembly.GetType("OMNIX.Core.AiGateway.FailoverPolicy")==null,"FailoverPolicy returned");

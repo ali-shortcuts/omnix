@@ -39,13 +39,14 @@ namespace OMNIX.Core.AiGateway.Adapters
             _client.SetModel(_creds.Model);
         }
 
-        private string Model { get { return _creds != null ? _creds.Model : Info.DefaultModel; } }
+        private string Model { get { return _creds != null ? _creds.Model : ""; } }
 
         public Task<ChatResponse> SendAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
         {
-            // LM Studio uses "model" loosely; if unset, send "local-model" hint.
-            string model = string.IsNullOrEmpty(Model) ? "local-model" : Model;
-            return _client.SendAsync(request, null, model, onDelta, ct);
+            if (string.IsNullOrWhiteSpace(Model))
+                throw Errors.OmnixException.Model(
+                    "Select an LM Studio model from Load Models first (no model is selected).");
+            return _client.SendAsync(request, null, Model, onDelta, ct);
         }
 
         public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct)

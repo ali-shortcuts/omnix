@@ -79,8 +79,8 @@
     <sys:String x:Key="S.Handoff.Failed">Sharing failed; nothing was stored.</sys:String>
     <sys:String x:Key="S.Mode.Ask">Ask</sys:String>
     <sys:String x:Key="S.Mode.Plan">Plan</sys:String>
-    <sys:String x:Key="S.Mode.Edit">Edit</sys:String>
-    <sys:String x:Key="S.Mode.Tip">Ask: answers only, no changes. Plan: preview and approve each change. Edit: apply changes directly.</sys:String>
+    <sys:String x:Key="S.Mode.Edit">Full access</sys:String>
+    <sys:String x:Key="S.Mode.Tip">Ask: questions and answers only — no changes, no document access. Plan: plans and builds (database too) with preview and your confirmation. Full access: governed access to every section; routine changes apply directly, risky ones still ask.</sys:String>
     <sys:String x:Key="S.Chat.Cancelled">(cancelled)</sys:String>
     <sys:String x:Key="S.Chat.EmptyResponse">(the model returned an empty response — try again or switch model in Settings)</sys:String>
     <sys:String x:Key="S.Chat.ScopeStopped">Stopped: the active Office document changed, so nothing more was applied. Return to the original document and send again.</sys:String>
@@ -211,6 +211,8 @@
     <sys:String x:Key="S.Settings.Execution">Execution</sys:String>
     <sys:String x:Key="S.Settings.VisibleSteps">Visible steps</sys:String>
     <sys:String x:Key="S.Settings.TeachingMode">Teaching mode</sys:String>
+    <sys:String x:Key="S.Settings.MonitorFullChat">Record full chat text in bug monitor (temporary debugging)</sys:String>
+    <sys:String x:Key="S.Settings.MonitorFullChatNote">On by default for now: the local bug monitor records your full messages and the model's full replies, start to end, so failures can be diagnosed exactly. API keys and secrets are always redacted and never recorded. Turn this off to stop recording chat text.</sys:String>
     <sys:String x:Key="S.Settings.StagePause">Stage pause (ms)</sys:String>
     <sys:String x:Key="S.Settings.BusinessDefaults">Business defaults</sys:String>
     <sys:String x:Key="S.Settings.Privacy">Privacy</sys:String>
@@ -305,6 +307,11 @@
     <sys:String x:Key="S.Activity.Failed">failed</sys:String>
     <sys:String x:Key="S.Activity.Cancelled">cancelled</sys:String>
     <sys:String x:Key="S.Activity.Visual">visual check</sys:String>
+    <sys:String x:Key="S.Activity.At">at</sys:String>
+    <sys:String x:Key="S.Activity.Why">why</sys:String>
+    <sys:String x:Key="S.Activity.NoValidAnswer">No valid answer</sys:String>
+    <sys:String x:Key="S.Activity.TextToolProtocol">Text tool protocol</sys:String>
+    <sys:String x:Key="S.Activity.Step">step</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Inspect">Inspect the actual target before changing it.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Preview">Prepare the target range and proposed change.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Apply">The actual Office tool applies the change.</sys:String>
@@ -323,7 +330,7 @@
     <sys:String x:Key="S.A11y.DismissStatus">Dismiss status</sys:String>
     <sys:String x:Key="S.A11y.RemoveImage">Remove attached image</sys:String>
     <sys:String x:Key="S.A11y.ChatInput">OMNIX chat input</sys:String>
-    <sys:String x:Key="S.A11y.Mode">Ask Plan Edit mode</sys:String>
+    <sys:String x:Key="S.A11y.Mode">Ask Plan Full access mode</sys:String>
     <sys:String x:Key="S.A11y.Skill">Skill</sys:String>
     <sys:String x:Key="S.A11y.CloseReview">Close tracked changes</sys:String>
     <sys:String x:Key="S.A11y.Workspace">OMNIX Workspace</sys:String>

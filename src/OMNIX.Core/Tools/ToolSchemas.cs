@@ -166,11 +166,20 @@ namespace OMNIX.Core.Tools
                 Description = "Capture the current Office view/selection as an image for Vision inspection.",
                 Props = new Prop[0] },
             new Tool { Name = ToolNames.ListOfficeCapabilities,
-                Description = "Discover implemented advanced Office capabilities for the active host, in pages. Search before claiming a feature is unavailable.",
+                Description = "Discover implemented advanced Office capabilities for the active host, in pages, each with its exact Ribbon tab/group/control and args. Search by capability, tab, group or control name before claiming a feature is unavailable.",
                 Props = new[]
                 {
                     P("query", "string", "Capability search text (empty = all)."),
                     P("offset", "integer", "Page offset (default 0).")
+                } },
+            new Tool { Name = ToolNames.ShowOfficeTool,
+                Description = "Office map + governed exact-tab access: with tab+control (or an exact control/capability/tab query) activates that exact native Ribbon tab in the real Office window and returns the control's properties/options, status and wired execution path (execute_office_capability id or tool). The Ribbon button is never ExecuteMso-clicked or simulated; run the wired capability/tool to do the work. With a non-exact query, searches the full tab/group/control map in pages. Controls marked not-implemented/excluded have no execution path - say so, never invent one.",
+                Props = new[]
+                {
+                    P("tab", "string", "Exact Ribbon tab name, e.g. Data, Insert, Review, Transitions."),
+                    P("control", "string", "Exact Ribbon control name, e.g. Sort, PivotTable, Track Changes."),
+                    P("query", "string", "Exact control/capability/tab to show, or search text for the map."),
+                    P("offset", "integer", "Map search page offset (default 0).")
                 } },
             new Tool { Name = ToolNames.ListOmnixTools,
                 Description = "List/inspect every OMNIX tool available to you, with read/write governance. Use before claiming a tool is unavailable.",
@@ -252,7 +261,7 @@ namespace OMNIX.Core.Tools
                     P("autofitRows", "boolean", "Auto-fit row heights.")
                 } },
             new Tool { Name = ToolNames.ExecuteOfficeCapability,
-                Description = "Execute one catalogued advanced Office capability (discover exact ids/args with list_office_capabilities first). Only catalogued capabilities exist.",
+                Description = "Execute one catalogued advanced Office capability (discover exact ids/args and Ribbon location with list_office_capabilities or show_office_tool first; the exact native tab is activated for the real operation). Only catalogued capabilities exist.",
                 Props = new[]
                 {
                     R("capability", "string", "Exact capability id from list_office_capabilities."),
@@ -267,7 +276,7 @@ namespace OMNIX.Core.Tools
                     P("sheetSuffix", "string", "Optional suffix for created sheet names.")
                 } },
             new Tool { Name = ToolNames.UpdateOmnixSettings,
-                Description = "Change OMNIX general settings after user confirmation: providerId/model (next request), language fa/en, agentMode Ask/Plan/Edit, speed Slow/Normal/Fast/Instant, theme, privacy, teachingMode, visionOverride, businessLocale, skillId/auto. Never API keys/secrets.",
+                Description = "Change OMNIX general settings after user confirmation: providerId/model (next request), language fa/en, agentMode Ask/Plan/Full access, speed Slow/Normal/Fast/Instant, theme, privacy, teachingMode, visionOverride, businessLocale, skillId/auto. Never API keys/secrets.",
                 Props = new[] { R("changes", "object", "Settings changes object with only the fields listed in the description.") } }
         };
 

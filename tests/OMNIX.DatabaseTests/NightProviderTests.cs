@@ -172,12 +172,12 @@ public static class NightProviderTests
         check(defaults.SelectedProviderId == "kilo",
             "night provider: first-run default provider is keyless Kilo");
         string kiloModel;
-        check(defaults.Models.TryGetValue("kilo", out kiloModel) &&
-              kiloModel == "kilo-auto/free",
-            "night provider: first-run Kilo model is the free router");
+        check(!defaults.Models.TryGetValue("kilo", out kiloModel) ||
+              string.IsNullOrEmpty(kiloModel),
+            "night provider: first-run Kilo has no preselected model");
         var preset = ProviderPresets.Get(defaults.SelectedProviderId);
         check(preset != null && !preset.RequiresApiKey &&
-              preset.DefaultModel == kiloModel,
-            "night provider: default provider needs no key and matches preset");
+              string.IsNullOrEmpty(preset.DefaultModel),
+            "night provider: default provider keyless, model unselected");
     }
 }

@@ -33,6 +33,9 @@ namespace OMNIX.Core.AiGateway
         public string BaseUrl;
         public string WebsiteUrl;
         public string ApiKeyUrl;
+        /// <summary>Always empty: no provider gets a preselected
+        /// model. Kept for shape compatibility; runtime must never
+        /// resolve an empty selection to a default.</summary>
         public string DefaultModel;
         /// <summary>Known free model ids, best first. Live catalogs are reordered to surface these first.</summary>
         public string[] FreeModels;
@@ -62,7 +65,7 @@ namespace OMNIX.Core.AiGateway
                 BaseUrl = "https://ai-gateway.kilo.ai/api/v1",
                 WebsiteUrl = "https://kilo.ai/gateway",
                 ApiKeyUrl = "https://kilo.ai/gateway",
-                DefaultModel = "kilo-auto/free",
+                DefaultModel = "", // no preselection: user selects detected/Custom
                 FreeModels = new[] { "kilo-auto/free" },
                 RequiresApiKey = false,
                 AccessProfile = ProviderAccessProfile.FreeModelsAvailable,
@@ -78,7 +81,7 @@ namespace OMNIX.Core.AiGateway
                 BaseUrl = "https://api.z.ai/api/paas/v4",
                 WebsiteUrl = "https://z.ai/",
                 ApiKeyUrl = "https://z.ai/manage-apikey/apikey-list",
-                DefaultModel = "glm-4.7-flash",
+                DefaultModel = "", // no preselection: user selects detected/Custom
                 FreeModels = new[] { "glm-4.7-flash", "glm-4.5-flash", "glm-4.6v-flash" },
                 AccessProfile = ProviderAccessProfile.FreeModelsAvailable,
                 AccessNotes = "GLM-4.7-Flash, GLM-4.5-Flash and GLM-4.6V-Flash (vision) are listed at $0 on the " +
@@ -93,7 +96,7 @@ namespace OMNIX.Core.AiGateway
                 BaseUrl = "https://api.cohere.ai/compatibility/v1",
                 WebsiteUrl = "https://cohere.com/",
                 ApiKeyUrl = "https://dashboard.cohere.com/api-keys",
-                DefaultModel = "command-a-plus-05-2026",
+                DefaultModel = "", // no preselection: user selects detected/Custom
                 FreeModels = new[] { "command-a-plus-05-2026" },
                 AccessProfile = ProviderAccessProfile.FreeTierAvailable,
                 AccessNotes = "Free trial key, no credit card: 1,000 API calls/month and 20 chat requests/minute. " +
@@ -107,7 +110,7 @@ namespace OMNIX.Core.AiGateway
                 BaseUrl = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
                 WebsiteUrl = "https://www.alibabacloud.com/product/modelstudio",
                 ApiKeyUrl = "https://modelstudio.console.alibabacloud.com/",
-                DefaultModel = "qwen3.8-flash",
+                DefaultModel = "", // no preselection: user selects detected/Custom
                 FreeModels = new[] { "qwen3.8-flash", "qwen-flash", "qwen-plus" },
                 AccessProfile = ProviderAccessProfile.FreeCreditsAvailable,
                 AccessNotes = "New Alibaba Model Studio accounts get a free quota (typically 1M tokens per eligible model, " +
@@ -122,7 +125,7 @@ namespace OMNIX.Core.AiGateway
                 BaseUrl = "https://api.sambanova.ai/v1",
                 WebsiteUrl = "https://sambanova.ai/",
                 ApiKeyUrl = "https://cloud.sambanova.ai/",
-                DefaultModel = "gpt-oss-120b",
+                DefaultModel = "", // no preselection: user selects detected/Custom
                 FreeModels = new[] { "gpt-oss-120b", "gemma-4-31B-it" },
                 AccessProfile = ProviderAccessProfile.FreeTierAvailable,
                 AccessNotes = "Free tier while no payment method is linked: 20 requests/minute, 20 requests/day and " +
@@ -136,7 +139,7 @@ namespace OMNIX.Core.AiGateway
                 BaseUrl = "https://integrate.api.nvidia.com/v1",
                 WebsiteUrl = "https://build.nvidia.com/",
                 ApiKeyUrl = "https://build.nvidia.com/",
-                DefaultModel = "nvidia/nemotron-3.5-lightning-30b-a3b",
+                DefaultModel = "", // no preselection: user selects detected/Custom
                 FreeModels = new string[0],
                 AccessProfile = ProviderAccessProfile.FreeTierAvailable,
                 AccessNotes = "Free prototyping endpoints (about 40 requests/minute, no card, no per-token billing); " +
@@ -151,7 +154,7 @@ namespace OMNIX.Core.AiGateway
                 BaseUrl = "https://api.siliconflow.com/v1",
                 WebsiteUrl = "https://www.siliconflow.com/",
                 ApiKeyUrl = "https://cloud.siliconflow.com/",
-                DefaultModel = "deepseek-ai/DeepSeek-V4-Flash",
+                DefaultModel = "", // no preselection: user selects detected/Custom
                 FreeModels = new[] { "deepseek-ai/DeepSeek-V4-Flash", "Qwen/Qwen3.6-35B-A3B" },
                 AccessProfile = ProviderAccessProfile.FreeModelsAvailable,
                 AccessNotes = "Selected models are free with fixed rate limits and new accounts may receive a small " +

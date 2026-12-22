@@ -3,7 +3,7 @@
 | Spec layer | What it does | Where in code |
 | --- | --- | --- |
 | 1 — Office Host Layer | Three separate VSTO projects (VSTO does not support multi-host in one project) | `src/OMNIX.Excel`, `src/OMNIX.Word`, `src/OMNIX.PowerPoint` (`ThisAddIn.*`) |
-| 2 — Ribbon & Task Pane | Ribbon XML per host (`insertAfterMso="TabHome"`), `CustomTaskPanes.Add` + `ElementHost` (WinForms⇄WPF bridge), docked RIGHT, 560 DIP default (responsive, host/DPI-aware, user width remembered), per-window panes | `OmnixRibbon.xml/.cs`, `*TaskPaneService.cs`, `src/OMNIX.Core/Ui/TaskPaneHostControl.cs` |
+| 2 — Ribbon & Task Pane | Ribbon XML per host (`insertAfterMso="TabHome"`), `CustomTaskPanes.Add` + `ElementHost` (WinForms⇄WPF bridge), docked RIGHT, 420 DIP default (responsive, host/DPI-aware, user width remembered), per-window panes | `OmnixRibbon.xml/.cs`, `*TaskPaneService.cs`, `src/OMNIX.Core/Ui/TaskPaneHostControl.cs` |
 | 3 — OfficeContextEngine | Per-host adapters produce the shared `OfficeContext` | `src/OMNIX.Core/Context/*` (`ExcelHostAdapter`, `WordHostAdapter`, `PowerPointHostAdapter`, `OfficeContext`; each adapter also implements `IDocumentSearchProvider` — bounded native `search_document` via Excel `Range.Find` values+formulas, Word `Range.Find` snippets, PowerPoint `TextRange.Find` shapes/tables/notes) |
 | 4 — Context Limiter | `TokenEstimator` + `Summarizer`; never sends a whole workbook unfiltered | `src/OMNIX.Core/ContextLimiter/ContextLimiter.cs` |
 | 5 — AI Gateway | Single entry point; UI never touches providers; free-first routing (keyless Kilo default; local Ollama/LM Studio when preferred/available); privacy enforcement; tool loop | `src/OMNIX.Core/AiGateway/AiGateway.cs`, `PrivacyGate.cs` (incl. `ProviderRouter`) |
@@ -43,6 +43,6 @@ User message
 ## Decisions consciously made (per spec 4.4 / section 11)
 
 - Ribbon tab placed **after Home** (`insertAfterMso="TabHome"`), keytip `OX`.
-- Theme default **Dark** (black background); full Persian RTL / English LTR UI (335 localization keys, fa/en parity gated in CI), switchable without restarting Office.
+- Theme default **Dark** (black background); full Persian RTL / English LTR UI (342 localization keys, fa/en parity gated in CI), switchable without restarting Office.
 - Privacy default on fresh install is **CloudAllowed** so the keyless default provider works immediately; `LocalOnly` and `AskBeforeSending` remain available and existing explicit choices are preserved on upgrade. Enforcement is in the Gateway before any cloud call.
 - Tool protocol: native function-calling where the provider supports it, with a portable fenced-block fallback so weak/free models work the same way. Write tools are whitelisted, previewed and confirmed (Ask/Plan/Edit modes), and journalled for per-change accept/reject.

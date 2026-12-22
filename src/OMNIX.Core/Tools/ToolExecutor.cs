@@ -50,6 +50,9 @@ namespace OMNIX.Core.Tools
 
         private string _lastActivityLabel = "";
         private string _lastActivityMonitorKey = "";
+        private string _lastActivityStepKey = "";
+        private DateTime _activityStepStartedUtc = DateTime.MinValue;
+        private DateTime _activityBurstStartedUtc = DateTime.MinValue;
 
         /// <summary>Single live-activity path: every section/tool/
         /// instruction/database-stage step the user must see as it
@@ -58,7 +61,35 @@ namespace OMNIX.Core.Tools
         /// arguments, document values or skill content).</summary>
         public void EmitActivity(string label, string phase)
         {
-            if (!string.IsNullOrEmpty(label)) _lastActivityLabel = label;
+            if (!string.IsNullOrEmpty(label))
+            {
+                // Every load_skill emission (auto/pinned/gate/model)
+                // names where/why once, centrally.
+                if (label.StartsWith("load_skill", StringComparison.Ordinal) &&
+                    label.IndexOf("at=", StringComparison.Ordinal) < 0)
+                    label += " · at=skill_library · why=load_know_how";
+                _lastActivityLabel = label;
+            }
+            // Per-step speed: a distinct label/phase ends the previous
+            // step; heartbeats re-emitting the same step must not reset
+            // its clock. context_read starts a new request burst.
+            DateTime nowUtc = DateTime.UtcNow;
+            string stepKey = (_lastActivityLabel ?? "") + "|" + (phase ?? "");
+            bool newStep = stepKey != _lastActivityStepKey;
+            long stepMs = 0, totalMs = 0;
+            if (phase == "context_read" ||
+                _activityBurstStartedUtc == DateTime.MinValue)
+                _activityBurstStartedUtc = nowUtc;
+            if (newStep && _activityStepStartedUtc != DateTime.MinValue)
+                stepMs = Math.Max(0, (long)(nowUtc -
+                    _activityStepStartedUtc).TotalMilliseconds);
+            if (newStep)
+            {
+                _lastActivityStepKey = stepKey;
+                _activityStepStartedUtc = nowUtc;
+            }
+            totalMs = Math.Max(0, (long)(nowUtc -
+                _activityBurstStartedUtc).TotalMilliseconds);
             // Monitor gets the activity KIND only (first label
             // segment: tool/skill/stage i/N/thinking); sheet names,
             // titles and ranges stay in the local pane, matching
@@ -77,8 +108,20 @@ namespace OMNIX.Core.Tools
             if (terminal || monitorKey != _lastActivityMonitorKey)
             {
                 _lastActivityMonitorKey = monitorKey;
+                // Particle carries where/why (canonical safe tokens
+                // only) + previous-step/total speed; target/sheet/
+                // query text never leaves the pane.
+                string detail = "kind=" + kind +
+                    ";stepMs=" + stepMs + ";totalMs=" + totalMs;
+                foreach (string seg in (_lastActivityLabel ?? "").Split(
+                    new[] { " · " }, StringSplitOptions.None))
+                {
+                    if (seg.StartsWith("at=", StringComparison.Ordinal) ||
+                        seg.StartsWith("why=", StringComparison.Ordinal))
+                        detail += ";" + seg;
+                }
                 RuntimeDiagnosticJournal.Event("activity", null,
-                    phase ?? "", null, null, "kind=" + kind);
+                    phase ?? "", stepMs, null, detail);
             }
             try { OperationProgress?.Invoke(_lastActivityLabel, phase); }
             catch (Exception ex) { Logger.Error("ui", "Activity display failed", ex); }
@@ -110,8 +153,14 @@ namespace OMNIX.Core.Tools
             try
             {
                 string target = TargetDetail(call);
+                // Where it goes + why + safe scope counts, so the box
+                // reads e.g. "search_document · at=document ·
+                // why=find_in_document · queryChars=12 · inspect".
                 EmitActivity(
-                    call.Name + CapabilityDetail(call) + (target.Length > 0 ? " · " + target : ""), phase);
+                    call.Name + CapabilityDetail(call) +
+                    (target.Length > 0 ? " · " + target : "") +
+                    " · " + Localization.ActivityLabels.WhereWhy(call.Name) +
+                    SafeScopeDetail(call), phase);
             }
             catch (Exception ex) { Logger.Error("ui", "Operation progress display failed", ex); }
         }
@@ -129,6 +178,74 @@ namespace OMNIX.Core.Tools
                     args.Get("sheet", ""),
                     args.Get("address", args.Get("range", "")),
                     args.Get("slide", ""));
+            }
+            catch { return ""; }
+        }
+
+        // Scope of a call as COUNTS ONLY (query/text length, array
+        // rows/cols/items): the user sees how much is being read,
+        // searched or written; the values themselves — which may be
+        // document text or secrets — never enter the activity label.
+        private static string SafeScopeDetail(ToolCall call)
+        {
+            try
+            {
+                var args = ToolArguments.Parse(call.ArgumentsJson);
+                var parts = new List<string>();
+                foreach (string key in new[] { "query", "search_text",
+                    "searchText", "find" })
+                {
+                    var token = args.Token(key);
+                    if (token != null && token.Type == JTokenType.String)
+                    {
+                        parts.Add("queryChars=" +
+                            ((string)token).Length);
+                        break;
+                    }
+                }
+                foreach (string key in new[] { "values", "data", "rows" })
+                {
+                    var array = args.Token(key) as JArray;
+                    if (array == null) continue;
+                    int cols = 0;
+                    foreach (var row in array)
+                    {
+                        var cells = row as JArray;
+                        if (cells != null && cells.Count > cols)
+                            cols = cells.Count;
+                    }
+                    parts.Add("rows=" + array.Count);
+                    if (cols > 0) parts.Add("cols=" + cols);
+                    break;
+                }
+                if (parts.Count == 0)
+                {
+                    foreach (string key in new[] { "items", "slides",
+                        "sections", "steps", "paragraphs" })
+                    {
+                        var array = args.Token(key) as JArray;
+                        if (array == null) continue;
+                        parts.Add("items=" + array.Count);
+                        break;
+                    }
+                }
+                if (parts.Count == 0)
+                {
+                    foreach (string key in new[] { "text", "content",
+                        "value", "notes", "formula" })
+                    {
+                        var token = args.Token(key);
+                        if (token != null &&
+                            token.Type == JTokenType.String &&
+                            ((string)token).Length > 0)
+                        {
+                            parts.Add("chars=" + ((string)token).Length);
+                            break;
+                        }
+                    }
+                }
+                return parts.Count == 0 ? "" :
+                    " · " + string.Join(" · ", parts);
             }
             catch { return ""; }
         }
@@ -723,13 +840,14 @@ namespace OMNIX.Core.Tools
                 RuntimeDiagnosticJournal.Event("executor_dispatch", call.Name,
                     ToolNames.IsWriteTool(call.Name) ? "write" : "read", null, null,
                     "host=" + (adapter != null ? adapter.HostDisplayName : "none") + CapabilityDetail(call));
-                // Ask mode (read-only): block every write before anything
-                // else; recoverable, so the model answers instead of retrying.
+                // Ask mode (Q&A only): block EVERY tool — writes, reads,
+                // skills, document/settings access — before anything else;
+                // recoverable, so the model answers instead of retrying.
                 ToolResult result = null;
                 AgentMode agentMode = AgentMode.Plan;
                 try { agentMode = Settings.SettingsManager.Instance.Settings.AgentMode; }
                 catch { /* unreadable settings: safe Plan default */ }
-                if (AgentModePolicy.IsWriteBlocked(agentMode, call.Name))
+                if (AgentModePolicy.IsToolBlocked(agentMode, call.Name))
                 {
                     RuntimeDiagnosticJournal.Event("agent_mode", call.Name,
                         "ask_blocked_write", null, null, "mode=ask");
@@ -892,6 +1010,73 @@ namespace OMNIX.Core.Tools
                     string query = args.Get("query", "");
                     int offset = args.Integer("offset", 0, 0, 100000);
                     return ToolResult.Ok(capabilityHost.ListCapabilities(query, offset));
+                }
+                case ToolNames.ShowOfficeTool:
+                {
+                    // Governed exact-tab access: resolve tab+control (or an
+                    // exact control/capability/tab query) in the Office map,
+                    // activate that exact native tab through the real
+                    // IRibbonUI, and return the wired execution path. The
+                    // Ribbon button is never ExecuteMso-clicked; a non-exact
+                    // query searches the map and activates nothing.
+                    var args = ToolArguments.Parse(call.ArgumentsJson);
+                    string tab = args.Get("tab", "");
+                    string control = args.Get("control", "");
+                    string query = args.Get("query", "");
+                    var entry = OfficeRibbonMap.Resolve(adapter.Host, tab, control, query);
+                    if (entry == null)
+                    {
+                        string needle = control.Length > 0 ? control : query;
+                        var candidates = OfficeRibbonMap.Candidates(adapter.Host, needle);
+                        if (candidates.Count > 1 && tab.Length == 0)
+                        {
+                            var lines = new System.Text.StringBuilder();
+                            lines.AppendLine("ambiguousControl=" + needle +
+                                "; nothing was activated. Re-call show_office_tool with the exact tab+control:");
+                            foreach (var c in candidates)
+                                lines.AppendLine(OfficeRibbonMap.Describe(c));
+                            return ToolResult.Ok(lines.ToString());
+                        }
+                        return ToolResult.Ok(OfficeRibbonMap.Search(adapter.Host,
+                            needle.Length > 0 ? needle : tab,
+                            args.Integer("offset", 0, 0, 100000)));
+                    }
+                    string activation;
+                    if (entry.TabIdMso.Length == 0)
+                        activation = "tabActivated=false; reason=" + entry.Tab +
+                            " is Backstage/contextual/optional and cannot be activated directly" +
+                            (entry.Note.Length > 0 ? " (" + entry.Note + ")" : "");
+                    else
+                    {
+                        var ribbon = adapter as IOfficeRibbonHost;
+                        string error = null;
+                        bool ok = ribbon != null &&
+                            ribbon.TryActivateRibbonTab(entry.TabIdMso, out error);
+                        activation = ok
+                            ? "tabActivated=true; tab=" + entry.Tab +
+                              "; tabIdMso=" + entry.TabIdMso +
+                              " (real IRibbonUI.ActivateTabMso)"
+                            : "tabActivated=false; tab=" + entry.Tab +
+                              "; tabIdMso=" + entry.TabIdMso +
+                              "; reason=" + (ribbon == null
+                                  ? "host adapter has no Ribbon navigation"
+                                  : error);
+                    }
+                    string next = entry.Wiring.Length == 0
+                        ? "executionPath=none; status=" + entry.Status +
+                          " - tell the user this control is not available through OMNIX and why; never invent a path"
+                        : entry.Wiring.StartsWith("tool:", System.StringComparison.Ordinal)
+                            ? "executionPath=call tool " + entry.Wiring.Substring(5) +
+                              " with its schema arguments"
+                            : "executionPath=call execute_office_capability {capability:<one of " +
+                              entry.Wiring + ">, args:{...}} (exact args via list_office_capabilities); " +
+                              "preview/confirmation follows the mode, high-risk always confirms";
+                    NotifyOperation(call, "inspect");
+                    return ToolResult.Ok(activation + "\n" +
+                        OfficeRibbonMap.Describe(entry) + "\n" +
+                        "controlClicked=false (no ExecuteMso, no simulated click; " +
+                        "the wired Object Model operation is the real execution)\n" +
+                        next + "\n" + OfficeRibbonMap.Governance);
                 }
                 case ToolNames.ReadDocumentMap:
                 case ToolNames.ReadDocumentSection:
@@ -1316,7 +1501,10 @@ namespace OMNIX.Core.Tools
             if (adapter.Host != HostType.Excel)
                 return SpecFailure("build_database works in Excel. In " + adapter.HostDisplayName +
                     " explain that the database must be built in Excel, or build a document/presentation instead.");
-            if (_specRetryBudget.Exhausted)
+            // Code-generated deterministic builds are not model spec
+            // attempts: a weak model that burned its budget must not
+            // block the rescue build (Ali bug file: nothing built).
+            if (_specRetryBudget.Exhausted && !call.DeterministicRescue)
                 return SpecFailure(_specRetryBudget.ExhaustedText());
 
             JObject args;
@@ -1336,7 +1524,8 @@ namespace OMNIX.Core.Tools
                     Execution.OriginalRequest, template);
                 if (mismatch != null)
                 {
-                    _specRetryBudget.TryConsume();
+                    if (!call.DeterministicRescue)
+                        _specRetryBudget.TryConsume();
                     return SpecFailure("SPEC ERRORS (attempt " + _specRetryBudget.Used +
                         "/" + SpecRetryBudget.MaxAttempts + "):\n- " + mismatch);
                 }
@@ -1358,26 +1547,53 @@ namespace OMNIX.Core.Tools
             }
             if (spec == null)
             {
-                _specRetryBudget.TryConsume();
+                if (!call.DeterministicRescue)
+                    _specRetryBudget.TryConsume();
                 // Deterministic fallback: the model exhausted its spec
                 // attempts, but the user's words clearly name a known
                 // domain. Build that template through the same preview/
                 // confirmation instead of dead-ending the user.
-                if (_specRetryBudget.Exhausted)
+                if (_specRetryBudget.Exhausted && !call.DeterministicRescue)
                 {
-                    var detected = AfghanIntent.Detect(Execution.OriginalRequest);
-                    string fallback = detected.Template ?? detected.FallbackTemplate;
-                    if (fallback != null)
+                    // Template, novel compose or generic: the user's
+                    // database request still builds deterministically
+                    // after the model exhausted its spec attempts.
+                    DeterministicBuild fallbackBuild; string fallbackGuard;
+                    bool persianFallback = Localization.Strings.IsPersian(
+                        Settings.SettingsManager.Instance.Settings.UiLanguage);
+                    if (DeterministicFallback.TryResolveBuild(
+                            Execution.OriginalRequest, null,
+                            persianFallback, true,
+                            out fallbackBuild, out fallbackGuard))
                     {
                         List<string> fallbackErrors;
-                        // Learned defaults apply to the fallback template
-                        // too, not only to a model-chosen template.
-                        try { LearningService.OpenDefault().ApplyTemplateDefaults(args, fallback); }
-                        catch { }
-                        var fallbackSpec = DatabaseTemplates.Load(
-                            fallback, args, out fallbackErrors);
-                        if (fallbackSpec != null) template = fallback;
-                        if (fallbackSpec != null) spec = fallbackSpec;
+                        if (fallbackBuild.Kind == "template")
+                        {
+                            try { LearningService.OpenDefault().ApplyTemplateDefaults(args, fallbackBuild.Template); }
+                            catch { }
+                            var fallbackSpec = DatabaseTemplates.Load(
+                                fallbackBuild.Template, args, out fallbackErrors);
+                            if (fallbackSpec != null)
+                            {
+                                template = fallbackBuild.Template;
+                                spec = fallbackSpec;
+                            }
+                        }
+                        else
+                        {
+                            fallbackErrors = new List<string>();
+                            var fallbackSpec = DatabaseSpecParser.Parse(
+                                (JObject)fallbackBuild.Args["spec"],
+                                fallbackErrors);
+                            if (fallbackSpec != null) spec = fallbackSpec;
+                        }
+                        if (spec != null)
+                            RuntimeDiagnosticJournal.Event(
+                                "deterministic_fallback",
+                                ToolNames.BuildDatabase,
+                                "spec_exhausted_rescue", null, null,
+                                "kind=" + fallbackBuild.Kind +
+                                ";template=" + fallbackBuild.Label);
                     }
                 }
                 if (spec == null)
@@ -1554,7 +1770,8 @@ namespace OMNIX.Core.Tools
                     string label = index + "/" + plan.Stages.Count + " · " +
                                    stage.Description + StageTarget(stage, currentStageCall) +
                                    " · tool=" + stage.Tool + " · ribbon=" + RibbonForTool(stage.Tool) +
-                                   " · action=" + phase;
+                                   " · action=" + phase +
+                                   " · why=build_database_stage";
                     RuntimeDiagnosticJournal.Event("database_stage", stage.Tool,
                         phase, null, null,
                         "stage=" + index + "/" + plan.Stages.Count +

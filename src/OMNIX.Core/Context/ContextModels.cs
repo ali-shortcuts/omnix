@@ -66,7 +66,7 @@ namespace OMNIX.Core.Context
             {
                 case HostType.Excel:
                     return "Excel: " + DocumentName + " / " + (ContainerName ?? "?")
-                         + (string.IsNullOrEmpty(SelectionAddress) ? "" : " / " + SelectionAddress);
+                         + ExactCellText(SelectionAddress, persianDigits);
                 case HostType.Word:
                     return "Word: " + DocumentName
                          + (string.IsNullOrEmpty(SelectionAddress) ? "" : " / " + SelectionAddress);
@@ -83,6 +83,22 @@ namespace OMNIX.Core.Context
                 default:
                     return DocumentName;
             }
+        }
+        private static string ExactCellText(string address, bool persian)
+        {
+            if (string.IsNullOrWhiteSpace(address)) return "";
+            string a = address.Trim().Replace("$", "");
+            var m = System.Text.RegularExpressions.Regex.Match(a,
+                @"^([A-Za-z]+)([0-9]+)(?::([A-Za-z]+)([0-9]+))?$");
+            if (!m.Success) return " / " + a;
+            string col = m.Groups[1].Value.ToUpperInvariant();
+            string row = Localization.BidiText.LocalizeDigits(m.Groups[2].Value, persian);
+            string cell = col + m.Groups[2].Value;
+            if (m.Groups[3].Success)
+                cell += ":" + m.Groups[3].Value.ToUpperInvariant() + m.Groups[4].Value;
+            return persian
+                ? " / " + cell + " (ستون " + col + "، ردیف " + row + ")"
+                : " / " + cell + " (column " + col + ", row " + row + ")";
         }
     }
 

@@ -74,7 +74,7 @@ namespace OMNIX.Core.Tools
                 ["pendingProviderId"] = settings.PendingProviderId ?? "",
                 ["pendingModel"] = settings.PendingModel ?? "",
                 ["language"] = settings.UiLanguage ?? "en",
-                ["agentMode"] = settings.AgentMode.ToString(),
+                ["agentMode"] = AgentModePolicy.DisplayName(settings.AgentMode, false),
                 ["speed"] = SpeedName(settings.ExecutionStepDelayMs),
                 ["executionStepDelayMs"] = settings.ExecutionStepDelayMs,
                 ["theme"] = settings.Theme.ToString(),
@@ -214,11 +214,20 @@ namespace OMNIX.Core.Tools
                             "زبان: " + value);
                         break;
                     case "agentMode":
-                        change.AgentMode = Canonical(value, "Ask", "Plan", "Edit");
+                        change.AgentMode = Canonical(value, "Ask", "Plan",
+                            "Full access", "Edit");
                         if (change.AgentMode == null)
-                        { error = "agentMode must be Ask, Plan or Edit."; return null; }
-                        AddLine(change, "Mode: " + settings.AgentMode + " → " + change.AgentMode,
-                            "حالت: " + change.AgentMode);
+                        { error = "agentMode must be Ask, Plan or Full access."; return null; }
+                        // Legacy "Edit" input displays as Full access.
+                        string modeName = AgentModePolicy.DisplayName(
+                            AgentModePolicy.Parse(change.AgentMode), false);
+                        string modeNameFa = AgentModePolicy.DisplayName(
+                            AgentModePolicy.Parse(change.AgentMode), true);
+                        AddLine(change, "Mode: " +
+                            AgentModePolicy.DisplayName(settings.AgentMode, false) +
+                            " → " + modeName,
+                            "حالت: " + AgentModePolicy.DisplayName(
+                                settings.AgentMode, true) + " ← " + modeNameFa);
                         break;
                     case "speed":
                         change.Speed = Canonical(value, "Slow", "Normal", "Fast", "Instant");

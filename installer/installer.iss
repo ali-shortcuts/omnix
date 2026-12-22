@@ -173,7 +173,11 @@ var U: String;
 begin
   U := Uppercase(Line);
   if (Pos('FATAL', U) > 0) then Result := 'fatal'
-  else if (Pos('ERROR', U) > 0) or (Pos('FAIL', U) > 0) or
+  { failed=0 / "Error": field names are not failures (Ali file). }
+  else if (Pos('FAILED=0', U) > 0) and (Pos('FAILED=', U) =
+           Pos('FAILED=0', U)) then Result := 'info'
+  else if ((Pos('ERROR', U) > 0) and (Pos('"ERROR":', U) = 0)) or
+          (Pos('FAIL', U) > 0) or
           (Pos('BLOCK', U) > 0) then Result := 'error'
   else if (Pos('WARNING', U) > 0) or (Pos('WARN', U) > 0) or
           (Pos('SKIPPED', U) > 0) then Result := 'warning'

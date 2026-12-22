@@ -1237,6 +1237,49 @@ namespace OMNIX.Core.Settings
                 changed = true;
             }
 
+            if (settings.SchemaVersion < 6)
+            {
+                // No preselected/default model for any provider (incl.
+                // NVIDIA Nemotron): clear every model value an earlier
+                // schema seeded as a default, so Settings shows only
+                // "Custom model" until the user selects a detected
+                // model. A value the user actually picked from the
+                // detected list is in SavedModels and is preserved;
+                // any non-seeded (typed/detected) value is untouched.
+                foreach (var seeded in SeededDefaultModels)
+                {
+                    string current;
+                    if (!settings.Models.TryGetValue(seeded.Key, out current) ||
+                        string.IsNullOrWhiteSpace(current))
+                        continue;
+                    bool isSeeded = false;
+                    foreach (string value in seeded.Value)
+                        if (string.Equals(current.Trim(), value,
+                                StringComparison.OrdinalIgnoreCase))
+                            isSeeded = true;
+                    if (!isSeeded) continue;
+                    List<string> saved;
+                    if (settings.SavedModels != null &&
+                        settings.SavedModels.TryGetValue(seeded.Key, out saved) &&
+                        saved != null && (saved.Contains(current) || saved.Contains(current.Trim())))
+                        continue;
+                    settings.Models[seeded.Key] = "";
+                }
+                if (settings.CustomProvider != null &&
+                    string.Equals((settings.CustomProvider.Model ?? "").Trim(),
+                        "gpt-4o-mini", StringComparison.OrdinalIgnoreCase))
+                {
+                    List<string> savedCustom;
+                    bool userPicked = settings.SavedModels != null &&
+                        settings.SavedModels.TryGetValue("custom", out savedCustom) &&
+                        savedCustom != null &&
+                        savedCustom.Contains(settings.CustomProvider.Model);
+                    if (!userPicked) settings.CustomProvider.Model = "";
+                }
+                settings.SchemaVersion = 6;
+                changed = true;
+            }
+
             if (OmnixSettings.ConsumeLegacyConfirmEveryWrite(settings))
                 changed = true;
 
@@ -1268,25 +1311,46 @@ namespace OMNIX.Core.Settings
             return changed;
         }
 
+        // Model values earlier schemas seeded as per-provider defaults
+        // (also the values the old Settings UI fallback could persist
+        // on a provider switch). Schema 6 clears exactly these, unless
+        // the user picked the same model from the detected list
+        // (SavedModels). Never add a new default here: no provider
+        // gets a preselected model.
+        private static readonly Dictionary<string, string[]> SeededDefaultModels =
+            new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
+            {
+                { "gemini", new[] { "gemini-2.0-flash", "gemini-3.6-flash", "gemini-3.8-flash" } },
+                { "groq", new[] { "llama-3.3-70b-versatile", "openai/gpt-oss-120b" } },
+                { "openrouter", new[] { "openrouter/auto", "openrouter/free" } },
+                { "mistral", new[] { "mistral-small-latest" } },
+                { "huggingface", new[] { "openai/gpt-oss-120b:fastest" } },
+                { "cerebras", new[] { "gpt-oss-120b" } },
+                { "kilo", new[] { "kilo-auto/free" } },
+                { "zai", new[] { "glm-4.7-flash" } },
+                { "cohere", new[] { "command-a-plus-05-2026" } },
+                { "qwen", new[] { "qwen3.8-flash" } },
+                { "sambanova", new[] { "gpt-oss-120b" } },
+                { "nvidia", new[] { "nvidia/nemotron-3.5-lightning-30b-a3b" } },
+                { "siliconflow", new[] { "deepseek-ai/DeepSeek-V4-Flash" } },
+                { "cloudflare", new[] { "@cf/openai/gpt-oss-120b" } },
+                { "custom", new[] { "gpt-4o-mini" } },
+            };
+
         private static void EnsureCommonDefaults(OmnixSettings settings)
         {
-            if (!settings.Models.ContainsKey("gemini")) settings.Models["gemini"] = "gemini-3.8-flash";
-            if (!settings.Models.ContainsKey("groq")) settings.Models["groq"] = "openai/gpt-oss-120b";
-            if (!settings.Models.ContainsKey("openrouter")) settings.Models["openrouter"] = "openrouter/free";
-            if (!settings.Models.ContainsKey("mistral")) settings.Models["mistral"] = "mistral-small-latest";
-            if (!settings.Models.ContainsKey("huggingface")) settings.Models["huggingface"] = "openai/gpt-oss-120b:fastest";
-            if (!settings.Models.ContainsKey("cerebras")) settings.Models["cerebras"] = "gpt-oss-120b";
-            if (!settings.Models.ContainsKey("kilo")) settings.Models["kilo"] = "kilo-auto/free";
-            if (!settings.Models.ContainsKey("zai")) settings.Models["zai"] = "glm-4.7-flash";
-            if (!settings.Models.ContainsKey("cohere")) settings.Models["cohere"] = "command-a-plus-05-2026";
-            if (!settings.Models.ContainsKey("qwen")) settings.Models["qwen"] = "qwen3.8-flash";
-            if (!settings.Models.ContainsKey("sambanova")) settings.Models["sambanova"] = "gpt-oss-120b";
-            if (!settings.Models.ContainsKey("nvidia")) settings.Models["nvidia"] = "nvidia/nemotron-3.5-lightning-30b-a3b";
-            if (!settings.Models.ContainsKey("siliconflow")) settings.Models["siliconflow"] = "deepseek-ai/DeepSeek-V4-Flash";
-            if (!settings.Models.ContainsKey("cloudflare")) settings.Models["cloudflare"] = "@cf/openai/gpt-oss-120b";
-            if (!settings.Models.ContainsKey("ollama")) settings.Models["ollama"] = "";
-            if (!settings.Models.ContainsKey("lmstudio")) settings.Models["lmstudio"] = "";
-            if (!settings.Models.ContainsKey("custom")) settings.Models["custom"] = "gpt-4o-mini";
+            // Keys exist for every provider, but no model is ever
+            // preselected: empty until the user selects a detected
+            // model or types a custom one.
+            foreach (string providerId in new[]
+            {
+                "gemini", "groq", "openrouter", "mistral", "huggingface",
+                "cerebras", "kilo", "zai", "cohere", "qwen", "sambanova",
+                "nvidia", "siliconflow", "cloudflare", "ollama",
+                "lmstudio", "custom"
+            })
+                if (!settings.Models.ContainsKey(providerId))
+                    settings.Models[providerId] = "";
 
             if (string.IsNullOrWhiteSpace(settings.PreferredLocalProviderId)) settings.PreferredLocalProviderId = "ollama";
             if (string.IsNullOrWhiteSpace(settings.SelectedProviderId)) settings.SelectedProviderId = "kilo";
@@ -1298,7 +1362,7 @@ namespace OMNIX.Core.Settings
                 {
                     Name = "My Endpoint",
                     BaseUrl = "http://localhost:8080/v1",
-                    Model = "gpt-4o-mini"
+                    Model = ""
                 };
             }
             settings.ClampLimits();

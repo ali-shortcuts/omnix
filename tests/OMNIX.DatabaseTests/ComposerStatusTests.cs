@@ -80,7 +80,7 @@ internal static class ComposerStatusTests
               composer.Contains("ExecutionHistory") &&
               composer.Contains("StatusBorder") &&
               composer.Contains("InlineConfirmBorder") &&
-              composer.Contains("ModeSelector") &&
+              composer.Contains("ModeMenuButton") &&
               composer.Contains("SendButton") &&
               composer.Contains("StopButton"),
             "composer-status: status/steps/confirm/stop inside composer, no speed selector");
@@ -113,7 +113,7 @@ internal static class ComposerStatusTests
         // thinking/to-do/activity + Stop, composer never rises.
         check(code.Contains("InputBox.Visibility = busy") &&
               code.Contains("ComposerToolbarLeft.Visibility = busy") &&
-              xaml.Contains("MaxHeight=\"114\"") &&
+              xaml.Contains("MaxHeight=\"72\"") &&
               code.Contains("Math.Min(248, ActualHeight * 0.36)") &&
               code.Contains("ApplyExecutionDetails(false);\n                InlineConfirmBorder.Visibility"),
             "composer-status: busy bottom only activity summary + Stop, compact");
@@ -153,16 +153,23 @@ internal static class ComposerStatusTests
             "composer-status: status overlay + capped composer growth");
         // Compact Send/mode toolbar (~0.5cm shorter) and Persian
         // line-height that does not clip glyphs/descenders.
-        check(xaml.Contains("MinHeight=\"22\"") &&
-              xaml.Contains("MinHeight=\"20\"") &&
+        // Exact compact values: attach/model/send 20, mode 18
+        // (smaller than peers per Ali), Persian line height kept.
+        check(xaml.Contains("MinHeight=\"20\"") &&
+              xaml.Contains("MinHeight=\"18\"") &&
+              !xaml.Contains("MinHeight=\"22\"") &&
               bubble.Contains("BodyLineHeight = 27.0") &&
               xaml.Contains("LineHeight=\"27\""),
             "composer-status: compact controls + Persian line height");
         string workspace = Read(root,
             "src/OMNIX.Core/Ui/Views/WorkspaceView.xaml");
-        check(workspace.Contains("Padding=\"6,1\"") && workspace.Contains("FontSize=\"13\"") &&
-              workspace.Contains("MinHeight=\"22\"") &&
-              workspace.Contains("Padding=\"7,1\""),
+        // Compact high header (20, padding 4,0/5,0) with readable
+        // 12.5 fa/en letters: smaller bar, bigger letters (Ali).
+        check(workspace.Contains("Padding=\"4,0\"") &&
+              workspace.Contains("Value=\"12.5\"") &&
+              workspace.Contains("FontSize=\"12.5\"") &&
+              workspace.Contains("MinHeight=\"20\"") &&
+              workspace.Contains("Padding=\"5,0\""),
             "composer-status: header high, bigger readable fa/en font");
         check(bubble.Contains("Background = Brushes.Transparent") &&
               bubble.Contains("ApplyLineTint") &&
@@ -182,7 +189,8 @@ internal static class ComposerStatusTests
             "composer-status: user message no You/copy icon, click copies");
         string darkTheme = Read(root, "src/OMNIX.Core/Theming/Themes/Dark.xaml");
         string lightTheme = Read(root, "src/OMNIX.Core/Theming/Themes/Light.xaml");
-        check(darkTheme.Contains("#0E3A34") && lightTheme.Contains("#CCFBF1") &&
+        check(darkTheme.Contains("#12324A") && lightTheme.Contains("#DCEBFA") &&
+              darkTheme.Contains("#161B22") &&
               !darkTheme.Contains("C.BubbleUser\">#6542D6"),
             "composer-status: softer harmonious message colours");
         check(xaml.Contains("x:Name=\"JumpToBottomButton\"") &&
@@ -228,15 +236,15 @@ internal static class ComposerStatusTests
         check(!en.Contains("StillWaiting") && !fa.Contains("StillWaiting") &&
               !code.Contains("StillWaiting") && !xaml.Contains("StillWaiting"),
             "composer-status: still-waiting text completely removed");
-        check(composer.Contains("MaxHeight=\"114\"") &&
-              composer.Contains("Block.LineHeight=\"19\"") &&
+        check(composer.Contains("MaxHeight=\"62\"") &&
+              composer.Contains("Block.LineHeight=\"12\"") &&
               code.Contains("historyKey != _lastHistoryContent") &&
               code.Contains("DispatcherPriority.Background") &&
               code.Contains("ExecutionHistory.ScrollToEnd()"),
             "composer-status: activity scrolls clean, deduped, newest visible");
 
         check(code.Contains("S.Execution.Phase.Waiting") &&
-              xaml.Contains("x:Name=\"ExecutionElapsed\" Grid.Column=\"0\" Visibility=\"Collapsed\"") &&
+              xaml.Contains("x:Name=\"ExecutionElapsed\" Grid.Column=\"0\" FontSize=\"9\"") &&
               code.Contains("ExecutionToggle.Content = expanded ? \"▾\"") &&
               code.Contains("string.Join(Environment.NewLine, _operationHistory)") &&
               code.Contains("ExecutionHistory.ScrollToEnd()"),
@@ -360,7 +368,11 @@ internal static class ComposerStatusTests
               controller.Contains("S.Chat.EmptyResponse"),
             "composer-status: transient empty context ignored, empty response labelled");
         check(stageRunner.Contains("PaceVerify") &&
-              excelHost.Contains("TabView"),
+              executor.Contains("PaceVerify") &&
+              OMNIX.Core.Context.OfficeRibbonMap
+                  .TabIdMsoForCapability(OMNIX.Core.Context.HostType.Excel,
+                      "window.freeze_panes") == "TabView" &&
+              excelHost.Contains("TabIdMsoForCapability"),
             "composer-status: pace once per stage, freeze ribbon View tab");
 
         // --- plan-step identity: every template first stage + class ---

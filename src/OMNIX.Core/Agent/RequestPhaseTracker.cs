@@ -14,6 +14,7 @@ namespace OMNIX.Core.Agent
             "first_token","streaming","tool_call_received","plan_compile",
             "confirmation_wait","stage_execution","stage_verify","timeout",
             "skill_loaded_waiting_build","deterministic_rescue",
+            "text_protocol","tool_repair","no_valid_answer",
             "retry","failover","complete","failed","cancelled","incomplete" };
         // Request-terminal phases: nothing is being waited on any more,
         // so heartbeat/still-waiting must stop and waitingFor is none.
@@ -45,10 +46,18 @@ namespace OMNIX.Core.Agent
         public long PhaseElapsedMs { get { return Math.Max(0, _nowMs() - _phaseStartedMs); } }
         public void SetProvider(string provider, string model)
         { Provider = Safe(provider, 64); Model = Safe(model, 96); }
+        public string PreviousPhase { get; private set; }
         public string Transition(string phase, string detail = null)
         {
             phase = NormalizePhase(phase);
-            long elapsed = PhaseElapsedMs;
+            // Idle gap before a new request is not waiting: first
+            // transition out of a terminal phase (or re-entering
+            // context_read after terminal) starts fresh instead of
+            // reporting previousElapsedMs=1143000 (Ali file).
+            bool freshStart = IsTerminalPhase(Phase) &&
+                !IsTerminalPhase(phase);
+            long elapsed = freshStart ? 0 : PhaseElapsedMs;
+            PreviousPhase = Phase;
             History.Add(Phase + ":" + elapsed + "ms");
             if (History.Count > 64) History.RemoveAt(0);
             Phase = phase; Detail = Safe(detail, 160);
@@ -65,6 +74,7 @@ namespace OMNIX.Core.Agent
         public string Diagnostic(long previousElapsedMs = -1)
         {
             return "phase=" + Phase + ";phaseElapsedMs=" + PhaseElapsedMs +
+                (PreviousPhase != null ? ";previousPhase=" + PreviousPhase : "") +
                 (previousElapsedMs >= 0 ? ";previousElapsedMs=" + previousElapsedMs : "") +
                 ";provider=" + (Provider ?? "unknown") + ";model=" + (Model ?? "unknown") +
                 ";waitingFor=" + WaitingFor(Phase) +
@@ -98,6 +108,9 @@ namespace OMNIX.Core.Agent
                     return "build_database_tool_call";
                 case "deterministic_rescue":
                     return "inline_confirmation_or_build";
+                case "text_protocol": return "model_text_tool_call";
+                case "tool_repair": return "repaired_tool_call";
+                case "no_valid_answer": return "none";
                 case "retry": return "provider_retry";
                 case "failover": return "alternate_provider";
                 default: return NormalizePhase(phase);

@@ -184,6 +184,7 @@
     <Compile Include="Context\ExcelHostAdapter.cs" />
     <Compile Include="Context\IHostAdapter.cs" />
     <Compile Include="Context\OfficeCapabilityEngine.cs" />
+    <Compile Include="Context\OfficeRibbonMap.cs" />
     <Compile Include="Context\OfficeCapabilityExtensions.cs" />
     <Compile Include="Context\OfficeCapabilityMedia.cs" />
     <Compile Include="Context\ExcelCapabilityPlan.cs" />

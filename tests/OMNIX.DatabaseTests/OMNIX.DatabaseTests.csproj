@@ -56,6 +56,7 @@
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_attendance_payroll.json" LogicalName="OMNIX.Agent.db_attendance_payroll.json" />
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_shop.json" LogicalName="OMNIX.Agent.db_shop.json" />
     <Compile Include="..\..\src\OMNIX.Core\Context\ContextModels.cs" Link="Context\ContextModels.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Context\OfficeRibbonMap.cs" Link="Context\OfficeRibbonMap.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Context\CrossAppHandoff.cs" Link="Context\CrossAppHandoff.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\ReadOnlyCitations.cs" Link="Tools\ReadOnlyCitations.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\VisualLoop.cs" Link="Tools\VisualLoop.cs" />

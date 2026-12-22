@@ -316,6 +316,7 @@ namespace OMNIX.Core.Ui
                 CloudflareAccountBox.Text = settings.CloudflareAccountId ?? "";
                 VisibleStepsCheck.IsChecked = settings.ExecutionStepDelayMs > 0;
                 TeachingModeCheck.IsChecked = settings.ExecutionTeachingMode;
+                MonitorFullChatCheck.IsChecked = settings.MonitorFullChatTextEnabled;
                 VisionCombo.SelectedIndex = Math.Max(0, Math.Min(2, (int)settings.VisionOverride));
                 LanguageCombo.SelectedIndex = Localization.Strings.IsPersian(settings.UiLanguage) ? 1 : 0;
                 StepDelaySlider.Value = settings.ExecutionStepDelayMs > 0 ? settings.ExecutionStepDelayMs : 350;
@@ -502,7 +503,10 @@ namespace OMNIX.Core.Ui
             string model;
             ModelCombo.ItemsSource = new[] { CustomModelLabel };
                 ManualModelBox.Visibility = Visibility.Collapsed;
-            ModelCombo.Text = settings.Models != null && settings.Models.TryGetValue(info.Id, out model) ? model : info.DefaultModel;
+            // No preselected/default model for any provider (never
+            // info.DefaultModel): only the user's own stored selection,
+            // otherwise "Custom model" via RefreshModelOptions.
+            ModelCombo.Text = settings.Models != null && settings.Models.TryGetValue(info.Id, out model) ? model : "";
 
             RefreshModelOptions(ModelCombo.Text);
             LoadStoredApiKey(info.Id);
@@ -827,16 +831,27 @@ namespace OMNIX.Core.Ui
             if (settings.SavedModels != null && settings.SavedModels.TryGetValue(_displayedProviderId ?? "", out saved))
                 source = saved;
 
+            // No selection yet (fresh provider, cleared default, last
+            // kept model removed): the selector shows only "Custom
+            // model" with the manual box, never a provider default.
+            // A real user selection/typed model is preserved exactly.
+            string selected = (current ?? "").Trim();
+            bool custom = selected.Length == 0 || IsCustomModelItem(selected);
             var options = new[] { CustomModelLabel }
-                .Concat(ModelTestPipeline.ModelOptions(source, current))
+                .Concat(ModelTestPipeline.ModelOptions(
+                    source, custom ? "" : selected))
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
             _syncingModel = true;
             try
             {
                 ModelCombo.ItemsSource = options;
-                // Editable text preserved exactly.
-                ModelCombo.Text = current ?? "";
+                ModelCombo.Text = custom ? CustomModelLabel : selected;
+                // Clear any stale manual entry so EffectiveModelId can
+                // never resurrect a model the user did not just type.
+                ManualModelBox.Text = "";
+                ManualModelBox.Visibility = custom
+                    ? Visibility.Visible : Visibility.Collapsed;
             }
             finally { _syncingModel = false; }
         }
@@ -1124,6 +1139,7 @@ namespace OMNIX.Core.Ui
             else settings.Privacy = PrivacyMode.AskBeforeSending;
 
             settings.ExecutionTeachingMode = TeachingModeCheck.IsChecked == true;
+            settings.MonitorFullChatText = MonitorFullChatCheck.IsChecked == true;
             settings.ExecutionStepDelayMs = SettingsInput.ExecutionDelayForSave(
                 VisibleStepsCheck.IsChecked == true, settings.ExecutionTeachingMode,
                 (int)StepDelaySlider.Value, settings.ExecutionStepDelayMs);

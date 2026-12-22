@@ -40,7 +40,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                 DisplayName = "Hugging Face",
                 Kind = ProviderKind.Cloud,
                 Vision = VisionSupport.DependsOnModel,
-                DefaultModel = "openai/gpt-oss-120b:fastest",
+                DefaultModel = "",
                 RequiresApiKey = true,
                 AccessProfile = ProviderAccessProfile.AccountDependent,
                 AccessNotes = "Free accounts get no inference credits since Nov 2026; credits must be purchased. See ProviderRegistry for dated evidence.",
@@ -62,7 +62,7 @@ namespace OMNIX.Core.AiGateway.Adapters
             {
                 return _creds != null && !string.IsNullOrWhiteSpace(_creds.Model)
                     ? _creds.Model
-                    : Info.DefaultModel;
+                    : "";
             }
         }
 

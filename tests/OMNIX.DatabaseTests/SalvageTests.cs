@@ -153,7 +153,7 @@ internal static class SalvageTests
         check(ToolNames.IsWhitelisted(ToolNames.SearchDocument),
             "salvage: search_document whitelisted");
         check(!ToolNames.IsWriteTool(ToolNames.SearchDocument),
-            "salvage: search_document is read-only (Ask mode keeps it)");
+            "salvage: search_document is not a write tool (Ask blocks it anyway)");
         check(ToolNames.Normalize("search-document") == "search_document",
             "salvage: hyphenated name normalizes to the whitelist");
         check(ToolSchemas.Names.Contains(ToolNames.SearchDocument),

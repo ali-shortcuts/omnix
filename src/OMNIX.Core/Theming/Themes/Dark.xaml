@@ -10,9 +10,9 @@
     <Color x:Key="C.AccentForeground">#04211C</Color>
     <!-- #75757F: 3.66:1 on Background, 3.36:1 on Surface (WCAG non-text 3:1; was #606068 at 2.68:1) -->
     <Color x:Key="C.Border">#75757F</Color>
-    <Color x:Key="C.BubbleUser">#0E3A34</Color>
-    <Color x:Key="C.BubbleUserForeground">#E6FFFA</Color>
-    <Color x:Key="C.BubbleAi">#1C2128</Color>
+    <Color x:Key="C.BubbleUser">#12324A</Color>
+    <Color x:Key="C.BubbleUserForeground">#FFFFFF</Color>
+    <Color x:Key="C.BubbleAi">#161B22</Color>
     <Color x:Key="C.BubbleAiForeground">#F2F4F7</Color>
     <Color x:Key="C.CodeBackground">#26262B</Color>
     <Color x:Key="C.CodeKeyword">#7DD3FC</Color>
