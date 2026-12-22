@@ -68,7 +68,7 @@ concurrency:
 env:
   SOLUTION: OMNIX.sln
   CONFIGURATION: Release
-  SMOKE_VERSION: 0.1-smoke
+  SMOKE_VERSION: 0.2-smoke
   # AppId from installer/installer.iss; Inno writes <AppId>_is1 uninstall keys.
   OMNIX_APP_ID: '{D5F28A04-617E-4C29-8F5D-A014E8C6B537}'
 

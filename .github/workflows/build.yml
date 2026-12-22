@@ -235,13 +235,13 @@ jobs:
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { throw "ISCC.exe not found." }
           New-Item -ItemType Directory -Force build\artifact | Out-Null
-          $ver = "0.1"
+          $ver = "0.2"
           $vstoSha256 = '${{ steps.vsto.outputs.sha256 }}'
           if ($vstoSha256 -notmatch '^[0-9a-f]{64}$') { throw "VSTO SHA-256 pin is missing or malformed." }
 
           # An ISCC /D<name>=<value> value is stored as a RAW string,
           # not parsed as an ISPP expression, so it must be passed
-          # BARE: quoting it ('0.1-smoke') makes the quote characters
+          # BARE: quoting it ('0.2-smoke') makes the quote characters
           # part of the value and every {#...} emission carries them
           # literally, which broke [Code] Pascal strings (PR209
           # windows-smoke "comma expected", lines 175/187).
@@ -282,7 +282,7 @@ jobs:
       - name: Installer size report and gates
         shell: pwsh
         run: |
-          $ver = "0.1"
+          $ver = "0.2"
           $lite = Get-Item "installer\Output\OMNIX-Setup-$ver-Lite.exe"
           $offline = Get-Item "installer\Output\OMNIX-Setup-$ver-Offline.exe"
           $vstoSize = [int64]'${{ steps.vsto.outputs.size_bytes }}'
@@ -378,7 +378,7 @@ jobs:
         run: |
           # Lite is the default download; on an Office-less runner it must refuse
           # at the host check, before any VSTO download is attempted.
-          $exe = Get-Item "installer\Output\OMNIX-Setup-0.1-Lite.exe"
+          $exe = Get-Item "installer\Output\OMNIX-Setup-0.2-Lite.exe"
           if (-not $exe) { throw "No Lite installer exe found." }
 
           $log = Join-Path $PWD "install_test.log"
@@ -436,8 +436,8 @@ jobs:
         run: |
           # Lite stays the primary/legacy manifest entry; Offline is listed in
           # Installers with its own size + hash (see docs/SIZE-AUDIT.md).
-          $exe = Get-Item "installer\Output\OMNIX-Setup-0.1-Lite.exe" -ErrorAction SilentlyContinue
-          $offlineExe = Get-Item "installer\Output\OMNIX-Setup-0.1-Offline.exe" -ErrorAction SilentlyContinue
+          $exe = Get-Item "installer\Output\OMNIX-Setup-0.2-Lite.exe" -ErrorAction SilentlyContinue
+          $offlineExe = Get-Item "installer\Output\OMNIX-Setup-0.2-Offline.exe" -ErrorAction SilentlyContinue
           if (-not $exe -or -not $offlineExe) { throw "Lite and/or Offline installer missing before artifact manifest generation." }
 
           $source = (git rev-parse HEAD).Trim().ToLowerInvariant()
