@@ -14,6 +14,10 @@ namespace OMNIX.Core.Logging
     // Export only known structural metadata. Never copy raw logs or arbitrary detail strings.
     public static class DiagnosticReport
     {
+        // Single source for the export retention cap; the runtime
+        // acceptance harness references this so a cap raise can
+        // never silently desync the eviction proof again.
+        public const int MaxRetainedEvents = 20000;
         private static readonly HashSet<string> Events = new HashSet<string>(new[] { "access_claim_repair","agent_mode","change_journal","execution_plan_reject","executor_dispatch","executor_reject","executor_result","host_context","mutation_repair","office_reveal","postcondition_error","postcondition_failed","preflight_complete","preflight_error","preflight_start","privacy_check","provider_call_end","provider_call_start","provider_guard","provider_response","provider_round","provider_selected","request_abort","request_complete","request_start","runtime_failure","skill_gate","skill_load","task_resume","task_segment","tool_execute_end","tool_execute_start","tool_parsed","tool_protocol_reject","ui_dispatcher_gap","verification_repair","visual_capture","visual_structural","write_apply_end","write_apply_start","write_confirmation","write_policy","write_preview_end","write_preview_start","write_verification","duplicate_breaker","provider_finish",
             // Particles Ali's bug files need in the export too:
             // live-activity emission + rendered proof, database
@@ -61,7 +65,7 @@ namespace OMNIX.Core.Logging
             foreach(var raw in input ?? Enumerable.Empty<JObject>())
             {
                 var clean=Clean(raw); if(clean==null) {ignored++; continue;}
-                retained.Enqueue(clean); if(retained.Count>20000) {retained.Dequeue(); evicted++;}
+                retained.Enqueue(clean); if(retained.Count>MaxRetainedEvents) {retained.Dequeue(); evicted++;}
             }
             var requests=new JArray();
             var groups=retained.GroupBy(e => (string)e["traceId"]).ToList();
@@ -124,7 +128,7 @@ namespace OMNIX.Core.Logging
         private static JObject Finding(string code,JObject e,string evidence)
         {
             var o=new JObject();o["code"]=code;o["evidence"]=evidence;o["event"]=e["event"];
-            foreach(string key in new[]{"tool","capability","skill","mode","outcome","category","host","tsUtc","elapsedMs","errorCode","processId","hresult","critical","stage","sheet","range","property","provider","model","rootCause","phase","step","target","successfulWrites","failedWrites","verified","hresultHex","exceptionType"}) if(e[key]!=null) o[key]=e[key].DeepClone();
+            foreach(string key in new[]{"tool","capability","skill","mode","outcome","category","host","tsUtc","elapsedMs","errorCode","processId","hresult","critical","stage","sheet","range","property","provider","rootCause","phase","step","target","successfulWrites","failedWrites","verified","hresultHex","exceptionType"}) if(e[key]!=null) o[key]=e[key].DeepClone();
             return o;
         }
         private static JObject Clean(JObject raw)
@@ -155,7 +159,10 @@ namespace OMNIX.Core.Logging
             if(raw["hresult"]!=null && raw["hresult"].Type==JTokenType.Integer && int.TryParse(raw["hresult"].ToString(),out hr)) e["hresult"]=hr;
             foreach(string key in new[]{"stage","sheet","range","property","rootCause","phase","step","target","hresultHex","exceptionType"})
                 if(raw[key]!=null && raw[key].Type==JTokenType.String && Regex.IsMatch((string)raw[key],@"\A[A-Za-z0-9_\-\.\+/:$!]{1,100}\z")) e[key]=raw[key].DeepClone();
-            if(raw["model"]!=null && raw["model"].Type==JTokenType.String && Regex.IsMatch((string)raw["model"],@"\A[A-Za-z0-9_\-\./:]{1,160}\z")) e["model"]=raw["model"].DeepClone();
+            // Model ID is never exported (see limitations): a
+            // token-shaped secret placed in "model" must not leak
+            // through the sanitized report. It stays in the
+            // internal BugMonitor/journal structured fields only.
             foreach(string key in new[]{"successfulWrites","failedWrites"})
             {
                 long n;

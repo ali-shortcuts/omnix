@@ -887,18 +887,23 @@ namespace OMNIX.Core.Logging
             }
             if (environment != null)
                 _deferredEnvironment = (JObject)environment.DeepClone();
-            if (!_deferredTimerArmed)
-            {
-                _deferredTimerArmed = true;
-                if (_deferredTimer == null)
-                    _deferredTimer = new Timer(delegate
-                    {
-                        lock (Gate) _deferredTimerArmed = false;
-                        FlushPending();
-                    }, null, Timeout.Infinite, Timeout.Infinite);
-                try { _deferredTimer.Change(DeferredInfoFlushDelayMs, Timeout.Infinite); }
-                catch { _deferredTimerArmed = false; }
-            }
+            // Debounce: every new info event pushes the flush out by
+            // the full delay, so a milestone flood that takes longer
+            // than the delay to arrive still lands in ONE rewrite
+            // (arming once flushed mid-flood, cleared the bounded
+            // queue, hid the dropped count and multiplied rewrites —
+            // database-tests CI failure under load). Error/warning
+            // persists still flush deferred info synchronously, so
+            // important evidence is never held back by the debounce.
+            _deferredTimerArmed = true;
+            if (_deferredTimer == null)
+                _deferredTimer = new Timer(delegate
+                {
+                    lock (Gate) _deferredTimerArmed = false;
+                    FlushPending();
+                }, null, Timeout.Infinite, Timeout.Infinite);
+            try { _deferredTimer.Change(DeferredInfoFlushDelayMs, Timeout.Infinite); }
+            catch { _deferredTimerArmed = false; }
             return true;
         }
 
