@@ -5,7 +5,7 @@ using Newtonsoft.Json.Linq;
 using OMNIX.Core.Context;
 using OMNIX.Core.Tools;
 
-// PowerPoint expansion lane (v0.1): pure validation, journal
+// PowerPoint expansion lane (v0.2): pure validation, journal
 // classification/guard logic and source contracts for the 24
 // capabilities added after the 55-capability audit (79 PowerPoint,
 // 240 total). COM apply/read-back itself needs real PowerPoint and

@@ -14,7 +14,7 @@ internal static class CrossAppTests
     {
         return new SkillPack
         {
-            Id = id, Version = "0.1", Host = host,
+            Id = id, Version = "0.2", Host = host,
             TitleEn = id + " EN", TitleFa = id + " FA",
             Triggers = new[] { id }, TaskTypes = new string[0],
             Priority = priority, Instructions = "x", Checks = new[] { "y" },
@@ -248,7 +248,7 @@ internal static class CrossAppTests
         check(options[0].IsAuto && options[1].Id == "excel-database"
               && options[2].Id == "afghan-business",
               "picker: Auto first, exact-host before Any");
-        check(options[1].Label.Contains("v0.1"), "picker: two-number version label");
+        check(options[1].Label.Contains("v0.2"), "picker: two-number version label");
         var faOptions = SkillPicker.Options(packs, SkillHost.Word, true, "خودکار");
         check(faOptions.Any(o => o.Id == "word-document" && o.Label.Contains("FA"))
               && !faOptions.Any(o => o.Id == "excel-database"),

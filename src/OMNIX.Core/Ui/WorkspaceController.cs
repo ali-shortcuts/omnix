@@ -543,6 +543,7 @@ namespace OMNIX.Core.Ui
 
         // ------------------------------------------------------------------ lifecycle
 
+        public void ShowAboutSection(string section) { if (View != null) View.ShowAboutSection(section); }
         public void RefreshContextBar(bool initial = false)
         {
             if (_disposed) return;

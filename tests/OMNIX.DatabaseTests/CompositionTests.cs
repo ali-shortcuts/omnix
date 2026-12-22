@@ -87,7 +87,7 @@ internal static class CompositionTests
 
     private static void CatalogueTests()
     {
-        Eq(34, CompositionPrimitives.All.Length, "compose: 34 primitives (digits)");
+        Eq(134, CompositionPrimitives.All.Length, "compose: 134 primitives (digits)");
         foreach (var p in CompositionPrimitives.All)
         {
             Check(!string.IsNullOrWhiteSpace(p.TitleFa) &&

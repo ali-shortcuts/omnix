@@ -5,7 +5,7 @@ using OMNIX.Core.Agent;
 using OMNIX.Core.Logging;
 using OMNIX.Core.Settings;
 
-// Startup/memory lane (v0.1): deterministic proxies, not wall-clock claims.
+// Startup/memory lane (v0.2): deterministic proxies, not wall-clock claims.
 //  - Info lifecycle milestones coalesce into ONE bug-document rewrite
 //    (before: one full read/parse/trim/write per milestone, on the Office
 //    UI thread, each able to wait 750 ms on another host's mutex).

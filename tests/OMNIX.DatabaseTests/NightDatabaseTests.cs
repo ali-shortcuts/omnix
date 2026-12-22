@@ -7,7 +7,7 @@ using OMNIX.Core.Agent;
 using OMNIX.Core.Agent.Database;
 using OMNIX.Core.Tools;
 
-// Overnight hardening (v0.1): learning consumption, duplicate-call
+// Overnight hardening (v0.2): learning consumption, duplicate-call
 // breaker, composition payment completion, derived stock, accounting
 // semantics, gov attendance lookup, design cap, single-source lexicon,
 // primary/second skill.

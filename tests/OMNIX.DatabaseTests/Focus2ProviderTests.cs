@@ -6,7 +6,7 @@ using OMNIX.Core.AiGateway.Http;
 using OMNIX.Core.Security;
 using OMNIX.Core.Tools;
 
-// Focus-2 provider hardening (v0.1): header/API-key CR-LF validation,
+// Focus-2 provider hardening (v0.2): header/API-key CR-LF validation,
 // transport-error redaction, IPv6 transition SSRF classification, Gemini
 // typed-schema parity, native-tool fallback narrowing, empty Anthropic/
 // Gemini text parts, mode-aware custom base URL. Pure components only;

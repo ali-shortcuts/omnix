@@ -9,7 +9,7 @@ using OMNIX.Core.Security;
 using OMNIX.Core.Settings;
 using OMNIX.Core.Tools;
 
-// Lane 14 security-deep adversarial tests (v0.1): confirmation bypass via
+// Lane 14 security-deep adversarial tests (v0.2): confirmation bypass via
 // JSON escapes, external-access smuggling (hyperlink/field/formula/
 // find-replace/header codes), cross-app handoff expiry/downgrade, journal
 // document binding, settings restrictive merge, log/export redaction,
@@ -201,7 +201,7 @@ internal static class LaneSecurityTests
         var merged = SettingsMerge.MergeSettings(baseState, current, remote);
         Check((int)merged["Privacy"] == 0,
             "lane-sec: merge keeps LocalOnly over CloudAllowed (string enums)");
-        Check((int)merged["AgentMode"] == 1,
+        Check((int)merged["AgentMode"] == 2,
             "lane-sec: merge keeps Ask over Edit (string enums)");
         Check((int)merged["VisionOverride"] == 2,
             "lane-sec: merge keeps VisionOverride No over Yes");

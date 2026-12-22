@@ -1,0 +1,331 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using OMNIX.Core.Agent;
+using OMNIX.Core.Logging;
+
+// Monitor gaps lane: audit baselines 161/83/79, byTool/byCapability/
+// bySkill/byMode/byHost summaries, structured capability/skill/mode
+// fields, ambiguous outcomes never success, skill inventory/truncation,
+// formula category, export particles, dropped/dedupe counts.
+internal static class MonitorGapsTests
+{
+    private static JObject Parse(string text)
+    {
+        using (var reader = new JsonTextReader(new StringReader(text))
+            { DateParseHandling = DateParseHandling.None })
+            return JObject.Load(reader);
+    }
+
+    private static List<string[]> Caps(string host, int count)
+    {
+        var rows = new List<string[]>();
+        for (int i = 0; i < count; i++)
+            rows.Add(new[] { host, "cap.item" + i, "Cat", "Desc", "args" });
+        return rows;
+    }
+
+    private static SkillPack Pack(string id, int instructionChars)
+    {
+        return new SkillPack
+        {
+            Id = id, Version = "1.0", Host = SkillHost.Excel,
+            TitleEn = "Title " + id, TitleFa = "عنوان",
+            Triggers = new[] { id }, Checks = new[] { "check" },
+            Examples = new[] { "example" },
+            Instructions = new string('x', Math.Max(300, instructionChars))
+        };
+    }
+
+    public static void Run(Action<bool, string> check)
+    {
+        if (check == null) return;
+        Baselines(check);
+        Classification(check);
+        SkillInventory(check);
+        StructuredSummary(check);
+        ExportParticles(check);
+    }
+
+    private static void Baselines(Action<bool, string> check)
+    {
+        check(BugMonitorAudit.ExcelCapabilityBaseline == 161 &&
+              BugMonitorAudit.WordCapabilityBaseline == 83 &&
+              BugMonitorAudit.PowerPointCapabilityBaseline == 79,
+            "gaps: audit baselines 161/83/79");
+        var exact = new List<string[]>();
+        exact.AddRange(Caps("Excel", 161));
+        exact.AddRange(Caps("Word", 83));
+        exact.AddRange(Caps("PowerPoint", 79));
+        var findings = new List<JObject>();
+        BugMonitorAudit.AuditCapabilities(exact, findings);
+        bool shrunk = false;
+        foreach (JObject f in findings)
+            if ((string)f["checkId"] == "capability.surface_shrunk")
+                shrunk = true;
+        check(!shrunk, "gaps: exact 161/83/79 surface not shrunk");
+        JObject counts = BugMonitorAudit.CapabilityCounts(exact);
+        check((int)counts["Excel"] == 161 && (int)counts["Word"] == 83 &&
+              (int)counts["PowerPoint"] == 79 && (int)counts["total"] == 323,
+            "gaps: capability counts 323 = 161/83/79");
+
+        var shortRows = new List<string[]>();
+        shortRows.AddRange(Caps("Excel", 160));
+        shortRows.AddRange(Caps("Word", 83));
+        shortRows.AddRange(Caps("PowerPoint", 79));
+        var shortFindings = new List<JObject>();
+        BugMonitorAudit.AuditCapabilities(shortRows, shortFindings);
+        bool baselineEvidence = false;
+        foreach (JObject f in shortFindings)
+            if ((string)f["checkId"] == "capability.surface_shrunk" &&
+                (int)f["evidence"]["baseline"] == 161 &&
+                (int)f["evidence"]["count"] == 160)
+                baselineEvidence = true;
+        check(baselineEvidence,
+            "gaps: 160 Excel capabilities shrunk vs baseline 161");
+    }
+
+    private static void Classification(Action<bool, string> check)
+    {
+        check(RuntimeDiagnosticJournal.IsAmbiguousStatus("unverified") &&
+              RuntimeDiagnosticJournal.IsAmbiguousStatus("partial") &&
+              RuntimeDiagnosticJournal.IsAmbiguousStatus("no_verified_progress") &&
+              !RuntimeDiagnosticJournal.IsAmbiguousStatus("success"),
+            "gaps: ambiguous statuses classified");
+        check(RuntimeDiagnosticJournal.OutcomeOf("success",
+                "verified=False;failedWrites=0") == "ambiguous" &&
+              RuntimeDiagnosticJournal.OutcomeOf("success",
+                "verified=True;failedWrites=0") == "success" &&
+              RuntimeDiagnosticJournal.OutcomeOf("success",
+                "verified=True;failedWrites=2") == "ambiguous" &&
+              RuntimeDiagnosticJournal.OutcomeOf("unverified", null) ==
+                "ambiguous" &&
+              RuntimeDiagnosticJournal.OutcomeOf("failed", null) == "failure",
+            "gaps: ambiguous outcome never success");
+        check(RuntimeDiagnosticJournal.IsFailureStatus("ambiguous") &&
+              RuntimeDiagnosticJournal.IsFailureStatus("unverified") &&
+              RuntimeDiagnosticJournal.IsFailureStatus("unknown_outcome"),
+            "gaps: ambiguous is warning/failure-shaped, not info");
+        check(RuntimeDiagnosticJournal.CategoryOf("formula_apply") == "formula" &&
+              RuntimeDiagnosticJournal.CategoryOf("tool_execute_end",
+                  "insert_formula", null) == "formula" &&
+              RuntimeDiagnosticJournal.CategoryOf("tool_execute_end",
+                  "execute_office_capability", "cell.formula") == "formula" &&
+              RuntimeDiagnosticJournal.CategoryOf("export_diagnostics") ==
+                "export",
+            "gaps: formula and export categories");
+        check(RuntimeDiagnosticJournal.ExtractDetailToken(
+                "failedWrites=2;writes=5", "writes") == "5" &&
+              RuntimeDiagnosticJournal.ExtractDetailToken(
+                "skill=a+b;mode=edit", "skill") == "a+b",
+            "gaps: detail token extraction respects boundaries");
+        check(MonitorIntelligence.Diagnose("request", "request_complete",
+                "unverified", "outcome=ambiguous").RootCause ==
+                "ambiguous_outcome" &&
+              MonitorIntelligence.Diagnose("tool", "insert_formula",
+                "failed", "formula error").RootCause == "formula_error" &&
+              MonitorIntelligence.Diagnose("request", "request_complete",
+                "success", "verified=True").RootCause == "verified_success",
+            "gaps: intelligence ambiguous/formula/success diagnosis");
+        check(BugMonitor.InferCategory("export", "diagnostics export failed",
+                null) == "export" &&
+              BugMonitor.InferCategory("tool", "insert formula failed",
+                null) == "formula",
+            "gaps: bug-monitor category inference formula/export");
+    }
+
+    private static void SkillInventory(Action<bool, string> check)
+    {
+        var packs = new List<SkillPack>();
+        for (int i = 0; i < 130; i++)
+            packs.Add(Pack("skill-" + i, i < 2 ? 3000 : 300));
+        packs[0].TitleEn = new string('t', 120);
+        JObject inventory = BugMonitorAudit.SkillInventory(packs, 131, 1);
+        check((int)inventory["count"] == 130 &&
+              (int)inventory["byHost"]["Excel"] == 130 &&
+              (bool)inventory["idsTruncated"] &&
+              (int)inventory["idsOmitted"] == 2 &&
+              ((JArray)inventory["ids"]).Count == 128,
+            "gaps: skill inventory count/host/ids truncation explicit");
+        check((int)inventory["packsOverSliceBudget"] == 2 &&
+              (int)inventory["titlesAtCap"] == 1 &&
+              (int)inventory["maxInstructionChars"] == 3000 &&
+              (int)inventory["bundledTexts"] == 131 &&
+              (int)inventory["unparsedBundledTexts"] == 1,
+            "gaps: skill slice/title truncation + unparsed counted");
+        var findings = new List<JObject>();
+        BugMonitorAudit.AuditSkills(packs, findings);
+        bool truncation = false;
+        foreach (JObject f in findings)
+            if ((string)f["checkId"] == "skill.slice_truncation_risk" &&
+                (int)f["evidence"]["packsOverSliceBudget"] == 2)
+                truncation = true;
+        check(truncation, "gaps: slice truncation finding aggregated");
+    }
+
+    private static void StructuredSummary(Action<bool, string> check)
+    {
+        string dir = Path.Combine(Path.GetTempPath(),
+            "omnix-monitor-gaps-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            BugMonitor.OverrideLogsDir = dir;
+            BugMonitorAudit.ResetForTests();
+            Logger.HostName = "Excel";
+            Logger.OfficeVersion = "16.0";
+
+            RuntimeDiagnosticJournal.BeginRequest("Excel", true, 10, 0, false);
+            RuntimeDiagnosticJournal.Event("tool_execute_end",
+                "execute_office_capability", "success", 50, null,
+                "capability=cell.formula;skill=excel-formulas+excel-database;mode=edit;verified=True");
+            RuntimeDiagnosticJournal.Event("skill_load", "load_skill",
+                "loaded", null, null, "skill=excel-formulas;mode=edit");
+            RuntimeDiagnosticJournal.Event("agent_mode", null,
+                "ask_blocked_write", null, null, "mode=ask");
+            RuntimeDiagnosticJournal.Export("diagnostics", "saved", 120,
+                "requests=3");
+            RuntimeDiagnosticJournal.Export("recipes", "cancelled", 5);
+            // Verified success, then an unverified "success": the second
+            // must land as ambiguous, never in successCount.
+            RuntimeDiagnosticJournal.CompleteRequest("success", 1, 0, true);
+            RuntimeDiagnosticJournal.BeginRequest("Excel", true, 10, 0, false);
+            RuntimeDiagnosticJournal.CompleteRequest("success", 1, 0, false);
+            // Identical warning twice: deduped with repeatCount.
+            BugMonitor.RecordStructured("warning", "tool", "tool_execute_end",
+                "failed", "tool/tool_execute_end failed tool=build_database",
+                "tool=build_database;capability=database.build;mode=edit",
+                10, null, "Excel", "16.0", null, true);
+            BugMonitor.RecordStructured("warning", "tool", "tool_execute_end",
+                "failed", "tool/tool_execute_end failed tool=build_database",
+                "tool=build_database;capability=database.build;mode=edit",
+                10, null, "Excel", "16.0", null, true);
+            check(BugMonitor.FlushPending(), "gaps: events flush");
+
+            JObject doc = Parse(File.ReadAllText(BugMonitor.BugFilePath));
+            JObject summary = (JObject)doc["summary"];
+            check(summary["byTool"] != null &&
+                  (int)summary["byTool"]["execute_office_capability"] >= 1 &&
+                  (int)summary["byTool"]["load_skill"] >= 1,
+                "gaps: summary byTool");
+            check((int)summary["byCapability"]["cell.formula"] >= 1 &&
+                  (int)summary["byCapability"]["database.build"] >= 1,
+                "gaps: summary byCapability");
+            check((int)summary["bySkill"]["excel-formulas"] >= 2 &&
+                  (int)summary["bySkill"]["excel-database"] >= 1,
+                "gaps: summary bySkill splits ordered skill list");
+            check((int)summary["byMode"]["edit"] >= 2 &&
+                  (int)summary["byMode"]["ask"] >= 1,
+                "gaps: summary byMode");
+            check((int)summary["byHost"]["Excel"] >= 5,
+                "gaps: summary byHost");
+            check((int)summary["byCategory"]["formula"] >= 1 &&
+                  (int)summary["byCategory"]["export"] >= 2,
+                "gaps: summary formula/export categories counted");
+            check((int)summary["ambiguousCount"] >= 1 &&
+                  (int)summary["outcomeCounts"]["ambiguous"] >= 1 &&
+                  (int)summary["successCount"] >= 1,
+                "gaps: ambiguous counted apart from success");
+            // Structured fields on the event itself, not only detail text.
+            bool structured = false, exportSaved = false, ambiguousEvent = false;
+            foreach (JObject ev in (JArray)doc["events"])
+            {
+                if ((string)ev["capability"] == "cell.formula" &&
+                    (string)ev["skill"] == "excel-formulas+excel-database" &&
+                    (string)ev["mode"] == "edit" &&
+                    (string)ev["tool"] == "execute_office_capability")
+                    structured = true;
+                if ((string)ev["operation"] == "export_diagnostics" &&
+                    (string)ev["status"] == "saved" &&
+                    (string)ev["category"] == "export" &&
+                    (string)ev["outcome"] == "success")
+                    exportSaved = true;
+                if ((string)ev["operation"] == "request_complete" &&
+                    (string)ev["status"] == "success" &&
+                    (string)ev["outcome"] == "ambiguous" &&
+                    (string)ev["severity"] == "warning")
+                    ambiguousEvent = true;
+            }
+            check(structured, "gaps: structured capability/skill/mode/tool fields");
+            check(exportSaved, "gaps: export saved particle persisted");
+            check(ambiguousEvent,
+                "gaps: unverified success is warning + ambiguous outcome");
+            check((int)doc["dedupedEvents"] >= 1 &&
+                  (int)summary["dedupedEvents"] >= 1 &&
+                  (int)summary["repeatCountTotal"] >= 1 &&
+                  summary["droppedEvents"] != null,
+                "gaps: dedupe/dropped counts in doc and summary");
+
+            JObject report = BugMonitor.BuildSendableReport();
+            check(report["droppedDeferredInfo"] != null &&
+                  report["droppedBreadcrumbs"] != null &&
+                  report["dedupedEvents"] != null &&
+                  report["droppedEvents"] != null &&
+                  report["suppressedUiRepeats"] != null,
+                "gaps: sendable report dropped/dedupe counts");
+
+            // Full audit report carries baselines/counts/inventory.
+            var exact = new List<string[]>();
+            exact.AddRange(Caps("Excel", 161));
+            exact.AddRange(Caps("Word", 83));
+            exact.AddRange(Caps("PowerPoint", 79));
+            JObject audit = BugMonitorAudit.Audit(null, null, null, exact,
+                null, new List<SkillPack> { Pack("excel-database", 300) });
+            check((int)audit["capabilityBaselines"]["Excel"] == 161 &&
+                  (int)audit["capabilityCounts"]["total"] == 323 &&
+                  (int)audit["skillInventory"]["count"] == 1,
+                "gaps: audit report baselines/counts/skill inventory");
+        }
+        finally
+        {
+            BugMonitor.OverrideLogsDir = null;
+            BugMonitorAudit.ResetForTests();
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    private static void ExportParticles(Action<bool, string> check)
+    {
+        string trace = "0123456789abcdef";
+        var input = new List<JObject>
+        {
+            new JObject
+            {
+                ["event"] = "export_diagnostics", ["traceId"] = trace,
+                ["status"] = "saved", ["category"] = "export",
+                ["outcome"] = "success", ["host"] = "Excel",
+                ["capability"] = "cell.formula", ["skill"] = "excel-formulas",
+                ["mode"] = "edit", ["tool"] = "execute_office_capability"
+            },
+            new JObject
+            {
+                ["event"] = "request_complete", ["traceId"] = trace,
+                ["status"] = "success", ["outcome"] = "ambiguous",
+                ["host"] = "Excel"
+            },
+            new JObject
+            {
+                ["event"] = "not_a_real_event", ["traceId"] = trace,
+                ["status"] = "saved"
+            }
+        };
+        JObject report = DiagnosticReport.Analyze(input);
+        check((int)report["ignoredEvents"] == 1 &&
+              (int)report["droppedEvents"] == 1 &&
+              (int)report["summary"]["ambiguous_outcome"] == 1,
+            "gaps: export report ambiguous + dropped counts");
+        var timeline = (JArray)report["requests"][0]["timeline"];
+        bool kept = false;
+        foreach (JObject e in timeline)
+            if ((string)e["event"] == "export_diagnostics" &&
+                (string)e["capability"] == "cell.formula" &&
+                (string)e["skill"] == "excel-formulas" &&
+                (string)e["mode"] == "edit" &&
+                (string)e["category"] == "export" &&
+                (string)e["outcome"] == "success")
+                kept = true;
+        check(kept, "gaps: export whitelist keeps structured particles");
+    }
+}

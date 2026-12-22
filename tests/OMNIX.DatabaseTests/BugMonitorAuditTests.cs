@@ -177,7 +177,7 @@ internal static class BugMonitorAuditTests
             JObject report = BugMonitorAudit.Audit(goodEnv, fa, en, caps, settings, weak);
             check((int)report["checksRun"] >= 8, "audit: full audit ran many check areas");
             check((int)report["findingCount"] > 0, "audit: full audit found planted defects");
-            check((string)report["appVersion"] == "v0.1", "audit: version stays v0.1");
+            check((string)report["appVersion"] == "v0.2", "audit: version stays v0.2");
 
             string text = File.ReadAllText(BugMonitor.BugFilePath);
             JObject doc = JObject.Parse(text);

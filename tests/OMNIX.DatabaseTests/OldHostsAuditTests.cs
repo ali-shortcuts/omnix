@@ -1,7 +1,7 @@
 using System;
 using System.IO;
 
-// Old-code audit lane A (hosts, v0.1): structural gates for the three VSTO
+// Old-code audit lane A (hosts, v0.2): structural gates for the three VSTO
 // host projects (src/OMNIX.Excel|Word|PowerPoint), whose COM behaviour
 // cannot execute on Linux. Pins the hardening fixes from the
 // particle-by-particle old (1cec6c5) vs integrated (be606a7) audit so a
@@ -81,9 +81,9 @@ internal static class OldHostsAuditTests
                   csproj.Contains("<LogicalName>OMNIX." + host + ".OmnixRibbon.xml</LogicalName>") &&
                   csproj.Contains("<OfficeApplication>" + host + "</OfficeApplication>"),
                 tag + "LoadBehavior 3 + ribbon resource logical name");
-            check(assemblyInfo.Contains("AssemblyVersion(\"0.1.0.0\")") &&
+            check(assemblyInfo.Contains("AssemblyVersion(\"0.2.0.0\")") &&
                   assemblyInfo.Contains("[assembly: ComVisible(false)]"),
-                tag + "assembly v0.1 internal, ComVisible false");
+                tag + "assembly v0.2 internal, ComVisible false");
             check(ribbon.Contains("\"" + ribbonIds[i] + "\"") &&
                   ribbon.Contains("\"OMNIX." + host + ".OmnixRibbon.xml\""),
                 tag + "GetCustomUI ribbonID + resource name match csproj");

@@ -8,7 +8,7 @@ using OMNIX.Core.Security;
 using OMNIX.Core.Settings;
 using OMNIX.Core.Tools;
 
-// Lane-3 provider/security audit (v0.1): embedded 402/429 errors inside
+// Lane-3 provider/security audit (v0.2): embedded 402/429 errors inside
 // HTTP-200/stream bodies, body Retry-After, proxy bypass for loopback/LAN
 // vs public cloud, SSRF zone-id/reserved/site-local, typed-schema object
 // properties, log redaction for cookies/AQ keys, DPAPI key-storage trim.

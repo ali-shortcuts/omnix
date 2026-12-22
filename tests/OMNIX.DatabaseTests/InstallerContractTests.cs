@@ -1,7 +1,7 @@
 using System;
 using System.IO;
 
-// Installer/tab contract tests (v0.1): structural regression checks for the
+// Installer/tab contract tests (v0.2): structural regression checks for the
 // installer audit fixes that cannot execute on Linux (Inno Setup,
 // PowerShell registry/task code, real Office). They pin the exact shapes
 // the Windows contract gates also enforce, so a silent revert fails here
@@ -325,10 +325,10 @@ internal static class InstallerContractTests
         // then line 187 after the first fix attempt): an ISCC
         // /D<name>=<value> value is stored as a RAW string, not parsed
         // as an ISPP expression (ISPP ParseDefinition: MakeStr(Value,
-        // V)). Quoting it (/DMyAppVersion='0.1-smoke') therefore makes
+        // V)). Quoting it (/DMyAppVersion='0.2-smoke') therefore makes
         // the quote characters part of the value, and every {#...}
         // emission carries them literally: the [Code] appVersion line
-        // expanded to '... "v'0.1-smoke",' and Pascal Script aborted at
+        // expanded to '... "v'0.2-smoke",' and Pascal Script aborted at
         // the '0' (col 29). A "" + Copy(..., 1, Len(...)) normalization
         // cannot help -- the quotes are content, not syntax. Contract:
         // callers pass both defines BARE, and installer.iss strips any
@@ -342,7 +342,7 @@ internal static class InstallerContractTests
               smoke.Contains("\"/DVstoSha256=$vstoSha256\""),
             "ci: windows-smoke.yml passes bare raw-string ISPP defines (version + VSTO hash pin)");
         string buildBat = Read(root, "build/build.bat");
-        check(buildBat.Contains("/DMyAppVersion=0.1 installer"),
+        check(buildBat.Contains("/DMyAppVersion=0.2 installer"),
             "build.bat: local ISCC version define is bare (raw string, unquoted)");
         check(!buildWorkflow.Contains("/DMyAppVersion='") &&
               !buildWorkflow.Contains("/DVstoSha256='") &&
@@ -520,7 +520,7 @@ internal static class InstallerContractTests
             "installer: no 32-bit FileSize call remains; DWord var params stay Cardinal");
 
         // Preflight class audit (PR209 sequential ISCC failures): a local
-        // gate simulates ISPP expansion (Lite/Offline x 0.1/0.1-smoke,
+        // gate simulates ISPP expansion (Lite/Offline x 0.1/0.2-smoke,
         // quoted-caller regression, defaults) and checks every Pascal
         // Script call against its Inno Setup 6.7.1 signature (arg count,
         // exact var-parameter types, concatenation/IntToStr types,

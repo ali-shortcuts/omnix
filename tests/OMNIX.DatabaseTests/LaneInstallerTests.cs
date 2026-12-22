@@ -6,7 +6,7 @@ using OMNIX.Core.Diagnostics;
 using OMNIX.Core.Logging;
 using OMNIX.Core.Settings;
 
-// Lane 6 (installer/settings/bug monitor) regression tests, v0.1.
+// Lane 6 (installer/settings/bug monitor) regression tests, v0.2.
 // Structural checks pin installer/PowerShell shapes that cannot execute on
 // Linux; behavioural checks run the exact production C# logic.
 internal static class LaneInstallerTests

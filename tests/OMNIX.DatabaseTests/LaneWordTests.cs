@@ -4,7 +4,7 @@ using System.Linq;
 using Newtonsoft.Json.Linq;
 using OMNIX.Core.Tools;
 
-// Word lane (v0.1): capabilities beyond the original 69 — Afghan letter /
+// Word lane (v0.2): capabilities beyond the original 69 — Afghan letter /
 // minutes templates, fa-RTL/en-LTR direction, single-revision/comment
 // review, even-page header/footer, table delete, style modify, bookmark
 // hyperlink, footnote/endnote delete, content-control text. Pure

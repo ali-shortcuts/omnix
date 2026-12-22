@@ -264,11 +264,13 @@ namespace OMNIX.PowerPoint
                 }
                 RuntimeDiagnosticJournal.Event("pane_create_ok", null,
                     "created", null, null, "host=PowerPoint");
-                pane.DockPosition = SavedDockPosition();
+                pane.DockPositionRestrict = Microsoft.Office.Core.MsoCTPDockPositionRestrict.msoCTPDockPositionRestrictNone;
+                    pane.DockPosition = SavedDockPosition();
                 // Saved user width, else the responsive 560 DIP default,
                 // clamped to this host window and scaled for its DPI.
                 initialWidthPx = TaskPaneWidthHost.InitialWidthPx(hostControl, (IntPtr)key);
-                try { pane.Width = initialWidthPx; } catch { }
+                try { pane.Width = Math.Min(initialWidthPx, TaskPaneWidth.DefaultWidthDip); } catch { }
+                    try { if (pane.DockPosition == Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionFloating) pane.Height = 640; } catch { }
                 pane.VisibleChanged += OnPaneVisibleChanged;
                 if (hostControl.IsDisposed)
                 {
@@ -371,6 +373,13 @@ namespace OMNIX.PowerPoint
                     case PaneChromeAction.DockLeft:
                         PersistDock("Left");
                         pane.DockPosition = Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionLeft;
+                        pane.Visible = true;
+                        break;
+                    case PaneChromeAction.ResetDefault:
+                        PersistDock("Right");
+                        pane.DockPositionRestrict = Microsoft.Office.Core.MsoCTPDockPositionRestrict.msoCTPDockPositionRestrictNone;
+                        pane.DockPosition = Microsoft.Office.Core.MsoCTPDockPosition.msoCTPDockPositionRight;
+                        try { pane.Width = TaskPaneWidth.DefaultWidthDip; } catch { }
                         pane.Visible = true;
                         break;
                     case PaneChromeAction.Float:
@@ -483,13 +492,15 @@ namespace OMNIX.PowerPoint
                     // Office can restore a floating/centered pane on
                     // first open; re-assert the arranged dock (default
                     // right) before showing, every time.
-                    try { pane.DockPosition = SavedDockPosition(); } catch { }
+                    try { pane.DockPositionRestrict = Microsoft.Office.Core.MsoCTPDockPositionRestrict.msoCTPDockPositionRestrictNone;
+                    pane.DockPosition = SavedDockPosition(); } catch { }
                     pane.Visible = true;
                     try
                     {
                         if (pane.Visible &&
                             pane.DockPosition != SavedDockPosition())
-                            pane.DockPosition = SavedDockPosition();
+                            pane.DockPositionRestrict = Microsoft.Office.Core.MsoCTPDockPositionRestrict.msoCTPDockPositionRestrictNone;
+                    pane.DockPosition = SavedDockPosition();
                     }
                     catch { }
                     if (pane.Visible)

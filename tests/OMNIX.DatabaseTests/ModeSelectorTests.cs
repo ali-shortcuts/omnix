@@ -210,8 +210,7 @@ internal static class ModeSelectorTests
             "private void OnModelMenu");
         check(selected.Contains("settings.AgentMode = mode") &&
               selected.Contains("settings.AgentMode = mode") &&
-              selected.Contains("QueueSave()") &&
-              selected.Contains("_busy") &&
+              selected.Contains("SaveExplicit()") &&
               selected.Contains("SyncModeSelector()"),
             "mode: click parses tag, persists, busy-guarded, re-synced");
         check(chatCode.Contains("SyncModeSelector();\n            RefreshSkillPicker();") ||
@@ -265,5 +264,36 @@ internal static class ModeSelectorTests
         int enKeys = en.Split(new[] { "x:Key=" }, StringSplitOptions.None).Length;
         int faKeys = fa.Split(new[] { "x:Key=" }, StringSplitOptions.None).Length;
         check(enKeys == faKeys, "mode: fa/en key parity kept (no new keys)");
+        // Urgent real-Excel: stale remote Ask must not lock Plan/Full.
+        var merged = SettingsMerge.MergeSettings(
+            Newtonsoft.Json.Linq.JObject.Parse("{\"AgentMode\":1}"),
+            Newtonsoft.Json.Linq.JObject.Parse("{\"AgentMode\":2}"),
+            Newtonsoft.Json.Linq.JObject.Parse("{\"AgentMode\":1}"));
+        check((int)merged["AgentMode"] == 2,
+            "mode: explicit Full access wins over stale Ask");
+        check(AgentModePolicy.PromptRule(AgentMode.Edit)
+                .Contains("CURRENT MODE OVERRIDE") &&
+              AgentModePolicy.PromptRule(AgentMode.Plan)
+                .Contains("ignore any earlier Ask"),
+            "mode: prompt overrides Ask history");
+        var ctx = new OMNIX.Core.Context.OfficeContext {
+            Host = OMNIX.Core.Context.HostType.Excel,
+            DocumentName = "Book.xlsx", ContainerName = "Sales",
+            SheetIndex = 2, SheetCount = 3, ActiveRow = 7,
+            ActiveColumn = 3, ActiveCellAddress = "C7",
+            SelectionAddress = "C7", ActiveCellValue = "123",
+            ActiveCellFormula = "=A7+B7", ColumnHeader = "Total",
+            RowLabel = "Ali" };
+        string exact = ctx.ExactLocationText();
+        check(exact.Contains("sheet=Sales (2/3)") &&
+              exact.Contains("column=3; row=7") &&
+              exact.Contains("value=123") &&
+              exact.Contains("formula==A7+B7") &&
+              exact.Contains("columnHeader=Total"),
+            "context: exact sheet/column/row/cell/content");
+        check(!chatXaml.Contains("StopButton") &&
+              chatCode.Contains("OnCtrlCStop") &&
+              en.Contains("Ctrl+C") && fa.Contains("Ctrl+C"),
+            "chat: no Stop button, Ctrl+C guide");
     }
 }

@@ -5,7 +5,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using OMNIX.Core.Tools;
 
-// Capability-coverage guard tests (v0.1): the registry in
+// Capability-coverage guard tests (v0.2): the registry in
 // OfficeCapabilityEngine/Extensions/Media is the advertised catalog
 // (list_office_capabilities) and the Apply switches are the implemented
 // surface. These source-contract checks pin registry == dispatch per host

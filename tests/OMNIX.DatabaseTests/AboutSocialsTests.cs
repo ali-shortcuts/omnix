@@ -1,7 +1,7 @@
 using System;
 using System.IO;
 
-// About socials contract tests (v0.1): pin every user-approved creator
+// About socials contract tests (v0.2): pin every user-approved creator
 // link exactly as confirmed, in all three places it must stay identical:
 // the About view click handler, the README About section, and spec
 // Section 8. A typo'd handle or a dropped card fails here first.
