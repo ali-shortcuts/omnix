@@ -31,7 +31,7 @@ namespace OMNIX.Core.Logging
             "pane_create_start","pane_create_ok","pane_create_null","pane_create_fallback",
             // Export outcome particles + formula work:
             "export_diagnostics","export_recipes","export_report",
-            "formula_apply","formula_verify" }, StringComparer.Ordinal);
+            "formula_apply","formula_verify","page_setup","execution_plan","monitor_intelligence" }, StringComparer.Ordinal);
         private static readonly HashSet<string> Statuses = new HashSet<string>(new[] {
             "plan_required","plan_mismatch","start","end","success","error","exception","omnix_error","failed","cancelled","selected",
             "verified","incomplete","blocked","allowed","shown","accepted","declined","write","read",
@@ -53,7 +53,7 @@ namespace OMNIX.Core.Logging
             "ambiguous","ambiguous_unverified","uncertain","unverified",
             "unknown_outcome","no_verified_progress","final_before_readback",
             "model_tools_not_verified","cancelled","invalid_path","built",
-            "export_diagnostics","export_recipes"
+            "export_diagnostics","export_recipes","warning_continued","auto_continue","auto_plan_failed","success","failed","stale"
         }, StringComparer.Ordinal);
         public static JObject Analyze(IEnumerable<JObject> input)
         {
@@ -61,11 +61,11 @@ namespace OMNIX.Core.Logging
             foreach(var raw in input ?? Enumerable.Empty<JObject>())
             {
                 var clean=Clean(raw); if(clean==null) {ignored++; continue;}
-                retained.Enqueue(clean); if(retained.Count>5000) {retained.Dequeue(); evicted++;}
+                retained.Enqueue(clean); if(retained.Count>20000) {retained.Dequeue(); evicted++;}
             }
             var requests=new JArray();
             var groups=retained.GroupBy(e => (string)e["traceId"]).ToList();
-            int omitted=Math.Max(0,groups.Count-200);
+            int omitted=Math.Max(0,groups.Count-1000);
             foreach(var group in groups.Skip(omitted))
             {
                 var timeline=new JArray(group.Select(e=>e.DeepClone()));
@@ -85,15 +85,16 @@ namespace OMNIX.Core.Logging
                     else if(e["errorCode"]!=null || new[]{"error","exception","omnix_error","failed","blocked","not_shown","verification_failed","apply_failed","final_verify_failed","incomplete_visible","plan_submit_failed_visible"}.Contains(status)) code="recorded_failure";
                     else if(name=="ui_dispatcher_gap") code="ui_delay_observed";
                     else if(name=="write_verification" && status=="incomplete") code="result_not_verified";
+                    else if(name=="page_setup") code="page_setup_warning_continued";
                     else if(name=="execution_plan_reject") code="execution_plan_rejected";
                     else if(name=="tool_protocol_reject") code="tool_protocol_rejected";
                     else if((long?)e["elapsedMs"]>=15000 && name!="request_complete" && name!="request_abort") code="long_stage_observed";
-                    if(code!=null && findings.Count<64) findings.Add(Finding(code,e,"observed"));
+                    if(code!=null && findings.Count<256) findings.Add(Finding(code,e,"observed"));
                 }
                 if(started && !terminal)
                 {
-                    if(findings.Count<64) findings.Add(Finding("request_without_terminal_event",group.Last(),"incomplete_evidence"));
-                    foreach(var e in pending.Values.Take(Math.Max(0,64-findings.Count))) findings.Add(Finding("stage_without_end_event",e,"incomplete_evidence"));
+                    if(findings.Count<256) findings.Add(Finding("request_without_terminal_event",group.Last(),"incomplete_evidence"));
+                    foreach(var e in pending.Values.Take(Math.Max(0,256-findings.Count))) findings.Add(Finding("stage_without_end_event",e,"incomplete_evidence"));
                 }
                 var request=new JObject(); request["traceId"]=group.Key;
                 request["state"]=!started?"partial_trace":terminal?"terminal_event_recorded":"no_terminal_event";
@@ -106,7 +107,7 @@ namespace OMNIX.Core.Logging
             report["limitations"]="A missing end event may mean an active request, log rotation, interruption or crash; it does not prove a root cause. Timing thresholds are diagnostic heuristics. No document, prompt, endpoint, model ID, raw exception or credential content is exported.";
             var allFindings=requests.OfType<JObject>().SelectMany(r=>((JArray)r["findings"]).OfType<JObject>()).ToList();
             var summary=new JObject();summary["traces"]=requests.Count;
-            foreach(string code in new[]{"recorded_failure","ambiguous_outcome","ui_delay_observed","result_not_verified","execution_plan_rejected","request_without_terminal_event","stage_without_end_event","long_stage_observed","tool_protocol_rejected"})
+            foreach(string code in new[]{"recorded_failure","ambiguous_outcome","ui_delay_observed","result_not_verified","execution_plan_rejected","request_without_terminal_event","stage_without_end_event","long_stage_observed","tool_protocol_rejected","page_setup_warning_continued"})
                 summary[code]=allFindings.Count(f=>(string)f["code"]==code);
             report["summary"]=summary;
             var guide=new JObject();guide["ambiguous_outcome"]="نتیجه مبهم است و موفقیت محسوب نمی‌شود؛ با خواندن دوباره بررسی شود.";
@@ -123,7 +124,7 @@ namespace OMNIX.Core.Logging
         private static JObject Finding(string code,JObject e,string evidence)
         {
             var o=new JObject();o["code"]=code;o["evidence"]=evidence;o["event"]=e["event"];
-            foreach(string key in new[]{"tool","capability","skill","mode","outcome","category","host","tsUtc","elapsedMs","errorCode","processId","hresult"}) if(e[key]!=null) o[key]=e[key].DeepClone();
+            foreach(string key in new[]{"tool","capability","skill","mode","outcome","category","host","tsUtc","elapsedMs","errorCode","processId","hresult","critical","stage","sheet","range","property","provider","model","rootCause","phase","step","target","successfulWrites","failedWrites","verified","hresultHex","exceptionType"}) if(e[key]!=null) o[key]=e[key].DeepClone();
             return o;
         }
         private static JObject Clean(JObject raw)
@@ -152,6 +153,16 @@ namespace OMNIX.Core.Logging
             if(raw["category"]!=null && raw["category"].Type==JTokenType.String && new[]{"install","uninstall","startup","ribbon","pane","ui","activity","settings","provider","model","skill","plan","confirmation","stage","reveal","verify","undo","performance","tool","formula","export","chat","error","request","general"}.Contains((string)raw["category"])) e["category"]=raw["category"].DeepClone();
             int hr;
             if(raw["hresult"]!=null && raw["hresult"].Type==JTokenType.Integer && int.TryParse(raw["hresult"].ToString(),out hr)) e["hresult"]=hr;
+            foreach(string key in new[]{"stage","sheet","range","property","rootCause","phase","step","target","hresultHex","exceptionType"})
+                if(raw[key]!=null && raw[key].Type==JTokenType.String && Regex.IsMatch((string)raw[key],@"\A[A-Za-z0-9_\-\.\+/:$!]{1,100}\z")) e[key]=raw[key].DeepClone();
+            if(raw["model"]!=null && raw["model"].Type==JTokenType.String && Regex.IsMatch((string)raw["model"],@"\A[A-Za-z0-9_\-\./:]{1,160}\z")) e["model"]=raw["model"].DeepClone();
+            foreach(string key in new[]{"successfulWrites","failedWrites"})
+            {
+                long n;
+                if(raw[key]!=null && raw[key].Type==JTokenType.Integer && long.TryParse(raw[key].ToString(),out n) && n>=0 && n<=1000000) e[key]=n;
+            }
+            if(raw["critical"]!=null && raw["critical"].Type==JTokenType.Boolean) e["critical"]=raw["critical"].DeepClone();
+            if(raw["verified"]!=null && raw["verified"].Type==JTokenType.Boolean) e["verified"]=raw["verified"].DeepClone();
             ErrorCode error;
             if(raw["errorCode"]!=null && raw["errorCode"].Type==JTokenType.String && Enum.TryParse((string)raw["errorCode"],out error) && Enum.IsDefined(typeof(ErrorCode),error)) e["errorCode"]=error.ToString();
             return e;
@@ -166,18 +177,18 @@ namespace OMNIX.Core.Logging
                 {
                     using(var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
                     {
-                        if(file.Length>6L*1024*1024) {skippedFiles++;continue;}
+                        if(file.Length>32L*1024*1024) {skippedFiles++;continue;}
                         using(var reader=new StreamReader(file))
                         {
                             int lines=0; string line;
-                            while((line=reader.ReadLine())!=null && lines++<20000)
+                            while((line=reader.ReadLine())!=null && lines++<100000)
                             {
-                                if(line.Length>8192) {malformed++;continue;}
+                                if(line.Length>65536) {malformed++;continue;}
                                 try { var row=Clean(JObject.Parse(line));if(row!=null) rows.Add(row);else malformed++; }
                                 catch {malformed++;}
-                                if(rows.Count>5000) {rows.RemoveRange(0,1000);dropped+=1000;}
+                                if(rows.Count>20000) {rows.RemoveRange(0,1000);dropped+=1000;}
                             }
-                            if(lines>20000) skippedFiles++;
+                            if(lines>100000) skippedFiles++;
                         }
                     }
                 }

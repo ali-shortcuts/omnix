@@ -106,7 +106,10 @@ namespace OMNIX.Core.Logging
             // were never verified (or that also had failed writes) must
             // not be counted as a verified success by any summary.
             string outcome = OutcomeOf(status, null);
-            if (outcome == "success" && (!verified || failedWrites > 0))
+            if (outcome == "success" && state != null &&
+                state.MutationRequested && successfulWrites == 0)
+                outcome = "failure";
+            else if (outcome == "success" && (!verified || failedWrites > 0))
                 outcome = "ambiguous";
             else if (outcome == "other" && verified && failedWrites == 0)
                 outcome = "success";
@@ -151,6 +154,25 @@ namespace OMNIX.Core.Logging
             WriteEvent(eventName, toolName, status, elapsedMs, null,
                 exception == null ? null : "type=" + exception.GetType().Name,
                 exception != null ? (int?)exception.HResult : null);
+        }
+
+        /// <summary>Cosmetic PageSetup failure: exact property/stage/
+        /// sheet/range/HRESULT/root cause, warning only; callers continue.</summary>
+        public static void PageSetupWarning(string tool, string stage,
+            string sheet, string range, string property, string value,
+            Exception exception)
+        {
+            string detail = "stage=" + SafeToken(stage, 80) +
+                ";sheet=" + SafeToken(sheet, 80) +
+                ";range=" + SafeToken(range, 80) +
+                ";property=" + SafeToken(property, 80) +
+                ";value=" + SafeToken(value, 80) +
+                ";rootCause=page_setup_cosmetic" +
+                ";exceptionType=" + (exception == null ? "unknown" : exception.GetType().Name) +
+                ";hresultHex=0x" + (exception == null ? 0 : exception.HResult).ToString("X8") +
+                ";continued=true";
+            WriteEvent("page_setup", tool, "warning_continued", null, null,
+                detail, exception != null ? (int?)exception.HResult : null);
         }
 
         /// <summary>Record one user-interface action (click/selection).
@@ -574,6 +596,28 @@ namespace OMNIX.Core.Logging
             string mode = ExtractDetailToken(detail, "mode");
             if (!string.IsNullOrEmpty(mode))
                 o["mode"] = SafeToken(mode.ToLowerInvariant(), 32);
+            foreach (string field in new[]
+            {
+                "stage", "sheet", "range", "property", "provider",
+                "model", "rootCause", "phase", "step", "target",
+                "successfulWrites", "failedWrites", "verified",
+                "hresultHex", "exceptionType"
+            })
+            {
+                string value = ExtractDetailToken(detail, field);
+                if (!string.IsNullOrEmpty(value) && o[field] == null)
+                    o[field] = SafeToken(value, field == "model" ? 160 : 100);
+            }
+            string evName = (string)o["event"] ?? "";
+            string evStatus = (string)o["status"] ?? "";
+            o["critical"] =
+                evName.IndexOf("database", StringComparison.Ordinal) >= 0 ||
+                evName.IndexOf("page_setup", StringComparison.Ordinal) >= 0 ||
+                evName.IndexOf("request_complete", StringComparison.Ordinal) >= 0 ||
+                evName.IndexOf("write_", StringComparison.Ordinal) >= 0 ||
+                evName.IndexOf("skill_gate", StringComparison.Ordinal) >= 0 ||
+                evName.IndexOf("execution_plan", StringComparison.Ordinal) >= 0 ||
+                IsFailureStatus(evStatus);
         }
 
         internal static string ExtractDetailToken(string detail, string key)
@@ -597,7 +641,8 @@ namespace OMNIX.Core.Logging
                            (char.IsLetterOrDigit(detail[end]) ||
                             detail[end] == '_' || detail[end] == '-' ||
                             detail[end] == '.' || detail[end] == '+' ||
-                            detail[end] == '/'))
+                            detail[end] == '/' || detail[end] == ':' ||
+                            detail[end] == '$' || detail[end] == '!'))
                         end++;
                     return end > start
                         ? detail.Substring(start, end - start) : null;
@@ -680,6 +725,7 @@ namespace OMNIX.Core.Logging
                 e.StartsWith("task_resume", StringComparison.Ordinal)) return "plan";
             if (e.StartsWith("write_confirmation", StringComparison.Ordinal) ||
                 e.StartsWith("confirmation", StringComparison.Ordinal)) return "confirmation";
+            if (e.StartsWith("page_setup", StringComparison.Ordinal)) return "stage";
             if (e.StartsWith("database_stage", StringComparison.Ordinal) ||
                 e.StartsWith("stage", StringComparison.Ordinal)) return "stage";
             if (e.StartsWith("office_reveal", StringComparison.Ordinal) ||

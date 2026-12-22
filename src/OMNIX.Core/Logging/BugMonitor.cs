@@ -35,9 +35,9 @@ namespace OMNIX.Core.Logging
         public const string InstallEventsFileName = "install-events.jsonl";
         public const string PreManagedEvidenceFileName = "pre-managed-evidence.json";
         public const int SchemaVersion = 1;
-        public const int MaxEvents = 500;
-        public const int MaxBreadcrumbs = 300;
-        public const long MaxDocumentBytes = 2L * 1024 * 1024;
+        public const int MaxEvents = 5000;
+        public const int MaxBreadcrumbs = 3000;
+        public const long MaxDocumentBytes = 16L * 1024 * 1024;
 
         private static readonly object Gate = new object();
         private static readonly Queue<JObject> Breadcrumbs = new Queue<JObject>();
@@ -56,7 +56,7 @@ namespace OMNIX.Core.Logging
             public List<JObject> Events;
             public JObject Environment;
         }
-        private const int MaxPendingBatches = 100;
+        private const int MaxPendingBatches = 1000;
 
         // Parsed-document cache for the persist path only. Every record
         // used to re-read + re-parse the whole (up to 2 MB) document,
@@ -88,7 +88,7 @@ namespace OMNIX.Core.Logging
         // FlushPending (shutdown/export), or the self-check flushes the
         // batch first, in order, so crash evidence is not weakened.
         internal const int DeferredInfoFlushDelayMs = 1200;
-        private const int MaxDeferredInfoEvents = 128;
+        private const int MaxDeferredInfoEvents = 1024;
         private static readonly List<JObject> DeferredInfo = new List<JObject>();
         private static JObject _deferredEnvironment;
         private static Timer _deferredTimer;
@@ -435,6 +435,29 @@ namespace OMNIX.Core.Logging
             string mode = RuntimeDiagnosticJournal.ExtractDetailToken(detail, "mode");
             if (!string.IsNullOrEmpty(mode))
                 ev["mode"] = CleanToken(mode.ToLowerInvariant(), 32);
+            foreach (string field in new[]
+            {
+                "stage", "sheet", "range", "property", "provider",
+                "model", "rootCause", "phase", "step", "target",
+                "successfulWrites", "failedWrites", "verified",
+                "hresultHex", "exceptionType"
+            })
+            {
+                string value = RuntimeDiagnosticJournal.ExtractDetailToken(detail, field);
+                if (!string.IsNullOrEmpty(value) && ev[field] == null)
+                    ev[field] = CleanToken(value, field == "model" ? 160 : 100);
+            }
+            string operation = (string)ev["operation"] ?? "";
+            string status = (string)ev["status"] ?? "";
+            string severity0 = (string)ev["severity"] ?? "";
+            ev["critical"] = severity0 == "error" || severity0 == "fatal" ||
+                operation.IndexOf("database", StringComparison.Ordinal) >= 0 ||
+                operation.IndexOf("page_setup", StringComparison.Ordinal) >= 0 ||
+                operation.IndexOf("request_complete", StringComparison.Ordinal) >= 0 ||
+                operation.IndexOf("write_", StringComparison.Ordinal) >= 0 ||
+                operation.IndexOf("skill_gate", StringComparison.Ordinal) >= 0 ||
+                operation.IndexOf("execution_plan", StringComparison.Ordinal) >= 0 ||
+                status.IndexOf("fail", StringComparison.Ordinal) >= 0;
             string outcome = RuntimeDiagnosticJournal.OutcomeOf(
                 (string)ev["status"], detail);
             string severity = (string)ev["severity"];
@@ -973,7 +996,7 @@ namespace OMNIX.Core.Logging
                         int dropped = (int?)doc["droppedEvents"] ?? 0;
                         for (int i = 0; i < drop && events.Count > 1; i++)
                         {
-                            events.RemoveAt(0); dropped++;
+                            events.RemoveAt(TrimVictim(events)); dropped++;
                         }
                         doc["droppedEvents"] = dropped;
                         doc["summary"] = Summary(events, doc);
@@ -1099,6 +1122,28 @@ namespace OMNIX.Core.Logging
             catch { return false; }
         }
 
+        /// <summary>Oldest non-critical info first, then non-critical
+        /// warning, then any non-critical; critical evidence is evicted
+        /// only when the document contains nothing else.</summary>
+        private static int TrimVictim(JArray events)
+        {
+            for (int pass = 0; pass < 4; pass++)
+                for (int i = 0; i < events.Count; i++)
+                {
+                    var ev = events[i] as JObject;
+                    if (ev == null) return i;
+                    bool critical = ev["critical"] != null &&
+                        ev["critical"].Type == JTokenType.Boolean &&
+                        (bool)ev["critical"];
+                    string severity = (string)ev["severity"] ?? "";
+                    if (pass == 0 && !critical && severity == "info") return i;
+                    if (pass == 1 && !critical && severity == "warning") return i;
+                    if (pass == 2 && !critical) return i;
+                    if (pass == 3 && severity == "info") return i;
+                }
+            return 0;
+        }
+
         private static void Trim(JObject doc, long priorBytes,
             IList<JObject> appended, JObject environment)
         {
@@ -1107,10 +1152,7 @@ namespace OMNIX.Core.Logging
             int dropped = (int?)doc["droppedEvents"] ?? 0;
             while (events.Count > MaxEvents)
             {
-                int victim = 0;
-                for (int i = 0; i < events.Count; i++)
-                    if ((string)((JObject)events[i])["severity"] == "info") { victim = i; break; }
-                events.RemoveAt(victim); dropped++;
+                events.RemoveAt(TrimVictim(events)); dropped++;
             }
             // Byte cap: remove oldest in batches until the serialized
             // document fits. Serializing the whole document just to check
@@ -1132,13 +1174,7 @@ namespace OMNIX.Core.Logging
                 int batch = Math.Max(1, events.Count / 10);
                 for (int i = 0; i < batch && events.Count > 1; i++)
                 {
-                    // Severity-aware like the count trim: oldest info
-                    // first, never drop an error while info remains.
-                    int victim = 0;
-                    for (int j = 0; j < events.Count; j++)
-                        if ((string)((JObject)events[j])["severity"] == "info")
-                        { victim = j; break; }
-                    events.RemoveAt(victim); dropped++;
+                    events.RemoveAt(TrimVictim(events)); dropped++;
                 }
             }
             doc["droppedEvents"] = dropped;
@@ -1164,6 +1200,13 @@ namespace OMNIX.Core.Logging
             var bySkill = new JObject();
             var byMode = new JObject();
             var byHost = new JObject();
+            var byStage = new JObject();
+            var bySheet = new JObject();
+            var byProperty = new JObject();
+            var byProvider = new JObject();
+            var byModel = new JObject();
+            var byRootCause = new JObject();
+            int criticalCount = 0;
             var byAuditCategory = new JObject();
             var outcomeCounts = new JObject();
             var durationByCategory = new JObject();
@@ -1213,6 +1256,24 @@ namespace OMNIX.Core.Logging
                     RuntimeDiagnosticJournal.ExtractDetailToken(evDetail, "mode");
                 if (!string.IsNullOrEmpty(mode))
                     IncrementBounded(byMode, mode.ToLowerInvariant(), 64);
+                if (ev["critical"] != null &&
+                    ev["critical"].Type == JTokenType.Boolean &&
+                    (bool)ev["critical"]) criticalCount++;
+                foreach (var pair in new[]
+                {
+                    new KeyValuePair<string,JObject>("stage", byStage),
+                    new KeyValuePair<string,JObject>("sheet", bySheet),
+                    new KeyValuePair<string,JObject>("property", byProperty),
+                    new KeyValuePair<string,JObject>("provider", byProvider),
+                    new KeyValuePair<string,JObject>("model", byModel),
+                    new KeyValuePair<string,JObject>("rootCause", byRootCause)
+                })
+                {
+                    string value = (string)ev[pair.Key] ??
+                        RuntimeDiagnosticJournal.ExtractDetailToken(evDetail, pair.Key);
+                    if (!string.IsNullOrEmpty(value))
+                        IncrementBounded(pair.Value, value, 512);
+                }
                 string host = (string)ev["host"];
                 if (!string.IsNullOrEmpty(host))
                     IncrementBounded(byHost, host, 64);
@@ -1298,7 +1359,10 @@ namespace OMNIX.Core.Logging
                         "whyNoValidAnswer", "provider", "model",
                         "errorCode", "hresult", "checkId", "tool",
                         "capability", "skill", "mode", "outcome",
-                        "auditCategory"
+                        "auditCategory", "critical", "stage", "sheet",
+                        "range", "property", "rootCause", "phase", "step",
+                        "target", "successfulWrites", "failedWrites",
+                        "verified", "hresultHex", "exceptionType"
                     })
                         if (ev[field] != null)
                             lastFailure[field] = ev[field].DeepClone();
@@ -1384,6 +1448,13 @@ namespace OMNIX.Core.Logging
                 ["bySkill"] = bySkill,
                 ["byMode"] = byMode,
                 ["byHost"] = byHost,
+                ["byStage"] = byStage,
+                ["bySheet"] = bySheet,
+                ["byProperty"] = byProperty,
+                ["byProvider"] = byProvider,
+                ["byModel"] = byModel,
+                ["byRootCause"] = byRootCause,
+                ["criticalEvents"] = criticalCount,
                 ["byAuditCategory"] = byAuditCategory,
                 ["durationMsByCategory"] = durationByCategory,
                 ["waitPhaseMs"] = waitPhaseMs,
@@ -1462,7 +1533,7 @@ namespace OMNIX.Core.Logging
                 string path = BugFilePath;
                 if (!File.Exists(path)) return null;
                 var info = new FileInfo(path);
-                if (info.Length > 8L * 1024 * 1024) throw new InvalidDataException("bug file too large");
+                if (info.Length > 32L * 1024 * 1024) throw new InvalidDataException("bug file too large");
                 string text;
                 using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
                            FileShare.ReadWrite | FileShare.Delete))

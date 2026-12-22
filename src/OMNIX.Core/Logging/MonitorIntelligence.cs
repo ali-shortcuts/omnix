@@ -43,6 +43,10 @@ namespace OMNIX.Core.Logging
                 return D("training_overfit", "hold out more folds, augment paraphrases, reduce repeated easy examples", "warning");
             if (Contains(text, "training_data_gap", "corpus_gap", "no_training_record"))
                 return D("training_data_gap", "queue collector cycle for missing kind/host, ingest deduped sourced records, retrain", "warning");
+            if (Contains(text, "page_setup", "fittopagestall", "fittopageswide"))
+                return D("page_setup_cosmetic", "warn with exact property/stage/sheet/range/HRESULT and continue every database stage; never abort build for print setup", "warning");
+            if (Contains(text, "plan_required", "plan_mismatch", "execution_plan"))
+                return D("plan_transition", "OMNIX creates/executes small plan itself and auto-continues; never return plan gate as terminal failure", "warning");
             if (Contains(text, "formula", "insert_formula"))
                 return D("formula_error", "check function name, argument separator and sheet reference; record capability/tool and exact Office error; use canonical en-US formula", "error");
             if (Contains(text, "export_diagnostics", "export_recipes", "export_report") &&
