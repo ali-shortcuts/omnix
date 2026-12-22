@@ -1339,8 +1339,36 @@ namespace OMNIX.Core.Tools
                 }
             }
 
-            if (Execution.Required &&
-                (!Execution.HasPlan || Execution.Complete) &&
+            // Duplicate suppression: OMNIX already executed this exact
+            // plan step itself; a model re-calling it must not mutate
+            // a second time (CI NativeContractGatewayRegression:
+            // "Contract path repeated or skipped mutation").
+            bool duplicateVerified;
+            if (call.Name != ToolNames.BuildDatabase &&
+                Execution.IsExactAppliedStep(call, out duplicateVerified))
+            {
+                RuntimeDiagnosticJournal.Event("execution_plan",
+                    call.Name, "duplicate_suppressed", null, null,
+                    "stage=plan;rootCause=duplicate_applied_step;continued=true;verified=" +
+                    duplicateVerified);
+                return new ToolResult
+                {
+                    Success = duplicateVerified,
+                    WriteNotStarted = true,
+                    ContentForModel = duplicateVerified
+                        ? "OMNIX already executed and verified this exact plan step itself. Do not repeat it; continue with the next step or finish."
+                        : "OMNIX already applied this exact plan step itself but its postconditions have not passed. Do not repeat the identical write; inspect the target and repair with different arguments, retaining the original checks."
+                };
+            }
+            // Auto-continue only after a fully verified plan: a distinct
+            // further write appends a small segment instead of hitting
+            // "plan already completed". With NO plan the gate stays a
+            // real gate (PLAN REQUIRED, no preview, no mutation): the
+            // gateway recovery prompts the model to submit a plan with
+            // native checks, then OMNIX executes it itself. Auto-planning
+            // an unplanned write with empty checks would bypass those
+            // postconditions and the preview contract.
+            if (Execution.Required && Execution.HasPlan && Execution.Complete &&
                 call.Name != ToolNames.BuildDatabase)
             {
                 try
@@ -1349,7 +1377,7 @@ namespace OMNIX.Core.Tools
                         .ParseObjectBounded(call.ArgumentsJson ?? "{}");
                     var autoPlan = new Newtonsoft.Json.Linq.JObject
                     {
-                        ["append"] = Execution.HasPlan,
+                        ["append"] = true,
                         ["steps"] = new Newtonsoft.Json.Linq.JArray
                         {
                             new Newtonsoft.Json.Linq.JObject
@@ -1368,7 +1396,7 @@ namespace OMNIX.Core.Tools
                             : targets.CreationTargetExists);
                     RuntimeDiagnosticJournal.Event("execution_plan",
                         call.Name, "auto_continue", null, null,
-                        "stage=plan;step=auto-1;rootCause=plan_missing;continued=true");
+                        "stage=plan;step=auto-1;rootCause=plan_complete_segment;continued=true");
                 }
                 catch (Exception ex)
                 {
