@@ -979,7 +979,11 @@ namespace OMNIX.Core.Tools
                 if (r != null)
                 {
                     applied += Math.Max(r.AppliedWrites, r.Success && ToolNames.IsWriteTool(step.Name) ? 1 : 0);
-                    verified += Math.Max(r.VerifiedWrites, r.Success && ToolNames.IsWriteTool(step.Name) ? 1 : 0);
+                    // Verified means native postconditions actually
+                    // passed for that step; a merely successful apply
+                    // must never be inflated into a verified write
+                    // (VerificationEnforcementRegression root class).
+                    verified += r.VerifiedWrites;
                     failed += r.FailedWrites;
                 }
                 if (r == null || !r.Success)
@@ -1608,13 +1612,24 @@ namespace OMNIX.Core.Tools
                 : "";
             bool postconditionsFailed = verification != null &&
                 verification.IndexOf("POSTCONDITIONS FAILED", StringComparison.Ordinal) >= 0;
+            // Verified ONLY when native postconditions actually ran
+            // and passed. With no plan/verifier (verification=="")
+            // the write is applied-but-unverified: counting it as
+            // verified made the gateway skip its bounded read-back
+            // repair and accept final text unverified
+            // (VerificationEnforcementRegression: provider.Calls
+            // stopped at 2 instead of the bounded 4).
+            bool postconditionsPassed = verification != null &&
+                verification.IndexOf("POSTCONDITIONS PASSED", StringComparison.Ordinal) >= 0;
             var applied = postconditionsFailed
                 ? ToolResult.Fail("CHANGE APPLIED, POSTCONDITIONS FAILED. " + hint + citationLine + "\n" + verification)
-                : ToolResult.Ok("CHANGE APPLIED. " + hint + citationLine + "\n" + verification, hint);
+                : ToolResult.Ok("CHANGE APPLIED. " + hint + citationLine + "\n" + verification +
+                    (postconditionsPassed ? "" :
+                        "\nNot yet verified: read back the affected Office state before claiming completion."), hint);
             applied.AppliedWrites = 1;
-            applied.VerifiedWrites = postconditionsFailed ? 0 : 1;
+            applied.VerifiedWrites = postconditionsPassed ? 1 : 0;
             applied.FailedWrites = postconditionsFailed ? 1 : 0;
-            applied.AppliedButUnverified = postconditionsFailed;
+            applied.AppliedButUnverified = !postconditionsPassed;
             applied.Citations = preview.Citations;
             applied.JournalEntry = entry;
             return applied;
