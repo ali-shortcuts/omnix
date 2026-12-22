@@ -29,7 +29,7 @@ namespace OMNIX.Core.Agent.Database
         public System.Collections.Generic.List<string> Warnings =
             new System.Collections.Generic.List<string>();
 
-        public bool Success { get { return Outcome == StageRunOutcome.Completed; } }
+        public bool Success { get { return Outcome == StageRunOutcome.Completed && Warnings.Count == 0; } }
     }
 
     /// <summary>
