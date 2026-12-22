@@ -39,8 +39,8 @@ You ask in plain language. OMNIX reads the relevant Office context, plans the wo
 
 | Installer | Size | Best for |
 | --- | ---: | --- |
-| **[OMNIX-Setup-0.1-Lite.exe](https://github.com/ali-shortcuts/omnix/releases/tag/v0.1)** | **3,008,301 bytes (~3.0 MB)** | Most users with internet access |
-| **[OMNIX-Setup-0.1-Offline.exe](https://github.com/ali-shortcuts/omnix/releases/tag/v0.1)** | **44,657,517 bytes (~44.6 MB)** | Offline or USB installation; everything bundled |
+| **[OMNIX-Setup-0.1-Lite.exe](https://github.com/ali-shortcuts/omnix/releases/tag/v0.1)** | **3,048,121 bytes (~3.0 MB)** | Most users with internet access |
+| **[OMNIX-Setup-0.1-Offline.exe](https://github.com/ali-shortcuts/omnix/releases/tag/v0.1)** | **44,697,372 bytes (~44.7 MB)** | Offline or USB installation; everything bundled |
 | `SHA256SUMS.txt` | — | Verify both installers |
 
 ### Install in four steps
@@ -107,8 +107,8 @@ It handles Jalali dates, AFN and USD separation, local headings, right-to-left l
 | PowerPoint capabilities | **79** |
 | UI localization | **342 localization keys** |
 | UI languages | Persian RTL / English LTR |
-| Lite installer | **3,008,301 bytes** |
-| Offline installer | **44,657,517 bytes** |
+| Lite installer | **3,048,121 bytes** |
+| Offline installer | **44,697,372 bytes** |
 
 The interface is fully selectable: Persian shows Persian with correct right-to-left layout; English shows English with correct left-to-right layout. Switching does not require restarting Office.
 
