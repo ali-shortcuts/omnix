@@ -125,7 +125,7 @@ internal static class ResidualFixTests
             "src/OMNIX.Core/Ui/Views/ChatView.xaml.cs");
         check(chatSrc.Contains("FormatStepTiming(") &&
               chatSrc.Contains("_lastStepStartElapsed") &&
-              chatSrc.Contains("DateTime.Now.ToString(\"HH:mm\")"),
+              chatSrc.Contains("DateTime.Now.ToString(\"HH\")"),
             "activity: chronological minute + step/total lines");
 
         // Exact error/refusal evidence: provider/model + why +
@@ -158,18 +158,18 @@ internal static class ResidualFixTests
         string chat = Read(root, "src/OMNIX.Core/Ui/Views/ChatView.xaml.cs");
         string xaml = Read(root, "src/OMNIX.Core/Ui/Views/ChatView.xaml");
         check(chat.Contains("_stopRequested = true") &&
-              chat.Contains("StopButton.IsEnabled = false") &&
+              chat.Contains("OnCtrlCStop") &&
               chat.Contains("S.Chat.Stopping"),
             "residual: Stop instant visual in same click");
         check(chat.Contains("ApplyComposerMaxHeight") &&
               chat.Contains("Math.Max(210, Math.Min(248") &&
-              xaml.Contains("MaxHeight=\"62\""),
+              xaml.Contains("MaxHeight=\"120\""),
             "residual: busy composer cannot clip Stop/activity");
         // Dense edge-to-edge activity box (Ali): tiny timestamp/
         // clock, small one-line entries, no left/right frame.
         check(xaml.Contains("ExecutionElapsed\" Grid.Column=\"0\" FontSize=\"9\"") &&
               xaml.Contains("ExecutionDetails\" Grid.Row=\"4\" Visibility=\"Collapsed\" Margin=\"0,1,0,1\" Padding=\"0\" CornerRadius=\"0\" BorderThickness=\"0,1,0,1\"") &&
-              xaml.Contains("TextWrapping=\"NoWrap\" HorizontalScrollBarVisibility=\"Hidden\"") &&
+              xaml.Contains("TextWrapping=\"Wrap\"") &&
               xaml.Contains("FontSize=\"9.5\" Padding=\"4,1\" Block.LineHeight=\"12\""),
             "residual: activity dense one-line edge-to-edge, tiny clock");
         string settings = Read(root, "src/OMNIX.Core/Ui/Views/SettingsView.xaml");

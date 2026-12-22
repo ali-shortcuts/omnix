@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 using OMNIX.Core.AiGateway;
 using OMNIX.Core.AiGateway.Http;
 
-// Settings model-flow tests (v0.1): one Test model(s) action for preset
+// Settings model-flow tests (v0.2): one Test model(s) action for preset
 // and Custom providers. The pipeline is exercised with a mocked provider
 // (no network/key/Office): connection + selected + every detected model,
 // exactly one probe each, bounded concurrency, per-model timeout, Stop

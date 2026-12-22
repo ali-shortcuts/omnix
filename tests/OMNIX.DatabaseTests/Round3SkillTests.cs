@@ -17,7 +17,7 @@ public static class Round3SkillTests
         var packs = SkillLoader.Merge(
             SkillLoader.BundledTexts(typeof(Round3SkillTests).Assembly),
             new List<KeyValuePair<string, string>>());
-        check(packs.Count == 5, "round3: five bundled packs load");
+        check(packs.Count == 165, "round3: 165 bundled packs load");
 
         // --- Afghan/gov domains that selected only excel-database ---
         // "معاش دولتی" built gov_payroll without the gov rules slice;

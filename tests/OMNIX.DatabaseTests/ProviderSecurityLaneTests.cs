@@ -10,7 +10,7 @@ using OMNIX.Core.Security;
 using OMNIX.Core.Settings;
 using OMNIX.Core.Tools;
 
-// Lane-11 provider/security pass (v0.1): wildcard-DNS metadata embedding,
+// Lane-11 provider/security pass (v0.2): wildcard-DNS metadata embedding,
 // nested legacy plaintext-key purge into the (fake-)DPAPI store, proxy/
 // framing extra-header blocklist, fragment + dotted-key log redaction,
 // chat-template prompt-injection shapes, free-marker model ordering,
