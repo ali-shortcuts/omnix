@@ -429,5 +429,33 @@ internal static class MonitorGapsTests
             "v02: diagnostic export never leaks model/provider secret marker");
         check(DiagnosticReport.MaxRetainedEvents == 20000,
             "v02: diagnostic retention cap is the named 20000 constant");
+        // CI regression (PlanRecoveryGatewayRegression): recovery
+        // next action must match plan state. Self-execution makes
+        // submit -> complete/report, so the complete-state text
+        // must never tell the model to execute the step again;
+        // the pending-state text keeps that phrase. Gateway pins
+        // NextAction at the system-prompt tail (budget truncation
+        // preserves ends) and in the tool-result turn.
+        check(plan.Contains(
+                  "OMNIX executed the accepted plan itself") &&
+              plan.Contains("without repeating writes") &&
+              plan.Contains("execute exactly this next accepted step") &&
+              plan.Contains("submit_execution_plan BEFORE any write"),
+            "v02: next action is state-specific (submit/pending/complete)");
+        check(gateway.Contains(
+                  "liveSystemPrompt += \"\\n\" + toolExecutor.Execution.NextAction();"),
+            "v02: next action pinned at system-prompt tail");
+        int toolTurn = gateway.IndexOf("var toolResultTurn");
+        int toolTurnEnd = gateway.IndexOf("current = toolResultTurn");
+        check(toolTurn >= 0 && toolTurnEnd > toolTurn &&
+              gateway.Substring(toolTurn, toolTurnEnd - toolTurn)
+                  .Contains("Execution.NextAction()"),
+            "v02: tool-result turn carries recovery next action");
+        string acceptance = read(
+            "build/workspace-startup-acceptance.ps1");
+        check(acceptance.Contains("CompletedPlanHint") &&
+              acceptance.Contains("PrematureWriteHint") &&
+              !acceptance.Contains("AcceptedStepHint"),
+            "v02: PlanRecovery contract matches self-execution");
     }
 }
