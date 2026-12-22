@@ -655,7 +655,12 @@ namespace OMNIX.Core.Agent
             if (_plan == null)
                 return "NEXT ACTION: call submit_execution_plan BEFORE any write. Its args is a JSON object with a steps array. Each step requires id (unique text), tool (exact write tool), args (documented JSON object) and checks (nonempty array of host-specific native postcondition objects). You may inspect the target or get_office_template first; retrieving a template does NOT submit its plan. Do not send the write until submission is accepted.";
             var step = Steps.FirstOrDefault(s => !_passed.Contains((string)s["id"]));
-            if (step == null) return "NEXT ACTION: all planned steps passed native checks. Report the verified result without repeating writes" + (_host == "Word" || _host == "PowerPoint" ? ", or submit a new 1-12 step plan for the next segment of a longer document/deck." : ".");
+            // Self-execution (v0.2): OMNIX runs accepted steps itself,
+            // so after submit_execution_plan the recovery state is
+            // normally complete here — report-without-repeating, NOT
+            // "execute exactly this next accepted step" (that phrase
+            // is only for a pending, not-yet-started step below).
+            if (step == null) return "NEXT ACTION: OMNIX executed the accepted plan itself and all planned steps passed native checks. Report the verified result without repeating writes" + (_host == "Word" || _host == "PowerPoint" ? ", or submit a new 1-12 step plan for the next segment of a longer document/deck." : ".");
             string id = (string)step["id"];
             if (_started.Contains(id) || _applied.Contains(id))
                 return "NEXT ACTION: inspect the target and verify_execution_plan before repairing step " + id + ". It may already have applied. Retain the original checks; do not replay additive creation.";
