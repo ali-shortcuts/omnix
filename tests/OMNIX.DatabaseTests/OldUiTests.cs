@@ -108,5 +108,27 @@ public static class OldUiTests
         string en = Read("src", "OMNIX.Core", "Localization", "Strings-en.xml");
         check(en.Contains("Follow the channels below"),
             "old-ui: About channels are below the text, not above");
+
+        // --- Compile contract: WorkspaceView.Settings property shadows
+        // the OMNIX.Core.Settings namespace, so the theme toggle must
+        // use unqualified SettingsManager/ThemeMode via the using.
+        // The qualified form is CS1061 on Windows (CI, v0.2) and the
+        // Linux harness never compiles this WPF file, hence the pin.
+        string workspaceCode = Read("src", "OMNIX.Core", "Ui", "Views",
+            "WorkspaceView.xaml.cs");
+        check(workspaceCode.Contains("using OMNIX.Core.Settings;")
+            && workspaceCode.Contains("SettingsManager.Instance.Settings.Theme")
+            && workspaceCode.Contains("ThemeMode.Light"),
+            "old-ui: WorkspaceView theme toggle uses unqualified settings types");
+        check(!workspaceCode.Contains("Settings.SettingsManager")
+            && !workspaceCode.Contains("Settings.ThemeMode"),
+            "old-ui: WorkspaceView never qualifies via shadowed Settings property");
+        check(settings.Contains("public void ApplyExternalSettings(")
+            && settings.Contains("public void FocusProviderApiKey(")
+            && settings.Contains("public void ApplyProviderPreset(")
+            && settings.Contains("public void MarkConnectionTestSuccess(")
+            && settings.Contains("public void MarkConnectionTestFailure(")
+            && settings.Contains("public void MarkConnectionTestStale("),
+            "old-ui: SettingsView exposes external-settings/preset/test-state API");
     }
 }
