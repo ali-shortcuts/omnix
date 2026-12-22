@@ -26,6 +26,9 @@ namespace OMNIX.Core.Ui
     {
         private WorkspaceController _controller;
         private bool _loading;
+        private bool _syncingModel;
+        private bool _apiKeyVisible;
+        private bool _syncingApiKey;
         private string _displayedProviderId;
         private CancellationTokenSource _providerOperation;
         private readonly List<string> _discoveredModels = new List<string>();
@@ -55,8 +58,22 @@ namespace OMNIX.Core.Ui
         public SettingsView()
         {
             InitializeComponent();
+            System.ComponentModel.DependencyPropertyDescriptor
+                .FromProperty(TextBlock.TextProperty, typeof(TextBlock))
+                .AddValueChanged(TestResultText, (sender, args) =>
+                    TestResultText.Visibility =
+                        string.IsNullOrWhiteSpace(TestResultText.Text)
+                            ? Visibility.Collapsed : Visibility.Visible);
+            TestResultText.Visibility = Visibility.Collapsed;
             Unloaded += (sender, args) => CancelProviderOperation();
-            ApiKeyBox.PasswordChanged += (sender, args) => InvalidateVerification();
+            ApiKeyBox.PasswordChanged += (sender, args) =>
+            {
+                if (!_syncingApiKey) InvalidateVerification();
+            };
+            ApiKeyPlainBox.TextChanged += (sender, args) =>
+            {
+                if (!_syncingApiKey) InvalidateVerification();
+            };
             CustomBaseUrlBox.TextChanged += (sender, args) => InvalidateVerification();
             CloudflareAccountBox.TextChanged += (sender, args) => InvalidateVerification();
             CustomApiTypeCombo.SelectionChanged += (sender, args) => InvalidateVerification();
@@ -72,11 +89,89 @@ namespace OMNIX.Core.Ui
             _discoveredModels.Clear();
             _modelVerification.Clear();
             VerifiedModelsPanel.Children.Clear();
-            ModelVerificationText.Text = "";
             ModelVerificationScroll.Visibility = Visibility.Collapsed;
-            WorkingModelsOnlyCheck.IsChecked = false;
-            WorkingModelsOnlyCheck.Visibility = Visibility.Collapsed;
             RefreshModelOptions(current);
+        }
+
+
+        private string CurrentApiKey
+        {
+            get { return _apiKeyVisible ? ApiKeyPlainBox.Text : ApiKeyBox.Password; }
+        }
+
+        // Stored key returns as masked stars on every show/provider
+        // switch; plain text exists only while the eye is on. The value
+        // is never written to logs, monitor events or status text.
+        private void LoadStoredApiKey(string providerId)
+        {
+            _syncingApiKey = true;
+            try
+            {
+                _apiKeyVisible = false;
+                ApiKeyEyeButton.IsChecked = false;
+                ApiKeyPlainBox.Text = "";
+                ApiKeyPlainBox.Visibility = Visibility.Collapsed;
+                ApiKeyBox.Visibility = Visibility.Visible;
+                ApiKeyBox.Password = SettingsManager.Instance.GetApiKey(providerId) ?? "";
+                UpdateApiKeyEyeLabel();
+            }
+            finally { _syncingApiKey = false; }
+        }
+
+        private void UpdateApiKeyEyeLabel()
+        {
+            string key = _apiKeyVisible
+                ? "S.Settings.HideApiKey" : "S.Settings.ShowApiKey";
+            ApiKeyEyeButton.ToolTip = Localization.Strings.T(key);
+            System.Windows.Automation.AutomationProperties.SetName(
+                ApiKeyEyeButton, Localization.Strings.T(key));
+        }
+
+        private void OnApiKeyEyeClick(object sender, RoutedEventArgs e)
+        {
+            // Click particle only (shown/hidden); never the key.
+            RuntimeDiagnosticJournal.Ui("on_api_key_eye",
+                ApiKeyEyeButton.IsChecked == true ? "shown" : "hidden");
+            _syncingApiKey = true;
+            try
+            {
+                if (ApiKeyEyeButton.IsChecked == true)
+                {
+                    ApiKeyPlainBox.Text = ApiKeyBox.Password;
+                    ApiKeyBox.Visibility = Visibility.Collapsed;
+                    ApiKeyPlainBox.Visibility = Visibility.Visible;
+                    _apiKeyVisible = true;
+                    ApiKeyPlainBox.Focus();
+                    ApiKeyPlainBox.CaretIndex = ApiKeyPlainBox.Text.Length;
+                }
+                else
+                {
+                    ApiKeyBox.Password = ApiKeyPlainBox.Text;
+                    ApiKeyPlainBox.Text = "";
+                    ApiKeyPlainBox.Visibility = Visibility.Collapsed;
+                    ApiKeyBox.Visibility = Visibility.Visible;
+                    _apiKeyVisible = false;
+                    ApiKeyBox.Focus();
+                }
+                UpdateApiKeyEyeLabel();
+            }
+            finally { _syncingApiKey = false; }
+        }
+
+        private void PersistApiKey()
+        {
+            if (_loading || string.IsNullOrEmpty(_displayedProviderId)) return;
+            string key = (CurrentApiKey ?? "").Trim();
+            string stored = SettingsManager.Instance.GetApiKey(_displayedProviderId) ?? "";
+            if (!string.Equals(key, stored, StringComparison.Ordinal))
+                SettingsManager.Instance.SetApiKey(_displayedProviderId, key);
+        }
+
+        private void OnApiKeyLostFocus(object sender, RoutedEventArgs e)
+        {
+            PersistApiKey();
+            var info = ProviderCombo.SelectedItem as ProviderInfo;
+            if (info != null) UpdateProviderUi(info);
         }
 
         public void Initialize(WorkspaceController controller)
@@ -97,9 +192,24 @@ namespace OMNIX.Core.Ui
         public void RefreshFromExternalChange()
         {
             if (_loading) return;
-            string typedKey = ApiKeyBox.Password;
+            string typedKey = CurrentApiKey;
+            bool wasVisible = _apiKeyVisible;
             LoadFromSettings();
-            if (!string.IsNullOrEmpty(typedKey)) ApiKeyBox.Password = typedKey;
+            _syncingApiKey = true;
+            try
+            {
+                if (wasVisible)
+                {
+                    ApiKeyPlainBox.Text = typedKey ?? "";
+                    ApiKeyBox.Visibility = Visibility.Collapsed;
+                    ApiKeyPlainBox.Visibility = Visibility.Visible;
+                    ApiKeyEyeButton.IsChecked = true;
+                    _apiKeyVisible = true;
+                }
+                else ApiKeyBox.Password = typedKey ?? "";
+                UpdateApiKeyEyeLabel();
+            }
+            finally { _syncingApiKey = false; }
         }
 
         /// <summary>fa/en switch while Settings is visible: code-set status
@@ -121,7 +231,7 @@ namespace OMNIX.Core.Ui
             UpdateLocalStatusText();
             UpdateStepDelayValue();
             if (_modelVerification.Count > 0)
-                RenderVerificationSummary(_modelVerification.Count, _modelVerification.Count);
+                RenderModelList();
         }
 
         private static bool PersianUi
@@ -157,6 +267,7 @@ namespace OMNIX.Core.Ui
         // selector is unambiguous; Unknown/Testing are pre-result.
         private static string ModelStateLabel(ModelVerificationState state)
         {
+            if (state == ModelVerificationState.Unknown) return "";
             string key;
             switch (state)
             {
@@ -170,7 +281,6 @@ namespace OMNIX.Core.Ui
                 case ModelVerificationState.NetworkFailed: key = "S.Settings.ModelState.NetworkFailed"; break;
                 case ModelVerificationState.Incompatible: key = "S.Settings.ModelState.Incompatible"; break;
                 case ModelVerificationState.PrivacyBlocked: key = "S.Settings.ModelState.PrivacyBlocked"; break;
-                case ModelVerificationState.Unknown: key = "S.Settings.ModelState.Unknown"; break;
                 case ModelVerificationState.Testing: key = "S.Settings.ModelState.Testing"; break;
                 case ModelVerificationState.Cancelled: key = "S.Settings.ModelState.Cancelled"; break;
                 default: key = "S.Settings.ModelState.Failed"; break;
@@ -181,47 +291,10 @@ namespace OMNIX.Core.Ui
         private static string ModelRowStateText(ModelVerificationResult result)
         {
             string label = ModelStateLabel(result.State);
+            if (label.Length == 0) return "";
             if (result.HttpStatus.HasValue)
                 label += " (" + result.HttpStatus.Value + ")";
-            bool notWorking = result.IsFinal &&
-                result.State != ModelVerificationState.Working &&
-                result.State != ModelVerificationState.TextOnly &&
-                result.State != ModelVerificationState.Cancelled;
-            return notWorking
-                ? Localization.Strings.T("S.Settings.ModelState.NotWorking") + " · " + label
-                : label;
-        }
-
-        // Concise fa/en connection line for the one Test model(s) run;
-        // the pipeline summary stays in the log/diagnostics only.
-        private static string ConnectionStateText(ConnectionTestResult connection)
-        {
-            if (connection == null) return "";
-            string label;
-            switch (connection.State)
-            {
-                case ConnectionTestState.Connected:
-                    label = ModelStateLabel(ModelVerificationState.Working); break;
-                case ConnectionTestState.CatalogUnavailable:
-                    label = Localization.Strings.T("S.Settings.ConnectionCatalogUnavailable"); break;
-                case ConnectionTestState.AuthenticationFailed:
-                    label = ModelStateLabel(ModelVerificationState.AccessDenied); break;
-                case ConnectionTestState.PaymentRequired:
-                    label = ModelStateLabel(ModelVerificationState.PaymentRequired); break;
-                case ConnectionTestState.RateLimited:
-                    label = ModelStateLabel(ModelVerificationState.RateLimited); break;
-                case ConnectionTestState.TimedOut:
-                    label = ModelStateLabel(ModelVerificationState.TimedOut); break;
-                case ConnectionTestState.NetworkFailed:
-                    label = ModelStateLabel(ModelVerificationState.NetworkFailed); break;
-                case ConnectionTestState.PrivacyBlocked:
-                    label = ModelStateLabel(ModelVerificationState.PrivacyBlocked); break;
-                default:
-                    label = ModelStateLabel(ModelVerificationState.Failed); break;
-            }
-            if (connection.HttpStatus.HasValue)
-                label += " (" + connection.HttpStatus.Value + ")";
-            return Localization.Strings.T("S.Settings.ConnectionLabel") + ": " + label;
+            return label;
         }
 
         private void LoadFromSettings()
@@ -238,10 +311,7 @@ namespace OMNIX.Core.Ui
                 _displayedProviderId = selected != null ? selected.Info.Id : null;
                 _discoveredModels.Clear();
                 _modelVerification.Clear();
-                WorkingModelsOnlyCheck.IsChecked = false;
-                WorkingModelsOnlyCheck.Visibility = Visibility.Collapsed;
                 ModelVerificationScroll.Visibility = Visibility.Collapsed;
-                ModelVerificationText.Text = "";
                 VerifiedModelsPanel.Children.Clear();
                 CloudflareAccountBox.Text = settings.CloudflareAccountId ?? "";
                 VisibleStepsCheck.IsChecked = settings.ExecutionStepDelayMs > 0;
@@ -269,8 +339,7 @@ namespace OMNIX.Core.Ui
                 string model;
                 ModelCombo.Text = settings.Models != null && settings.Models.TryGetValue(settings.SelectedProviderId ?? "", out model) ? model : "";
 
-                ApiKeyBox.Clear();
-                if (selected == null) KeyStateText.Visibility = Visibility.Collapsed;
+                LoadStoredApiKey(_displayedProviderId);
 
                 var cp = settings.EndpointConfig(_displayedProviderId);
                 CustomNameBox.Text = cp != null ? cp.Name : "";
@@ -329,7 +398,7 @@ namespace OMNIX.Core.Ui
             bool hasKey = showKeyBox && SettingsManager.Instance.HasApiKey(info.Id);
 
             ApiKeyLabel.Visibility = showKeyBox ? Visibility.Visible : Visibility.Collapsed;
-            ApiKeyBox.Visibility = showKeyBox ? Visibility.Visible : Visibility.Collapsed;
+            ApiKeyRow.Visibility = showKeyBox ? Visibility.Visible : Visibility.Collapsed;
             if (optionalKey)
             {
                 ApiKeyLabel.SetResourceReference(TextBlock.TextProperty, "S.Settings.ApiKeyOptional");
@@ -339,22 +408,9 @@ namespace OMNIX.Core.Ui
                 ApiKeyLabel.SetResourceReference(TextBlock.TextProperty, "S.Settings.ApiKey");
             }
 
-            if (needsKey)
-            {
-                KeyStateText.SetResourceReference(TextBlock.TextProperty, "S.Settings.ApiKeyStored");
-                KeyStateText.Visibility = hasKey ? Visibility.Visible : Visibility.Collapsed;
-            }
-            else
-            {
-                KeyStateText.SetResourceReference(TextBlock.TextProperty,
-                    hasKey ? "S.Settings.ApiKeyStored" : "S.Settings.NoApiKeyRequired");
-                KeyStateText.Visibility = Visibility.Visible;
-            }
-
             GetApiKeyButton.Visibility = showKeyBox && !string.IsNullOrWhiteSpace(info.ApiKeyUrl)
                 ? Visibility.Visible : Visibility.Collapsed;
-            ProviderLinksPanel.Visibility = GetApiKeyButton.Visibility;
-            ProviderLinkNote.Visibility = Visibility.Collapsed;
+            ProviderLinksPanel.Visibility = Visibility.Visible; // Test model(s) always available, incl. custom/local
         }
 
         // The custom-model entry is a localized label, not a model ID;
@@ -384,9 +440,23 @@ namespace OMNIX.Core.Ui
                 "provider=" + (_displayedProviderId ?? "") +
                 "; model=" + EffectiveModelId);
             if (ManualModelBox == null) return;
-            bool manual = IsCustomModelItem(ModelCombo.SelectedItem as string);
+            string picked = ModelCombo.SelectedItem as string;
+            bool manual = IsCustomModelItem(picked);
             ManualModelBox.Visibility = manual ? Visibility.Visible : Visibility.Collapsed;
-            if (manual) ManualModelBox.Focus();
+            if (manual) { ManualModelBox.Focus(); return; }
+            // A user pick from the dropdown persists immediately,
+            // exactly like clicking a model name in the list.
+            if (!_loading && !_syncingModel &&
+                !string.IsNullOrWhiteSpace(picked) &&
+                !string.IsNullOrEmpty(_displayedProviderId))
+            {
+                var settings = SettingsManager.Instance.Settings;
+                string stored = null;
+                if (settings.Models != null)
+                    settings.Models.TryGetValue(_displayedProviderId, out stored);
+                if (!string.Equals(stored, picked, StringComparison.Ordinal))
+                    RememberModel(picked, true, true);
+            }
         }
 
         private void OnProvidersOpened(object sender, EventArgs e)
@@ -417,10 +487,7 @@ namespace OMNIX.Core.Ui
             CancelProviderOperation();
             _discoveredModels.Clear();
             _modelVerification.Clear();
-            WorkingModelsOnlyCheck.IsChecked = false;
-            WorkingModelsOnlyCheck.Visibility = Visibility.Collapsed;
             ModelVerificationScroll.Visibility = Visibility.Collapsed;
-            ModelVerificationText.Text = "";
             VerifiedModelsPanel.Children.Clear();
             SaveDisplayedProviderFields();
             var settings = SettingsManager.Instance.Settings;
@@ -438,7 +505,7 @@ namespace OMNIX.Core.Ui
             ModelCombo.Text = settings.Models != null && settings.Models.TryGetValue(info.Id, out model) ? model : info.DefaultModel;
 
             RefreshModelOptions(ModelCombo.Text);
-            ApiKeyBox.Clear();
+            LoadStoredApiKey(info.Id);
             UpdateProviderUi(info);
             TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
             TestResultText.Text = "";
@@ -448,12 +515,13 @@ namespace OMNIX.Core.Ui
         {
             LoadModelsButton.IsEnabled = !busy;
             TestModelsButton.IsEnabled = !busy;
-            WorkingModelsOnlyCheck.IsEnabled = !busy;
             CancelTestButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
             CloudflareAccountBox.IsEnabled = !busy;
             ModelCombo.IsEnabled = !busy;
             ManualModelBox.IsEnabled = !busy;
             ApiKeyBox.IsEnabled = !busy;
+            ApiKeyPlainBox.IsEnabled = !busy;
+            ApiKeyEyeButton.IsEnabled = !busy;
             CustomNameBox.IsEnabled = !busy;
             CustomBaseUrlBox.IsEnabled = !busy;
             CustomApiTypeCombo.IsEnabled = !busy;
@@ -537,8 +605,7 @@ namespace OMNIX.Core.Ui
         }
 
         // Detect models (presets and Custom OpenAI/Anthropic/Gemini alike):
-        // populate the Models selector and the status list below it with
-        // every listed model, status Unknown until Test model(s). When the
+        // populate Models and list every model name below it. When the
         // endpoint lists nothing, say so honestly and keep the typed model
         // testable/selectable instead of pretending a catalog exists.
         private async Task OnLoadModelsCore()
@@ -549,7 +616,8 @@ namespace OMNIX.Core.Ui
             if (info == null) return;
 
             TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
-            TestResultText.Text = Localization.Strings.T("S.Settings.LoadingModels");
+            PersistApiKey();
+            TestResultText.Text = "";
             SaveProviderFields();
             string current = EffectiveModelId;
             var operation = BeginProviderOperation(25);
@@ -573,18 +641,15 @@ namespace OMNIX.Core.Ui
                             ModelId = current,
                             State = ModelVerificationState.Unknown
                         };
-                    WorkingModelsOnlyCheck.IsChecked = false;
-                    WorkingModelsOnlyCheck.Visibility = Visibility.Collapsed;
                     RefreshModelOptions(current);
-                    RenderVerificationSummary(0, _modelVerification.Count);
+                    RenderModelList();
                     TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.Success");
                     TestResultText.Text = UiDigits(string.Format(
-                        Localization.Strings.T("S.Settings.ModelsFound"), _discoveredModels.Count));
+                        Localization.Strings.T("S.Settings.ModelsFound"), _modelVerification.Count));
                     return;
                 }
 
-                // Listing unsupported / empty / rejected: keep any typed
-                // model, show it as Unknown, and explain the fallback.
+                // Listing unsupported / empty / rejected: keep typed model.
                 if (!string.IsNullOrWhiteSpace(current) &&
                     !_modelVerification.ContainsKey(current))
                 {
@@ -593,15 +658,18 @@ namespace OMNIX.Core.Ui
                         ModelId = current,
                         State = ModelVerificationState.Unknown
                     };
-                    RenderVerificationSummary(0, _modelVerification.Count);
+                    RenderModelList();
                 }
                 RefreshModelOptions(current);
                 TestResultText.SetResourceReference(TextBlock.ForegroundProperty,
                     connection.ListingUnsupported ? "B.ForegroundDim" : "B.Danger");
                 TestResultText.Text = connection.ListingUnsupported
-                    ? Localization.Strings.T("S.Settings.NoCatalog")
-                    : ConnectionStateText(connection) + " " +
-                      Localization.Strings.T("S.Settings.EnterModelManually");
+                    ? ""
+                    : string.Format(
+                        Localization.Strings.T("S.Settings.LoadingModelsFailed"),
+                        connection.HttpStatus.HasValue
+                            ? connection.HttpStatus.Value.ToString()
+                            : connection.State.ToString());
             }
             catch (OperationCanceledException)
             {
@@ -652,12 +720,12 @@ namespace OMNIX.Core.Ui
             SaveProviderFields();
             // Bounded pipeline: at most 100 models, 3 at a time, 15 s each.
             var operation = BeginProviderOperation(600);
-            WorkingModelsOnlyCheck.Visibility = Visibility.Collapsed;
             TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
-            TestResultText.Text = Localization.Strings.T("S.Settings.TestingModels");
+            TestResultText.Text = "";
 
             try
             {
+                PersistApiKey();
                 var credentials = gateway.Router.BuildCredentials(info.Id);
                 var run = await ProviderDiagnostics.TestModelsAsync(
                     info.Id,
@@ -685,9 +753,8 @@ namespace OMNIX.Core.Ui
                                         State = ModelVerificationState.Testing
                                     };
                                 RefreshModelOptions(selected);
-                                RenderVerificationSummary(0, candidates.Count);
-                                TestResultText.Text = ConnectionStateText(connection) +
-                                    " · " + Localization.Strings.T("S.Settings.TestingModels");
+                                RenderModelList();
+                                TestResultText.Text = "";
                             }));
                         }
                         catch (InvalidOperationException) { }
@@ -702,7 +769,7 @@ namespace OMNIX.Core.Ui
                             {
                                 if (!ReferenceEquals(_providerOperation, operation)) return;
                                 _modelVerification[result.ModelId] = result;
-                                RenderVerificationSummary(completed, total);
+                                RenderModelList();
                             }));
                         }
                         catch (InvalidOperationException) { }
@@ -711,17 +778,17 @@ namespace OMNIX.Core.Ui
 
                 if (!ReferenceEquals(_providerOperation, operation)) return;
                 foreach (var result in run.Results) _modelVerification[result.ModelId] = result;
-                RenderVerificationSummary(run.Results.Count, run.Results.Count);
-                WorkingModelsOnlyCheck.Visibility =
-                    run.Results.Any(x => x.Working) ? Visibility.Visible : Visibility.Collapsed;
+                RenderModelList();
 
                 int working = run.Results.Count(x => x.Working);
                 int textOnly = run.Results.Count(x => x.State == ModelVerificationState.TextOnly);
-                string summary = run.Cancelled
-                    ? Localization.Strings.T("S.Settings.StoppedKept")
-                    : UiDigits(string.Format(Localization.Strings.T("S.Settings.TestModelsComplete"),
-                                          working, textOnly, run.Results.Count));
-                TestResultText.Text = ConnectionStateText(run.Connection) + " · " + summary;
+                TestResultText.Text = UiDigits(working + "/" +
+                    run.Results.Count + " " +
+                    Localization.Strings.T("S.Settings.ModelState.Working") +
+                    (textOnly > 0
+                        ? " · " + textOnly + " " + Localization.Strings.T(
+                            "S.Settings.ModelState.TextOnly")
+                        : ""));
                 TestResultText.SetResourceReference(TextBlock.ForegroundProperty,
                     working > 0 ? "B.Success" :
                     textOnly > 0 || run.Cancelled ? "B.ForegroundDim" : "B.Danger");
@@ -741,9 +808,9 @@ namespace OMNIX.Core.Ui
             {
                 if (ReferenceEquals(_providerOperation, operation))
                 {
-                    TestResultText.Text = Localization.Strings.T("S.Settings.StoppedKept");
+                    TestResultText.Text = "";
                     TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
-                    RenderVerificationSummary(_modelVerification.Count, _modelVerification.Count);
+                    RenderModelList();
                 }
             }
             finally
@@ -752,65 +819,46 @@ namespace OMNIX.Core.Ui
             }
         }
 
-        private void OnWorkingModelsFilterChanged(object sender, RoutedEventArgs e)
-        {
-            RuntimeDiagnosticJournal.Ui("on_working_models_filter_changed");
-            if (_loading) return;
-            RefreshModelOptions(EffectiveModelId);
-            RenderVerificationSummary(_modelVerification.Count, _modelVerification.Count);
-        }
-
         private void RefreshModelOptions(string current)
         {
             var settings = SettingsManager.Instance.Settings;
             List<string> saved;
-            IEnumerable<string> source = _discoveredModels;
+            IEnumerable<string> source = Enumerable.Empty<string>();
             if (settings.SavedModels != null && settings.SavedModels.TryGetValue(_displayedProviderId ?? "", out saved))
-                source = source.Concat(saved);
-            if (WorkingModelsOnlyCheck.IsChecked == true)
-                source = source.Where(id =>
-                {
-                    ModelVerificationResult result;
-                    return _modelVerification.TryGetValue(id, out result) && result.Working;
-                });
+                source = saved;
 
-            string catalogCurrent = WorkingModelsOnlyCheck.IsChecked == true ? null : current;
             var options = new[] { CustomModelLabel }
-                .Concat(ModelTestPipeline.ModelOptions(source, catalogCurrent))
+                .Concat(ModelTestPipeline.ModelOptions(source, current))
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
-            ModelCombo.ItemsSource = options;
-            // The editable text is preserved even if the working-only dropdown hides this ID.
-            // This avoids silently changing the user's configured model.
-            ModelCombo.Text = current ?? "";
+            _syncingModel = true;
+            try
+            {
+                ModelCombo.ItemsSource = options;
+                // Editable text preserved exactly.
+                ModelCombo.Text = current ?? "";
+            }
+            finally { _syncingModel = false; }
         }
 
-        private void OnVerifiedModelSearch(object sender, TextChangedEventArgs e)
-        {
-            if (VerifiedModelsPanel == null || _modelVerification == null) return;
-            RenderVerificationSummary(_modelVerification.Count, _modelVerification.Count);
-        }
-
-        private void RenderVerificationSummary(int completed, int total)
+        private void RenderModelList()
         {
             var ordered = _modelVerification.Values
-                .OrderBy(x => x.Working ? 0
-                    : x.State == ModelVerificationState.TextOnly ? 1
-                    : x.State == ModelVerificationState.Testing ? 2
-                    : x.State == ModelVerificationState.Unknown ? 3 : 4)
+                .OrderByDescending(x => x.Working)
                 .ThenBy(x => x.ModelId, StringComparer.OrdinalIgnoreCase)
                 .ToList();
-
-            int working = ordered.Count(x => x.Working);
-            int textOnly = ordered.Count(x => x.State == ModelVerificationState.TextOnly);
-            ModelVerificationText.Text = UiDigits(string.Format(Localization.Strings.T("S.Settings.TestModelsSummary"), completed, total, working, textOnly));
             VerifiedModelsPanel.Children.Clear();
-            foreach (var result in ordered.Where(x => WorkingModelsOnlyCheck.IsChecked != true || x.Working).Where(x => !string.IsNullOrEmpty(x.ModelId) && (string.IsNullOrWhiteSpace(VerifiedModelSearch.Text) || x.ModelId.IndexOf(VerifiedModelSearch.Text.Trim(), StringComparison.OrdinalIgnoreCase) >= 0)).Take(500))
+            foreach (var result in ordered.Where(x => !string.IsNullOrEmpty(x.ModelId)).Take(500))
             {
                 var captured = result;
-                bool selectable = result.Working || result.State == ModelVerificationState.TextOnly;
+                bool selectable = result.Working ||
+                    result.State == ModelVerificationState.TextOnly ||
+                    result.State == ModelVerificationState.Unknown;
+                bool finalNotWorking = result.IsFinal && !result.Working &&
+                    result.State != ModelVerificationState.TextOnly;
                 var row = new StackPanel { Orientation = Orientation.Horizontal };
-                var keep = new CheckBox { VerticalAlignment = VerticalAlignment.Center, IsEnabled = selectable,
+                var nameColumn = new StackPanel { Orientation = Orientation.Vertical };
+                var keep = new CheckBox { VerticalAlignment = VerticalAlignment.Center, IsEnabled = true,
                     MinHeight = 24, MinWidth = 24,
                     ToolTip = Localization.Strings.T("S.Settings.KeepModel"), Margin = new Thickness(0, 0, 6, 0) };
                 System.Windows.Automation.AutomationProperties.SetName(keep,
@@ -819,6 +867,7 @@ namespace OMNIX.Core.Ui
                 List<string> saved;
                 keep.IsChecked = settings.SavedModels != null &&
                     settings.SavedModels.TryGetValue(_displayedProviderId ?? "", out saved) && saved.Contains(result.ModelId);
+                keep.IsEnabled = !finalNotWorking || keep.IsChecked == true;
                 keep.Checked += (sender, args) =>
                 {
                     RuntimeDiagnosticJournal.Settings("settings_model_keep",
@@ -834,10 +883,11 @@ namespace OMNIX.Core.Ui
                 var select = new Button { Content = result.ModelId, IsEnabled = selectable,
                     FlowDirection = FlowDirection.LeftToRight,
                     Padding = new Thickness(7, 2, 7, 3),
-                    ToolTip = ModelRowStateText(result) + " · " + (result.ToolCallingVerified ? Localization.Strings.T("S.Settings.OfficeTools") : Localization.Strings.T("S.Settings.NoVerifiedTools")),
                     Margin = new Thickness(0, 2, 0, 2) };
                 System.Windows.Automation.AutomationProperties.SetName(select,
-                    result.ModelId + " — " + ModelRowStateText(result));
+                    string.IsNullOrEmpty(ModelRowStateText(result))
+                        ? result.ModelId
+                        : result.ModelId + " — " + ModelRowStateText(result));
                 FlatButton.Apply(select);
                 select.SetResourceReference(Control.ForegroundProperty, "B.Foreground");
                 select.SetResourceReference(Control.BackgroundProperty, "B.Surface");
@@ -848,15 +898,20 @@ namespace OMNIX.Core.Ui
                         captured.Working ? "working" : "selected", null,
                         "provider=" + (_displayedProviderId ?? "") +
                         "; model=" + captured.ModelId);
-                    RememberModel(captured.ModelId, true);
+                    // Selection first, then persistence: RememberModel
+                    // snapshots settings immediately, so assigning the
+                    // combo last persisted the OLD model.
                     ModelCombo.Text = captured.ModelId;
                     ManualModelBox.Visibility = Visibility.Collapsed;
-                    TestResultText.Text = string.Format(Localization.Strings.T("S.Settings.SelectedModel"), Localization.BidiText.ForUi(captured.ModelId, PersianUi))
-                        + " · " + (captured.Working ? Localization.Strings.T("S.Settings.OfficeTools") : Localization.Strings.T("S.Settings.TextChatOnly"));
+                    keep.IsChecked = true;
+                    RememberModel(captured.ModelId, true, true);
                 };
                 row.Children.Add(keep);
-                row.Children.Add(select);
-                var state = new TextBlock { Text = "  " + ModelRowStateText(result), VerticalAlignment = VerticalAlignment.Center };
+                nameColumn.Children.Add(select);
+                string stateText = ModelRowStateText(result);
+                var state = new TextBlock { Text = stateText,
+                    Visibility = stateText.Length == 0 ? Visibility.Collapsed : Visibility.Visible,
+                    Margin = new Thickness(7, 0, 0, 2), FontSize = 12 };
                 state.SetResourceReference(TextBlock.ForegroundProperty,
                     result.Working ? "B.Success"
                     : result.State == ModelVerificationState.TextOnly ||
@@ -864,13 +919,14 @@ namespace OMNIX.Core.Ui
                       result.State == ModelVerificationState.Testing ||
                       result.State == ModelVerificationState.Cancelled
                         ? "B.ForegroundDim" : "B.Danger");
-                row.Children.Add(state);
+                nameColumn.Children.Add(state);
+                row.Children.Add(nameColumn);
                 VerifiedModelsPanel.Children.Add(row);
             }
             ModelVerificationScroll.Visibility = ordered.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        private void RememberModel(string model, bool keep)
+        private void RememberModel(string model, bool keep, bool select = false)
         {
             if (string.IsNullOrEmpty(_displayedProviderId) ||
                 string.IsNullOrEmpty(model)) return;
@@ -881,7 +937,25 @@ namespace OMNIX.Core.Ui
                 settings.SavedModels[_displayedProviderId] = models = new List<string>();
             if (keep && !models.Contains(model)) models.Add(model);
             if (!keep) models.Remove(model);
-            RefreshModelOptions(EffectiveModelId);
+            string current = EffectiveModelId;
+            if (select) current = model;
+            else if (keep && (string.IsNullOrWhiteSpace(current) || IsCustomModelItem(current)))
+                current = model;
+            if (!keep && string.Equals(current, model, StringComparison.Ordinal))
+                current = models.Count > 0 ? models[0] : "";
+            if (settings.Models == null)
+                settings.Models = new Dictionary<string, string>();
+            settings.Models[_displayedProviderId] = current;
+            if (select)
+            {
+                settings.SelectedProviderId = _displayedProviderId;
+                var customConfig = settings.EndpointConfig(_displayedProviderId);
+                if (customConfig != null && (_displayedProviderId == "custom" ||
+                        _displayedProviderId == "agentrouter"))
+                    customConfig.Model = model;
+            }
+            SettingsManager.Instance.QueueSave();
+            RefreshModelOptions(current);
         }
 
         private async void OnProbeLocal(object sender, RoutedEventArgs e)
@@ -959,7 +1033,7 @@ namespace OMNIX.Core.Ui
             return d as WorkspaceView;
         }
 
-        private void OnCancelTest(object sender, RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("on_cancel_test"); CancelProviderOperation(); TestResultText.Text = Localization.Strings.T("S.Settings.Cancelled"); }
+        private void OnCancelTest(object sender, RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("on_cancel_test"); CancelProviderOperation(); TestResultText.Text = ""; }
 
         private void OnSave(object sender, RoutedEventArgs e)
         {
@@ -1022,7 +1096,10 @@ namespace OMNIX.Core.Ui
             {
                 string apiType = CustomApiTypeCombo.SelectedIndex == 1 ? "Anthropic" : CustomApiTypeCombo.SelectedIndex == 2 ? "Gemini" : "OpenAI";
                 if (!string.Equals(customConfig.ApiType, apiType, StringComparison.Ordinal) ||
-                    !string.IsNullOrWhiteSpace(ApiKeyBox.Password) || !string.Equals(customConfig.BaseUrl, CustomBaseUrlBox.Text.Trim(), StringComparison.Ordinal) ||
+                    !string.Equals((CurrentApiKey ?? "").Trim(),
+                        SettingsManager.Instance.GetApiKey(_displayedProviderId) ?? "",
+                        StringComparison.Ordinal) ||
+                    !string.Equals(customConfig.BaseUrl, CustomBaseUrlBox.Text.Trim(), StringComparison.Ordinal) ||
                     (!string.Equals(customConfig.Model, EffectiveModelId, StringComparison.Ordinal)))
                     customConfig.SupportsVision = null;
                 customConfig.ApiType = apiType;
@@ -1034,9 +1111,7 @@ namespace OMNIX.Core.Ui
             if (_displayedProviderId == "cloudflare") settings.CloudflareAccountId = CloudflareAccountBox.Text.Trim();
             if (settings.Models == null) settings.Models = new Dictionary<string, string>();
             settings.Models[_displayedProviderId] = EffectiveModelId;
-            string key = ApiKeyBox.Password;
-            if (!string.IsNullOrWhiteSpace(key))
-                SettingsManager.Instance.SetApiKey(_displayedProviderId, key.Trim());
+            PersistApiKey();
         }
 
         private void SaveGeneralFields()

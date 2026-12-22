@@ -475,62 +475,6 @@ namespace OMNIX.Core.Ui.Dialogs
             return confirmed;
         }
 
-        /// <summary>
-        /// Provider failover suggestion (AiGateway.SuggestFailover). OMNIX
-        /// never silently moves Office data to another provider: switching
-        /// is this explicit click, and Esc/Enter keep the current provider.
-        /// retry=true offers switch+resend (nothing written yet);
-        /// retry=false offers switch-only for the next message.
-        /// </summary>
-        public static bool ConfirmFailover(string candidateDisplayName, bool retry)
-        {
-            bool accepted = false;
-            string lang = Lang;
-            bool fa = Localization.Strings.IsPersian(lang);
-            var window = BuildShell(Localization.Strings.T("S.Failover.Title", lang));
-            window.FlowDirection = fa ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
-            var panel = new StackPanel { Margin = new Thickness(16) };
-            panel.Children.Add(new ThemeText(
-                string.Format(
-                    Localization.Strings.T(
-                        retry ? "S.Failover.TextRetry" : "S.Failover.TextSwitchOnly", lang),
-                    Localization.BidiText.ForUi(candidateDisplayName, fa)),
-                13, bold: true));
-
-            var buttons = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                // Physical alignment: end side is Right in LTR, Left in RTL.
-                HorizontalAlignment = fa ? HorizontalAlignment.Left
-                                         : HorizontalAlignment.Right,
-                Margin = new Thickness(0, 12, 0, 0)
-            };
-            var keep = MakeButton(Localization.Strings.T("S.Failover.KeepCurrent", lang), false);
-            var switchButton = MakeButton(
-                Localization.Strings.T(
-                    retry ? "S.Failover.SwitchRetry" : "S.Failover.SwitchOnly", lang), true);
-            keep.IsCancel = true; keep.IsDefault = true;
-            System.Windows.Automation.AutomationProperties.SetAutomationId(keep, "OMNIX.FailoverKeep");
-            System.Windows.Automation.AutomationProperties.SetAutomationId(switchButton, "OMNIX.FailoverSwitch");
-            keep.Click += delegate { window.DialogResult = false; window.Close(); };
-            switchButton.Click += delegate { accepted = true; window.DialogResult = true; window.Close(); };
-            buttons.Children.Add(keep);
-            buttons.Children.Add(switchButton);
-            panel.Children.Add(buttons);
-            window.Content = panel;
-            try
-            {
-                ShowOwned(window, keep);
-            }
-            catch (Exception ex)
-            {
-                // A dialog that could not be shown is a "keep current".
-                Logger.Error("ui", "Failover confirmation dialog failed", ex);
-                return false;
-            }
-            return accepted;
-        }
-
         // Wrap the dialog body in a scroller capped to the work area:
         // BuildShell's MaxHeight alone clipped tall content (write
         // preview before+after+buttons on a small or high-DPI screen)

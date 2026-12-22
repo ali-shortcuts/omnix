@@ -39,6 +39,12 @@ contract-gate needle in build/*contract*.ps1 is also simulated
 literally against its target file (stale 'CurrentUser' needle,
 3c7d1d4), so a needle orphaned by a rewrite fails here, not in CI.
 
+Shipped-UI cross-check (lane B): harness FindName/cast/reflection/UI
+literals vs XAML+localization, no switch/failover identifiers in src,
+no dead public Core methods, no orphan localization keys, and no
+stale shipped-UI phrases in current docs -- the copies that kept
+resurrecting removed UI on Windows CI / real Excel.
+
 Worst-case phase budgets intentionally sum past the global cap (each
 budget is sized for a slow-but-healthy runner); the watchdog cap is
 the binding constraint, so the gate asserts cap < outer kill rather
@@ -815,6 +821,206 @@ check(not _sim_fail,
 check(not _sim_unres,
       "contract needles: none unresolved by the simulator %s"
       % _sim_unres[:8])
+
+
+# --- shipped-UI cross-check: harness vs XAML/localization, dead code ---
+# Repeated-error class (switch dialog, still-waiting, Settings buttons,
+# PR220 harness): the shipped UI/behaviour changed, but a copy of the
+# old assertion survived in the Windows-only harness, in docs, or as a
+# dead code path -- invisible on Linux until Windows CI or Ali's Excel.
+# Contract needles above only cover build/*contract*.ps1. This section
+# cross-checks the embedded harness against the shipped XAML and
+# localization, forbids the removed switch/failover identifiers
+# repo-wide in src, fails on dead public Core methods (the old paths
+# that kept being re-wired), orphan localization keys, and stale
+# shipped-UI phrases in current docs. Historical dated audits
+# (OLD-VS-NEW*, ISSUES-TRIAGE*) and OMNIX-MASTER-SPEC are records, not
+# current docs, and are exempt from the phrase check.
+import collections as _collections
+import os as _os
+
+
+def _walk(base, suffixes):
+    for _dp, _dn, _fn in _os.walk(ROOT / base):
+        _dn[:] = [d for d in _dn if d not in ("obj", "bin", ".git")]
+        for _f in sorted(_fn):
+            _p = pathlib.Path(_dp) / _f
+            if _p.suffix in suffixes:
+                yield _p
+
+
+def _read(_p):
+    return _p.read_text(encoding="utf-8-sig", errors="replace")
+
+
+_src_cs = {str(_p.relative_to(ROOT)): _read(_p)
+           for _p in _walk("src", {".cs"})}
+_src_all = "\n".join(_src_cs.values())
+_xaml_names = {}
+for _p in _walk("src", {".xaml"}):
+    for _m in re.finditer(r'<([\w:]+)[^>]*?\s(?:x:Name|Name)="(\w+)"',
+                          _read(_p)):
+        _xaml_names.setdefault(_m.group(2), set()).add(
+            _m.group(1).split(":")[-1])
+_code_names = set(re.findall(r'\bName\s*=\s*"([^"]+)"', _src_all))
+_en_values = set(re.findall(
+    r'x:Key="[^"]+">([^<]*)<',
+    _read(ROOT / "src/OMNIX.Core/Localization/Strings-en.xml")))
+_en_keys = set(re.findall(
+    r'x:Key="([^"]+)"',
+    _read(ROOT / "src/OMNIX.Core/Localization/Strings-en.xml")))
+
+# FindName: dereferenced names must exist in shipped XAML (or be
+# code-created); ==null absence guards must stay absent. A cast in
+# front of FindName must match the XAML element type (PR220:
+# ApiKeyEyeButton is a ToggleButton, cast to Button threw on Windows).
+_BASES = {
+    "ToggleButton": {"ButtonBase", "ContentControl", "Control"},
+    "CheckBox": {"ToggleButton", "ButtonBase", "ContentControl", "Control"},
+    "RadioButton": {"ToggleButton", "ButtonBase", "ContentControl",
+                    "Control"},
+    "Button": {"ButtonBase", "ContentControl", "Control"},
+    "TextBox": {"TextBoxBase", "Control"},
+    "PasswordBox": {"Control"},
+    "ComboBox": {"Selector", "ItemsControl", "Control"},
+    "ListBox": {"Selector", "ItemsControl", "Control"},
+    "Slider": {"RangeBase", "Control"},
+    "Grid": {"Panel"}, "StackPanel": {"Panel"}, "DockPanel": {"Panel"},
+    "WrapPanel": {"Panel"}, "Border": {"Decorator"},
+    "ScrollViewer": {"ContentControl", "Control"},
+    "ContentControl": {"Control"}, "UserControl": {"ContentControl",
+                                                  "Control"},
+}
+_GENERIC_BASES = {"FrameworkElement", "UIElement", "DependencyObject"}
+_findname_bad, _findname_total = [], 0
+for _m in re.finditer(r'FindName\("([^"]+)"\)(\s*==\s*null)?', harness):
+    _findname_total += 1
+    _name, _absence = _m.group(1), bool(_m.group(2))
+    _exists = _name in _xaml_names or _name in _code_names
+    if _absence and _exists:
+        _findname_bad.append("%s: absence guard but shipped" % _name)
+    if not _absence and not _exists:
+        _findname_bad.append("%s: dereferenced but not in XAML" % _name)
+for _m in re.finditer(r'\(([\w.]+)\)\s*\w+\.FindName\("([^"]+)"\)',
+                      harness):
+    _cast = _m.group(1).split(".")[-1]
+    _types = _xaml_names.get(_m.group(2), set())
+    if _types and _cast not in _types and _cast not in _GENERIC_BASES \
+            and not any(_cast in _BASES.get(_t, set()) for _t in _types):
+        _findname_bad.append("(%s)FindName(%s) but XAML is %s"
+                             % (_cast, _m.group(2), sorted(_types)))
+check(_findname_total >= 40 and not _findname_bad,
+      "harness FindName vs shipped XAML: %d sites, existence/absence/"
+      "cast-type exact %s" % (_findname_total, _findname_bad[:8]))
+
+# Reflection: names the harness resolves must exist in src; ==null
+# absence guards (ConfirmFailover/SuggestFailover) must stay absent.
+_refl_bad = []
+for _m in re.finditer(
+        r'Get(?:Method|Field|Property|Event)\("([^"]+)"[^)]*\)'
+        r'(\s*==\s*null)?', harness):
+    _defined = re.search(r'\b%s\b' % re.escape(_m.group(1)),
+                         _src_all) is not None
+    if bool(_m.group(2)) == _defined:
+        _refl_bad.append(_m.group(1))
+check(not _refl_bad,
+      "harness reflection vs src: resolved names exist, absence "
+      "guards stay absent %s" % _refl_bad[:8])
+
+# UI text literals: a TextBlock/Button/... obtained via FindName and
+# asserted == "literal" must match shipped English localization (or a
+# literal XAML content), so a renamed Settings/activity label fails
+# here, not on Windows. Fixture controls (model combo, row buttons)
+# are not label types obtained this way and stay exempt.
+_ui_vars = {}
+for _m in re.finditer(
+        r'\bvar\s+(\w+)\s*=\s*\((\w+)\)\w+\.FindName\("([^"]+)"\)',
+        harness):
+    if _m.group(2) in ("TextBlock", "Button", "ToggleButton",
+                       "RadioButton", "CheckBox", "Label"):
+        _ui_vars[_m.group(1)] = _m.group(3)
+_ui_bad = []
+for _var in _ui_vars:
+    for _m in re.finditer(
+            r'\b%s\.(?:Text|Content|Header)\s*==\s*"([^"]+)"' % _var,
+            harness):
+        if _m.group(1) not in _en_values:
+            _ui_bad.append("%s==%r" % (_var, _m.group(1)))
+check(not _ui_bad,
+      "harness UI label literals match shipped localization %s"
+      % _ui_bad[:8])
+
+# Removed switch/failover paths must not return anywhere in src
+# (contract gates only forbid them in three named files).
+_switch_bad = [n for n in ("SuggestAlternative", "SuggestFailover",
+                           "ConfirmFailover", "QueueFailoverOffer",
+                           "GetFirstAvailableLocal",
+                           "EnsureAllowedForLocal")
+               if re.search(r'\b%s\b' % n, _src_all)]
+check(not _switch_bad,
+      "no switch/failover dialog path in src %s" % _switch_bad)
+
+# Dead public Core methods: a public method referenced nowhere in
+# src/tests/harness is an old path waiting to be re-wired (the
+# failover/local-ranking and legacy-shorthand remnants). Interface
+# implementations and XAML/ribbon handlers count via their other
+# mention; overrides of framework members are allowlisted.
+_corpus = {}
+for _base, _suf in (("src", {".cs", ".xaml", ".xml"}),
+                    ("tests", {".cs"}), ("build", {".ps1"}),
+                    ("tools", {".ps1"})):
+    for _p in _walk(_base, _suf):
+        _corpus[str(_p.relative_to(ROOT))] = _read(_p)
+_counts = _collections.Counter(
+    re.findall(r'\b[A-Za-z_]\w*\b', "\n".join(_corpus.values())))
+_dead = []
+for _path, _text in _corpus.items():
+    if not _path.startswith("src/OMNIX.Core") \
+            or not _path.endswith(".cs"):
+        continue
+    for _m in re.finditer(
+            r'^\s*public\s+(?:static\s+|sealed\s+|abstract\s+|'
+            r'virtual\s+|override\s+|async\s+)*[\w<>\[\],.? ]+?'
+            r'\s(\w+)\s*\(', _text, re.M):
+        if _m.group(1) in ("ToString", "Equals", "GetHashCode",
+                           "Dispose", "CompareTo"):
+            continue
+        if _counts[_m.group(1)] <= 1:
+            _dead.append("%s:%s" % (_path, _m.group(1)))
+check(not _dead,
+      "no dead public Core methods (old paths removed, not left "
+      "re-wirable) %s" % _dead[:8])
+
+# Localization: no orphan keys (dead UI text for removed controls),
+# and every key src references exists in the English table.
+_ref_corpus = "\n".join(_corpus.values())
+_orphans = sorted(k for k in _en_keys if k not in _ref_corpus)
+_undefined = sorted(
+    k for k in set(re.findall(r'"((?:S|Err)\.[\w.]+)"',
+                              _src_all + "\n".join(
+                                  _read(_p) for _p in
+                                  _walk("src", {".xaml"}))))
+    if k not in _en_keys and not k.endswith("."))
+check(not _orphans and not _undefined,
+      "localization keys exact: no orphans %s, none undefined %s"
+      % (_orphans[:8], _undefined[:8]))
+
+# Current docs must describe the shipped UI, not the removed one.
+_STALE_DOC_PHRASES = ("Test Connection", "Load Models", "docs button",
+                      "About tab", "composer speed button",
+                      "Still waiting for the provider", "S.Speed.",
+                      "Chunker", "SuggestFailover", "working models only")
+_stale_docs = []
+for _p in [ROOT / "README.md"] + sorted((ROOT / "docs").glob("*.md")):
+    if _p.name.startswith(("OLD-VS-NEW", "ISSUES-TRIAGE")):
+        continue
+    _text = _read(_p)
+    for _phrase in _STALE_DOC_PHRASES:
+        if _phrase.lower() in _text.lower():
+            _stale_docs.append("%s: %s" % (_p.name, _phrase))
+check(not _stale_docs,
+      "current docs match shipped UI (no stale labels/controls) %s"
+      % _stale_docs[:8])
 
 print()
 if failures:

@@ -221,15 +221,6 @@ namespace OMNIX.Core.AiGateway
             }
         }
 
-        public IProviderAdapter GetFirstAvailableLocal()
-        {
-            foreach (var p in _providers.Where(x => x.Info.Kind == ProviderKind.Local))
-            {
-                if (IsLocalAvailable(p.Info.Id)) return p;
-            }
-            return null;
-        }
-
         public string GetLocalModelHint(string id)
         {
             lock (_localModelHints)

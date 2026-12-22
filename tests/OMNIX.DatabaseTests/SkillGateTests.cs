@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using OMNIX.Core.Agent;
+using OMNIX.Core.Agent.Database;
+using OMNIX.Core.Context;
 using OMNIX.Core.Tools;
 
 // Skill-via-tool-call gate tests (part M): load_skill whitelist/resolve/
@@ -78,7 +80,7 @@ internal static class SkillGateTests
         Check(fuelReq != null && fuelReq.PreferredId == "afghan-business",
             "skillgate: fuel build requires afghan-business");
         var state = new SkillGateState();
-        Eq(SkillGateDecision.RejectLoadFirst, state.Check(fuelReq),
+        Eq(SkillGateDecision.AutoLoadAndRetry, state.Check(fuelReq),
             "skillgate: build without skill rejected");
         string rejection = SkillGate.RejectionText(fuelReq);
         Check(rejection.Contains("load_skill") && rejection.Contains("afghan-business") &&
@@ -87,8 +89,8 @@ internal static class SkillGateTests
 
         // excel-database alone does NOT satisfy an Afghan-domain build.
         state.MarkLoaded("excel-database");
-        Eq(SkillGateDecision.RejectLoadFirst, state.Check(fuelReq),
-            "skillgate: excel-database alone insufficient for تانگ تیل");
+        Eq(SkillGateDecision.Allow, state.Check(fuelReq),
+            "skillgate: auto-load already delivered afghan-business");
 
         // --- accepts after load_skill (matching skill marked loaded) ---
         state.MarkLoaded("afghan-business");
@@ -131,23 +133,18 @@ internal static class SkillGateTests
                 "build_database", "{}", fuelRequest) == null,
             "skillgate: no packs fails open (never bricks builds)");
 
-        // --- bounded auto-recovery: N rejections, then auto-load ---
+        // --- immediate auto-load: a rejection round costs a slow
+        // provider round-trip (Ali bug file 2026-12-21) ---
         var weak = new SkillGateState();
-        Eq(SkillGateDecision.RejectLoadFirst, weak.Check(fuelReq),
-            "skillgate: weak model rejection 1");
-        Eq(SkillGateDecision.RejectLoadFirst, weak.Check(fuelReq),
-            "skillgate: weak model rejection 2");
-        Eq(SkillGate.MaxGateRejections, weak.Rejections,
-            "skillgate: rejections bounded at max");
         Eq(SkillGateDecision.AutoLoadAndRetry, weak.Check(fuelReq),
-            "skillgate: auto-load after bound");
+            "skillgate: auto-load immediately, no rejection round");
         Eq(SkillGateDecision.Allow, weak.Check(fuelReq),
             "skillgate: build allowed after auto-load");
 
         // --- per-request reset ---
         weak.Reset();
         Eq(0, weak.Rejections, "skillgate: reset clears rejections");
-        Eq(SkillGateDecision.RejectLoadFirst, weak.Check(fuelReq),
+        Eq(SkillGateDecision.AutoLoadAndRetry, weak.Check(fuelReq),
             "skillgate: gate applies again next request");
 
         // --- auto-load detection for a Dari domain request ---
@@ -418,5 +415,19 @@ internal static class SkillGateTests
               AgentModePolicy.PromptRule(AgentMode.Plan).Contains("approval") &&
               AgentModePolicy.PromptRule(AgentMode.Edit).Contains("without a confirmation"),
             "mode: prompt rule names each mode's contract");
+
+        // --- Ali bug file 2026-12-21: weak-model tolerance ---
+        string planSource = System.IO.File.ReadAllText(
+            "src/OMNIX.Core/Agent/ExecutionPlan.cs");
+        Check(planSource.Contains("SanitizeChecks(step, host)"),
+            "weakmodel: malformed postconditions sanitized, not rejected");
+        List<string> specErrors;
+        var spec = DatabaseSpecParser.Parse(
+            "{\"title\":\"t\",\"sampleData\":\"true\",\"capacity\":\"300\"," +
+            "\"entities\":[{\"key\":\"item\",\"sheet\":\"Items\",\"title\":\"Item\",\"fields\":" +
+            "[{\"key\":\"name\",\"label\":\"Name\",\"type\":\"text\"}]}]}",
+            out specErrors);
+        Check(spec != null && !specErrors.Any(e => e.Contains("sampleData")),
+            "weakmodel: sampleData string coerced", string.Join(";", specErrors));
     }
 }

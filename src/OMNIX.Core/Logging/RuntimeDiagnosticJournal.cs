@@ -121,8 +121,13 @@ namespace OMNIX.Core.Logging
 
         public static void ExceptionEvent(string eventName, string toolName, string status, long? elapsedMs, Exception exception)
         {
-            // Numeric HRESULT is actionable without retaining the private exception message.
-            WriteEvent(eventName, toolName, status, elapsedMs, null, null, exception != null ? (int?)exception.HResult : null);
+            // Type name + numeric HRESULT are actionable without
+            // retaining the private exception message. Ali's file:
+            // provider "exception" events carried neither, so a
+            // MODEL_ERROR could not be told from a transport crash.
+            WriteEvent(eventName, toolName, status, elapsedMs, null,
+                exception == null ? null : "type=" + exception.GetType().Name,
+                exception != null ? (int?)exception.HResult : null);
         }
 
         /// <summary>Record one user-interface action (click/selection).
@@ -131,25 +136,45 @@ namespace OMNIX.Core.Logging
         /// never typed text, document content or keys.</summary>
         private static string _lastUiAction;
         private static long _lastUiTicks;
+        private static int _suppressedUiRepeats;
+        private static long _uiClickSeq;
         private static readonly object UiGate = new object();
 
         public static void Ui(string action, string detail = null)
         {
-            // Dedupe programmatic repeats (e.g. TabChat Checked firing
-            // on every failed pane-creation attempt flooded the bug
-            // file with show_chat noise): same action+detail within
-            // one second is one event, not dozens.
+            // Every real click is recorded particle-by-particle (Ali:
+            // monitor must capture each click). Only programmatic
+            // repeats dedupe within one second: show_* (TabChat
+            // Checked firing on failed pane creation flooded
+            // show_chat) and reference_changed (134 events in Ali's
+            // 2026-12-21 file, evicting real evidence from the
+            // 500-event cap). Suppressed repeats are counted into
+            // the next recorded click, never silently lost.
+            string a = action ?? "";
+            int suppressed = 0;
             lock (UiGate)
             {
                 long now = Stopwatch.GetTimestamp();
-                string key = (action ?? "") + "|" + (detail ?? "");
-                if (key == _lastUiAction &&
+                string key = a + "|" + (detail ?? "");
+                bool programmatic = a.StartsWith("show_",
+                        StringComparison.Ordinal) ||
+                    a == "reference_changed";
+                if (programmatic && key == _lastUiAction &&
                     now - _lastUiTicks < Stopwatch.Frequency)
+                {
+                    _suppressedUiRepeats++;
                     return;
+                }
                 _lastUiAction = key;
                 _lastUiTicks = now;
+                suppressed = _suppressedUiRepeats;
+                _suppressedUiRepeats = 0;
             }
-            Event("ui_click", null, action, null, null, detail);
+            long click = Interlocked.Increment(ref _uiClickSeq);
+            string particle = "click=" + click +
+                (suppressed > 0 ? ";suppressedRepeats=" + suppressed : "") +
+                (string.IsNullOrEmpty(detail) ? "" : ";" + detail);
+            Event("ui_click", null, action, null, null, particle);
         }
 
         /// <summary>Record one settings/provider/model action with its
@@ -158,6 +183,16 @@ namespace OMNIX.Core.Logging
             long? durationMs, string detail = null)
         {
             Event(operation, null, status, durationMs, null, detail);
+        }
+
+        /// <summary>Proof the live activity box actually rendered (or
+        /// why it did not): Ali's file held 117 emitted "activity"
+        /// events and zero evidence any line reached the screen, so
+        /// "activity shows nothing" was undiagnosable from the file.
+        /// Status shown|not_shown; detail is flags/counts only.</summary>
+        public static void ActivityDisplay(string status, string detail)
+        {
+            Event("activity_display", null, status, null, null, detail);
         }
 
         private static void WriteEvent(string eventName, string toolName, string status, long? elapsedMs,
@@ -215,12 +250,7 @@ namespace OMNIX.Core.Logging
                 // a breadcrumb; failures are also persisted to
                 // omnix-bugs.json with category + trace correlation.
                 bool failure = hresult.HasValue || errorCode.HasValue ||
-                    safeStatus == "failed" || safeStatus == "error" ||
-                    safeStatus == "exception" || safeStatus == "blocked" ||
-                    safeStatus == "provider_error" || safeStatus == "provider_exception" ||
-                    safeStatus == "rejected" || safeStatus == "incomplete" ||
-                    safeStatus == "handler_unavailable" || safeStatus == "timeout" ||
-                    safeStatus == "plan_mismatch" || safeStatus == "cancelled";
+                    IsFailureStatus(safeStatus);
                 BugMonitor.RecordStructured(failure ? "warning" : "info",
                     category, safeEvent, safeStatus, summary,
                     "status=" + (safeStatus ?? "") +
@@ -259,6 +289,24 @@ namespace OMNIX.Core.Logging
             }
         }
 
+        /// <summary>Failure-shaped statuses are warning-severity so
+        /// summary.failureCount/lastFailure see them. Exact-match
+        /// lists missed Ali's database_apply incomplete_visible and
+        /// plan_submit_failed_visible (recorded as info), skill_gate
+        /// reject and stage verification_failed.</summary>
+        internal static bool IsFailureStatus(string status)
+        {
+            string s = status ?? "";
+            return s.IndexOf("failed", StringComparison.Ordinal) >= 0 ||
+                s.IndexOf("error", StringComparison.Ordinal) >= 0 ||
+                s.IndexOf("incomplete", StringComparison.Ordinal) >= 0 ||
+                s == "exception" || s == "blocked" || s == "reject" ||
+                s == "rejected" || s == "handler_unavailable" ||
+                s == "timeout" || s == "plan_mismatch" ||
+                s == "cancelled" || s == "not_shown" ||
+                s == "stopped" || s == "unavailable";
+        }
+
         /// <summary>Stable monitor category for every journal event, so
         /// install/startup/ribbon/pane/UI/settings/provider/model/skill/
         /// tool/plan/confirmation/stage/reveal/verify/undo/error/
@@ -276,6 +324,9 @@ namespace OMNIX.Core.Logging
                 e.StartsWith("taskpane", StringComparison.Ordinal)) return "pane";
             if (e.StartsWith("ui_", StringComparison.Ordinal) ||
                 e == "ui_click") return "ui";
+            // Emitted activity + rendered-display proof were buried
+            // in "general" (117 events in Ali's file).
+            if (e.StartsWith("activity", StringComparison.Ordinal)) return "activity";
             if (e.StartsWith("settings", StringComparison.Ordinal)) return "settings";
             if (e.StartsWith("provider", StringComparison.Ordinal) ||
                 e.StartsWith("privacy", StringComparison.Ordinal)) return "provider";
@@ -357,7 +408,10 @@ namespace OMNIX.Core.Logging
         public static string FailureReason(string text)
         {
             if (string.IsNullOrWhiteSpace(text)) return "reason=unknown";
-            string clean = SafeDetail(text, 240) ?? "unknown";
+            string body = text.Trim();
+            if (body.StartsWith("reason=", StringComparison.Ordinal))
+                body = body.Substring("reason=".Length);
+            string clean = SafeDetail(body, 240) ?? "unknown";
             return "reason=" + clean.Replace(";", ",");
         }
 

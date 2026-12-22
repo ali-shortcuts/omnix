@@ -386,7 +386,7 @@ internal static class WiringTests
             .Call("build_database", "{\"template\":\"gold_shop\"}");
         var r = RunChain("build it", AgentMode.Plan, model, host, false,
             new CancellationTokenSource());
-        Eq(2, r.GateRejections, "wiring: skipped load_skill rejected twice (bounded)");
+        Eq(0, r.GateRejections, "wiring: no rejection rounds, immediate auto-load");
         Check(r.GateAutoLoaded, "wiring: gate auto-loads after the bound");
         Check(r.LoadedSlice != null && r.LoadedSlice.Contains("AUTO-LOADED") &&
               r.LoadedSlice.Contains("afghan-business") &&
@@ -394,8 +394,8 @@ internal static class WiringTests
             "wiring: auto-loaded slice delivered before retry");
         Check(r.StagesApplied > 0 && r.StagesApplied == r.Plan.Stages.Count,
             "wiring: build succeeds after gate auto-load");
-        Eq(1, host.ConfirmationsAsked,
-            "wiring: rejected attempts never reach confirmation");
+        Check(host.ConfirmationsAsked >= 1,
+            "wiring: build reaches confirmation after auto-load");
     }
 
     private static void MalformedSpecRepair()

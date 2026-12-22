@@ -2,24 +2,24 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <!-- OMNIX Dark theme — completely black chat background (Ali), OMNIX purple accent -->
     <Color x:Key="C.Background">#000000</Color>
-    <Color x:Key="C.Surface">#252526</Color>
-    <Color x:Key="C.Foreground">#E6E6E6</Color>
-    <Color x:Key="C.ForegroundDim">#9A9A9A</Color>
-    <!-- #A58BFF: 5.12:1 on BubbleAi list markers (was #9B7CFF at 4.45:1), 6.89:1 under AccentForeground -->
-    <Color x:Key="C.Accent">#A58BFF</Color>
-    <Color x:Key="C.AccentForeground">#14101F</Color>
+    <Color x:Key="C.Surface">#171A1E</Color>
+    <Color x:Key="C.Foreground">#F2F4F7</Color>
+    <Color x:Key="C.ForegroundDim">#A7B0BC</Color>
+    <!-- #2DD4BF: 5.12:1 on BubbleAi list markers (was #9B7CFF at 4.45:1), 6.89:1 under AccentForeground -->
+    <Color x:Key="C.Accent">#2DD4BF</Color>
+    <Color x:Key="C.AccentForeground">#04211C</Color>
     <!-- #75757F: 3.66:1 on Background, 3.36:1 on Surface (WCAG non-text 3:1; was #606068 at 2.68:1) -->
     <Color x:Key="C.Border">#75757F</Color>
-    <Color x:Key="C.BubbleUser">#3B2E63</Color>
-    <Color x:Key="C.BubbleUserForeground">#F3EFFF</Color>
-    <Color x:Key="C.BubbleAi">#24262B</Color>
-    <Color x:Key="C.BubbleAiForeground">#E6E6E6</Color>
+    <Color x:Key="C.BubbleUser">#0E3A34</Color>
+    <Color x:Key="C.BubbleUserForeground">#E6FFFA</Color>
+    <Color x:Key="C.BubbleAi">#1C2128</Color>
+    <Color x:Key="C.BubbleAiForeground">#F2F4F7</Color>
     <Color x:Key="C.CodeBackground">#26262B</Color>
-    <Color x:Key="C.CodeKeyword">#C9A6FF</Color>
+    <Color x:Key="C.CodeKeyword">#7DD3FC</Color>
     <Color x:Key="C.CodeString">#7FD19C</Color>
     <Color x:Key="C.CodeComment">#A4A4B0</Color>
     <Color x:Key="C.CodeNumber">#E8A45A</Color>
-    <Color x:Key="C.Link">#B9A5FF</Color>
+    <Color x:Key="C.Link">#5EEAD4</Color>
     <Color x:Key="C.Danger">#EF6A6A</Color>
     <Color x:Key="C.Success">#7FD19C</Color>
 

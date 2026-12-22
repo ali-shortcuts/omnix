@@ -90,9 +90,9 @@ internal static class ComposerStatusTests
         check(composer.Contains("Visibility=\"Collapsed\"") &&
               code.Contains("ApplyExecutionDetails(false)"),
             "composer-status: steps collapsed by default");
-        check(code.Contains("steps + (expanded") &&
+        check(code.Contains("ExecutionToggle.Content = expanded ?") &&
               code.Contains("S.Chat.Steps"),
-            "composer-status: steps toggle labelled, not chevron-only");
+            "composer-status: activity toggle arrow only, no Steps text");
         string[] teachingPhases = {
             "inspect","preview","confirmation_wait","apply","stage_execution",
             "repair","verify","stage_verify","visual","incomplete","verified",
@@ -113,8 +113,8 @@ internal static class ComposerStatusTests
         // thinking/to-do/activity + Stop, composer never rises.
         check(code.Contains("InputBox.Visibility = busy") &&
               code.Contains("ComposerToolbarLeft.Visibility = busy") &&
-              xaml.Contains("MaxHeight=\"64\"") &&
-              code.Contains("Math.Min(190, ActualHeight * 0.30)") &&
+              xaml.Contains("MaxHeight=\"114\"") &&
+              code.Contains("Math.Min(248, ActualHeight * 0.36)") &&
               code.Contains("ApplyExecutionDetails(false);\n                InlineConfirmBorder.Visibility"),
             "composer-status: busy bottom only activity summary + Stop, compact");
         check(composer.Contains("B.Danger") &&
@@ -155,15 +155,15 @@ internal static class ComposerStatusTests
         // line-height that does not clip glyphs/descenders.
         check(xaml.Contains("MinHeight=\"22\"") &&
               xaml.Contains("MinHeight=\"20\"") &&
-              bubble.Contains("BodyLineHeight = 25.0") &&
-              xaml.Contains("LineHeight=\"25\""),
+              bubble.Contains("BodyLineHeight = 27.0") &&
+              xaml.Contains("LineHeight=\"27\""),
             "composer-status: compact controls + Persian line height");
         string workspace = Read(root,
             "src/OMNIX.Core/Ui/Views/WorkspaceView.xaml");
-        check(workspace.Contains("Padding=\"6,2\"") &&
+        check(workspace.Contains("Padding=\"6,1\"") && workspace.Contains("FontSize=\"13\"") &&
               workspace.Contains("MinHeight=\"22\"") &&
               workspace.Contains("Padding=\"7,1\""),
-            "composer-status: header smaller and as high as possible");
+            "composer-status: header high, bigger readable fa/en font");
         check(bubble.Contains("Background = Brushes.Transparent") &&
               bubble.Contains("ApplyLineTint") &&
               bubble.Contains("TextElement.BackgroundProperty") &&
@@ -178,11 +178,11 @@ internal static class ComposerStatusTests
               bubble.Contains("OnBodyClicked") &&
               bubble.Contains("Clipboard.SetText(_rawText)") &&
               bubble.Contains("S.Chat.Assistant") &&
-              bubble.Contains("Segoe UI, Tahoma, Arial"),
+              bubble.Contains("Arial, Tahoma"),
             "composer-status: user message no You/copy icon, click copies");
         string darkTheme = Read(root, "src/OMNIX.Core/Theming/Themes/Dark.xaml");
         string lightTheme = Read(root, "src/OMNIX.Core/Theming/Themes/Light.xaml");
-        check(darkTheme.Contains("#3B2E63") && lightTheme.Contains("#E9E4FF") &&
+        check(darkTheme.Contains("#0E3A34") && lightTheme.Contains("#CCFBF1") &&
               !darkTheme.Contains("C.BubbleUser\">#6542D6"),
             "composer-status: softer harmonious message colours");
         check(xaml.Contains("x:Name=\"JumpToBottomButton\"") &&
@@ -219,17 +219,42 @@ internal static class ComposerStatusTests
         // Ali: chat background completely black; fa/en chat letters
         // bigger, precise, organized (were too small).
         check(darkTheme.Contains("C.Background\">#000000") &&
-              bubble.Contains("BodyFontSize = 14.5") &&
-              xaml.Contains("FontSize=\"14.5\" LineHeight=\"25\""),
+              bubble.Contains("BodyFontSize = 15.5") &&
+              xaml.Contains("FontSize=\"15.5\" LineHeight=\"27\""),
             "composer-status: black chat background, bigger chat letters");
-        check(ExecutionSpeed.IsStillWaiting("waiting", TimeSpan.FromSeconds(25)) &&
-              !ExecutionSpeed.IsStillWaiting("waiting", TimeSpan.FromSeconds(5)) &&
-              !ExecutionSpeed.IsStillWaiting("apply", TimeSpan.FromSeconds(60)),
-            "composer-status: still-waiting threshold");
-        check(en.Contains("S.Execution.StillWaiting") &&
-              fa.Contains("S.Execution.StillWaiting") &&
-              code.Contains("S.Execution.StillWaiting"),
-            "composer-status: still-waiting recovery fa/en");
+        // Ali photo 2026-12-21: "Still waiting for the provider..."
+        // guidance must not exist at all; activity box shows only
+        // exact section/tool/stage lines, deduped, scrolling cleanly.
+        check(!en.Contains("StillWaiting") && !fa.Contains("StillWaiting") &&
+              !code.Contains("StillWaiting") && !xaml.Contains("StillWaiting"),
+            "composer-status: still-waiting text completely removed");
+        check(composer.Contains("MaxHeight=\"114\"") &&
+              composer.Contains("Block.LineHeight=\"19\"") &&
+              code.Contains("historyKey != _lastHistoryContent") &&
+              code.Contains("DispatcherPriority.Background") &&
+              code.Contains("ExecutionHistory.ScrollToEnd()"),
+            "composer-status: activity scrolls clean, deduped, newest visible");
+
+        check(code.Contains("S.Execution.Phase.Waiting") &&
+              xaml.Contains("x:Name=\"ExecutionElapsed\" Grid.Column=\"0\" Visibility=\"Collapsed\"") &&
+              code.Contains("ExecutionToggle.Content = expanded ? \"▾\"") &&
+              code.Contains("string.Join(Environment.NewLine, _operationHistory)") &&
+              code.Contains("ExecutionHistory.ScrollToEnd()"),
+            "activity: only Waiting label, old top latest bottom downward");
+        check(code.Contains("SelectionAutoScrollTick") &&
+              code.Contains("MessagesScroll.ScrollToVerticalOffset") &&
+              code.Contains("ConversationBox.ScrollToVerticalOffset") &&
+              code.Contains("_selectionRangeMode") &&
+              code.Contains("Clipboard.SetText(string.Join") &&
+              bubble.Contains("SetRangeSelected"),
+            "chat: drag selection auto-scrolls beyond viewport across messages, Ctrl+C copies range");
+        check(code.Contains("MessagesScroll.PreviewKeyDown += OnSelectionKeyDown") &&
+              !code.Contains("\n            PreviewKeyDown += OnSelectionKeyDown") &&
+              code.Contains("Keyboard.Modifiers != ModifierKeys.Control") &&
+              code.Contains("InputBox.IsKeyboardFocusWithin") &&
+              code.Contains("InputBox.GotKeyboardFocus") &&
+              code.Contains("ClearRangeSelection();\n            _allTurns"),
+            "chat: Ctrl+C in composer copies draft, never stale bubble range");
 
         // --- speed: Normal default, cycle, Slow only explicit ---
         check(ExecutionSpeed.PresetFor(250) == ExecutionSpeed.Preset.Normal &&

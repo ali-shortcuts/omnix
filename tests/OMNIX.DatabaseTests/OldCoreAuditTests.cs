@@ -214,7 +214,7 @@ internal static class OldCoreAuditTests
         // DiagnosticReport export whitelist (source contract: the file
         // itself needs WPF-adjacent ErrorCode, so it is not compiled here).
         string report = Source("src", "OMNIX.Core", "Logging", "DiagnosticReport.cs");
-        string[] events = { "duplicate_breaker", "provider_failover", "provider_finish" };
+        string[] events = { "duplicate_breaker", "provider_finish" };
         foreach (string e in events)
             Check(report.Contains("\"" + e + "\""),
                 "oldcore diag: event whitelisted " + e);

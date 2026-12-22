@@ -49,6 +49,7 @@ namespace OMNIX.Core.Tools
         }
 
         private string _lastActivityLabel = "";
+        private string _lastActivityMonitorKey = "";
 
         /// <summary>Single live-activity path: every section/tool/
         /// instruction/database-stage step the user must see as it
@@ -64,8 +65,21 @@ namespace OMNIX.Core.Tools
             // the database_stage targetHash privacy rule.
             string kind = (_lastActivityLabel ?? "").Split(
                 new[] { " · " }, StringSplitOptions.None)[0];
-            RuntimeDiagnosticJournal.Event("activity", null,
-                phase ?? "", null, null, "kind=" + kind);
+            // Heartbeats re-emit the same kind+phase (45 identical
+            // provider_request_sent activity events in Ali's file,
+            // evicting real evidence); request_phase heartbeat
+            // already proves liveness, so only changes and terminal
+            // phases are monitor particles. Display still updates.
+            string monitorKey = kind + "|" + (phase ?? "");
+            bool terminal = phase == "failed" || phase == "complete" ||
+                phase == "timeout" || phase == "cancelled" ||
+                phase == "incomplete";
+            if (terminal || monitorKey != _lastActivityMonitorKey)
+            {
+                _lastActivityMonitorKey = monitorKey;
+                RuntimeDiagnosticJournal.Event("activity", null,
+                    phase ?? "", null, null, "kind=" + kind);
+            }
             try { OperationProgress?.Invoke(_lastActivityLabel, phase); }
             catch (Exception ex) { Logger.Error("ui", "Activity display failed", ex); }
         }
@@ -223,7 +237,11 @@ namespace OMNIX.Core.Tools
                                persian,
                                SkillGate.MaxSliceChars - AutoLoadedPrefix.Length);
                 }
-                if (pack == null) return "";
+                if (pack == null)
+                {
+                    EmitActivity("load_skill · none", "skill_load");
+                    return "";
+                }
                 // Primary + second skill: e.g. afghan-business lexicon and
                 // the excel-database checklist both ride along, budgeted
                 // inside the same slice cap.
@@ -315,10 +333,12 @@ namespace OMNIX.Core.Tools
                         Execution.OriginalRequest, persian,
                         SkillGate.AutoLoadSliceBudget(requirement));
                 }
+                EmitActivity("load_skill · " + pack.Id, "skill_load");
                 return new ToolResult
                 {
                     Success = false,
                     WriteNotStarted = true,
+                    SkillGateAutoLoaded = true,
                     ContentForModel = SkillGate.AutoLoadText(requirement,
                         autoSlice)
                 };
@@ -742,7 +762,10 @@ namespace OMNIX.Core.Tools
                             : ExecuteRead(call, adapter, ct);
                 }
                 TryAttachVisualCapture(call, result, adapter, ct);
-                string phase = result != null && result.Success ? "complete" : "failed";
+                string phase = result != null && result.Success ? "complete"
+                    : result != null && result.SkillGateAutoLoaded ? "skill_load"
+                    : result != null && result.WriteCancelledByUser ? "cancelled"
+                    : "failed";
                 if (result != null && result.Success && call.Name == ToolNames.VerifyExecutionPlan)
                     phase = Execution.Complete ? "verified" : "incomplete";
                 NotifyOperation(call, phase);
@@ -1574,18 +1597,35 @@ namespace OMNIX.Core.Tools
             };
             var run = await runner.RunAsync(plan.Stages).ConfigureAwait(true);
             int completed = run.Completed;
+            if (!run.Success)
+                // Terminal stage particle: apply/verify starts imply
+                // earlier stages landed, but the stage that stopped
+                // the build had no outcome event (Ali: stage 1/160
+                // apply, then incomplete 0/160, cause unrecorded).
+                RuntimeDiagnosticJournal.Event("database_stage",
+                    ToolNames.BuildDatabase,
+                    run.Outcome == StageRunOutcome.VerificationFailed
+                        ? "verification_failed"
+                        : run.Outcome == StageRunOutcome.ApplyFailed
+                        ? "apply_failed"
+                        : run.Outcome.ToString().ToLowerInvariant(),
+                    null, null,
+                    "stage=" + Math.Min(completed + 1, plan.Stages.Count) +
+                    "/" + plan.Stages.Count +
+                    ";completed=" + completed +
+                    ";failedStageId=" + (run.FailedStageId ?? "unknown"));
             if (run.Outcome == StageRunOutcome.Stopped)
             {
                 // Exact partial state (verified stages, created-sheet
                 // citations, journal entry) is recorded and surfaced to the
                 // pane before cancellation aborts the request loop; Stop
                 // must not erase what already landed in the workbook.
-                var partial = PartialDatabase(adapter, spec, plan, completed, template, run.Failure);
+                var partial = PartialDatabase(adapter, spec, plan, completed, template, run.Failure, run);
                 try { ResultObserver?.Invoke(partial); } catch { }
                 throw new OperationCanceledException(partial.ContentForModel, ct);
             }
             if (!run.Success)
-                return PartialDatabase(adapter, spec, plan, completed, template, run.Failure);
+                return PartialDatabase(adapter, spec, plan, completed, template, run.Failure, run);
 
             // Final self-verification: re-read every native postcondition once more
             // (values, formulas, headers, table shapes) before reporting success.
@@ -1604,8 +1644,14 @@ namespace OMNIX.Core.Tools
                 throw new OperationCanceledException(partial.ContentForModel, ct);
             }
             if (verifier != null && !Execution.Complete)
+            {
+                RuntimeDiagnosticJournal.Event("database_apply",
+                    ToolNames.BuildDatabase, "final_verify_failed",
+                    null, null, "stages=" + completed + "/" +
+                    plan.Stages.Count);
                 return PartialDatabase(adapter, spec, plan, completed, template,
                     "final self-verification did not pass: " + finalCheck);
+            }
             RecordRecipe(spec, template, true, plan.Stages.Count, _specRetryBudget.Used);
             // Deterministic citations + formula explanations from the compiled
             // plan: the model quotes these exact locations, never invents them.
@@ -1701,7 +1747,7 @@ namespace OMNIX.Core.Tools
             catch { }
         }
 
-        private ToolResult PartialDatabase(IHostAdapter adapter, DatabaseSpec spec, CompiledDatabasePlan plan, int completed, string template, string failure)
+        private ToolResult PartialDatabase(IHostAdapter adapter, DatabaseSpec spec, CompiledDatabasePlan plan, int completed, string template, string failure, StageRunResult run = null)
         {
             RecordRecipe(spec, template, false, plan.Stages.Count, _specRetryBudget.Used);
             // Cite only sheets whose create stage completed — never claim a
@@ -1712,6 +1758,8 @@ namespace OMNIX.Core.Tools
             RuntimeDiagnosticJournal.Event("database_apply", ToolNames.BuildDatabase,
                 "incomplete_visible", null, null,
                 "stages=" + completed + "/" + plan.Stages.Count +
+                (run == null ? "" : ";outcome=" + run.Outcome +
+                    ";failedStageId=" + (run.FailedStageId ?? "unknown")) +
                 ";failure=" + (failure ?? "").Replace(";", ",")
                     .Substring(0, Math.Min(300, (failure ?? "").Length)));
             var result = ToolResult.Fail("DATABASE BUILD INCOMPLETE: " + completed + "/" + plan.Stages.Count +

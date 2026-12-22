@@ -26,7 +26,6 @@ namespace OMNIX.Core.AiGateway.Adapters
         private readonly HttpClient _probeClient;
         private ProviderCredentials _creds;
         private HashSet<string> _visionModels;
-        private HashSet<string> _freeModels;
 
         public OpenRouterAdapter()
         {
@@ -127,7 +126,6 @@ namespace OMNIX.Core.AiGateway.Adapters
                         free.Add("openrouter/free");
                         vision.Add("openrouter/free");
 
-                        _freeModels = free;
                         _visionModels = vision;
 
                         return all
@@ -196,10 +194,5 @@ namespace OMNIX.Core.AiGateway.Adapters
             return VisionCapability.Effective(Info.Id, Model, flag, false);
         }
 
-        public bool IsCurrentModelFree()
-        {
-            if (string.Equals(Model, "openrouter/free", StringComparison.OrdinalIgnoreCase)) return true;
-            return _freeModels != null && _freeModels.Contains(Model);
-        }
     }
 }

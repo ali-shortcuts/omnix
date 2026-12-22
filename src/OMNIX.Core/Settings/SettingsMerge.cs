@@ -8,7 +8,7 @@ namespace OMNIX.Core.Settings
     /// Pure three-way merge for cross-process settings sync. Excel, Word and
     /// PowerPoint are separate processes sharing one settings.dat; each holds
     /// its own in-memory copy. Without a merge, any save from a stale process
-    /// (mode toggle, language switch, failover) silently reverted every
+    /// (mode toggle, language switch, model click) silently reverted every
     /// change made in the other hosts — including resurrecting deleted API
     /// keys and deleting newly added ones.
     ///

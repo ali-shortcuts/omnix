@@ -547,7 +547,7 @@ internal static class SkillEvalTests
                 "skilleval gate: compose requires afghan-business", args);
             var state = new SkillGateState();
             state.MarkLoaded("excel-database");
-            Eq(SkillGateDecision.RejectLoadFirst, state.Check(req),
+            Eq(SkillGateDecision.AutoLoadAndRetry, state.Check(req),
                 "skilleval gate: excel alone insufficient for compose");
             state.MarkLoaded("afghan-business");
             Eq(SkillGateDecision.Allow, state.Check(req),

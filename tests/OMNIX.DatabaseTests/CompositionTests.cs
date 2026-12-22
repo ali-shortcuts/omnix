@@ -289,7 +289,7 @@ internal static class CompositionTests
             "برای کرایه موترم دیتابیس بساز");
         Check(requirement != null, "compose-gate: novel build gated");
         var state = new SkillGateState();
-        Eq(SkillGateDecision.RejectLoadFirst, state.Check(requirement),
+        Eq(SkillGateDecision.AutoLoadAndRetry, state.Check(requirement),
             "compose-gate: blocked before load_skill");
         // What ExecuteLoadSkill marks for a novel domain:
         state.MarkLoaded("excel-database");

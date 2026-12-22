@@ -192,7 +192,7 @@ namespace OMNIX.Core.Settings
             if (!Enum.IsDefined(typeof(PrivacyMode), Privacy))
             { Privacy = PrivacyMode.AskBeforeSending; changed = true; }
             if (!Enum.IsDefined(typeof(ThemeMode), Theme))
-            { Theme = ThemeMode.System; changed = true; }
+            { Theme = ThemeMode.Dark; changed = true; }
             if (!Enum.IsDefined(typeof(Tools.AgentMode), AgentMode))
             { AgentMode = Tools.AgentMode.Plan; changed = true; }
             if (!Enum.IsDefined(typeof(Tools.VisionOverride), VisionOverride))
@@ -237,13 +237,13 @@ namespace OMNIX.Core.Settings
         public static OmnixSettings CreateDefaults()
         {
             var s = new OmnixSettings();
-            s.SchemaVersion = 4;
+            s.SchemaVersion = 5;
             s.Privacy = PrivacyMode.CloudAllowed;
             s.SavedModels = new Dictionary<string, List<string>>();
             s.ExecutionStepDelayMs = 250;
             s.BusinessLocale = "Afghanistan; Dari; currency AFN";
             s.StandingInstructions = new Dictionary<string, string>();
-            s.Theme = ThemeMode.System;
+            s.Theme = ThemeMode.Dark; // default black chat background (Ali)
             s.UiLanguage = "en";
             s.SelectedProviderId = "kilo"; // keyless free-first: works on first run without an API key
             s.PreferredLocalProviderId = "ollama";

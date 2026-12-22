@@ -92,7 +92,7 @@ Require $gateway 'return ONLY one fenced tool block' 'system prompt must tell mo
 Require $gateway 'await _privacy.EnsureAllowedAsync(provider)' 'privacy must still execute before cloud/provider SendAsync.'
 
 # Adaptive provider resilience: provider health is isolated per provider, retry classification is
-# deterministic, open circuits do not get selected, and cloud failover remains suggestion-only.
+# deterministic, open circuits do not get selected, and no Switch provider dialog exists.
 $health = 'src/OMNIX.Core/AiGateway/ProviderHealth.cs'
 $resilience = 'src/OMNIX.Core/AiGateway/Resilience.cs'
 $router = 'src/OMNIX.Core/AiGateway/PrivacyGate.cs'
@@ -110,8 +110,8 @@ Require $gateway 'ProviderHealthTracker _health' 'AI Gateway must own adaptive h
 Require $gateway '_health.IsCircuitOpen(provider.Info.Id, providerCredentials.Model)' 'open circuits must fail fast before a provider send.'
 Require $gateway 'Stopwatch.StartNew()' 'real request latency must feed adaptive health.'
 Require $gateway '_health.RecordSuccess(provider.Info.Id' 'successful calls must recover provider health.'
-Require $gateway 'SuggestAlternative' 'failover remains an explicit suggestion path.'
-Require $gateway 'never silently moves Office data' 'cloud failover must remain user-controlled.'
+Forbid $gateway 'SuggestAlternative' 'Switch provider dialog is removed; selected model stays.'
+Forbid $gateway 'SuggestFailover' 'Switch provider dialog is removed; selected model stays.'
 Require $router 'ThenBy(x => _health != null ? _health.GetRoutingPenalty(x.Info.Id, LocalModel(x.Info.Id)) : 0)' 'local routing must consider live health within compatible candidates.'
 Require $router '_health.IsCircuitOpen(provider.Info.Id, LocalModel(provider.Info.Id))' 'local routing must exclude open circuits.'
 Require 'src/OMNIX.Core/OMNIX.Core.csproj' 'AiGateway\ProviderHealth.cs' 'adaptive health source must be part of the compiled Core assembly.'
@@ -121,14 +121,14 @@ Require '.github/workflows/request-budget.yml' 'Execute adaptive provider resili
 # Provider-bound request memory: long history and stale screenshots must not be replayed forever.
 $models = 'src/OMNIX.Core/AiGateway/Models/Models.cs'
 Require $models 'ChatRequestBudgeter' 'every provider transport needs one deterministic request budget implementation.'
-Require $models 'HardMaxHistoryTurns = 80' 'history replay needs a hard message-count ceiling.'
-Require $models 'HardMaxHistoryChars = 48 * 1024' 'history replay needs a hard text ceiling.'
+Require $models 'HardMaxHistoryTurns = 40' 'history replay needs a hard message-count ceiling.'
+Require $models 'HardMaxHistoryChars = 16 * 1024' 'history replay needs a hard text ceiling.'
 Require $models 'MaxCurrentTurnChars = 64 * 1024' 'one user/tool turn cannot be unbounded.'
 Require $models 'MaxCurrentImages = 4' 'one request cannot carry unlimited image objects.'
 Require $models 'MaxCurrentImageBytesTotal = 24 * 1024 * 1024' 'combined image bytes need a hard cap.'
 Require $models 'HistoricalImageMarker' 'older screenshots must be omitted explicitly rather than silently replayed or hallucinated.'
 Require $models 'Images = null' 'historical image bytes must not be copied into provider replay.'
-Require 'src/OMNIX.Core/AiGateway/Http/OpenAiCompatibleClient.cs' 'request = ChatRequestBudgeter.Apply(request)' 'all OpenAI-compatible providers must enforce the request budget.'
+Require 'src/OMNIX.Core/AiGateway/Http/OpenAiCompatibleClient.cs' 'request = ChatRequestBudgeter.Apply(request, IsNvidia)' 'all OpenAI-compatible providers must enforce the request budget.'
 Require 'src/OMNIX.Core/AiGateway/Adapters/GeminiAdapter.cs' 'request = ChatRequestBudgeter.Apply(request)' 'Gemini must enforce the same request budget.'
 Require 'src/OMNIX.Core/AiGateway/Adapters/OllamaAdapter.cs' 'request = ChatRequestBudgeter.Apply(request)' 'Ollama must enforce the same request budget.'
 Require 'tools/request-budget-acceptance.ps1' 'REQUEST-BUDGET-RUNTIME-001' 'compiled request budget needs a deterministic runtime acceptance harness.'

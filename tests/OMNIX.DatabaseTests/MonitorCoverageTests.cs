@@ -37,6 +37,7 @@ internal static class MonitorCoverageTests
     {
         if (check == null) return;
         SchemaAndSummary(check);
+        AliBugFileParticles(check);
         SourceCoverage(check);
         CompileRootClass(check);
     }
@@ -164,6 +165,136 @@ internal static class MonitorCoverageTests
         finally
         {
             BugMonitor.CurrentTraceId = null;
+            BugMonitor.OverrideLogsDir = null;
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    // Particles Ali's 2026-12-21 bug files proved missing: activity
+    // emitted but never shown rendered, database stage terminal
+    // outcome, provider exception type, Enter-send/eye clicks, and
+    // programmatic-click floods evicting evidence from the cap.
+    private static void AliBugFileParticles(Action<bool, string> check)
+    {
+        check(RuntimeDiagnosticJournal.CategoryOf("activity") == "activity" &&
+              RuntimeDiagnosticJournal.CategoryOf("activity_display") == "activity" &&
+              RuntimeDiagnosticJournal.CategoryOf("database_stage") == "stage",
+            "monitor: activity not buried in general");
+        foreach (string status in new[]
+        {
+            "incomplete_visible", "plan_submit_failed_visible",
+            "verification_failed", "apply_failed", "final_verify_failed",
+            "reject", "not_shown", "provider_error"
+        })
+            check(RuntimeDiagnosticJournal.IsFailureStatus(status),
+                "monitor: failure status " + status);
+        check(!RuntimeDiagnosticJournal.IsFailureStatus("success") &&
+              !RuntimeDiagnosticJournal.IsFailureStatus("apply") &&
+              !RuntimeDiagnosticJournal.IsFailureStatus("shown"),
+            "monitor: success statuses stay info");
+        check(RuntimeDiagnosticJournal.FailureReason("reason=HTTP 404") ==
+                "reason=HTTP 404",
+            "monitor: FailureReason never doubles reason=");
+
+        string root = RepoRoot();
+        if (root != null)
+        {
+            string chat = Read(root, "src/OMNIX.Core/Ui/Views/ChatView.xaml.cs");
+            check(chat.Contains("ActivityDisplay(\"shown\"") &&
+                  chat.Contains("ActivityDisplay(\"not_shown\"") &&
+                  chat.Contains("detailsVisible=") &&
+                  chat.Contains("on_send_enter"),
+                "monitor: activity shown/not_shown + Enter-send recorded");
+            string settings = Read(root,
+                "src/OMNIX.Core/Ui/Views/SettingsView.xaml.cs");
+            check(settings.Contains("on_api_key_eye"),
+                "monitor: api-key eye click recorded (no key)");
+            string executor = Read(root, "src/OMNIX.Core/Tools/ToolExecutor.cs");
+            check(executor.Contains("verification_failed") &&
+                  executor.Contains("failedStageId=") &&
+                  executor.Contains("final_verify_failed") &&
+                  executor.Contains("_lastActivityMonitorKey"),
+                "monitor: stage terminal outcome + activity dedupe");
+            string report = Read(root,
+                "src/OMNIX.Core/Logging/DiagnosticReport.cs");
+            check(report.Contains("\"activity_display\"") &&
+                  report.Contains("\"database_stage\"") &&
+                  report.Contains("\"ui_click\"") &&
+                  report.Contains("\"not_shown\"") &&
+                  report.Contains("\"verification_failed\""),
+                "monitor: export whitelist keeps new particles");
+            string gateway = Read(root, "src/OMNIX.Core/AiGateway/AiGateway.cs");
+            check(!gateway.Contains("\"; reason=\" +"),
+                "monitor: provider error reason not doubled");
+        }
+
+        string dir = Path.Combine(Path.GetTempPath(),
+            "omnix-monitor-particles-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            BugMonitor.OverrideLogsDir = dir;
+            Logger.HostName = "Excel";
+            Logger.OfficeVersion = "16.0.19328.20158";
+            // Programmatic flood: 5 reference_changed in <1s = 1 event,
+            // suppressed count rides the next real click.
+            RuntimeDiagnosticJournal.Ui("on_particle_probe");
+            for (int i = 0; i < 5; i++)
+                RuntimeDiagnosticJournal.Ui("reference_changed");
+            RuntimeDiagnosticJournal.Ui("on_send_enter");
+            RuntimeDiagnosticJournal.ActivityDisplay("shown",
+                "phase=provider_request_sent;lines=1;detailsVisible=True;" +
+                "statusRowVisible=True;headerShown=True;userCollapsed=False");
+            RuntimeDiagnosticJournal.ActivityDisplay("not_shown",
+                "reason=stale_generation;phase=apply;generation=3");
+            RuntimeDiagnosticJournal.Event("database_stage", "build_database",
+                "verification_failed", null, null,
+                "stage=1/160;completed=0;failedStageId=db-lists");
+            RuntimeDiagnosticJournal.ExceptionEvent("provider_call_end", null,
+                "exception", 12, new InvalidOperationException("secret-ish"));
+            check(BugMonitor.FlushPending(), "monitor: particle events flush");
+            string text = File.ReadAllText(BugMonitor.BugFilePath);
+            JObject doc;
+            using (var reader = new JsonTextReader(new StringReader(text))
+                { DateParseHandling = DateParseHandling.None })
+                doc = JObject.Load(reader);
+            var events = (JArray)doc["events"];
+            int reference = 0;
+            bool suppressed = false, shown = false, notShown = false,
+                stageFailed = false, exceptionType = false;
+            foreach (JObject ev in events)
+            {
+                string op = (string)ev["operation"];
+                string status = (string)ev["status"];
+                string detail = (string)ev["detail"] ?? "";
+                if (op == "ui_click" && status == "reference_changed")
+                    reference++;
+                if (detail.Contains("suppressedRepeats=4")) suppressed = true;
+                if (op == "activity_display" && status == "shown" &&
+                    (string)ev["category"] == "activity" &&
+                    detail.Contains("detailsVisible=True")) shown = true;
+                if (op == "activity_display" && status == "not_shown" &&
+                    (string)ev["severity"] == "warning") notShown = true;
+                if (op == "database_stage" &&
+                    status == "verification_failed" &&
+                    (string)ev["severity"] == "warning" &&
+                    detail.Contains("failedStageId=db-lists")) stageFailed = true;
+                if (op == "provider_call_end" &&
+                    detail.Contains("type=InvalidOperationException") &&
+                    !detail.Contains("secret-ish")) exceptionType = true;
+            }
+            check(reference == 1 && suppressed,
+                "monitor: reference_changed flood deduped + counted");
+            check(shown && notShown,
+                "monitor: activity_display shown/not_shown persisted");
+            check(stageFailed, "monitor: stage terminal failure persisted");
+            check(exceptionType,
+                "monitor: provider exception type, no message");
+            check((int)doc["summary"]["failureCount"] >= 3,
+                "monitor: summary counts new failure particles");
+        }
+        finally
+        {
             BugMonitor.OverrideLogsDir = null;
             try { Directory.Delete(dir, true); } catch { }
         }

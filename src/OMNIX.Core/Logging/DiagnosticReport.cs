@@ -14,7 +14,21 @@ namespace OMNIX.Core.Logging
     // Export only known structural metadata. Never copy raw logs or arbitrary detail strings.
     public static class DiagnosticReport
     {
-        private static readonly HashSet<string> Events = new HashSet<string>(new[] { "access_claim_repair","agent_mode","change_journal","execution_plan_reject","executor_dispatch","executor_reject","executor_result","host_context","mutation_repair","office_reveal","postcondition_error","postcondition_failed","preflight_complete","preflight_error","preflight_start","privacy_check","provider_call_end","provider_call_start","provider_guard","provider_response","provider_round","provider_selected","request_abort","request_complete","request_start","runtime_failure","skill_gate","skill_load","task_resume","task_segment","tool_execute_end","tool_execute_start","tool_parsed","tool_protocol_reject","ui_dispatcher_gap","verification_repair","visual_capture","visual_structural","write_apply_end","write_apply_start","write_confirmation","write_policy","write_preview_end","write_preview_start","write_verification","duplicate_breaker","provider_failover","provider_finish" }, StringComparer.Ordinal);
+        private static readonly HashSet<string> Events = new HashSet<string>(new[] { "access_claim_repair","agent_mode","change_journal","execution_plan_reject","executor_dispatch","executor_reject","executor_result","host_context","mutation_repair","office_reveal","postcondition_error","postcondition_failed","preflight_complete","preflight_error","preflight_start","privacy_check","provider_call_end","provider_call_start","provider_guard","provider_response","provider_round","provider_selected","request_abort","request_complete","request_start","runtime_failure","skill_gate","skill_load","task_resume","task_segment","tool_execute_end","tool_execute_start","tool_parsed","tool_protocol_reject","ui_dispatcher_gap","verification_repair","visual_capture","visual_structural","write_apply_end","write_apply_start","write_confirmation","write_policy","write_preview_end","write_preview_start","write_verification","duplicate_breaker","provider_finish",
+            // Particles Ali's bug files need in the export too:
+            // live-activity emission + rendered proof, database
+            // stages, clicks, phases and provider timeouts were
+            // silently dropped by this whitelist.
+            "activity","activity_display","database_apply","database_stage",
+            "ui_click","request_phase","provider_timeout",
+            "deterministic_fallback","citation_navigate","request_scope",
+            "detect_models","test_models","model_probe","probe_local",
+            "settings_change","settings_save","settings_model_changed",
+            "settings_model_keep","settings_model_selected",
+            "settings_provider_changed","settings_language_changed",
+            "settings_theme_changed","pane_visibility","pane_show_requested",
+            "pane_show_failed","pane_show_failed_final","pane_visible_still_false",
+            "pane_create_start","pane_create_ok","pane_create_null","pane_create_fallback" }, StringComparer.Ordinal);
         private static readonly HashSet<string> Statuses = new HashSet<string>(new[] {
             "plan_required","plan_mismatch","start","end","success","error","exception","omnix_error","failed","cancelled","selected",
             "verified","incomplete","blocked","allowed","shown","accepted","declined","write","read",
@@ -23,7 +37,15 @@ namespace OMNIX.Core.Logging
             "text_without_write","final_before_readback","unverified_access_claim","vision_not_supported",
             "circuit_open","handler_unavailable","cancelled_provider","provider_error","provider_exception",
             "empty_response","completed","text_only","budget_exhausted","bounded_limit","cancelled_preflight","cancelled_tool","checkpoint_verified","model_tools_not_verified","partial","privacy_blocked","runtime_failure",
-            "approved","ask_blocked_write","ask_mode_blocked","auto_loaded","auto_loaded_after_gate","auto_loaded_composition","auto_loaded_pinned","content_filter","continue_verified_progress","edit_mode_auto_apply","empty","finish_length","journal_failed","journalled","loaded","loaded_composition","oversized_dropped","pass","reject","rejected_reverted","revert_failed","skipped_no_vision","switch_and_retry","switch_only","tripped","unresolved","warn_blocked"
+            "approved","ask_blocked_write","ask_mode_blocked","auto_loaded","auto_loaded_after_gate","auto_loaded_composition","auto_loaded_pinned","content_filter","continue_verified_progress","edit_mode_auto_apply","empty","finish_length","journal_failed","journalled","loaded","loaded_composition","oversized_dropped","pass","reject","rejected_reverted","revert_failed","skipped_no_vision","switch_and_retry","switch_only","tripped","unresolved","warn_blocked",
+            "not_shown","verification_failed","apply_failed","final_verify_failed",
+            "incomplete_visible","plan_submit_failed_visible","rejected","stopped",
+            "timeout","heartbeat","apply","verify","repair",
+            "confirmed_starting_stages","completed_verified","sheet_collision_auto_suffix",
+            "provider_request_sent","provider_resolved","first_token","tool_call_received",
+            "context_read","skill_loaded_waiting_build","stage_execution","stage_verify",
+            "confirmation_wait","plan_compile","deterministic_rescue","not_eligible",
+            "first_token_90s","stream_stall_75s","switch_and_retry","kept","unkept","working","saved"
         }, StringComparer.Ordinal);
         public static JObject Analyze(IEnumerable<JObject> input)
         {
@@ -51,7 +73,7 @@ namespace OMNIX.Core.Logging
                     if(name=="executor_dispatch") pending["executor|"+tool]=e;
                     if(name=="executor_result") pending.Remove("executor|"+tool);
                     string code=null;
-                    if(e["errorCode"]!=null || new[]{"error","exception","omnix_error","failed","blocked"}.Contains(status)) code="recorded_failure";
+                    if(e["errorCode"]!=null || new[]{"error","exception","omnix_error","failed","blocked","not_shown","verification_failed","apply_failed","final_verify_failed","incomplete_visible","plan_submit_failed_visible"}.Contains(status)) code="recorded_failure";
                     else if(name=="ui_dispatcher_gap") code="ui_delay_observed";
                     else if(name=="write_verification" && status=="incomplete") code="result_not_verified";
                     else if(name=="execution_plan_reject") code="execution_plan_rejected";
@@ -69,7 +91,7 @@ namespace OMNIX.Core.Logging
                 request["findings"]=findings; request["timeline"]=timeline; requests.Add(request);
             }
             var report=new JObject(); report["schema"]=1; report["generatedUtc"]=DateTime.UtcNow.ToString("o");
-            report["coreVersion"]=typeof(DiagnosticReport).Assembly.GetName().Version.ToString();
+            report["coreVersion"]=typeof(DiagnosticReport).Assembly.GetName().Version.ToString(2);
             report["retainedEvents"]=retained.Count; report["ignoredEvents"]=ignored; report["evictedEvents"]=evicted; report["omittedTraces"]=omitted;
             report["limitations"]="A missing end event may mean an active request, log rotation, interruption or crash; it does not prove a root cause. Timing thresholds are diagnostic heuristics. No document, prompt, endpoint, model ID, raw exception or credential content is exported.";
             var allFindings=requests.OfType<JObject>().SelectMany(r=>((JArray)r["findings"]).OfType<JObject>()).ToList();

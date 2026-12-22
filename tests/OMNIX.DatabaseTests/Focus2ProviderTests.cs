@@ -192,10 +192,6 @@ public static class Focus2ProviderTests
                 "Provider=X; HTTP=422; category=request_rejected") &&
               !ProviderProtocol.IsNativeToolRejectionDetails(null),
             "focus2: fallback gate requires native_tools_unsupported category");
-        check(!ProviderProtocol.FailoverCanHelp(
-                "Provider=X; HTTP=400; category=native_tools_unsupported"),
-            "focus2: native-tool rejection does not suggest provider failover");
-
         // ---- Empty Anthropic/Gemini text parts ----
         check(ProviderProtocol.IsEmptyTurn("", false) &&
               ProviderProtocol.IsEmptyTurn("   ", false) &&

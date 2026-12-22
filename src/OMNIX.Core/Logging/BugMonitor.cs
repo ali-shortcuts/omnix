@@ -467,6 +467,7 @@ namespace OMNIX.Core.Logging
                 ["kind"] = "omnix-bug-report",
                 ["app"] = "OMNIX",
                 ["appVersion"] = "v0.1",
+                ["buildStamp"] = BuildStamp(),
                 ["generatedUtc"] = UtcNow(),
                 ["generatedLocal"] = FormatLocal(DateTime.UtcNow),
                 ["bugFile"] = "%LOCALAPPDATA%\\OMNIX\\logs\\" + FileName,
@@ -812,6 +813,10 @@ namespace OMNIX.Core.Logging
 
                     foreach (JObject ev in batch) AppendEventLocked(events, ev);
                     Trim(doc, priorBytes, batch, environment);
+                    // Refresh stamp on every persist: an existing bug
+                    // file must never keep a stale/missing buildStamp.
+                    doc["buildStamp"] = BuildStamp();
+                    doc["appVersion"] = "v0.1";
                     doc["updatedUtc"] = UtcNow();
                     doc["updatedLocal"] = FormatLocal(DateTime.UtcNow);
                     doc["summary"] = Summary(events);
@@ -962,7 +967,13 @@ namespace OMNIX.Core.Logging
             var events = doc["events"] as JArray;
             if (events == null) return;
             int dropped = (int?)doc["droppedEvents"] ?? 0;
-            while (events.Count > MaxEvents) { events.RemoveAt(0); dropped++; }
+            while (events.Count > MaxEvents)
+            {
+                int victim = 0;
+                for (int i = 0; i < events.Count; i++)
+                    if ((string)((JObject)events[i])["severity"] == "info") { victim = i; break; }
+                events.RemoveAt(victim); dropped++;
+            }
             // Byte cap: remove oldest in batches until the serialized
             // document fits. Serializing the whole document just to check
             // the cap doubled the serialization cost of every persist
@@ -1085,6 +1096,21 @@ namespace OMNIX.Core.Logging
                         ["officeVersion"] = (string)ev["officeVersion"],
                         ["detail"] = CleanText(detail, 400)
                     };
+                    // Distinct root causes only: the same failure
+                    // repeated (provider timeout x20) is ONE cause
+                    // with its latest occurrence, not ten copies
+                    // hiding the other causes.
+                    string causeKey = category + "|" + operation + "|" +
+                        status + "|" + CleanText(detail, 400);
+                    for (int i = rootCauses.Count - 1; i >= 0; i--)
+                    {
+                        var prior = (JObject)rootCauses[i];
+                        string priorKey = (string)prior["category"] + "|" +
+                            (string)prior["operation"] + "|" +
+                            (string)prior["status"] + "|" +
+                            (string)prior["detail"];
+                        if (priorKey == causeKey) rootCauses.RemoveAt(i);
+                    }
                     rootCauses.Add(lastFailure.DeepClone());
                     while (rootCauses.Count > 10) rootCauses.RemoveAt(0);
                 }
@@ -1148,6 +1174,7 @@ namespace OMNIX.Core.Logging
                 ["kind"] = "omnix-bug-monitor",
                 ["app"] = "OMNIX",
                 ["appVersion"] = "v0.1",
+                ["buildStamp"] = BuildStamp(),
                 ["createdUtc"] = UtcNow(),
                 ["createdLocal"] = FormatLocal(DateTime.UtcNow),
                 ["updatedUtc"] = UtcNow(),
@@ -1442,9 +1469,25 @@ namespace OMNIX.Core.Logging
             return token.DeepClone();
         }
 
+        private static string BuildStamp()
+        {
+            try
+            {
+                var asm = System.Reflection.Assembly.GetExecutingAssembly();
+                string loc = asm.Location;
+                string when = string.IsNullOrEmpty(loc) ? "unknown"
+                    : System.IO.File.GetLastWriteTimeUtc(loc)
+                        .ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+                // Two-number version only (Ali rule): v0.1@<UTC ISO>.
+                return "v" + asm.GetName().Version.ToString(2) + "@" + when;
+            }
+            catch { return "unknown"; }
+        }
+
         private static string Fingerprint(JObject ev, Exception exception)
         {
             string basis = (string)ev["category"] + "|" + (string)ev["operation"] + "|" +
+                (string)ev["status"] + "|" + (string)ev["detail"] + "|" +
                 (exception == null ? (string)ev["message"] : exception.GetType().FullName + "|" +
                  exception.HResult.ToString(CultureInfo.InvariantCulture));
             if (exception != null && !string.IsNullOrEmpty(exception.StackTrace))

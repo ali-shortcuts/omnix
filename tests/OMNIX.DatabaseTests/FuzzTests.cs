@@ -111,8 +111,8 @@ internal static class FuzzTests
             "fuzz: 10k capacity rejected by cap");
         RejectRaw(valid.Replace("\"capacity\":200", "\"capacity\":200.5"),
             "fuzz: fractional capacity rejected");
-        RejectRaw(valid.Replace("\"capacity\":200", "\"capacity\":\"200\""),
-            "fuzz: string capacity rejected");
+        RejectRaw(valid.Replace("\"capacity\":200", "\"capacity\":\"many\""),
+            "fuzz: non-numeric string capacity rejected");
         RejectRaw(new string('x', DatabaseSpecParser.MaxSpecChars + 1),
             "fuzz: oversized spec payload rejected by char cap");
 

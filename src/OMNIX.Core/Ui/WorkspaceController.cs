@@ -120,11 +120,6 @@ namespace OMNIX.Core.Ui
         private bool _pendingContextRefresh;
         private int _documentScopeVersion;
         private string _requestTraceId = "no-trace";
-        // Candidate from AiGateway.SuggestFailover during the current
-        // request. Offered to the user after the request settles; never
-        // applied silently (Office data must not move cloud providers
-        // without an explicit click).
-        private IProviderAdapter _pendingFailover;
         private string _activeOperation = "request";
         private string _activePhase = "preparing";
 
@@ -449,7 +444,6 @@ namespace OMNIX.Core.Ui
 
             // This callback now belongs only to THIS workspace's PrivacyGate, so "remember for this
             // session" cannot silently approve a different document window.
-            _gateway.SuggestFailover += OnSuggestFailover;
             _gateway.Privacy.CloudConfirmationCallback = providerName =>
                 RunOnUiThread(() =>
                 {
@@ -643,8 +637,6 @@ namespace OMNIX.Core.Ui
             CancelActiveRequest();
             _cts = null;
 
-            _gateway.SuggestFailover -= OnSuggestFailover;
-            _pendingFailover = null;
             _gateway.Privacy.ResetSession();
             _gateway.Privacy.CloudConfirmationCallback = null;
             // Detach executor callbacks capturing this controller/View so a
@@ -924,7 +916,6 @@ namespace OMNIX.Core.Ui
             try
             {
                 _busy = true;
-                _pendingFailover = null;
                 // Both queues: journal entries left by a request that ended
                 // via disposal/document-switch must not attach (accept/
                 // reject!) to the next request's bubble, possibly in
@@ -1092,11 +1083,9 @@ namespace OMNIX.Core.Ui
                     !_toolExecutor.Execution.Complete ? "incomplete" : "complete";
                 assistantTurn.Text = sb.Length > 0 ? sb.ToString() : Localization.Strings.T("S.Chat.EmptyResponse");
                 bubble.ReplaceText(assistantTurn.Text);
-                bool failoverWritesApplied = WritesAppliedThisRequest();
                 AttachPendingCitations(bubble);
                 AddTurn(assistantTurn);
                 Persist(requestDocKey);
-                QueueFailoverOffer(requestDocKey, requestScopeVersion, failoverWritesApplied);
             }
             catch (OperationCanceledException)
             {
@@ -1147,12 +1136,10 @@ namespace OMNIX.Core.Ui
                 assistantTurn.Text = sb.ToString() + Environment.NewLine +
 Localization.Strings.T("S.Chat.Interrupted");
                 bubble.ReplaceText(assistantTurn.Text);
-                bool failoverWritesApplied = WritesAppliedThisRequest();
                 AttachPendingCitations(bubble);
                 AddTurn(assistantTurn);
                 Persist(requestDocKey);
                 View.Chat.ShowError(ErrorPresenter.Format(ex));
-                QueueFailoverOffer(requestDocKey, requestScopeVersion, failoverWritesApplied);
             }
             catch (Exception ex)
             {
@@ -1208,66 +1195,6 @@ Localization.Strings.T("S.Chat.Interrupted");
                     }
                 }
             }
-        }
-
-        private void OnSuggestFailover(IProviderAdapter candidate)
-        {
-            if (!_disposed && candidate != null && candidate.Info != null)
-                _pendingFailover = candidate;
-        }
-
-        private bool WritesAppliedThisRequest()
-        {
-            lock (_citationGate)
-            {
-                if (_pendingJournal.Count > 0 || _pendingCitations.Count > 0)
-                    return true;
-            }
-            try { return _toolExecutor.Execution.VerifiedStepCount > 0; }
-            catch { return true; } // unknown: never offer auto-retry
-        }
-
-        /// <summary>
-        /// Offer the gateway's failover candidate once the request has
-        /// settled (queued past the finally that clears _busy, so
-        /// RetryLast can actually run). Switch+retry only when nothing
-        /// was written; after applied writes the offer is switch-only
-        /// for the next message (FailoverPolicy).
-        /// </summary>
-        private void QueueFailoverOffer(string requestDocKey, int requestScopeVersion,
-            bool writesApplied)
-        {
-            var candidate = _pendingFailover;
-            _pendingFailover = null;
-            if (candidate == null || _disposed || View == null) return;
-            var offer = FailoverPolicy.Decide(
-                SettingsManager.Instance.Settings.SelectedProviderId,
-                candidate.Info.Id, writesApplied, false);
-            if (offer == FailoverOffer.None) return;
-            try
-            {
-                View.Dispatcher.BeginInvoke(new Action(() =>
-                {
-                    if (_disposed || _busy ||
-                        !IsRequestScopeVersionValid(requestDocKey, requestScopeVersion))
-                        return;
-                    bool retry = offer == FailoverOffer.SwitchAndRetry;
-                    if (!OmnixDialogs.ConfirmFailover(candidate.Info.DisplayName, retry))
-                        return;
-                    SettingsManager.Instance.Settings.SelectedProviderId = candidate.Info.Id;
-                    SettingsManager.Instance.QueueSave(); // provider switch after failover offer; explicit settings save stays synchronous
-                    RuntimeDiagnosticJournal.Event("provider_failover", null,
-                        retry ? "switch_and_retry" : "switch_only", null, null,
-                        "candidate=" + candidate.Info.Id);
-                    View.Chat.SetStatus(string.Format(
-                        Localization.Strings.T("S.Failover.Switched"),
-                        Localization.BidiText.ForUi(candidate.Info.DisplayName,
-                            Localization.Strings.IsPersian(
-                                SettingsManager.Instance.Settings.UiLanguage))));
-                    if (retry) RetryLast();
-                }));
-            }
-            catch (InvalidOperationException) { /* dispatcher shutdown race */ }
         }
 
         public void StopStreaming()
@@ -1385,23 +1312,6 @@ Localization.Strings.T("S.Chat.Interrupted");
             string transcript = ConversationText();
             if (string.IsNullOrEmpty(transcript)) return;
             try { Clipboard.SetText(transcript); View.Chat.SetStatus(Localization.Strings.T("S.Chat.Copied")); }
-            catch { View.Chat.ShowError(Localization.Strings.T("S.Chat.CopyFailed")); }
-        }
-
-        public void CopyLastAnswer()
-        {
-            if (_disposed) return;
-            var last = TurnsSnapshot().LastOrDefault(t => t != null && t.Role == ChatRole.Assistant && !string.IsNullOrEmpty(t.Text));
-            if (last == null)
-            {
-                View.Chat.SetStatus(Localization.Strings.T("S.Chat.NothingToCopy"));
-                return;
-            }
-            try
-            {
-                Clipboard.SetText(last.Text);
-                View.Chat.SetStatus(Localization.Strings.T("S.Chat.Copied"));
-            }
             catch { View.Chat.ShowError(Localization.Strings.T("S.Chat.CopyFailed")); }
         }
 

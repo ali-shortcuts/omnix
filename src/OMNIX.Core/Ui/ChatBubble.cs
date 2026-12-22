@@ -27,8 +27,8 @@ namespace OMNIX.Core.Ui
     /// </summary>
     public sealed class ChatBubble : Border
     {
-        internal const double BodyFontSize = 14.5;
-        internal const double BodyLineHeight = 25.0; // ~1.72 x body size: natural Persian leading, no clipped glyphs
+        internal const double BodyFontSize = 15.5;
+        internal const double BodyLineHeight = 27.0; // ~1.72 x body size: natural Persian leading, no clipped glyphs
 
         private readonly RichTextBox _body;
         private readonly StackPanel _resultPanel;
@@ -44,6 +44,12 @@ namespace OMNIX.Core.Ui
         private DispatcherTimer _copyFeedbackTimer;
 
         public string RawText { get { return _rawText; } }
+        internal RichTextBox BodyForSelection { get { return _body; } }
+        internal void SetRangeSelected(bool selected)
+        {
+            if (selected) SetResourceReference(Border.BackgroundProperty, "B.Surface");
+            else Background = Brushes.Transparent;
+        }
 
         // Last citation/journal renders, kept so a fa/en switch can
         // re-label those rows instead of leaving them in the old language.
@@ -170,7 +176,7 @@ namespace OMNIX.Core.Ui
                 ColumnWidth = double.PositiveInfinity,
                 LineHeight = BodyLineHeight
             };
-            _doc.SetCurrentValue(System.Windows.Documents.TextElement.FontFamilyProperty, new FontFamily("Segoe UI, Tahoma, Arial"));
+            _doc.SetCurrentValue(System.Windows.Documents.TextElement.FontFamilyProperty, new FontFamily("Arial, Tahoma"));
             _doc.SetCurrentValue(System.Windows.Documents.TextElement.FontSizeProperty, BodyFontSize);
             _doc.SetResourceReference(TextElement.ForegroundProperty,
                 IsUser ? "B.BubbleUserForeground" : "B.BubbleAiForeground");

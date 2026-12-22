@@ -248,13 +248,6 @@ namespace OMNIX.Core.Agent.Database
             catch { return false; }
         }
 
-        /// <summary>Forget one local recipe by structural hash.</summary>
-        public bool ForgetRecipe(string hash)
-        {
-            try { return OpenRecipes().Delete(hash); }
-            catch { return false; }
-        }
-
         /// <summary>
         /// Import an anonymized export (own recipes from another PC).
         /// Bounded, schema-checked, re-sanitized, idempotent (counts take

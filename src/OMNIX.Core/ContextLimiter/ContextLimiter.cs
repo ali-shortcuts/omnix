@@ -24,41 +24,6 @@ namespace OMNIX.Core.ContextLimiter
         }
     }
 
-    /// <summary>Spec Layer 4: splits oversized payloads into manageable chunks.</summary>
-    public static class Chunker
-    {
-        public static string[] SplitByChars(string text, int maxCharsPerChunk)
-        {
-            if (string.IsNullOrEmpty(text)) return new string[0];
-            // A non-positive chunk size (corrupt setting) used to loop
-            // forever appending empty chunks until OOM. One chunk preserves
-            // the data; callers enforce their own overall caps.
-            if (maxCharsPerChunk <= 0 || text.Length <= maxCharsPerChunk)
-                return new[] { text };
-
-            var parts = new System.Collections.Generic.List<string>();
-            int start = 0;
-            while (start < text.Length)
-            {
-                int len = Math.Min(maxCharsPerChunk, text.Length - start);
-                int cut = start + len;
-                if (cut < text.Length)
-                {
-                    // Prefer breaking at a newline so tables/rows stay
-                    // intact. Search only inside this chunk: including the
-                    // char at `cut` made chunks maxCharsPerChunk+1 long.
-                    int nl = text.LastIndexOf('\n', cut - 1, len);
-                    if (nl > start) len = nl - start + 1;
-                    else if (len > 1 && char.IsHighSurrogate(text[start + len - 1]))
-                        len--; // never split a surrogate pair across chunks
-                }
-                parts.Add(text.Substring(start, len));
-                start += len;
-            }
-            return parts.ToArray();
-        }
-    }
-
     /// <summary>
     /// Spec Layer 4: deterministic local summarizer (no AI call): keeps the structure —
     /// headings/first rows/selection stats — and marks truncation honestly.

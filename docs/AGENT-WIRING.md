@@ -85,7 +85,7 @@ sources and citations are computed by code.
 | Visual/structural verification | WIRED | `VisualLoop.Decide` budgets; unknown vision = no capture; structural fallback fa/en; structured verification authoritative over image |
 | Citations/report | WIRED | `DatabaseCitations.Build/ReportText` from compiled plan; chips via `ResultObserver`; partial builds cite only completed sheets |
 | Learning recipe | WIRED | Recorded on success and partial failure, anonymized by construction (structure only), persisted + deduped; export/share opt-in only |
-| Provider 429/402 | WIRED | `HttpStatusMapper` categories; 429 retried only with provider Retry-After ≤30 s (`ProviderProtocol.RateLimitRetryDelayMs` + `RetryPolicy`); 402 fail-fast, localized fa/en; circuit breaker + failover *suggestion* (see orphans) |
+| Provider 429/402 | WIRED | `HttpStatusMapper` categories; 429 retried only with provider Retry-After ≤30 s (`ProviderProtocol.RateLimitRetryDelayMs` + `RetryPolicy`); 402 fail-fast, localized fa/en; circuit breaker; no provider switch/dialog — selected model stays |
 
 ## Gate rules (as enforced in code)
 
@@ -134,7 +134,7 @@ sources and citations are computed by code.
 | Stop mid-build | CTS checked before/after every stage and around confirmation/apply; already-created sheets remain; checkpoint persisted per stage. Caveat: no partial-build report/citations are shown for a user Stop (cancellation propagates as a request boundary), and checkpoint resume rejects compiled plans >36 steps, so «ادامه» cannot resume a large database build — sheet-collision guard prevents duplicate rebuilds |
 | Stage apply/verify failure | Partial report: completed/total, failing stage, citations for created sheets, "repair existing sheets, do not rebuild duplicates"; unverified recipe recorded; resubmitting `build_database` refused once a plan started |
 | Provider 429 | Short Retry-After (≤30 s): bounded retry with that delay. Daily-quota/long/no Retry-After: fail fast, localized error, health/circuit recorded |
-| Provider 402 | Fail fast (never retried), localized "credit empty" fa/en, failover suggestion computed |
+| Provider 402 | Fail fast (never retried), localized "credit empty" fa/en; selected model stays, no switch dialog |
 | Non-vision / unknown model | No image captured or sent; structural layout report + fa/en disclosure appended; capture that fails/oversized also falls through to structural |
 | Ask-mode write attempt | Blocked before gate/preview, recoverable fa/en text, model answers with reads/citations; reads incl. `load_skill` still run |
 | Document switch mid-request | Scope validator aborts before COM is touched; late results never applied to the new document |
@@ -184,10 +184,10 @@ sources and citations are computed by code.
 | Orphan | Disposition |
 |---|---|
 | `table.create`/`table.insert` ungated; `chart.insert` wrong-host skill; gate could require unloadable skill | **Fixed** in `Tools.cs` (above) + wiring tests |
-| `AiGateway.SuggestFailover` event has no subscriber — failover suggestion computed on 402/429/circuit-open but never shown | Flagged for pane-UI owner; user still gets the localized provider error. Not touched (UI ownership) |
+| Provider switch/failover dialog | **Removed** — selected provider/model never changes automatically and no switch dialog exists; exact error inline, deterministic known-template build still runs |
 | `Skills.Reload()` never called — user skill dropped into `%AppData%\OMNIX\skills` mid-session is picked up only after restart | Flagged; documented behaviour until pane/settings wires a reload |
 | `Skills.SkillsPromptSection` / `CatalogSummary` — no production caller (gateway deliberately uses `RenderSlice` auto-load instead) | Kept as documented internal/diagnostic API, covered by tests |
-| `FailoverPolicy` (Resilience.cs) — superseded by `ProviderHealthTracker`, kept as compatibility helper | Kept, documented in code |
+| Provider health/circuit (`ProviderHealthTracker`) | Kept for honest error/circuit state only; never routes to another provider |
 | `VisualLoop` clipboard/merge/print-area helpers + layout-capability list missing `chart.insert`/`table.add`/`pivot.create` (and dead id `image.insert`) | Flagged for capture/design owner; structural fallback still runs for `build_database` |
 | `ExecuteRead` `verify_execution_plan` case unreachable (routed to `ExecuteVerificationAsync` first) | Harmless dead case; left (executor under parallel edit) |
 | Recipe recorded `verified=true` when no native verifier exists on the host | Flagged; all three shipped adapters implement verification, so this is a theoretical path |

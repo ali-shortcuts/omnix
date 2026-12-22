@@ -95,9 +95,9 @@ namespace OMNIX.Core.AiGateway
     /// </summary>
     public static class ChatRequestBudgeter
     {
-        private const int HardMaxHistoryTurns = 80;
-        private const int HardMaxHistoryChars = 48 * 1024;
-        private const int MaxSingleHistoryTurnChars = 12 * 1024;
+        private const int HardMaxHistoryTurns = 40;
+        private const int HardMaxHistoryChars = 16 * 1024;
+        private const int MaxSingleHistoryTurnChars = 6 * 1024;
         private const int MaxSystemPromptChars = 32 * 1024;
         private const int MaxCurrentTurnChars = 64 * 1024;
         private const int MaxCurrentImages = 4;
@@ -125,6 +125,14 @@ namespace OMNIX.Core.AiGateway
 
         public static ChatRequest Apply(ChatRequest source)
         {
+            return Apply(source, false);
+        }
+
+        /// <summary>Compact profile for slow hosted endpoints (NVIDIA):
+        /// smaller system/history/current caps so prefill cannot stall
+        /// first token; the selected model and request meaning stay.</summary>
+        public static ChatRequest Apply(ChatRequest source, bool compact)
+        {
             if (source == null)
                 throw new OmnixException(ErrorCode.CORE_ERROR,
                     "The AI request is empty.", "ChatRequestBudgeter.Apply received null.", "Retry the request.");
@@ -134,24 +142,24 @@ namespace OMNIX.Core.AiGateway
 
             var settings = SettingsManager.Instance.Settings;
             int configuredTurns = settings != null ? settings.HistoryMaxMessages : HardMaxHistoryTurns;
-            int maxTurns = Math.Max(1, Math.Min(HardMaxHistoryTurns, configuredTurns));
+            int maxTurns = Math.Max(1, Math.Min(compact ? 20 : HardMaxHistoryTurns, configuredTurns));
 
             // ContextMaxTokens is a user-controlled context preference, not an exact tokenizer.
             // Use it only as a conservative character budget hint, then enforce hard caps.
             int configuredTokens = settings != null ? settings.ContextMaxTokens : 3000;
             long hintedChars = (long)Math.Max(1000, configuredTokens) * 8L;
-            int maxHistoryChars = (int)Math.Max(8 * 1024L, Math.Min(HardMaxHistoryChars, hintedChars));
+            int maxHistoryChars = compact ? 8 * 1024 : (int)Math.Max(8 * 1024L, Math.Min(HardMaxHistoryChars, hintedChars));
 
             var result = new ChatRequest
             {
-                SystemPrompt = TruncatePreservingEnds(source.SystemPrompt, MaxSystemPromptChars),
+                SystemPrompt = TruncatePreservingEnds(source.SystemPrompt, compact ? 12 * 1024 : MaxSystemPromptChars),
                 History = BuildBoundedHistory(source.History, maxTurns, maxHistoryChars,
                     source.UserTurn != null ? source.UserTurn.Text : null),
-                UserTurn = CloneCurrentTurn(source.UserTurn),
+                UserTurn = CloneCurrentTurn(source.UserTurn, compact ? 16 * 1024 : MaxCurrentTurnChars),
                 UseNativeTools = source.UseNativeTools,
                 PinnedSkillId = source.PinnedSkillId,
                 CrossAppHandoffText = source.CrossAppHandoffText == null ? null
-                    : TruncatePreservingEnds(source.CrossAppHandoffText, 6000)
+                    : TruncatePreservingEnds(source.CrossAppHandoffText, compact ? 2000 : 6000)
             };
             return result;
         }
@@ -383,9 +391,13 @@ namespace OMNIX.Core.AiGateway
                    text.IndexOf("OMNIX TOOL RESULT:", 0, limit, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
-        private static ChatTurn CloneCurrentTurn(ChatTurn turn)
+        private static ChatTurn CloneCurrentTurn(ChatTurn turn, int maxChars)
         {
             string text = turn.Text ?? string.Empty;
+            // Compact endpoints: truncate preserving both ends instead
+            // of rejecting a long tool result the model still needs.
+            if (maxChars < MaxCurrentTurnChars && text.Length > maxChars)
+                text = TruncatePreservingEnds(text, maxChars);
             if (text.Length > MaxCurrentTurnChars)
                 throw OmnixException.Model(
                     "This message is too large for one OMNIX request (maximum 64 KB of text). Split it into smaller messages.");

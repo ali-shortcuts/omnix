@@ -31,6 +31,8 @@
     <Compile Include="..\..\src\OMNIX.Core\Logging\BugMonitor.cs" Link="Logging\BugMonitor.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\BugMonitorAudit.cs" Link="Logging\BugMonitorAudit.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\Logger.cs" Link="Logging\Logger.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Errors\ErrorCode.cs" Link="Errors\ErrorCode.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Logging\RuntimeDiagnosticJournal.cs" Link="Logging\RuntimeDiagnosticJournal.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Diagnostics\EnvironmentInfo.cs" Link="Diagnostics\EnvironmentInfo.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Localization\BidiText.cs" Link="Localization\BidiText.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Localization\TextDirection.cs" Link="Localization\TextDirection.cs" />
@@ -48,7 +50,6 @@
     <Compile Include="..\..\src\OMNIX.Core\Security\UntrustedData.cs" Link="Security\UntrustedData.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\StageRunner.cs" Link="Database\StageRunner.cs" />
     <Compile Include="..\..\src\OMNIX.Core\AiGateway\ProviderPresets.cs" Link="AiGateway\ProviderPresets.cs" />
-    <Compile Include="..\..\src\OMNIX.Core\AiGateway\FailoverPolicy.cs" Link="AiGateway\FailoverPolicy.cs" />
     <Compile Include="..\..\src\OMNIX.Core\AiGateway\ModelTestPipeline.cs" Link="AiGateway\ModelTestPipeline.cs" />
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_school.json" LogicalName="OMNIX.Agent.db_school.json" />
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_clinic.json" LogicalName="OMNIX.Agent.db_clinic.json" />
@@ -86,6 +87,7 @@
     <Compile Include="..\..\src\OMNIX.Core\Agent\SkillsSelector.cs" Link="Agent\SkillsSelector.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\SkillPicker.cs" Link="Agent\SkillPicker.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\StandingInstructions.cs" Link="Agent\StandingInstructions.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Localization\ActivityLabels.cs" Link="Localization\ActivityLabels.cs" />
     <EmbeddedResource Include="..\..\skills\excel-database\SKILL.md" LogicalName="OMNIX.Skills.excel-database.md" />
     <EmbeddedResource Include="..\..\skills\excel-formulas\SKILL.md" LogicalName="OMNIX.Skills.excel-formulas.md" />
     <EmbeddedResource Include="..\..\skills\word-document\SKILL.md" LogicalName="OMNIX.Skills.word-document.md" />

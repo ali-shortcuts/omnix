@@ -90,7 +90,8 @@ namespace OMNIX.Core.AiGateway
         {
             if (ex == null) return false;
             // Timeout: never resend the same heavy request — gateway
-            // deterministic rescue / failover is faster and honest.
+            // deterministic rescue / exact inline error is faster and honest;
+            // the selected model is never switched automatically.
             if (ex.Code == ErrorCode.NETWORK_ERROR) return true;
             if (ex.Code == ErrorCode.TIMEOUT) return false;
             if (ex.Code != ErrorCode.PROVIDER_ERROR) return false;

@@ -201,17 +201,12 @@ namespace OMNIX.Word
 
         private static string PaneCaption()
         {
-            try
-            {
-                string lang = OMNIX.Core.Settings.SettingsManager.Instance
-                    .Settings.UiLanguage;
-                string caption = OMNIX.Core.Localization.Strings.T(
-                    "S.Tab.Chat", lang);
-                if (!string.IsNullOrWhiteSpace(caption) &&
-                    caption != "S.Tab.Chat") return caption;
-            }
-            catch { }
-            return "Chat";
+            // Office owns the pane title bar and rejects a blank
+            // caption (proven in real Excel), so the caption is the
+            // most minimal non-empty mark possible; the real header
+            // is the in-pane Chat|Templates|Settings row directly
+            // below it. E_INVALIDARG falls back to "Chat" at Add.
+            return "\u00B7";
         }
 
         private CustomTaskPane CreatePane(IntPtr key, object ownerWindow)

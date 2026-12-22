@@ -20,7 +20,7 @@ namespace OMNIX.Core.AiGateway
 {
     /// <summary>
     /// Layer 5 — AI Gateway: the single entry point between UI and providers.
-    /// Responsibilities: privacy enforcement, adaptive provider routing, retry/failover suggestions,
+    /// Responsibilities: privacy enforcement, adaptive provider routing, retry handling,
     /// whitelisted Office tool loop, Vision attachment routing and untrusted-data wrapping.
     /// The UI never talks to a provider directly.
     /// </summary>
@@ -49,12 +49,6 @@ namespace OMNIX.Core.AiGateway
         public PrivacyGate Privacy { get { return _privacy; } }
         public ProviderHealthTracker Health { get { return _health; } }
 
-        /// <summary>
-        /// Raised when OMNIX can identify a genuinely usable alternative after a provider failure
-        /// or while the selected provider is in a short circuit-breaker cooldown. This is a suggestion only:
-        /// OMNIX never silently moves Office data from one cloud provider to another.
-        /// </summary>
-        public event Action<IProviderAdapter> SuggestFailover;
 
         internal static bool IsUnsupportedAccessClaim(string text)
         {
@@ -239,8 +233,8 @@ namespace OMNIX.Core.AiGateway
                     accessClarified = true;
                     runtimePreflight =
                         "OMNIX RUNTIME PREFLIGHT (authoritative, measured before provider execution):\n" +
-                        "Office access: " + SafeRuntimeSummary(access != null ? access.ContentForModel : null, 1400) + "\n" +
-                        "Document map: " + SafeRuntimeSummary(map != null ? map.ContentForModel : null, 2200) + "\n" +
+                        "Office access: " + SafeRuntimeSummary(access != null ? access.ContentForModel : null, 700) + "\n" +
+                        "Document map: " + SafeRuntimeSummary(map != null ? map.ContentForModel : null, 1200) + "\n" +
                         "The original user request requires actual Office mutation. A text-only answer is not completion.";
                     Logger.Gateway("Mutation preflight completed; accessSuccess=" + (access != null && access.Success) +
                                    "; mapSuccess=" + (map != null && map.Success));
@@ -476,10 +470,10 @@ namespace OMNIX.Core.AiGateway
                             // Slow free models + large tool prompt can
                             // legitimately take >45s to first token
                             // (model works elsewhere, OMNIX timed out).
-                            // 75s first token, 60s stream stall, then
-                            // deterministic rescue/failover — never a
+                            // 90s first token, 75s stream stall, then
+                            // deterministic rescue — never a
                             // silent 10-minute wait, never retry timeout.
-                            var firstTokenDeadline = DateTime.UtcNow.AddSeconds(75);
+                            var firstTokenDeadline = DateTime.UtcNow.AddSeconds(90);
                             int heartbeatTicks = 0;
                             while (!pending.IsCompleted)
                             {
@@ -489,7 +483,7 @@ namespace OMNIX.Core.AiGateway
                                 // Stop cancels roundToken: the delay
                                 // completes cancelled and WhenAny returns
                                 // it without throwing. Without this check
-                                // the loop spins until the 75s deadline
+                                // the loop spins until the 90s deadline
                                 // and Stop appears dead.
                                 roundToken.ThrowIfCancellationRequested();
                                 if (done == pending) break;
@@ -502,18 +496,18 @@ namespace OMNIX.Core.AiGateway
                                     Volatile.Read(ref sawDelta) != 0 &&
                                     DateTime.UtcNow.Ticks -
                                         Interlocked.Read(ref lastDeltaTicks) >
-                                        TimeSpan.FromSeconds(60).Ticks;
+                                        TimeSpan.FromSeconds(75).Ticks;
                                 if (firstTokenTimeout || streamStalled)
                                 {
                                     toolExecutor?.ReportRequestPhase("timeout",
                                         firstTokenTimeout
-                                            ? "waitingFor=provider_first_token;boundSeconds=75"
-                                            : "waitingFor=provider_stream;stallSeconds=60");
+                                            ? "waitingFor=provider_first_token;boundSeconds=90"
+                                            : "waitingFor=provider_stream;stallSeconds=75");
                                     RuntimeDiagnosticJournal.Event(
                                         "provider_timeout", null,
                                         firstTokenTimeout
-                                            ? "first_token_75s"
-                                            : "stream_stall_60s",
+                                            ? "first_token_90s"
+                                            : "stream_stall_75s",
                                         null, ErrorCode.TIMEOUT,
                                         "round=" + (round + 1));
                                     roundCts.Cancel();
@@ -525,14 +519,14 @@ namespace OMNIX.Core.AiGateway
                         catch (OperationCanceledException)
                         {
                             ct.ThrowIfCancellationRequested();
-                            toolExecutor?.ReportRequestPhase("timeout", "provider_round_bound"); throw OmnixException.Timeout("Provider round exceeded its bound (75s first token / 60s stream stall / 180s round); Office changes already applied were retained. Inspect before retrying.");
+                            toolExecutor?.ReportRequestPhase("timeout", "provider_round_bound"); throw OmnixException.Timeout("Provider round exceeded its bound (90s first token / 75s stream stall / 180s round); Office changes already applied were retained. Inspect before retrying.");
                         }
                         finally { Interlocked.Exchange(ref deltasOpen, 0); }
                     }
                     // finish_reason=error (e.g. OpenRouter upstream failure
                     // mid-stream) is a provider failure, not a success:
                     // route it through the failure path so health and the
-                    // failover suggestion see it.
+                    // failure handling sees it.
                     if (response != null &&
                         response.FinishReason == Http.ProviderProtocol.FinishError)
                         throw OmnixException.Provider(
@@ -559,12 +553,13 @@ namespace OMNIX.Core.AiGateway
                     BugMonitorAudit.RecordProviderSample(provider.Info.Id,
                         sw.ElapsedMilliseconds, false, 0, Logger.HostName);
                     RuntimeDiagnosticJournal.Event("provider_call_end", null, "error", sw.ElapsedMilliseconds, ex.Code,
-                        "round=" + (round + 1));
-                    // No automatic routing/switching by default: the
-                    // selected model stays. Only suggest an alternative;
-                    // the user decides whether to switch.
-                    if (ShouldSuggestAlternative(ex))
-                        SuggestAlternative(provider, req.HasImages, "request_failure_" + ex.Code);
+                        "round=" + (round + 1) + "; " +
+                        RuntimeDiagnosticJournal.FailureReason(ex.Message) +
+                        SafeProviderErrorFields(ex.TechnicalDetails));
+                    // No automatic routing/switching and no switch
+                    // dialog: the selected model stays. A known database
+                    // builds deterministically below; every other failure
+                    // is reported honestly inline by the workspace.
                     var rescuedProvider = await TryDeterministicTemplateBuildAsync(
                         request, hostAdapter, toolExecutor, agentMode,
                         mutationRequested, writeAttempted,
@@ -1242,26 +1237,44 @@ namespace OMNIX.Core.AiGateway
         // write, but the user's words clearly name a known template and
         // nothing was written. Build it through the same inline-confirm +
         // staged executor path; honest note that the model failed.
+        // Only whitelisted diagnostic fields reach the monitor;
+        // TechnicalDetails as a whole never goes to disk.
+        private static string SafeProviderErrorFields(string technical)
+        {
+            if (string.IsNullOrEmpty(technical)) return "";
+            var sb = new System.Text.StringBuilder();
+            foreach (string field in new[] { "HTTP", "category", "retry_after_seconds" })
+            {
+                var match = System.Text.RegularExpressions.Regex.Match(
+                    technical, field + "=([A-Za-z0-9_.-]+)");
+                if (match.Success) sb.Append("; ").Append(field).Append("=").Append(match.Groups[1].Value);
+            }
+            return sb.ToString();
+        }
+
         private async Task<ChatResponse> TryDeterministicTemplateBuildAsync(
             ChatRequest request, IHostAdapter hostAdapter,
             ToolExecutor toolExecutor, AgentMode agentMode,
             bool mutationRequested, bool writeAttempted,
             string reason, CancellationToken ct)
         {
+            bool buildMayHaveApplied = false;
             try
             {
                 if (toolExecutor == null || hostAdapter == null) return null;
                 string text = request != null && request.UserTurn != null
                     ? request.UserTurn.Text : null;
-                string templateSource;
-                string template = DeterministicFallback.ResolveTemplate(
+                string templateSource; string guardRejection;
+                string template;
+                DeterministicFallback.TryResolveGuarded(
                     text,
                     request != null && request.History != null
                         ? request.History
                             .Where(t => t != null && t.Role == ChatRole.User)
                             .Select(t => t.Text)
                         : null,
-                    out templateSource);
+                    out template, out templateSource, out guardRejection);
+                if (guardRejection != "none") template = null;
                 if (!DeterministicFallback.Eligible(agentMode,
                         hostAdapter.Host.ToString(), mutationRequested,
                         writeAttempted, template))
@@ -1272,7 +1285,8 @@ namespace OMNIX.Core.AiGateway
                         hostAdapter.Host + ";mutation=" + mutationRequested +
                         ";writeAttempted=" + writeAttempted +
                         ";template=" + (template ?? "none") +
-                        ";source=" + templateSource + ";reason=" + reason);
+                        ";source=" + templateSource +
+                        ";guard=" + guardRejection + ";reason=" + reason);
                     return null;
                 }
                 RuntimeDiagnosticJournal.Event("deterministic_fallback",
@@ -1288,11 +1302,51 @@ namespace OMNIX.Core.AiGateway
                          t.Role == ChatRole.User && ContainsPersian(t.Text)));
                 var args = new JObject { ["template"] = template };
                 if (persianRequest) args["language"] = "fa";
-                var result = await toolExecutor.ExecuteAsync(new ToolCall
+                // Skill-gate auto-load is not a build failure: the gate
+                // marked the required skill loaded and nothing was
+                // applied, so retry the SAME deterministic call once
+                // immediately. Without this, a request whose auto-load
+                // picked only excel-database (e.g. «دیتابیس دوکان»:
+                // دکان trigger is not a substring of دوکان) silently
+                // fell through to the slow model / provider error and
+                // the known template never built.
+                ToolResult result = null;
+                for (int attempt = 0; attempt < 2; attempt++)
                 {
-                    Name = ToolNames.BuildDatabase,
-                    ArgumentsJson = args.ToString(Newtonsoft.Json.Formatting.None)
-                }, hostAdapter, ct).ConfigureAwait(true);
+                    result = await toolExecutor.ExecuteAsync(new ToolCall
+                    {
+                        Name = ToolNames.BuildDatabase,
+                        ArgumentsJson = args.ToString(
+                            Newtonsoft.Json.Formatting.None)
+                    }, hostAdapter, ct).ConfigureAwait(true);
+                    if (result == null || !result.SkillGateAutoLoaded ||
+                        attempt == 1)
+                        break;
+                    RuntimeDiagnosticJournal.Event(
+                        "deterministic_fallback", ToolNames.BuildDatabase,
+                        "skill_gate_auto_loaded_retry", null, null,
+                        "template=" + template + ";reason=" + reason);
+                    toolExecutor.ReportRequestPhase(
+                        "deterministic_rescue",
+                        "template=" + template + ";attempt=2",
+                        "build_database · " + template);
+                }
+                buildMayHaveApplied = result != null &&
+                    !result.WriteNotStarted;
+                if (!DeterministicFallback.IsTerminal(result))
+                {
+                    // Nothing was applied: never mask the original
+                    // provider error and never block the model
+                    // fallback. Returning null lets every caller do
+                    // the right thing (rethrow / fall through).
+                    RuntimeDiagnosticJournal.Event("deterministic_fallback",
+                        ToolNames.BuildDatabase,
+                        "failed_not_started_fallthrough", null, null,
+                        "template=" + template + ";reason=" + reason + ";" +
+                        RuntimeDiagnosticJournal.FailureReason(
+                            result == null ? null : result.ContentForModel));
+                    return null;
+                }
                 bool persian = persianRequest;
                 bool deterministicFirst = reason != null &&
                     reason.IndexOf("deterministic-first",
@@ -1318,17 +1372,29 @@ namespace OMNIX.Core.AiGateway
                     return new ChatResponse { Text = note + (persian ? (result.ResultSummaryFa ?? result.UserTextFa ?? "") : (result.ResultSummaryEn ?? result.UserTextEn ?? "")) };
                 }
                 if (result != null && result.WriteCancelledByUser)
+                {
+                    RuntimeDiagnosticJournal.CompleteRequest(
+                        "deterministic_fallback_cancelled", 0, 0, false);
                     return new ChatResponse { Text =
                         (persian ? "ساخت در تأیید لغو شد؛ چیزی ساخته نشد."
                                  : "The build was cancelled at confirmation; nothing was built.") };
+                }
+                RuntimeDiagnosticJournal.CompleteRequest(
+                    "deterministic_fallback_failed", 0, 1, false);
+                string causeNote = deterministicFirst ? "" :
+                    (persian ? " (علت: " + reason + ")"
+                             : " (cause: " + reason + ")");
                 if (result != null && (!string.IsNullOrWhiteSpace(result.UserTextFa) ||
                         !string.IsNullOrWhiteSpace(result.UserTextEn)))
                     return new ChatResponse { Text =
                         (persian
                             ? "دیتابیس ساخته نشد؛ نتیجهٔ دقیق ساخت مستقیم: "
                             : "The database was NOT built; exact direct-build result: ") +
-                        (persian ? result.UserTextFa : result.UserTextEn) };
-                return null;
+                        (persian ? result.UserTextFa : result.UserTextEn) +
+                        causeNote };
+                return new ChatResponse { Text = (persian
+                    ? "دیتابیس ساخته نشد؛ ساخت مستقیم نتیجهٔ قابل تأیید نداد."
+                    : "The database was NOT built; the direct build returned no verifiable result.") + causeNote };
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
@@ -1336,7 +1402,16 @@ namespace OMNIX.Core.AiGateway
                 Logger.Error("gateway", "Deterministic template fallback failed", ex);
                 RuntimeDiagnosticJournal.ExceptionEvent("deterministic_fallback",
                     ToolNames.BuildDatabase, "exception", null, ex);
-                return null;
+                // Exception before anything applied: fall through so
+                // the original provider error / model attempt stands.
+                if (!buildMayHaveApplied) return null;
+                RuntimeDiagnosticJournal.CompleteRequest(
+                    "deterministic_fallback_failed", 0, 1, false);
+                bool persian = ContainsPersian(request != null && request.UserTurn != null
+                    ? request.UserTurn.Text : null);
+                return new ChatResponse { Text = persian
+                    ? "دیتابیس ساخته نشد؛ ساخت مستقیم با خطا متوقف شد: " + ex.GetType().Name
+                    : "The database was NOT built; the direct build stopped with: " + ex.GetType().Name };
             }
         }
 
@@ -1386,162 +1461,6 @@ namespace OMNIX.Core.AiGateway
             return ContainsPersian(request != null && request.UserTurn != null ? request.UserTurn.Text : null)
                 ? "\n\n[پاسخ به‌دلیل سقف طول خروجی مدل نیمه‌کاره قطع شد؛ برای ادامه «ادامه بده» بنویسید.]"
                 : "\n\n[The answer was cut off at the model's output length limit; say \"continue\" to carry on.]";
-        }
-
-        private bool ShouldSuggestAlternative(OmnixException ex)
-        {
-            if (ex == null) return false;
-            // Deterministic request-shape errors (400/409/413/422) would
-            // fail identically on another provider; suggesting failover
-            // there is noise. Availability, quota/payment (402/429),
-            // auth and model errors can genuinely be fixed by switching.
-            if (!Http.ProviderProtocol.FailoverCanHelp(ex.TechnicalDetails))
-                return false;
-            if (ProviderHealthTracker.IsAvailabilityFailure(ex.Code)) return true;
-            return ex.Code == ErrorCode.AUTH_ERROR || ex.Code == ErrorCode.MODEL_ERROR;
-        }
-
-        private string CandidateModel(string providerId)
-        {
-            try
-            {
-                string model;
-                var settings = SettingsManager.Instance.Settings;
-                var models = settings.Models;
-                if (models != null && models.TryGetValue(providerId, out model) &&
-                    !string.IsNullOrWhiteSpace(model))
-                    return model;
-                // Custom/agentrouter models may live only in the endpoint
-                // config; the circuit key must match the model that would
-                // actually be sent, or an open circuit is missed.
-                if (string.Equals(providerId, "custom", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(providerId, "agentrouter", StringComparison.OrdinalIgnoreCase))
-                {
-                    var cp = settings.EndpointConfig(providerId);
-                    return cp != null ? cp.Model : null;
-                }
-                return null;
-            }
-            catch { return null; }
-        }
-
-        private void SuggestAlternative(IProviderAdapter current, bool needsVision, string reason)
-        {
-            var handler = SuggestFailover;
-            if (handler == null) return;
-
-            var next = FindBestFailoverCandidate(current, needsVision);
-            if (next == null) return;
-
-            Logger.Gateway("Adaptive failover suggestion: current=" + (current != null ? current.Info.Id : "none") +
-                           " candidate=" + next.Info.Id +
-                           " reason=" + reason +
-                           " privacy=" + SettingsManager.Instance.Settings.Privacy +
-                           " needsVision=" + needsVision +
-                           " candidatePenalty=" + _health.GetRoutingPenalty(next.Info.Id, CandidateModel(next.Info.Id)));
-            handler(next);
-        }
-
-        /// <summary>
-        /// Chooses a failover SUGGESTION, not an automatic cloud destination. Priority is:
-        /// compatible local AI first, then configured cloud providers whose current access profile
-        /// includes a free tier/model/credit allowance, then other configured cloud providers.
-        /// Within the same class, recently healthy/lower-latency providers rank ahead of degraded
-        /// providers. Open circuits are excluded. LocalOnly never suggests a cloud provider.
-        /// </summary>
-        private IProviderAdapter FindBestFailoverCandidate(IProviderAdapter current, bool needsVision)
-        {
-            var settings = SettingsManager.Instance.Settings;
-            var candidates = new List<IProviderAdapter>();
-
-            foreach (var provider in _registry.All)
-            {
-                if (provider == null || provider.Info == null) continue;
-                if (current != null && string.Equals(provider.Info.Id, current.Info.Id, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                if (!IsFailoverCandidateUsable(provider, needsVision, settings.Privacy))
-                    continue;
-                candidates.Add(provider);
-            }
-
-            return candidates
-                .OrderBy(p => FailoverRank(p.Info))
-                .ThenBy(p => _health.GetRoutingPenalty(p.Info.Id, CandidateModel(p.Info.Id)))
-                .ThenBy(p => p.Info.DisplayName ?? p.Info.Id, StringComparer.OrdinalIgnoreCase)
-                .FirstOrDefault();
-        }
-
-        private bool IsFailoverCandidateUsable(IProviderAdapter provider, bool needsVision, PrivacyMode privacyMode)
-        {
-            if (_health.IsCircuitOpen(provider.Info.Id, CandidateModel(provider.Info.Id))) return false;
-
-            bool endpointConfigured =
-                string.Equals(provider.Info.Id, "custom", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(provider.Info.Id, "agentrouter", StringComparison.OrdinalIgnoreCase);
-            if (endpointConfigured)
-            {
-                // Key is optional for user endpoints (loopback/LAN servers
-                // often have none); a configured Base URL is the gate.
-                var cp = SettingsManager.Instance.Settings.EndpointConfig(provider.Info.Id);
-                // EndpointConfig fabricates defaults (localhost:8080 /
-                // agentrouter.org) for a never-configured provider, so a
-                // Base URL alone proves nothing: without a chosen model
-                // the suggestion would switch the user to a dead endpoint.
-                if (cp == null || string.IsNullOrWhiteSpace(cp.BaseUrl) ||
-                    string.IsNullOrWhiteSpace(CandidateModel(provider.Info.Id)))
-                    return false;
-            }
-            else if (provider.Info.Kind != ProviderKind.Local &&
-                     provider.Info.RequiresApiKey &&
-                     !SettingsManager.Instance.HasApiKey(provider.Info.Id))
-            {
-                return false;
-            }
-
-            if ((string.Equals(provider.Info.Id, "ollama", StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(provider.Info.Id, "lmstudio", StringComparison.OrdinalIgnoreCase)) &&
-                !_registry.IsLocalAvailable(provider.Info.Id))
-                return false;
-
-            try
-            {
-                // Configure BEFORE the privacy verdict: a loopback custom
-                // endpoint only becomes Kind=Local here, and LocalOnly must
-                // still be able to suggest it (never a cloud provider).
-                provider.Configure(_router.BuildCredentials(provider.Info.Id));
-                if (privacyMode == PrivacyMode.LocalOnly &&
-                    provider.Info.Kind != ProviderKind.Local)
-                    return false;
-                if (needsVision && !provider.SupportsVisionNow()) return false;
-            }
-            catch
-            {
-                return false;
-            }
-
-            return true;
-        }
-
-        private static int FailoverRank(ProviderInfo info)
-        {
-            if (info == null) return 99;
-            if (info.Kind == ProviderKind.Local) return 0;
-
-            switch (info.AccessProfile)
-            {
-                case ProviderAccessProfile.FreeModelsAvailable:
-                    return 1;
-                case ProviderAccessProfile.FreeTierAvailable:
-                    return 2;
-                case ProviderAccessProfile.FreeCreditsAvailable:
-                    return 3;
-                case ProviderAccessProfile.AccountDependent:
-                    return 5;
-                case ProviderAccessProfile.CustomEndpoint:
-                    return 6;
-                default:
-                    return 7;
-            }
         }
 
         public static string BuildSystemPrompt(IHostAdapter hostAdapter, OfficeContext context)

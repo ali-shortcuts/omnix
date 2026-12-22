@@ -66,15 +66,6 @@ namespace OMNIX.Core.AiGateway
             Logger.Gateway("PrivacyGate: cloud send approved (rememberSession=" + remember + ")");
         }
 
-        public void EnsureAllowedForLocal(IProviderAdapter provider)
-        {
-            if (provider == null || provider.Info.Kind == ProviderKind.Local) return;
-            PrivacyMode mode = SettingsManager.Instance.Settings.Privacy;
-            if (mode == PrivacyMode.LocalOnly)
-                throw new OmnixException(ErrorCode.PRIVACY_BLOCKED,
-                    Localization.Strings.T("S.Privacy.LocalOnlyBlocked").Replace("{0}", provider.Info.DisplayName),
-                    "PrivacyMode=LocalOnly", "Switch to local AI or change Privacy Mode.");
-        }
     }
 
     public sealed class ProviderRouter
