@@ -375,11 +375,31 @@ internal static class MonitorGapsTests
             "v02: FitToPagesTall isolated in builder and capability");
         string executor = read("src/OMNIX.Core/Tools/ToolExecutor.cs");
         check(executor.Contains("skill_gate_auto_loaded;continued=true") &&
-              executor.Contains("rootCause=plan_missing;continued=true"),
-            "v02: skill/plan gates auto-continue");
+              executor.Contains("rootCause=plan_complete_segment;continued=true") &&
+              executor.Contains("duplicate_suppressed") &&
+              executor.Contains("IsExactAppliedStep"),
+            "v02: skill/plan gates auto-continue without duplicate mutation");
         string gateway = read("src/OMNIX.Core/AiGateway/AiGateway.cs");
         check(gateway.Contains("mutationRequested && successfulWrites == 0"),
             "v02: mutation success requires verified writes");
+        // CI regression (NativeContractGatewayRegression): OMNIX
+        // self-executes the accepted plan, then the model re-calls
+        // the exact step. That repeat must be recognised as an
+        // already-applied duplicate, never a second mutation; a
+        // distinct repair write must not be suppressed, and an
+        // unplanned write must still hit PLAN REQUIRED (no
+        // auto-plan bypass with empty checks). ExecutionPlan is
+        // not compiled into this harness, so pin the source
+        // contract here; the compiled WPF acceptance proves the
+        // behaviour end to end on Windows CI.
+        string plan = read("src/OMNIX.Core/Agent/ExecutionPlan.cs");
+        check(plan.Contains("IsExactAppliedStep") &&
+              plan.Contains("PlanStepIdentity.Matches") &&
+              plan.Contains("_applied.Contains(id)") &&
+              executor.Contains("duplicate_suppressed") &&
+              executor.Contains("Execution.HasPlan && Execution.Complete") &&
+              !executor.Contains("!Execution.HasPlan || Execution.Complete"),
+            "v02: exact applied step duplicate-suppressed, plan gate intact");
         var report = DiagnosticReport.Analyze(new List<JObject>
         {
             new JObject
@@ -393,5 +413,21 @@ internal static class MonitorGapsTests
         });
         check((int)report["summary"]["page_setup_warning_continued"] == 1,
             "v02: diagnostic export keeps PageSetup particle");
+        // Request-budget CI: sanitized export must never carry a
+        // model ID (token-shaped secret in "model" leaked), and
+        // the retention cap is a named constant the harness uses.
+        var secretReport = DiagnosticReport.Analyze(new List<JObject>
+        {
+            new JObject
+            {
+                ["event"]="request_start", ["traceId"]="0123456789abcdef",
+                ["model"]="OMNIX_SECRET_0123456789abcdef0123456789abcdef",
+                ["provider"]="OMNIX_SECRET_0123456789abcdef0123456789abcdef"
+            }
+        });
+        check(!secretReport.ToString().Contains("OMNIX_SECRET"),
+            "v02: diagnostic export never leaks model/provider secret marker");
+        check(DiagnosticReport.MaxRetainedEvents == 20000,
+            "v02: diagnostic retention cap is the named 20000 constant");
     }
 }
