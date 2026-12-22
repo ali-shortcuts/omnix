@@ -788,8 +788,12 @@ namespace OMNIX.Core.Agent.Database
             // composing both used to fail duplicate-sheet even though the
             // model only listed valid digits. The later primitive entity
             // takes its distinct title as sheet (کارمندان دولتی /
-            // Government employees). Custom entities keep the precise
-            // duplicate-sheet error.
+            // Government employees). When gov_employee comes first the
+            // later employee title equals the shared sheet, so instead
+            // the earlier entity takes its distinct title and the later
+            // one keeps the shared name: the pair builds in either
+            // order. Custom entities keep the precise duplicate-sheet
+            // error.
             var usedSheets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var entity in spec.Entities)
             {
@@ -798,6 +802,22 @@ namespace OMNIX.Core.Agent.Database
                     !string.IsNullOrWhiteSpace(entity.Title) &&
                     !usedSheets.Contains(entity.Title))
                     entity.Sheet = entity.Title;
+                else if (entity.Sheet != null &&
+                    usedSheets.Contains(entity.Sheet) &&
+                    entity.Primitive != null)
+                {
+                    var earlier = spec.Entities.FirstOrDefault(e =>
+                        e != entity && e.Primitive != null &&
+                        string.Equals(e.Sheet, entity.Sheet,
+                            StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrWhiteSpace(e.Title) &&
+                        !usedSheets.Contains(e.Title));
+                    if (earlier != null)
+                    {
+                        earlier.Sheet = earlier.Title;
+                        usedSheets.Add(earlier.Sheet);
+                    }
+                }
                 if (entity.Sheet != null) usedSheets.Add(entity.Sheet);
             }
 

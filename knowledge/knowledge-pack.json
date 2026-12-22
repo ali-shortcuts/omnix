@@ -147,7 +147,7 @@
       "corrections": 0,
       "successCount": 1,
       "failureCount": 0,
-      "appVersion": "0.1",
+      "appVersion": "0.2",
       "firstSeenUtc": "2026-12-21T00:00:00Z",
       "lastSeenUtc": "2026-12-21T00:00:00Z"
     },
@@ -404,7 +404,7 @@
       "corrections": 0,
       "successCount": 1,
       "failureCount": 0,
-      "appVersion": "0.1",
+      "appVersion": "0.2",
       "firstSeenUtc": "2026-12-21T00:00:00Z",
       "lastSeenUtc": "2026-12-21T00:00:00Z"
     },
@@ -555,7 +555,7 @@
       "corrections": 0,
       "successCount": 1,
       "failureCount": 0,
-      "appVersion": "0.1",
+      "appVersion": "0.2",
       "firstSeenUtc": "2026-12-21T00:00:00Z",
       "lastSeenUtc": "2026-12-21T00:00:00Z"
     },
@@ -736,7 +736,7 @@
       "corrections": 0,
       "successCount": 1,
       "failureCount": 0,
-      "appVersion": "0.1",
+      "appVersion": "0.2",
       "firstSeenUtc": "2026-12-21T00:00:00Z",
       "lastSeenUtc": "2026-12-21T00:00:00Z"
     },
@@ -1056,7 +1056,7 @@
       "corrections": 0,
       "successCount": 1,
       "failureCount": 0,
-      "appVersion": "0.1",
+      "appVersion": "0.2",
       "firstSeenUtc": "2026-12-21T00:00:00Z",
       "lastSeenUtc": "2026-12-21T00:00:00Z"
     },
@@ -1291,7 +1291,7 @@
       "corrections": 0,
       "successCount": 1,
       "failureCount": 0,
-      "appVersion": "0.1",
+      "appVersion": "0.2",
       "firstSeenUtc": "2026-12-21T00:00:00Z",
       "lastSeenUtc": "2026-12-21T00:00:00Z"
     },
@@ -1615,7 +1615,7 @@
       "corrections": 0,
       "successCount": 1,
       "failureCount": 0,
-      "appVersion": "0.1",
+      "appVersion": "0.2",
       "firstSeenUtc": "2026-12-21T00:00:00Z",
       "lastSeenUtc": "2026-12-21T00:00:00Z"
     },
@@ -1796,7 +1796,7 @@
       "corrections": 0,
       "successCount": 1,
       "failureCount": 0,
-      "appVersion": "0.1",
+      "appVersion": "0.2",
       "firstSeenUtc": "2026-12-21T00:00:00Z",
       "lastSeenUtc": "2026-12-21T00:00:00Z"
     },
@@ -2160,7 +2160,7 @@
       "corrections": 0,
       "successCount": 1,
       "failureCount": 0,
-      "appVersion": "0.1",
+      "appVersion": "0.2",
       "firstSeenUtc": "2026-12-21T00:00:00Z",
       "lastSeenUtc": "2026-12-21T00:00:00Z"
     },
@@ -2439,7 +2439,7 @@
       "corrections": 0,
       "successCount": 1,
       "failureCount": 0,
-      "appVersion": "0.1",
+      "appVersion": "0.2",
       "firstSeenUtc": "2026-12-21T00:00:00Z",
       "lastSeenUtc": "2026-12-21T00:00:00Z"
     },
@@ -2724,7 +2724,7 @@
       "corrections": 0,
       "successCount": 1,
       "failureCount": 0,
-      "appVersion": "0.1",
+      "appVersion": "0.2",
       "firstSeenUtc": "2026-12-21T00:00:00Z",
       "lastSeenUtc": "2026-12-21T00:00:00Z"
     },
@@ -2956,7 +2956,7 @@
       "corrections": 0,
       "successCount": 1,
       "failureCount": 0,
-      "appVersion": "0.1",
+      "appVersion": "0.2",
       "firstSeenUtc": "2026-12-21T00:00:00Z",
       "lastSeenUtc": "2026-12-21T00:00:00Z"
     },
@@ -3086,7 +3086,7 @@
       "corrections": 0,
       "successCount": 1,
       "failureCount": 0,
-      "appVersion": "0.1",
+      "appVersion": "0.2",
       "firstSeenUtc": "2026-12-21T00:00:00Z",
       "lastSeenUtc": "2026-12-21T00:00:00Z"
     }
@@ -3121,5 +3121,5 @@
     "warehouse.capacity": "200",
     "warehouse.language": "fa"
   },
-  "checksum": "c134dcb81f7462e738ae84e4a5ff76aa4250ba9c9a44a3323b652fb5da690741"
+  "checksum": "08446fbaf83eb1173f10882a0ca00bcbaf9ce044eb3dc2ec3670ba271f28345f"
 }

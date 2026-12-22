@@ -195,7 +195,7 @@ namespace OMNIX.Core.Agent.Database
         private static readonly string[] PayStatusEn =
             { "Paid", "On credit", "Part paid", "Cancelled" };
 
-        public static readonly SkillPrimitive[] All =
+        private static readonly SkillPrimitive[] CoreAll =
         {
             new SkillPrimitive
             {
@@ -1134,6 +1134,9 @@ namespace OMNIX.Core.Agent.Database
                 Sample = null
             }
         };
+
+        public static readonly SkillPrimitive[] All =
+            CoreAll.Concat(ExpandedPrimitives.All).ToArray();
 
         // Indexes over the compile-time catalogue, built once: ById was
         // a linear scan called per compose token / completion companion,
