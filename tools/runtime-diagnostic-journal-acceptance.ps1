@@ -151,9 +151,9 @@ public static class RuntimeDiagnosticJournalHarness
         if(!findings.Any(f=>(string)f["code"]=="stage_without_end_event" && (string)f["evidence"]=="incomplete_evidence")) failures.Add("Report lost incomplete-stage qualification.");
         var completed=requests.OfType<JObject>().Single(r=>(string)r["traceId"]=="cccccccccccccccc");
         if(((JArray)completed["findings"]).Count!=0) failures.Add("Completed request falsely diagnosed as incomplete.");
-        var many=Enumerable.Range(0,5002).Select(i=>(JObject)done.DeepClone());
+        var many=Enumerable.Range(0,DiagnosticReport.MaxRetainedEvents+2).Select(i=>(JObject)done.DeepClone());
         var bounded=DiagnosticReport.Analyze(many);
-        if((int)bounded["retainedEvents"]!=5000 || (int)bounded["evictedEvents"]!=2) failures.Add("Diagnostic report event limit failed.");
+        if((int)bounded["retainedEvents"]!=DiagnosticReport.MaxRetainedEvents || (int)bounded["evictedEvents"]!=2) failures.Add("Diagnostic report event limit failed.");
         RuntimeDiagnosticJournal.BeginRequest("Excel",true,0,0,false);
         RuntimeDiagnosticJournal.ExceptionEvent("write_apply_end","insert_formula","exception",123,new System.Runtime.InteropServices.COMException(marker,-2147467259));
         RuntimeDiagnosticJournal.AbandonRequest("provider_exception",null);
