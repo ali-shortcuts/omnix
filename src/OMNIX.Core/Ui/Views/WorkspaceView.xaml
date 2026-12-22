@@ -154,6 +154,12 @@
                 <RadioButton x:Name="TabAbout" Visibility="Collapsed" Style="{StaticResource TabToggle}"
                              GroupName="OmnixTabs" Content="{DynamicResource S.Tab.About}" Checked="ShowAbout" />
                 <RadioButton x:Name="TabLearn" Visibility="Collapsed" Style="{StaticResource TabToggle}" GroupName="OmnixTabs" Content="{DynamicResource S.Tab.Learn}" Checked="ShowLearn" />
+                <Button x:Name="ThemeToggleButton" Content="☀" Style="{StaticResource OmnixButton}"
+                        Click="OnThemeToggle" Margin="2,0,0,0" Padding="5,0" MinHeight="20" FontSize="12.5" VerticalAlignment="Center"
+                        AutomationProperties.AutomationId="OMNIX.ThemeToggle" AutomationProperties.Name="{DynamicResource S.Settings.Theme}" />
+                <Button x:Name="PaneDefaultButton" Content="{DynamicResource S.Pane.Default}" Style="{StaticResource OmnixButton}"
+                        Click="OnPaneDefault" Margin="2,0,0,0" Padding="5,0" MinHeight="20" FontSize="11" VerticalAlignment="Center"
+                        AutomationProperties.AutomationId="OMNIX.PaneDefault" />
                 <Button x:Name="WorkspaceMenuButton" Content="☰" FontFamily="Segoe UI Symbol" Style="{StaticResource OmnixButton}"
                         Click="OpenWorkspaceMenu" Margin="2,0,0,0" Padding="5,0" MinHeight="20" FontSize="12.5" VerticalAlignment="Center" ToolTip="{DynamicResource S.Menu}"
                         AutomationProperties.AutomationId="OMNIX.WorkspaceMenu" AutomationProperties.Name="{DynamicResource S.Menu}" />

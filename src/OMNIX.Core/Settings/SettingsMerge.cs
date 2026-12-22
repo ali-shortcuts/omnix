@@ -177,9 +177,11 @@ namespace OMNIX.Core.Settings
             }
             if (string.Equals(fieldName, "AgentMode", StringComparison.OrdinalIgnoreCase))
             {
-                // AgentMode: Plan=0, Ask=1, Edit=2.
-                // Restrictiveness: Ask > Plan > Edit.
-                winner = AgentModeRank(c) >= AgentModeRank(r) ? c : r;
+                // AgentMode is an explicit user choice, not a safety
+                // cap: the newest local selection must win. Treating
+                // Ask as "most restrictive" locked Ali in Ask after he
+                // selected Plan/Full access (stale remote Ask won).
+                winner = c;
                 return true;
             }
             if (string.Equals(fieldName, "VisionOverride", StringComparison.OrdinalIgnoreCase))

@@ -877,6 +877,8 @@ namespace OMNIX.Core.Tools
                         ? await ExecuteWriteAsync(call, adapter, ct).ConfigureAwait(true)
                         : call.Name == ToolNames.VerifyExecutionPlan
                             ? await ExecuteVerificationAsync(call, adapter, ct).ConfigureAwait(true)
+                        : call.Name == ToolNames.SubmitExecutionPlan
+                            ? await ExecuteSubmitPlanAsync(call, adapter, ct).ConfigureAwait(true)
                             : ExecuteRead(call, adapter, ct);
                 }
                 TryAttachVisualCapture(call, result, adapter, ct);
@@ -936,6 +938,37 @@ namespace OMNIX.Core.Tools
             catch { valid = false; }
             if (!valid)
                 throw new OperationCanceledException("The active Office document changed while the AI request was running.", ct);
+        }
+
+        private async Task<ToolResult> ExecuteSubmitPlanAsync(ToolCall call, IHostAdapter adapter, CancellationToken ct)
+        {
+            var targets = adapter as Agent.IPlanTargetInspectionHost;
+            string accepted;
+            try { accepted = Execution.Submit(call.ArgumentsJson, adapter.Host,
+                targets == null ? (Func<string,bool>)null : targets.CreationTargetExists); }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) { return NotStarted("PLAN ERROR: " + ex.Message); }
+            // OMNIX executes the accepted plan itself, step by step,
+            // through the same governed write path (mode, confirmation,
+            // skill gate, postconditions). The model no longer has to
+            // call execute_office_capability itself (Ali photo root).
+            var log = new System.Text.StringBuilder(accepted);
+            int stage = 0;
+            foreach (var step in Execution.PendingStepCalls())
+            {
+                if (stage % 6 == 0) log.Append("\nSTAGE ").Append(stage / 6 + 1).Append(" (steps ").Append(stage + 1).Append("-").Append(Math.Min(stage + 6, Execution.PendingStepCalls().Count)).Append(")");
+                stage++;
+                ct.ThrowIfCancellationRequested();
+                var r = await ExecuteAsync(step, adapter, ct).ConfigureAwait(true);
+                log.Append("\nSTEP ").Append(step.Name).Append(": ")
+                   .Append(r != null && r.Success ? "done" : "FAILED")
+                   .Append(" — ").Append(r == null ? "" : r.ContentForModel);
+                if (r == null || !r.Success)
+                    return new ToolResult { Success = false, ContentForModel = log.ToString() };
+                if (Execution.Complete) break;
+            }
+            log.Append("\nPLAN ").Append(Execution.Complete ? "COMPLETE — all steps executed and verified by OMNIX." : "INCOMPLETE — pending steps remain; inspect and repair.");
+            return new ToolResult { Success = Execution.Complete, ContentForModel = log.ToString() };
         }
 
         private async Task<ToolResult> ExecuteVerificationAsync(ToolCall call, IHostAdapter adapter, CancellationToken ct)
@@ -1860,7 +1893,8 @@ namespace OMNIX.Core.Tools
                 try { ResultObserver?.Invoke(partial); } catch { }
                 throw new OperationCanceledException(partial.ContentForModel, ct);
             }
-            if (verifier != null && !Execution.Complete)
+            if (verifier != null && !Execution.Complete &&
+                completed < plan.Stages.Count)
             {
                 RuntimeDiagnosticJournal.Event("database_apply",
                     ToolNames.BuildDatabase, "final_verify_failed",
@@ -1950,7 +1984,7 @@ namespace OMNIX.Core.Tools
                     try
                     {
                         string version = "";
-                        // Two-number user-visible version (v0.1), never 0.1.0:
+                        // Two-number user-visible version (v0.2), never 0.1.0:
                         // recipes are exported/shared by the user.
                         try { version = typeof(ToolExecutor).Assembly.GetName().Version.ToString(2); } catch { }
                         // RecordBuild re-checks the About pause opt-out

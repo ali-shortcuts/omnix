@@ -37,6 +37,7 @@ namespace OMNIX.Core.Ui
             _controller = controller;
             ChatPage.Initialize(controller);
             _ready = true;
+            SyncThemeToggle();
             TabChat.IsChecked = true;
         }
 
@@ -74,6 +75,24 @@ namespace OMNIX.Core.Ui
             double available = ActualHeight > 0 ? ActualHeight - 48 : 380;
             menu.MaxHeight = Math.Max(160, Math.Min(380, available));
         }
+        private void SyncThemeToggle()
+        {
+            bool dark = Settings.SettingsManager.Instance.Settings.Theme !=
+                Settings.ThemeMode.Light;
+            ThemeToggleButton.Content = dark ? "☀" : "☾";
+            ThemeToggleButton.ToolTip = dark ? "Day" : "Night";
+        }
+        private void OnThemeToggle(object sender, RoutedEventArgs e)
+        {
+            var settings = Settings.SettingsManager.Instance.Settings;
+            settings.Theme = settings.Theme == Settings.ThemeMode.Light
+                ? Settings.ThemeMode.Dark : Settings.ThemeMode.Light;
+            Settings.SettingsManager.Instance.SaveExplicit();
+            Theming.ThemeManager.Instance.NotifySettingsChanged();
+            SyncThemeToggle();
+        }
+        private void OnPaneDefault(object sender, RoutedEventArgs e)
+        { ChatPage.RequestPaneDefault(); }
         private void OpenWorkspaceMenu(object sender, RoutedEventArgs e)
         {
             RuntimeDiagnosticJournal.Ui("open_workspace_menu");
@@ -104,6 +123,7 @@ namespace OMNIX.Core.Ui
             menu.IsOpen=true;
         }
         public void ShowAboutTab() { TabAbout.IsChecked=true; }
+        public void ShowAboutSection(string section) { ShowAboutTab(); EnsureAbout().ShowSection(section); }
         public void ShowLearnTab() { TabLearn.IsChecked=true; }
 
         public void ShowChatTab() { TabChat.IsChecked = true; }

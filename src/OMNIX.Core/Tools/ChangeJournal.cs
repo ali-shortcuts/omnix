@@ -86,7 +86,7 @@ namespace OMNIX.Core.Tools
         public double MarginTop = -1, MarginBottom = -1;
         public int ZOrderPosition;
         public string HyperlinkAddress; // null = unknown, "" = none
-        // Expansion lane (v0.1): alt text, text direction, picture crop
+        // Expansion lane (v0.2): alt text, text direction, picture crop
         // and chart-edit state. Same unknown conventions as above:
         // strings null = unknown ("" = none), tri-states -1 = unknown,
         // crop -1 = unknown, chart type/legend position 0 = unknown.

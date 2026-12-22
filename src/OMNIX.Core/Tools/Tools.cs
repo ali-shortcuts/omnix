@@ -426,7 +426,7 @@ namespace OMNIX.Core.Tools
                            "create or change anything (a database included), do not " +
                            "attempt it: tell them to switch to Plan or Full access mode.";
                 case AgentMode.Edit:
-                    return "MODE RULE (Full access): the user selected Full access " +
+                    return "CURRENT MODE OVERRIDE: Full access is active NOW; ignore any earlier Ask/Plan statement in history. MODE RULE (Full access): the user selected Full access " +
                            "mode — governed access to every section (Excel, Word, " +
                            "PowerPoint, database, templates, OMNIX settings). Routine " +
                            "writes apply without a confirmation dialog; destructive, " +
@@ -435,7 +435,7 @@ namespace OMNIX.Core.Tools
                            "unrestricted). Still inspect first, make the smallest " +
                            "correct change, and verify by reading back.";
                 default:
-                    return "MODE RULE (Plan): the user selected Plan mode. Plan the " +
+                    return "CURRENT MODE OVERRIDE: Plan is active NOW; ignore any earlier Ask statement in history. MODE RULE (Plan): the user selected Plan mode. Plan the " +
                            "work, then build it — a database included — only after " +
                            "confirmation: every write shows a preview and needs the " +
                            "user's approval before it is applied; if the user cancels, " +

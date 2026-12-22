@@ -2,17 +2,17 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <!-- OMNIX Light theme — optimized for a 360px docked task pane -->
     <Color x:Key="C.Background">#FFFFFF</Color>
-    <Color x:Key="C.Surface">#EEF4F3</Color>
+    <Color x:Key="C.Surface">#F2F2F7</Color>
     <Color x:Key="C.Foreground">#1B1D23</Color>
     <!-- #626778: 4.99:1 on BubbleAi, 5.21:1 on Surface (was #6B7080 at 4.38:1 on BubbleAi) -->
     <Color x:Key="C.ForegroundDim">#626778</Color>
-    <Color x:Key="C.Accent">#0F766E</Color>
+    <Color x:Key="C.Accent">#0066CC</Color>
     <Color x:Key="C.AccentForeground">#FFFFFF</Color>
     <!-- #7F87A0: 3.57:1 on Background, 3.31:1 on Surface (WCAG non-text 3:1; was #B9BECD at 1.86:1) -->
     <Color x:Key="C.Border">#7F87A0</Color>
-    <Color x:Key="C.BubbleUser">#DCEBFA</Color>
-    <Color x:Key="C.BubbleUserForeground">#102A43</Color>
-    <Color x:Key="C.BubbleAi">#F1F5F4</Color>
+    <Color x:Key="C.BubbleUser">#0066CC</Color>
+    <Color x:Key="C.BubbleUserForeground">#FFFFFF</Color>
+    <Color x:Key="C.BubbleAi">#FFFFFF</Color>
     <Color x:Key="C.BubbleAiForeground">#1B1D23</Color>
     <Color x:Key="C.CodeBackground">#F2F3F8</Color>
     <Color x:Key="C.CodeKeyword">#0369A1</Color>
@@ -20,7 +20,7 @@
     <Color x:Key="C.CodeComment">#626778</Color>
     <!-- #9C4A00 on code bg #F2F3F8 = 5.59:1 (was #B35900 at 4.36:1) -->
     <Color x:Key="C.CodeNumber">#9C4A00</Color>
-    <Color x:Key="C.Link">#0F766E</Color>
+    <Color x:Key="C.Link">#0066CC</Color>
     <Color x:Key="C.Danger">#C62828</Color>
     <Color x:Key="C.Success">#0A7D33</Color>
 

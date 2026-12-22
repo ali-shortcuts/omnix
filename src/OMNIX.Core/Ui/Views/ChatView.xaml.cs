@@ -130,6 +130,7 @@ namespace OMNIX.Core.Ui
             // a view-level PreviewKeyDown hijacked Ctrl+C in the
             // composer with a stale bubble-range selection.
             MessagesScroll.PreviewKeyDown += OnSelectionKeyDown;
+            PreviewKeyDown += OnCtrlCStop;
             InputBox.GotKeyboardFocus += (sender, args) => ClearRangeSelection();
             ApplyA11yLabels(); // names/tooltips/help + earlier/jump pills
             ApplyExecutionDetails(false); // Steps collapsed by default, inside composer
@@ -230,6 +231,19 @@ namespace OMNIX.Core.Ui
                 e.Handled = true; // keep range; Ctrl+C copies it, no single-message copy
                 MessagesScroll.Focus();
             }
+        }
+
+        private void OnCtrlCStop(object sender, KeyEventArgs e)
+        {
+            if (!_busy || e.Key != Key.C ||
+                (Keyboard.Modifiers & ModifierKeys.Control) == 0) return;
+            // Copy wins when text is actually selected.
+            if (_selectionRangeMode) return;
+            foreach (var bubble in _bubbles)
+                if (bubble.BodyForSelection != null &&
+                    !bubble.BodyForSelection.Selection.IsEmpty) return;
+            e.Handled = true;
+            RequestStop();
         }
 
         private void OnSelectionKeyDown(object sender, KeyEventArgs e)
@@ -402,12 +416,8 @@ namespace OMNIX.Core.Ui
             SendButton.ToolTip = sendHint;
             System.Windows.Automation.AutomationProperties.SetHelpText(
                 SendButton, sendHint);
-            string stop = Localization.Strings.T("S.Chat.Stop", lang);
-            System.Windows.Automation.AutomationProperties.SetName(
-                StopButton, stop);
-            StopButton.ToolTip = stop;
-            System.Windows.Automation.AutomationProperties.SetHelpText(
-                StopButton, stop);
+            ExecutionToggle.ToolTip = Localization.Strings.T(
+                "S.Chat.Stop", lang);
             string closeReview = Localization.Strings.T(
                 "S.A11y.CloseReview", lang);
             System.Windows.Automation.AutomationProperties.SetName(
@@ -458,6 +468,18 @@ namespace OMNIX.Core.Ui
                     if (_controller == null || _busy) return;
                     _controller.SendMessage(captured.Prompt, null);
                 };
+                menu.Items.Add(item);
+            }
+            menu.Items.Add(new Separator());
+            foreach (var section in new[] { "monitor", "learning" })
+            {
+                string capturedSection = section;
+                var item = new MenuItem { Header = Localization.Strings.T(
+                    section == "monitor" ? "S.BugMonitor.Title" : "S.Learning.Title", UiLanguage) };
+                System.Windows.Automation.AutomationProperties.SetAutomationId(
+                    item, "OMNIX.Template." + section);
+                item.Click += (sender, args) =>
+                { if (_controller != null) _controller.ShowAboutSection(capturedSection); };
                 menu.Items.Add(item);
             }
         }
@@ -557,12 +579,11 @@ namespace OMNIX.Core.Ui
                 "mode=" + mode);
             try
             {
-                if (_busy) { SyncModeSelector(); return; }
                 var settings = OMNIX.Core.Settings.SettingsManager.Instance.Settings;
                 if (settings.AgentMode != mode)
                 {
                     settings.AgentMode = mode;
-                    OMNIX.Core.Settings.SettingsManager.Instance.QueueSave();
+                    OMNIX.Core.Settings.SettingsManager.Instance.SaveExplicit();
                 }
                 SyncModeSelector();
             }
@@ -951,6 +972,7 @@ namespace OMNIX.Core.Ui
         // (startup harness) the request is a harmless no-op. These
         // stay enabled while a request runs: Close cancels it, exactly
         // like the Office X.
+        public void RequestPaneDefault() { RequestPaneChrome(PaneChromeAction.ResetDefault); }
         private void RequestPaneChrome(PaneChromeAction action)
         {
             if (_controller != null) _controller.RequestPaneChromeAction(action);
@@ -1434,7 +1456,7 @@ namespace OMNIX.Core.Ui
 
         private void ApplyExecutionDetails(bool expanded)
         {
-            ExecutionDetails.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+            ExecutionDetails.Visibility = _busy || expanded ? Visibility.Visible : Visibility.Collapsed;
             string steps = Localization.Strings.T("S.Chat.Steps", UiLanguage);
             // Visible activity header is only "Waiting for model":
             // the toggle is an arrow, no Steps/provider/elapsed text.
@@ -1463,9 +1485,6 @@ namespace OMNIX.Core.Ui
             bool wasBusy = _busy;
             _busy = busy;
             _stopRequested = false;
-            StopButton.IsEnabled = true;
-            StopButton.Content = Localization.Strings.T(
-                "S.Chat.Stop", UiLanguage);
             ApplyComposerMaxHeight();
             ModeMenuButton.IsEnabled = !busy;
             ModelMenuButton.IsEnabled = !busy;
@@ -1517,18 +1536,15 @@ namespace OMNIX.Core.Ui
             if (!busy && ReviewBorder.Visibility == Visibility.Visible)
                 RefreshReviewPanel();
             bool sendFocused = SendButton.IsKeyboardFocused;
-            bool stopFocused = StopButton.IsKeyboardFocused;
             bool statusFocused = ExecutionToggle.IsKeyboardFocused;
             SendButton.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
-            StopButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
             // While working the bottom frame shows ONLY the compact
             // thinking/to-do/activity summary + Stop: input and
             // attach/mode controls collapse (draft preserved) so the
             // composer never rises or eats chat space.
             InputBox.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
             ComposerToolbarLeft.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
-            if (busy && sendFocused) StopButton.Focus();
-            else if (!busy && (stopFocused || statusFocused)) SendButton.Focus();
+            if (!busy && statusFocused) SendButton.Focus();
             if (busy)
             {
                 foreach (var item in TemplatesMenu.Items.OfType<MenuItem>())
@@ -1678,11 +1694,17 @@ namespace OMNIX.Core.Ui
             // Provider/model/phase/operation/elapsed texts are removed
             // from the header; chronological activity lines below keep
             // old at top and latest at bottom.
+            string current = string.IsNullOrEmpty(_executionOperation)
+                ? "" : Localization.ActivityLabels.Localize(
+                    _executionOperation, UiLanguage,
+                    key => Localization.Strings.T(key, UiLanguage));
             ExecutionText.Text = _stopRequested
                 ? Localization.Strings.T("S.Chat.Stopping", UiLanguage)
                 : IsTerminalExecutionPhase(_lastOperationPhase)
                 ? "" : Localization.Strings.T(
-                    "S.Execution.Phase.Waiting", UiLanguage);
+                    "S.Execution.Phase.Waiting", UiLanguage) +
+                    (current.Length > 0 ? " · " + current : "") +
+                    " · Ctrl+C";
             ExecutionText.ToolTip = null;
             ExecutionText.SetResourceReference(TextBlock.ForegroundProperty,
                 "B.Foreground");
@@ -1793,7 +1815,7 @@ namespace OMNIX.Core.Ui
                 string timing = Localization.ActivityLabels.FormatStepTiming(
                     stepSpan, elapsedNow, UiLanguage);
                 _operationHistory.Enqueue(Localization.BidiText.LocalizeDigits(
-                    DateTime.Now.ToString("HH:mm") + " " + timing,
+                    DateTime.Now.ToString("HH") + " " + timing,
                     Localization.Strings.IsPersian(UiLanguage)) +
                     " " + content);
                 while (_operationHistory.Count > 400) _operationHistory.Dequeue();
@@ -2103,18 +2125,15 @@ namespace OMNIX.Core.Ui
             Send();
         }
 
-        private void OnStop(object sender, RoutedEventArgs e)
+        private void RequestStop()
         {
-            RuntimeDiagnosticJournal.Ui("on_stop");
+            RuntimeDiagnosticJournal.Ui("ctrl_c_stop");
             // Instant visual stop: the pane must react in the same
             // click, not only when the provider/tool unwinds (Ali:
             // Stop did nothing). Header switches to Stopping, the
             // button disables against double-clicks, then the real
             // cancellation runs; SetBusy(false) restores Stop.
             _stopRequested = true;
-            StopButton.IsEnabled = false;
-            StopButton.Content = Localization.Strings.T(
-                "S.Chat.Stopping", UiLanguage);
             RenderExecutionStatus();
             if (_controller != null) _controller.StopStreaming();
         }

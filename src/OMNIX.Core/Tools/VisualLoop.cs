@@ -318,7 +318,7 @@ namespace OMNIX.Core.Tools
         public static int EffectivePaceMs(int settingMs, bool teachingMode)
         {
             if (teachingMode) return Math.Max(700, Math.Min(2000, settingMs));
-            if (settingMs <= 0) return 0;
+            if (settingMs <= 0) return 120;
             return Math.Max(1, Math.Min(2000, settingMs));
         }
 

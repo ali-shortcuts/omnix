@@ -36,7 +36,14 @@ namespace OMNIX.Core.Reference
             string templates="";
             if(offset==0 && type!=HostType.Excel)
                 templates="\n"+(string.Equals(language,"fa",StringComparison.OrdinalIgnoreCase)?"الگوها: ":"Templates: ")+(type==HostType.Word?"report · letter · meeting":"briefing · training · sales");
-            return SearchReference(host, query, offset, language) + recipes + templates + "\n\n" + label + "\n" + catalog;
+            string corpus = string.IsNullOrWhiteSpace(query) ? ""
+                : "\n\nBundled knowledge corpus (reference only):\n" +
+                  Agent.KnowledgeCorpus.Search(host, query, 0);
+            string compositions = type == HostType.Excel && !string.IsNullOrWhiteSpace(query)
+                ? "\n\nCompositional database operations (build via build_database compose):\n" +
+                  Agent.Database.CompositionCapabilityCatalog.Search(query, 0)
+                : "";
+            return SearchReference(host, query, offset, language) + recipes + templates + corpus + compositions + "\n\n" + label + "\n" + catalog;
         }
 
         private static string FormulaGuidance(string query)

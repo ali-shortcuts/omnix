@@ -102,10 +102,19 @@ namespace OMNIX.Core.Logging
         {
             var state = Current.Value;
             long elapsed = state != null ? ElapsedMs(state.StartedTicks) : 0;
+            // Ambiguous is not success: a "success" status whose writes
+            // were never verified (or that also had failed writes) must
+            // not be counted as a verified success by any summary.
+            string outcome = OutcomeOf(status, null);
+            if (outcome == "success" && (!verified || failedWrites > 0))
+                outcome = "ambiguous";
+            else if (outcome == "other" && verified && failedWrites == 0)
+                outcome = "success";
             Event("request_complete", null, SafeToken(status, 40), elapsed, null,
                 "successfulWrites=" + Math.Max(0, successfulWrites) +
                 "; failedWrites=" + Math.Max(0, failedWrites) +
-                "; verified=" + verified);
+                "; verified=" + verified +
+                "; outcome=" + outcome);
             _lastCompleted = state;
             _lastCompletedTicks = Stopwatch.GetTimestamp();
             Current.Value = null;
@@ -116,7 +125,8 @@ namespace OMNIX.Core.Logging
         {
             var state = Current.Value;
             long elapsed = state != null ? ElapsedMs(state.StartedTicks) : 0;
-            Event("request_abort", null, SafeToken(status, 40), elapsed, errorCode, null);
+            Event("request_abort", null, SafeToken(status, 40), elapsed, errorCode,
+                "outcome=" + OutcomeOf(status, null));
             Current.Value = null;
             BugMonitor.CurrentTraceId = null;
         }
@@ -150,6 +160,14 @@ namespace OMNIX.Core.Logging
         private static string _lastUiAction;
         private static long _lastUiTicks;
         private static int _suppressedUiRepeats;
+        private static int _suppressedUiRepeatsTotal;
+
+        /// <summary>Cumulative programmatic UI repeats suppressed this
+        /// session (dedupe evidence, exported in the bug report).</summary>
+        internal static int SuppressedUiRepeatsTotal
+        {
+            get { lock (UiGate) return _suppressedUiRepeatsTotal; }
+        }
         private static long _uiClickSeq;
         private static readonly object UiGate = new object();
 
@@ -176,6 +194,7 @@ namespace OMNIX.Core.Logging
                     now - _lastUiTicks < Stopwatch.Frequency)
                 {
                     _suppressedUiRepeats++;
+                    _suppressedUiRepeatsTotal++;
                     return;
                 }
                 _lastUiAction = key;
@@ -196,6 +215,17 @@ namespace OMNIX.Core.Logging
             long? durationMs, string detail = null)
         {
             Event(operation, null, status, durationMs, null, detail);
+        }
+
+        /// <summary>Export outcome particle (diagnostics/recipes/report):
+        /// saved/cancelled/invalid_path/failed with duration and counts
+        /// only — never the destination path or file content. The click
+        /// alone (Ui export_*) proved nothing about the outcome.</summary>
+        public static void Export(string kind, string status,
+            long? durationMs, string detail = null)
+        {
+            Event("export_" + (SafeToken(kind, 40) ?? "report"), null,
+                status, durationMs, null, detail);
         }
 
         /// <summary>Proof the live activity box actually rendered (or
@@ -282,6 +312,13 @@ namespace OMNIX.Core.Logging
                 if (!string.IsNullOrEmpty(host)) o["host"] = host;
                 if (!string.IsNullOrEmpty(provider)) o["provider"] = provider;
                 if (!string.IsNullOrEmpty(model)) o["model"] = model;
+                string richOutcome = eventName == "user_visible_outcome"
+                    ? (status == "error" ? "failure"
+                        : status == "deterministic_build" ? "success"
+                        : "ambiguous")
+                    : OutcomeOf(status, detail);
+                o["outcome"] = richOutcome;
+                AddStructuredFields(o, null, detail);
                 string safeDetail = SafeDetail(detail, 900);
                 if (!string.IsNullOrEmpty(safeDetail)) o["detail"] = safeDetail;
                 if (!string.IsNullOrEmpty(why)) o["whyNoValidAnswer"] = why;
@@ -300,6 +337,7 @@ namespace OMNIX.Core.Logging
                     (string.IsNullOrEmpty(why) ? "" : "; why=" + why) +
                     "; chars=" + text.Length +
                     "; truncated=" + truncated +
+                    "; outcome=" + richOutcome +
                     (string.IsNullOrEmpty(safeDetail) ? "" : "; " + safeDetail),
                     host, Logger.OfficeVersion, traceId,
                     textField, recorded, text.Length, truncated,
@@ -342,7 +380,9 @@ namespace OMNIX.Core.Logging
                 string safeTool = SafeToken(toolName, 100);
                 string safeStatus = SafeToken(status, 80);
                 string safeDetail = SafeDetail(detail, 900);
-                string category = CategoryOf(safeEvent);
+                string capability = ExtractDetailToken(detail, "capability");
+                string category = CategoryOf(safeEvent, safeTool, capability);
+                string outcome = OutcomeOf(safeStatus, detail);
                 long durationMs = elapsedMs.HasValue
                     ? Math.Max(0, elapsedMs.Value) : 0;
                 string summary = SummaryOf(category, safeEvent, safeStatus,
@@ -371,6 +411,8 @@ namespace OMNIX.Core.Logging
                 if (!string.IsNullOrEmpty(provider)) o["provider"] = provider;
                 if (!string.IsNullOrEmpty(model)) o["model"] = model;
                 if (!string.IsNullOrEmpty(safeTool)) o["tool"] = safeTool;
+                o["outcome"] = outcome;
+                AddStructuredFields(o, safeTool, detail);
                 if (elapsedMs.HasValue) o["elapsedMs"] = durationMs;
                 if (errorCode.HasValue) o["errorCode"] = errorCode.Value.ToString();
                 if (hresult.HasValue) o["hresult"] = hresult.Value;
@@ -385,7 +427,8 @@ namespace OMNIX.Core.Logging
                     IsFailureStatus(safeStatus) ||
                     IsFailureEvent(safeEvent, safeStatus);
                 string severity = IsTerminalFailure(safeEvent, safeStatus)
-                    ? "error" : failure ? "warning" : "info";
+                    ? "error" : failure || outcome == "ambiguous"
+                        ? "warning" : "info";
                 BugMonitor.RecordStructured(severity,
                     category, safeEvent, safeStatus, summary,
                     "status=" + (safeStatus ?? "") +
@@ -395,6 +438,7 @@ namespace OMNIX.Core.Logging
                     (hresult.HasValue ? "; hresult=0x" + hresult.Value.ToString("X8") : "") +
                     (string.IsNullOrEmpty(provider) ? "" : "; provider=" + provider) +
                     (string.IsNullOrEmpty(model) ? "" : "; model=" + model) +
+                    "; outcome=" + outcome +
                     (string.IsNullOrEmpty(safeDetail) ? "" : "; " + safeDetail),
                     durationMs, null, host, Logger.OfficeVersion, traceId,
                     // Persist every event (info coalesced by BugMonitor):
@@ -456,7 +500,111 @@ namespace OMNIX.Core.Logging
                 s == "vision_not_supported" || s == "not_whitelisted" ||
                 s == "ask_blocked_write" || s == "no_valid_answer" ||
                 s == "provider_error" || s == "tripped" ||
-                s == "warn_blocked" || s == "privacy_blocked";
+                s == "warn_blocked" || s == "privacy_blocked" ||
+                IsAmbiguousStatus(s) || s == "unknown_operation";
+        }
+
+        /// <summary>Ambiguous outcomes: something may have happened but
+        /// was not verified. Never success; counted separately and
+        /// warning-severity so summaries cannot hide them.</summary>
+        internal static bool IsAmbiguousStatus(string status)
+        {
+            string s = (status ?? "").ToLowerInvariant();
+            return s.IndexOf("ambiguous", StringComparison.Ordinal) >= 0 ||
+                s.IndexOf("uncertain", StringComparison.Ordinal) >= 0 ||
+                s.IndexOf("unverified", StringComparison.Ordinal) >= 0 ||
+                s.IndexOf("no_verified_progress", StringComparison.Ordinal) >= 0 ||
+                s.IndexOf("final_before_readback", StringComparison.Ordinal) >= 0 ||
+                s.IndexOf("model_tools_not_verified", StringComparison.Ordinal) >= 0 ||
+                s.IndexOf("unknown_outcome", StringComparison.Ordinal) >= 0 ||
+                s.IndexOf("partial", StringComparison.Ordinal) >= 0 ||
+                s.IndexOf("incomplete", StringComparison.Ordinal) >= 0;
+        }
+
+        internal static bool IsSuccessStatus(string status)
+        {
+            string s = (status ?? "").ToLowerInvariant();
+            return s == "success" || s == "completed" ||
+                s == "completed_verified" || s == "checkpoint_verified" ||
+                s == "verified" || s == "built" || s == "saved" ||
+                s == "exported" || s == "journalled" || s == "pass" ||
+                s == "shown" || s == "loaded" || s == "loaded_composition" ||
+                s.StartsWith("auto_loaded", StringComparison.Ordinal);
+        }
+
+        /// <summary>Canonical outcome: success|failure|ambiguous|other.
+        /// Ambiguous wins over a success-shaped status whenever the
+        /// detail says unverified / failed writes / outcome=ambiguous.</summary>
+        internal static string OutcomeOf(string status, string detail)
+        {
+            string s = (status ?? "").ToLowerInvariant();
+            string d = (detail ?? "").ToLowerInvariant();
+            if (IsAmbiguousStatus(s) ||
+                d.IndexOf("outcome=ambiguous", StringComparison.Ordinal) >= 0)
+                return "ambiguous";
+            if (IsFailureStatus(s)) return "failure";
+            if (IsSuccessStatus(s))
+            {
+                if (d.IndexOf("verified=false", StringComparison.Ordinal) >= 0)
+                    return "ambiguous";
+                string failed = ExtractDetailToken(detail, "failedWrites");
+                int failedCount;
+                if (failed != null &&
+                    int.TryParse(failed, out failedCount) && failedCount > 0)
+                    return "ambiguous";
+                return "success";
+            }
+            return "other";
+        }
+
+        /// <summary>Structured capability/skill/mode fields extracted
+        /// from the detail tokens callers already emit (capability=,
+        /// skill=, mode=), so summaries count them without parsing
+        /// free text. Skill may be a "+"-joined ordered list.</summary>
+        internal static void AddStructuredFields(JObject o, string tool,
+            string detail)
+        {
+            if (o == null) return;
+            string capability = ExtractDetailToken(detail, "capability");
+            if (!string.IsNullOrEmpty(capability))
+                o["capability"] = SafeToken(capability, 100);
+            string skill = ExtractDetailToken(detail, "skill");
+            if (!string.IsNullOrEmpty(skill))
+                o["skill"] = SafeToken(skill, 160);
+            string mode = ExtractDetailToken(detail, "mode");
+            if (!string.IsNullOrEmpty(mode))
+                o["mode"] = SafeToken(mode.ToLowerInvariant(), 32);
+        }
+
+        internal static string ExtractDetailToken(string detail, string key)
+        {
+            if (string.IsNullOrEmpty(detail) || string.IsNullOrEmpty(key))
+                return null;
+            string marker = key + "=";
+            int searchFrom = 0;
+            while (searchFrom < detail.Length)
+            {
+                int at = detail.IndexOf(marker, searchFrom,
+                    StringComparison.OrdinalIgnoreCase);
+                if (at < 0) return null;
+                // Token boundary: start or ;/space before the key, so
+                // "failedWrites=" never matches key "writes".
+                if (at == 0 || detail[at - 1] == ';' ||
+                    detail[at - 1] == ' ' || detail[at - 1] == ',')
+                {
+                    int start = at + marker.Length, end = start;
+                    while (end < detail.Length &&
+                           (char.IsLetterOrDigit(detail[end]) ||
+                            detail[end] == '_' || detail[end] == '-' ||
+                            detail[end] == '.' || detail[end] == '+' ||
+                            detail[end] == '/'))
+                        end++;
+                    return end > start
+                        ? detail.Substring(start, end - start) : null;
+                }
+                searchFrom = at + marker.Length;
+            }
+            return null;
         }
 
         internal static bool IsFailureEvent(string eventName, string status)
@@ -488,9 +636,24 @@ namespace OMNIX.Core.Logging
         /// install/startup/ribbon/pane/UI/settings/provider/model/skill/
         /// tool/plan/confirmation/stage/reveal/verify/undo/error/
         /// performance/uninstall coverage is countable in the summary.</summary>
+        internal static string CategoryOf(string eventName, string tool,
+            string capability)
+        {
+            // Formula work is its own category, not buried in tool:
+            // insert_formula tool or a formula-bearing capability id.
+            string t = (tool ?? "").ToLowerInvariant();
+            string c = (capability ?? "").ToLowerInvariant();
+            if (t.IndexOf("formula", StringComparison.Ordinal) >= 0 ||
+                c.IndexOf("formula", StringComparison.Ordinal) >= 0)
+                return "formula";
+            return CategoryOf(eventName);
+        }
+
         internal static string CategoryOf(string eventName)
         {
             string e = eventName ?? "";
+            if (e.StartsWith("formula", StringComparison.Ordinal)) return "formula";
+            if (e.StartsWith("export", StringComparison.Ordinal)) return "export";
             if (e.StartsWith("install", StringComparison.Ordinal)) return "install";
             if (e.StartsWith("uninstall", StringComparison.Ordinal)) return "uninstall";
             if (e.StartsWith("startup", StringComparison.Ordinal) ||
@@ -601,7 +764,7 @@ namespace OMNIX.Core.Logging
             foreach (char ch in value.Trim())
             {
                 if (sb.Length >= max) break;
-                if (char.IsLetterOrDigit(ch) || ch == '_' || ch == '-' || ch == '.' || ch == ':' || ch == '/')
+                if (char.IsLetterOrDigit(ch) || ch == '_' || ch == '-' || ch == '.' || ch == ':' || ch == '/' || ch == '+')
                     sb.Append(ch);
             }
             return sb.Length == 0 ? null : sb.ToString();

@@ -21,7 +21,7 @@ namespace OMNIX.Core.Ui
     /// </summary>
     public partial class AboutView : UserControl
     {
-        private string _versionDisplay = "v0.1";
+        private string _versionDisplay = "v0.2";
         private bool _shown;
 
         private void RefreshVersionText()
@@ -35,7 +35,7 @@ namespace OMNIX.Core.Ui
             try
             {
                 Version v = Assembly.GetExecutingAssembly().GetName().Version;
-                _versionDisplay = "v" + v.ToString(2); // display v0.1; assembly stays 0.1.0.0 internally
+                _versionDisplay = "v" + v.ToString(2); // display v0.2; assembly stays 0.2.0.0 internally
                 RefreshVersionText();
             }
             catch { }
@@ -50,6 +50,12 @@ namespace OMNIX.Core.Ui
         /// status once. Later displays refresh language-bound text,
         /// recent errors and learning status so they never stay at
         /// their construction-time values for the life of the pane.</summary>
+        public void ShowSection(string section)
+        {
+            MonitorSection.Visibility = section == "monitor" ? Visibility.Visible : Visibility.Collapsed;
+            LearningSection.Visibility = section == "learning" ? Visibility.Visible : Visibility.Collapsed;
+            SystemSection.Visibility = Visibility.Collapsed;
+        }
         public void OnShown()
         {
             if (!_shown)
@@ -178,6 +184,7 @@ namespace OMNIX.Core.Ui
             // Disable before the modal dialog: its nested message pump
             // could otherwise run a queued second click into a 2nd dialog.
             DiagnosticsButton.IsEnabled = false;
+            long exportTimer = RuntimeDiagnosticJournal.StartTimer();
             bool fa = Localization.Strings.IsPersian(SettingsManager.Instance.Settings.UiLanguage);
             var dialog = new Microsoft.Win32.SaveFileDialog {
                 Filter = Localization.Strings.T("S.BugMonitor.Export", fa ? "fa" : "en") + " (*.json)|*.json", DefaultExt = ".json", AddExtension = true,
@@ -186,9 +193,18 @@ namespace OMNIX.Core.Ui
             bool? picked;
             try { picked = dialog.ShowDialog(); }
             catch { DiagnosticsButton.IsEnabled = true; throw; }
-            if (picked != true) { DiagnosticsButton.IsEnabled = true; return; }
+            if (picked != true)
+            {
+                RuntimeDiagnosticJournal.Export("diagnostics", "cancelled",
+                    RuntimeDiagnosticJournal.ElapsedMs(exportTimer));
+                DiagnosticsButton.IsEnabled = true; return;
+            }
             if (PathPolicy.ValidateUserPickedExportPath(dialog.FileName, ".json") != null)
-            { DiagnosticsStatus.Text = Localization.Strings.T("S.Security.ExportPathInvalid"); DiagnosticsButton.IsEnabled = true; return; }
+            {
+                RuntimeDiagnosticJournal.Export("diagnostics", "invalid_path",
+                    RuntimeDiagnosticJournal.ElapsedMs(exportTimer));
+                DiagnosticsStatus.Text = Localization.Strings.T("S.Security.ExportPathInvalid"); DiagnosticsButton.IsEnabled = true; return;
+            }
             DiagnosticsStatus.Text = Localization.Strings.T("S.About.PreparingReport", fa ? "fa" : "en");
             try
             {
@@ -235,12 +251,18 @@ namespace OMNIX.Core.Ui
                     var traces = runtime == null ? null : runtime["requests"] as Newtonsoft.Json.Linq.JArray;
                     return traces == null ? 0 : traces.Count;
                 });
+                RuntimeDiagnosticJournal.Export("diagnostics", "saved",
+                    RuntimeDiagnosticJournal.ElapsedMs(exportTimer),
+                    "requests=" + requests);
                 DiagnosticsStatus.Text = string.Format(
                     Localization.Strings.T("S.About.ReportSaved", fa ? "fa" : "en"),
                     Localization.BidiText.LocalizeDigits(requests.ToString(), fa));
             }
             catch (Exception ex)
             {
+                RuntimeDiagnosticJournal.Export("diagnostics", "failed",
+                    RuntimeDiagnosticJournal.ElapsedMs(exportTimer),
+                    "type=" + ex.GetType().Name);
                 // Do not show or log exception messages containing personal destination paths.
                 DiagnosticsStatus.Text = Localization.Strings.T("S.DiagnosticsFailed", fa ? "fa" : "en") + " " + ex.GetType().Name;
             }
@@ -399,15 +421,25 @@ namespace OMNIX.Core.Ui
         {
             if (!LearningExportButton.IsEnabled) return; // queued double-click
             LearningExportButton.IsEnabled = false;
+            long exportTimer = RuntimeDiagnosticJournal.StartTimer();
             try
             {
                 var dialog = new Microsoft.Win32.SaveFileDialog {
                     Filter = Localization.Strings.T("S.Learning.Recipes") + " (*.json)|*.json", DefaultExt = ".json", AddExtension = true,
                     FileName = "omnix-recipes-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json"
                 };
-                if (dialog.ShowDialog() != true) return;
+                if (dialog.ShowDialog() != true)
+                {
+                    RuntimeDiagnosticJournal.Export("recipes", "cancelled",
+                        RuntimeDiagnosticJournal.ElapsedMs(exportTimer));
+                    return;
+                }
                 if (PathPolicy.ValidateUserPickedExportPath(dialog.FileName, ".json") != null)
-                { LearningStatus.Text = Localization.Strings.T("S.Security.ExportPathInvalid"); return; }
+                {
+                    RuntimeDiagnosticJournal.Export("recipes", "invalid_path",
+                        RuntimeDiagnosticJournal.ElapsedMs(exportTimer));
+                    LearningStatus.Text = Localization.Strings.T("S.Security.ExportPathInvalid"); return;
+                }
                 string destination = dialog.FileName;
                 int count = await Task.Run(() =>
                 {
@@ -427,12 +459,18 @@ namespace OMNIX.Core.Ui
                     }
                     finally { if (File.Exists(temp)) File.Delete(temp); }
                 });
+                RuntimeDiagnosticJournal.Export("recipes", "saved",
+                    RuntimeDiagnosticJournal.ElapsedMs(exportTimer),
+                    "count=" + count);
                 LearningStatus.Text = count == 0
                     ? OMNIX.Core.Localization.Strings.T("S.Learning.NoRecipe", Lang)
                     : OMNIX.Core.Localization.Strings.T("S.Learning.Exported", Lang);
             }
             catch (Exception ex)
             {
+                RuntimeDiagnosticJournal.Export("recipes", "failed",
+                    RuntimeDiagnosticJournal.ElapsedMs(exportTimer),
+                    "type=" + ex.GetType().Name);
                 Logger.Error("ui", "Export recipes failed", ex);
                 LearningStatus.Text = OMNIX.Core.Localization.Strings.T("S.Learning.Failed", Lang);
             }
