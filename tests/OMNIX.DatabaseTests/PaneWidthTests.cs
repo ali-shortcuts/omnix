@@ -3,7 +3,7 @@ using System.IO;
 using OMNIX.Core.Settings;
 using OMNIX.Core.Ui;
 
-// Task pane width lane (v0.1): responsive 560 DIP default, host/DPI-aware
+// Task pane width lane (v0.1): responsive 420 DIP default, host/DPI-aware
 // clamping, and remembered user width. The pure policy
 // (OMNIX.Core.Ui.TaskPaneWidth) and the settings persistence path are the
 // exact production code; the three VSTO hosts cannot execute on Linux, so
@@ -47,19 +47,19 @@ internal static class PaneWidthTests
 
     private static void DefaultWidthTests()
     {
-        _eq(560, TaskPaneWidth.DefaultWidthDip, "pane width: default is 560 DIP");
-        _check(TaskPaneWidth.DefaultWidthDip > 360 + 150,
-            "pane width: default much wider than old 360px");
+        _eq(420, TaskPaneWidth.DefaultWidthDip, "pane width: default is 420 DIP");
+        _check(TaskPaneWidth.DefaultWidthDip == 420,
+            "pane width: compact photo default");
         // Roomy hosts get the full default.
-        _eq(560, TaskPaneWidth.ResolveInitialWidthPx(0, 1920, 1.0),
+        _eq(420, TaskPaneWidth.ResolveInitialWidthPx(0, 1920, 1.0),
             "pane width: default on 1920 host");
-        _eq(560, TaskPaneWidth.ResolveInitialWidthPx(0, 1366, 1.0),
+        _eq(420, TaskPaneWidth.ResolveInitialWidthPx(0, 1366, 1.0),
             "pane width: default on 1366 laptop");
         // Unknown host width: absolute bounds only.
-        _eq(560, TaskPaneWidth.ResolveInitialWidthPx(0, 0, 1.0),
+        _eq(420, TaskPaneWidth.ResolveInitialWidthPx(0, 0, 1.0),
             "pane width: default when host width unknown");
         // Small / non-maximized host: first open capped at 45%.
-        _eq(460, TaskPaneWidth.ResolveInitialWidthPx(0, 1024, 1.0),
+        _eq(420, TaskPaneWidth.ResolveInitialWidthPx(0, 1024, 1.0),
             "pane width: default capped at 45% of 1024 host");
         _eq(360, TaskPaneWidth.ResolveInitialWidthPx(0, 800, 1.0),
             "pane width: default capped at 45% of 800 host");
@@ -89,7 +89,7 @@ internal static class PaneWidthTests
         _eq(0, TaskPaneWidth.SanitizeSavedDip(-50), "pane width: negative saved -> unset");
         _eq(260, TaskPaneWidth.SanitizeSavedDip(50), "pane width: tiny saved floored");
         _eq(1000, TaskPaneWidth.SanitizeSavedDip(99999), "pane width: huge saved capped");
-        _eq(560, TaskPaneWidth.ResolveInitialWidthPx(-1, 1920, 1.0),
+        _eq(420, TaskPaneWidth.ResolveInitialWidthPx(-1, 1920, 1.0),
             "pane width: corrupt saved falls back to default");
         // Live resize clamp: user may drag wide, never past 70%/max.
         _eq(900, TaskPaneWidth.ClampResizeWidthPx(900, 1920, 1.0),
@@ -108,8 +108,8 @@ internal static class PaneWidthTests
 
     private static void DpiTests()
     {
-        // 150% scaling: 560 DIP is 840 device px on a 2880px host.
-        _eq(840, TaskPaneWidth.ResolveInitialWidthPx(0, 2880, 1.5),
+        // 150% scaling: 420 DIP is 630 device px on a 2880px host.
+        _eq(630, TaskPaneWidth.ResolveInitialWidthPx(0, 2880, 1.5),
             "pane width: default scales with DPI");
         // Same physical laptop at 150%: host is 1366 device px, so the
         // 45% cap applies in device pixels.
@@ -119,9 +119,9 @@ internal static class PaneWidthTests
             "pane width: persisted as DIP, not device px");
         _eq(1200, TaskPaneWidth.ResolveInitialWidthPx(800, 2880, 1.5),
             "pane width: saved DIP re-scales on high-DPI monitor");
-        _eq(560, TaskPaneWidth.ResolveInitialWidthPx(0, 1920, 0),
+        _eq(420, TaskPaneWidth.ResolveInitialWidthPx(0, 1920, 0),
             "pane width: unknown DPI falls back to 100%");
-        _eq(560, TaskPaneWidth.ResolveInitialWidthPx(0, 1920, double.NaN),
+        _eq(420, TaskPaneWidth.ResolveInitialWidthPx(0, 1920, double.NaN),
             "pane width: NaN DPI falls back to 100%");
         _eq(1.0, TaskPaneWidth.SanitizeDpiScale(-2), "pane width: negative DPI sanitized");
         _eq(4.0, TaskPaneWidth.SanitizeDpiScale(99), "pane width: absurd DPI clamped");

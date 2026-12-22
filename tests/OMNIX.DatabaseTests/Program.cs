@@ -106,6 +106,8 @@ internal static class Program
         LaneProviderTests.Run((ok, name) => Check(ok, name));
         ProviderSecurityLaneTests.Run((ok, name) => Check(ok, name));
         Round3AgentTests.Run((ok, name) => Check(ok, name));
+        TextProtocolMonitorTests.Run((ok, name) => Check(ok, name));
+        DeterministicBuildTests.Run((ok, name) => Check(ok, name));
         Round3SkillTests.Run((ok, name) => Check(ok, name));
         Round3UiTests.Run((ok, name) => Check(ok, name));
         LocalizationUiTests.Run((ok, name) => Check(ok, name));
@@ -137,6 +139,7 @@ internal static class Program
         LanePptTests.Run((ok, name) => Check(ok, name));
         DocsVersionTests.Run((ok, name) => Check(ok, name));
         LaneCoverageTests.Run((ok, name) => Check(ok, name));
+        OfficeMapTests.Run((ok, name) => Check(ok, name));
         LaneCompatTests.Run(Check, Eq);
         LaneDbSkillTests.Run(Check, Eq);
         SalvageTests.Run((ok, name) => Check(ok, name));
@@ -484,7 +487,7 @@ internal static class Program
         {
             Check(preset.BaseUrl.StartsWith("https://") && !preset.BaseUrl.EndsWith("/"),
                 "preset: https base url " + preset.Id, preset.BaseUrl);
-            Check(!string.IsNullOrWhiteSpace(preset.DefaultModel), "preset: default model " + preset.Id);
+            Check(string.IsNullOrEmpty(preset.DefaultModel), "preset: no preselected model " + preset.Id);
             Check(preset.ApiKeyUrl != null && preset.ApiKeyUrl.StartsWith("https://"),
                 "preset: https key url " + preset.Id);
             Check(preset.AccessVerifiedUtc == ProviderPresets.VerifiedDate,
@@ -500,22 +503,22 @@ internal static class Program
             Eq(preset.BaseUrl + "/models",
                 ProviderProtocol.ModelsEndpoint(CustomApiMode.OpenAi, preset.BaseUrl),
                 "preset: models endpoint " + preset.Id);
-            if (preset.FreeModels.Length > 0)
-                Check(preset.FreeModels.Contains(preset.DefaultModel),
-                    "preset: default is a known free model " + preset.Id);
+            // FreeModels only order the detected catalog; none is
+            // ever preselected as the runtime model.
         }
 
         // New free presets: exact endpoints/defaults verified 2026-12-19.
         var kilo = ProviderPresets.Get("kilo");
-        Check(kilo != null && !kilo.RequiresApiKey && kilo.DefaultModel == "kilo-auto/free",
-            "preset: kilo is keyless with free router default");
+        Check(kilo != null && !kilo.RequiresApiKey &&
+              string.IsNullOrEmpty(kilo.DefaultModel),
+            "preset: kilo is keyless, no preselected model");
         Eq("https://ai-gateway.kilo.ai/api/v1", kilo.BaseUrl, "preset: kilo base url");
         var zai = ProviderPresets.Get("zai");
-        Eq("glm-4.7-flash", zai.DefaultModel, "preset: zai free flash default");
+        Check(string.IsNullOrEmpty(zai.DefaultModel), "preset: zai no preselected model");
         Eq("https://api.z.ai/api/paas/v4", zai.BaseUrl, "preset: zai base url");
         var cohere = ProviderPresets.Get("cohere");
         Eq("https://api.cohere.ai/compatibility/v1", cohere.BaseUrl, "preset: cohere compatibility url");
-        Eq("command-a-plus-05-2026", cohere.DefaultModel, "preset: cohere trial default");
+        Check(string.IsNullOrEmpty(cohere.DefaultModel), "preset: cohere no preselected model");
         var qwen = ProviderPresets.Get("qwen");
         Eq("https://dashscope-intl.aliyuncs.com/compatible-mode/v1", qwen.BaseUrl,
             "preset: qwen singapore compatible url");

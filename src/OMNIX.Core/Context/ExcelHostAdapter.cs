@@ -20,7 +20,7 @@ namespace OMNIX.Core.Context
     /// it afterward can allocate millions of cells and freeze Office, so all bulk reads first resize
     /// to the configured context budget.
     /// </summary>
-    public sealed class ExcelHostAdapter : IHostAdapter, IChangeReverter, IRequestScopeIdentityHost, IIndexedHostAdapter, IVisibleOfficeExecutionHost, IOfficeCapabilityHost, IOfficeAccessHost, Agent.IPlanVerificationHost, Agent.IPlanTargetInspectionHost, IStructuralLayoutHost, IDocumentSearchProvider
+    public sealed class ExcelHostAdapter : IHostAdapter, IChangeReverter, IRequestScopeIdentityHost, IIndexedHostAdapter, IVisibleOfficeExecutionHost, IOfficeCapabilityHost, IOfficeRibbonHost, IOfficeAccessHost, Agent.IPlanVerificationHost, Agent.IPlanTargetInspectionHost, IStructuralLayoutHost, IDocumentSearchProvider
     {
         private const int DisplayMaxColumns = 8;
         private const int FormulaCellCap = 60;
@@ -201,29 +201,27 @@ namespace OMNIX.Core.Context
             }
         }
 
+        public bool TryActivateRibbonTab(string tabIdMso, out string error)
+        {
+            error = "";
+            if (!OfficeRibbonMap.IsActivatableTabId(HostType.Excel, tabIdMso))
+            { error = "tab id is not in the governed Office map for Excel"; return false; }
+            if (_ribbonUi == null)
+            { error = "Ribbon UI is not bound yet (Office has not supplied IRibbonUI)"; return false; }
+            try { _ribbonUi.ActivateTabMso(tabIdMso); return true; }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
         private void ActivateCapabilityRibbonTab(string capability)
         {
-            if (_ribbonUi == null || string.IsNullOrWhiteSpace(capability)) return;
-            string tab = capability.StartsWith("window.freeze", StringComparison.OrdinalIgnoreCase) ||
-                         capability.StartsWith("freeze", StringComparison.OrdinalIgnoreCase)
-                ? "TabView"
-                : capability.StartsWith("formula", StringComparison.OrdinalIgnoreCase) ||
-                  capability.Contains(".formula")
-                ? "TabFormulas"
-                : capability.StartsWith("chart.", StringComparison.OrdinalIgnoreCase) ||
-                         capability.StartsWith("table.", StringComparison.OrdinalIgnoreCase) ||
-                         capability.StartsWith("hyperlink.", StringComparison.OrdinalIgnoreCase)
-                ? "TabInsert"
-                : capability.StartsWith("sort.", StringComparison.OrdinalIgnoreCase) ||
-                  capability.StartsWith("filter.", StringComparison.OrdinalIgnoreCase) ||
-                  capability.StartsWith("validation.", StringComparison.OrdinalIgnoreCase) ||
-                  capability.StartsWith("range.remove_duplicates", StringComparison.OrdinalIgnoreCase)
-                    ? "TabData"
-                    : capability.StartsWith("page.", StringComparison.OrdinalIgnoreCase) ||
-                      capability.StartsWith("print_area.", StringComparison.OrdinalIgnoreCase)
-                        ? "TabPageLayout"
-                        : "TabHome";
-            try { _ribbonUi.ActivateTabMso(tab); } catch { }
+            // Exact tab from the governed map (wired control's tab), not a
+            // prefix guess: e.g. Excel sort.range -> Data, Word
+            // review.accept_one -> Review, PowerPoint transition.set ->
+            // Transitions.
+            string tab = OfficeRibbonMap.TabIdMsoForCapability(
+                HostType.Excel, capability);
+            string ignored;
+            if (tab.Length > 0) TryActivateRibbonTab(tab, out ignored);
         }
 
         private void ActivateRelevantRibbonTab(string toolName)

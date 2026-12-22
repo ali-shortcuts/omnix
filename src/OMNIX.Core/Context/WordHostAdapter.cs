@@ -17,7 +17,7 @@ namespace OMNIX.Core.Context
     /// the Text property is requested. Truncating a giant string after doc.Content.Text has already
     /// been materialized defeats the context limit and can pause Word on very large documents.
     /// </summary>
-    public sealed class WordHostAdapter : IHostAdapter, IChangeReverter, IRequestScopeIdentityHost, IIndexedHostAdapter, IVisibleOfficeExecutionHost, IOfficeCapabilityHost, IOfficeAccessHost, Agent.IPlanVerificationHost, IStructuralLayoutHost, IWordReviewHost, IDocumentSearchProvider
+    public sealed class WordHostAdapter : IHostAdapter, IChangeReverter, IRequestScopeIdentityHost, IIndexedHostAdapter, IVisibleOfficeExecutionHost, IOfficeCapabilityHost, IOfficeRibbonHost, IOfficeAccessHost, Agent.IPlanVerificationHost, IStructuralLayoutHost, IWordReviewHost, IDocumentSearchProvider
     {
         private const int MaxRewriteSelectionChars = 50000;
         private const int MaxRewriteReplacementChars = 50000;
@@ -189,24 +189,27 @@ namespace OMNIX.Core.Context
             }
         }
 
+        public bool TryActivateRibbonTab(string tabIdMso, out string error)
+        {
+            error = "";
+            if (!OfficeRibbonMap.IsActivatableTabId(HostType.Word, tabIdMso))
+            { error = "tab id is not in the governed Office map for Word"; return false; }
+            if (_ribbonUi == null)
+            { error = "Ribbon UI is not bound yet (Office has not supplied IRibbonUI)"; return false; }
+            try { _ribbonUi.ActivateTabMso(tabIdMso); return true; }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
         private void ActivateCapabilityRibbonTab(string capability)
         {
-            if (_ribbonUi == null || string.IsNullOrWhiteSpace(capability)) return;
-            string tab = capability.StartsWith("review.", StringComparison.OrdinalIgnoreCase) ||
-                         capability.StartsWith("comment.", StringComparison.OrdinalIgnoreCase)
-                ? "TabReview"
-                : capability.StartsWith("page.", StringComparison.OrdinalIgnoreCase) ||
-                  capability.StartsWith("break.", StringComparison.OrdinalIgnoreCase)
-                    ? "TabPageLayoutWord"
-                    : capability.StartsWith("table.", StringComparison.OrdinalIgnoreCase) ||
-                      capability.StartsWith("hyperlink.", StringComparison.OrdinalIgnoreCase) ||
-                      capability.StartsWith("bookmark.", StringComparison.OrdinalIgnoreCase) ||
-                      capability.StartsWith("field.", StringComparison.OrdinalIgnoreCase) ||
-                      capability.StartsWith("footnote.", StringComparison.OrdinalIgnoreCase) ||
-                      capability.StartsWith("endnote.", StringComparison.OrdinalIgnoreCase)
-                        ? "TabInsert"
-                        : "TabHome";
-            try { _ribbonUi.ActivateTabMso(tab); } catch { }
+            // Exact tab from the governed map (wired control's tab), not a
+            // prefix guess: e.g. Excel sort.range -> Data, Word
+            // review.accept_one -> Review, PowerPoint transition.set ->
+            // Transitions.
+            string tab = OfficeRibbonMap.TabIdMsoForCapability(
+                HostType.Word, capability);
+            string ignored;
+            if (tab.Length > 0) TryActivateRibbonTab(tab, out ignored);
         }
 
         private void ActivateRelevantRibbonTab(string toolName)

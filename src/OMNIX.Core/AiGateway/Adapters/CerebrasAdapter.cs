@@ -26,7 +26,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                 DisplayName = "Cerebras",
                 Kind = ProviderKind.Cloud,
                 Vision = VisionSupport.No,
-                DefaultModel = "gpt-oss-120b",
+                DefaultModel = "",
                 RequiresApiKey = true,
                 AccessProfile = ProviderAccessProfile.AccountDependent,
                 AccessNotes = "One-time $5 trial credit (30 days) after adding a verified payment method; no permanent free tier. See ProviderRegistry for dated evidence.",
@@ -48,7 +48,7 @@ namespace OMNIX.Core.AiGateway.Adapters
             {
                 return _creds != null && !string.IsNullOrWhiteSpace(_creds.Model)
                     ? _creds.Model
-                    : Info.DefaultModel;
+                    : "";
             }
         }
 

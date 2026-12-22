@@ -21,7 +21,8 @@ dated historical record is never mistaken for current guidance.
   [AFGHAN-GOVERNMENT.md](AFGHAN-GOVERNMENT.md), [DARI-LEXICON.md](DARI-LEXICON.md),
   [COMPOSITIONAL-SKILL.md](COMPOSITIONAL-SKILL.md) — Afghan templates, terms, composition.
 - [AGENT-WIRING.md](AGENT-WIRING.md), [CAPABILITY-COVERAGE.md](CAPABILITY-COVERAGE.md),
-  [OFFICE-CAPABILITIES.md](OFFICE-CAPABILITIES.md), [VISUAL-LOOP.md](VISUAL-LOOP.md),
+  [OFFICE-CAPABILITIES.md](OFFICE-CAPABILITIES.md),
+  [OFFICE-MAP.md](OFFICE-MAP.md), [VISUAL-LOOP.md](VISUAL-LOOP.md),
   [DESIGN-SYSTEM.md](DESIGN-SYSTEM.md), [LEARNING.md](LEARNING.md) — agent, tools, UI.
 - [SKILLS-RESEARCH.md](SKILLS-RESEARCH.md), [SKILLS-HARDENING.md](SKILLS-HARDENING.md) —
   Agent Skills standard adoption (no scripts; deterministic C# execution).

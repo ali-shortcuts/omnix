@@ -516,24 +516,24 @@
                              labelled Steps toggle. Build pace lives in
                              Settings / the model settings tool, never here.
                          Stop stays visible in the toolbar below. -->
-                    <Grid x:Name="ComposerStatusRow" Grid.Row="2" Visibility="Collapsed" Margin="8,1,6,1">
+                    <Grid x:Name="ComposerStatusRow" Grid.Row="2" Visibility="Collapsed" Margin="4,0,2,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="ExecutionElapsed" Grid.Column="0" Visibility="Collapsed" FontSize="10.5"
+                        <TextBlock x:Name="ExecutionElapsed" Grid.Column="0" FontSize="9"
                                    Foreground="{DynamicResource B.ForegroundDim}"
-                                   VerticalAlignment="Center" Margin="0,0,6,0"
+                                   VerticalAlignment="Center" Margin="0,0,4,0"
                                    AutomationProperties.AutomationId="OMNIX.ExecutionElapsed"
                                    AutomationProperties.LiveSetting="Off" />
-                        <TextBlock x:Name="ExecutionText" Grid.Column="1" FontFamily="Arial, Tahoma" FontSize="13.5" FontWeight="Bold"
+                        <TextBlock x:Name="ExecutionText" Grid.Column="1" FontFamily="Arial, Tahoma" FontSize="11.5" FontWeight="Bold"
                                    Foreground="{DynamicResource B.Foreground}"
                                    TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                    AutomationProperties.AutomationId="OMNIX.ExecutionStatus"
                                    AutomationProperties.LiveSetting="Polite" />
                         <Button x:Name="ExecutionToggle" Grid.Column="2" Style="{StaticResource MiniButton}"
-                                MinHeight="20" Padding="4,0" FontSize="10.5" Margin="3,0,0,0"
+                                MinHeight="16" Padding="3,0" FontSize="9.5" Margin="2,0,0,0"
                                 ToolTip="{DynamicResource S.Chat.Steps}" Click="OnExecutionToggle"
                                 AutomationProperties.AutomationId="OMNIX.ExecutionToggle"
                                 AutomationProperties.Name="{DynamicResource S.Chat.Steps}" />
@@ -541,10 +541,10 @@
                     <!-- Steps detail: live activity only (section/tool/stage),
                          scrolls top-to-bottom, newest at bottom. -->
                     <TextBlock x:Name="ExecutionLesson" Grid.Row="3" Visibility="Collapsed" FontSize="11" TextWrapping="Wrap" MaxHeight="34" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource B.Foreground}" Margin="8,2,8,0" AutomationProperties.AutomationId="OMNIX.ExecutionLesson" AutomationProperties.LiveSetting="Polite" />
-                    <Border x:Name="ExecutionDetails" Grid.Row="4" Visibility="Collapsed" Margin="8,2,8,2" Padding="6,3" CornerRadius="6" BorderThickness="1" BorderBrush="{DynamicResource B.Border}" Background="{DynamicResource B.Background}">
+                    <Border x:Name="ExecutionDetails" Grid.Row="4" Visibility="Collapsed" Margin="0,1,0,1" Padding="0" CornerRadius="0" BorderThickness="0,1,0,1" BorderBrush="{DynamicResource B.Border}" Background="{DynamicResource B.Background}">
                       <StackPanel>
-                        <TextBox x:Name="ExecutionHistory" IsReadOnly="True" TextWrapping="Wrap"
-                                 MaxHeight="114" VerticalScrollBarVisibility="Auto" FontFamily="Arial, Tahoma" FontSize="13" Padding="2,1" Block.LineHeight="19" VerticalContentAlignment="Top"
+                        <TextBox x:Name="ExecutionHistory" IsReadOnly="True" TextWrapping="NoWrap" HorizontalScrollBarVisibility="Hidden"
+                                 MaxHeight="62" VerticalScrollBarVisibility="Auto" FontFamily="Arial, Tahoma" FontSize="9.5" Padding="4,1" Block.LineHeight="12" VerticalContentAlignment="Top"
                                  Background="Transparent" Foreground="{DynamicResource B.Foreground}"
                                  BorderThickness="0" AutomationProperties.AutomationId="OMNIX.ExecutionHistory" AutomationProperties.Name="{DynamicResource S.A11y.ExecutionHistory}" />
                       </StackPanel>
@@ -597,65 +597,48 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel x:Name="ComposerToolbarLeft" Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="AttachDocButton" Style="{StaticResource MiniButton}"
-                                    AutomationProperties.AutomationId="OMNIX.AttachDocumentButton"
+                            <!-- One attach button: document image (camera-like
+                                 capture from this document) and upload file
+                                 are stacked choices in its menu (Ali photo). -->
+                            <Button x:Name="AttachMenuButton" Style="{StaticResource MiniButton}"
+                                    AutomationProperties.AutomationId="OMNIX.AttachMenuButton"
                                     AutomationProperties.Name="{DynamicResource S.Chat.AttachImage}"
                                     Content="📎" ToolTip="{DynamicResource S.Chat.AttachImage}"
-                                    Click="OnAttachFromDocument" Padding="5,0" MinWidth="22" MinHeight="20" />
-                            <Button x:Name="UploadButton" Style="{StaticResource MiniButton}"
-                                    AutomationProperties.AutomationId="OMNIX.UploadImageButton"
-                                    AutomationProperties.Name="{DynamicResource S.Chat.UploadImage}"
-                                    Content="＋" ToolTip="{DynamicResource S.Chat.UploadImage}"
-                                    Click="OnUploadImage" Margin="4,0,0,0" Padding="5,0" MinWidth="22" MinHeight="20" />
-                            <!-- Ask/Plan/Edit permission mode: always visible,
-                                 persisted, beside attach in the composer.
-                                 Segmented radio buttons (no popup dropdown):
-                                 one click selects, checked = active mode. -->
-                            <Border x:Name="ModeSelector" Margin="6,0,0,0" VerticalAlignment="Center"
-                                    CornerRadius="6" Padding="1"
-                                    Background="{DynamicResource B.Background}"
-                                    BorderBrush="{DynamicResource B.Border}" BorderThickness="1"
-                                    ToolTip="{DynamicResource S.Mode.Tip}"
+                                    Click="OnAttachMenu" Padding="4,0" MinWidth="28" MinHeight="20" FontSize="11.5" />
+                            <!-- Ask/Plan/Full access: ONE small stacked
+                                 selector menu, current mode on the button.
+                                 Smaller than the other composer buttons;
+                                 smooth text: normal weight (never bold/
+                                 dark), full foreground, ideal formatting. -->
+                            <Button x:Name="ModeMenuButton" Style="{StaticResource MiniButton}" Margin="3,0,0,0"
                                     AutomationProperties.AutomationId="OMNIX.AgentMode"
                                     AutomationProperties.Name="{DynamicResource S.A11y.Mode}"
-                                    AutomationProperties.HelpText="{DynamicResource S.Mode.Tip}">
-                                <StackPanel Orientation="Horizontal">
-                                    <RadioButton x:Name="ModeAskButton" Style="{StaticResource ModeSegmentStyle}"
-                                                 GroupName="OmnixAgentMode" Tag="Ask"
-                                                 Content="{DynamicResource S.Mode.Ask}"
-                                                 ToolTip="{DynamicResource S.Mode.Tip}" Click="OnModeSelected"
-                                                 AutomationProperties.AutomationId="OMNIX.AgentMode.Ask"
-                                                 AutomationProperties.Name="{DynamicResource S.Mode.Ask}"
-                                                 AutomationProperties.HelpText="{DynamicResource S.Mode.Tip}" />
-                                    <RadioButton x:Name="ModePlanButton" Style="{StaticResource ModeSegmentStyle}"
-                                                 GroupName="OmnixAgentMode" Tag="Plan"
-                                                 Content="{DynamicResource S.Mode.Plan}"
-                                                 ToolTip="{DynamicResource S.Mode.Tip}" Click="OnModeSelected"
-                                                 AutomationProperties.AutomationId="OMNIX.AgentMode.Plan"
-                                                 AutomationProperties.Name="{DynamicResource S.Mode.Plan}"
-                                                 AutomationProperties.HelpText="{DynamicResource S.Mode.Tip}" />
-                                    <RadioButton x:Name="ModeEditButton" Style="{StaticResource ModeSegmentStyle}"
-                                                 GroupName="OmnixAgentMode" Tag="Edit"
-                                                 Content="{DynamicResource S.Mode.Edit}"
-                                                 ToolTip="{DynamicResource S.Mode.Tip}" Click="OnModeSelected"
-                                                 AutomationProperties.AutomationId="OMNIX.AgentMode.Edit"
-                                                 AutomationProperties.Name="{DynamicResource S.Mode.Edit}"
-                                                 AutomationProperties.HelpText="{DynamicResource S.Mode.Tip}" />
-                                </StackPanel>
-                            </Border>
+                                    ToolTip="{DynamicResource S.Mode.Tip}"
+                                    Click="OnModeMenu" Padding="4,0" MinWidth="0" MinHeight="18" Height="18"
+                                    FontSize="10.5" FontWeight="Normal"
+                                    Foreground="{DynamicResource B.Foreground}"
+                                    TextOptions.TextFormattingMode="Ideal"
+                                    TextOptions.TextRenderingMode="Grayscale" />
+                            <!-- Select model: saved/kept models from Settings;
+                                 choosing one makes it the active model. -->
+                            <Button x:Name="ModelMenuButton" Style="{StaticResource MiniButton}" Margin="4,0,0,0"
+                                    AutomationProperties.AutomationId="OMNIX.SelectModel"
+                                    AutomationProperties.Name="{DynamicResource S.Settings.Models}"
+                                    ToolTip="{DynamicResource S.Settings.Models}"
+                                    Click="OnModelMenu" Padding="6,0" MaxWidth="150" MinHeight="20" FontSize="11.5" />
                         </StackPanel>
                         <Button x:Name="SendButton" Grid.Column="2"
                                 AutomationProperties.AutomationId="OMNIX.SendButton"
                                 AutomationProperties.Name="{DynamicResource S.Chat.Send}"
                                 Style="{StaticResource SendButtonStyle}" Content="{DynamicResource S.Chat.Send}"
-                                Click="OnSend" VerticalAlignment="Center" MinWidth="60" MinHeight="22" />
+                                Click="OnSend" VerticalAlignment="Center" MinWidth="44" MinHeight="20" Padding="6,0" FontSize="11.5" />
                         <Button x:Name="StopButton" Grid.Column="2"
                                 AutomationProperties.AutomationId="OMNIX.StopButton"
                                 AutomationProperties.Name="{DynamicResource S.Chat.Stop}"
                                 Style="{StaticResource MiniButton}" Content="{DynamicResource S.Chat.Stop}"
                                 FontWeight="Bold" Foreground="{DynamicResource B.Danger}"
                                 BorderBrush="{DynamicResource B.Danger}"
-                                Click="OnStop" VerticalAlignment="Center" MinWidth="60" MinHeight="22" Visibility="Collapsed" />
+                                Click="OnStop" VerticalAlignment="Center" MinWidth="44" MinHeight="20" Padding="6,0" FontSize="11.5" Visibility="Collapsed" />
                     </Grid>
                 </Grid>
             </Border>

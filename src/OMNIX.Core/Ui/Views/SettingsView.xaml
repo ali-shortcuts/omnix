@@ -201,6 +201,9 @@
             <TextBlock Text="{DynamicResource S.Settings.Execution}" Style="{StaticResource Section}" />
             <CheckBox x:Name="VisibleStepsCheck" Content="{DynamicResource S.Settings.VisibleSteps}" Foreground="{DynamicResource B.Foreground}" />
             <CheckBox x:Name="TeachingModeCheck" Content="{DynamicResource S.Settings.TeachingMode}" Foreground="{DynamicResource B.Foreground}" />
+            <CheckBox x:Name="MonitorFullChatCheck" Content="{DynamicResource S.Settings.MonitorFullChat}" Foreground="{DynamicResource B.Foreground}" />
+            <TextBlock Text="{DynamicResource S.Settings.MonitorFullChatNote}" TextWrapping="Wrap" FontSize="12.5"
+                       Foreground="{DynamicResource B.ForegroundDim}" Margin="24,2,0,6" />
             <TextBlock Text="{DynamicResource S.Settings.StagePause}" Style="{StaticResource FieldLabel}" />
             <Slider x:Name="StepDelaySlider" AutomationProperties.Name="{DynamicResource S.Settings.StagePause}" Minimum="100" Maximum="2000" TickFrequency="100" IsSnapToTickEnabled="True" ValueChanged="OnStepDelayChanged" />
             <TextBlock x:Name="StepDelayValue" Foreground="{DynamicResource B.Foreground}" />

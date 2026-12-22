@@ -106,6 +106,17 @@ lists, tables, headers/footers, bookmarks, comments, review/revisions, reference
 in Word; and slides, shapes, text, tables, arrange/z-order, links, notes, animation and transitions
 in PowerPoint.
 
+The full native surface is mapped in `docs/OFFICE-MAP.md` (registry:
+`OfficeRibbonMap.cs`): every core tab/group/principal control with its
+properties/options and wiring status — 165 entries (59 Excel, 55 Word,
+51 PowerPoint), with all 323 capabilities wired to a mapped control and
+unwired controls honestly labelled not-implemented/excluded. The model gets
+governed exact-tab access through `show_office_tool`: it activates the exact
+native tab in the real Office window and returns the wired capability/tool
+path; the Ribbon button is never ExecuteMso-clicked or simulated, and Ask
+mode blocks the tool like every other. Map entries are locations, not
+additional powers, and no count beyond 323 (161/83/79) is claimed.
+
 This is deliberately **not** an unrestricted Office escape hatch. Arbitrary `ExecuteMso`, VBA/macro
 execution, Trust Center/security changes, shell/registry access, and arbitrary file-system access
 remain unavailable. Every catalogued mutation still goes through document-scope validation,

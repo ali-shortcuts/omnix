@@ -55,7 +55,7 @@ namespace OMNIX.Core.AiGateway.Adapters
             get
             {
                 string model = _creds == null || string.IsNullOrWhiteSpace(_creds.Model)
-                    ? Info.DefaultModel : _creds.Model.Trim();
+                    ? "" : _creds.Model.Trim();
                 // Manual entry often pastes the catalog form "models/<id>".
                 if (model != null && model.StartsWith("models/", StringComparison.OrdinalIgnoreCase))
                     model = model.Substring("models/".Length);

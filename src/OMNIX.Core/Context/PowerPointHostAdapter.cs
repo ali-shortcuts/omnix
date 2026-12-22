@@ -13,7 +13,7 @@ namespace OMNIX.Core.Context
     /// PowerPoint adapter (spec Section 3, Layer 3): Presentation, current slide as image for
     /// Vision, speaker notes, shapes/text. Write tools: insert_slide, add_speaker_notes.
     /// </summary>
-    public sealed class PowerPointHostAdapter : IHostAdapter, IChangeReverter, IRequestScopeIdentityHost, IIndexedHostAdapter, IVisibleOfficeExecutionHost, IOfficeCapabilityHost, IOfficeAccessHost, Agent.IPlanVerificationHost, IStructuralLayoutHost, IDocumentSearchProvider
+    public sealed class PowerPointHostAdapter : IHostAdapter, IChangeReverter, IRequestScopeIdentityHost, IIndexedHostAdapter, IVisibleOfficeExecutionHost, IOfficeCapabilityHost, IOfficeRibbonHost, IOfficeAccessHost, Agent.IPlanVerificationHost, IStructuralLayoutHost, IDocumentSearchProvider
     {
         private const int MaxSlideTitleChars = 500;
         private const int MaxSlideBodyChars = 20000;
@@ -129,21 +129,27 @@ namespace OMNIX.Core.Context
             }
         }
 
+        public bool TryActivateRibbonTab(string tabIdMso, out string error)
+        {
+            error = "";
+            if (!OfficeRibbonMap.IsActivatableTabId(HostType.PowerPoint, tabIdMso))
+            { error = "tab id is not in the governed Office map for PowerPoint"; return false; }
+            if (_ribbonUi == null)
+            { error = "Ribbon UI is not bound yet (Office has not supplied IRibbonUI)"; return false; }
+            try { _ribbonUi.ActivateTabMso(tabIdMso); return true; }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
         private void ActivateCapabilityRibbonTab(string capability)
         {
-            if (_ribbonUi == null || string.IsNullOrWhiteSpace(capability)) return;
-            string tab = capability.StartsWith("animation.", StringComparison.OrdinalIgnoreCase)
-                ? "TabAnimations"
-                : capability.StartsWith("transition.", StringComparison.OrdinalIgnoreCase)
-                    ? "TabTransitions"
-                    : capability.StartsWith("slide.background", StringComparison.OrdinalIgnoreCase)
-                        ? "TabDesign"
-                        : capability.StartsWith("shape.", StringComparison.OrdinalIgnoreCase) ||
-                          capability.StartsWith("table.", StringComparison.OrdinalIgnoreCase) ||
-                          capability.StartsWith("hyperlink.", StringComparison.OrdinalIgnoreCase)
-                            ? "TabInsert"
-                            : "TabHome";
-            try { _ribbonUi.ActivateTabMso(tab); } catch { }
+            // Exact tab from the governed map (wired control's tab), not a
+            // prefix guess: e.g. Excel sort.range -> Data, Word
+            // review.accept_one -> Review, PowerPoint transition.set ->
+            // Transitions.
+            string tab = OfficeRibbonMap.TabIdMsoForCapability(
+                HostType.PowerPoint, capability);
+            string ignored;
+            if (tab.Length > 0) TryActivateRibbonTab(tab, out ignored);
         }
 
         private void ActivateRelevantRibbonTab(string toolName)

@@ -30,7 +30,7 @@ namespace OMNIX.Core.Ui
     {
         /// <summary>
         /// Device-pixel width for a newly created pane: the user's saved
-        /// width if any, else the responsive 560 DIP default, clamped to
+        /// width if any, else the responsive 420 DIP default, clamped to
         /// the host window and scaled for its DPI. Never throws — a
         /// settings/Win32 failure must not stop the pane opening, it just
         /// falls back to the plain default.

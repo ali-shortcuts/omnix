@@ -70,6 +70,14 @@ namespace OMNIX.Core.AiGateway
         /// provider sent none. The gateway must not present a "length"
         /// response as complete or a "content_filter" one as an answer.</summary>
         public string FinishReason { get; set; }
+        // Monitor particles (counts only, never content): real HTTP
+        // status (was always http=0 in Ali's bug file), reasoning
+        // chars consumed before visible text (finish_length with
+        // 0 chars = reasoning ate the output cap), usage tokens.
+        public int HttpStatus { get; set; }
+        public int ReasoningChars { get; set; }
+        public int PromptTokens { get; set; }
+        public int CompletionTokens { get; set; }
 
         public bool HasToolCalls
         {

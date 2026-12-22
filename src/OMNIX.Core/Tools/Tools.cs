@@ -36,6 +36,11 @@ namespace OMNIX.Core.Tools
         public const string CaptureSlideAsImage = "capture_slide_as_image";
         public const string CaptureCurrentViewAsImage = "capture_current_view_as_image";
         public const string ListOfficeCapabilities = "list_office_capabilities";
+        // Governed exact-tab navigation: activates the real native Ribbon
+        // tab for a mapped control and returns its wired execution path.
+        // Navigation only (no document mutation, never ExecuteMso), so it
+        // is a read tool; Ask mode still blocks it like every tool.
+        public const string ShowOfficeTool = "show_office_tool";
         public const string ListOmnixTools = "list_omnix_tools";
         public const string ReadOmnixSettings = "read_omnix_settings";
 
@@ -55,7 +60,7 @@ namespace OMNIX.Core.Tools
         private static readonly HashSet<string> Whitelist = new HashSet<string>(StringComparer.Ordinal)
         {
             GetOfficeTemplate, LoadSkill, SubmitExecutionPlan, VerifyExecutionPlan, ReadOfficeAccess, SearchConversation, SearchOfficeReference, ReadDocumentMap, ReadDocumentSection, ReadSelection, ReadDocument, ReadPresentation, SearchDocument,
-            CaptureChartAsImage, CaptureSlideAsImage, CaptureCurrentViewAsImage, ListOfficeCapabilities, ListOmnixTools, ReadOmnixSettings,
+            CaptureChartAsImage, CaptureSlideAsImage, CaptureCurrentViewAsImage, ListOfficeCapabilities, ShowOfficeTool, ListOmnixTools, ReadOmnixSettings,
             CreateDataTable, WriteToCell, InsertFormula, RewriteSelectedText, InsertSlide, AddSpeakerNotes, HighlightRange, FormatRange, ExecuteOfficeCapability, BuildDatabase, UpdateOmnixSettings
         };
 
@@ -95,8 +100,69 @@ namespace OMNIX.Core.Tools
                 }
             }
 
-            canonical = Canonical(value.Replace('-', '_'));
+            canonical = Canonical(value.Replace('-', '_'))
+                ?? Canonical(SnakeCase(value))
+                ?? Alias(value);
             return canonical ?? value;
+        }
+
+        // Models without native tool calling often rename tools in
+        // camelCase ("writeToCell") or use a near-synonym. Map only
+        // onto an already-whitelisted tool; anything else stays
+        // unwhitelisted and is rejected by the gateway as before.
+        private static string SnakeCase(string value)
+        {
+            var sb = new StringBuilder();
+            for (int i = 0; i < value.Length; i++)
+            {
+                char ch = value[i];
+                if (ch == '-' || ch == ' ') { sb.Append('_'); continue; }
+                if (char.IsUpper(ch) && sb.Length > 0 &&
+                    sb[sb.Length - 1] != '_')
+                    sb.Append('_');
+                sb.Append(char.ToLowerInvariant(ch));
+            }
+            return sb.ToString();
+        }
+
+        private static string Alias(string value)
+        {
+            string key = SnakeCase(value.Trim());
+            int cut = Math.Max(key.LastIndexOf('.'),
+                Math.Max(key.LastIndexOf('/'), key.LastIndexOf(':')));
+            if (cut >= 0 && cut + 1 < key.Length)
+                key = key.Substring(cut + 1);
+            switch (key)
+            {
+                case "write_cell": case "set_cell": case "update_cell":
+                    return WriteToCell;
+                case "create_table": case "make_table":
+                    return CreateDataTable;
+                case "create_database": case "build_db":
+                case "make_database": case "database_build":
+                    return BuildDatabase;
+                case "read_map": case "document_map":
+                    return ReadDocumentMap;
+                case "read_section": case "document_section":
+                    return ReadDocumentSection;
+                case "load_skills": case "get_skill":
+                    return LoadSkill;
+                case "list_capabilities": case "office_capabilities":
+                    return ListOfficeCapabilities;
+                case "office_map": case "read_office_map":
+                case "show_tool": case "activate_tab":
+                    return ShowOfficeTool;
+                case "execute_capability": case "run_capability":
+                    return ExecuteOfficeCapability;
+                case "format_cell": case "format_cells":
+                    return FormatRange;
+                case "add_slide": case "create_slide":
+                    return InsertSlide;
+                case "verify_plan": case "check_execution_plan":
+                    return VerifyExecutionPlan;
+                case "submit_plan": return SubmitExecutionPlan;
+                default: return null;
+            }
         }
 
         // Case-insensitive match returning the exact whitelisted spelling;
@@ -111,11 +177,14 @@ namespace OMNIX.Core.Tools
     }
 
     /// <summary>
-    /// Ask / Plan / Edit permission mode (competitor pattern P6, Copilot
-    /// Chat/Plan/Edit). Plan is 0 so existing settings files (no mode field)
-    /// deserialize to the safe default: preview + user approval before any
-    /// write is applied. Ask is read-only; Edit applies without the
-    /// confirmation dialog (opt-in, for trusted repeat work). The mode
+    /// Ask / Plan / Full access permission mode. Plan is 0 so existing
+    /// settings files (no mode field) deserialize to the safe default:
+    /// plan + preview + user confirmation before any write (database
+    /// builds included) is applied. Ask is Q&amp;A only: no write and no
+    /// tool/document/settings access at all. Full access (the former
+    /// "Edit", enum value/name kept so saved settings stay valid) is
+    /// governed access to every section: routine writes apply directly,
+    /// high-risk/settings/destructive writes still confirm. The mode
     /// supersedes the legacy ConfirmEveryWrite setting.
     /// </summary>
     public enum AgentMode
@@ -126,9 +195,11 @@ namespace OMNIX.Core.Tools
     }
 
     /// <summary>Pure mode policy, unit-tested without Office. Enforcement:
-    /// ToolExecutor blocks writes in Ask, WorkspaceController's confirmation
-    /// handler asks in Plan and auto-applies in Edit, AiGateway drops
-    /// mutation enforcement in Ask and states the mode in the prompt.</summary>
+    /// ToolExecutor blocks EVERY tool in Ask, WorkspaceController's
+    /// confirmation handler asks in Plan and auto-applies routine writes
+    /// in Full access, AiGateway offers no tools/document context in Ask,
+    /// redirects explicit build requests there, and states the mode in
+    /// the prompt.</summary>
     public static class AgentModePolicy
     {
         public static AgentMode Parse(string value)
@@ -139,21 +210,89 @@ namespace OMNIX.Core.Tools
             string name = (value ?? "").Trim();
             if (string.Equals(name, "Ask", StringComparison.OrdinalIgnoreCase))
                 return AgentMode.Ask;
-            if (string.Equals(name, "Edit", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(name, "Edit", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "Full access", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "FullAccess", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "full-access", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "دسترسی کامل", StringComparison.Ordinal))
                 return AgentMode.Edit;
             return AgentMode.Plan;
         }
 
-        /// <summary>Ask mode: every write tool is blocked; reads (including
-        /// load_skill) still run.</summary>
+        /// <summary>User/model-visible mode name. The Full access enum
+        /// member stays "Edit" internally for saved-settings compat;
+        /// nothing user-visible may call it Edit any more.</summary>
+        public static string DisplayName(AgentMode mode, bool persian)
+        {
+            if (mode == AgentMode.Ask) return persian ? "پرسش" : "Ask";
+            if (mode == AgentMode.Edit)
+                return persian ? "دسترسی کامل" : "Full access";
+            return persian ? "برنامه" : "Plan";
+        }
+
+        /// <summary>Ask mode is Q&amp;A only: EVERY whitelisted tool is
+        /// blocked — writes, reads, load_skill, document/settings access
+        /// and plan submit/verify alike. No access means no access.</summary>
+        public static bool IsToolBlocked(AgentMode mode, string toolName)
+        {
+            return mode == AgentMode.Ask &&
+                   ToolNames.IsWhitelisted(ToolNames.Normalize(toolName));
+        }
+
+        /// <summary>Write subset of IsToolBlocked (kept for write-specific
+        /// callers/tests).</summary>
         public static bool IsWriteBlocked(AgentMode mode, string toolName)
         {
             return mode == AgentMode.Ask && ToolNames.IsWriteTool(toolName);
         }
 
-        /// <summary>Plan: confirm every write. Edit: confirm only
-        /// high-risk writes (see IsHighRisk). Ask: writes never reach
-        /// confirmation (blocked earlier).</summary>
+        /// <summary>Explicit build/change request typed in Ask mode:
+        /// the exact redirect the user must see (switch to Plan or Full
+        /// access), or null for a genuine question, which Ask answers.
+        /// Narrow imperative markers only — "how do I build a database?"
+        /// is Q&amp;A and must still be answered, never redirected.</summary>
+        public static string AskBuildRedirect(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            string t = " " + text.Replace('ي', 'ی').Replace('ك', 'ک')
+                .ToLowerInvariant().Trim() + " ";
+            string[] questionMarkers =
+            {
+                "how do i", "how to", "how can i", "what is", "what does",
+                "explain", "difference between", "چطور", "چگونه", "چیست",
+                "توضیح بده", "توضیح دهید", "آموزش", "فرق بین", "یعنی چه"
+            };
+            foreach (string q in questionMarkers)
+                if (t.IndexOf(q, StringComparison.Ordinal) >= 0) return null;
+            string[] buildMarkers =
+            {
+                // Dari imperatives (Ali's phrasing: «دیتابیس بساز»).
+                "بساز", "بسازی", "ساخته شود", "ایجاد کن", "درست کن",
+                "اضافه کن", "حذف کن", "ویرایش کن", "تغییر بده", "پر کن",
+                // English imperatives with a buildable object.
+                "build a ", "build me", "build the ", "build it",
+                "create a ", "create me", "create the ", "make me a",
+                "make a database", "make a table", "generate a ",
+                "add a column", "add a sheet", "add a table",
+                "insert a ", "delete the ", "delete this", "edit the ",
+                "edit this", "update the ", "format the ", "format this"
+            };
+            bool build = false;
+            foreach (string m in buildMarkers)
+                if (t.IndexOf(m, StringComparison.Ordinal) >= 0)
+                { build = true; break; }
+            if (!build) return null;
+            bool persian = false;
+            foreach (char c in text)
+                if (c >= '\u0600' && c <= '\u06FF') { persian = true; break; }
+            return persian
+                ? "حالت «پرسش» فقط برای پرسش و پاسخ است؛ در این حالت چیزی ساخته یا تغییر داده نمی‌شود و به سند دسترسی نیست. برای ساخت، حالت را به «برنامه» (طرح و پیش‌نمایش، بعد تأیید شما) یا «دسترسی کامل» تغییر دهید و دوباره بفرستید."
+                : "Ask mode is Q&A only — nothing is built or changed here and there is no document access. To build it, switch the mode to Plan (plan + preview, then your confirmation) or Full access and send it again.";
+        }
+
+        /// <summary>Plan: confirm every write, database builds included.
+        /// Full access: confirm only high-risk writes (see IsHighRisk).
+        /// Ask: no tool ever reaches confirmation (blocked earlier).</summary>
         public static bool RequiresConfirmation(AgentMode mode, string toolName)
         {
             return RequiresConfirmation(mode, toolName, null);
@@ -264,12 +403,14 @@ namespace OMNIX.Core.Tools
 
         public static string BlockedText(string toolName)
         {
-            return "ASK MODE — nothing was changed. The user selected Ask " +
-                   "(read-only) mode, so " + toolName + " is blocked. Answer " +
-                   "with read tools and citations only, describe the change " +
-                   "you would make, and tell the user to switch to Plan or " +
-                   "Edit mode to apply it. Do not retry the write. " +
-                   "/ حالت پرسش فعال است؛ چیزی تغییر نکرد. برای اعمال تغییر، حالت را به «برنامه» یا «ویرایش» تغییر دهید.";
+            return "ASK MODE — Q&A only, nothing was changed and no access " +
+                   "was given. The user selected Ask mode, so " + toolName +
+                   " is blocked (every tool is: writes, reads, skills, " +
+                   "document and settings access). Answer the question in " +
+                   "words only; if the user asked to build or change " +
+                   "something, tell them to switch to Plan or Full access " +
+                   "mode. Do not retry any tool. " +
+                   "/ حالت پرسش فقط برای پرسش و پاسخ است؛ چیزی تغییر نکرد و دسترسی داده نشد. برای ساخت یا تغییر، حالت را به «برنامه» یا «دسترسی کامل» تغییر دهید.";
         }
 
         /// <summary>System-prompt rule naming the active mode.</summary>
@@ -278,18 +419,27 @@ namespace OMNIX.Core.Tools
             switch (mode)
             {
                 case AgentMode.Ask:
-                    return "MODE RULE (Ask, read-only): the user selected Ask mode. " +
-                           "Do NOT call any write tool; OMNIX blocks them. Inspect with " +
-                           "read tools, answer with exact citations, and describe the " +
-                           "change you would make in Plan/Edit mode.";
+                    return "MODE RULE (Ask, Q&A only): the user selected Ask mode. " +
+                           "You have NO tools and NO access: no writes, no document/" +
+                           "settings/skill reads, nothing. Answer questions in words " +
+                           "only, from the conversation. If the user asks to build, " +
+                           "create or change anything (a database included), do not " +
+                           "attempt it: tell them to switch to Plan or Full access mode.";
                 case AgentMode.Edit:
-                    return "MODE RULE (Edit): the user selected Edit mode, so writes " +
-                           "apply without a confirmation dialog. Still inspect first, " +
-                           "make the smallest correct change, and verify by reading back.";
+                    return "MODE RULE (Full access): the user selected Full access " +
+                           "mode — governed access to every section (Excel, Word, " +
+                           "PowerPoint, database, templates, OMNIX settings). Routine " +
+                           "writes apply without a confirmation dialog; destructive, " +
+                           "document-wide, password/protection, external-file and " +
+                           "settings writes still confirm first (governed, never " +
+                           "unrestricted). Still inspect first, make the smallest " +
+                           "correct change, and verify by reading back.";
                 default:
-                    return "MODE RULE (Plan): the user selected Plan mode. Every write " +
-                           "shows a preview and needs the user's approval before it is " +
-                           "applied; if the user cancels, do not retry without asking why.";
+                    return "MODE RULE (Plan): the user selected Plan mode. Plan the " +
+                           "work, then build it — a database included — only after " +
+                           "confirmation: every write shows a preview and needs the " +
+                           "user's approval before it is applied; if the user cancels, " +
+                           "do not retry without asking why.";
             }
         }
     }
@@ -1002,7 +1152,14 @@ namespace OMNIX.Core.Tools
                 examples[longest] =
                     examples[longest].Substring(0, keep).TrimEnd() + "…";
             }
-            int instructionBudget = Math.Max(0, maxChars - reserved);
+            // Reserve room for the top domain reference lines: they
+            // carry the exact gov register headings (دفتر نقدی/عریضه)
+            // and used to be squeezed out entirely by generic
+            // instruction lines after the packs grew (dbskill slice
+            // regression: new gov terms never surfaced).
+            int refReserve = refLines.Take(2).Sum(l => l.Length + 6);
+            int instructionBudget = Math.Max(0,
+                maxChars - reserved - refReserve);
 
             // Prepared instruction lines cached per Instructions string
             // (split/trim/normalize/join once per pack, not per render).
@@ -1016,6 +1173,33 @@ namespace OMNIX.Core.Tools
                 lineScores[i] = LineScore(lines[i], i,
                     KeywordHitsNormalized(preparedLines.Normalized[i],
                         preparedLines.Joined[i], keywordForms));
+            // Exact domain-phrase bonus: token hits alone let generic
+            // lines mentioning دفتر/بساز outrank the one line that
+            // governs دفتر نقدی + عریضه. A line containing an exact
+            // multi-word domain phrase (or a rare domain noun from
+            // the query) is pinned ahead of generic checklist lines.
+            var detectedForSlice = Agent.Database.AfghanIntent.Detect(query);
+            var phrases = new List<string>();
+            if (!string.IsNullOrEmpty(detectedForSlice.DomainFa))
+                phrases.Add(detectedForSlice.DomainFa);
+            foreach (string token in Agent.SkillSelector.NormalizeText(query ?? "")
+                         .Split(new[] { ' ', ',', '،' },
+                             StringSplitOptions.RemoveEmptyEntries))
+                if (token.Length >= 4 && token != "دیتابیس" &&
+                    token != "بساز" && !phrases.Contains(token))
+                    phrases.Add(token);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string joinedLine = preparedLines.Joined[i];
+                foreach (string phrase in phrases)
+                {
+                    string joinedPhrase = Agent.SkillSelector
+                        .NormalizeText(phrase).Replace(" ", "");
+                    if (joinedPhrase.Length >= 4 &&
+                        joinedLine.Contains(joinedPhrase))
+                        lineScores[i] += 10;
+                }
+            }
             int used = 0;
             foreach (int i in lines
                          .Select((line, index) => index)
@@ -1244,6 +1428,11 @@ namespace OMNIX.Core.Tools
     {
         public string Name { get; set; }
         public string ArgumentsJson { get; set; }
+        // Code-generated deterministic build (gateway only; the model
+        // tool-call parser never sets this). Bypasses the model spec
+        // retry budget: a weak model that burned its 3 spec attempts
+        // must not block the code build that rescues the request.
+        public bool DeterministicRescue { get; set; }
     }
 
     public sealed class ToolResult
@@ -1316,9 +1505,36 @@ namespace OMNIX.Core.Tools
         }
     }
 
-    /// <summary>Deterministic template rescue eligibility: only a clear
-    /// known-template Excel request, never Ask mode, never after a write
-    /// was attempted (no duplicates), never ambiguous.</summary>
+    /// <summary>One code-resolved database build: a ready template, a
+    /// novel-domain composition, or the generic Afghan database.
+    /// Args is the exact build_database argument object.</summary>
+    public sealed class DeterministicBuild
+    {
+        public JObject Args;
+        public string Kind;        // template | compose | generic
+        public string Template;    // template kind only
+        public string[] ComposeIds;
+        public string Source;      // current | history | generic
+        public string DomainFa;
+        public string Label
+        {
+            get
+            {
+                return Kind == "template" ? Template
+                    : Kind + ":" + string.Join("+", ComposeIds ?? new string[0]);
+            }
+        }
+    }
+
+    /// <summary>Deterministic database build eligibility: a clear
+    /// database-build Excel request, never Ask mode, never after a
+    /// write was attempted (no duplicates). A known template is NOT
+    /// required any more: Ali's real-Excel bug file (2026-12-22) had
+    /// generic «دیتابیس بساز» requests where template=none made every
+    /// rescue path not_eligible, so no model (Nemotron length-truncated,
+    /// Qwen text-only) ever built anything. Code now resolves template
+    /// -> novel-domain compose -> generic compose, so the live build
+    /// succeeds regardless of model text/length/tool behaviour.</summary>
     public static class DeterministicFallback
     {
         public static bool Eligible(AgentMode mode, string host,
@@ -1327,6 +1543,193 @@ namespace OMNIX.Core.Tools
             return mode != AgentMode.Ask && mutationRequested &&
                    !writeAttempted && !string.IsNullOrWhiteSpace(template) &&
                    string.Equals(host, "Excel", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool EligibleBuild(AgentMode mode, string host,
+            bool mutationRequested, bool writeAttempted,
+            DeterministicBuild build)
+        {
+            return mode != AgentMode.Ask && mutationRequested &&
+                   !writeAttempted && build != null && build.Args != null &&
+                   string.Equals(host, "Excel", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string Norm(string text)
+        {
+            return " " + (text ?? "").Replace('ي', 'ی').Replace('ك', 'ک')
+                .Replace('\u200c', ' ').ToLowerInvariant() + " ";
+        }
+
+        private static bool HasAny(string normalized, params string[] markers)
+        {
+            return markers.Any(m => normalized.IndexOf(m,
+                StringComparison.OrdinalIgnoreCase) >= 0);
+        }
+
+        /// <summary>Explicit database-build intent in the user's own
+        /// words (current turn, or a continuation of a recent domain /
+        /// database turn). Questions about databases and generic cell
+        /// edits are NOT build requests and must never be hijacked
+        /// into a database build.</summary>
+        public static bool IsDatabaseBuildRequest(string currentText,
+            IEnumerable<string> recentUserTexts)
+        {
+            if (string.IsNullOrWhiteSpace(currentText)) return false;
+            string text = Norm(currentText);
+            if (HasAny(text, "نساز", "چیزی نساز", "do not build",
+                    "don't build", "هیچ تغییری نده", "فقط بررسی کن",
+                    "فقط بخوان", "read only", "review only"))
+                return false;
+            bool buildVerb = HasAny(text,
+                "بساز", "ساخته شود", "ایجاد کن", "ایجاد شود", "درست کن",
+                "آماده کن", "build", "create", "generate", "construct",
+                "make me", "make a", "make an");
+            bool databaseNoun = HasAny(text,
+                "دیتابیس", "دیتا بیس", "database", "data base");
+            bool systemNoun = HasAny(text, "سیستم", "system");
+            var detected = Agent.Database.AfghanIntent.Detect(currentText);
+            bool domain = detected.IsKnownDomain;
+            bool want = HasAny(text, "میخواهم", "می خواهم", "لازم دارم",
+                "i need", "i want", "برایم", "برای من");
+            bool question = HasAny(text, "چیست", "چطور", "چگونه", "چرا",
+                "what is", "how do", "how to", "why ", "?",
+                "؟");
+            if (buildVerb && (databaseNoun || domain ||
+                    (systemNoun && (domain || want))))
+                return true;
+            // «دیتابیس دکان» / «برای دکانم دیتابیس می‌خواهم»: noun +
+            // domain (or explicit want) is a build request even
+            // without the verb; a bare question is not.
+            if (databaseNoun && (domain || want) && !(question && !want))
+                return true;
+            if (databaseNoun && buildVerb) return true;
+            // Continuation («حالا بساز») of a recent database/domain turn.
+            if (IsContinuationBuild(currentText, recentUserTexts))
+                return true;
+            if (buildVerb && recentUserTexts != null)
+            {
+                var recent = recentUserTexts
+                    .Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
+                for (int i = recent.Count - 1, scanned = 0;
+                     i >= 0 && scanned < 6; i--, scanned++)
+                {
+                    string prior = Norm(recent[i]);
+                    if (HasAny(prior, "دیتابیس", "database") &&
+                        Agent.Database.AfghanIntent.Detect(recent[i])
+                            .IsKnownDomain)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Resolve the code build for a database request.
+        /// Deterministic-first (rescue=false) still yields to the model
+        /// for custom-detail / over-long requests so their columns are
+        /// honoured; rescue=true (model already failed: text-only,
+        /// finish_length, malformed tool, provider error, no model)
+        /// always resolves something buildable — template, novel
+        /// compose, or the generic customer/product/sale/payment/
+        /// expense database — instead of dead-ending the user.</summary>
+        public static bool TryResolveBuild(string currentText,
+            IEnumerable<string> recentUserTexts, bool persian,
+            bool rescue, out DeterministicBuild build,
+            out string rejection)
+        {
+            build = null; rejection = "not_database_build";
+            if (!IsDatabaseBuildRequest(currentText, recentUserTexts))
+                return false;
+            var recent = recentUserTexts == null
+                ? new List<string>()
+                : recentUserTexts.Where(t => !string.IsNullOrWhiteSpace(t))
+                    .ToList();
+            string template, source, guard;
+            bool guarded = TryResolveGuarded(currentText, recent,
+                out template, out source, out guard);
+            if (guarded)
+            {
+                var args = new JObject { ["template"] = template };
+                if (persian) args["language"] = "fa";
+                build = new DeterministicBuild
+                {
+                    Args = args, Kind = "template", Template = template,
+                    Source = source,
+                    DomainFa = Agent.Database.AfghanIntent
+                        .Detect(currentText).DomainFa
+                };
+                rejection = "none";
+                return true;
+            }
+            if (!rescue && (guard == "custom_detail" ||
+                            guard == "too_long"))
+            {
+                rejection = guard;
+                return false;
+            }
+            // Novel / known-no-template domain: compose from primitives
+            // selected deterministically from the user's words (current
+            // first, then the recent domain turn).
+            string domainText = currentText;
+            var detected = Agent.Database.AfghanIntent.Detect(currentText);
+            string domainSource = "current";
+            if (!detected.IsKnownDomain)
+            {
+                for (int i = recent.Count - 1, scanned = 0;
+                     i >= 0 && scanned < 6; i--, scanned++)
+                {
+                    var prior = Agent.Database.AfghanIntent.Detect(recent[i]);
+                    if (prior.IsKnownDomain)
+                    {
+                        detected = prior; domainText = recent[i];
+                        domainSource = "history";
+                        break;
+                    }
+                }
+            }
+            if (detected.IsKnownDomain &&
+                Agent.Database.CompositionPrimitives.IsNovelDomain(domainText))
+            {
+                var ids = Agent.Database.CompositionPrimitives
+                    .Select(domainText).Select(p => p.Id).ToArray();
+                if (ids.Length >= 2)
+                {
+                    string title = persian
+                        ? "دیتابیس " + (detected.DomainFa ?? "")
+                        : "Database";
+                    build = new DeterministicBuild
+                    {
+                        Args = new JObject
+                        {
+                            ["spec"] = Agent.Database.CompositionPrimitives
+                                .ComposeSpecJson(title.Trim(),
+                                    persian ? "fa" : "en", ids)
+                        },
+                        Kind = "compose", ComposeIds = ids,
+                        Source = domainSource, DomainFa = detected.DomainFa
+                    };
+                    rejection = "none";
+                    return true;
+                }
+            }
+            // Generic database: the Afghan shop core (customers,
+            // products, sales with قرض balance, payments, expenses)
+            // composed from primitives — a real, verified database
+            // the user can rename/extend, never an empty dead end.
+            var genericIds = new[]
+                { "customer", "product", "sale", "payment", "expense" };
+            build = new DeterministicBuild
+            {
+                Args = new JObject
+                {
+                    ["spec"] = Agent.Database.CompositionPrimitives
+                        .ComposeSpecJson(persian ? "دیتابیس" : "Database",
+                            persian ? "fa" : "en", genericIds)
+                },
+                Kind = "generic", ComposeIds = genericIds,
+                Source = "generic", DomainFa = detected.DomainFa
+            };
+            rejection = "none";
+            return true;
         }
 
         /// <summary>Template from the current turn, else the most recent
@@ -1426,7 +1829,8 @@ namespace OMNIX.Core.Tools
                     }
                 }
                 if (template == null) return false;
-                if (!IsContinuationBuild(currentText, recent))
+                if (!IsContinuationBuild(currentText, recent) &&
+                    !IsDatabaseBuildRequest(currentText, recent))
                 {
                     rejection = "history_not_continuation";
                     return false;
@@ -1458,9 +1862,14 @@ namespace OMNIX.Core.Tools
         public static bool ShouldBuildFirst(string currentText,
             IEnumerable<string> recentUserTexts)
         {
-            string template, source, rejection;
-            return TryResolveGuarded(currentText, recentUserTexts,
-                out template, out source, out rejection);
+            // Template, novel compose or generic: a clear database
+            // request builds first; custom-detail/too-long yields
+            // to the model (rescue still builds on model failure).
+            DeterministicBuild build; string rejection;
+            bool persian = currentText != null &&
+                currentText.Any(c => c >= '\u0600' && c <= '\u06FF');
+            return TryResolveBuild(currentText, recentUserTexts,
+                persian, false, out build, out rejection);
         }
 
         /// <summary>Continuation follow-ups («حالا بساز», «ادامه بده»,
@@ -1575,77 +1984,327 @@ namespace OMNIX.Core.Tools
             int nativeIndex = reply.IndexOf(NativeMarker, StringComparison.OrdinalIgnoreCase);
             int idx = FirstNonNegative(fenceIndex, xmlIndex, nativeIndex);
 
-            // Some OpenAI-compatible providers return their native textual function-call syntax
-            // without wrapping it in OMNIX's fenced protocol. Accept it only when the ENTIRE reply
-            // is one whitelisted call; ordinary prose can never become a tool request accidentally.
-            if (idx < 0)
-            {
-                ToolCall direct = ParseFunctionStyle(reply.Trim());
-                if (direct == null) return null;
-                direct.Name = ToolNames.Normalize(direct.Name);
-                return ToolNames.IsWhitelisted(direct.Name) ? direct : null;
-            }
+            // Models without native tool calling emit the call in many
+            // text shapes (bare JSON, ```json fence, <function=...>,
+            // <invoke ...>, function-style, prose + one call). Every
+            // connected model must still work, so accept each shape —
+            // but ONLY for a whitelisted tool, so ordinary prose or a
+            // quoted example of an unknown tool can never execute.
+            if (idx < 0) return ParseUnwrapped(reply);
 
+            // A missing closing marker (stream cut, weak model) must
+            // not kill an otherwise complete call: salvage the body
+            // to end-of-reply and let JSON/function parsing judge it.
+            // Several calls in one reply: execute the FIRST valid one;
+            // the gateway tells the model the rest were not executed.
+            // Rejecting the whole turn ("runtime stopped") is exactly
+            // what made valid calls fail for parallel-calling models.
             string body;
-            int closeEnd;
             if (idx == nativeIndex)
             {
                 int start = idx + NativeMarker.Length;
                 int end = reply.IndexOf(NativeEndMarker, start, StringComparison.OrdinalIgnoreCase);
-                if (end < 0) return Invalid("Incomplete native tool call");
-                body = reply.Substring(start, end - start).Trim();
-                closeEnd = end + NativeEndMarker.Length;
+                body = (end < 0 ? reply.Substring(start)
+                    : reply.Substring(start, end - start)).Trim();
             }
             else if (idx == xmlIndex)
             {
                 int start = idx + XmlMarker.Length;
                 const string closing = "</tool_call>";
                 int end = reply.IndexOf(closing, start, StringComparison.OrdinalIgnoreCase);
-                if (end < 0) return Invalid("Incomplete tool call");
-                body = reply.Substring(start, end - start).Trim();
+                body = (end < 0 ? reply.Substring(start)
+                    : reply.Substring(start, end - start)).Trim();
                 if (body.StartsWith("omnix_tool", StringComparison.OrdinalIgnoreCase))
                     body = body.Substring("omnix_tool".Length).Trim();
-                closeEnd = end + closing.Length;
             }
             else
             {
                 int start = idx + FencedMarker.Length;
                 const string closing = "```";
                 int end = reply.IndexOf(closing, start, StringComparison.OrdinalIgnoreCase);
-                if (end < 0) return Invalid("Incomplete tool call");
-                body = reply.Substring(start, end - start).Trim();
-                closeEnd = end + closing.Length;
+                body = (end < 0 ? reply.Substring(start)
+                    : reply.Substring(start, end - start)).Trim();
             }
 
-            string remainder = reply.Substring(closeEnd);
-            if (ContainsToolMarker(remainder))
-                return Invalid("Only one tool call per response is supported");
-
             ToolCall jsonCall = ParseJsonStyle(body);
-            if (jsonCall != null) return jsonCall;
+            if (jsonCall != null && !string.IsNullOrEmpty(jsonCall.Name))
+                return jsonCall;
 
             ToolCall nativeCall = ParseFunctionStyle(body);
-            return nativeCall ?? Invalid(body);
+            if (nativeCall != null && !string.IsNullOrEmpty(nativeCall.Name))
+                return nativeCall;
+            return jsonCall ?? nativeCall ?? Invalid(body);
         }
 
         private static ToolCall ParseJsonStyle(string body)
         {
-            try
+            if (string.IsNullOrWhiteSpace(body)) return null;
+            string text = StripCodeFence(body.Trim());
+            JObject obj = TryParseObject(text) ??
+                TryParseObject(RepairJson(text));
+            if (obj == null) return null;
+            // Every dialect strong/weak models use for the same call:
+            // {"tool","args"} (OMNIX), {"name","arguments"} (OpenAI),
+            // {"function","parameters"}, {"tool_name","input"}.
+            string tool = FirstString(obj, "tool", "name", "function",
+                "tool_name", "toolName");
+            if (string.IsNullOrWhiteSpace(tool))
             {
-                var obj = JObject.Parse(body);
-                string tool = (string)obj["tool"];
-                if (string.IsNullOrWhiteSpace(tool)) return Invalid("Missing tool name");
-                JToken argument = obj["args"];
-                // Match native wrapper decoding: some compatible providers JSON-encode args.
-                // Decode one layer only; the Gateway still requires a bounded JSON object.
-                string args = argument == null ? "{}" : argument.Type == JTokenType.String ?
-                    (string)argument : argument.ToString(Formatting.None);
-                return new ToolCall { Name = ToolNames.Normalize(tool), ArgumentsJson = args };
+                // {"write_to_cell": {...args...}} single-key shape.
+                if (obj.Count == 1)
+                {
+                    foreach (var prop in obj.Properties())
+                    {
+                        string candidate = ToolNames.Normalize(prop.Name);
+                        if (ToolNames.IsWhitelisted(candidate) &&
+                            prop.Value is JObject)
+                            return new ToolCall
+                            {
+                                Name = candidate,
+                                ArgumentsJson = prop.Value.ToString(
+                                    Formatting.None)
+                            };
+                    }
+                }
+                return Invalid("Missing tool name");
             }
-            catch
+            JToken argument = obj["args"] ?? obj["arguments"] ??
+                obj["parameters"] ?? obj["input"] ?? obj["params"];
+            // Match native wrapper decoding: some providers JSON-encode
+            // args as a string. Decode one layer only; the Gateway
+            // still requires a bounded JSON object.
+            string args = argument == null ? "{}"
+                : argument.Type == JTokenType.String
+                    ? RepairJson((string)argument)
+                    : argument.ToString(Formatting.None);
+            if (string.IsNullOrWhiteSpace(args)) args = "{}";
+            return new ToolCall
             {
-                return null;
+                Name = ToolNames.Normalize(tool),
+                ArgumentsJson = args
+            };
+        }
+
+        private static string FirstString(JObject obj, params string[] keys)
+        {
+            foreach (string key in keys)
+            {
+                var token = obj[key];
+                if (token != null && token.Type == JTokenType.String &&
+                    !string.IsNullOrWhiteSpace((string)token))
+                    return (string)token;
             }
+            return null;
+        }
+
+        private static JObject TryParseObject(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            try { return JObject.Parse(text); }
+            catch { return null; }
+        }
+
+        private static string StripCodeFence(string text)
+        {
+            if (text == null) return "";
+            string t = text.Trim();
+            if (!t.StartsWith("```", StringComparison.Ordinal)) return t;
+            int newline = t.IndexOf('\n');
+            if (newline < 0) return t;
+            t = t.Substring(newline + 1).Trim();
+            if (t.EndsWith("```", StringComparison.Ordinal))
+                t = t.Substring(0, t.Length - 3).Trim();
+            return t;
+        }
+
+        /// <summary>Conservative local JSON repair, applied only after
+        /// strict parsing failed: smart quotes, trailing commas and
+        /// Python True/False/None outside strings. Never invents keys
+        /// or values; the gateway whitelist/bounds still judge it.</summary>
+        internal static string RepairJson(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return text ?? "";
+            var sb = new StringBuilder(text.Length);
+            bool inString = false, escape = false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char ch = text[i];
+                if (inString)
+                {
+                    sb.Append(ch);
+                    if (escape) escape = false;
+                    else if (ch == '\\') escape = true;
+                    else if (ch == '"') inString = false;
+                    continue;
+                }
+                if (ch == '"') { inString = true; sb.Append(ch); continue; }
+                if (ch == '“' || ch == '”')
+                { inString = true; sb.Append('"'); continue; }
+                if (ch == '‘' || ch == '’') { sb.Append('\''); continue; }
+                if (ch == ',')
+                {
+                    int j = i + 1;
+                    while (j < text.Length && char.IsWhiteSpace(text[j])) j++;
+                    if (j < text.Length && (text[j] == '}' || text[j] == ']'))
+                        continue; // trailing comma
+                    sb.Append(ch);
+                    continue;
+                }
+                if (MatchWord(text, i, "True")) { sb.Append("true"); i += 3; continue; }
+                if (MatchWord(text, i, "False")) { sb.Append("false"); i += 4; continue; }
+                if (MatchWord(text, i, "None")) { sb.Append("null"); i += 3; continue; }
+                sb.Append(ch);
+            }
+            return sb.ToString();
+        }
+
+        private static bool MatchWord(string text, int index, string word)
+        {
+            if (index + word.Length > text.Length) return false;
+            if (string.Compare(text, index, word, 0, word.Length,
+                    StringComparison.Ordinal) != 0) return false;
+            int after = index + word.Length;
+            return after >= text.Length ||
+                !(char.IsLetterOrDigit(text[after]) || text[after] == '_');
+        }
+
+        // Unwrapped replies: bare/embedded JSON, ```json fence,
+        // <function=name>json</function>, Anthropic-style
+        // <invoke name="..."><parameter name="k">v</parameter></invoke>,
+        // or a line-anchored function-style call after short prose.
+        // Whitelisted tools only.
+        private static ToolCall ParseUnwrapped(string reply)
+        {
+            string text = reply.Trim();
+
+            ToolCall invoke = ParseInvokeStyle(text);
+            if (invoke != null) return WhitelistedOnly(invoke);
+
+            var functionTag = System.Text.RegularExpressions.Regex.Match(
+                text,
+                @"<function\s*=\s*([A-Za-z_][A-Za-z0-9_.:/-]*)\s*>(.*?)</function>",
+                System.Text.RegularExpressions.RegexOptions.Singleline |
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (functionTag.Success)
+            {
+                string inner = StripCodeFence(functionTag.Groups[2].Value.Trim());
+                JObject argsObj = TryParseObject(inner) ??
+                    TryParseObject(RepairJson(inner));
+                return WhitelistedOnly(new ToolCall
+                {
+                    Name = ToolNames.Normalize(functionTag.Groups[1].Value),
+                    ArgumentsJson = argsObj != null
+                        ? argsObj.ToString(Formatting.None)
+                        : (inner.Length == 0 ? "{}" : inner)
+                });
+            }
+
+            // Whole reply or fenced block is one JSON call object.
+            ToolCall json = ParseJsonStyle(StripCodeFence(text));
+            if (json != null && !string.IsNullOrEmpty(json.Name))
+                return WhitelistedOnly(json);
+
+            // Prose, then one embedded JSON call object.
+            string embedded = ExtractCallObject(text);
+            if (embedded != null)
+            {
+                json = ParseJsonStyle(embedded);
+                if (json != null && !string.IsNullOrEmpty(json.Name))
+                    return WhitelistedOnly(json);
+            }
+
+            // Whole reply function-style, else a line-anchored
+            // whitelisted function-style call after short prose.
+            ToolCall direct = ParseFunctionStyle(text);
+            if (direct != null && !string.IsNullOrEmpty(direct.Name))
+                return WhitelistedOnly(direct);
+            foreach (string rawLine in text.Split('\n'))
+            {
+                string line = rawLine.Trim().Trim('`');
+                if (line.Length == 0) continue;
+                ToolCall lineCall = ParseFunctionStyle(line);
+                if (lineCall != null &&
+                    ToolNames.IsWhitelisted(
+                        ToolNames.Normalize(lineCall.Name)))
+                    return WhitelistedOnly(lineCall);
+            }
+            return null;
+        }
+
+        private static ToolCall WhitelistedOnly(ToolCall call)
+        {
+            if (call == null) return null;
+            call.Name = ToolNames.Normalize(call.Name);
+            return ToolNames.IsWhitelisted(call.Name) ? call : null;
+        }
+
+        private static ToolCall ParseInvokeStyle(string text)
+        {
+            var invoke = System.Text.RegularExpressions.Regex.Match(
+                text,
+                @"<invoke\s+name\s*=\s*""([^""]+)""\s*>(.*?)</invoke>",
+                System.Text.RegularExpressions.RegexOptions.Singleline |
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (!invoke.Success) return null;
+            var args = new JObject();
+            foreach (System.Text.RegularExpressions.Match parameter in
+                System.Text.RegularExpressions.Regex.Matches(
+                    invoke.Groups[2].Value,
+                    @"<parameter\s+name\s*=\s*""([^""]+)""\s*>(.*?)</parameter>",
+                    System.Text.RegularExpressions.RegexOptions.Singleline |
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            {
+                string key = parameter.Groups[1].Value.Trim();
+                string raw = parameter.Groups[2].Value.Trim();
+                JToken value;
+                try { value = JToken.Parse(RepairJson(raw)); }
+                catch { value = new JValue(raw); }
+                if (key.Length > 0) args[key] = value;
+            }
+            return new ToolCall
+            {
+                Name = ToolNames.Normalize(invoke.Groups[1].Value),
+                ArgumentsJson = args.ToString(Formatting.None)
+            };
+        }
+
+        // First balanced {...} that names a tool; string-aware so
+        // braces inside Dari/English values never end it early.
+        private static string ExtractCallObject(string text)
+        {
+            for (int start = text.IndexOf('{'); start >= 0;
+                 start = text.IndexOf('{', start + 1))
+            {
+                int depth = 0;
+                bool inString = false, escape = false;
+                for (int i = start; i < text.Length; i++)
+                {
+                    char ch = text[i];
+                    if (inString)
+                    {
+                        if (escape) escape = false;
+                        else if (ch == '\\') escape = true;
+                        else if (ch == '"') inString = false;
+                        continue;
+                    }
+                    if (ch == '"') inString = true;
+                    else if (ch == '{') depth++;
+                    else if (ch == '}' && --depth == 0)
+                    {
+                        string candidate =
+                            text.Substring(start, i - start + 1);
+                        if (candidate.IndexOf("\"tool\"",
+                                StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            candidate.IndexOf("\"name\"",
+                                StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            candidate.IndexOf("\"function\"",
+                                StringComparison.OrdinalIgnoreCase) >= 0)
+                            return candidate;
+                        break;
+                    }
+                }
+            }
+            return null;
         }
 
         /// <summary>
@@ -1671,7 +2330,13 @@ namespace OMNIX.Core.Tools
             string name = match.Groups[1].Value;
             try
             {
-                JObject args = ParseNativeArguments(match.Groups[2].Value);
+                string inner = match.Groups[2].Value.Trim();
+                // write_to_cell({"sheet":...}) JSON-object argument.
+                JObject args = inner.StartsWith("{", StringComparison.Ordinal)
+                    ? TryParseObject(inner) ??
+                      TryParseObject(RepairJson(inner)) ??
+                      ParseNativeArguments(inner)
+                    : ParseNativeArguments(inner);
                 return new ToolCall { Name = ToolNames.Normalize(name), ArgumentsJson = args.ToString(Formatting.None) };
             }
             catch
@@ -1855,14 +2520,6 @@ namespace OMNIX.Core.Tools
                 else if (ch == target && depth == 0) return i;
             }
             return -1;
-        }
-
-        private static bool ContainsToolMarker(string text)
-        {
-            if (string.IsNullOrEmpty(text)) return false;
-            return text.IndexOf(FencedMarker, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   text.IndexOf(XmlMarker, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   text.IndexOf(NativeMarker, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static int FirstNonNegative(params int[] values)

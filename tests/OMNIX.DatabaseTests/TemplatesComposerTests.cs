@@ -150,14 +150,14 @@ internal static class TemplatesComposerTests
               composer.Contains("x:Name=\"StopButton\" Grid.Column=\"2\"") &&
               !chatXaml.Contains("Orientation=\"Vertical\" VerticalAlignment=\"Bottom\""),
             "composer: Send at frame bottom-end (right LTR, left RTL)");
-        check(composer.Contains("x:Name=\"AttachDocButton\"") &&
-              composer.Contains("Click=\"OnAttachFromDocument\"") &&
-              composer.Contains("x:Name=\"UploadButton\"") &&
-              composer.Contains("Click=\"OnUploadImage\"") &&
-              composer.Contains("x:Name=\"ModeSelector\"") &&
-              composer.Contains("Click=\"OnModeSelected\"") &&
-              composer.Contains("S.Mode.Plan"),
-            "composer: attach + Ask/Plan/Edit tidy inside frame");
+        check(composer.Contains("x:Name=\"AttachMenuButton\"") &&
+              composer.Contains("Click=\"OnAttachMenu\"") &&
+              !composer.Contains("x:Name=\"UploadButton\"") &&
+              composer.Contains("x:Name=\"ModeMenuButton\"") &&
+              composer.Contains("Click=\"OnModeMenu\"") &&
+              composer.Contains("x:Name=\"ModelMenuButton\"") &&
+              composer.Contains("S.Settings.Models"),
+            "composer: one attach + stacked mode + Models inside frame");
         check(composer.Contains("IsKeyboardFocusWithin") &&
               composer.Contains("B.Accent"),
             "composer: visible focus ring around whole frame");
@@ -169,7 +169,7 @@ internal static class TemplatesComposerTests
                   "AutomationProperties.Name=\"{DynamicResource S.Chat.Send}\"") &&
               composer.Contains(
                   "AutomationProperties.Name=\"{DynamicResource S.Chat.Stop}\"") &&
-              composer.Contains("OMNIX.AttachDocumentButton") &&
+              composer.Contains("OMNIX.AttachMenuButton") &&
               composer.Contains("OMNIX.AgentMode"),
             "composer: localized a11y labels, automation ids kept");
 

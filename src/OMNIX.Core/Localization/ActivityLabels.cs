@@ -47,6 +47,10 @@ namespace OMNIX.Core.Localization
                 T("S.Activity.Tool"));
             text = ReplacePrefix(text, "plan",
                 T("S.Activity.Plan"));
+            text = ReplacePrefix(text, "no valid answer",
+                T("S.Activity.NoValidAnswer"));
+            text = ReplacePrefix(text, "text tool protocol",
+                T("S.Activity.TextToolProtocol"));
 
             text = text.Replace(" · round ",
                 " · " + T("S.Activity.Round") + " ");
@@ -84,7 +88,223 @@ namespace OMNIX.Core.Localization
                 " · " + T("S.Activity.Cancelled"));
             text = text.Replace(" · visual",
                 " · " + T("S.Activity.Visual"));
-            return text;
+            // Where/why/scope segments (at=/why=/queryChars=/rows=…):
+            // canonical tokens from WhereWhy + executor scope counts,
+            // localized segment-wise so exact tool/target text in the
+            // other segments is never rewritten. Counts only — the
+            // executor never puts query/document values in a label.
+            string[] segments = text.Split(
+                new[] { " · " }, StringSplitOptions.None);
+            for (int i = 0; i < segments.Length; i++)
+            {
+                string seg = segments[i];
+                if (seg.StartsWith("at=", StringComparison.Ordinal))
+                    segments[i] = T("S.Activity.At") + "=" +
+                        Place(seg.Substring(3), fa);
+                else if (seg.StartsWith("why=", StringComparison.Ordinal))
+                    segments[i] = T("S.Activity.Why") + "=" +
+                        Purpose(seg.Substring(4), fa);
+                else if (seg == "verify")
+                    segments[i] = T("S.Activity.Verify");
+                else if (seg == "apply")
+                    segments[i] = T("S.Activity.Apply");
+                else if (seg == "repair")
+                    segments[i] = T("S.Activity.Repair");
+                else
+                {
+                    int eq = seg.IndexOf('=');
+                    if (eq > 0)
+                    {
+                        string scoped = ScopeWord(seg.Substring(0, eq), fa);
+                        if (scoped != null)
+                            segments[i] = scoped + seg.Substring(eq);
+                    }
+                }
+            }
+            return string.Join(" · ", segments);
+        }
+
+        /// <summary>Canonical where/why for a tool call: which section
+        /// OMNIX/the model goes to and for what purpose, as stable
+        /// tokens the monitor can record and Localize can translate.
+        /// Unknown tools still get an honest generic pair.</summary>
+        public static string WhereWhy(string toolName)
+        {
+            string at, why;
+            switch (toolName ?? "")
+            {
+                case "search_document": at = "document"; why = "find_in_document"; break;
+                case "read_document": case "read_document_map":
+                case "read_document_section":
+                    at = "document"; why = "inspect_document"; break;
+                case "read_selection": at = "selection"; why = "inspect_selection"; break;
+                case "read_presentation": at = "presentation"; why = "inspect_presentation"; break;
+                case "search_conversation": at = "conversation"; why = "find_in_conversation"; break;
+                case "search_office_reference": at = "office_reference"; why = "look_up_reference"; break;
+                case "list_office_capabilities": at = "capabilities"; why = "list_capabilities"; break;
+                case "execute_office_capability": at = "office"; why = "apply_change"; break;
+                case "list_omnix_tools": at = "omnix_tools"; why = "list_tools"; break;
+                case "read_omnix_settings": at = "omnix_settings"; why = "read_settings"; break;
+                case "update_omnix_settings": at = "omnix_settings"; why = "change_settings"; break;
+                case "read_office_access": at = "office_access"; why = "check_access"; break;
+                case "load_skill": at = "skill_library"; why = "load_know_how"; break;
+                case "get_office_template": at = "template_library"; why = "get_template"; break;
+                case "submit_execution_plan": at = "plan"; why = "plan_steps"; break;
+                case "verify_execution_plan": at = "plan"; why = "verify_result"; break;
+                case "build_database": at = "database"; why = "build_database"; break;
+                case "capture_chart_as_image": at = "chart"; why = "capture_view"; break;
+                case "capture_slide_as_image": at = "slide"; why = "capture_view"; break;
+                case "capture_current_view_as_image": at = "current_view"; why = "capture_view"; break;
+                case "create_data_table": case "write_to_cell":
+                case "insert_formula": case "rewrite_selected_text":
+                case "insert_slide": case "add_speaker_notes":
+                case "highlight_range": case "format_range":
+                    at = "document"; why = "apply_change"; break;
+                default: at = "office"; why = "run_tool"; break;
+            }
+            return "at=" + at + " · why=" + why;
+        }
+
+        /// <summary>Per-step speed for one chronological line: how long
+        /// the previous step took (delta) and the request total so
+        /// far. Latin digits; the pane localizes digits for fa.</summary>
+        public static string FormatStepTiming(TimeSpan step,
+            TimeSpan total, string language)
+        {
+            // Dense one-line prefix: "+3.2s/12s" = previous step /
+            // request total. Words would push the actual activity
+            // off the single line.
+            return "+" + FormatDuration(step, language) + "/" +
+                FormatDuration(total, language);
+        }
+
+        public static string FormatDuration(TimeSpan span, string language)
+        {
+            if (span < TimeSpan.Zero) span = TimeSpan.Zero;
+            bool fa = IsFa(language);
+            string sec = fa ? " ث" : "s";
+            if (span.TotalMilliseconds < 1000)
+                return (int)Math.Round(span.TotalMilliseconds) +
+                    (fa ? " میلی‌ثانیه" : "ms");
+            if (span.TotalSeconds < 60)
+            {
+                string value = span.TotalSeconds.ToString("0.0",
+                    System.Globalization.CultureInfo.InvariantCulture);
+                if (value.EndsWith(".0", StringComparison.Ordinal))
+                    value = value.Substring(0, value.Length - 2);
+                return value + sec;
+            }
+            int totalSeconds = (int)span.TotalSeconds;
+            return (totalSeconds / 60) + ":" +
+                (totalSeconds % 60).ToString("00",
+                    System.Globalization.CultureInfo.InvariantCulture) +
+                (fa ? " دقیقه" : "m");
+        }
+
+        private static bool IsFa(string language)
+        {
+            return language != null &&
+                (language.StartsWith("fa", StringComparison.OrdinalIgnoreCase) ||
+                 language.StartsWith("prs", StringComparison.OrdinalIgnoreCase) ||
+                 language.StartsWith("per", StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static string Place(string token, bool fa)
+        {
+            switch (token)
+            {
+                case "document": return fa ? "سند" : "document";
+                case "selection": return fa ? "انتخاب فعلی" : "selection";
+                case "presentation": return fa ? "ارائه" : "presentation";
+                case "conversation": return fa ? "گفتگو" : "conversation";
+                case "office_reference": return fa ? "مرجع آفیس" : "Office reference";
+                case "capabilities": return fa ? "قابلیت‌های آفیس" : "Office capabilities";
+                case "office": return fa ? "آفیس" : "Office";
+                case "omnix_tools": return fa ? "ابزارهای OMNIX" : "OMNIX tools";
+                case "omnix_settings": return fa ? "تنظیمات OMNIX" : "OMNIX settings";
+                case "office_access": return fa ? "دسترسی آفیس" : "Office access";
+                case "skill_library": return fa ? "کتابخانه مهارت" : "skill library";
+                case "template_library": return fa ? "کتابخانه قالب" : "template library";
+                case "plan": return fa ? "برنامه اجرا" : "execution plan";
+                case "database": return fa ? "دیتابیس" : "database";
+                case "chart": return fa ? "نمودار" : "chart";
+                case "slide": return fa ? "اسلاید" : "slide";
+                case "current_view": return fa ? "نمای فعلی" : "current view";
+                case "provider": return fa ? "ارائه‌دهنده مدل" : "model provider";
+                case "office_context": return fa ? "زمینه آفیس" : "Office context";
+                default: return token;
+            }
+        }
+
+        private static string Purpose(string token, bool fa)
+        {
+            switch (token)
+            {
+                case "find_in_document": return fa ? "یافتن در سند" : "find in document";
+                case "inspect_document": return fa ? "بررسی سند" : "inspect document";
+                case "inspect_selection": return fa ? "بررسی انتخاب" : "inspect selection";
+                case "inspect_presentation": return fa ? "بررسی ارائه" : "inspect presentation";
+                case "find_in_conversation": return fa ? "یافتن در گفتگو" : "find in conversation";
+                case "look_up_reference": return fa ? "جستجوی مرجع" : "look up reference";
+                case "list_capabilities": return fa ? "دیدن قابلیت‌ها" : "list capabilities";
+                case "apply_change": return fa ? "اعمال تغییر" : "apply change";
+                case "list_tools": return fa ? "دیدن ابزارها" : "list tools";
+                case "read_settings": return fa ? "خواندن تنظیمات" : "read settings";
+                case "change_settings": return fa ? "تغییر تنظیمات" : "change settings";
+                case "check_access": return fa ? "بررسی دسترسی" : "check access";
+                case "load_know_how": return fa ? "بارگذاری روش کار" : "load know-how";
+                case "get_template": return fa ? "گرفتن قالب" : "get template";
+                case "plan_steps": return fa ? "چیدن گام‌ها" : "plan steps";
+                case "verify_result": return fa ? "بررسی نتیجه" : "verify result";
+                case "build_database": return fa ? "ساخت دیتابیس" : "build database";
+                case "build_database_stage": return fa ? "ساخت این بخش دیتابیس" : "build this database part";
+                case "build_locally": return fa ? "ساخت محلی بدون انتظار مدل" : "build locally, no model wait";
+                case "capture_view": return fa ? "دیدن نما" : "capture view";
+                case "run_tool": return fa ? "اجرای ابزار" : "run tool";
+                case "read_context": return fa ? "خواندن زمینه برای پاسخ" : "read context before answering";
+                case "resolve_model": return fa ? "انتخاب مدل" : "resolve model";
+                case "await_reply": return fa ? "در انتظار پاسخ مدل" : "await model reply";
+                case "streaming_reply": return fa ? "دریافت پاسخ مدل" : "receiving model reply";
+                case "model_chose_tool": return fa ? "مدل این ابزار را خواست" : "model chose this tool";
+                case "provider_error": return fa ? "ارائه‌دهنده خطا داد" : "provider returned an error";
+                case "provider_refusal": return fa ? "مدل رد کرد (فیلتر محتوا)" : "model refused (content filter)";
+                case "empty_response": return fa ? "پاسخ خالی آمد" : "empty response";
+                case "text_without_tool": return fa ? "متن آمد ولی ابزار اجرا نشد" : "text only, no tool call";
+                case "multiple_tool_calls": return fa ? "چند ابزار هم‌زمان خواست" : "multiple parallel tool calls";
+                case "malformed_tool_args": return fa ? "آرگومان ابزار خراب بود" : "malformed tool arguments";
+                case "tool_not_whitelisted": return fa ? "ابزار مجاز نبود" : "tool not in whitelist";
+                case "output_truncated": return fa ? "خروجی مدل بریده شد" : "model output truncated";
+                case "no_native_tool_calling": return fa ? "ابزار بومی ندارد؛ مسیر متنی" : "no native tool calling; text route";
+                case "model_not_tool_verified": return fa ? "مدل تست ابزار را نگذرانده" : "model not verified for tools";
+                case "vision_not_supported": return fa ? "مدل بینایی ندارد" : "model has no vision";
+                case "provider_circuit_open": return fa ? "ارائه‌دهنده موقتاً بسته است" : "provider temporarily circuit-open";
+                case "provider_timeout": return fa ? "مدل به‌موقع پاسخ نداد" : "model did not answer in time";
+                case "write_failed": return fa ? "نوشتن موفق نشد" : "write did not succeed";
+                case "write_not_verified": return fa ? "نوشتن تأیید نشد" : "write could not be verified";
+                default: return token;
+            }
+        }
+
+        private static string ScopeWord(string key, bool fa)
+        {
+            switch (key)
+            {
+                case "queryChars": return fa ? "نویسه جستجو" : "qChars";
+                case "rows": return fa ? "ردیف" : "rows";
+                case "cols": return fa ? "ستون" : "cols";
+                case "items": return fa ? "مورد" : "items";
+                case "chars": return fa ? "نویسه" : "chars";
+                case "evidence": return fa ? "شاهد" : "evidence";
+                case "detail": return fa ? "جزئیات" : "detail";
+                case "error": return fa ? "خطا" : "error";
+                case "finish": return fa ? "پایان" : "finish";
+                case "toolCalls": return fa ? "فراخوان ابزار" : "tool calls";
+                case "nativeTools": return fa ? "ابزار بومی" : "native tools";
+                case "repairTurns": return fa ? "دور اصلاح" : "repair rounds";
+                case "successfulWrites": return fa ? "نوشتن موفق" : "writes ok";
+                case "failedWrites": return fa ? "نوشتن ناموفق" : "writes failed";
+                default: return null;
+            }
         }
 
         // Built-in mirror of S.Activity.* / S.Execution.Phase.Waiting
@@ -115,6 +335,10 @@ namespace OMNIX.Core.Localization
                 case "S.Activity.Failed": return fa ? "ناموفق" : "failed";
                 case "S.Activity.Cancelled": return fa ? "لغو شد" : "cancelled";
                 case "S.Activity.Visual": return fa ? "بررسی دیداری" : "visual check";
+                case "S.Activity.TextToolProtocol": return fa ? "پروتکل متنی ابزار" : "Text tool protocol";
+                case "S.Activity.NoValidAnswer": return fa ? "پاسخ معتبر نیامد" : "No valid answer";
+                case "S.Activity.At": return fa ? "در" : "at";
+                case "S.Activity.Why": return fa ? "برای" : "why";
                 default: return key;
             }
         }

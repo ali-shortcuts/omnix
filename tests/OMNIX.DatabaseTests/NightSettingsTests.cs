@@ -85,14 +85,14 @@ internal static class NightSettingsTests
         {
             _eq(ThemeMode.Dark, host.Settings.Theme,
                 "settings migration: existing System install becomes black/Dark");
-            _eq(5, host.Settings.SchemaVersion,
-                "settings migration: schema 5 persisted");
+            _eq(6, host.Settings.SchemaVersion,
+                "settings migration: schema 6 persisted");
             host.Settings.Theme = ThemeMode.System;
             host.Save();
         }
         using (var host = Host(path))
             _eq(ThemeMode.System, host.Settings.Theme,
-                "settings migration: schema-5 choice never overridden");
+                "settings migration: schema-6 choice never overridden");
         string lightPath = TempPath();
         using (var host = Host(lightPath))
         {

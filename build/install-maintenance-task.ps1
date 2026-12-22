@@ -124,8 +124,16 @@ try {
         $report.OwnedByThisInstall = Test-TaskBoundToThisInstall $created
         $report.ActionBoundToInstalledScanner = $report.OwnedByThisInstall
         $limited = ([string]$created.Principal.RunLevel -ne 'Highest')
-        $currentUserScoped = [string]::Equals(
-            [string]$created.Principal.UserId, $currentUser, [StringComparison]::OrdinalIgnoreCase)
+        # Read-back may be bare username while identity is
+        # DOMAIN\user (or SID): compare bare names too, else a
+        # correctly-scoped task reports currentUser=False.
+        $taskUser = [string]$created.Principal.UserId
+        $bareTask = ($taskUser -split '\\')[-1]
+        $bareCurrent = ($currentUser -split '\\')[-1]
+        $currentUserScoped = [string]::Equals($taskUser, $currentUser,
+            [StringComparison]::OrdinalIgnoreCase) -or
+            [string]::Equals($bareTask, $bareCurrent,
+            [StringComparison]::OrdinalIgnoreCase)
         $logonTrigger = (@($created.Triggers | Where-Object {
             $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger'
         }).Count -gt 0)

@@ -72,11 +72,10 @@ namespace OMNIX.Core.AiGateway.Adapters
             {
                 if (_creds != null && !string.IsNullOrWhiteSpace(_creds.Model))
                     return _creds.Model.Trim();
-                return string.IsNullOrWhiteSpace(_firstModel) ? "" : _firstModel;
+                return ""; // detected models are never auto-selected
             }
         }
 
-        private string _firstModel;
 
         private static JObject BuildMessage(ChatTurn turn)
         {
@@ -326,7 +325,6 @@ namespace OMNIX.Core.AiGateway.Adapters
                             name.Length <= ProviderProtocol.MaxModelIdChars && seenModels.Add(name))
                             list.Add(name);
                     }
-                    _firstModel = list.FirstOrDefault();
                     return list;
                 }
             }

@@ -10,7 +10,7 @@ using System.Linq;
 namespace OMNIX.Core.Ui.Markdown
 {
     /// <summary>
-    /// Lightweight WPF Markdown renderer tuned for a docked panel, 560 DIP by default and user-resizable (spec Section 5):
+    /// Lightweight WPF Markdown renderer tuned for a docked panel, 420 DIP by default and user-resizable (spec Section 5):
     /// headings, bold/italic, inline code, fenced code blocks with simple syntax highlighting,
     /// real tables (not raw text), bullet/numbered lists, links, blockquotes and horizontal rules.
     /// Excel formulas (lines starting with "=" or ```excel blocks) render in monospace.
@@ -445,6 +445,13 @@ namespace OMNIX.Core.Ui.Markdown
 
         internal static void AddInlineRuns(Paragraph p, string text)
         {
+            // Bidi isolation: English terms (Fermentation/grep/belge)
+            // inside Persian lines stay intact, never glued/cut.
+            text = Localization.BidiText.ForUi(text ?? "",
+                p.FlowDirection == FlowDirection.RightToLeft);
+            p.TextAlignment = p.FlowDirection == FlowDirection.RightToLeft
+                ? TextAlignment.Right : TextAlignment.Left;
+            p.FontFamily = new FontFamily("Arial, Tahoma");
             int pos = 0;
             var matches = new List<MatchToken>();
 

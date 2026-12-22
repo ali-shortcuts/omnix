@@ -147,8 +147,8 @@ internal static class WiringTests
                 continue;
             }
 
-            // 4. Ask mode blocks writes before anything else.
-            if (AgentModePolicy.IsWriteBlocked(mode, tool))
+            // 4. Ask mode (Q&A only) blocks every tool before anything.
+            if (AgentModePolicy.IsToolBlocked(mode, tool))
             {
                 result.BlockedByAsk = true;
                 result.Transcript.Add("ask-blocked:" + tool);
@@ -476,11 +476,12 @@ internal static class WiringTests
         Check(r.BlockedByAsk, "wiring: Ask blocks the build_database write");
         Eq(0, r.StagesApplied, "wiring: Ask applies zero stages");
         Eq(0, host.ConfirmationsAsked, "wiring: Ask never reaches confirmation");
-        Check(r.Transcript.Contains("load-skill:afghan-business"),
-            "wiring: Ask still allows load_skill (read-only)");
-        Check(ToolNames.AllWhitelisted.Where(ToolNames.IsWriteTool)
-                .All(t => AgentModePolicy.IsWriteBlocked(AgentMode.Ask, t)),
-            "wiring: Ask blocks every whitelisted write tool");
+        Check(r.Transcript.Contains("ask-blocked:load_skill") &&
+              !r.Transcript.Any(t => t.StartsWith("load-skill:")),
+            "wiring: Ask blocks load_skill too (Q&A only, no access)");
+        Check(ToolNames.AllWhitelisted
+                .All(t => AgentModePolicy.IsToolBlocked(AgentMode.Ask, t)),
+            "wiring: Ask blocks every whitelisted tool");
         string blocked = AgentModePolicy.BlockedText("build_database");
         Check(blocked.Contains("ASK MODE") && blocked.Contains("حالت پرسش"),
             "wiring: Ask block text is fa+en");
@@ -544,9 +545,9 @@ internal static class WiringTests
     private static void RegistryWiring()
     {
         // Every whitelisted tool: normalized, partitioned read/write.
-        Eq(30, ToolNames.AllWhitelisted.Count, "wiring: 30 whitelisted tools");
+        Eq(31, ToolNames.AllWhitelisted.Count, "wiring: 31 whitelisted tools");
         Eq(11, ToolNames.AllWhitelisted.Count(ToolNames.IsWriteTool),
-            "wiring: 10 write tools, 17 read tools");
+            "wiring: 11 write tools, 20 read tools");
         Check(ToolNames.AllWhitelisted.All(t =>
                 ToolNames.IsWhitelisted(t) && ToolNames.Normalize(t) == t),
             "wiring: every whitelisted tool reachable by exact name");

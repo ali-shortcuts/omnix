@@ -73,7 +73,7 @@
 
         <Style x:Key="TabToggle" TargetType="RadioButton">
             <Setter Property="Foreground" Value="{DynamicResource B.ForegroundDim}" />
-            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontSize" Value="12.5" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="FocusVisualStyle" Value="{x:Null}" />
@@ -81,7 +81,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
                         <Grid>
-                        <Border x:Name="bd" Background="Transparent" BorderBrush="Transparent" BorderThickness="2" CornerRadius="6" Padding="7,1">
+                        <Border x:Name="bd" Background="Transparent" BorderBrush="Transparent" BorderThickness="2" CornerRadius="6" Padding="5,0">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <Border x:Name="focusRing" BorderBrush="{DynamicResource B.AccentForeground}" BorderThickness="2" CornerRadius="6" Margin="2" IsHitTestVisible="False" Visibility="Collapsed" />
@@ -132,15 +132,15 @@
              inside the pane (Ali, real-Excel feedback); the Office pane
              caption is the localized Chat word, never blank. -->
         <Border Grid.Row="0" Background="{DynamicResource B.Surface}"
-                BorderBrush="{DynamicResource B.Border}" BorderThickness="0,0,0,1" Padding="6,1">
-            <StackPanel Orientation="Horizontal" MinHeight="22" VerticalAlignment="Center">
+                BorderBrush="{DynamicResource B.Border}" BorderThickness="0,0,0,1" Padding="4,0">
+            <StackPanel Orientation="Horizontal" MinHeight="20" VerticalAlignment="Center">
                 <RadioButton x:Name="TabChat" Style="{StaticResource TabToggle}"
                              GroupName="OmnixTabs" VerticalAlignment="Center"
                              Content="{DynamicResource S.Tab.Chat}" Checked="ShowChat" />
                 <!-- Templates: ONE short top tab beside Chat holding
                      every ready-made action; opens a menu, not a page. -->
                 <Button x:Name="TemplatesButton" Style="{StaticResource OmnixButton}"
-                        Click="OpenTemplatesMenu" Margin="3,0,0,0" Padding="7,0" MinHeight="22" FontSize="13" VerticalAlignment="Center"
+                        Click="OpenTemplatesMenu" Margin="2,0,0,0" Padding="5,0" MinHeight="20" FontSize="12.5" VerticalAlignment="Center"
                         ToolTip="{DynamicResource S.Templates.Tip}"
                         AutomationProperties.AutomationId="OMNIX.TemplatesButton"
                         AutomationProperties.Name="{DynamicResource S.Tab.Templates}">
@@ -149,13 +149,13 @@
                         <TextBlock Text="▾" Margin="4,0,0,0" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
-                <RadioButton x:Name="TabSettings" Style="{StaticResource TabToggle}" Margin="4,0,0,0" VerticalAlignment="Center"
+                <RadioButton x:Name="TabSettings" Style="{StaticResource TabToggle}" Margin="2,0,0,0" VerticalAlignment="Center"
                              GroupName="OmnixTabs" Content="{DynamicResource S.Tab.Settings}" Checked="ShowSettings" />
                 <RadioButton x:Name="TabAbout" Visibility="Collapsed" Style="{StaticResource TabToggle}"
                              GroupName="OmnixTabs" Content="{DynamicResource S.Tab.About}" Checked="ShowAbout" />
                 <RadioButton x:Name="TabLearn" Visibility="Collapsed" Style="{StaticResource TabToggle}" GroupName="OmnixTabs" Content="{DynamicResource S.Tab.Learn}" Checked="ShowLearn" />
                 <Button x:Name="WorkspaceMenuButton" Content="☰" FontFamily="Segoe UI Symbol" Style="{StaticResource OmnixButton}"
-                        Click="OpenWorkspaceMenu" Margin="3,0,0,0" Padding="7,0" MinHeight="22" FontSize="13" VerticalAlignment="Center" ToolTip="{DynamicResource S.Menu}"
+                        Click="OpenWorkspaceMenu" Margin="2,0,0,0" Padding="5,0" MinHeight="20" FontSize="12.5" VerticalAlignment="Center" ToolTip="{DynamicResource S.Menu}"
                         AutomationProperties.AutomationId="OMNIX.WorkspaceMenu" AutomationProperties.Name="{DynamicResource S.Menu}" />
             </StackPanel>
         </Border>

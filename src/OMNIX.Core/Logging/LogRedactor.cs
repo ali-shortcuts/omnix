@@ -40,7 +40,12 @@ namespace OMNIX.Core.Logging
             new Regex(@"\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b", RegexOptions.Compiled),
             new Regex(@"\bgithub_pat_[A-Za-z0-9_]{20,}\b", RegexOptions.Compiled),
             new Regex(@"\bxox[baprs]-[A-Za-z0-9\-]{10,}\b", RegexOptions.Compiled),
-            new Regex(@"\b(sk|gsk|xai|hf|nvapi|csk|AIza)[-_]?[A-Za-z0-9\-_]{10,}\b", RegexOptions.Compiled),
+            // Separator required for sk/gsk/xai/hf/nvapi/csk: the old
+            // optional-separator form matched "skill_loaded_waiting_
+            // build" (sk+ill_...) and redacted real monitor statuses
+            // and chat words. AIza keys have no separator.
+            new Regex(@"\b(sk|gsk|xai|hf|nvapi|csk)[-_][A-Za-z0-9\-_]{10,}\b", RegexOptions.Compiled),
+            new Regex(@"\bAIza[A-Za-z0-9\-_]{10,}\b", RegexOptions.Compiled),
             // key=value / "api_key": "value" / password / secret / token assignments
             new Regex(@"(?i)(?<![A-Za-z0-9])((?:[A-Za-z0-9]{1,32}[_-]){0,8}(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|session[_-]?id|private[_-]?key|secret[_-]?key|access[_-]?key|password|passwd|secret|token)(?:[_-][A-Za-z0-9]{1,32}){0,8})\b(\s*""?\s*[:=]\s*""?)[^\s"",}]{4,}", RegexOptions.Compiled),
             // x-api-key / x-goog-api-key headers
@@ -96,6 +101,7 @@ namespace OMNIX.Core.Logging
             "$1$2<redacted>$3",
             "$1$2<redacted>",
             "<redacted-jwt>",
+            "<redacted-key>",
             "<redacted-key>",
             "<redacted-key>",
             "<redacted-key>",

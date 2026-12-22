@@ -55,7 +55,30 @@ namespace OMNIX.Core.AiGateway
             lock(Gate)
             {
                 Entry entry;
-                return Entries.TryGetValue(key,out entry) && entry.Expires>DateTime.UtcNow && entry.TextProtocol;
+                // TextOnly/Incompatible evidence means "native tools
+                // did not verify" — never "this connected model may
+                // not work". Route it through the text tool protocol
+                // (repair + deterministic fallback behind it) instead
+                // of blocking Office actions.
+                return Entries.TryGetValue(key,out entry) && entry.Expires>DateTime.UtcNow &&
+                    (entry.TextProtocol ||
+                     entry.State==ModelVerificationState.TextOnly ||
+                     entry.State==ModelVerificationState.Incompatible);
+            }
+        }
+        // Particle-level capability evidence for the monitor: exact
+        // verification state of the selected provider/model, or
+        // "unknown" (never tested / expired — unknown is not failure).
+        public static string EvidenceToken(string provider,ProviderCredentials credentials)
+        {
+            string key=Key(provider,credentials); if(key==null) return "unknown";
+            lock(Gate)
+            {
+                Entry entry;
+                if(!Entries.TryGetValue(key,out entry) || entry.Expires<=DateTime.UtcNow)
+                    return "unknown";
+                return entry.State.ToString() +
+                    (entry.TextProtocol ? "+text-fallback" : "");
             }
         }
         public static string Explain(bool persian)

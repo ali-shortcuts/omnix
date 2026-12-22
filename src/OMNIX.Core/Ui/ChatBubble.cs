@@ -699,10 +699,13 @@ namespace OMNIX.Core.Ui
                 paragraph = new Paragraph { Margin = new Thickness(0), LineHeight = BodyLineHeight };
                 _doc.Blocks.Add(paragraph);
             }
-            var streamingRun = new Run(chunk);
+            var streamingRun = new Run(Localization.BidiText.ForUi(chunk, _doc.FlowDirection == FlowDirection.RightToLeft));
             streamingRun.SetResourceReference(
                 TextElement.BackgroundProperty,
                 IsUser ? "B.BubbleUser" : "B.BubbleAi");
+            streamingRun.SetResourceReference(
+                TextElement.ForegroundProperty,
+                IsUser ? "B.BubbleUserForeground" : "B.BubbleAiForeground");
             paragraph.Inlines.Add(streamingRun);
             if (firstChunk)
                 _doc.FlowDirection = MarkdownRenderer.DetectFlowDirection(chunk);
@@ -780,9 +783,14 @@ namespace OMNIX.Core.Ui
                 if (span != null) { TintInlines(span.Inlines); continue; }
                 var run = inline as Run;
                 if (run != null && run.Background == null)
+                {
                     run.SetResourceReference(
                         TextElement.BackgroundProperty,
                         IsUser ? "B.BubbleUser" : "B.BubbleAi");
+                    run.SetResourceReference(
+                        TextElement.ForegroundProperty,
+                        IsUser ? "B.BubbleUserForeground" : "B.BubbleAiForeground");
+                }
             }
         }
 
@@ -798,7 +806,8 @@ namespace OMNIX.Core.Ui
             {
                 "B.Foreground", "B.ForegroundDim", "B.Border", "B.Accent", "B.Link",
                 "B.CodeBackground", "B.CodeKeyword", "B.CodeString", "B.CodeComment",
-                "B.CodeNumber", "B.BubbleUserForeground", "B.BubbleAiForeground"
+                "B.CodeNumber", "B.BubbleUserForeground", "B.BubbleAiForeground",
+                "B.BubbleUser", "B.BubbleAi"
             };
             foreach (string key in keys)
             {

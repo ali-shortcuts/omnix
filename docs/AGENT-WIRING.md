@@ -32,7 +32,7 @@ AiGateway.ChatAsync                                  [AiGateway/AiGateway.cs]
         │  final text before read-back ⇒ ≤2 verification-repair turns
         ▼
 ToolExecutor.ExecuteAsync                            [Tools/ToolExecutor.cs]
-  ├─ whitelist (27 tools) → Ask-mode write block → SKILL GATE
+  ├─ whitelist (31 tools) → Ask-mode write block → SKILL GATE
   ├─ load_skill → SkillGate.Resolve (id / Dari term / domain) →
   │    RenderSlice (checklist + lexicon + examples-first, ≤2600 chars),
   │    marks gate loaded; model-only, never shown in the pane
@@ -77,7 +77,7 @@ sources and citations are computed by code.
 | Intent → skill auto-load | WIRED | `ToolExecutor.AutoLoadSkillForRequest`; Afghan pack outranks generic in Excel (`SkillGate.Primary`); slice via `RenderSlice`, examples preserved |
 | Skill gate | WIRED (fixed, below) | `SkillGate.RequirementFor/Check`: 2 recoverable rejections → auto-load slice into tool result → retry allowed; per-request reset; fail-open only with zero packs |
 | load_skill → slice | WIRED | `ExecuteLoadSkill`: id/Dari/domain resolution, host-incompatible never resolves, ≤2600 chars, forbidden list + checks + examples in every pack slice |
-| Model tool call → dispatch | WIRED | Native + text protocol, `ToolNames.Normalize`, argument JSON validation, 26-tool whitelist re-checked in executor |
+| Model tool call → dispatch | WIRED | Native + text protocol, `ToolNames.Normalize`, argument JSON validation, 31-tool whitelist re-checked in executor |
 | build_database validation/repair | WIRED | Spec errors carry `Fix:` hints; budget 3 code-enforced; unknown template returns available names + Dari-domain hint; no write started on spec error |
 | Preview/confirm Ask/Plan/Edit | WIRED | Ask: executor blocks writes (`WriteNotStarted`, recoverable text fa/en). Plan: confirm every write, one dialog per database build. Edit: auto-apply. Confirmation handler also returns false in Ask (defence in depth) |
 | Staged execution + Stop | WIRED | Per-stage reveal/pace/scope/CTS checks; Stop during confirmation checked before apply; partial build reports completed/total + citations for created sheets only |
@@ -142,9 +142,21 @@ sources and citations are computed by code.
 
 ## Reachability: tools, skills, capabilities
 
-- **Tools: 27 whitelisted** (17 read, 10 write), all dispatched in
+- **Tools: 31 whitelisted** (20 read, 11 write), all dispatched in
   `ToolExecutor` (reads in `ExecuteRead`, `build_database` special-cased,
-  other writes via preview→confirm→`adapter.ApplyWrite`).
+  other writes via preview→confirm→`adapter.ApplyWrite`). Governed
+  self-access: `list_omnix_tools` (every tool + governance),
+  `read_omnix_settings` (provider/model/language/mode/speed/theme/
+  privacy/skills/tools; API keys never exposed, only
+  `apiKeyConfigured`), `update_omnix_settings` (allowlisted fields,
+  provider/model pending to next request, always user-confirmed even
+  in Edit, blocked in Ask; secrets rejected in code). Office map:
+  `show_office_tool` activates the exact native Ribbon tab and returns
+  the control's wired execution path (never simulated clicks;
+  not-implemented controls have no path). Every skill pack teaches
+  this access map (where to read/search/call and why) plus the
+  conversation rules and safe learn/self-improve loop — see
+  `docs/SKILLS-HARDENING.md`.
   `search_document` (read-only, salvaged 2026-12-21) runs inside each
   host adapter via `IDocumentSearchProvider` — Excel `Range.Find` over
   all sheets (values + formulas, literal-escaped, deduplicated), Word
@@ -167,7 +179,17 @@ sources and citations are computed by code.
   assembly, all loadable by id/Dari term/domain in a compatible host,
   plus user packs from `%AppData%\OMNIX\skills` (override by id).
   `excel-formulas` is loadable/auto-loadable but never gate-required
-  (single-formula edits are exempt by design).
+  (single-formula edits are exempt by design). All five packs share
+  one standard structure (Instructions / Access map / Conversation
+  rules / Learn-self-improve / Dari dictionary / Checks / Examples /
+  Action-click map); the slice renderer reserves examples + forbidden
+  checks first, so conversation/access/forbidden-term rules always
+  surface within the 2600-char cap. Learning is code-owned and safe:
+  verified builds record anonymized structure-only recipes locally
+  (pauseable, never uploaded without explicit user action), proven
+  shapes feed back as LEARNING hints, and the model may only propose
+  skill/standing-instruction changes — never self-modify skills,
+  settings, permissions or guardrails.
 - **Capabilities: 323 registry descriptors** (Excel 161, Word 83,
   PowerPoint 79; zero duplicates per host), every one with a
   handler case reachable via `list_office_capabilities` →

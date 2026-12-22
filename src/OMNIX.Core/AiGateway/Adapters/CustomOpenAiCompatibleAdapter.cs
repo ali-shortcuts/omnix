@@ -67,7 +67,6 @@ namespace OMNIX.Core.AiGateway.Adapters
                     : "Remote HTTPS custom endpoint: treated as Cloud; OMNIX cloud privacy rules apply. Cost, retention and limits are defined by the endpoint owner.";
 
             if (string.IsNullOrWhiteSpace(creds.Model) && cp != null) creds.Model = cp.Model;
-            if (string.IsNullOrWhiteSpace(creds.Model)) creds.Model = Info.DefaultModel;
 
             _creds = creds;
             _mode = mode;

@@ -72,8 +72,8 @@
     <sys:String x:Key="S.Handoff.Failed">اشتراک ناکام شد؛ هیچ‌چیز ذخیره نشد.</sys:String>
     <sys:String x:Key="S.Mode.Ask">پرسش</sys:String>
     <sys:String x:Key="S.Mode.Plan">برنامه</sys:String>
-    <sys:String x:Key="S.Mode.Edit">ویرایش</sys:String>
-    <sys:String x:Key="S.Mode.Tip">پرسش: فقط پاسخ، بدون تغییر. برنامه: پیش‌نمایش و تأیید هر تغییر. ویرایش: اعمال مستقیم تغییرات.</sys:String>
+    <sys:String x:Key="S.Mode.Edit">دسترسی کامل</sys:String>
+    <sys:String x:Key="S.Mode.Tip">پرسش: فقط پرسش و پاسخ؛ بدون تغییر و بدون دسترسی به سند. برنامه: طرح و ساخت (دیتابیس هم) با پیش‌نمایش و تأیید شما. دسترسی کامل: دسترسی مدیریت‌شده به همه بخش‌ها؛ تغییرات عادی مستقیم اعمال می‌شود و تغییرات پرخطر باز هم تأیید می‌خواهد.</sys:String>
     <sys:String x:Key="S.Chat.Cancelled">(لغو شد)</sys:String>
     <sys:String x:Key="S.Chat.EmptyResponse">(مدل پاسخ خالی داد — دوباره تلاش کنید یا مدل را در تنظیمات عوض کنید)</sys:String>
     <sys:String x:Key="S.Chat.ScopeStopped">متوقف شد: سند فعال Office تغییر کرد، پس چیز دیگری اعمال نشد. به سند اصلی برگردید و دوباره بفرستید.</sys:String>
@@ -205,6 +205,8 @@
     <sys:String x:Key="S.Settings.Execution">اجرا</sys:String>
     <sys:String x:Key="S.Settings.VisibleSteps">مراحل قابل مشاهده</sys:String>
     <sys:String x:Key="S.Settings.TeachingMode">حالت آموزشی</sys:String>
+    <sys:String x:Key="S.Settings.MonitorFullChat">ثبت متن کامل گفت‌وگو در مانیتور خطا (عیب‌یابی موقت)</sys:String>
+    <sys:String x:Key="S.Settings.MonitorFullChatNote">فعلاً به‌صورت پیش‌فرض روشن است: مانیتور خطای محلی پیام‌های کامل شما و پاسخ‌های کامل مدل را از اول تا آخر ثبت می‌کند تا خطاها دقیق تشخیص داده شوند. کلیدهای API و رازها همیشه حذف می‌شوند و هرگز ثبت نمی‌شوند. برای توقف ثبت متن گفت‌وگو این گزینه را خاموش کنید.</sys:String>
     <sys:String x:Key="S.Settings.StagePause">مکث هر مرحله (میلی‌ثانیه)</sys:String>
     <sys:String x:Key="S.Settings.BusinessDefaults">پیش‌فرض‌های کسب‌وکار</sys:String>
     <sys:String x:Key="S.Settings.Privacy">حریم خصوصی</sys:String>
@@ -305,6 +307,11 @@
     <sys:String x:Key="S.Activity.Failed">ناموفق</sys:String>
     <sys:String x:Key="S.Activity.Cancelled">لغو شد</sys:String>
     <sys:String x:Key="S.Activity.Visual">بررسی دیداری</sys:String>
+    <sys:String x:Key="S.Activity.At">در</sys:String>
+    <sys:String x:Key="S.Activity.Why">برای</sys:String>
+    <sys:String x:Key="S.Activity.NoValidAnswer">پاسخ معتبر نیامد</sys:String>
+    <sys:String x:Key="S.Activity.TextToolProtocol">پروتکل متنی ابزار</sys:String>
+    <sys:String x:Key="S.Activity.Step">گام</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Inspect">مقصد واقعی پیش از تغییر بررسی می‌شود.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Preview">محدوده و تغییر پیشنهادی آماده می‌شود.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Apply">ابزار واقعی Office تغییر را اجرا می‌کند.</sys:String>
@@ -323,7 +330,7 @@
     <sys:String x:Key="S.A11y.DismissStatus">بستن پیام وضعیت</sys:String>
     <sys:String x:Key="S.A11y.RemoveImage">حذف تصویر پیوست‌شده</sys:String>
     <sys:String x:Key="S.A11y.ChatInput">ورودی گفت‌وگوی OMNIX</sys:String>
-    <sys:String x:Key="S.A11y.Mode">حالت پرسش، برنامه یا ویرایش</sys:String>
+    <sys:String x:Key="S.A11y.Mode">حالت پرسش، برنامه یا دسترسی کامل</sys:String>
     <sys:String x:Key="S.A11y.Skill">مهارت</sys:String>
     <sys:String x:Key="S.A11y.CloseReview">بستن تغییرات ثبت‌شده</sys:String>
     <sys:String x:Key="S.A11y.Workspace">محیط کار OMNIX</sys:String>

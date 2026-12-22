@@ -193,7 +193,9 @@ namespace OMNIX.Core.AiGateway
             provider.Info.AccessNotes = accessNotes;
             provider.Info.AccessVerificationUrl = verificationUrl;
             provider.Info.AccessVerifiedUtc = verifiedUtc;
-            if (!string.IsNullOrWhiteSpace(defaultModel)) provider.Info.DefaultModel = defaultModel;
+            // No preselection: metadata defaultModel is ignored at
+            // runtime; only the user's selected model ever runs.
+            provider.Info.DefaultModel = "";
         }
 
         public IReadOnlyList<IProviderAdapter> All { get { return _providers; } }
@@ -221,7 +223,7 @@ namespace OMNIX.Core.AiGateway
             }
         }
 
-        public string GetLocalModelHint(string id)
+        internal string GetLocalModelHint(string id)
         {
             lock (_localModelHints)
             {

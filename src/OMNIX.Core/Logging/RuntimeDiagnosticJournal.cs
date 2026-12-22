@@ -16,8 +16,13 @@ namespace OMNIX.Core.Logging
     ///   runtime-journey.log  - concise human-readable timeline.
     ///   runtime-events.jsonl - one structured JSON object per event for reconstruction.
     ///
-    /// The journal deliberately does NOT accept prompt text, Office content, tool arguments,
-    /// API keys, custom Base URLs, provider response bodies, or stack traces.
+    /// The journal deliberately does NOT accept Office content, tool arguments,
+    /// API keys, custom Base URLs, or stack traces. ONE explicit exception
+    /// (Ali, temporary debugging, disclosed in Settings and in the bug
+    /// report, opt-out setting MonitorFullChatText default ON): full chat
+    /// user+model texts and exact user-visible error/refusal texts are
+    /// recorded via ChatText/UserVisibleOutcome, always secret-redacted
+    /// (LogRedactor.RedactForExport) before writing — keys never recorded.
     /// </summary>
     public static class RuntimeDiagnosticJournal
     {
@@ -35,6 +40,12 @@ namespace OMNIX.Core.Logging
         private static int GetProcessId() { try { using(var process=Process.GetCurrentProcess()) return process.Id; } catch { return 0; } }
 
         private static readonly AsyncLocal<TraceState> Current = new AsyncLocal<TraceState>();
+        // Terminal UI particles (request_phase/activity incomplete)
+        // fire just after CompleteRequest cleared the trace and were
+        // recorded no-trace in Ali's file. Carry the last completed
+        // trace briefly for those, then expire.
+        private static TraceState _lastCompleted;
+        private static long _lastCompletedTicks;
         private static long _sequence;
 
         public static string CurrentTraceId
@@ -95,6 +106,8 @@ namespace OMNIX.Core.Logging
                 "successfulWrites=" + Math.Max(0, successfulWrites) +
                 "; failedWrites=" + Math.Max(0, failedWrites) +
                 "; verified=" + verified);
+            _lastCompleted = state;
+            _lastCompletedTicks = Stopwatch.GetTimestamp();
             Current.Value = null;
             BugMonitor.CurrentTraceId = null;
         }
@@ -195,12 +208,131 @@ namespace OMNIX.Core.Logging
             Event("activity_display", null, status, null, null, detail);
         }
 
+        /// <summary>Full chat text particle (temporary debugging, Ali):
+        /// one user message or one model reply, start to end, with the
+        /// selected provider/model identity from the trace state.
+        /// Caller gates on Settings.MonitorFullChatTextEnabled (default
+        /// on, opt-out in Settings). Secret-redacted here regardless:
+        /// API keys/tokens/passwords/URLs/emails/paths never recorded.
+        /// Bounded at 32000 chars with an explicit truncated flag and
+        /// the original length, so "full" is never silently partial.</summary>
+        public static void ChatText(string role, string text, string detail)
+        {
+            if (text == null) return;
+            WriteRichEvent("chat_text", SafeToken(role, 40) ?? "unknown",
+                detail, "chatText", text, 32000, null, null);
+        }
+
+        /// <summary>Exact user-visible error/refusal/outcome text with
+        /// particle-level why: canonical whyNoValidAnswer token plus
+        /// capability/tool-call evidence particles (transport, finish
+        /// reason, counts, error category). Provider/model identity
+        /// comes from the trace state. Same redaction as ChatText.</summary>
+        public static void UserVisibleOutcome(string kind,
+            string exactText, string whyNoValidAnswer, string evidence)
+        {
+            if (exactText == null) return;
+            WriteRichEvent("user_visible_outcome",
+                SafeToken(kind, 60) ?? "outcome",
+                string.IsNullOrEmpty(evidence) ? null
+                    : "evidence=" + evidence,
+                "userVisibleText", exactText, 4000,
+                SafeToken(whyNoValidAnswer, 80), evidence);
+        }
+
+        private static void WriteRichEvent(string eventName, string status,
+            string detail, string textField, string text, int maxChars,
+            string why, string evidence)
+        {
+            try
+            {
+                var state = Current.Value ?? _lastCompleted;
+                string traceId = state != null ? state.TraceId : "no-trace";
+                string provider = state != null ? state.Provider : null;
+                string model = state != null ? state.Model : null;
+                string host = state != null ? state.Host : null;
+                string redacted = LogRedactor.RedactForExport(text)
+                    .Replace("\0", "");
+                bool truncated = redacted.Length > maxChars;
+                string recorded = truncated
+                    ? redacted.Substring(0, maxChars) : redacted;
+                DateTime utc = DateTime.UtcNow;
+                long seq = Interlocked.Increment(ref _sequence);
+                var o = new JObject
+                {
+                    ["seq"] = seq,
+                    ["sessionId"] = BugMonitor.CurrentSessionId,
+                    ["tsUtc"] = BugMonitor.FormatUtc(utc),
+                    ["tsLocal"] = BugMonitor.FormatLocal(utc),
+                    ["traceId"] = traceId,
+                    ["category"] = CategoryOf(eventName),
+                    ["event"] = eventName,
+                    ["operation"] = eventName,
+                    ["status"] = status,
+                    ["summary"] = eventName + " " + status +
+                        " chars=" + text.Length +
+                        (truncated ? " truncated" : ""),
+                    ["durationMs"] = 0,
+                    ["officeVersion"] = Logger.OfficeVersion ?? "",
+                    ["originalChars"] = text.Length,
+                    ["recordedChars"] = recorded.Length,
+                    ["truncated"] = truncated,
+                    [textField] = recorded
+                };
+                if (!string.IsNullOrEmpty(host)) o["host"] = host;
+                if (!string.IsNullOrEmpty(provider)) o["provider"] = provider;
+                if (!string.IsNullOrEmpty(model)) o["model"] = model;
+                string safeDetail = SafeDetail(detail, 900);
+                if (!string.IsNullOrEmpty(safeDetail)) o["detail"] = safeDetail;
+                if (!string.IsNullOrEmpty(why)) o["whyNoValidAnswer"] = why;
+                if (!string.IsNullOrEmpty(evidence))
+                    o["evidence"] = SafeDetail(evidence, 900);
+                Logger.RuntimeEventJson(o.ToString(Formatting.None));
+                BugMonitor.RecordRich(
+                    eventName == "user_visible_outcome"
+                        ? (status == "error" ? "error" : "warning")
+                        : "info",
+                    CategoryOf(eventName), eventName, status,
+                    eventName + " " + status + " chars=" + text.Length,
+                    "status=" + status +
+                    (string.IsNullOrEmpty(provider) ? "" : "; provider=" + provider) +
+                    (string.IsNullOrEmpty(model) ? "" : "; model=" + model) +
+                    (string.IsNullOrEmpty(why) ? "" : "; why=" + why) +
+                    "; chars=" + text.Length +
+                    "; truncated=" + truncated +
+                    (string.IsNullOrEmpty(safeDetail) ? "" : "; " + safeDetail),
+                    host, Logger.OfficeVersion, traceId,
+                    textField, recorded, text.Length, truncated,
+                    provider, model, why, evidence);
+                Logger.RuntimeJourney("seq=" + seq +
+                    " tsLocal=" + BugMonitor.FormatLocal(utc) +
+                    " trace=" + traceId +
+                    " category=" + CategoryOf(eventName) +
+                    " event=" + eventName +
+                    (string.IsNullOrEmpty(provider) ? "" : " provider=" + provider) +
+                    (string.IsNullOrEmpty(model) ? "" : " model=" + model) +
+                    " status=" + status + " chars=" + text.Length +
+                    (string.IsNullOrEmpty(why) ? "" : " why=" + why));
+            }
+            catch
+            {
+                // Journal failures must never interrupt chat execution.
+            }
+        }
+
         private static void WriteEvent(string eventName, string toolName, string status, long? elapsedMs,
             ErrorCode? errorCode, string detail, int? hresult)
         {
             try
             {
                 var state = Current.Value;
+                if (state == null && _lastCompleted != null &&
+                    (eventName == "request_phase" ||
+                     eventName == "activity" ||
+                     eventName == "activity_display" ||
+                     eventName == "user_visible_outcome") &&
+                    ElapsedMs(_lastCompletedTicks) < 30000)
+                    state = _lastCompleted;
                 string traceId = state != null ? state.TraceId : "no-trace";
                 string provider = state != null ? state.Provider : null;
                 string model = state != null ? state.Model : null;
@@ -250,8 +382,11 @@ namespace OMNIX.Core.Logging
                 // a breadcrumb; failures are also persisted to
                 // omnix-bugs.json with category + trace correlation.
                 bool failure = hresult.HasValue || errorCode.HasValue ||
-                    IsFailureStatus(safeStatus);
-                BugMonitor.RecordStructured(failure ? "warning" : "info",
+                    IsFailureStatus(safeStatus) ||
+                    IsFailureEvent(safeEvent, safeStatus);
+                string severity = IsTerminalFailure(safeEvent, safeStatus)
+                    ? "error" : failure ? "warning" : "info";
+                BugMonitor.RecordStructured(severity,
                     category, safeEvent, safeStatus, summary,
                     "status=" + (safeStatus ?? "") +
                     (string.IsNullOrEmpty(safeTool) ? "" : "; tool=" + safeTool) +
@@ -297,14 +432,56 @@ namespace OMNIX.Core.Logging
         internal static bool IsFailureStatus(string status)
         {
             string s = status ?? "";
-            return s.IndexOf("failed", StringComparison.Ordinal) >= 0 ||
+            // Ali file: runtime_failure, finish_length,
+            // text_without_write, not_eligible, length, partial,
+            // bounded_limit, safe_stop all recorded info, so
+            // failureCount=10 undercounted the real failures.
+            return s.IndexOf("fail", StringComparison.Ordinal) >= 0 ||
                 s.IndexOf("error", StringComparison.Ordinal) >= 0 ||
                 s.IndexOf("incomplete", StringComparison.Ordinal) >= 0 ||
+                s.IndexOf("truncat", StringComparison.Ordinal) >= 0 ||
+                s.IndexOf("empty", StringComparison.Ordinal) >= 0 ||
+                s.IndexOf("malformed", StringComparison.Ordinal) >= 0 ||
+                s.IndexOf("refusal", StringComparison.Ordinal) >= 0 ||
                 s == "exception" || s == "blocked" || s == "reject" ||
                 s == "rejected" || s == "handler_unavailable" ||
                 s == "timeout" || s == "plan_mismatch" ||
                 s == "cancelled" || s == "not_shown" ||
-                s == "stopped" || s == "unavailable";
+                s == "stopped" || s == "unavailable" ||
+                s == "finish_length" || s == "length" ||
+                s == "text_without_write" || s == "not_eligible" ||
+                s == "partial" || s == "bounded_limit" ||
+                s == "safe_stop" || s == "content_filter" ||
+                s == "circuit_open" || s == "no_model_selected" ||
+                s == "vision_not_supported" || s == "not_whitelisted" ||
+                s == "ask_blocked_write" || s == "no_valid_answer" ||
+                s == "provider_error" || s == "tripped" ||
+                s == "warn_blocked" || s == "privacy_blocked";
+        }
+
+        internal static bool IsFailureEvent(string eventName, string status)
+        {
+            string e = eventName ?? "";
+            if (e == "mutation_repair" || e == "tool_protocol_reject" ||
+                e == "duplicate_breaker")
+                return status != "recovered";
+            if (e == "deterministic_fallback")
+                return status == "not_eligible";
+            if (e == "provider_finish" || e == "provider_call_end")
+                return status == "length" || status == "finish_length" ||
+                    status == "error" || status == "content_filter";
+            return false;
+        }
+
+        internal static bool IsTerminalFailure(string eventName, string status)
+        {
+            string s = status ?? "";
+            return s == "runtime_failure" || s == "safe_stop" ||
+                ((eventName == "request_complete" ||
+                  eventName == "request_abort") &&
+                 (s.IndexOf("fail", StringComparison.Ordinal) >= 0 ||
+                  s == "empty_response" || s == "output_truncated" ||
+                  s == "bounded_limit"));
         }
 
         /// <summary>Stable monitor category for every journal event, so
@@ -364,6 +541,8 @@ namespace OMNIX.Core.Logging
                 e.StartsWith("host_context", StringComparison.Ordinal) ||
                 e.StartsWith("preflight", StringComparison.Ordinal) ||
                 e.StartsWith("agent_mode", StringComparison.Ordinal)) return "tool";
+            if (e.StartsWith("chat_text", StringComparison.Ordinal)) return "chat";
+            if (e.StartsWith("user_visible", StringComparison.Ordinal)) return "error";
             if (e.StartsWith("request", StringComparison.Ordinal)) return "request";
             return "general";
         }

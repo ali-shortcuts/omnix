@@ -261,6 +261,13 @@ namespace OMNIX.Core.Logging
                 ev["fixHintFa"] = CleanText((string)finding["fixHintFa"], 300);
                 ev["fixHintEn"] = CleanText((string)finding["fixHintEn"], 300);
                 ev["evidence"] = RedactToken(finding["evidence"] ?? new JObject());
+                // Slow-operation findings carried elapsedMs only in
+                // evidence; event durationMs stayed 0 (Ali file:
+                // pane_open 3989ms invisible to slowest summary).
+                var evidenceObj = finding["evidence"] as JObject;
+                long auditElapsed = evidenceObj != null
+                    ? (long?)evidenceObj["elapsedMs"] ?? 0 : 0;
+                if (auditElapsed > 0) ev["durationMs"] = auditElapsed;
                 ev["fingerprint"] = FingerprintText(checkId + "|" +
                     (finding["evidence"] == null ? "" : finding["evidence"].ToString(
                         Newtonsoft.Json.Formatting.None)));
@@ -322,7 +329,55 @@ namespace OMNIX.Core.Logging
                 // Attach the recent flight-recorder trail to failures so the
                 // steps immediately before the bug survive a crash/restart.
                 if (severity == "error" || severity == "fatal" || severity == "warning")
-                    ev["breadcrumbs"] = BreadcrumbSnapshot(50);
+                    ev["breadcrumbs"] = BreadcrumbSnapshot(20);
+                return Persist(ev, null);
+            }
+            catch { return false; }
+        }
+
+        /// <summary>Rich chat/outcome particle in the sendable bug
+        /// JSON itself (Ali file had full text only in jsonl, so the
+        /// one file he sends lacked it). Text arrives already
+        /// secret-redacted from the journal; bounded here again.</summary>
+        public static bool RecordRich(string severity, string category,
+            string operation, string status, string summary, string detail,
+            string host, string officeVersion, string traceId,
+            string textField, string text, int originalChars,
+            bool truncated, string provider, string model,
+            string why, string evidence)
+        {
+            try
+            {
+                JObject ev = BuildEvent(severity, category, operation,
+                    summary, null, host, officeVersion, traceId);
+                ev["status"] = string.IsNullOrWhiteSpace(status)
+                    ? "recorded" : CleanToken(status, 64);
+                ev["summary"] = CleanText(summary, 240);
+                if (!string.IsNullOrWhiteSpace(detail))
+                    ev["detail"] = CleanText(detail, 900);
+                ev["durationMs"] = 0;
+                ev["originalChars"] = Math.Max(0, originalChars);
+                ev["recordedChars"] = text != null ? text.Length : 0;
+                ev["truncated"] = truncated;
+                if (textField == "chatText" ||
+                    textField == "userVisibleText")
+                    ev[textField] = text ?? "";
+                if (!string.IsNullOrEmpty(provider))
+                    ev["provider"] = CleanToken(provider, 80);
+                if (!string.IsNullOrEmpty(model))
+                    ev["model"] = CleanText(model, 160);
+                if (!string.IsNullOrEmpty(why))
+                    ev["whyNoValidAnswer"] = CleanToken(why, 80);
+                if (!string.IsNullOrEmpty(evidence))
+                    ev["evidence"] = CleanText(evidence, 900);
+                lock (Gate)
+                {
+                    Breadcrumbs.Enqueue((JObject)ev.DeepClone());
+                    while (Breadcrumbs.Count > MaxBreadcrumbs)
+                        Breadcrumbs.Dequeue();
+                }
+                if (severity == "error" || severity == "warning")
+                    ev["breadcrumbs"] = BreadcrumbSnapshot(20);
                 return Persist(ev, null);
             }
             catch { return false; }
@@ -471,9 +526,9 @@ namespace OMNIX.Core.Logging
                 ["generatedUtc"] = UtcNow(),
                 ["generatedLocal"] = FormatLocal(DateTime.UtcNow),
                 ["bugFile"] = "%LOCALAPPDATA%\\OMNIX\\logs\\" + FileName,
-                ["howToSendFa"] = "همین فایل JSON را کامل برای پشتیبانی بفرستید؛ کلید API و محتوای سند در آن نیست.",
-                ["howToSendEn"] = "Send this complete JSON file to support; it contains no API keys or document content.",
-                ["privacy"] = "Redacted before writing/export. No prompts, document content, tool arguments, provider bodies, API keys, custom endpoints or user-profile paths are intentionally included.",
+                ["howToSendFa"] = "همین فایل JSON را کامل برای پشتیبانی بفرستید؛ کلید API در آن نیست. توجه: برای عیب‌یابی موقت، متن کامل گفت‌وگو (پیام‌های شما و پاسخ‌های مدل) در این فایل ثبت می‌شود؛ در تنظیمات می‌توانید خاموشش کنید.",
+                ["howToSendEn"] = "Send this complete JSON file to support; it contains no API keys. Note: for temporary debugging it DOES record the full chat text (your messages and model replies); you can turn that off in Settings.",
+                ["privacy"] = "Secrets/API keys redacted before writing/export and never recorded. Temporary debugging (Settings opt-out, default on): full chat user+model texts and exact user-visible error/refusal texts ARE recorded. No document content, tool arguments, custom endpoints or user-profile paths are intentionally included.",
                 ["monitor"] = doc,
                 ["proactiveAudit"] = BugMonitorAudit.LastReport ?? new JObject
                 {
@@ -613,6 +668,13 @@ namespace OMNIX.Core.Logging
                     if (i++ < skip) continue;
                     var copy = (JObject)ev.DeepClone();
                     copy.Remove("breadcrumbs");
+                    // Heavy nested payloads duplicated per warning
+                    // blew the byte cap (55 events dropped in Ali's
+                    // file); breadcrumbs keep identity, not copies.
+                    copy.Remove("installEvents");
+                    copy.Remove("environment");
+                    copy.Remove("chatText");
+                    copy.Remove("userVisibleText");
                     arr.Add(copy);
                 }
             }
@@ -994,7 +1056,13 @@ namespace OMNIX.Core.Logging
                 int batch = Math.Max(1, events.Count / 10);
                 for (int i = 0; i < batch && events.Count > 1; i++)
                 {
-                    events.RemoveAt(0); dropped++;
+                    // Severity-aware like the count trim: oldest info
+                    // first, never drop an error while info remains.
+                    int victim = 0;
+                    for (int j = 0; j < events.Count; j++)
+                        if ((string)((JObject)events[j])["severity"] == "info")
+                        { victim = j; break; }
+                    events.RemoveAt(victim); dropped++;
                 }
             }
             doc["droppedEvents"] = dropped;
@@ -1069,12 +1137,9 @@ namespace OMNIX.Core.Logging
                         ((long?)waitPhaseMs[waitKey] ?? 0) + duration;
                 }
                 bool failure = severity == "error" || severity == "fatal" ||
-                    severity == "warning" || status == "failed" ||
-                    status == "error" || status == "exception" ||
-                    status == "blocked" || status == "provider_error" ||
-                    status == "rejected" || status == "timeout" ||
-                    status == "plan_mismatch" || status == "cancelled" ||
-                    status == "revert_failed" || status == "handler_unavailable";
+                    severity == "warning" ||
+                    RuntimeDiagnosticJournal.IsFailureStatus(status) ||
+                    RuntimeDiagnosticJournal.IsFailureEvent(operation, status);
                 if (failure)
                 {
                     failureCount++;
@@ -1096,6 +1161,38 @@ namespace OMNIX.Core.Logging
                         ["officeVersion"] = (string)ev["officeVersion"],
                         ["detail"] = CleanText(detail, 400)
                     };
+                    // Decisive nested evidence must reach the root
+                    // cause (dispatcher type/message, audit evidence,
+                    // why) instead of hiding in the raw event.
+                    foreach (string field in new[]
+                    {
+                        "errorType", "exceptionMessage", "evidence",
+                        "whyNoValidAnswer", "provider", "model",
+                        "errorCode", "hresult", "checkId"
+                    })
+                        if (ev[field] != null)
+                            lastFailure[field] = ev[field].DeepClone();
+                    var nestedInstall = ev["installEvents"] as JArray;
+                    if (nestedInstall != null)
+                    {
+                        var installErrors = new JArray();
+                        foreach (JToken item in nestedInstall)
+                        {
+                            var entry = item as JObject;
+                            if (entry == null) continue;
+                            string entrySeverity =
+                                (string)entry["Severity"] ??
+                                (string)entry["severity"];
+                            if (entrySeverity == "error" ||
+                                entrySeverity == "warning")
+                                installErrors.Add(CleanText(
+                                    (string)entry["Message"] ??
+                                    (string)entry["message"] ?? "", 300));
+                            if (installErrors.Count >= 5) break;
+                        }
+                        if (installErrors.Count > 0)
+                            lastFailure["installErrors"] = installErrors;
+                    }
                     // Distinct root causes only: the same failure
                     // repeated (provider timeout x20) is ONE cause
                     // with its latest occurrence, not ten copies
@@ -1112,7 +1209,7 @@ namespace OMNIX.Core.Logging
                         if (priorKey == causeKey) rootCauses.RemoveAt(i);
                     }
                     rootCauses.Add(lastFailure.DeepClone());
-                    while (rootCauses.Count > 10) rootCauses.RemoveAt(0);
+                    while (rootCauses.Count > 20) rootCauses.RemoveAt(0);
                 }
             }
             slowest.Sort(delegate(JObject a, JObject b)
@@ -1453,6 +1550,15 @@ namespace OMNIX.Core.Logging
                         prop.Value.Type == JTokenType.Object;
                     if (sensitiveName && credentialValue)
                         copy[prop.Name] = "<redacted>";
+                    else if ((prop.Name == "chatText" ||
+                              prop.Name == "userVisibleText") &&
+                             prop.Value.Type == JTokenType.String)
+                        // Full chat/outcome text (temporary debugging,
+                        // already secret-redacted at write time): keep
+                        // it whole in the sendable report instead of
+                        // the generic 8000-char string cap.
+                        copy[prop.Name] = new JValue(
+                            CleanText((string)prop.Value, 32000));
                     else copy[prop.Name] = RedactToken(prop.Value);
                 }
                 return copy;

@@ -184,38 +184,31 @@ internal static class ModeSelectorTests
             "mode: locked ComboBox dropdown gone from XAML and code");
         string composer = Between(chatXaml, "x:Name=\"ComposerFrame\"",
             "<!-- Context strip:");
-        check(composer.Contains("x:Name=\"ModeSelector\"") &&
+        check(composer.Contains("x:Name=\"ModeMenuButton\"") &&
               composer.Contains("OMNIX.AgentMode\"") &&
-              composer.IndexOf("x:Name=\"ModeSelector\"", StringComparison.Ordinal) <
+              composer.IndexOf("x:Name=\"ModeMenuButton\"", StringComparison.Ordinal) <
               composer.IndexOf("x:Name=\"SendButton\"", StringComparison.Ordinal),
             "mode: selector inside composer frame, before bottom-end Send");
-        foreach (string mode in new[] { "Ask", "Plan", "Edit" })
-            check(composer.Contains("x:Name=\"Mode" + mode + "Button\"") &&
-                  composer.Contains("Tag=\"" + mode + "\"") &&
-                  composer.Contains("Content=\"{DynamicResource S.Mode." + mode + "}\"") &&
-                  composer.Contains("OMNIX.AgentMode." + mode) &&
-                  composer.Contains("GroupName=\"OmnixAgentMode\""),
-                "mode: " + mode + " segment present, tagged, localized, grouped");
-        check(composer.Contains("Click=\"OnModeSelected\"") &&
-              composer.Contains("S.A11y.Mode") &&
-              composer.Contains("S.Mode.Tip"),
-            "mode: segments share click handler, a11y name and help text");
-        check(chatXaml.Contains("x:Key=\"ModeSegmentStyle\"") &&
-              chatXaml.Contains("IsChecked") &&
-              chatXaml.Contains("B.Accent"),
-            "mode: checked segment visibly highlighted (accent fill)");
-
+        check(chatCode.Contains("OnModeMenu") && chatCode.Contains("AgentMode.Ask") &&
+              chatCode.Contains("AgentMode.Plan") && chatCode.Contains("AgentMode.Edit") &&
+              chatCode.Contains("IsCheckable = true"),
+            "mode: Ask/Plan/Edit stacked checkable menu");
+        check(composer.Contains("Click=\"OnModeMenu\"") &&
+              composer.Contains("S.A11y.Mode") && composer.Contains("S.Mode.Tip"),
+            "mode: one selector button, a11y name and help text");
+        check(composer.Contains("x:Name=\"ModelMenuButton\"") &&
+              composer.Contains("S.Settings.Models") &&
+              chatCode.Contains("SavedModels") && chatCode.Contains("SelectSavedModel"),
+            "composer: Models button lists saved models and selects active");
         string sync = Between(chatCode, "private void SyncModeSelector()",
-            "private void OnModeSelected");
+            "private void SyncModelButton");
         check(sync.Contains("Settings.AgentMode") &&
-              sync.Contains("ModeAskButton.IsChecked") &&
-              sync.Contains("ModePlanButton.IsChecked") &&
-              sync.Contains("ModeEditButton.IsChecked") &&
+              sync.Contains("ModeMenuButton.Content") &&
               !sync.Contains("QueueSave"),
             "mode: sync reads settings, checks one segment, never saves");
         string selected = Between(chatCode, "private void OnModeSelected",
-            "private void OnSpeedChanged");
-        check(selected.Contains("AgentModePolicy.Parse") &&
+            "private void OnModelMenu");
+        check(selected.Contains("settings.AgentMode = mode") &&
               selected.Contains("settings.AgentMode = mode") &&
               selected.Contains("QueueSave()") &&
               selected.Contains("_busy") &&
@@ -227,7 +220,7 @@ internal static class ModeSelectorTests
             "mode: language refresh re-syncs selector (no reset)");
         string setBusy = Between(chatCode, "public void SetBusy(bool busy)",
             "public void ShowOperation");
-        check(setBusy.Contains("ModeSelector.IsEnabled = !busy"),
+        check(setBusy.Contains("ModeMenuButton.IsEnabled = !busy"),
             "mode: selector locked while a run is busy");
 
         // --- context strip: compact lower status line only ---
@@ -253,11 +246,22 @@ internal static class ModeSelectorTests
         // --- localization: existing keys only, parity kept ---
         check(en.Contains("x:Key=\"S.Mode.Ask\">Ask<") &&
               fa.Contains("x:Key=\"S.Mode.Ask\">پرسش<") &&
-              en.Contains("x:Key=\"S.Mode.Edit\">Edit<") &&
-              fa.Contains("x:Key=\"S.Mode.Edit\">ویرایش<") &&
+              en.Contains("x:Key=\"S.Mode.Edit\">Full access<") &&
+              fa.Contains("x:Key=\"S.Mode.Edit\">دسترسی کامل<") &&
+              !en.Contains("x:Key=\"S.Mode.Edit\">Edit<") &&
               en.Contains("x:Key=\"S.Chat.ContextSee\">AI sees:<") &&
               fa.Contains("x:Key=\"S.Chat.ContextSee\">هوش مصنوعی می‌بیند:<"),
-            "mode: Ask/Edit/context labels in English and Persian");
+            "mode: Ask/Full access/context labels in English and Persian");
+        // Selector smaller than composer peers, smooth normal-weight text.
+        string modeButton = Between(composer, "x:Name=\"ModeMenuButton\"",
+            "x:Name=\"ModelMenuButton\"");
+        check(modeButton.Contains("FontSize=\"10.5\"") &&
+              modeButton.Contains("MinHeight=\"18\"") &&
+              modeButton.Contains("FontWeight=\"Normal\"") &&
+              modeButton.Contains("TextFormattingMode=\"Ideal\"") &&
+              modeButton.Contains("B.Foreground") &&
+              !modeButton.Contains("Bold"),
+            "mode: selector smaller, smooth text not dark/broken");
         int enKeys = en.Split(new[] { "x:Key=" }, StringSplitOptions.None).Length;
         int faKeys = fa.Split(new[] { "x:Key=" }, StringSplitOptions.None).Length;
         check(enKeys == faKeys, "mode: fa/en key parity kept (no new keys)");
