@@ -1690,21 +1690,17 @@ namespace OMNIX.Core.Ui
                 ExecutionText.ToolTip = null;
                 return;
             }
-            // Ali: only the Waiting for model label is visible.
-            // Provider/model/phase/operation/elapsed texts are removed
-            // from the header; chronological activity lines below keep
-            // old at top and latest at bottom.
-            string current = string.IsNullOrEmpty(_executionOperation)
-                ? "" : Localization.ActivityLabels.Localize(
-                    _executionOperation, UiLanguage,
-                    key => Localization.Strings.T(key, UiLanguage));
+            // Ali: the header is ONLY "Waiting for model"
+            // (localized). Provider/model/phase/operation/Ctrl+C
+            // must never be appended to it; operation detail lives
+            // in the chronological activity lines below (old at
+            // top, latest at bottom), and Ctrl+C stopping is
+            // explained in the guide, not in the header.
             ExecutionText.Text = _stopRequested
                 ? Localization.Strings.T("S.Chat.Stopping", UiLanguage)
                 : IsTerminalExecutionPhase(_lastOperationPhase)
                 ? "" : Localization.Strings.T(
-                    "S.Execution.Phase.Waiting", UiLanguage) +
-                    (current.Length > 0 ? " · " + current : "") +
-                    " · Ctrl+C";
+                    "S.Execution.Phase.Waiting", UiLanguage);
             ExecutionText.ToolTip = null;
             ExecutionText.SetResourceReference(TextBlock.ForegroundProperty,
                 "B.Foreground");
