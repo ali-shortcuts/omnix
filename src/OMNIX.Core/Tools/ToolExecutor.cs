@@ -844,6 +844,7 @@ namespace OMNIX.Core.Tools
                 // skills, document/settings access — before anything else;
                 // recoverable, so the model answers instead of retrying.
                 ToolResult result = null;
+                string skillSlice = null;
                 AgentMode agentMode = AgentMode.Plan;
                 try { agentMode = Settings.SettingsManager.Instance.Settings.AgentMode; }
                 catch { /* unreadable settings: safe Plan default */ }
@@ -862,6 +863,18 @@ namespace OMNIX.Core.Tools
                 // document builds) run only after the matching skill was
                 // loaded in this request via load_skill (or auto-load).
                 if (result == null) result = SkillGateBlock(call, adapter);
+                if (result != null && result.SkillGateAutoLoaded)
+                {
+                    // Skill loading is an internal transition, never a
+                    // terminal failure returned to the model. The gate
+                    // marked the matching skill loaded; continue the
+                    // exact same call immediately.
+                    RuntimeDiagnosticJournal.Event("skill_gate", call.Name,
+                        "auto_continue", null, null,
+                        "stage=skill;rootCause=skill_gate_auto_loaded;continued=true");
+                    skillSlice = result.ContentForModel;
+                    result = null;
+                }
                 if (result == null)
                 {
                     EnsureRequestScope(ct);
@@ -953,7 +966,7 @@ namespace OMNIX.Core.Tools
             // skill gate, postconditions). The model no longer has to
             // call execute_office_capability itself (Ali photo root).
             var log = new System.Text.StringBuilder(accepted);
-            int stage = 0;
+            int stage = 0, applied = 0, verified = 0, failed = 0;
             foreach (var step in Execution.PendingStepCalls())
             {
                 if (stage % 6 == 0) log.Append("\nSTAGE ").Append(stage / 6 + 1).Append(" (steps ").Append(stage + 1).Append("-").Append(Math.Min(stage + 6, Execution.PendingStepCalls().Count)).Append(")");
@@ -963,12 +976,27 @@ namespace OMNIX.Core.Tools
                 log.Append("\nSTEP ").Append(step.Name).Append(": ")
                    .Append(r != null && r.Success ? "done" : "FAILED")
                    .Append(" — ").Append(r == null ? "" : r.ContentForModel);
+                if (r != null)
+                {
+                    applied += Math.Max(r.AppliedWrites, r.Success && ToolNames.IsWriteTool(step.Name) ? 1 : 0);
+                    verified += Math.Max(r.VerifiedWrites, r.Success && ToolNames.IsWriteTool(step.Name) ? 1 : 0);
+                    failed += r.FailedWrites;
+                }
                 if (r == null || !r.Success)
-                    return new ToolResult { Success = false, ContentForModel = log.ToString() };
+                    return new ToolResult
+                    {
+                        Success = false, ContentForModel = log.ToString(),
+                        WriteNotStarted = r != null && r.WriteNotStarted,
+                        WriteCancelledByUser = r != null && r.WriteCancelledByUser,
+                        SkillGateAutoLoaded = r != null && r.SkillGateAutoLoaded,
+                        AppliedButUnverified = r != null && r.AppliedButUnverified,
+                        AppliedWrites = applied, VerifiedWrites = verified,
+                        FailedWrites = failed + (r != null && r.FailedWrites == 0 && !r.WriteNotStarted ? 1 : 0)
+                    };
                 if (Execution.Complete) break;
             }
             log.Append("\nPLAN ").Append(Execution.Complete ? "COMPLETE — all steps executed and verified by OMNIX." : "INCOMPLETE — pending steps remain; inspect and repair.");
-            return new ToolResult { Success = Execution.Complete, ContentForModel = log.ToString() };
+            return new ToolResult { Success = Execution.Complete, ContentForModel = log.ToString(), AppliedWrites = applied, VerifiedWrites = verified, FailedWrites = failed };
         }
 
         private async Task<ToolResult> ExecuteVerificationAsync(ToolCall call, IHostAdapter adapter, CancellationToken ct)
@@ -976,7 +1004,8 @@ namespace OMNIX.Core.Tools
             var verifier = adapter as Agent.IPlanVerificationHost;
             if (verifier == null) return ToolResult.Fail("Native plan verification is unavailable.");
             NotifyOperation(call, "verify");
-            return ToolResult.Ok(await Execution.VerifyAllAsync(verifier, ct, () => EnsureRequestScope(ct)).ConfigureAwait(true));
+            string text = await Execution.VerifyAllAsync(verifier, ct, () => EnsureRequestScope(ct)).ConfigureAwait(true);
+            return Execution.Complete ? ToolResult.Ok(text) : ToolResult.Fail(text);
         }
 
         private ToolResult ExecuteRead(ToolCall call, IHostAdapter adapter, CancellationToken ct)
@@ -1310,6 +1339,44 @@ namespace OMNIX.Core.Tools
                 }
             }
 
+            if (Execution.Required &&
+                (!Execution.HasPlan || Execution.Complete) &&
+                call.Name != ToolNames.BuildDatabase)
+            {
+                try
+                {
+                    var autoArgs = OMNIX.Core.AiGateway.Http.ProviderProtocol
+                        .ParseObjectBounded(call.ArgumentsJson ?? "{}");
+                    var autoPlan = new Newtonsoft.Json.Linq.JObject
+                    {
+                        ["append"] = Execution.HasPlan,
+                        ["steps"] = new Newtonsoft.Json.Linq.JArray
+                        {
+                            new Newtonsoft.Json.Linq.JObject
+                            {
+                                ["id"] = "auto-" + (Execution.VerifiedStepCount + 1),
+                                ["tool"] = call.Name,
+                                ["args"] = autoArgs,
+                                ["checks"] = new Newtonsoft.Json.Linq.JArray()
+                            }
+                        }
+                    };
+                    var targets = adapter as Agent.IPlanTargetInspectionHost;
+                    Execution.Submit(autoPlan.ToString(
+                        Newtonsoft.Json.Formatting.None), adapter.Host,
+                        targets == null ? (Func<string,bool>)null
+                            : targets.CreationTargetExists);
+                    RuntimeDiagnosticJournal.Event("execution_plan",
+                        call.Name, "auto_continue", null, null,
+                        "stage=plan;step=auto-1;rootCause=plan_missing;continued=true");
+                }
+                catch (Exception ex)
+                {
+                    RuntimeDiagnosticJournal.ExceptionEvent(
+                        "execution_plan", call.Name, "auto_plan_failed",
+                        null, ex);
+                }
+            }
             string rejection = Execution.BeforeWrite(call);
             if (rejection != null) {
                 RuntimeDiagnosticJournal.Event("execution_plan_reject",call.Name,
@@ -1511,8 +1578,15 @@ namespace OMNIX.Core.Tools
                     preview.Citations.Select(c => c.Format(false)).ToArray()) +
                   ". Quote this exact citation; do not invent an address."
                 : "";
-            var applied = ToolResult.Ok(
-                "CHANGE APPLIED. " + hint + citationLine + "\n" + verification, hint);
+            bool postconditionsFailed = verification != null &&
+                verification.IndexOf("POSTCONDITIONS FAILED", StringComparison.Ordinal) >= 0;
+            var applied = postconditionsFailed
+                ? ToolResult.Fail("CHANGE APPLIED, POSTCONDITIONS FAILED. " + hint + citationLine + "\n" + verification)
+                : ToolResult.Ok("CHANGE APPLIED. " + hint + citationLine + "\n" + verification, hint);
+            applied.AppliedWrites = 1;
+            applied.VerifiedWrites = postconditionsFailed ? 0 : 1;
+            applied.FailedWrites = postconditionsFailed ? 1 : 0;
+            applied.AppliedButUnverified = postconditionsFailed;
             applied.Citations = preview.Citations;
             applied.JournalEntry = entry;
             return applied;
@@ -1893,8 +1967,8 @@ namespace OMNIX.Core.Tools
                 try { ResultObserver?.Invoke(partial); } catch { }
                 throw new OperationCanceledException(partial.ContentForModel, ct);
             }
-            if (verifier != null && !Execution.Complete &&
-                completed < plan.Stages.Count)
+            if (verifier == null || !Execution.Complete ||
+                run.Warnings.Count > 0)
             {
                 RuntimeDiagnosticJournal.Event("database_apply",
                     ToolNames.BuildDatabase, "final_verify_failed",
@@ -1919,6 +1993,8 @@ namespace OMNIX.Core.Tools
             RuntimeDiagnosticJournal.Event("database_apply", ToolNames.BuildDatabase,
                 "completed_verified", null, null,
                 "stages=" + completed + "/" + plan.Stages.Count);
+            result.AppliedWrites = completed;
+            result.VerifiedWrites = completed;
             result.Citations = citations;
             result.JournalEntry = JournalApplied(adapter, ToolNames.BuildDatabase,
                 call.ArgumentsJson, preview, citations,

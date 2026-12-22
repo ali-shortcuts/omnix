@@ -1453,6 +1453,10 @@ namespace OMNIX.Core.Tools
         // of treating this as a generic not-started failure (the model
         // path retries via the tool result text; code callers cannot).
         public bool SkillGateAutoLoaded { get; set; }
+        public bool AppliedButUnverified { get; set; }
+        public int AppliedWrites { get; set; }
+        public int VerifiedWrites { get; set; }
+        public int FailedWrites { get; set; }
         // Code-generated sheet/range citations for what was built (build_database).
         // UI may render these as clickable chips via CitationNavigator; null otherwise.
         public List<Agent.Database.CellCitation> Citations { get; set; }

@@ -508,35 +508,70 @@ namespace OMNIX.Core.Tools
 
             var print = design["print"] as JObject;
             if (print == null) return;
-            var setup = sheet.PageSetup;
+            Excel.PageSetup setup;
+            try { setup = sheet.PageSetup; }
+            catch (Exception ex)
+            {
+                PageSetupWarn(sheet, area, "PageSetup", "get", ex);
+                return;
+            }
             string orientation = (string)print["orientation"];
             if (orientation == "landscape" || orientation == "portrait")
-                setup.Orientation = orientation == "landscape"
-                    ? Excel.XlPageOrientation.xlLandscape
-                    : Excel.XlPageOrientation.xlPortrait;
-            setup.PaperSize = Excel.XlPaperSize.xlPaperA4;
+                TryPageSetup(sheet, area, "Orientation", orientation,
+                    () => setup.Orientation = orientation == "landscape"
+                        ? Excel.XlPageOrientation.xlLandscape
+                        : Excel.XlPageOrientation.xlPortrait);
+            TryPageSetup(sheet, area, "PaperSize", "A4",
+                () => setup.PaperSize = Excel.XlPaperSize.xlPaperA4);
             int fitWide, fitTall;
             if (TryInt(print["fitToPagesWide"], out fitWide) &&
                 TryInt(print["fitToPagesTall"], out fitTall) &&
                 fitWide >= 0 && fitWide <= 10 && fitTall >= 0 && fitTall <= 100)
             {
-                // Tall = 0 means "as many pages tall as needed" in Excel; the
-                // page.fit capability clamps tall >= 1, which would shrink a
-                // long register onto one page, so fit is set here directly.
-                setup.Zoom = false; // FitToPage is VBA-only; Zoom=false enables fit-to-page in the PIA
-                setup.FitToPagesWide = fitWide;
-                setup.FitToPagesTall = fitTall;
+                // Cosmetic only: Ali's Excel rejected FitToPagesTall and
+                // aborted every database build at db-lists. Each property
+                // is isolated; failure warns and all stages continue.
+                TryPageSetup(sheet, area, "Zoom", "false",
+                    () => setup.Zoom = false);
+                TryPageSetup(sheet, area, "FitToPagesWide",
+                    fitWide.ToString(CultureInfo.InvariantCulture),
+                    () => setup.FitToPagesWide = fitWide);
+                TryPageSetup(sheet, area, "FitToPagesTall",
+                    fitTall.ToString(CultureInfo.InvariantCulture),
+                    () => setup.FitToPagesTall = fitTall);
             }
             string repeatRows = (string)print["repeatRows"];
             if (repeatRows != null &&
                 System.Text.RegularExpressions.Regex.IsMatch(repeatRows, @"^\$[1-9][0-9]{0,3}:\$[1-9][0-9]{0,3}$"))
-                setup.PrintTitleRows = repeatRows;
+                TryPageSetup(sheet, area, "PrintTitleRows", repeatRows,
+                    () => setup.PrintTitleRows = repeatRows);
             string footer = (string)print["footer"];
             if (!string.IsNullOrEmpty(footer) && footer.Length <= 100 &&
                 !footer.Any(char.IsControl))
-                setup.CenterFooter = footer;
+                TryPageSetup(sheet, area, "CenterFooter", "set",
+                    () => setup.CenterFooter = footer);
             if (print["gridlines"] != null && print["gridlines"].Type == JTokenType.Boolean)
-                setup.PrintGridlines = (bool)print["gridlines"];
+                TryPageSetup(sheet, area, "PrintGridlines",
+                    ((bool)print["gridlines"]).ToString(),
+                    () => setup.PrintGridlines = (bool)print["gridlines"]);
+        }
+
+        private static void TryPageSetup(Excel.Worksheet sheet,
+            Excel.Range area, string property, string value, Action apply)
+        {
+            try { apply(); }
+            catch (Exception ex) { PageSetupWarn(sheet, area, property, value, ex); }
+        }
+
+        private static void PageSetupWarn(Excel.Worksheet sheet,
+            Excel.Range area, string property, string value, Exception ex)
+        {
+            string sheetName = "unknown", range = "unknown";
+            try { sheetName = sheet.Name; } catch { }
+            try { range = area.Address; } catch { }
+            Logging.RuntimeDiagnosticJournal.PageSetupWarning(
+                "build_database", "db-lists", sheetName, range,
+                property, value, ex);
         }
 
         private static bool TryNumber(JToken token, out double value)
