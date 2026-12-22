@@ -104,7 +104,7 @@ namespace OMNIX.Core.Agent.Database
             E("افغانی", "afghani (AFN)", "money", "افغانی‌", "afn", "afghani"),
             E("دالر", "dollar (USD)", "money", "دلار", "dollar", "usd"),
             E("موتر", "car/vehicle", "vehicle", "خودرو", "ماشین", "car", "motar"),
-            E("دکان", "shop", "shop", "مغازه", "shop", "dokan"),
+            E("دکان", "shop", "shop", "مغازه", "دوکان", "shop", "dokan"),
             E("مکتب", "school", "school", "مدرسه", "school", "maktab"),
             E("شفاخانه", "hospital", "clinic", "بیمارستان", "hospital", "shifakhana"),
             E("دواخانه", "pharmacy", "pharmacy", "داروخانه", "pharmacy", "dawakhana"),

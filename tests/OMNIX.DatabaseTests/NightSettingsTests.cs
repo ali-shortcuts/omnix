@@ -69,6 +69,40 @@ internal static class NightSettingsTests
         QueuedSaveCoalescesAndMerges();
         QueuedSaveNeverRevertsExplicitSave();
         QueuedSaveKeepsPostSnapshotEdit();
+        BlackThemeMigration();
+    }
+
+    private static void BlackThemeMigration()
+    {
+        string path = TempPath();
+        using (var host = Host(path))
+        {
+            host.Settings.SchemaVersion = 4;
+            host.Settings.Theme = ThemeMode.System;
+            host.Save();
+        }
+        using (var host = Host(path))
+        {
+            _eq(ThemeMode.Dark, host.Settings.Theme,
+                "settings migration: existing System install becomes black/Dark");
+            _eq(5, host.Settings.SchemaVersion,
+                "settings migration: schema 5 persisted");
+            host.Settings.Theme = ThemeMode.System;
+            host.Save();
+        }
+        using (var host = Host(path))
+            _eq(ThemeMode.System, host.Settings.Theme,
+                "settings migration: schema-5 choice never overridden");
+        string lightPath = TempPath();
+        using (var host = Host(lightPath))
+        {
+            host.Settings.SchemaVersion = 4;
+            host.Settings.Theme = ThemeMode.Light;
+            host.Save();
+        }
+        using (var host = Host(lightPath))
+            _eq(ThemeMode.Light, host.Settings.Theme,
+                "settings migration: explicit Light preserved");
     }
 
     private static void MergePureTests()

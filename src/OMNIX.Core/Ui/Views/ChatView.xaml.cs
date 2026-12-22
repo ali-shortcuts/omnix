@@ -43,7 +43,9 @@ namespace OMNIX.Core.Ui
         private bool _busy;
         private string _lastOperationPhase;
         private bool _activityUserCollapsed;
+        private bool _stopRequested;
         private readonly Queue<string> _operationHistory = new Queue<string>();
+        private string _lastHistoryContent = "";
 
         // Rendered-window model: _allTurns is the full history; _bubbles/_parts are
         // the rendered slice starting at _windowStart, kept index-parallel.
@@ -82,6 +84,17 @@ namespace OMNIX.Core.Ui
         private int _executionGeneration;
         private int _speedDelayMs = ExecutionSpeed.NormalMs;
         private System.Threading.Tasks.TaskCompletionSource<bool> _inlineConfirmTcs;
+        // Drag-selection auto-scroll: dragging above/below the visible
+        // chat keeps scrolling and extending selection, across bubbles.
+        private DispatcherTimer _selectionScrollTimer;
+        private bool _selectionDragging;
+        private bool _selectionInTranscript;
+        private RichTextBox _selectionAnchorBox;
+        private TextPointer _selectionAnchor;
+        private Point _selectionPoint;
+        private int _selectionStartBubble = -1;
+        private int _selectionCurrentBubble = -1;
+        private bool _selectionRangeMode;
         private Tools.WritePreview _inlineConfirmPreview;
 
         public ChatView()
@@ -102,6 +115,17 @@ namespace OMNIX.Core.Ui
             // routed event bubbles up to here.
             ConversationBox.AddHandler(ScrollViewer.ScrollChangedEvent,
                 new ScrollChangedEventHandler(OnTranscriptScrollChanged));
+            MessagesPanel.PreviewMouseLeftButtonDown += OnSelectionMouseDown;
+            MessagesPanel.PreviewMouseMove += OnSelectionMouseMove;
+            MessagesPanel.PreviewMouseLeftButtonUp += OnSelectionMouseUp;
+            ConversationBox.PreviewMouseLeftButtonDown += OnSelectionMouseDown;
+            ConversationBox.PreviewMouseMove += OnSelectionMouseMove;
+            ConversationBox.PreviewMouseLeftButtonUp += OnSelectionMouseUp;
+            // Range-copy key handling lives on the message area only:
+            // a view-level PreviewKeyDown hijacked Ctrl+C in the
+            // composer with a stale bubble-range selection.
+            MessagesScroll.PreviewKeyDown += OnSelectionKeyDown;
+            InputBox.GotKeyboardFocus += (sender, args) => ClearRangeSelection();
             ApplyA11yLabels(); // names/tooltips/help + earlier/jump pills
             ApplyExecutionDetails(false); // Steps collapsed by default, inside composer
         }
@@ -112,6 +136,165 @@ namespace OMNIX.Core.Ui
             SyncModeSelector();
             RefreshSkillPicker();
             RefreshQuickActions();
+        }
+
+
+        private static T FindAncestor<T>(DependencyObject source) where T : DependencyObject
+        {
+            DependencyObject current = source;
+            while (current != null)
+            {
+                T hit = current as T;
+                if (hit != null) return hit;
+                current = VisualTreeHelper.GetParent(current);
+            }
+            return null;
+        }
+
+        private void ClearRangeSelection()
+        {
+            foreach (var bubble in _bubbles) bubble.SetRangeSelected(false);
+            _selectionRangeMode = false;
+            _selectionStartBubble = -1;
+            _selectionCurrentBubble = -1;
+        }
+
+        private void OnSelectionMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            ClearRangeSelection();
+            _selectionInTranscript = ConversationBox.Visibility == Visibility.Visible;
+            _selectionAnchorBox = _selectionInTranscript
+                ? ConversationBox
+                : FindAncestor<RichTextBox>(e.OriginalSource as DependencyObject);
+            if (_selectionAnchorBox == null) return;
+            _selectionDragging = true;
+            _selectionPoint = e.GetPosition(_selectionInTranscript
+                ? (IInputElement)ConversationBox : MessagesScroll);
+            try
+            {
+                _selectionAnchor = _selectionAnchorBox.GetPositionFromPoint(
+                    e.GetPosition(_selectionAnchorBox), true);
+            }
+            catch { _selectionAnchor = null; }
+            if (!_selectionInTranscript)
+            {
+                var bubble = FindAncestor<ChatBubble>(
+                    e.OriginalSource as DependencyObject);
+                _selectionStartBubble = bubble == null ? -1 : _bubbles.IndexOf(bubble);
+                _selectionCurrentBubble = _selectionStartBubble;
+            }
+            if (_selectionScrollTimer == null)
+            {
+                _selectionScrollTimer = new DispatcherTimer
+                { Interval = TimeSpan.FromMilliseconds(30) };
+                _selectionScrollTimer.Tick += (s, a) => SelectionAutoScrollTick();
+            }
+            _selectionScrollTimer.Start();
+        }
+
+        private void OnSelectionMouseMove(object sender, MouseEventArgs e)
+        {
+            if (!_selectionDragging || e.LeftButton != MouseButtonState.Pressed)
+                return;
+            _selectionPoint = e.GetPosition(_selectionInTranscript
+                ? (IInputElement)ConversationBox : MessagesScroll);
+            UpdateSelectionAtPoint();
+        }
+
+        private void OnSelectionMouseUp(object sender, MouseButtonEventArgs e)
+        {
+            if (!_selectionDragging) return;
+            _selectionDragging = false;
+            if (_selectionScrollTimer != null) _selectionScrollTimer.Stop();
+            if (_selectionRangeMode)
+            {
+                e.Handled = true; // keep range; Ctrl+C copies it, no single-message copy
+                MessagesScroll.Focus();
+            }
+        }
+
+        private void OnSelectionKeyDown(object sender, KeyEventArgs e)
+        {
+            if (!_selectionRangeMode || e.Key != Key.C ||
+                Keyboard.Modifiers != ModifierKeys.Control ||
+                InputBox.IsKeyboardFocusWithin) return;
+            int from = Math.Min(_selectionStartBubble, _selectionCurrentBubble);
+            int to = Math.Max(_selectionStartBubble, _selectionCurrentBubble);
+            if (from < 0 || to < from || to >= _bubbles.Count) return;
+            try
+            {
+                Clipboard.SetText(string.Join(Environment.NewLine + Environment.NewLine,
+                    _bubbles.Skip(from).Take(to - from + 1).Select(b => b.RawText)));
+                e.Handled = true;
+            }
+            catch { }
+        }
+
+        private void SelectionAutoScrollTick()
+        {
+            if (!_selectionDragging || Mouse.LeftButton != MouseButtonState.Pressed)
+            {
+                if (_selectionScrollTimer != null) _selectionScrollTimer.Stop();
+                return;
+            }
+            const double edge = 30;
+            double height = _selectionInTranscript
+                ? ConversationBox.ActualHeight : MessagesScroll.ActualHeight;
+            double delta = 0;
+            if (_selectionPoint.Y < edge)
+                delta = -Math.Min(28, 4 + (edge - _selectionPoint.Y) * 0.45);
+            else if (_selectionPoint.Y > height - edge)
+                delta = Math.Min(28, 4 + (_selectionPoint.Y - (height - edge)) * 0.45);
+            if (delta == 0) return;
+            if (_selectionInTranscript)
+                ConversationBox.ScrollToVerticalOffset(
+                    Math.Max(0, ConversationBox.VerticalOffset + delta));
+            else
+                MessagesScroll.ScrollToVerticalOffset(Math.Max(0,
+                    Math.Min(MessagesScroll.ScrollableHeight,
+                        MessagesScroll.VerticalOffset + delta)));
+            UpdateSelectionAtPoint();
+        }
+
+        private void UpdateSelectionAtPoint()
+        {
+            // Extend the anchor text selection to the pointer, even
+            // while auto-scrolling with the pointer held at an edge.
+            if (_selectionAnchorBox != null && _selectionAnchor != null)
+            {
+                try
+                {
+                    Point inBox = _selectionInTranscript
+                        ? _selectionPoint
+                        : MessagesScroll.TranslatePoint(_selectionPoint, _selectionAnchorBox);
+                    TextPointer current = _selectionAnchorBox.GetPositionFromPoint(inBox, true);
+                    if (current != null)
+                        _selectionAnchorBox.Selection.Select(_selectionAnchor, current);
+                }
+                catch { }
+            }
+            if (_selectionInTranscript || _selectionStartBubble < 0) return;
+            Point inPanel = MessagesScroll.TranslatePoint(_selectionPoint, MessagesPanel);
+            int nearest = _selectionStartBubble;
+            double bestDistance = double.MaxValue;
+            for (int i = 0; i < _bubbles.Count; i++)
+            {
+                try
+                {
+                    Point top = _bubbles[i].TranslatePoint(new Point(0, 0), MessagesPanel);
+                    double bottom = top.Y + _bubbles[i].ActualHeight;
+                    if (inPanel.Y >= top.Y && inPanel.Y <= bottom) { nearest = i; break; }
+                    double distance = inPanel.Y < top.Y ? top.Y - inPanel.Y : inPanel.Y - bottom;
+                    if (distance < bestDistance) { bestDistance = distance; nearest = i; }
+                }
+                catch { }
+            }
+            _selectionCurrentBubble = nearest;
+            _selectionRangeMode = nearest != _selectionStartBubble;
+            int from = Math.Min(_selectionStartBubble, nearest);
+            int to = Math.Max(_selectionStartBubble, nearest);
+            for (int i = 0; i < _bubbles.Count; i++)
+                _bubbles[i].SetRangeSelected(_selectionRangeMode && i >= from && i <= to);
         }
 
         // ------------------------------------------------------- quick actions
@@ -690,6 +873,7 @@ namespace OMNIX.Core.Ui
 
         public void ReloadMessages(IEnumerable<ChatTurn> turns)
         {
+            ClearRangeSelection();
             _allTurns = turns != null
                 ? turns.Where(t => t != null).ToList()
                 : new List<ChatTurn>();
@@ -817,6 +1001,7 @@ namespace OMNIX.Core.Ui
             // Only while pinned at the bottom: trimming shifts content, and a user
             // reading history must never lose their place (or the messages).
             if (!_pinned || _bubbles.Count <= TrimThreshold) return;
+            ClearRangeSelection();
             int remove = Math.Min(TrimCount, _bubbles.Count - RenderWindow);
             if (remove <= 0) return;
             for (int i = 0; i < remove; i++)
@@ -1098,12 +1283,21 @@ namespace OMNIX.Core.Ui
             ApplyBubbleWidths();
             // Composer stays a compact fixed bottom frame: never more
             // than ~38% of the pane, however tall the pane/float is.
-            if (ActualHeight > 100)
-                ComposerFrame.MaxHeight = _busy
-                    ? Math.Max(120, Math.Min(190, ActualHeight * 0.30))
-                    : Math.Max(150, ActualHeight * 0.38);
+            ApplyComposerMaxHeight();
             // Steps stay collapsed until the user opens them: the composer
             // status row must never grow into a giant card on tall panes.
+        }
+
+        // Busy composer must never clip Stop/activity: status row +
+        // activity history (114) + toolbar + margins need ~190-240;
+        // the old 190 cap cut Stop off in Ali's photo. Recomputed on
+        // every busy transition too, not only on pane resize.
+        private void ApplyComposerMaxHeight()
+        {
+            if (ActualHeight <= 100) return;
+            ComposerFrame.MaxHeight = _busy
+                ? Math.Max(210, Math.Min(248, ActualHeight * 0.36))
+                : Math.Max(150, ActualHeight * 0.38);
         }
 
         private void ApplyBubbleWidth(ChatBubble bubble)
@@ -1124,8 +1318,10 @@ namespace OMNIX.Core.Ui
         {
             ExecutionDetails.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
             string steps = Localization.Strings.T("S.Chat.Steps", UiLanguage);
-            ExecutionToggle.Content = steps + (expanded ? " ▾"
-                : Localization.Strings.IsPersian(UiLanguage) ? " ◂" : " ▸");
+            // Visible activity header is only "Waiting for model":
+            // the toggle is an arrow, no Steps/provider/elapsed text.
+            ExecutionToggle.Content = expanded ? "▾"
+                : Localization.Strings.IsPersian(UiLanguage) ? "◂" : "▸";
             System.Windows.Automation.AutomationProperties.SetName(ExecutionToggle, steps);
             System.Windows.Automation.AutomationProperties.SetItemStatus(
                 ExecutionToggle,
@@ -1148,10 +1344,14 @@ namespace OMNIX.Core.Ui
         {
             bool wasBusy = _busy;
             _busy = busy;
+            _stopRequested = false;
+            StopButton.IsEnabled = true;
+            StopButton.Content = Localization.Strings.T(
+                "S.Chat.Stop", UiLanguage);
+            ApplyComposerMaxHeight();
             ModeSelector.IsEnabled = !busy;
             if (!busy) SyncModeSelector();
             ExecutionLesson.Text = ""; ExecutionLesson.Visibility = Visibility.Collapsed;
-            ExecutionStillWaiting.Visibility = Visibility.Collapsed;
             if (busy && !wasBusy)
             {
                 // New request: the elapsed clock starts here and only
@@ -1164,6 +1364,7 @@ namespace OMNIX.Core.Ui
                 _executionOperation = "";
                 _executionProviderLabel = "";
                 _operationHistory.Clear();
+                _lastHistoryContent = "";
                 ExecutionHistory.Clear();
                 _activityUserCollapsed = false;
                 // Live activity box open by default while busy
@@ -1237,8 +1438,6 @@ namespace OMNIX.Core.Ui
             ExecutionText.Text = "";
             ExecutionText.ToolTip = null;
             ExecutionElapsed.Text = "";
-            ExecutionStillWaiting.Text = "";
-            ExecutionStillWaiting.Visibility = Visibility.Collapsed;
             ExecutionLesson.Text = "";
             ExecutionLesson.Visibility = Visibility.Collapsed;
             ComposerStatusRow.Visibility = Visibility.Collapsed;
@@ -1271,10 +1470,8 @@ namespace OMNIX.Core.Ui
             if (!_busy)
             {
                 // A timer tick queued before request end must not
-                // resurrect elapsed/still-waiting after the clear.
+                // resurrect the elapsed clock after the clear.
                 ExecutionElapsed.Text = "";
-                ExecutionStillWaiting.Text = "";
-                ExecutionStillWaiting.Visibility = Visibility.Collapsed;
                 return;
             }
             TimeSpan elapsed = _elapsedWatch != null
@@ -1282,19 +1479,6 @@ namespace OMNIX.Core.Ui
             ExecutionElapsed.Text = Localization.BidiText.LocalizeDigits(
                 ExecutionSpeed.FormatElapsed(elapsed),
                 Localization.Strings.IsPersian(UiLanguage));
-            bool still = _busy && ExecutionSpeed.IsStillWaiting(
-                _lastOperationPhase, elapsed);
-            ExecutionStillWaiting.Text = still
-                ? Localization.Strings.T("S.Execution.StillWaiting", UiLanguage) : "";
-            ExecutionStillWaiting.Visibility = still && ExecutionDetails.Visibility == Visibility.Visible
-                ? Visibility.Visible : Visibility.Collapsed;
-            if (still)
-            {
-                // Guidance must be visible even with Steps collapsed: append
-                // it to the status tooltip and keep the row itself compact.
-                ExecutionText.ToolTip = ExecutionText.Text + "\n" +
-                    ExecutionStillWaiting.Text;
-            }
         }
 
         /// <summary>Resolved provider/model for the waiting row (metadata
@@ -1336,55 +1520,19 @@ namespace OMNIX.Core.Ui
                 ExecutionText.ToolTip = null;
                 return;
             }
-            string labelKey;
-            switch (_lastOperationPhase)
-            {
-                case "waiting": case "provider_request_sent":
-                case "retry": case "failover":
-                    labelKey = "S.Execution.Phase.Waiting"; break;
-                case "first_token": case "streaming":
-                case "skill_loaded_waiting_build":
-                    labelKey = "S.Execution.Phase.Thinking"; break;
-                case "deterministic_rescue":
-                    labelKey = "S.Execution.Phase.Rescue"; break;
-                case "processing": case "context_read": case "skill_load":
-                case "provider_resolved": case "tool_call_received": case "plan_compile":
-                    labelKey = "S.Execution.Phase.Processing"; break;
-                case "confirmation_wait": labelKey = "S.Execution.Phase.Preview"; break;
-                case "stage_execution": labelKey = "S.Execution.Phase.Applying"; break;
-                case "stage_verify": labelKey = "S.Execution.Phase.Verifying"; break;
-                case "timeout": labelKey = "S.Execution.Phase.Failed"; break;
-                case "inspect": labelKey = "S.Execution.Phase.Inspecting"; break;
-                case "preview": labelKey = "S.Execution.Phase.Preview"; break;
-                case "apply": labelKey = "S.Execution.Phase.Applying"; break;
-                case "verify": labelKey = "S.Execution.Phase.Verifying"; break;
-                case "visual": labelKey = "S.Visual.Checking"; break;
-                case "verified": labelKey = "S.Execution.Phase.Verified"; break;
-                case "incomplete": labelKey = "S.Execution.Phase.Incomplete"; break;
-                case "complete": labelKey = "S.Execution.Phase.Complete"; break;
-                case "cancelled": labelKey = "S.Execution.Phase.Cancelled"; break;
-                case "failed": labelKey = "S.Execution.Phase.Failed"; break;
-                default: labelKey = "S.Execution.Phase.Preparing"; break;
-            }
-            bool persian = Localization.Strings.IsPersian(UiLanguage);
-            string line = Localization.Strings.T(labelKey, UiLanguage);
-            // "request" is an internal placeholder, never user-facing.
-            if (!string.IsNullOrEmpty(_executionOperation) &&
-                _executionOperation != "request")
-                line += " · " + Localization.BidiText.ForUi(_executionOperation, persian);
-            ExecutionText.Text = line;
-            // Provider/model stays in the tooltip: appending it to the
-            // one-line status truncated "Waiting for model…" in the
-            // real pane (Ali's photo).
-            ExecutionText.ToolTip = string.IsNullOrEmpty(_executionProviderLabel)
-                ? line
-                : line + " · " + Localization.BidiText.ForUi(
-                    _executionProviderLabel, persian);
+            // Ali: only the Waiting for model label is visible.
+            // Provider/model/phase/operation/elapsed texts are removed
+            // from the header; chronological activity lines below keep
+            // old at top and latest at bottom.
+            ExecutionText.Text = _stopRequested
+                ? Localization.Strings.T("S.Chat.Stopping", UiLanguage)
+                : IsTerminalExecutionPhase(_lastOperationPhase)
+                ? "" : Localization.Strings.T(
+                    "S.Execution.Phase.Waiting", UiLanguage);
+            ExecutionText.ToolTip = null;
             ExecutionText.SetResourceReference(TextBlock.ForegroundProperty,
-                _lastOperationPhase == "failed" || _lastOperationPhase == "incomplete"
-                    ? "B.Danger"
-                    : _lastOperationPhase == "verified" ? "B.Success" : "B.Foreground");
-            RenderElapsed();
+                "B.Foreground");
+            ExecutionElapsed.Text = "";
         }
 
         public void ShowOperation(string operation, string phase)
@@ -1421,12 +1569,10 @@ namespace OMNIX.Core.Ui
             bool terminal = IsTerminalExecutionPhase(phase);
             if (terminal)
             {
-                // Nothing is being waited on: the provider label and
-                // still-waiting guidance end with the terminal phase,
+                // Nothing is being waited on: the provider label ends
+                // with the terminal phase,
                 // not only when the whole request unwinds.
                 _executionProviderLabel = "";
-                ExecutionStillWaiting.Text = "";
-                ExecutionStillWaiting.Visibility = Visibility.Collapsed;
             }
             else if (_elapsedTimer == null) StartElapsedTimer();
             ComposerStatusRow.Visibility = Visibility.Visible;
@@ -1435,19 +1581,35 @@ namespace OMNIX.Core.Ui
             bool teaching = false;
             try { teaching = OMNIX.Core.Settings.SettingsManager.Instance.Settings.ExecutionTeachingMode && !string.IsNullOrEmpty(lesson); }
             catch { }
-            ExecutionLesson.Text = teaching ? lesson : "";
-            // Teaching mode is an explicit opt-in: its explanation must
-            // be visible immediately, not hidden inside collapsed Steps.
-            ExecutionLesson.Visibility = teaching
-                ? Visibility.Visible : Visibility.Collapsed;
-            _operationHistory.Enqueue(Localization.BidiText.LocalizeDigits(
-                DateTime.Now.ToString("HH:mm:ss"),
-                Localization.Strings.IsPersian(UiLanguage)) + "  " + ExecutionText.Text
-                + (string.IsNullOrEmpty(_executionProviderLabel) ? ""
-                    : " · " + _executionProviderLabel));
-            while (_operationHistory.Count > 400) _operationHistory.Dequeue();
-            ExecutionHistory.Text = string.Join(Environment.NewLine, _operationHistory);
-            ExecutionHistory.ScrollToEnd();
+            // No lesson/other text in the activity box (Ali): only
+            // Waiting for model above chronological activity lines.
+            ExecutionLesson.Text = "";
+            ExecutionLesson.Visibility = Visibility.Collapsed;
+            // One line per real change: heartbeat repeats of the same
+            // section/tool/stage must not flood or overlap the box.
+            string content = !string.IsNullOrEmpty(_executionOperation) &&
+                    _executionOperation != "request"
+                ? Localization.ActivityLabels.Localize(
+                    _executionOperation, UiLanguage,
+                    key => Localization.Strings.T(key, UiLanguage))
+                : ExecutionText.Text;
+            if (content != _lastHistoryContent)
+            {
+                _lastHistoryContent = content;
+                _operationHistory.Enqueue(Localization.BidiText.LocalizeDigits(
+                    DateTime.Now.ToString("HH:mm:ss"),
+                    Localization.Strings.IsPersian(UiLanguage)) + "  " + content);
+                while (_operationHistory.Count > 400) _operationHistory.Dequeue();
+                ExecutionHistory.Text = string.Join(Environment.NewLine, _operationHistory);
+                // Scroll after layout so wrapped lines are measured:
+                // clean top-to-bottom flow, newest fully visible,
+                // never half-clipped or overlapping.
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    ExecutionHistory.CaretIndex = ExecutionHistory.Text.Length;
+                    ExecutionHistory.ScrollToEnd();
+                }), DispatcherPriority.Background);
+            }
             if (terminal)
             {
                 // Heartbeat pauses at the terminal phase but the
@@ -1455,8 +1617,6 @@ namespace OMNIX.Core.Ui
                 // phase resumes the SAME elapsed count, never zero.
                 StopElapsedTimer(clearWatch: false);
                 ExecutionElapsed.Text = "";
-                ExecutionStillWaiting.Text = "";
-                ExecutionStillWaiting.Visibility = Visibility.Collapsed;
             }
         }
 
@@ -1725,6 +1885,16 @@ namespace OMNIX.Core.Ui
         private void OnStop(object sender, RoutedEventArgs e)
         {
             RuntimeDiagnosticJournal.Ui("on_stop");
+            // Instant visual stop: the pane must react in the same
+            // click, not only when the provider/tool unwinds (Ali:
+            // Stop did nothing). Header switches to Stopping, the
+            // button disables against double-clicks, then the real
+            // cancellation runs; SetBusy(false) restores Stop.
+            _stopRequested = true;
+            StopButton.IsEnabled = false;
+            StopButton.Content = Localization.Strings.T(
+                "S.Chat.Stopping", UiLanguage);
+            RenderExecutionStatus();
             if (_controller != null) _controller.StopStreaming();
         }
 

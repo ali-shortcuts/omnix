@@ -565,27 +565,6 @@ namespace OMNIX.Core.AiGateway.Http
             return 0;
         }
 
-        /// <summary>
-        /// True when suggesting a different provider/model can plausibly
-        /// help. Deterministic request errors (400/409/413/422 shapes) are
-        /// excluded: the same request would fail the same way elsewhere,
-        /// and a failover prompt there only teaches the user to ignore it.
-        /// </summary>
-        public static bool FailoverCanHelp(string technicalDetails)
-        {
-            switch (ProviderCategory(technicalDetails))
-            {
-                case "request_rejected":
-                case "native_tools_unsupported":
-                case "request_too_large":
-                case "provider_conflict":
-                case "data_policy_no_eligible_endpoint":
-                    return false;
-                default:
-                    return true;
-            }
-        }
-
         // ---- Embedded (HTTP 200 / mid-stream) errors -------------------------
         // Several gateways (OpenRouter/Kilo-style routers, Anthropic and
         // Gemini streaming) report failure inside a 200 body or an SSE
@@ -681,9 +660,7 @@ namespace OMNIX.Core.AiGateway.Http
                 case "invalid_request_error":
                 case "invalid_argument":
                 case "failed_precondition":
-                // Context overflow is a request-shape failure here, not
-                // 413: another provider/model may have a larger window,
-                // so failover must stay offerable.
+                // Context overflow is a request-shape failure here, not 413.
                 case "context_length_exceeded":
                 case "max_context_length_exceeded":
                     return 400;

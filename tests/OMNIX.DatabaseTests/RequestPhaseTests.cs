@@ -40,17 +40,7 @@ internal static class RequestPhaseTests
             now += 60000;
             check(!tt.HeartbeatDue(),
                 "phase: terminal heartbeat stopped " + terminal);
-            check(!ExecutionSpeed.IsStillWaiting(terminal,
-                      TimeSpan.FromSeconds(60)),
-                "phase: terminal never still-waiting " + terminal);
         }
-        check(ExecutionSpeed.IsStillWaiting("provider_request_sent",
-                  TimeSpan.FromSeconds(25)) &&
-              ExecutionSpeed.IsStillWaiting("first_token",
-                  TimeSpan.FromSeconds(25)) &&
-              !ExecutionSpeed.IsStillWaiting("stage_execution",
-                  TimeSpan.FromSeconds(60)),
-            "phase: still-waiting covers provider phases only");
         // A repair/failover round may follow a terminal tool phase.
         var rt = new RequestPhaseTracker(() => now);
         rt.Transition("failed"); rt.Transition("provider_request_sent");
@@ -59,7 +49,7 @@ internal static class RequestPhaseTests
         // Source wiring: bounds + heartbeat + exact live label.
         string root = Directory.GetCurrentDirectory();
         string gw = File.ReadAllText(Path.Combine(root, "src/OMNIX.Core/AiGateway/AiGateway.cs"));
-        check(gw.Contains("AddSeconds(75)") && gw.Contains("first_token") && gw.Contains("ReportPhaseHeartbeat"), "phase: gateway first-token bound + heartbeat wired");
+        check(gw.Contains("AddSeconds(90)") && gw.Contains("first_token") && gw.Contains("ReportPhaseHeartbeat"), "phase: gateway first-token bound + heartbeat wired");
         string te = File.ReadAllText(Path.Combine(root, "src/OMNIX.Core/Tools/ToolExecutor.cs"));
         check(te.Contains("ribbon=") && te.Contains("tool=") && te.Contains("request_phase") && te.Contains("office_reveal"), "phase: live tool/ribbon + monitor wired");
         string chat = File.ReadAllText(Path.Combine(root, "src/OMNIX.Core/Ui/Views/ChatView.xaml.cs"));

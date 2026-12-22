@@ -114,6 +114,7 @@ internal static class Program
         BugMonitorTests.Run((ok, name) => Check(ok, name), Eq);
         BugMonitorAuditTests.Run((ok, name) => Check(ok, name));
         MonitorCoverageTests.Run((ok, name) => Check(ok, name));
+        ResidualFixTests.Run((ok, name) => Check(ok, name));
         NightDatabaseTests.Run(Check, Eq);
         InstallerContractTests.Run((ok, name) => Check(ok, name));
         LaneInstallerTests.Run((ok, name) => Check(ok, name));

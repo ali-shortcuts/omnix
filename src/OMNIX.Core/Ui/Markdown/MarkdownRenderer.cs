@@ -20,7 +20,7 @@ namespace OMNIX.Core.Ui.Markdown
     {
         // Compact chat typography: 13px body in the bubble, ~1.35 line height so
         // many lines fit in the pane. Headings stay bold/larger.
-        internal const double BodyLineHeight = 25.0;
+        internal const double BodyLineHeight = 27.0;
         private const double CodeFontSize = 11.5;
         private const double CodeLineHeight = 17.0;
         // Above this, regex Markdown could stall Office; render plain paragraphs.

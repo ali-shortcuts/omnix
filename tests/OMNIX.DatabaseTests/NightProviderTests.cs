@@ -8,8 +8,8 @@ using OMNIX.Core.Settings;
 using OMNIX.Core.Tools;
 
 // Overnight provider hardening: per-tool schemas, finish-reason handling,
-// per-model health policy inputs (402/429 cooldowns, failover usefulness),
-// strict-terminal-marker EOF policy, SuggestFailover offer policy and the
+// per-model health policy inputs (402/429 cooldowns),
+// strict-terminal-marker EOF policy and the
 // keyless Kilo first-run default. Pure components only; WPF dialog and
 // gateway loop wiring are covered by contract gates + real-Office proof.
 public static class NightProviderTests
@@ -159,22 +159,6 @@ public static class NightProviderTests
               ProviderProtocol.ImmediateCooldownSeconds(null) == 0,
             "night provider: other failures use failure threshold");
 
-        // ---- Failover usefulness: deterministic request errors excluded ----
-        check(!ProviderProtocol.FailoverCanHelp(
-                "Provider=X; HTTP=422; category=request_rejected") &&
-              !ProviderProtocol.FailoverCanHelp(
-                "Provider=X; HTTP=413; category=request_too_large") &&
-              !ProviderProtocol.FailoverCanHelp(
-                "Provider=X; HTTP=409; category=provider_conflict"),
-            "night provider: deterministic request errors do not suggest failover");
-        check(ProviderProtocol.FailoverCanHelp(
-                "Provider=X; HTTP=402; category=payment_required") &&
-              ProviderProtocol.FailoverCanHelp(
-                "Provider=X; HTTP=429; category=rate_limit_or_quota") &&
-              ProviderProtocol.FailoverCanHelp(
-                "Provider=X; HTTP=503; category=provider_unavailable") &&
-              ProviderProtocol.FailoverCanHelp("no category here"),
-            "night provider: quota/outage failures suggest failover");
         check(ProviderProtocol.ProviderCategory(
                 "Provider=X; category=Rate_Limit_Or_Quota; retry_after_seconds=9") ==
                 "rate_limit_or_quota" &&
@@ -182,23 +166,6 @@ public static class NightProviderTests
                 "category=rate_limit_or_quota; retry_after_seconds=9") == 9 &&
               ProviderProtocol.RetryAfterSecondsFromDetails("category=x") == -1,
             "night provider: category/retry-after parsing from redacted details");
-
-        // ---- SuggestFailover offer policy ----
-        check(FailoverPolicy.Decide("kilo", "groq", false, false) ==
-                FailoverOffer.SwitchAndRetry,
-            "night provider: failover switch+retry when nothing written");
-        check(FailoverPolicy.Decide("kilo", "groq", true, false) ==
-                FailoverOffer.SwitchOnly,
-            "night provider: failover switch-only after applied writes");
-        check(FailoverPolicy.Decide("kilo", "kilo", false, false) ==
-                FailoverOffer.None &&
-              FailoverPolicy.Decide("kilo", "", false, false) ==
-                FailoverOffer.None &&
-              FailoverPolicy.Decide("kilo", null, false, false) ==
-                FailoverOffer.None &&
-              FailoverPolicy.Decide("kilo", "groq", false, true) ==
-                FailoverOffer.None,
-            "night provider: no failover offer for same/empty/cancelled");
 
         // ---- First-run keyless Kilo default correctness ----
         var defaults = OmnixSettings.CreateDefaults();

@@ -131,25 +131,32 @@ namespace OMNIX.Core.Logging
         /// never typed text, document content or keys.</summary>
         private static string _lastUiAction;
         private static long _lastUiTicks;
+        private static long _uiClickSeq;
         private static readonly object UiGate = new object();
 
         public static void Ui(string action, string detail = null)
         {
-            // Dedupe programmatic repeats (e.g. TabChat Checked firing
-            // on every failed pane-creation attempt flooded the bug
-            // file with show_chat noise): same action+detail within
-            // one second is one event, not dozens.
+            // Every real click is recorded particle-by-particle (Ali:
+            // monitor must capture each click). Only programmatic
+            // show_* repeats dedupe within one second (TabChat Checked
+            // firing on failed pane creation flooded show_chat).
+            string a = action ?? "";
             lock (UiGate)
             {
                 long now = Stopwatch.GetTimestamp();
-                string key = (action ?? "") + "|" + (detail ?? "");
-                if (key == _lastUiAction &&
+                string key = a + "|" + (detail ?? "");
+                bool programmatic = a.StartsWith("show_",
+                    StringComparison.Ordinal);
+                if (programmatic && key == _lastUiAction &&
                     now - _lastUiTicks < Stopwatch.Frequency)
                     return;
                 _lastUiAction = key;
                 _lastUiTicks = now;
             }
-            Event("ui_click", null, action, null, null, detail);
+            long click = Interlocked.Increment(ref _uiClickSeq);
+            string particle = "click=" + click +
+                (string.IsNullOrEmpty(detail) ? "" : ";" + detail);
+            Event("ui_click", null, action, null, null, particle);
         }
 
         /// <summary>Record one settings/provider/model action with its

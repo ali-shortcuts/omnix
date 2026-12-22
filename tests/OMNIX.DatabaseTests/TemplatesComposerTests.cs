@@ -210,8 +210,8 @@ internal static class TemplatesComposerTests
         check(excelPane.Contains("Add(hostControl, PaneCaption(), window)") &&
               wordPane.Contains("Add(hostControl, PaneCaption(), window)") &&
               pptPane.Contains("Add(hostControl, PaneCaption(), window)") &&
-              excelPane.Contains("\"S.Tab.Chat\""),
-            "header: Office pane caption localized Chat, never blank/OMNIX");
+              excelPane.Contains("\\u00B7") && wordPane.Contains("\\u00B7") && pptPane.Contains("\\u00B7"),
+            "header: Office pane caption minimal mark, never blank/OMNIX/Chat");
 
         int enKeys = en.Split(new[] { "x:Key=" }, StringSplitOptions.None).Length;
         int faKeys = fa.Split(new[] { "x:Key=" }, StringSplitOptions.None).Length;

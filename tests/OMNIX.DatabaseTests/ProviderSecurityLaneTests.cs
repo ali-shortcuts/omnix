@@ -180,7 +180,7 @@ public static class ProviderSecurityLaneTests
                   "{\"error\":{\"retry-after\":9}}") == 9,
             "lane11: retryAfter / retry-after body keys read");
 
-        // ---- 402/429 + failover never silent ----
+        // ---- 402/429 cooldowns; selected provider never switched ----
         check(ProviderProtocol.ImmediateCooldownSeconds(
                   "Provider=X; HTTP=402; category=payment_required") == 300 &&
               ProviderProtocol.ImmediateCooldownSeconds(
@@ -190,16 +190,6 @@ public static class ProviderSecurityLaneTests
               ProviderProtocol.RateLimitRetryDelayMs(
                   "Provider=X; HTTP=429; category=rate_limit_or_quota; retry_after_seconds=5") == 5000,
             "lane11: 402/long-429 cooldown, only short Retry-After retried");
-        check(FailoverPolicy.Decide("groq", "kilo", false, false) ==
-                  FailoverOffer.SwitchAndRetry &&
-              FailoverPolicy.Decide("groq", "kilo", true, false) ==
-                  FailoverOffer.SwitchOnly &&
-              FailoverPolicy.Decide("groq", "groq", false, false) ==
-                  FailoverOffer.None &&
-              FailoverPolicy.Decide("groq", "kilo", false, true) ==
-                  FailoverOffer.None,
-            "lane11: failover is an explicit offer, retry only pre-write");
-
         // ---- Custom dialects: endpoints per mode ----
         check(ProviderProtocol.ChatEndpoint(CustomApiMode.OpenAi,
                   "https://api.example.com/v1", "m", true) ==

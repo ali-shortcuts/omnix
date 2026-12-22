@@ -36,9 +36,9 @@ $acceptancePath = 'tools/request-budget-acceptance.ps1'
 $workflowPath = '.github/workflows/request-budget.yml'
 
 # Preserve the existing hard provider-boundary limits.
-Require $modelPath 'HardMaxHistoryTurns = 80' 'conversation continuity must not expand the hard turn cap.'
-Require $modelPath 'HardMaxHistoryChars = 48 * 1024' 'conversation continuity must not expand the hard text cap.'
-Require $modelPath 'MaxSingleHistoryTurnChars = 12 * 1024' 'one historical turn must remain bounded.'
+Require $modelPath 'HardMaxHistoryTurns = 40' 'conversation continuity must not expand the hard turn cap.'
+Require $modelPath 'HardMaxHistoryChars = 16 * 1024' 'conversation continuity must not expand the hard text cap.'
+Require $modelPath 'MaxSingleHistoryTurnChars = 6 * 1024' 'one historical turn must remain bounded.'
 Require $modelPath 'Images = null' 'historical image bytes must remain excluded from replay.'
 Require $modelPath 'HistoricalImageMarker' 'omitted historical images must remain explicit to the model.'
 

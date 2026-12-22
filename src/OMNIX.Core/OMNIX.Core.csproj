@@ -175,7 +175,6 @@
     <Compile Include="AiGateway\ProviderDiagnostics.cs" />
     <Compile Include="AiGateway\ModelCapabilityEvidence.cs" />
     <Compile Include="AiGateway\ProviderHealth.cs" />
-    <Compile Include="AiGateway\FailoverPolicy.cs" />
     <Compile Include="AiGateway\ProviderPresets.cs" />
     <Compile Include="AiGateway\ProviderRegistry.cs" />
     <Compile Include="AiGateway\Resilience.cs" />
@@ -196,6 +195,7 @@
     <Compile Include="Context\WordHostAdapter.cs" />
     <Compile Include="ContextLimiter\ContextLimiter.cs" />
     <Compile Include="Errors\OmnixErrors.cs" />
+    <Compile Include="Localization\ActivityLabels.cs" />
     <Compile Include="Localization\Strings.cs" />
     <Compile Include="Localization\BidiText.cs" />
     <Compile Include="Localization\TextDirection.cs" />

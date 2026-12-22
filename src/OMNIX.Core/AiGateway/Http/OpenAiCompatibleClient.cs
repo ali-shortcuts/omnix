@@ -276,11 +276,27 @@ namespace OMNIX.Core.AiGateway.Http
 
         private string _configuredModel;
 
+        // NVIDIA hosted endpoints prefill slowly with OMNIX's full
+        // prompt/history and some models generate unboundedly without
+        // an output cap (Ali: every NVIDIA model timed out). Compact
+        // payload + explicit max_tokens; model selection unchanged.
+        internal bool IsNvidia
+        {
+            get
+            {
+                return string.Equals(_providerDisplayName, "NVIDIA",
+                        StringComparison.OrdinalIgnoreCase) ||
+                    (_baseUrl ?? "").IndexOf("integrate.api.nvidia.com",
+                        StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+        }
+        internal const int NvidiaMaxTokens = 2048;
+
         public void SetModel(string model) { _configuredModel = model; }
 
         public string BuildPayload(ChatRequest request, bool stream)
         {
-            request = ChatRequestBudgeter.Apply(request);
+            request = ChatRequestBudgeter.Apply(request, IsNvidia);
             if (_mode == CustomApiMode.Gemini) return BuildGeminiPayload(request);
 
             var messages = new JArray();
@@ -300,6 +316,9 @@ namespace OMNIX.Core.AiGateway.Http
                 { "messages", messages },
                 { "stream", stream }
             };
+
+            if (IsNvidia && !_anthropic)
+                payload["max_tokens"] = NvidiaMaxTokens;
 
             if (request.UseNativeTools)
             {

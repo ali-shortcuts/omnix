@@ -24,6 +24,7 @@
     <!-- === Chat === -->
     <sys:String x:Key="S.Chat.Send">Send</sys:String>
     <sys:String x:Key="S.Chat.Stop">Stop</sys:String>
+    <sys:String x:Key="S.Chat.Stopping">Stopping…</sys:String>
     <sys:String x:Key="S.Chat.SendHint">Enter to send, Shift+Enter for a new line</sys:String>
     <sys:String x:Key="S.Chat.NewChat">New Chat</sys:String>
     <sys:String x:Key="S.Chat.AllChats">All chats</sys:String>
@@ -57,7 +58,6 @@
     <sys:String x:Key="S.Review.Busy">Wait for the current AI request to finish, then decide.</sys:String>
     <sys:String x:Key="S.Review.Unavailable">Tracked changes could not be read from Word.</sys:String>
     <sys:String x:Key="S.Settings.Standing">Standing instructions per app</sys:String>
-    <sys:String x:Key="S.Settings.StandingHint">Applied to every request in that app only (max 2000 characters each). Example: always use AFN and Jalali dates. You can also type @skill-id in the chat to pin a skill for one message.</sys:String>
     <sys:String x:Key="S.Settings.StandingExcel">Excel instructions</sys:String>
     <sys:String x:Key="S.Settings.StandingWord">Word instructions</sys:String>
     <sys:String x:Key="S.Settings.StandingPowerPoint">PowerPoint instructions</sys:String>
@@ -96,28 +96,17 @@
     <sys:String x:Key="S.Privacy.SessionRemember">Don't ask again for this session</sys:String>
     <sys:String x:Key="S.Privacy.LocalOnlyBlocked">Privacy Mode is "Local Only" — this request was blocked because the selected provider "{0}" is a cloud provider. Switch to a local AI provider (Ollama / LM Studio) or change Privacy Mode in Settings.</sys:String>
 
-    <!-- === Provider failover suggestion === -->
-    <sys:String x:Key="S.Failover.Title">Switch provider?</sys:String>
-    <sys:String x:Key="S.Failover.TextRetry">The selected provider failed. OMNIX found a usable alternative: "{0}". Switch to it and send this request again? Nothing was written to the document yet.</sys:String>
-    <sys:String x:Key="S.Failover.TextSwitchOnly">The selected provider failed after some changes were already applied. OMNIX found a usable alternative: "{0}". Switch to it for your next message? OMNIX will not re-send this request automatically, so applied changes are not duplicated.</sys:String>
-    <sys:String x:Key="S.Failover.SwitchRetry">Switch and retry</sys:String>
-    <sys:String x:Key="S.Failover.SwitchOnly">Switch provider</sys:String>
-    <sys:String x:Key="S.Failover.KeepCurrent">Keep current</sys:String>
-    <sys:String x:Key="S.Failover.Switched">Provider switched to {0}</sys:String>
-
     <!-- === Settings === -->
     <sys:String x:Key="S.Settings.Provider">AI Provider</sys:String>
     <sys:String x:Key="S.Settings.Models">Models</sys:String>
     <sys:String x:Key="S.Settings.ApiKey">API Key</sys:String>
-    <sys:String x:Key="S.Settings.ApiKeyStored">Stored encrypted (DPAPI)</sys:String>
+    <sys:String x:Key="S.Settings.ShowApiKey">Show API key</sys:String>
+    <sys:String x:Key="S.Settings.HideApiKey">Hide API key</sys:String>
     <sys:String x:Key="S.Settings.GetApiKey">Get API Key</sys:String>
-    <sys:String x:Key="S.Settings.OfficialLinkOnly">Opens the provider's verified official website.</sys:String>
-    <sys:String x:Key="S.Settings.NoApiKeyRequired">No API key required for this provider.</sys:String>
     <sys:String x:Key="S.Settings.LocalStatus">Local AI status</sys:String>
     <sys:String x:Key="S.Settings.ProbeNow">Probe now</sys:String>
     <sys:String x:Key="S.Settings.Available">Available</sys:String>
     <sys:String x:Key="S.Settings.NotAvailable">Not available</sys:String>
-    <sys:String x:Key="S.Settings.PrivacyMode">Privacy Mode (applied in the AI Gateway before any cloud call)</sys:String>
     <sys:String x:Key="S.Settings.Privacy.CloudAllowed">Cloud Allowed</sys:String>
     <sys:String x:Key="S.Settings.Appearance">Appearance</sys:String>
     <sys:String x:Key="S.Settings.Theme.System">System</sys:String>
@@ -218,17 +207,12 @@
     <sys:String x:Key="S.Settings.DetectModels">Detect models</sys:String>
     <sys:String x:Key="S.Settings.ExactModelId">Exact model ID</sys:String>
     <sys:String x:Key="S.Settings.TestModels">Test model(s)</sys:String>
-    <sys:String x:Key="S.Settings.TestModelsDisclosure">Testing sends one small request to each model. Provider limits/charges may apply.</sys:String>
     <sys:String x:Key="S.Stop">Stop</sys:String>
-    <sys:String x:Key="S.Settings.CompatibleOnly">Show OMNIX tool-compatible models only</sys:String>
-    <sys:String x:Key="S.Settings.SearchModels">Search models</sys:String>
     <sys:String x:Key="S.Settings.General">General settings</sys:String>
     <sys:String x:Key="S.Settings.Execution">Execution</sys:String>
     <sys:String x:Key="S.Settings.VisibleSteps">Visible steps</sys:String>
     <sys:String x:Key="S.Settings.TeachingMode">Teaching mode</sys:String>
-    <sys:String x:Key="S.Settings.TeachingHint">Show a short explanation of actual execution stages; each step stays at least 700 ms</sys:String>
     <sys:String x:Key="S.Settings.StagePause">Stage pause (ms)</sys:String>
-    <sys:String x:Key="S.Settings.StagePauseHint">Delay between visible Office operations</sys:String>
     <sys:String x:Key="S.Settings.BusinessDefaults">Business defaults</sys:String>
     <sys:String x:Key="S.Settings.Privacy">Privacy</sys:String>
     <sys:String x:Key="S.Settings.LocalOnly">Local only</sys:String>
@@ -237,7 +221,6 @@
     <sys:String x:Key="S.Reference.SearchFunction">Search function name</sys:String>
     <sys:String x:Key="S.Previous">Previous</sys:String>
     <sys:String x:Key="S.Next">Next</sys:String>
-    <sys:String x:Key="S.Settings.TestModelsHint">Tests the connection, then sends one small document-free request to each detected/selected model and marks every model working or not working. Stop at any time. Provider limits/charges may apply.</sys:String>
     <sys:String x:Key="S.Speed.Slow">Slow</sys:String>
     <sys:String x:Key="S.Speed.Normal">Normal</sys:String>
     <sys:String x:Key="S.Speed.Fast">Fast</sys:String>
@@ -248,30 +231,17 @@
     <sys:String x:Key="S.Settings.Vision.Auto">Auto (known models)</sys:String>
     <sys:String x:Key="S.Settings.Vision.Yes">Vision: yes</sys:String>
     <sys:String x:Key="S.Settings.Vision.No">Vision: no</sys:String>
-    <sys:String x:Key="S.Settings.VisionHint">Auto uses the known-model list. Choose No if your model cannot see images; OMNIX then checks layout structurally.</sys:String>
 
     <!-- === Status / dialog text (selected language only) === -->
     <sys:String x:Key="S.Settings.ApiKeyOptional">API key (optional)</sys:String>
     <sys:String x:Key="S.Settings.BlockedLink">Blocked an unverified provider link. No page was opened.</sys:String>
     <sys:String x:Key="S.Settings.OpenPageFailed">Could not open the provider's official page: {0}</sys:String>
-    <sys:String x:Key="S.Settings.LoadingModels">Loading models…</sys:String>
-    <sys:String x:Key="S.Settings.NoCatalog">This endpoint does not list models. Type an exact model ID above — it can still be tested and selected.</sys:String>
-    <sys:String x:Key="S.Settings.ModelsFound">{0} models found. Status is unknown until you test them.</sys:String>
-    <sys:String x:Key="S.Settings.EnterModelManually">Enter a model ID manually.</sys:String>
+    <sys:String x:Key="S.Settings.ModelsFound">{0} models</sys:String>
     <sys:String x:Key="S.Settings.DiscoveryTimeout">Model discovery timed out. Your model ID was kept.</sys:String>
     <sys:String x:Key="S.Settings.LoadingModelsFailed">Loading models failed: {0}</sys:String>
     <sys:String x:Key="S.Settings.SelectModelFirst">Detect models first, or select/type a model ID.</sys:String>
-    <sys:String x:Key="S.Settings.TestingModels">Testing models…</sys:String>
-    <sys:String x:Key="S.Settings.TestModelsComplete">Done: {0} working, {1} text-only, {2} tested. Select a working model.</sys:String>
-    <sys:String x:Key="S.Settings.StoppedKept">Stopped. Results kept.</sys:String>
-    <sys:String x:Key="S.Settings.TestModelsSummary">{0}/{1} · working {2} · text-only {3}</sys:String>
-    <sys:String x:Key="S.Settings.KeepModel">Keep this model</sys:String>
-    <sys:String x:Key="S.Settings.NoVerifiedTools">no verified tools</sys:String>
-    <sys:String x:Key="S.Settings.SelectedModel">Selected: {0}</sys:String>
-    <sys:String x:Key="S.Settings.OfficeTools">Office tools</sys:String>
-    <sys:String x:Key="S.Settings.TextChatOnly">text chat only</sys:String>
+    <sys:String x:Key="S.Settings.KeepModel">Keep in Models</sys:String>
     <sys:String x:Key="S.Settings.ProbingLocal">Probing local AI…</sys:String>
-    <sys:String x:Key="S.Settings.Cancelled">Cancelled.</sys:String>
     <sys:String x:Key="S.Settings.SaveFailed">Could not save settings. Please try again.</sys:String>
     <sys:String x:Key="S.Settings.ChangedElsewhere">Settings were changed in another Office window. The page was refreshed — please review and save again.</sys:String>
     <sys:String x:Key="S.Chat.ImportTooLarge">Text file is too large. Split it into smaller files.</sys:String>
@@ -318,21 +288,22 @@
     <sys:String x:Key="S.About.RecentErrors">Recent errors: {0}</sys:String>
     <sys:String x:Key="S.About.PreparingReport">Preparing report…</sys:String>
     <sys:String x:Key="S.About.ReportSaved">Report saved: {0} traces.</sys:String>
-    <sys:String x:Key="S.Execution.Phase.Preparing">Preparing</sys:String>
     <sys:String x:Key="S.Execution.Phase.Waiting">Waiting for model</sys:String>
-    <sys:String x:Key="S.Execution.Phase.Thinking">Model thinking</sys:String>
-    <sys:String x:Key="S.Execution.Phase.Rescue">Building directly</sys:String>
-    <sys:String x:Key="S.Execution.Phase.Processing">Processing</sys:String>
-    <sys:String x:Key="S.Execution.Phase.Inspecting">Inspecting</sys:String>
-    <sys:String x:Key="S.Execution.Phase.Preview">Preview</sys:String>
-    <sys:String x:Key="S.Execution.Phase.Applying">Applying</sys:String>
-    <sys:String x:Key="S.Execution.Phase.Verifying">Verifying</sys:String>
-    <sys:String x:Key="S.Execution.Phase.Verified">Plan verified</sys:String>
-    <sys:String x:Key="S.Execution.Phase.Incomplete">Plan incomplete</sys:String>
-    <sys:String x:Key="S.Execution.Phase.Complete">Tool completed</sys:String>
-    <sys:String x:Key="S.Execution.Phase.Cancelled">Stopped</sys:String>
-    <sys:String x:Key="S.Execution.Phase.Failed">Tool failed</sys:String>
-    <sys:String x:Key="S.Execution.StillWaiting">Still waiting for the provider — Stop is available; if it times out, test or switch the model in Settings.</sys:String>
+    <sys:String x:Key="S.Activity.Context">Context</sys:String>
+    <sys:String x:Key="S.Activity.Skill">Skill</sys:String>
+    <sys:String x:Key="S.Activity.Provider">Provider</sys:String>
+    <sys:String x:Key="S.Activity.Round">Round</sys:String>
+    <sys:String x:Key="S.Activity.Thinking">Thinking</sys:String>
+    <sys:String x:Key="S.Activity.Tool">Tool</sys:String>
+    <sys:String x:Key="S.Activity.Plan">Plan</sys:String>
+    <sys:String x:Key="S.Activity.Stages">stages</sys:String>
+    <sys:String x:Key="S.Activity.Ribbon">ribbon</sys:String>
+    <sys:String x:Key="S.Activity.Action">action</sys:String>
+    <sys:String x:Key="S.Activity.Apply">apply</sys:String>
+    <sys:String x:Key="S.Activity.Verify">verify</sys:String>
+    <sys:String x:Key="S.Activity.Repair">repair</sys:String>
+    <sys:String x:Key="S.Activity.BuildingDatabase">building database</sys:String>
+    <sys:String x:Key="S.Activity.Next">next</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Inspect">Inspect the actual target before changing it.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Preview">Prepare the target range and proposed change.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Apply">The actual Office tool applies the change.</sys:String>
@@ -383,11 +354,7 @@
     <sys:String x:Key="S.Settings.ModelState.Incompatible">Incompatible</sys:String>
     <sys:String x:Key="S.Settings.ModelState.PrivacyBlocked">Privacy blocked</sys:String>
     <sys:String x:Key="S.Settings.ModelState.Failed">Failed</sys:String>
-    <sys:String x:Key="S.Settings.ModelState.Unknown">Unknown — not tested yet</sys:String>
     <sys:String x:Key="S.Settings.ModelState.Testing">Testing…</sys:String>
     <sys:String x:Key="S.Settings.ModelState.PaymentRequired">Payment/credit required</sys:String>
     <sys:String x:Key="S.Settings.ModelState.Cancelled">Stopped</sys:String>
-    <sys:String x:Key="S.Settings.ModelState.NotWorking">Not working</sys:String>
-    <sys:String x:Key="S.Settings.ConnectionLabel">Connection</sys:String>
-    <sys:String x:Key="S.Settings.ConnectionCatalogUnavailable">endpoint lists no models; manual model entry still works</sys:String>
 </ResourceDictionary>

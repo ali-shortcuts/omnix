@@ -1225,6 +1225,18 @@ namespace OMNIX.Core.Settings
                 changed = true;
             }
 
+            if (settings.SchemaVersion < 5)
+            {
+                // Old default was System (light on light Windows);
+                // new default is Dark/black. Explicit Light is a
+                // user choice and is preserved; choices saved at
+                // schema 5 are never overridden again.
+                if (settings.Theme == ThemeMode.System)
+                    settings.Theme = ThemeMode.Dark;
+                settings.SchemaVersion = 5;
+                changed = true;
+            }
+
             if (OmnixSettings.ConsumeLegacyConfirmEveryWrite(settings))
                 changed = true;
 

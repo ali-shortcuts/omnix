@@ -14,7 +14,7 @@ namespace OMNIX.Core.Logging
     // Export only known structural metadata. Never copy raw logs or arbitrary detail strings.
     public static class DiagnosticReport
     {
-        private static readonly HashSet<string> Events = new HashSet<string>(new[] { "access_claim_repair","agent_mode","change_journal","execution_plan_reject","executor_dispatch","executor_reject","executor_result","host_context","mutation_repair","office_reveal","postcondition_error","postcondition_failed","preflight_complete","preflight_error","preflight_start","privacy_check","provider_call_end","provider_call_start","provider_guard","provider_response","provider_round","provider_selected","request_abort","request_complete","request_start","runtime_failure","skill_gate","skill_load","task_resume","task_segment","tool_execute_end","tool_execute_start","tool_parsed","tool_protocol_reject","ui_dispatcher_gap","verification_repair","visual_capture","visual_structural","write_apply_end","write_apply_start","write_confirmation","write_policy","write_preview_end","write_preview_start","write_verification","duplicate_breaker","provider_failover","provider_finish" }, StringComparer.Ordinal);
+        private static readonly HashSet<string> Events = new HashSet<string>(new[] { "access_claim_repair","agent_mode","change_journal","execution_plan_reject","executor_dispatch","executor_reject","executor_result","host_context","mutation_repair","office_reveal","postcondition_error","postcondition_failed","preflight_complete","preflight_error","preflight_start","privacy_check","provider_call_end","provider_call_start","provider_guard","provider_response","provider_round","provider_selected","request_abort","request_complete","request_start","runtime_failure","skill_gate","skill_load","task_resume","task_segment","tool_execute_end","tool_execute_start","tool_parsed","tool_protocol_reject","ui_dispatcher_gap","verification_repair","visual_capture","visual_structural","write_apply_end","write_apply_start","write_confirmation","write_policy","write_preview_end","write_preview_start","write_verification","duplicate_breaker","provider_finish" }, StringComparer.Ordinal);
         private static readonly HashSet<string> Statuses = new HashSet<string>(new[] {
             "plan_required","plan_mismatch","start","end","success","error","exception","omnix_error","failed","cancelled","selected",
             "verified","incomplete","blocked","allowed","shown","accepted","declined","write","read",
@@ -69,7 +69,7 @@ namespace OMNIX.Core.Logging
                 request["findings"]=findings; request["timeline"]=timeline; requests.Add(request);
             }
             var report=new JObject(); report["schema"]=1; report["generatedUtc"]=DateTime.UtcNow.ToString("o");
-            report["coreVersion"]=typeof(DiagnosticReport).Assembly.GetName().Version.ToString();
+            report["coreVersion"]=typeof(DiagnosticReport).Assembly.GetName().Version.ToString(2);
             report["retainedEvents"]=retained.Count; report["ignoredEvents"]=ignored; report["evictedEvents"]=evicted; report["omittedTraces"]=omitted;
             report["limitations"]="A missing end event may mean an active request, log rotation, interruption or crash; it does not prove a root cause. Timing thresholds are diagnostic heuristics. No document, prompt, endpoint, model ID, raw exception or credential content is exported.";
             var allFindings=requests.OfType<JObject>().SelectMany(r=>((JArray)r["findings"]).OfType<JObject>()).ToList();

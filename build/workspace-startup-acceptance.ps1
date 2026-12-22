@@ -213,18 +213,25 @@ class WorkspaceStartupRegression {
             verified["working-model"]=new ModelVerificationResult {ModelId="working-model",State=ModelVerificationState.Working,ToolCallingVerified=true};
             verified["text-model"]=new ModelVerificationResult {ModelId="text-model",State=ModelVerificationState.TextOnly};
             verified["denied-model"]=new ModelVerificationResult {ModelId="denied-model",State=ModelVerificationState.AccessDenied};
-            settings.GetType().GetMethod("RenderVerificationSummary",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(settings,new object[]{3,3});
+            settings.GetType().GetMethod("RenderModelList",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(settings,null);
             var choices=(StackPanel)settings.FindName("VerifiedModelsPanel");
             Check(choices.Children.Count==3,"Verified model choices missing");
             foreach(StackPanel row in choices.Children) {
-                var button=(Button)row.Children[1];
+                Check(row.Children[0] is CheckBox,"Model row keep checkbox missing");
+                var button=(Button)((StackPanel)row.Children[1]).Children[0];
                 if((string)button.Content=="working-model") {
                     button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     Check(model.Text=="working-model","Verified model click did not select model");
                     Check(SettingsManager.Instance.Settings.SavedModels["custom"].Contains("working-model"),"Verified choice not retained");
+                    // Click persists WITHOUT Save (regression: combo was
+                    // assigned after QueueSave snapshot of the old model).
+                    Check(SettingsManager.Instance.Settings.Models["custom"]=="working-model","Model click did not persist selection");
+                    Check(SettingsManager.Instance.Settings.EndpointConfig("custom").Model=="working-model","Model click did not persist custom endpoint model");
+                    Check(SettingsManager.Instance.Settings.SelectedProviderId=="custom","Model click did not persist provider");
                 }
                 if((string)button.Content=="denied-model") Check(!button.IsEnabled,"Denied model is selectable");
             }
+            Check(settings.FindName("VerifiedModelSearch")==null,"Settings search box must not exist");
 
             foreach(string changedField in new[]{"CustomBaseUrlBox","ApiKeyBox","CloudflareAccountBox","CustomApiTypeCombo"}) {
                 discovered.Add("old-endpoint-model");
@@ -250,6 +257,14 @@ class WorkspaceStartupRegression {
             Check(settings.FindName("TestButton")==null && settings.FindName("TestModelButton")==null &&
                   settings.FindName("VerifyModelsButton")==null && settings.FindName("ProviderDocsButton")==null,
                   "Removed Settings buttons must not exist");
+            Check(settings.FindName("WorkingModelsOnlyCheck")==null && settings.FindName("ModelVerificationText")==null &&
+                  settings.FindName("KeyStateText")==null && settings.FindName("ProviderLinkNote")==null,
+                  "Removed Settings prose must not exist");
+            var apiPlain=(TextBox)settings.FindName("ApiKeyPlainBox");
+            var apiMasked=(PasswordBox)settings.FindName("ApiKeyBox");
+            var apiEye=(Button)settings.FindName("ApiKeyEyeButton");
+            Check(apiPlain!=null && apiMasked!=null && apiEye!=null,"API key masked/eye controls missing");
+            Check(apiPlain.Visibility==Visibility.Collapsed && apiMasked.PasswordChar=='*',"API key must start masked with stars");
             Check(settings.FindName("LoadModelsButton")!=null && settings.FindName("GetApiKeyButton")!=null,
                   "Detect models / Get API Key controls missing");
             // Live activity (Ali): sections/tools/instructions/database
@@ -257,6 +272,8 @@ class WorkspaceStartupRegression {
             // happen, open by default while busy.
             view.ShowChatTab();
             var liveChat=view.Chat;
+            string liveLanguage=SettingsManager.Instance.Settings.UiLanguage;
+            SettingsManager.Instance.Settings.UiLanguage="en";
             liveChat.SetBusy(true);
             liveChat.ShowOperation("load_skill · excel-database","skill_load");
             liveChat.ShowOperation("3/12 · Headers · Sales!A1:F1 · tool=create_data_table · ribbon=Home · action=apply","stage_execution");
@@ -268,8 +285,11 @@ class WorkspaceStartupRegression {
             var liveText=(TextBlock)liveChat.FindName("ExecutionText");
             Check(liveText.Text.Contains("3/12"),"Live activity lost database stage label: "+liveText.Text);
             var liveHistory=(TextBox)liveChat.FindName("ExecutionHistory");
-            Check(liveHistory.Text.Contains("load_skill") && liveHistory.Text.Contains("3/12"),"Live activity history missing skill/stage lines: "+liveHistory.Text);
+            Check(liveHistory.Text.Contains("Skill · excel-database") && liveHistory.Text.Contains("3/12") && liveHistory.Text.Contains("Tool=create_data_table") && !liveHistory.Text.Contains("load_skill"),"Live activity history missing localized skill/stage lines: "+liveHistory.Text);
+            Check(liveText.FontFamily.Source.Contains("Arial") && liveHistory.FontFamily.Source.Contains("Arial"),"Activity font is not Arial");
+            Check(((FrameworkElement)liveChat.FindName("ComposerFrame")).MaxHeight>=210,"Busy composer cap too small");
             liveChat.SetBusy(false);
+            SettingsManager.Instance.Settings.UiLanguage=liveLanguage;
             Check(((FrameworkElement)liveChat.FindName("ComposerStatusRow")).Visibility==Visibility.Collapsed,"Live activity row survived request end");
             // All chats item lives in the resource ContextMenu: it must
             // resolve by name (no generated code-behind field exists).
@@ -675,7 +695,7 @@ class WorkspaceStartupRegression {
             preferences.ExecutionTeachingMode=true;
             foreach(string phase in new[]{"inspect","preview","confirmation_wait","apply","stage_execution","repair","verify","stage_verify","visual","incomplete","verified","complete","waiting","provider_request_sent","first_token","streaming","retry","failover","preparing","processing","context_read","skill_load","provider_resolved","tool_call_received","plan_compile","skill_loaded_waiting_build","deterministic_rescue","timeout","failed","cancelled"}) {
                 teachingView.ShowOperation("write_to_cell",phase);
-                Check(lesson.Visibility==Visibility.Visible && lesson.Text.Length>0,"Teaching explanation absent for real stage "+phase);
+                Check(lesson.Visibility==Visibility.Collapsed && lesson.Text.Length==0,"Activity other text must be removed for stage "+phase);
             }
             teachingView.SetBusy(false);Check(lesson.Visibility==Visibility.Collapsed,"Stale teaching stage remained after completion");
             var roundtrip=Newtonsoft.Json.JsonConvert.DeserializeObject<OMNIX.Core.Settings.OmnixSettings>(Newtonsoft.Json.JsonConvert.SerializeObject(preferences));
@@ -1013,11 +1033,11 @@ class WorkspaceStartupRegression {
         string language=SettingsManager.Instance.Settings.UiLanguage;
         SettingsManager.Instance.Settings.UiLanguage="en";
         var view=new OMNIX.Core.Ui.ChatView(); view.SetBusy(true);
-        for(int i=0;i<500;i++) view.ShowOperation("read_selection","inspect");
+        for(int i=0;i<500;i++) view.ShowOperation("read_selection_"+i,"inspect");
         var history=(System.Windows.Controls.TextBox)view.FindName("ExecutionHistory");
         Check(history.Text.Split(new[]{Environment.NewLine},StringSplitOptions.None).Length==400,"Operation history must be bounded at 400");
         view.ShowOperation("read_selection","failed");
-        Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Contains("failed"),"Failed tool state not visible");
+        Check(history.Text.Contains("read_selection") && ((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Length==0,"Failed activity line / terminal label wrong");
         view.SetBusy(false); string ended=history.Text; view.ShowOperation("late","apply");
         Check(history.Text==ended,"Late progress changed finished request");
         view.SetBusy(true); Check(history.Text.Length==0,"New request retained old operation history");
@@ -1035,7 +1055,7 @@ class WorkspaceStartupRegression {
             // model" in the real pane).
             var waitingText=(System.Windows.Controls.TextBlock)view.FindName("ExecutionText");
             Check(waitingText.Text.Contains("Waiting") && !waitingText.Text.Contains("Kilo Gateway"),"Compact waiting row must show phase only: "+terminal+" text="+waitingText.Text);
-            Check(waitingText.ToolTip!=null && waitingText.ToolTip.ToString().Contains("Kilo Gateway"),"Provider label missing from waiting tooltip: "+terminal);
+            Check(waitingText.ToolTip==null,"Waiting label must have no provider/other text: "+terminal);
             view.ShowOperation("request",terminal);
             Check(!((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Contains("Waiting"),"Terminal phase still displayed waiting: "+terminal);
             var terminalText=(System.Windows.Controls.TextBlock)view.FindName("ExecutionText");
@@ -1044,7 +1064,7 @@ class WorkspaceStartupRegression {
             view.SetBusy(false);
             Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionText")).Text.Length==0,"Request end kept status text: "+terminal);
             Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionElapsed")).Text.Length==0,"Request end kept elapsed text: "+terminal);
-            Check(((System.Windows.Controls.TextBlock)view.FindName("ExecutionStillWaiting")).Text.Length==0,"Request end kept still-waiting: "+terminal);
+            Check(view.FindName("ExecutionStillWaiting")==null,"Still-waiting element must not exist: "+terminal);
             Check(((System.Windows.Controls.Grid)view.FindName("ComposerStatusRow")).Visibility==Visibility.Collapsed,"Request end kept status row visible: "+terminal);
             view.ShowOperation("request","waiting");
             view.SetExecutionProvider("Kilo Gateway","model-x");
@@ -1440,6 +1460,13 @@ class WorkspaceStartupRegression {
             string enReference = OMNIX.Core.Reference.OfficeReference.Search("Excel", "SUM", 0, "en");
             Check(!string.IsNullOrWhiteSpace(faReference) && faReference != enReference && faReference.Contains("Excel") && faReference.Contains("Microsoft"), "Persian reference mode missing");
             Check(OmnixSettings.CreateDefaults().Privacy==PrivacyMode.CloudAllowed,"Fresh install cloud default incorrect");
+            Check(OmnixSettings.CreateDefaults().Theme==ThemeMode.Dark,"Fresh install theme is not black/Dark");
+            Check(OmnixSettings.CreateDefaults().SchemaVersion==5,"Fresh install schema is not 5");
+            Check(typeof(OMNIX.Core.Ui.Dialogs.OmnixDialogs).GetMethod("ConfirmFailover")==null,"Switch-provider dialog returned");
+            Check(typeof(AiGateway).GetEvent("SuggestFailover")==null,"Switch-provider event returned");
+            Check(typeof(AiGateway).Assembly.GetType("OMNIX.Core.AiGateway.FailoverPolicy")==null,"FailoverPolicy returned");
+            Check(DeterministicFallback.ShouldBuildFirst("سلام میشه برم یک بار یک دیتابیس دوکان بسازی",null),"Deterministic shop build not eligible");
+            Check(!DeterministicFallback.ShouldBuildFirst("برای دکانم دیتابیس بساز با ستون‌های خاص و فیلدهای من",null),"Custom request must go to the model");
             var titled=ExcelTableBuilder.ValidatePlan("{\"sheet\":\"Gold\",\"title\":\"Shop\",\"headers\":[\"Weight\",\"Total\"],\"rows\":[[5,{\"formula\":\"=A5*2\"}]]}");
             Check(ExcelTableBuilder.HeaderRow(titled)==4,"Separate heading did not reserve rows above table");
             try { ExcelTableBuilder.ValidatePlan("{\"sheet\":\"Gold\",\"title\":\"Shop\",\"startRow\":1,\"headers\":[\"A\"],\"rows\":[]}"); throw new Exception("Overlapping heading accepted"); } catch(ArgumentException) {}

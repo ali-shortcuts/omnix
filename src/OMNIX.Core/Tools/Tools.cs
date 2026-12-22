@@ -428,7 +428,7 @@ namespace OMNIX.Core.Tools
     /// </summary>
     public static class SkillGate
     {
-        public const int MaxGateRejections = 2;
+        public const int MaxGateRejections = 0; // Ali bug file 2026-12-21: each rejection burned a ~40-55s slow-model round; auto-load immediately
         public const int LongRewriteChars = 400;
         /// <summary>Slice render cap (single source: SkillSelector).</summary>
         public const int MaxSliceChars = Agent.SkillSelector.DefaultMaxChars;
@@ -1355,6 +1355,96 @@ namespace OMNIX.Core.Tools
             return null;
         }
 
+        private static readonly string[] CustomDetailMarkers = {
+            "ستون", "فیلد", "عنوانش",
+            "تغییر بده", "اضافه کن به", "بدون نمونه", "نمونه نداشته",
+            "فقط", "نامش", "column", "field",
+            "custom", "modify", "change the" };
+
+        public static bool HasCustomDetail(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            string lower = text.Replace('ي', 'ی').Replace('ك', 'ک')
+                .ToLowerInvariant();
+            return CustomDetailMarkers.Any(c => lower.Contains(c));
+        }
+
+        /// <summary>Terminal deterministic outcome: success, explicit
+        /// user cancel, or a build that may have applied something.
+        /// A WriteNotStarted failure applied nothing, so the caller
+        /// must fall through (model attempt / original provider error)
+        /// instead of masking it with a terminal failure message.</summary>
+        public static bool IsTerminal(ToolResult result)
+        {
+            return result != null && (result.Success ||
+                result.WriteCancelledByUser || !result.WriteNotStarted);
+        }
+
+        /// <summary>Guarded template resolution shared by
+        /// deterministic-first AND every rescue path: history-sourced
+        /// templates need a continuation marker, and custom-detail /
+        /// over-long detail in the current turn or in the
+        /// detail-bearing history turns rejects the generic build
+        /// (the model must handle it; rescue must never silently
+        /// drop custom columns or hijack an unrelated request).</summary>
+        public static bool TryResolveGuarded(string currentText,
+            IEnumerable<string> recentUserTexts,
+            out string template, out string source, out string rejection)
+        {
+            template = null; source = "none"; rejection = "no_template";
+            var recent = recentUserTexts == null
+                ? new List<string>()
+                : recentUserTexts.Where(t => !string.IsNullOrWhiteSpace(t))
+                    .ToList();
+            var detected = Agent.Database.AfghanIntent.Detect(currentText);
+            template = detected.Template ?? detected.FallbackTemplate;
+            int historyIndex = -1;
+            if (!string.IsNullOrWhiteSpace(template))
+            {
+                source = "current";
+            }
+            else
+            {
+                template = null;
+                for (int i = recent.Count - 1, scanned = 0;
+                     i >= 0 && scanned < 6; i--, scanned++)
+                {
+                    detected = Agent.Database.AfghanIntent.Detect(recent[i]);
+                    string found = detected.Template ??
+                        detected.FallbackTemplate;
+                    if (!string.IsNullOrWhiteSpace(found))
+                    {
+                        template = found; source = "history";
+                        historyIndex = i;
+                        break;
+                    }
+                }
+                if (template == null) return false;
+                if (!IsContinuationBuild(currentText, recent))
+                {
+                    rejection = "history_not_continuation";
+                    return false;
+                }
+            }
+            var detailTexts = new List<string> { currentText ?? "" };
+            if (historyIndex >= 0)
+                for (int i = historyIndex; i < recent.Count; i++)
+                    detailTexts.Add(recent[i]);
+            foreach (string detail in detailTexts)
+            {
+                if (detail != null && detail.Length > 500)
+                {
+                    rejection = "too_long"; return false;
+                }
+                if (HasCustomDetail(detail))
+                {
+                    rejection = "custom_detail"; return false;
+                }
+            }
+            rejection = "none";
+            return true;
+        }
+
         /// <summary>Clear simple known-template request: build
         /// deterministically FIRST (inline confirmation), without
         /// waiting on a slow free model, load_skill loop or provider
@@ -1362,19 +1452,9 @@ namespace OMNIX.Core.Tools
         public static bool ShouldBuildFirst(string currentText,
             IEnumerable<string> recentUserTexts)
         {
-            string source;
-            if (ResolveTemplate(currentText, recentUserTexts, out source)
-                    == null)
-                return false;
-            string text = currentText ?? "";
-            if (text.Length > 220) return false;
-            string lower = text.Replace('ي', 'ی').Replace('ك', 'ک')
-                .ToLowerInvariant();
-            string[] custom = {
-                "ستون", "فیلد", "شامل", "به نام", "با نام", "عنوانش",
-                "تغییر بده", "اضافه کن به", "column", "field", "include",
-                "named", "custom", "modify", "change the" };
-            return !custom.Any(c => lower.Contains(c));
+            string template, source, rejection;
+            return TryResolveGuarded(currentText, recentUserTexts,
+                out template, out source, out rejection);
         }
 
         /// <summary>Continuation follow-ups («حالا بساز», «ادامه بده»,

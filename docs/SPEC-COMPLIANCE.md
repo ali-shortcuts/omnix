@@ -38,7 +38,7 @@ matrix that any future builder MUST keep up to date.
 | Phase | Item | Files |
 | --- | --- | --- |
 | 11.1–11.3 | About content (exact), official vector icons, README section | `Ui/Views/AboutView.xaml(.cs)`, `Ui/Resources/Icons.xaml` (Simple Icons CC0), `README.md` (About) |
-| 12.1–12.4 | Error enum per spec, layered try/catch, retry+backoff, failover | `Errors/OmnixErrors.cs`, `AiGateway/Resilience.cs` |
+| 12.1–12.4 | Error enum per spec, layered try/catch, retry+backoff, no provider failover/switch dialog (selected model stays) | `Errors/OmnixErrors.cs`, `AiGateway/Resilience.cs` |
 
 ## Section E — Advanced capabilities
 

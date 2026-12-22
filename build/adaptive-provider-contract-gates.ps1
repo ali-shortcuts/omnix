@@ -52,8 +52,7 @@ foreach ($needle in @(
     '_health.RecordFailure(provider.Info.Id, providerCredentials.Model, ex)',
     '_health.RecordSuccess(provider.Info.Id, providerCredentials.Model, sw.ElapsedMilliseconds)',
     '_health.IsCircuitOpen(provider.Info.Id, providerCredentials.Model)',
-    'SuggestAlternative(provider, req.HasImages',
-    'never silently moves Office data'
+    'No automatic routing/switching and no switch'
 )) { Require $gateway $needle 'Gateway must use the adaptive provider engine without silent cloud failover.' }
 
 $privacyIndex = (Read-Repo $gateway).IndexOf('await _privacy.EnsureAllowedAsync(provider)',[StringComparison]::Ordinal)
@@ -68,8 +67,10 @@ Require $resilience 'IsRetryable(OmnixException ex)' 'retry classification must 
 Require $resilience 'provider_response_body=REDACTED' 'unexpected transport diagnostics must remain redacted.'
 Require 'src/OMNIX.Core/OMNIX.Core.csproj' 'AiGateway\ProviderHealth.cs' 'adaptive provider source must compile into OMNIX.Core.'
 Require 'src/OMNIX.Core/OMNIX.Core.csproj' 'Tools\ToolSchemas.cs' 'per-tool provider schemas must compile into OMNIX.Core.'
-Require 'src/OMNIX.Core/Ui/WorkspaceController.cs' '_gateway.SuggestFailover += OnSuggestFailover' 'failover suggestion must reach the UI, never apply silently.'
-Require 'src/OMNIX.Core/Ui/WorkspaceController.cs' 'FailoverPolicy.Decide(' 'failover retry offer must stay policy-gated (no auto-retry after writes).'
+Forbid $gateway 'SuggestAlternative' 'Switch provider dialog is removed; selected model stays.'
+Forbid $gateway 'SuggestFailover' 'Switch provider dialog is removed; selected model stays.'
+Forbid 'src/OMNIX.Core/Ui/WorkspaceController.cs' 'QueueFailoverOffer' 'Switch provider dialog is removed; failures stay inline.'
+Forbid 'src/OMNIX.Core/Ui/Dialogs/OmnixDialogs.cs' 'ConfirmFailover' 'Switch provider dialog is removed.'
 
 foreach ($needle in @(
     'PROVIDER-ADAPTIVE-RESILIENCE-RUNTIME-001',
@@ -89,5 +90,5 @@ if ($failures.Count -gt 0) {
 }
 
 Write-Host 'OMNIX ADAPTIVE-PROVIDER-CONTRACT-001: PASS'
-Write-Host 'Per-provider health, latency, circuit-breaker, precise retry classification, privacy ordering and suggestion-only failover are structurally intact.'
+Write-Host 'Per-provider health, latency, circuit-breaker, precise retry classification, privacy ordering and no-switch-dialog behavior are structurally intact.'
 exit 0

@@ -1928,15 +1928,32 @@ namespace OMNIX.Core.Agent.Database
         private static bool Bool(JObject obj, string key, bool fallback, List<string> errors, string at)
         {
             var token = obj[key];
-            if (token == null) return fallback;
-            if (token.Type != JTokenType.Boolean) { errors.Add(at + " must be true or false."); return fallback; }
-            return (bool)token;
+            if (token == null || token.Type == JTokenType.Null) return fallback;
+            if (token.Type == JTokenType.Boolean) return (bool)token;
+            // Weak models emit "true"/1/yes (Ali bug file: sampleData
+            // rejected twice, burning slow rounds). Coerce, don't reject.
+            string text = token.Type == JTokenType.String ? ((string)token ?? "").Trim().ToLowerInvariant() : null;
+            if (text == "true" || text == "yes" || text == "1" || text == "on" || text == "بلی" || text == "بله") return true;
+            if (text == "false" || text == "no" || text == "0" || text == "off" || text == "نخیر" || text == "نه") return false;
+            if (token.Type == JTokenType.Integer || token.Type == JTokenType.Float) return (double)token != 0;
+            errors.Add(at + " must be true or false."); return fallback;
         }
 
         private static int Int(JObject obj, string key, int fallback, List<string> errors, string at)
         {
             var token = obj[key];
             if (token == null) return fallback;
+            if (token.Type == JTokenType.String || token.Type == JTokenType.Float)
+            {
+                double parsed;
+                string digits = token.ToString()
+                    .Replace('۰','0').Replace('۱','1').Replace('۲','2').Replace('۳','3').Replace('۴','4')
+                    .Replace('۵','5').Replace('۶','6').Replace('۷','7').Replace('۸','8').Replace('۹','9');
+                if (double.TryParse(digits, System.Globalization.NumberStyles.Any,
+                        System.Globalization.CultureInfo.InvariantCulture, out parsed) &&
+                    parsed == Math.Floor(parsed) && Math.Abs(parsed) < 2147483647)
+                    return (int)parsed;
+            }
             if (token.Type != JTokenType.Integer) { errors.Add(at + " must be an integer."); return fallback; }
             long value;
             try { value = (long)token; }

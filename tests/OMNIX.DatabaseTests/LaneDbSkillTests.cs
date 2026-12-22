@@ -328,15 +328,13 @@ internal static class LaneDbSkillTests
             PreferredId = "afghan-business",
             AcceptableIds = new[] { "afghan-business" }
         };
-        Eq(SkillGateDecision.RejectLoadFirst, state.Check(slide),
-            "dbskill gate: slide reject 1");
-        Eq(SkillGateDecision.RejectLoadFirst, state.Check(slide),
-            "dbskill gate: slide reject 2");
         Eq(SkillGateDecision.AutoLoadAndRetry, state.Check(slide),
-            "dbskill gate: slide auto-load after bound");
-        Eq(SkillGateDecision.RejectLoadFirst, state.Check(build),
-            "dbskill gate: build gets its own rejections");
-        Eq(3, state.Rejections, "dbskill gate: total rejections sum");
+            "dbskill gate: slide auto-loads immediately");
+        Eq(SkillGateDecision.Allow, state.Check(slide),
+            "dbskill gate: slide allowed after auto-load");
+        Eq(SkillGateDecision.AutoLoadAndRetry, state.Check(build),
+            "dbskill gate: build auto-loads immediately");
+        Eq(0, state.Rejections, "dbskill gate: no rejection rounds");
 
         // load_skill resolution: typo'd ids and new gov terms.
         var typo = SkillGate.Resolve(packs, SkillHost.Excel,

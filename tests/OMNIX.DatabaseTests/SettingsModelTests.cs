@@ -196,6 +196,7 @@ internal static class SettingsModelTests
         // ---- Stop: finished rows kept, the rest marked Cancelled ----
         mock = new MockProvider { DelayMs = 5000 };
         using (var cts = new CancellationTokenSource())
+        using (var firstDone = new ManualResetEventSlim(false))
         {
             var task = ModelTestPipeline.RunAsync(
                 new[] { "a", "b", "c", "d" }, "a",
@@ -203,8 +204,13 @@ internal static class SettingsModelTests
                 (model, ct) => model == "a"
                     ? Task.FromResult(Working(model))
                     : mock.Probe(model, ct),
-                null, null, 2, TimeSpan.FromSeconds(30), cts.Token);
-            Thread.Sleep(250);
+                null,
+                (result, completed, total) =>
+                { if (result.Working) firstDone.Set(); },
+                2, TimeSpan.FromSeconds(30), cts.Token);
+            // Deterministic: cancel only after the finished row is
+            // recorded (fixed Sleep flaked under load).
+            firstDone.Wait(TimeSpan.FromSeconds(10));
             cts.Cancel();
             run = task.GetAwaiter().GetResult();
         }
@@ -305,14 +311,55 @@ internal static class SettingsModelTests
               diagnostics.Contains("DetectModelsAsync"),
             "settings-models: diagnostics merged into detect + test-models");
         check(en.Contains(">Test model(s)<") && en.Contains(">Models<") &&
-              en.Contains("one small request to each model") &&
               !en.Contains(">Provider docs<") && !en.Contains(">Test connection<") &&
               !en.Contains(">Verify models<"),
-            "settings-models: English labels + disclosure, removed labels gone");
-        check(fa.Contains("آزمایش مدل(ها)") && fa.Contains(">مدل‌ها<") &&
-              fa.Contains("یک درخواست کوچک"),
-            "settings-models: Persian labels + disclosure present");
+            "settings-models: English labels, removed labels gone");
+        check(fa.Contains("آزمایش مدل(ها)") && fa.Contains(">مدل‌ها<"),
+            "settings-models: Persian labels present");
         check(code.Contains("ApiKeyOptional") && diagnostics.Contains("FreshAdapter"),
             "settings-models: keyless/optional-key path and isolated adapters kept");
+        check(xaml.Contains("ApiKeyEyeButton") &&
+              xaml.Contains("PasswordChar=\"*\"") &&
+              xaml.Contains("ApiKeyPlainBox") &&
+              code.Contains("LoadStoredApiKey") &&
+              code.Contains("GetApiKey(providerId)") &&
+              code.Contains("PersistApiKey") &&
+              code.Contains("OnApiKeyLostFocus") &&
+              !code.Contains("ApiKeyBox.Clear()"),
+            "settings: stored API key returns masked, eye show/hide, persists on leave");
+        check(!xaml.Contains("SelectedModelsText") &&
+              code.Contains("IsEnabled = true") &&
+              code.Contains("settings.SavedModels") &&
+              code.Contains("SettingsManager.Instance.QueueSave()"),
+            "settings-models: several models multi-selected into Models selection");
+        check(!xaml.Contains("TestModelsDisclosure") &&
+              !xaml.Contains("WorkingModelsOnlyCheck") &&
+              !xaml.Contains("ModelVerificationText") &&
+              !xaml.Contains("KeyStateText") &&
+              !xaml.Contains("VerifiedModelSearch") &&
+              !en.Contains("Testing sends") &&
+              !en.Contains("Status is unknown") &&
+              !en.Contains("TestModelsSummary") &&
+              en.Contains(">{0} models<") &&
+              code.Contains("RenderModelList") &&
+              code.Contains("stateText.Length == 0"),
+            "settings: clean layout, count + names only, tested state per row");
+        check(code.Contains("RememberModel(captured.ModelId, true, true)") &&
+              code.Contains("bool select = false") &&
+              code.Contains("if (select) current = model;") &&
+              code.IndexOf("ModelCombo.Text = captured.ModelId;") <
+                  code.IndexOf("RememberModel(captured.ModelId, true, true)") &&
+              code.Contains("settings.SelectedProviderId = _displayedProviderId") &&
+              code.Contains("customConfig.Model = model"),
+            "settings: model-name click persists selection without Save");
+        check(xaml.IndexOf("VerifiedModelsPanel") <
+                  xaml.IndexOf("TestResultText") &&
+              !code.Contains("S.Settings.LoadingModels\"") &&
+              !code.Contains("S.Settings.TestingModels") &&
+              !code.Contains("StoppedKept") &&
+              !xaml.Contains("StandingHint") &&
+              !xaml.Contains("S.Settings.PrivacyMode") &&
+              en.Contains(">Keep in Models<"),
+            "settings: results below names, prose removed");
     }
 }

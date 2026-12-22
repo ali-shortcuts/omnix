@@ -137,10 +137,10 @@ public static class Round3CoreTests
         settings.VisionOverride = (OMNIX.Core.Tools.VisionOverride)999;
         settings.ClampLimits();
         check(settings.Privacy == PrivacyMode.AskBeforeSending &&
-              settings.Theme == ThemeMode.System &&
+              settings.Theme == ThemeMode.Dark &&
               settings.AgentMode == OMNIX.Core.Tools.AgentMode.Plan &&
               settings.VisionOverride == OMNIX.Core.Tools.VisionOverride.Auto,
-            "r3: invalid enum settings fail safe (Ask/System/Plan/Auto)");
+            "r3: invalid enum settings fail safe (Ask/Dark/Plan/Auto)");
         settings.CustomProvider = null;
         check(settings.EndpointConfig("custom") != null &&
               settings.EndpointConfig("AgentRouter") != null,

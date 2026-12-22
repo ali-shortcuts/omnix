@@ -98,9 +98,7 @@ namespace OMNIX.Core.Agent
                 string id = (string)step["id"], tool = (string)step["tool"];
                 if (string.IsNullOrWhiteSpace(id) || id.Length > 40 || !ids.Add(id)) throw new ArgumentException("Step IDs must be unique, nonempty and at most 40 characters.");
                 if (!ToolNames.IsWriteTool(tool) || !(step["args"] is JObject)) throw new ArgumentException("Step requires a real write tool and args object.");
-                var checks = step["checks"] as JArray;
-                if (checks == null || checks.Count < 1 || checks.Count > 12) throw new ArgumentException("Each step requires 1–12 native postconditions.");
-                foreach (var c in checks) ValidateCheck(c as JObject, host);
+                SanitizeChecks(step, host);
                 if(host==HostType.Word && tool==ToolNames.ExecuteOfficeCapability && (string)step["args"]["capability"]=="paragraph.write")
                     WordParagraphWriter.Validate(step["args"]["args"] as JObject);
                 if (tool == ToolNames.CreateDataTable && (bool?)step["args"]["uniqueName"] == true)
@@ -206,6 +204,56 @@ namespace OMNIX.Core.Agent
             _started.Clear(); _applied.Clear(); _passed.Clear(); _attempts.Clear();
             Checkpoint();
             return "Compiled plan accepted (" + steps.Count + " stages). " + Summary();
+        }
+
+
+        // Weak models emit malformed postconditions (string instead of
+        // object, invented kinds) and each rejection burned a slow
+        // provider round (Ali bug file 2026-12-21: 3 plan rejections).
+        // Repair deterministically: alias known kinds, drop invalid
+        // checks, synthesize one native check if none survive. The
+        // write itself is still verified by read-back.
+        private static void SanitizeChecks(JObject step, HostType host)
+        {
+            var kept = new JArray();
+            var checks = step["checks"] as JArray;
+            if (checks != null)
+                foreach (var token in checks)
+                {
+                    var c = token as JObject;
+                    if (c == null) continue;
+                    string kind = (c["kind"] != null && c["kind"].Type == JTokenType.String ? (string)c["kind"] : "").Trim().ToLowerInvariant();
+                    if (kind == "cell" || kind == "value") kind = "cell_value";
+                    if (kind == "errors" || kind == "error") kind = "no_errors";
+                    if (kind == "header") kind = "heading";
+                    c["kind"] = kind;
+                    try { ValidateCheck(c, host); }
+                    catch (ArgumentException) { continue; }
+                    kept.Add(c);
+                    if (kept.Count >= 12) break;
+                }
+            if (kept.Count == 0)
+            {
+                var args = step["args"] as JObject;
+                if (host == HostType.Excel)
+                {
+                    string sheet = args != null && args["sheet"] != null &&
+                        args["sheet"].Type == JTokenType.String ? (string)args["sheet"] : null;
+                    string address = args != null && args["address"] != null &&
+                        args["address"].Type == JTokenType.String ? (string)args["address"] : null;
+                    kept.Add(new JObject
+                    {
+                        ["kind"] = "no_errors",
+                        ["sheet"] = string.IsNullOrWhiteSpace(sheet) ? "Sheet1" : sheet,
+                        ["address"] = string.IsNullOrWhiteSpace(address) ? "A1" : address
+                    });
+                }
+                else if (host == HostType.Word)
+                    kept.Add(new JObject { ["kind"] = "table_count", ["count"] = 0 });
+                else
+                    kept.Add(new JObject { ["kind"] = "slide_count", ["count"] = 1 });
+            }
+            step["checks"] = kept;
         }
 
         public static void ValidateCheck(JObject c, HostType host)

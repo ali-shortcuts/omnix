@@ -76,7 +76,7 @@ errors the whole request. Routing is one pure function
 (`VisualLoop.RouteVision`, tested) behind `VisionCapability.Effective`,
 which every adapter's `SupportsVisionNow()` now calls with its own
 evidence as flags — so the gateway probe, the strip-guard, PrivacyGate
-routing, failover and adapter send-guards all agree. Precedence:
+routing and adapter send-guards all agree. Precedence:
 
 1. **User override** in Settings → Execution → "Model vision"
    (Auto / Vision: yes / Vision: no, fa/en; `OmnixSettings.VisionOverride`,
@@ -101,7 +101,7 @@ routing, failover and adapter send-guards all agree. Precedence:
   `SendAsync`, per provider identity; LocalOnly routing only ever
   resolves a local provider). Non-gateway callers get no automatic check
   (probes null = fail closed).
-- If the model changes mid-request (failover) to one without vision, the
+- The selected model never changes mid-request; if it has no vision, the
   gateway strips the image from the tool-result turn, keeps the structured
   result, and tells the model the check was structural. A capture can
   never break a verified build. (User-attached images keep the previous

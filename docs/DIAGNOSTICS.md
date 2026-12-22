@@ -89,7 +89,7 @@
   findings and snapshot imports rewrite the document once) and a batch
   that cannot take the cross-process mutex is queued (bounded) and retried
   in the background, flushed on export/shutdown — never silently dropped.
-  Routine settings toggles (mode/speed/language/theme/failover switch)
+  Routine settings toggles (mode/speed/language/theme switch)
   persist through a debounced queued save (caller-thread snapshot, same
   mutex/three-way-merge/atomic-write path off the UI thread; a stale
   queued snapshot can never revert a newer explicit save, and
@@ -136,7 +136,7 @@ COM `Range.Formula` (canonical en-US, locale-safe; never `FormulaLocal`).
   provider names, numbers, codes and paths inside Persian text stay
   readable left-to-right, and vice versa.
 - Gate: `python3 build/check-localization.py` (CI) — fa/en key parity
-  (365 keys), no empty values, no hard-coded visible XAML strings outside
+  (334 keys), no empty values, no hard-coded visible XAML strings outside
   the allowlist (brand/host names, compatibility mode names, spec-mandated
   About content).
 - Known limit: the custom ComboBox template keeps its chevron on the right

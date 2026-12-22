@@ -54,6 +54,12 @@ internal static class BugMonitorTests
             string text = File.ReadAllText(path);
             JObject doc = JObject.Parse(text); // valid single JSON document
             eq("v0.1", (string)doc["appVersion"], "bug: version stays v0.1");
+            string stamp = (string)doc["buildStamp"];
+            check(stamp != null &&
+                  System.Text.RegularExpressions.Regex.IsMatch(stamp,
+                      "^v\\d+\\.\\d+@\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$") &&
+                  !stamp.Contains("0.1.0"),
+                "bug: buildStamp two-number ISO format: " + stamp);
             check(doc["environment"] != null && (bool)doc["environment"]["ready"],
                 "bug: environment in document");
             var events = (JArray)doc["events"];

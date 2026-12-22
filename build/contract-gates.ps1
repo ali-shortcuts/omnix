@@ -137,16 +137,15 @@ Require-Contains '.github/workflows/windows-smoke.yml' 'complete-removal data di
 Require-Contains 'build/package.ps1' 'Private signing key file(s) were found' 'Packaging must fail if a PFX/private key appears.'
 Require-Contains 'build/package.ps1' 'payloadPrivateKeys' 'Installer payload must reject PFX files.'
 
-# 4. AI Gateway, privacy, local-first routing and failover controls.
+# 4. AI Gateway, privacy, local-first routing and no-switch-dialog controls.
 Require-Contains 'src/OMNIX.Core/AiGateway/AiGateway.cs' 'ProviderRouter' 'Provider logic must remain behind the AI Gateway.'
 Require-Contains 'src/OMNIX.Core/AiGateway/PrivacyGate.cs' 'PrivacyMode.LocalOnly' 'LocalOnly must remain enforced in the gateway.'
 Require-Contains 'src/OMNIX.Core/AiGateway/PrivacyGate.cs' 'ResolveAvailableLocal' 'PreferLocalWhenAvailable must remain functional.'
 Require-Contains 'src/OMNIX.Core/Errors/OmnixErrors.cs' 'PRIVACY_BLOCKED' 'Privacy failures need a distinct error category.'
-Require-Contains 'src/OMNIX.Core/AiGateway/AiGateway.cs' 'FindBestFailoverCandidate' 'Repeated failures need a vetted failover suggestion path.'
-Require-Contains 'src/OMNIX.Core/AiGateway/AiGateway.cs' 'privacyMode == PrivacyMode.LocalOnly' 'LocalOnly must not suggest a cloud failover.'
-Require-Contains 'src/OMNIX.Core/AiGateway/AiGateway.cs' 'SettingsManager.Instance.HasApiKey' 'Unconfigured cloud providers must not be suggested.'
-Require-Contains 'src/OMNIX.Core/AiGateway/AiGateway.cs' 'ProviderAccessProfile.FreeModelsAvailable' 'Free-model routes should rank before account-dependent cloud routes.'
-Require-Contains 'src/OMNIX.Core/AiGateway/AiGateway.cs' 'This is a suggestion only' 'Failover must remain user-controlled.'
+Require-NotContains 'src/OMNIX.Core/AiGateway/AiGateway.cs' 'SuggestAlternative' 'Switch provider dialog is removed; selected model stays.'
+Require-NotContains 'src/OMNIX.Core/AiGateway/AiGateway.cs' 'SuggestFailover' 'Switch provider dialog is removed; selected model stays.'
+Require-NotContains 'src/OMNIX.Core/Ui/WorkspaceController.cs' 'QueueFailoverOffer' 'Switch provider dialog is removed; failures stay inline.'
+Require-NotContains 'src/OMNIX.Core/Ui/Dialogs/OmnixDialogs.cs' 'ConfirmFailover' 'Switch provider dialog is removed.'
 
 # 5. Provider portfolio: local + free-capable cloud + custom.
 $providerRegistry = 'src/OMNIX.Core/AiGateway/ProviderRegistry.cs'
@@ -157,7 +156,7 @@ Require-Contains 'src/OMNIX.Core/AiGateway/Adapters/OpenRouterAdapter.cs' 'openr
 Require-Contains 'src/OMNIX.Core/AiGateway/Adapters/OpenRouterAdapter.cs' ':free' 'OpenRouter free variants must remain discoverable.'
 Require-Contains 'src/OMNIX.Core/AiGateway/Adapters/HuggingFaceAdapter.cs' 'router.huggingface.co/v1' 'Use the official Hugging Face OpenAI-compatible router.'
 Require-Contains 'src/OMNIX.Core/AiGateway/Adapters/HuggingFaceAdapter.cs' 'is_free' 'Keep live free-route metadata support.'
-Require-Contains 'src/OMNIX.Core/Settings/OmnixSettings.cs' 'SchemaVersion = 4' 'Provider expansion requires settings schema v4.'
+Require-Contains 'src/OMNIX.Core/Settings/OmnixSettings.cs' 'SchemaVersion = 5' 'Provider expansion requires settings schema v5.'
 Require-Contains 'src/OMNIX.Core/AiGateway/ProviderPresets.cs' 'Unknown = 0' 'Unknown access must remain the safe default.'
 Require-Contains 'src/OMNIX.Core/AiGateway/ProviderPresets.cs' 'FreeCreditsAvailable' 'Limited credits must not be mislabeled unlimited free.'
 Require-PowerShellParses 'tools/provider-acceptance.ps1'

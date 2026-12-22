@@ -7,7 +7,7 @@
              d:DesignWidth="360" d:DesignHeight="600"
              AutomationProperties.AutomationId="OMNIX.ChatView"
              AutomationProperties.Name="{DynamicResource S.A11y.ChatView}"
-             Background="{DynamicResource B.Background}"
+             Background="{DynamicResource B.Background}" FontFamily="Arial, Tahoma" FontSize="13"
              SizeChanged="OnChatViewSizeChanged">
 
     <UserControl.Resources>
@@ -362,7 +362,7 @@
         <!-- Messages: ALL remaining height. Bubbles are the default surface; the plain
              transcript is the alternate view (menu toggle). Jump pill overlays bottom. -->
         <Grid Grid.Row="1">
-            <ScrollViewer x:Name="MessagesScroll" VerticalScrollBarVisibility="Auto"
+            <ScrollViewer x:Name="MessagesScroll" Focusable="True" VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled"
                           CanContentScroll="False"
                           AutomationProperties.AutomationId="OMNIX.MessagesScroll"
@@ -375,9 +375,9 @@
             <RichTextBox x:Name="ConversationBox" Visibility="Collapsed" IsReadOnly="True" IsDocumentEnabled="True"
                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                          Background="{DynamicResource B.Background}" Foreground="{DynamicResource B.Foreground}"
-                         BorderThickness="0" Padding="10,6" FontSize="14.5"
+                         BorderThickness="0" Padding="10,6" FontSize="15.5"
                          AutomationProperties.AutomationId="OMNIX.ConversationBody" AutomationProperties.Name="{DynamicResource S.A11y.Conversation}">
-                <FlowDocument PagePadding="0" ColumnWidth="Infinity" FontFamily="Segoe UI" FontSize="14.5" LineHeight="25" />
+                <FlowDocument PagePadding="0" ColumnWidth="Infinity" FontFamily="Arial, Tahoma" FontSize="15.5" LineHeight="27" />
             </RichTextBox>
             <!-- Tracked-changes review list (Word): overlays the bottom of
                  the message area, bounded height, rows built in code with
@@ -491,7 +491,7 @@
                              CaretBrush="{DynamicResource B.Foreground}"
                              BorderThickness="0"
                              AcceptsReturn="True" TextWrapping="Wrap"
-                             FontSize="14.5" MinHeight="30" MaxHeight="72" VerticalScrollBarVisibility="Auto"
+                             FontSize="15.5" MinHeight="30" MaxHeight="72" VerticalScrollBarVisibility="Auto"
                              VerticalContentAlignment="Top" Padding="10,6,10,1"
                              PreviewKeyDown="OnInputKeyDown" TextChanged="OnInputTextChanged" />
                     <!-- Status line (errors / confirmations): inside the composer frame only -->
@@ -522,12 +522,12 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="ExecutionElapsed" Grid.Column="0" FontSize="10.5"
+                        <TextBlock x:Name="ExecutionElapsed" Grid.Column="0" Visibility="Collapsed" FontSize="10.5"
                                    Foreground="{DynamicResource B.ForegroundDim}"
                                    VerticalAlignment="Center" Margin="0,0,6,0"
                                    AutomationProperties.AutomationId="OMNIX.ExecutionElapsed"
                                    AutomationProperties.LiveSetting="Off" />
-                        <TextBlock x:Name="ExecutionText" Grid.Column="1" FontSize="10.5" FontWeight="Bold"
+                        <TextBlock x:Name="ExecutionText" Grid.Column="1" FontFamily="Arial, Tahoma" FontSize="13.5" FontWeight="Bold"
                                    Foreground="{DynamicResource B.Foreground}"
                                    TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                                    AutomationProperties.AutomationId="OMNIX.ExecutionStatus"
@@ -538,14 +538,13 @@
                                 AutomationProperties.AutomationId="OMNIX.ExecutionToggle"
                                 AutomationProperties.Name="{DynamicResource S.Chat.Steps}" />
                     </Grid>
-                    <!-- Steps detail: collapsed by default, expands inside the
-                         composer under the status row (one click, bounded). -->
+                    <!-- Steps detail: live activity only (section/tool/stage),
+                         scrolls top-to-bottom, newest at bottom. -->
                     <TextBlock x:Name="ExecutionLesson" Grid.Row="3" Visibility="Collapsed" FontSize="11" TextWrapping="Wrap" MaxHeight="34" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource B.Foreground}" Margin="8,2,8,0" AutomationProperties.AutomationId="OMNIX.ExecutionLesson" AutomationProperties.LiveSetting="Polite" />
                     <Border x:Name="ExecutionDetails" Grid.Row="4" Visibility="Collapsed" Margin="8,2,8,2" Padding="6,3" CornerRadius="6" BorderThickness="1" BorderBrush="{DynamicResource B.Border}" Background="{DynamicResource B.Background}">
                       <StackPanel>
-                        <TextBlock x:Name="ExecutionStillWaiting" Visibility="Collapsed" FontSize="10.5" TextWrapping="Wrap" Foreground="{DynamicResource B.ForegroundDim}" Margin="0,2,0,0" AutomationProperties.AutomationId="OMNIX.ExecutionStillWaiting" AutomationProperties.LiveSetting="Polite" />
                         <TextBox x:Name="ExecutionHistory" IsReadOnly="True" TextWrapping="Wrap"
-                                 MaxHeight="64" VerticalScrollBarVisibility="Auto" FontSize="10.5"
+                                 MaxHeight="114" VerticalScrollBarVisibility="Auto" FontFamily="Arial, Tahoma" FontSize="13" Padding="2,1" Block.LineHeight="19" VerticalContentAlignment="Top"
                                  Background="Transparent" Foreground="{DynamicResource B.Foreground}"
                                  BorderThickness="0" AutomationProperties.AutomationId="OMNIX.ExecutionHistory" AutomationProperties.Name="{DynamicResource S.A11y.ExecutionHistory}" />
                       </StackPanel>

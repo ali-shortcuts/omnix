@@ -12,9 +12,9 @@ Runtime policy (v0.1): provider health/circuit state is per provider+model
 (free quotas are per model). A `402` and a long-`Retry-After` `429` open that
 model's circuit immediately (capped 1 h) so the next send does not burn a
 counted free-tier attempt; a short-refill `429` earns one retry. After a
-failure OMNIX may *suggest* a usable alternative provider in a dialog —
-switching is always the user's explicit click, and auto-retry is offered
-only when nothing was written yet. Finish reasons are honored: `length`
+failure OMNIX never switches provider/model and shows no switch dialog:
+the selected model stays, the exact error is shown inline, and a clear
+known-template database request still builds deterministically. Finish reasons are honored: `length`
 output is never executed as a tool call or presented as complete,
 content-filter/refusal stops get a clear message, and a clean plain-text
 EOF without a terminal marker is accepted flagged `eof_unverified`

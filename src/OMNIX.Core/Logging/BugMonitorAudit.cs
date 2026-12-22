@@ -573,7 +573,7 @@ namespace OMNIX.Core.Logging
                     Add(findings, "warning", "version", "version.assembly_mismatch",
                         "نسخهٔ داخلی برنامه با v0.1 یکی نیست؛ نصب ناقص یا مخلوط است.",
                         "Internal assembly version does not match v0.1; install may be mixed.",
-                        Evidence("assemblyVersion", v.ToString(), "expected", "0.1"),
+                        Evidence("assemblyVersion", v.ToString(2), "expected", "0.1"),
                         "نصاب v0.1 را دوباره اجرا کنید.", "Re-run the v0.1 installer.");
             }
             catch { }
@@ -1070,7 +1070,7 @@ namespace OMNIX.Core.Logging
                             Evidence("provider", pair.Key, "count", s.Count,
                                      "maxMs", s.MaxMs, "errors", s.Errors),
                             "اگر ادامه یافت ارائه‌دهنده را عوض کنید.",
-                            "Switch provider if it continues.");
+                            "Check the selected provider in Settings if it continues.");
                 }
             }
         }

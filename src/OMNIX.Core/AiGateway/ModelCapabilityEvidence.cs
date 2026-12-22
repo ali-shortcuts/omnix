@@ -43,6 +43,14 @@ namespace OMNIX.Core.AiGateway
         }
         public static bool PrefersTextProtocol(string provider,ProviderCredentials credentials)
         {
+            // NVIDIA/custom endpoints vary widely in native tool-schema
+            // support and free models time out under 30 schemas. The
+            // bounded text tool protocol is the reliable default there;
+            // the selected model itself never changes.
+            if (string.Equals(provider,"nvidia",StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(provider,"custom",StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(provider,"agentrouter",StringComparison.OrdinalIgnoreCase))
+                return true;
             string key=Key(provider,credentials); if(key==null) return false;
             lock(Gate)
             {
