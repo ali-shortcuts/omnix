@@ -427,6 +427,31 @@ namespace OMNIX.Core.Agent
             return null;
         }
 
+        // Self-execution (v0.2): OMNIX runs accepted plan steps itself,
+        // so a model that then re-calls the exact same step (the old
+        // habit from before self-execution) must not mutate twice.
+        // True only for an exact tool+args match with a step that has
+        // already applied (verified or not); a distinct repair write
+        // with different arguments is never suppressed here.
+        public bool IsExactAppliedStep(ToolCall call, out bool verified)
+        {
+            verified = false;
+            if (!Required || _plan == null || call == null) return false;
+            JObject args;
+            try { args = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(call.ArgumentsJson ?? "{}"); }
+            catch { return false; }
+            foreach (var step in Steps)
+            {
+                string id = (string)step["id"];
+                if (!_applied.Contains(id) && !_passed.Contains(id)) continue;
+                if (!PlanStepIdentity.Matches((string)step["tool"], step["args"],
+                        call.Name, args)) continue;
+                verified = _passed.Contains(id);
+                return true;
+            }
+            return false;
+        }
+
         private static bool IsAdditive(ToolCall call)
         {
             // Only these exact overwrites are intrinsically safe to replay. Other operations
