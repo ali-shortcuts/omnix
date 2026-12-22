@@ -97,7 +97,7 @@ and document building from Persian or English instructions.
 
 ### Honest notes
 - Real Windows/Office behaviour has not yet had its final real-machine
-  validation; automated tests (28,037) and Windows CI builds pass, and the
+  validation; automated tests (28,046) and Windows CI builds pass, and the
   five-prompt real-Office test is the next step.
 - Official government rates that could not be verified from reliable
   sources were not invented; they are configurable fields.
