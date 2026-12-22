@@ -212,6 +212,92 @@ namespace OMNIX.Core.Ui
             finally { _syncingApiKey = false; }
         }
 
+        /// <summary>Compatibility entry point used by WorkspaceView when
+        /// another host/process changed settings.</summary>
+        public void ApplyExternalSettings()
+        {
+            try { SettingsManager.Instance.ReloadIfChanged(); } catch { }
+            RefreshFromExternalChange();
+            RefreshLanguage();
+            RuntimeDiagnosticJournal.Settings(
+                "settings_external_applied", "success", null,
+                "provider=" + (_displayedProviderId ?? ""));
+        }
+
+        /// <summary>Select a provider preset by id (or the currently
+        /// displayed provider when omitted) and refresh its UI.</summary>
+        public void ApplyProviderPreset(string providerId = null)
+        {
+            string id = string.IsNullOrWhiteSpace(providerId)
+                ? _displayedProviderId : providerId.Trim();
+            if (string.IsNullOrEmpty(id)) return;
+            var registry = _controller != null ? _controller.GatewayRegistry : null;
+            var provider = registry != null ? registry.Get(id) : null;
+            if (provider == null) return;
+            SaveDisplayedProviderFields();
+            _displayedProviderId = provider.Info.Id;
+            SettingsManager.Instance.Settings.SelectedProviderId = provider.Info.Id;
+            ProviderCombo.SelectedItem = provider.Info;
+            LoadStoredApiKey(provider.Info.Id);
+            RefreshModelOptions(ModelCombo.Text);
+            UpdateProviderUi(provider.Info);
+            RuntimeDiagnosticJournal.Settings(
+                "settings_provider_preset_applied", "success", null,
+                "provider=" + provider.Info.Id);
+        }
+
+        /// <summary>Bring the API-key field into view and focus it. The
+        /// key value itself is never logged or exposed.</summary>
+        public void FocusProviderApiKey(string providerId = null)
+        {
+            if (!string.IsNullOrWhiteSpace(providerId) &&
+                !string.Equals(providerId.Trim(), _displayedProviderId,
+                    StringComparison.OrdinalIgnoreCase))
+                ApplyProviderPreset(providerId);
+            if (ApiKeyRow.Visibility != Visibility.Visible) return;
+            if (_apiKeyVisible)
+            {
+                ApiKeyPlainBox.Focus();
+                ApiKeyPlainBox.CaretIndex = ApiKeyPlainBox.Text.Length;
+            }
+            else ApiKeyBox.Focus();
+            RuntimeDiagnosticJournal.Settings(
+                "settings_api_key_focused", "success", null,
+                "provider=" + (_displayedProviderId ?? ""));
+        }
+
+        public void MarkConnectionTestSuccess(string detail = null)
+        {
+            TestResultText.SetResourceReference(
+                TextBlock.ForegroundProperty, "B.Success");
+            TestResultText.Text = string.IsNullOrWhiteSpace(detail)
+                ? Localization.Strings.T("S.Settings.ModelState.Working") : detail;
+            RuntimeDiagnosticJournal.Settings(
+                "settings_connection_test", "success", null,
+                "provider=" + (_displayedProviderId ?? ""));
+        }
+
+        public void MarkConnectionTestFailure(string detail = null)
+        {
+            TestResultText.SetResourceReference(
+                TextBlock.ForegroundProperty, "B.Danger");
+            TestResultText.Text = string.IsNullOrWhiteSpace(detail)
+                ? Localization.Strings.T("S.Settings.ModelState.Failed") : detail;
+            RuntimeDiagnosticJournal.Settings(
+                "settings_connection_test", "failed", null,
+                "provider=" + (_displayedProviderId ?? ""));
+        }
+
+        public void MarkConnectionTestStale(string detail = null)
+        {
+            TestResultText.SetResourceReference(
+                TextBlock.ForegroundProperty, "B.ForegroundDim");
+            TestResultText.Text = detail ?? "";
+            RuntimeDiagnosticJournal.Settings(
+                "settings_connection_test", "stale", null,
+                "provider=" + (_displayedProviderId ?? ""));
+        }
+
         /// <summary>fa/en switch while Settings is visible: code-set status
         /// text (local availability, verification summary) follows the new
         /// language; XAML DynamicResource text swaps via the dictionary.</summary>
