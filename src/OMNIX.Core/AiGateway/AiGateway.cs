@@ -356,6 +356,14 @@ namespace OMNIX.Core.AiGateway
                 // below still governs sending it to the provider.
                 if (!string.IsNullOrEmpty(request.CrossAppHandoffText))
                     liveSystemPrompt += "\n\n" + request.CrossAppHandoffText;
+                // Recovery state LAST: ChatRequestBudgeter truncates the
+                // system prompt preserving its ends, so a NextAction
+                // buried mid-prompt (inside Envelope, before the skill
+                // slice/handoff) can be cut exactly when the model is
+                // recovering. Repeating the one state-specific line at
+                // the tail guarantees it survives budgeting every round.
+                if (!askMode && toolExecutor != null && toolExecutor.Execution.Required)
+                    liveSystemPrompt += "\n" + toolExecutor.Execution.NextAction();
                 var req = new ChatRequest
                 {
                     SystemPrompt = liveSystemPrompt,
@@ -1523,8 +1531,16 @@ namespace OMNIX.Core.AiGateway
                 var toolResultTurn = new ChatTurn
                 {
                     Role = ChatRole.User,
+                    // State-specific recovery next action in the CURRENT
+                    // turn too, not only the system prompt: after a
+                    // PLAN REQUIRED rejection it says submit the plan;
+                    // after OMNIX self-executes an accepted plan it says
+                    // report without repeating. Without this the model
+                    // had to infer the transition from result prose.
                     Text = "OMNIX TOOL RESULT: " + (result != null ? result.ContentForModel : "No result returned.") +
-                        (deferredToolNote ?? ""),
+                        (deferredToolNote ?? "") +
+                        (toolExecutor != null && toolExecutor.Execution.Required
+                            ? "\n" + toolExecutor.Execution.NextAction() : ""),
                     TimestampUtc = DateTime.UtcNow
                 };
                 deferredToolNote = null;
