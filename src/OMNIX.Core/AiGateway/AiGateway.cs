@@ -1413,13 +1413,31 @@ namespace OMNIX.Core.AiGateway
                 if (result != null && (result.AppliedWrites > 0 || result.VerifiedWrites > 0 || result.FailedWrites > 0))
                 {
                     writeAttempted = true;
-                    successfulWrites += result.VerifiedWrites;
+                    // Applied != verified. An applied-but-unverified
+                    // write counts as a successful apply (so the
+                    // read-back branch below can verify it) but
+                    // lastWriteVerified stays false, so final text
+                    // triggers the bounded verification repair
+                    // instead of being accepted unverified
+                    // (VerificationEnforcementRegression).
+                    successfulWrites += result.FailedWrites == 0
+                        ? Math.Max(result.AppliedWrites, result.VerifiedWrites)
+                        : result.VerifiedWrites;
                     failedWrites += result.FailedWrites;
-                    if (result.VerifiedWrites > 0)
+                    if (result.VerifiedWrites > 0 ||
+                        (result.AppliedWrites > 0 && result.FailedWrites == 0))
                     {
                         writeSucceeded = true;
-                        lastWriteVerified = result.FailedWrites == 0;
-                        lastWriteFailure = result.FailedWrites == 0 ? null : SafeRuntimeSummary(result.ContentForModel, 900);
+                        lastWriteVerified = result.VerifiedWrites > 0 &&
+                            result.FailedWrites == 0 &&
+                            result.VerifiedWrites >= result.AppliedWrites;
+                        lastWriteFailure = lastWriteVerified ? null :
+                            SafeRuntimeSummary(result.ContentForModel, 900);
+                        if (!lastWriteVerified)
+                        {
+                            lastWriteUserTextFa = result.UserTextFa;
+                            lastWriteUserTextEn = result.UserTextEn;
+                        }
                     }
                     else if (result.FailedWrites > 0)
                     {
