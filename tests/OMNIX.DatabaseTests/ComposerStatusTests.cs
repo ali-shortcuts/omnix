@@ -250,6 +250,38 @@ internal static class ComposerStatusTests
               code.Contains("string.Join(Environment.NewLine, _operationHistory)") &&
               code.Contains("ExecutionHistory.ScrollToEnd()"),
             "activity: only Waiting label, old top latest bottom downward");
+        // Root audit: the check above only proved the Waiting key
+        // exists, so the header silently appended
+        // " · <operation> · Ctrl+C" while every test stayed green
+        // (the exact-text assertion lived only in the Windows
+        // harness). Pin the RenderExecutionStatus assignment
+        // itself: header is exactly the localized Waiting label,
+        // with no operation/provider/model/Ctrl+C suffix possible.
+        string renderStatus = Between(code,
+            "private void RenderExecutionStatus()",
+            "public void ShowOperation");
+        check(renderStatus.Contains(
+                  "\"S.Execution.Phase.Waiting\", UiLanguage);") &&
+              !renderStatus.Contains("\" · Ctrl+C\"") &&
+              !renderStatus.Contains("_executionOperation") &&
+              !renderStatus.Contains("_executionProviderLabel") &&
+              !renderStatus.Contains("\" · \"") &&
+              !renderStatus.Contains("ActivityLabels.Localize") &&
+              !code.Contains("ExecutionText.Text +=") &&
+              code.Split(new[] { "ExecutionText.Text =" },
+                  StringSplitOptions.None).Length == 4,
+            "activity: header exactly Waiting for model, no suffix");
+        check(en.Contains(
+                  "S.Execution.Phase.Waiting\">Waiting for model<") &&
+              fa.Contains(
+                  "S.Execution.Phase.Waiting\">انتظار مدل<"),
+            "activity: Waiting header exact fa/en wording");
+        // Operation detail is not lost: it stays in the
+        // chronological history lines below the header.
+        check(code.Contains("string rawOperation = _executionOperation;") &&
+              code.Contains("Localization.ActivityLabels.Localize(") &&
+              code.Contains("_operationHistory.Enqueue("),
+            "activity: operation detail in history lines, not header");
         check(code.Contains("SelectionAutoScrollTick") &&
               code.Contains("MessagesScroll.ScrollToVerticalOffset") &&
               code.Contains("ConversationBox.ScrollToVerticalOffset") &&
