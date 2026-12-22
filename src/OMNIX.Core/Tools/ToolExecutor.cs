@@ -1049,7 +1049,7 @@ namespace OMNIX.Core.Tools
                     else
                     {
                         var ribbon = adapter as IOfficeRibbonHost;
-                        string error;
+                        string error = null;
                         bool ok = ribbon != null &&
                             ribbon.TryActivateRibbonTab(entry.TabIdMso, out error);
                         activation = ok
