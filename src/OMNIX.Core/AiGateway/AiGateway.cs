@@ -1257,6 +1257,12 @@ namespace OMNIX.Core.AiGateway
                             response.ReasoningChars);
                         return new ChatResponse { Text = emptyText };
                     }
+                    if (mutationRequested && successfulWrites == 0)
+                    {
+                        return MutationRuntimeFailure(
+                            "OMNIX did not complete a verified Office write, so the requested change was not applied.",
+                            successfulWrites, failedWrites);
+                    }
                     if (truncatedByLength)
                         response.Text = (response.Text ?? "") + TruncationNotice(response, request);
                     final = response;
@@ -1396,7 +1402,26 @@ namespace OMNIX.Core.AiGateway
                     RuntimeDiagnosticJournal.AbandonRequest("cancelled_tool", null);
                     throw;
                 }
-                if (isWrite && result != null && result.WriteCancelledByUser)
+                if (result != null && (result.AppliedWrites > 0 || result.VerifiedWrites > 0 || result.FailedWrites > 0))
+                {
+                    writeAttempted = true;
+                    successfulWrites += result.VerifiedWrites;
+                    failedWrites += result.FailedWrites;
+                    if (result.VerifiedWrites > 0)
+                    {
+                        writeSucceeded = true;
+                        lastWriteVerified = result.FailedWrites == 0;
+                        lastWriteFailure = result.FailedWrites == 0 ? null : SafeRuntimeSummary(result.ContentForModel, 900);
+                    }
+                    else if (result.FailedWrites > 0)
+                    {
+                        lastWriteFailure = SafeRuntimeSummary(result.ContentForModel, 900);
+                        lastWriteUserTextFa = result.UserTextFa;
+                        lastWriteUserTextEn = result.UserTextEn;
+                    }
+                    if (result.WriteCancelledByUser) failedWrites++;
+                }
+                else if (isWrite && result != null && result.WriteCancelledByUser)
                 {
                     // Terminal: count as an attempted, failed write so the
                     // model's next final text ends the turn instead of
