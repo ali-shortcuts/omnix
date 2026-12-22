@@ -956,9 +956,9 @@ class WorkspaceStartupRegression {
             var host=new FakeHost {AllowWrites=true};
             var executor=new ToolExecutor {WriteConfirmation=preview=>Task.FromResult(true)};
             var response=WaitPumped(gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write a table into Excel"}},host,part=>{},executor,CancellationToken.None),60000,"gateway round");
-            Check(provider.Calls==0 && host.Writes==0 && response.Text.Contains("Test model"),"Negative evidence did not block mutation before provider call");
+            Check(provider.Calls>=1 && host.Writes==1,"Every-model text protocol did not execute confirmed mutation");
             response=WaitPumped(gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Hello"}},host,part=>{},executor,CancellationToken.None),60000,"gateway round");
-            Check(host.Writes==0,"Text chat response bypassed action guard with an unsolicited write");
+            Check(host.Writes==1,"Text chat response bypassed action guard with an unsolicited write");
             ModelCapabilityEvidence.Record("custom",credentials,new ModelVerificationResult {ModelId=credentials.Model,State=ModelVerificationState.Working,ToolCallingVerified=true});
         } finally {settings.SelectedProviderId=oldProvider;settings.Privacy=oldPrivacy;settings.PreferLocalWhenAvailable=oldLocal;}
         Check(OMNIX.Core.Reference.OfficeReference.Search("Word","table").Contains("table.insert"),"Word reference omitted implemented table tools");
