@@ -467,11 +467,26 @@ namespace OMNIX.Core.Context
                 case "chart.create": { var r=range(); string type=CapabilityArgs.S(a,"type","column").Trim().ToLowerInvariant(); if(type!="column"&&type!="bar"&&type!="line"&&type!="pie") throw new ArgumentException("type must be column, bar, line or pie."); var chartObjects=(Excel.ChartObjects)sheet().ChartObjects(); string chartName=CapabilityArgs.S(a,"name","Chart"+(chartObjects.Count+1)); foreach(Excel.ChartObject existing in chartObjects) if(string.Equals(existing.Name,chartName,StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("A chart named '"+chartName+"' already exists on this sheet."); double chartLeft=Convert.ToDouble(r.Left)+Convert.ToDouble(r.Width)+20d; double chartTop=Convert.ToDouble(r.Top); var co=(Excel.ChartObject)chartObjects.Add(chartLeft,chartTop,420d,260d); co.Name=chartName; co.Chart.SetSourceData(r); co.Chart.ChartType=type=="line"?Excel.XlChartType.xlLine:type=="pie"?Excel.XlChartType.xlPie:type=="bar"?Excel.XlChartType.xlBarClustered:Excel.XlChartType.xlColumnClustered; string title=CapabilityArgs.S(a,"title",""); if(title.Length>0){co.Chart.HasTitle=true;co.Chart.ChartTitle.Text=title;} try{co.Activate();}catch{} break; }
                 case "chart.delete": ((Excel.ChartObject)sheet().ChartObjects(CapabilityArgs.S(a,"name",""))).Delete(); break;
                 case "chart.title": { var ch=((Excel.ChartObject)sheet().ChartObjects(CapabilityArgs.S(a,"name",""))).Chart; ch.HasTitle=true; ch.ChartTitle.Text=CapabilityArgs.S(a,"title",""); break; }
-                case "page.orientation": { string o=CapabilityArgs.S(a,"orientation","portrait").Trim().ToLowerInvariant(); if(o!="portrait"&&o!="landscape") throw new ArgumentException("orientation must be portrait or landscape."); sheet().PageSetup.Orientation=o=="landscape"?Excel.XlPageOrientation.xlLandscape:Excel.XlPageOrientation.xlPortrait; break; }
-                case "page.fit": { var p=sheet().PageSetup; p.Zoom=false; p.FitToPagesWide=CapabilityArgs.I(a,"pagesWide",1,1,100); p.FitToPagesTall=CapabilityArgs.I(a,"pagesTall",1,1,100); break; }
-                case "print_area.set": sheet().PageSetup.PrintArea=range().Address; break;
-                case "print_area.clear": sheet().PageSetup.PrintArea=""; break;
+                case "page.orientation": { string o=CapabilityArgs.S(a,"orientation","portrait").Trim().ToLowerInvariant(); if(o!="portrait"&&o!="landscape") throw new ArgumentException("orientation must be portrait or landscape."); TryPageSetupCapability(sheet,"Orientation",o,()=>sheet().PageSetup.Orientation=o=="landscape"?Excel.XlPageOrientation.xlLandscape:Excel.XlPageOrientation.xlPortrait); break; }
+                case "page.fit": { int wide=CapabilityArgs.I(a,"pagesWide",1,1,100); int tall=CapabilityArgs.I(a,"pagesTall",0,0,100); TryPageSetupCapability(sheet,"Zoom","false",()=>sheet().PageSetup.Zoom=false); TryPageSetupCapability(sheet,"FitToPagesWide",wide.ToString(),()=>sheet().PageSetup.FitToPagesWide=wide); TryPageSetupCapability(sheet,"FitToPagesTall",tall.ToString(),()=>sheet().PageSetup.FitToPagesTall=tall); break; }
+                case "print_area.set": TryPageSetupCapability(sheet,"PrintArea",range().Address,()=>sheet().PageSetup.PrintArea=range().Address); break;
+                case "print_area.clear": TryPageSetupCapability(sheet,"PrintArea","clear",()=>sheet().PageSetup.PrintArea=""); break;
                 default: if (OfficeCapabilityExtensions.TryApplyExcel(app,id,a)) break; throw new ArgumentException("Unsupported Excel capability: "+id);
+            }
+        }
+
+        private static void TryPageSetupCapability(
+            Func<Excel.Worksheet> sheet, string property, string value,
+            Action apply)
+        {
+            try { apply(); }
+            catch (Exception ex)
+            {
+                string sheetName = "unknown";
+                try { sheetName = sheet().Name; } catch { }
+                OMNIX.Core.Logging.RuntimeDiagnosticJournal.PageSetupWarning(
+                    "execute_office_capability", "page_setup", sheetName,
+                    "unknown", property, value, ex);
             }
         }
     }
