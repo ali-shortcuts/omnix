@@ -1014,9 +1014,9 @@ class WorkspaceStartupRegression {
             var host=new FakeHost { AllowWrites=true }; int confirmations=0;
             var executor=new ToolExecutor { WriteConfirmation=preview=> { confirmations++; return Task.FromResult(true); } };
             var result=WaitPumped(gateway.ChatAsync(new ChatRequest { UserTurn=new ChatTurn { Role=ChatRole.User,Text="Write done into A1 in this Excel file" } },host,part=>{},executor,CancellationToken.None),60000,"gateway round");
-            Check(confirmations==1 && host.Writes==1,"Verification enforcement repeated or skipped the approved write");
-            Check(provider.Calls==4,"Verification enforcement did not perform bounded repair attempts");
-            Check(result.Text.Contains("could not be verified") || result.Text.Contains("runtime stopped safely"),"Unverified write was incorrectly reported as completed");
+            Check(confirmations==1 && host.Writes==1,"Verification enforcement repeated or skipped the approved write: confirmations="+confirmations+" writes="+host.Writes+" calls="+provider.Calls+" result="+(result.Text??""));
+            Check(provider.Calls==4,"Verification enforcement did not perform bounded repair attempts: calls="+provider.Calls+" writes="+host.Writes+" reads="+host.Reads+" result="+(result.Text??""));
+            Check(result.Text.Contains("could not be verified") || result.Text.Contains("runtime stopped safely"),"Unverified write was incorrectly reported as completed: calls="+provider.Calls+" result="+(result.Text??""));
         } finally { settings.SelectedProviderId=oldProvider; settings.Privacy=oldPrivacy; settings.PreferLocalWhenAvailable=oldLocal; }
     }
 
