@@ -50,7 +50,8 @@
   booleans and durations only. Complete uninstall still deletes the
   whole logs tree last and nothing logs after that sweep, so no monitor
   file survives uninstall.
-- About tab → **Bug monitor / مانیتور باگ** (fa/en): shows the exact path,
+- About (☰ menu; About is not a tab in the shipped pane) → **Bug monitor /
+  مانیتور باگ** (fa/en): shows the exact path,
   copies it, opens the folder, and **Save complete bug report (JSON)**
   exports one sendable file merging the bug monitor, installer events,
   structured errors, runtime traces, environment, self-check and bounded
@@ -108,7 +109,7 @@
   timestamps.
 - Global capture in each add-in: `AppDomain.UnhandledException` and
   `TaskScheduler.UnobservedTaskException` are recorded, never silent.
-- About tab: **System** card + recent-error count + one-click diagnostic
+- About (☰ menu): **System** card + recent-error count + one-click diagnostic
   report export (JSON: structural traces, environment, recent structured
   errors — no prompts, documents, endpoints, model IDs or credentials).
 
@@ -136,7 +137,7 @@ COM `Range.Formula` (canonical en-US, locale-safe; never `FormulaLocal`).
   provider names, numbers, codes and paths inside Persian text stay
   readable left-to-right, and vice versa.
 - Gate: `python3 build/check-localization.py` (CI) — fa/en key parity
-  (334 keys), no empty values, no hard-coded visible XAML strings outside
+  (335 keys), no empty values, no hard-coded visible XAML strings outside
   the allowlist (brand/host names, compatibility mode names, spec-mandated
   About content).
 - Known limit: the custom ComboBox template keeps its chevron on the right

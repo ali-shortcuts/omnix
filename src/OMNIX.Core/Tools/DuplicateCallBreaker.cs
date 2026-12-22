@@ -339,18 +339,6 @@ namespace OMNIX.Core.Tools
         }
 
         /// <summary>
-        /// Legacy shorthand: the call executed successfully. Prefer
-        /// NoteOutcome, which distinguishes failure / not-started /
-        /// user-cancelled so only executed calls count.
-        /// </summary>
-        public void NoteExecuted(string toolName, string argumentsJson)
-        {
-            NoteOutcome(toolName, argumentsJson,
-                ToolNames.IsWriteTool(ToolNames.Normalize(toolName)),
-                ToolCallOutcome.ExecutedSuccess);
-        }
-
-        /// <summary>
         /// The allowed call never started (validation / skill-gate /
         /// plan / Ask-mode / preview / approval block): it must not
         /// count as executed, so the identical retry stays legal.

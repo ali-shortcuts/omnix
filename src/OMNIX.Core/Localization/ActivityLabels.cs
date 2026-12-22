@@ -20,8 +20,15 @@ namespace OMNIX.Core.Localization
                 (language.StartsWith("fa", StringComparison.OrdinalIgnoreCase) ||
                  language.StartsWith("prs", StringComparison.OrdinalIgnoreCase) ||
                  language.StartsWith("per", StringComparison.OrdinalIgnoreCase));
-            Func<string, string> T = lookup ??
-                (key => BuiltIn(key, fa));
+            // Phase-suffix keys live in BuiltIn only (no XML key-count
+            // churn); a lookup that returns the raw key means missing,
+            // so fall back to the built-in fa/en wording.
+            Func<string, string> T = key =>
+            {
+                string value = lookup == null ? null : lookup(key);
+                return string.IsNullOrEmpty(value) || value == key
+                    ? BuiltIn(key, fa) : value;
+            };
             string text = label;
 
             text = ReplacePrefix(text, "waiting for model",
@@ -62,6 +69,21 @@ namespace OMNIX.Core.Localization
             text = text.Replace(" · action=repair",
                 " · " + T("S.Activity.Action") + "=" +
                 T("S.Activity.Repair"));
+            // Tool lifecycle phase suffix (ChatView appends it so
+            // inspect/preview/complete of the same tool are distinct
+            // chronological lines, not one deduped label).
+            text = text.Replace(" · inspect",
+                " · " + T("S.Activity.Inspect"));
+            text = text.Replace(" · preview",
+                " · " + T("S.Activity.Preview"));
+            text = text.Replace(" · complete",
+                " · " + T("S.Activity.Complete"));
+            text = text.Replace(" · failed",
+                " · " + T("S.Activity.Failed"));
+            text = text.Replace(" · cancelled",
+                " · " + T("S.Activity.Cancelled"));
+            text = text.Replace(" · visual",
+                " · " + T("S.Activity.Visual"));
             return text;
         }
 
@@ -87,6 +109,12 @@ namespace OMNIX.Core.Localization
                 case "S.Activity.Repair": return fa ? "اصلاح" : "repair";
                 case "S.Activity.BuildingDatabase": return fa ? "ساخت دیتابیس" : "building database";
                 case "S.Activity.Next": return fa ? "بعدی" : "next";
+                case "S.Activity.Inspect": return fa ? "بررسی مقصد" : "inspect";
+                case "S.Activity.Preview": return fa ? "پیش‌نمایش" : "preview";
+                case "S.Activity.Complete": return fa ? "تمام شد" : "complete";
+                case "S.Activity.Failed": return fa ? "ناموفق" : "failed";
+                case "S.Activity.Cancelled": return fa ? "لغو شد" : "cancelled";
+                case "S.Activity.Visual": return fa ? "بررسی دیداری" : "visual check";
                 default: return key;
             }
         }

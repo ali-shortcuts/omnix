@@ -29,7 +29,7 @@ matrix that any future builder MUST keep up to date.
 | Phase | Item | Files |
 | --- | --- | --- |
 | 7.1–7.4 | ProviderRegistry + Groq + OpenRouter + provider dropdown | `AiGateway/ProviderRegistry.cs`, `Adapters/GroqAdapter.cs`, `Adapters/OpenRouterAdapter.cs`, `Ui/Views/SettingsView.xaml(.cs)` |
-| 8.1–8.2 | Custom provider + real Test Connection | `Adapters/CustomOpenAiCompatibleAdapter.cs` |
+| 8.1–8.2 | Custom provider + real Test model(s) probe (shipped Settings label) | `Adapters/CustomOpenAiCompatibleAdapter.cs` |
 | 9.1–9.3 | Local AI probe (11434/1234) + availability + local-first default | `AiGateway/PrivacyGate.cs` (`ProviderRouter`), Settings UI |
 | 10.1–10.3 | DPAPI keys + full settings UI + no-plaintext-on-disk | `Settings/SettingsManager.cs`, `SettingsView` |
 
@@ -44,7 +44,7 @@ matrix that any future builder MUST keep up to date.
 
 | Phase | Item | Files |
 | --- | --- | --- |
-| 13.1–13.3 | TokenEstimator / Chunker / no-full-workbook | `ContextLimiter/ContextLimiter.cs` |
+| 13.1–13.3 | TokenEstimator / Summarizer / no-full-workbook | `ContextLimiter/ContextLimiter.cs` |
 | 14.1–14.4 | Read tools + chart capture + Gemini Vision + attach button | `Tools/Tools.cs`, `ToolExecutor.cs`, `ExcelHostAdapter.CaptureChartAsImage`, `ChatView` attach buttons |
 | 15.1–15.4 | Write tools + preview + native undo | `ToolExecutor.ExecuteWriteAsync`, `OmnixDialogs.ConfirmWritePreview`, `WordHostAdapter` (UndoRecord), `ExcelWrite.Apply` |
 | 16.1–16.2 | Prompt-injection test approach | `Security/UntrustedData.cs` (wrap + guard), see the "Prompt-injection test" section below |

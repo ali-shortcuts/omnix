@@ -182,14 +182,12 @@ waiting on a 20-stage build).
 Now (`VisualLoop.EffectivePaceMs`):
 - **Instant (≤1 ms setting): 0** — no timer wait; one dispatcher yield at
   Render priority so the selection reveal can paint and Stop can run.
-- **Fast (300 preset): 40 ms** — selection movement stays perceptible,
-  ~7× faster than before. (A custom slider value of exactly 300 also maps
-  to the fast band; other slider values 100–2000 are honoured as chosen.)
-- Normal/Slow/custom unchanged; teaching mode still forces ≥800 ms per
-  step (the 800 ms floor). This is disclosed in the UI, not silent: the
-  composer speed button tooltip (`S.Speed.TeachingFloor`, fa/en) and the Settings
-  teaching-mode hint both state that Fast/Instant cannot go below
-  800 ms while teaching mode is on.
+- **Fast (100 ms preset) / Normal (250 ms) / Slow (700 ms)**: the
+  Settings stage-pause slider value (100–2000) is honoured as chosen;
+  there is no speed button in the shipped composer.
+- Teaching mode floors pace at 700 ms per step
+  (`VisualLoop.EffectivePaceMs`: `max(700, min(2000, setting))`), so
+  Fast/Instant cannot go below 700 ms while teaching mode is on.
 - Other delays audited and intentionally kept: provider retry backoff
   (`Resilience.cs`, network politeness, not pacing), privacy-gate probe
   timeout. `Agent/ExecutionPlan.cs` has a `Task.Delay(1)` per verification

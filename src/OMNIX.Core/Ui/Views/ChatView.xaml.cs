@@ -43,6 +43,7 @@ namespace OMNIX.Core.Ui
         private bool _busy;
         private string _lastOperationPhase;
         private bool _activityUserCollapsed;
+        private string _lastActivityDisplayKey = "";
         private bool _stopRequested;
         private readonly Queue<string> _operationHistory = new Queue<string>();
         private string _lastHistoryContent = "";
@@ -1553,7 +1554,21 @@ namespace OMNIX.Core.Ui
                 }
                 return;
             }
-            if (!_busy || generation != _executionGeneration) return;
+            if (!_busy || generation != _executionGeneration)
+            {
+                // Emitted-but-never-rendered proof, once per
+                // generation+reason (heartbeats must not flood).
+                string dropKey = "not_shown|" + generation + "|" +
+                    (!_busy ? "not_busy" : "stale_generation") + "|" + phase;
+                if (dropKey != _lastActivityDisplayKey)
+                {
+                    _lastActivityDisplayKey = dropKey;
+                    RuntimeDiagnosticJournal.ActivityDisplay("not_shown",
+                        "reason=" + (!_busy ? "not_busy" : "stale_generation") +
+                        ";phase=" + phase + ";generation=" + generation);
+                }
+                return;
+            }
             _lastOperationPhase = phase;
             // Heartbeat/phase-only reports carry no operation text:
             // keep the last tool/stage/skill label instead of wiping
@@ -1587,15 +1602,26 @@ namespace OMNIX.Core.Ui
             ExecutionLesson.Visibility = Visibility.Collapsed;
             // One line per real change: heartbeat repeats of the same
             // section/tool/stage must not flood or overlap the box.
-            string content = !string.IsNullOrEmpty(_executionOperation) &&
-                    _executionOperation != "request"
+            // Tool lifecycle phases ride in the line: inspect ->
+            // preview -> complete of the SAME tool label are three
+            // real steps, and content-only dedupe collapsed them
+            // into one line (precise live display, Ali).
+            string rawOperation = _executionOperation;
+            if (!string.IsNullOrEmpty(rawOperation) &&
+                (phase == "inspect" || phase == "preview" ||
+                 phase == "complete" || phase == "failed" ||
+                 phase == "cancelled" || phase == "visual"))
+                rawOperation += " · " + phase;
+            string content = !string.IsNullOrEmpty(rawOperation) &&
+                    rawOperation != "request"
                 ? Localization.ActivityLabels.Localize(
-                    _executionOperation, UiLanguage,
+                    rawOperation, UiLanguage,
                     key => Localization.Strings.T(key, UiLanguage))
                 : ExecutionText.Text;
-            if (content != _lastHistoryContent)
+            string historyKey = (phase ?? "") + "|" + content;
+            if (historyKey != _lastHistoryContent)
             {
-                _lastHistoryContent = content;
+                _lastHistoryContent = historyKey;
                 _operationHistory.Enqueue(Localization.BidiText.LocalizeDigits(
                     DateTime.Now.ToString("HH:mm:ss"),
                     Localization.Strings.IsPersian(UiLanguage)) + "  " + content);
@@ -1609,6 +1635,26 @@ namespace OMNIX.Core.Ui
                     ExecutionHistory.CaretIndex = ExecutionHistory.Text.Length;
                     ExecutionHistory.ScrollToEnd();
                 }), DispatcherPriority.Background);
+            }
+            // Rendered proof on every new activity line (and first
+            // line of a request): flags/counts only, never the line
+            // text (sheet names stay in the pane). Ali's bug file
+            // proved emission, never that anything was visible.
+            string shownKey = "shown|" + generation + "|" +
+                _operationHistory.Count + "|" + phase;
+            if (shownKey != _lastActivityDisplayKey)
+            {
+                _lastActivityDisplayKey = shownKey;
+                RuntimeDiagnosticJournal.ActivityDisplay("shown",
+                    "phase=" + phase +
+                    ";lines=" + _operationHistory.Count +
+                    ";detailsVisible=" +
+                        (ExecutionDetails.Visibility == Visibility.Visible) +
+                    ";statusRowVisible=" +
+                        (ComposerStatusRow.Visibility == Visibility.Visible) +
+                    ";headerShown=" + (ExecutionText.Text.Length > 0) +
+                    ";userCollapsed=" + _activityUserCollapsed +
+                    ";generation=" + generation);
             }
             if (terminal)
             {
@@ -2068,6 +2114,9 @@ namespace OMNIX.Core.Ui
                 && e.ImeProcessedKey == Key.None)
             {
                 e.Handled = true;
+                // Enter-send had no click particle: Ali's file shows
+                // requests starting with no on_send before them.
+                RuntimeDiagnosticJournal.Ui("on_send_enter");
                 Send();
             }
         }

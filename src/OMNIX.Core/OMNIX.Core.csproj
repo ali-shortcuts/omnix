@@ -194,6 +194,7 @@
     <Compile Include="Context\PowerPointHostAdapter.cs" />
     <Compile Include="Context\WordHostAdapter.cs" />
     <Compile Include="ContextLimiter\ContextLimiter.cs" />
+    <Compile Include="Errors\ErrorCode.cs" />
     <Compile Include="Errors\OmnixErrors.cs" />
     <Compile Include="Localization\ActivityLabels.cs" />
     <Compile Include="Localization\Strings.cs" />

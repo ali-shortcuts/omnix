@@ -1,5 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+using OMNIX.Core.Agent;
+using OMNIX.Core.Agent.Database;
 using OMNIX.Core.Settings;
 using OMNIX.Core.Tools;
 using OMNIX.Core.Ui;
@@ -32,6 +37,86 @@ internal static class DatabaseRescueTests
               DeterministicFallback.ShouldBuildFirst(
                 "سلام میشه برم یک بار یک دیتابیس دوکان بسازی", null),
             "rescue: exact Ali دوکان sentence builds deterministically first");
+        // Repeated end-to-end deterministic shop trace (Ali: test
+        // repeatedly why it does not build): exact sentence ->
+        // template -> auto-loaded skills satisfy the build gate ->
+        // fa shop spec -> compiled stages -> every stage apply+verify
+        // activity in order. Root cause pinned: «دوکان» must select
+        // afghan-business (دکان trigger alone is not a substring of
+        // دوکان, so only excel-database loaded and the gate returned
+        // AutoLoadAndRetry, which deterministic-first dropped).
+        {
+            var packs = SkillLoader.Merge(
+                SkillLoader.BundledTexts(typeof(DatabaseRescueTests).Assembly),
+                new List<KeyValuePair<string, string>>());
+            bool repeatedOk = true;
+            int stageCount = 0;
+            for (int iter = 0; iter < 25 && repeatedOk; iter++)
+            {
+                const string exact =
+                    "سلام میشه برم یک بار یک دیتابیس دوکان بسازی";
+                string tpl2, src2, rej2;
+                repeatedOk = DeterministicFallback.TryResolveGuarded(
+                    exact, null, out tpl2, out src2, out rej2) &&
+                    tpl2 == "shop" && rej2 == "none";
+                var selected = SkillSelector.Select(
+                    packs, SkillHost.Excel, exact);
+                var ordered = SkillGate.OrderedForAutoLoad(
+                    selected, SkillHost.Excel);
+                repeatedOk = repeatedOk &&
+                    ordered.Any(p => p.Id == "afghan-business");
+                var gate = new SkillGateState();
+                foreach (var loaded in ordered) gate.MarkLoaded(loaded.Id);
+                var req = SkillGate.RequirementFor(packs, SkillHost.Excel,
+                    "build_database",
+                    "{\"template\":\"shop\",\"language\":\"fa\"}", exact);
+                repeatedOk = repeatedOk && req != null &&
+                    gate.Check(req) == SkillGateDecision.Allow;
+                List<string> errors;
+                var spec = DatabaseTemplates.Load("shop",
+                    new JObject { ["language"] = "fa" }, out errors);
+                repeatedOk = repeatedOk && spec != null;
+                if (!repeatedOk) break;
+                var shopPlan = DatabaseCompiler.Compile(spec);
+                stageCount = shopPlan.Stages.Count;
+                var activity = new List<string>();
+                var runner = new StageRunner
+                {
+                    BeforeWrite = stage => null,
+                    Apply = stage => { },
+                    Verify = stage => System.Threading.Tasks.Task
+                        .FromResult("POSTCONDITIONS PASSED"),
+                    Pace = () => System.Threading.Tasks.Task.FromResult(0),
+                    PaceVerify = () =>
+                        System.Threading.Tasks.Task.FromResult(0),
+                    OnPhase = (stage, phase) => activity.Add(
+                        (shopPlan.Stages.IndexOf(stage) + 1) + "/" +
+                        shopPlan.Stages.Count + " · " + stage.Description +
+                        " · tool=" + stage.Tool + " · action=" + phase)
+                };
+                var run = runner.RunAsync(shopPlan.Stages)
+                    .GetAwaiter().GetResult();
+                repeatedOk = run.Success &&
+                    run.Completed == shopPlan.Stages.Count &&
+                    activity.Count == shopPlan.Stages.Count * 2 &&
+                    activity[0].StartsWith("1/" + shopPlan.Stages.Count) &&
+                    activity[activity.Count - 1].Contains(
+                        "action=verify") &&
+                    shopPlan.Sheets.Count > 0;
+            }
+            check(repeatedOk && stageCount > 0,
+                "rescue: دوکان deterministic shop build x25 gate+stages+activity");
+            // Continuation with no domain words: gate auto-loads, and
+            // the flagged result is what deterministic retry keys on.
+            var contReq = SkillGate.RequirementFor(packs, SkillHost.Excel,
+                "build_database", "{\"template\":\"shop\"}", "حالا بساز");
+            var contGate = new SkillGateState();
+            contGate.MarkLoaded("excel-database");
+            check(contGate.Check(contReq) ==
+                      SkillGateDecision.AutoLoadAndRetry &&
+                  contGate.Check(contReq) == SkillGateDecision.Allow,
+                "rescue: continuation gate auto-load then retry passes");
+        }
         check(DeterministicFallback.ShouldBuildFirst(
                 "برای دکانم دیتابیس فروش و انبار بساز", null) &&
               DeterministicFallback.ShouldBuildFirst("حالا بساز",
@@ -122,6 +207,13 @@ internal static class DatabaseRescueTests
             "src/OMNIX.Core/AiGateway/Resilience.cs"));
         check(resilience.Contains("ErrorCode.TIMEOUT) return false"),
             "provider: timeout not retried");
+        check(gateway.Contains("skill_gate_auto_loaded_retry") &&
+              gateway.Contains("result.SkillGateAutoLoaded") &&
+              executor.Contains("SkillGateAutoLoaded = true") &&
+              executor.Contains(
+                  "EmitActivity(\"load_skill · \" + pack.Id") &&
+              executor.Contains("load_skill · none"),
+            "rescue: deterministic retry after skill-gate auto-load, exact activity");
         check(executor.Contains("confirmation_wait") &&
               executor.Contains("UseInlineComposer(preview)"),
             "rescue: inline confirmation phase recorded");

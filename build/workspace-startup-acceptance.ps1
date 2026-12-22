@@ -206,7 +206,11 @@ class WorkspaceStartupRegression {
             var discovered=(List<string>)settings.GetType().GetField("_discoveredModels",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(settings);
             discovered.Clear(); discovered.AddRange(new[]{"CaseModel","casemodel"});
             settings.GetType().GetMethod("RefreshModelOptions",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(settings,new object[]{"private/ExactModel"});
-            Check(model.Items.Contains("CaseModel") && model.Items.Contains("casemodel") && model.Text=="private/ExactModel","Catalog refresh changed model identity");
+            // Clean Settings (Ali): discovered models live in the
+            // model list below with keep checkboxes; the combo holds
+            // only kept/saved models + the current exact ID, so a
+            // catalog refresh must not flood it or change identity.
+            Check(!model.Items.Contains("CaseModel") && !model.Items.Contains("casemodel") && model.Items.Contains("private/ExactModel") && model.Text=="private/ExactModel","Catalog refresh changed model identity or flooded combo with discovered models");
 
             var verified=(Dictionary<string,ModelVerificationResult>)settings.GetType().GetField("_modelVerification",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(settings);
             verified.Clear();
@@ -262,9 +266,19 @@ class WorkspaceStartupRegression {
                   "Removed Settings prose must not exist");
             var apiPlain=(TextBox)settings.FindName("ApiKeyPlainBox");
             var apiMasked=(PasswordBox)settings.FindName("ApiKeyBox");
-            var apiEye=(Button)settings.FindName("ApiKeyEyeButton");
+            // ApiKeyEyeButton is a ToggleButton in XAML (checked =
+            // plain text shown); casting it to Button throws
+            // InvalidCastException on Windows (PR220 CI).
+            var apiEye=(ToggleButton)settings.FindName("ApiKeyEyeButton");
             Check(apiPlain!=null && apiMasked!=null && apiEye!=null,"API key masked/eye controls missing");
-            Check(apiPlain.Visibility==Visibility.Collapsed && apiMasked.PasswordChar=='*',"API key must start masked with stars");
+            Check(apiPlain.Visibility==Visibility.Collapsed && apiMasked.Visibility==Visibility.Visible && apiMasked.PasswordChar=='*' && apiEye.IsChecked!=true,"API key must start masked with stars");
+            // Eye on: plain box shows exactly the typed key; eye off:
+            // masked stars return and the plain copy is cleared.
+            string typedKey=apiMasked.Password;
+            apiEye.IsChecked=true; apiEye.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(apiPlain.Visibility==Visibility.Visible && apiMasked.Visibility==Visibility.Collapsed && apiPlain.Text==typedKey,"API key eye did not reveal the typed key");
+            apiEye.IsChecked=false; apiEye.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(apiPlain.Visibility==Visibility.Collapsed && apiPlain.Text.Length==0 && apiMasked.Visibility==Visibility.Visible && apiMasked.Password==typedKey,"API key eye did not re-mask the typed key");
             Check(settings.FindName("LoadModelsButton")!=null && settings.FindName("GetApiKeyButton")!=null,
                   "Detect models / Get API Key controls missing");
             // Live activity (Ali): sections/tools/instructions/database
@@ -283,7 +297,9 @@ class WorkspaceStartupRegression {
             Check(((FrameworkElement)liveChat.FindName("ComposerStatusRow")).Visibility==Visibility.Visible,"Live activity status row not visible while busy");
             Check(((FrameworkElement)liveChat.FindName("ExecutionDetails")).Visibility==Visibility.Visible,"Live activity details not open while busy");
             var liveText=(TextBlock)liveChat.FindName("ExecutionText");
-            Check(liveText.Text.Contains("3/12"),"Live activity lost database stage label: "+liveText.Text);
+            // Header is ONLY "Waiting for model" (Ali); the database
+            // stage label lives in the chronological history below.
+            Check(liveText.Text=="Waiting for model","Live activity header must be Waiting for model only: "+liveText.Text);
             var liveHistory=(TextBox)liveChat.FindName("ExecutionHistory");
             Check(liveHistory.Text.Contains("Skill · excel-database") && liveHistory.Text.Contains("3/12") && liveHistory.Text.Contains("Tool=create_data_table") && !liveHistory.Text.Contains("load_skill"),"Live activity history missing localized skill/stage lines: "+liveHistory.Text);
             Check(liveText.FontFamily.Source.Contains("Arial") && liveHistory.FontFamily.Source.Contains("Arial"),"Activity font is not Arial");

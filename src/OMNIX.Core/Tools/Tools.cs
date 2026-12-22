@@ -1258,6 +1258,12 @@ namespace OMNIX.Core.Tools
         // WriteNotStarted rejections (skill gate, plan rejection), this is
         // terminal: the gateway must never pressure the model to retry.
         public bool WriteCancelledByUser { get; set; }
+        // Skill gate auto-loaded the required skill and marked it loaded;
+        // nothing was built, but an immediate retry of the SAME call now
+        // passes the gate. Deterministic callers must retry once instead
+        // of treating this as a generic not-started failure (the model
+        // path retries via the tool result text; code callers cannot).
+        public bool SkillGateAutoLoaded { get; set; }
         // Code-generated sheet/range citations for what was built (build_database).
         // UI may render these as clickable chips via CitationNavigator; null otherwise.
         public List<Agent.Database.CellCitation> Citations { get; set; }

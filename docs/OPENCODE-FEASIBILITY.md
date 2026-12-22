@@ -116,7 +116,7 @@ Official Inference API (https://opencode.ai/docs/console/api/inference):
   with extra `type`, `cost`, `capabilities`, `modalities` fields, where
   cost `0` means free (https://opencode.ai/docs/console/api/models).
   **Consequence:** a 200 from `/models` does not prove the key is valid;
-  OMNIX's Test Connection must send the key and rely on a real model probe,
+  OMNIX's Test model(s) probe must send the key and rely on a real model probe,
   consistent with `docs/PROVIDER_MATRIX.md` diagnostics policy.
 
 ## Terms that shape the integration

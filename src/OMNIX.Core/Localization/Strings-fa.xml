@@ -78,7 +78,6 @@
     <sys:String x:Key="S.Chat.EmptyResponse">(مدل پاسخ خالی داد — دوباره تلاش کنید یا مدل را در تنظیمات عوض کنید)</sys:String>
     <sys:String x:Key="S.Chat.ScopeStopped">متوقف شد: سند فعال Office تغییر کرد، پس چیز دیگری اعمال نشد. به سند اصلی برگردید و دوباره بفرستید.</sys:String>
     <sys:String x:Key="S.Chat.Copied">در حافظه کپی شد</sys:String>
-    <sys:String x:Key="S.Chat.NothingToCopy">چیزی برای کپی نیست</sys:String>
     <sys:String x:Key="S.Chat.RetryEmpty">هنوز چیزی برای تلاش دوباره نیست</sys:String>
     <sys:String x:Key="S.Chat.Cleared">گفت‌وگو پاک شد</sys:String>
     <sys:String x:Key="S.Chat.NewSession">گفت‌وگوی جدید شروع شد</sys:String>
@@ -221,10 +220,6 @@
     <sys:String x:Key="S.Pane.DockRight">چسباندن به راست</sys:String>
     <sys:String x:Key="S.Pane.DockLeft">چسباندن به چپ</sys:String>
     <sys:String x:Key="S.Pane.Float">شناور کردن (جدا کردن)</sys:String>
-    <sys:String x:Key="S.Speed.Slow">آهسته</sys:String>
-    <sys:String x:Key="S.Speed.Normal">عادی</sys:String>
-    <sys:String x:Key="S.Speed.Fast">سریع</sys:String>
-    <sys:String x:Key="S.Speed.Instant">فوری</sys:String>
     <sys:String x:Key="S.Visual.Checking">بررسی چیدمان</sys:String>
     <sys:String x:Key="S.Visual.Structural">بررسی ساختاری چیدمان</sys:String>
     <sys:String x:Key="S.Settings.Vision">بینایی مدل (بررسی عکس نتیجهٔ نهایی)</sys:String>
@@ -304,6 +299,12 @@
     <sys:String x:Key="S.Activity.Repair">اصلاح</sys:String>
     <sys:String x:Key="S.Activity.BuildingDatabase">ساخت دیتابیس</sys:String>
     <sys:String x:Key="S.Activity.Next">بعدی</sys:String>
+    <sys:String x:Key="S.Activity.Inspect">بررسی مقصد</sys:String>
+    <sys:String x:Key="S.Activity.Preview">پیش‌نمایش</sys:String>
+    <sys:String x:Key="S.Activity.Complete">تمام شد</sys:String>
+    <sys:String x:Key="S.Activity.Failed">ناموفق</sys:String>
+    <sys:String x:Key="S.Activity.Cancelled">لغو شد</sys:String>
+    <sys:String x:Key="S.Activity.Visual">بررسی دیداری</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Inspect">مقصد واقعی پیش از تغییر بررسی می‌شود.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Preview">محدوده و تغییر پیشنهادی آماده می‌شود.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Apply">ابزار واقعی Office تغییر را اجرا می‌کند.</sys:String>

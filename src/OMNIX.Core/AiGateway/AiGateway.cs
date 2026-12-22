@@ -553,7 +553,7 @@ namespace OMNIX.Core.AiGateway
                     BugMonitorAudit.RecordProviderSample(provider.Info.Id,
                         sw.ElapsedMilliseconds, false, 0, Logger.HostName);
                     RuntimeDiagnosticJournal.Event("provider_call_end", null, "error", sw.ElapsedMilliseconds, ex.Code,
-                        "round=" + (round + 1) + "; reason=" +
+                        "round=" + (round + 1) + "; " +
                         RuntimeDiagnosticJournal.FailureReason(ex.Message) +
                         SafeProviderErrorFields(ex.TechnicalDetails));
                     // No automatic routing/switching and no switch
@@ -1302,11 +1302,35 @@ namespace OMNIX.Core.AiGateway
                          t.Role == ChatRole.User && ContainsPersian(t.Text)));
                 var args = new JObject { ["template"] = template };
                 if (persianRequest) args["language"] = "fa";
-                var result = await toolExecutor.ExecuteAsync(new ToolCall
+                // Skill-gate auto-load is not a build failure: the gate
+                // marked the required skill loaded and nothing was
+                // applied, so retry the SAME deterministic call once
+                // immediately. Without this, a request whose auto-load
+                // picked only excel-database (e.g. «دیتابیس دوکان»:
+                // دکان trigger is not a substring of دوکان) silently
+                // fell through to the slow model / provider error and
+                // the known template never built.
+                ToolResult result = null;
+                for (int attempt = 0; attempt < 2; attempt++)
                 {
-                    Name = ToolNames.BuildDatabase,
-                    ArgumentsJson = args.ToString(Newtonsoft.Json.Formatting.None)
-                }, hostAdapter, ct).ConfigureAwait(true);
+                    result = await toolExecutor.ExecuteAsync(new ToolCall
+                    {
+                        Name = ToolNames.BuildDatabase,
+                        ArgumentsJson = args.ToString(
+                            Newtonsoft.Json.Formatting.None)
+                    }, hostAdapter, ct).ConfigureAwait(true);
+                    if (result == null || !result.SkillGateAutoLoaded ||
+                        attempt == 1)
+                        break;
+                    RuntimeDiagnosticJournal.Event(
+                        "deterministic_fallback", ToolNames.BuildDatabase,
+                        "skill_gate_auto_loaded_retry", null, null,
+                        "template=" + template + ";reason=" + reason);
+                    toolExecutor.ReportRequestPhase(
+                        "deterministic_rescue",
+                        "template=" + template + ";attempt=2",
+                        "build_database · " + template);
+                }
                 buildMayHaveApplied = result != null &&
                     !result.WriteNotStarted;
                 if (!DeterministicFallback.IsTerminal(result))

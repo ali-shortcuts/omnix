@@ -470,7 +470,7 @@ namespace OMNIX.Core.Settings
         }
 
         /// <summary>Explicit user save (Settings page Save button). Unlike a
-        /// routine save (mode/speed toggle, failover), this may overwrite a
+        /// routine save (mode/speed toggle, model click), this may overwrite a
         /// corrupt settings.dat with the last good in-memory state — that is
         /// the recovery path when the file was damaged externally.</summary>
         public void SaveExplicit()

@@ -69,13 +69,6 @@ namespace OMNIX.Core.Ui
         // different Office host invalidates by construction.
         private static readonly SystemCardCache CardCache = new SystemCardCache();
 
-        /// <summary>Explicit environment-change signal (e.g. runtime
-        /// installed while Office stayed open): next About load re-detects.</summary>
-        public static void InvalidateSystemCardCache()
-        {
-            CardCache.Invalidate();
-        }
-
         /// <summary>fa/en switch: code-set text (system card, recent
         /// errors, learning status) follows the new language. XAML
         /// DynamicResource text is swapped by WorkspaceController.</summary>

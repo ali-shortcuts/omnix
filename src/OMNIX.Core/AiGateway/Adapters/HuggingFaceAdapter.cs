@@ -29,7 +29,6 @@ namespace OMNIX.Core.AiGateway.Adapters
         private readonly HttpClient _catalogClient;
         private ProviderCredentials _creds;
         private HashSet<string> _visionModels;
-        private HashSet<string> _currentlyFreeRoutes;
 
         public HuggingFaceAdapter()
         {
@@ -153,7 +152,6 @@ namespace OMNIX.Core.AiGateway.Adapters
                         }
 
                         _visionModels = vision;
-                        _currentlyFreeRoutes = freeRoutes;
 
                         var ordered = new List<string>();
                         ordered.AddRange(freeRoutes.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
@@ -201,11 +199,6 @@ namespace OMNIX.Core.AiGateway.Adapters
             bool flag = _visionModels != null &&
                 (_visionModels.Contains(Model) || _visionModels.Contains(baseId));
             return VisionCapability.Effective(Info.Id, Model, flag, false);
-        }
-
-        public bool IsCurrentModelCurrentlyFree()
-        {
-            return _currentlyFreeRoutes != null && _currentlyFreeRoutes.Contains(Model);
         }
 
         private static string StripRoutingSuffix(string model)

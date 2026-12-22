@@ -190,21 +190,5 @@ namespace OMNIX.Core.Localization
             return new Dictionary<string, string>(
                 IsPersian(language) ? ValuesFa.Value : ValuesEn.Value);
         }
-
-        /// <summary>Keys present in one language but missing/empty in the other (test gate).</summary>
-        public static List<string> MissingKeys()
-        {
-            var missing = new List<string>();
-            foreach (var pair in ValuesEn.Value)
-            {
-                string fa;
-                if (!ValuesFa.Value.TryGetValue(pair.Key, out fa) || string.IsNullOrWhiteSpace(fa))
-                    missing.Add("fa:" + pair.Key);
-                if (string.IsNullOrWhiteSpace(pair.Value)) missing.Add("en:" + pair.Key);
-            }
-            foreach (var pair in ValuesFa.Value)
-                if (!ValuesEn.Value.ContainsKey(pair.Key)) missing.Add("en:" + pair.Key);
-            return missing;
-        }
     }
 }

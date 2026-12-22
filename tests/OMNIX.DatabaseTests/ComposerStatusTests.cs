@@ -230,7 +230,7 @@ internal static class ComposerStatusTests
             "composer-status: still-waiting text completely removed");
         check(composer.Contains("MaxHeight=\"114\"") &&
               composer.Contains("Block.LineHeight=\"19\"") &&
-              code.Contains("content != _lastHistoryContent") &&
+              code.Contains("historyKey != _lastHistoryContent") &&
               code.Contains("DispatcherPriority.Background") &&
               code.Contains("ExecutionHistory.ScrollToEnd()"),
             "composer-status: activity scrolls clean, deduped, newest visible");

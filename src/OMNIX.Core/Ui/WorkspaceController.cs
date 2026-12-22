@@ -1315,23 +1315,6 @@ Localization.Strings.T("S.Chat.Interrupted");
             catch { View.Chat.ShowError(Localization.Strings.T("S.Chat.CopyFailed")); }
         }
 
-        public void CopyLastAnswer()
-        {
-            if (_disposed) return;
-            var last = TurnsSnapshot().LastOrDefault(t => t != null && t.Role == ChatRole.Assistant && !string.IsNullOrEmpty(t.Text));
-            if (last == null)
-            {
-                View.Chat.SetStatus(Localization.Strings.T("S.Chat.NothingToCopy"));
-                return;
-            }
-            try
-            {
-                Clipboard.SetText(last.Text);
-                View.Chat.SetStatus(Localization.Strings.T("S.Chat.Copied"));
-            }
-            catch { View.Chat.ShowError(Localization.Strings.T("S.Chat.CopyFailed")); }
-        }
-
         public void RetryLast()
         {
             if (_disposed || _busy || Volatile.Read(ref _sendPending) != 0) return;

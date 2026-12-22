@@ -31,6 +31,8 @@
     <Compile Include="..\..\src\OMNIX.Core\Logging\BugMonitor.cs" Link="Logging\BugMonitor.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\BugMonitorAudit.cs" Link="Logging\BugMonitorAudit.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\Logger.cs" Link="Logging\Logger.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Errors\ErrorCode.cs" Link="Errors\ErrorCode.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Logging\RuntimeDiagnosticJournal.cs" Link="Logging\RuntimeDiagnosticJournal.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Diagnostics\EnvironmentInfo.cs" Link="Diagnostics\EnvironmentInfo.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Localization\BidiText.cs" Link="Localization\BidiText.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Localization\TextDirection.cs" Link="Localization\TextDirection.cs" />

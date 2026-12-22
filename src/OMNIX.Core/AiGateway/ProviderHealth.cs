@@ -39,7 +39,9 @@ namespace OMNIX.Core.AiGateway
     ///   so the next send does not burn another counted free-tier attempt.
     /// - Deterministic request/config errors never poison provider availability.
     /// - Uses bounded exponential cooldowns so a broken provider cannot repeatedly stall Office.
-    /// - Maintains a latency EWMA used only to rank compatible failover/local candidates.
+    /// - Maintains a latency EWMA used only to rank compatible local
+    ///   candidates under LocalOnly / PreferLocal (never cloud failover:
+    ///   the selected provider/model stays and errors surface inline).
     /// - Never persists user data and never silently changes cloud providers.
     /// </summary>
     public sealed class ProviderHealthTracker

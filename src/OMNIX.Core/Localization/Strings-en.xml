@@ -85,7 +85,6 @@
     <sys:String x:Key="S.Chat.EmptyResponse">(the model returned an empty response — try again or switch model in Settings)</sys:String>
     <sys:String x:Key="S.Chat.ScopeStopped">Stopped: the active Office document changed, so nothing more was applied. Return to the original document and send again.</sys:String>
     <sys:String x:Key="S.Chat.Copied">Copied to clipboard</sys:String>
-    <sys:String x:Key="S.Chat.NothingToCopy">Nothing to copy</sys:String>
     <sys:String x:Key="S.Chat.RetryEmpty">Nothing to retry yet</sys:String>
     <sys:String x:Key="S.Chat.Cleared">Conversation cleared</sys:String>
     <sys:String x:Key="S.Chat.NewSession">New conversation started</sys:String>
@@ -221,10 +220,6 @@
     <sys:String x:Key="S.Reference.SearchFunction">Search function name</sys:String>
     <sys:String x:Key="S.Previous">Previous</sys:String>
     <sys:String x:Key="S.Next">Next</sys:String>
-    <sys:String x:Key="S.Speed.Slow">Slow</sys:String>
-    <sys:String x:Key="S.Speed.Normal">Normal</sys:String>
-    <sys:String x:Key="S.Speed.Fast">Fast</sys:String>
-    <sys:String x:Key="S.Speed.Instant">Instant</sys:String>
     <sys:String x:Key="S.Visual.Checking">Checking layout</sys:String>
     <sys:String x:Key="S.Visual.Structural">Structural layout check</sys:String>
     <sys:String x:Key="S.Settings.Vision">Model vision (final screenshot check)</sys:String>
@@ -304,6 +299,12 @@
     <sys:String x:Key="S.Activity.Repair">repair</sys:String>
     <sys:String x:Key="S.Activity.BuildingDatabase">building database</sys:String>
     <sys:String x:Key="S.Activity.Next">next</sys:String>
+    <sys:String x:Key="S.Activity.Inspect">inspect</sys:String>
+    <sys:String x:Key="S.Activity.Preview">preview</sys:String>
+    <sys:String x:Key="S.Activity.Complete">complete</sys:String>
+    <sys:String x:Key="S.Activity.Failed">failed</sys:String>
+    <sys:String x:Key="S.Activity.Cancelled">cancelled</sys:String>
+    <sys:String x:Key="S.Activity.Visual">visual check</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Inspect">Inspect the actual target before changing it.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Preview">Prepare the target range and proposed change.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Apply">The actual Office tool applies the change.</sys:String>

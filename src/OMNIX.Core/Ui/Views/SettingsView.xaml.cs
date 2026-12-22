@@ -129,6 +129,9 @@ namespace OMNIX.Core.Ui
 
         private void OnApiKeyEyeClick(object sender, RoutedEventArgs e)
         {
+            // Click particle only (shown/hidden); never the key.
+            RuntimeDiagnosticJournal.Ui("on_api_key_eye",
+                ApiKeyEyeButton.IsChecked == true ? "shown" : "hidden");
             _syncingApiKey = true;
             try
             {

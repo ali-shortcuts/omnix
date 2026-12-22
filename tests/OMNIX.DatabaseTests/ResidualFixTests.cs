@@ -68,6 +68,16 @@ internal static class ResidualFixTests
         check(ActivityLabels.Localize("read_range · Sheet1!A1", "fa")
                 == "read_range · Sheet1!A1",
             "residual: exact tool label unchanged");
+        // Tool lifecycle phases are distinct chronological lines.
+        check(ActivityLabels.Localize("build_database · inspect", "fa")
+                == "build_database · بررسی مقصد" &&
+              ActivityLabels.Localize("build_database · preview", "fa")
+                == "build_database · پیش‌نمایش" &&
+              ActivityLabels.Localize("build_database · complete", "en")
+                == "build_database · complete" &&
+              ActivityLabels.Localize("build_database · cancelled", "fa")
+                == "build_database · لغو شد",
+            "residual: activity tool-phase labels fa/en distinct");
 
         // Default black theme.
         check(OmnixSettings.CreateDefaults().Theme == ThemeMode.Dark,
@@ -136,6 +146,25 @@ internal static class ResidualFixTests
             BugMonitor.OverrideLogsDir = null;
             try { Directory.Delete(dir, true); } catch { }
         }
+
+        // PR220 Windows harness must match the shipped UI semantics:
+        // eye is a ToggleButton (Button cast throws on Windows),
+        // activity header is Waiting-only (stage in history), and
+        // the model combo holds kept/current only (discovered
+        // models stay in the list). Stale assertions failed CI
+        // while every Linux test stayed green.
+        string harness = Read(root,
+            "build/workspace-startup-acceptance.ps1");
+        check(harness.Contains(
+                  "(ToggleButton)settings.FindName(\"ApiKeyEyeButton\")") &&
+              !harness.Contains(
+                  "(Button)settings.FindName(\"ApiKeyEyeButton\")") &&
+              harness.Contains(
+                  "liveText.Text==\"Waiting for model\"") &&
+              !harness.Contains("liveText.Text.Contains(\"3/12\")") &&
+              harness.Contains(
+                  "!model.Items.Contains(\"CaseModel\")"),
+            "residual: Windows harness matches eye/header/combo UI");
 
         // Docs: failover/switch dialog removed from current docs.
         string docs = Read(root, "docs/PROVIDER_MATRIX.md") +

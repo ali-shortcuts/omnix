@@ -135,7 +135,8 @@ adapters keep their metadata in `ProviderRegistry`.
 Provider code compiling is not enough for release. Before release, test at least:
 
 1. API-key save/reload without plaintext leakage (including keyless Kilo with no key).
-2. Load Models against each configured cloud provider; free models listed first.
+2. Detect models against each configured cloud provider; free models listed first,
+   discovered models in the Settings model list (not flooded into the combo).
 3. Text streaming round-trip for Kilo, Z.ai, Groq, OpenRouter, Cloudflare, Cohere,
    Qwen, SambaNova (and Gemini/NVIDIA where region allows).
 4. Correct `401/403`, `402`, `429` (short vs daily), timeout and provider-policy
@@ -145,7 +146,8 @@ Provider code compiling is not enough for release. Before release, test at least
 7. OpenRouter `openrouter/free` and Kilo `kilo-auto/free` with no credits/key.
 8. Qwen free-quota model in Singapore region; verify no paid fallback is claimed free.
 9. Custom provider once without an API key and once with one.
-10. Every Settings `Get API Key` / docs button opens only the intended provider host.
+10. Every Settings `Get API Key` button opens only the intended provider host
+    (there is no separate provider documentation button in shipped Settings).
 11. Signup + first call from a real Afghanistan connection for Kilo, Z.ai, Groq,
     OpenRouter, Cloudflare, Cohere (geo claim verification).
 
