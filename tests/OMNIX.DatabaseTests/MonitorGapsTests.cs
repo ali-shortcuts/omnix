@@ -457,5 +457,29 @@ internal static class MonitorGapsTests
               acceptance.Contains("PrematureWriteHint") &&
               !acceptance.Contains("AcceptedStepHint"),
             "v02: PlanRecovery contract matches self-execution");
+        // CI regression (VerificationEnforcementRegression): a
+        // direct write with no plan/verifier was counted as
+        // VerifiedWrites=1, so the gateway accepted final text
+        // after 2 provider calls instead of running its bounded
+        // read-back repair (expected 4). Verified must mean
+        // native postconditions actually passed; applied-but-
+        // unverified stays unverified until a read-back, and
+        // plan aggregation must not inflate verified counts.
+        check(executor.Contains(
+                  "applied.VerifiedWrites = postconditionsPassed ? 1 : 0;") &&
+              executor.Contains(
+                  "applied.AppliedButUnverified = !postconditionsPassed;") &&
+              !executor.Contains(
+                  "applied.VerifiedWrites = postconditionsFailed ? 0 : 1;"),
+            "v02: direct write verified only on passed postconditions");
+        check(executor.Contains("verified += r.VerifiedWrites;") &&
+              !executor.Contains(
+                  "verified += Math.Max(r.VerifiedWrites"),
+            "v02: plan verified count never inflated from apply success");
+        check(gateway.Contains("result.VerifiedWrites >= result.AppliedWrites") &&
+              gateway.Contains("Applied != verified") &&
+              acceptance.Contains("provider.Calls==4") &&
+              acceptance.Contains("could not be verified"),
+            "v02: gateway bounded read-back repair for unverified write");
     }
 }
