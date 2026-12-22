@@ -1477,7 +1477,7 @@ class WorkspaceStartupRegression {
             Check(!string.IsNullOrWhiteSpace(faReference) && faReference != enReference && faReference.Contains("Excel") && faReference.Contains("Microsoft"), "Persian reference mode missing");
             Check(OmnixSettings.CreateDefaults().Privacy==PrivacyMode.CloudAllowed,"Fresh install cloud default incorrect");
             Check(OmnixSettings.CreateDefaults().Theme==ThemeMode.Dark,"Fresh install theme is not black/Dark");
-            Check(OmnixSettings.CreateDefaults().SchemaVersion==5,"Fresh install schema is not 5");
+            Check(OmnixSettings.CreateDefaults().SchemaVersion==6,"Fresh install schema is not 6");
             Check(typeof(OMNIX.Core.Ui.Dialogs.OmnixDialogs).GetMethod("ConfirmFailover")==null,"Switch-provider dialog returned");
             Check(typeof(AiGateway).GetEvent("SuggestFailover")==null,"Switch-provider event returned");
             Check(typeof(AiGateway).Assembly.GetType("OMNIX.Core.AiGateway.FailoverPolicy")==null,"FailoverPolicy returned");
