@@ -401,8 +401,6 @@ namespace OMNIX.Core.Ui
                     Margin = new Thickness(2, 0, 2, 4),
                     BorderThickness = new Thickness(1),
                     Cursor = Cursors.Hand,
-                SelectionBrush = new SolidColorBrush(Color.FromRgb(0x00, 0x7A, 0xFF)),
-                SelectionOpacity = 0.85,
                     ToolTip = string.IsNullOrEmpty(citation.Explanation)
                         ? Localization.BidiText.ForUi(citation.Format(persian), persian)
                         : Localization.BidiText.ForUi(citation.Explanation, persian)
@@ -584,8 +582,6 @@ namespace OMNIX.Core.Ui
                 Margin = new Thickness(0, 0, 6, 0),
                 BorderThickness = new Thickness(1),
                 Cursor = Cursors.Hand,
-                SelectionBrush = new SolidColorBrush(Color.FromRgb(0x00, 0x7A, 0xFF)),
-                SelectionOpacity = 0.85,
             };
             FlatButton.Apply(button);
             button.SetResourceReference(Control.BackgroundProperty, "B.Surface");
