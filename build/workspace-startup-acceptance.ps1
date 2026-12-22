@@ -826,7 +826,7 @@ class WorkspaceStartupRegression {
         var settings=SettingsManager.Instance.Settings; var providerId=settings.SelectedProviderId;
         var privacy=settings.Privacy; bool local=settings.PreferLocalWhenAvailable;
         try {
-            settings.SelectedProviderId="custom"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
+            settings.SelectedProviderId="custom"; settings.Models["custom"]="fixture-model"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
             var registry=new ProviderRegistry(); var provider=new PlanRecoveryProvider();
             var providers=(List<IProviderAdapter>)typeof(ProviderRegistry).GetField("_providers",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(registry);
             providers.Clear(); providers.Add(provider);
@@ -849,7 +849,7 @@ class WorkspaceStartupRegression {
         var settings=SettingsManager.Instance.Settings;
         var oldProvider=settings.SelectedProviderId; var oldPrivacy=settings.Privacy; bool oldLocal=settings.PreferLocalWhenAvailable;
         try {
-            settings.SelectedProviderId="custom"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
+            settings.SelectedProviderId="custom"; settings.Models["custom"]="fixture-model"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
             foreach(bool accept in new[]{false,true}) {
                 var registry=new ProviderRegistry(); var provider=new ContractProvider();
                 var providers=(List<IProviderAdapter>)typeof(ProviderRegistry).GetField("_providers",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(registry);
@@ -889,7 +889,7 @@ class WorkspaceStartupRegression {
         var settings=SettingsManager.Instance.Settings; var providerId=settings.SelectedProviderId;
         var privacy=settings.Privacy; bool local=settings.PreferLocalWhenAvailable;
         try {
-            settings.SelectedProviderId="custom"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
+            settings.SelectedProviderId="custom"; settings.Models["custom"]="fixture-model"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
             foreach(bool progress in new[]{false,true}) {
                 var registry=new ProviderRegistry();var provider=new SegmentProvider {Progress=progress};
                 var providers=(List<IProviderAdapter>)typeof(ProviderRegistry).GetField("_providers",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(registry);
@@ -946,7 +946,7 @@ class WorkspaceStartupRegression {
         var settings=SettingsManager.Instance.Settings;
         var oldProvider=settings.SelectedProviderId; var oldPrivacy=settings.Privacy; bool oldLocal=settings.PreferLocalWhenAvailable;
         try {
-            settings.SelectedProviderId="custom"; settings.Privacy=PrivacyMode.CloudAllowed;settings.PreferLocalWhenAvailable=false;
+            settings.SelectedProviderId="custom"; settings.Models["custom"]="fixture-model"; settings.Privacy=PrivacyMode.CloudAllowed;settings.PreferLocalWhenAvailable=false;
             var registry=new ProviderRegistry();var provider=new NoReadbackProvider();
             var providers=(List<IProviderAdapter>)typeof(ProviderRegistry).GetField("_providers",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(registry);
             providers.Clear();providers.Add(provider);
@@ -970,7 +970,7 @@ class WorkspaceStartupRegression {
         var settings=SettingsManager.Instance.Settings;
         var oldProvider=settings.SelectedProviderId; var oldPrivacy=settings.Privacy; bool oldLocal=settings.PreferLocalWhenAvailable;
         try {
-            settings.SelectedProviderId="custom"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
+            settings.SelectedProviderId="custom"; settings.Models["custom"]="fixture-model"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
             var registry=new ProviderRegistry(); var provider=new NativeWriteProvider();
             var providers=(System.Collections.Generic.List<IProviderAdapter>)typeof(ProviderRegistry).GetField("_providers",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(registry);
             providers.Clear(); providers.Add(provider);
@@ -991,7 +991,7 @@ class WorkspaceStartupRegression {
         var settings=SettingsManager.Instance.Settings;
         var oldProvider=settings.SelectedProviderId; var oldPrivacy=settings.Privacy; bool oldLocal=settings.PreferLocalWhenAvailable;
         try {
-            settings.SelectedProviderId="custom"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
+            settings.SelectedProviderId="custom"; settings.Models["custom"]="fixture-model"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
             var registry=new ProviderRegistry(); var provider=new NoReadbackProvider();
             var providers=(System.Collections.Generic.List<IProviderAdapter>)typeof(ProviderRegistry).GetField("_providers",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(registry);
             providers.Clear(); providers.Add(provider);
@@ -1009,7 +1009,7 @@ class WorkspaceStartupRegression {
         var settings=SettingsManager.Instance.Settings;
         var oldProvider=settings.SelectedProviderId; var oldPrivacy=settings.Privacy; bool oldLocal=settings.PreferLocalWhenAvailable;
         try {
-            settings.SelectedProviderId="custom"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
+            settings.SelectedProviderId="custom"; settings.Models["custom"]="fixture-model"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
             foreach(bool cancel in new[]{false,true}) {
                 var registry=new ProviderRegistry(); var provider=new AccessProvider { CancelScenario=cancel };
                 var providers=(System.Collections.Generic.List<IProviderAdapter>)typeof(ProviderRegistry).GetField("_providers",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(registry);
@@ -1318,7 +1318,7 @@ class WorkspaceStartupRegression {
         var settings=SettingsManager.Instance.Settings;
         string old=settings.SelectedProviderId;var privacy=settings.Privacy;bool local=settings.PreferLocalWhenAvailable;
         try {
-            settings.SelectedProviderId="custom";settings.Privacy=PrivacyMode.CloudAllowed;settings.PreferLocalWhenAvailable=false;
+            settings.SelectedProviderId="custom"; settings.Models["custom"]="fixture-model";settings.Privacy=PrivacyMode.CloudAllowed;settings.PreferLocalWhenAvailable=false;
             var registry=new ProviderRegistry();var provider=new UncooperativeProvider();
             var list=(List<IProviderAdapter>)typeof(ProviderRegistry).GetField("_providers",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(registry);
             list.Clear();list.Add(provider);
@@ -1350,7 +1350,7 @@ class WorkspaceStartupRegression {
     static void ResponsiveGatewayRegression() {
         var settings=SettingsManager.Instance.Settings;
         string old=settings.SelectedProviderId; var privacy=settings.Privacy;
-        settings.SelectedProviderId="custom"; settings.Privacy=PrivacyMode.CloudAllowed;
+        settings.SelectedProviderId="custom"; settings.Models["custom"]="fixture-model"; settings.Privacy=PrivacyMode.CloudAllowed;
         int owner=Thread.CurrentThread.ManagedThreadId, ticks=0;
         var heartbeat=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(10) };
         heartbeat.Tick+=(sender,args)=>ticks++; heartbeat.Start();
