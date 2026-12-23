@@ -142,8 +142,11 @@ namespace OMNIX.Core.AiGateway.Adapters
                 messages.Add(new JObject { { "role", "system" }, { "content", request.SystemPrompt } });
             if (request.History != null)
                 foreach (var t in request.History)
-                    messages.Add(BuildMessage(t));
-            if (request.UserTurn != null)
+                    if (t != null && t.Role != ChatRole.System &&
+                        !ProviderProtocol.IsEmptyTurn(t.Text, t.HasImages))
+                        messages.Add(BuildMessage(t));
+            if (request.UserTurn != null &&
+                !ProviderProtocol.IsEmptyTurn(request.UserTurn.Text, request.UserTurn.HasImages))
                 messages.Add(BuildMessage(request.UserTurn));
 
             var payload = new JObject
@@ -153,7 +156,12 @@ namespace OMNIX.Core.AiGateway.Adapters
                 { "stream", true }
             };
             if (request.UseNativeTools)
-                payload["tools"] = ToolSchemas.BuildOpenAiTools(); // per-tool typed schemas; wrapper decode kept for compatibility
+                payload["tools"] = ToolSchemas.BuildOpenAiTools(request.NativeToolNames); // per-tool typed schemas; wrapper decode kept for compatibility
+            if (request.MaxOutputTokens > 0)
+                payload["options"] = new JObject
+                {
+                    { "num_predict", request.MaxOutputTokens }
+                };
             return payload.ToString(Formatting.None);
         }
 
@@ -163,7 +171,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                 throw OmnixException.Model("Select an Ollama model from Load Models first (no model is selected).");
             bool sawDelta = false;
             Action<string> tracked = onDelta == null ? (Action<string>)null
-                : part => { sawDelta = true; onDelta(part); };
+                : part => { if (!string.IsNullOrEmpty(part)) sawDelta = true; onDelta(part); };
             try
             {
                 return await SendOnceAsync(request, tracked, ct).ConfigureAwait(false);
@@ -178,7 +186,8 @@ namespace OMNIX.Core.AiGateway.Adapters
                         SystemPrompt = request.SystemPrompt,
                         History = request.History,
                         UserTurn = request.UserTurn,
-                        UseNativeTools = false
+                        UseNativeTools = false,
+                        MaxOutputTokens = request.MaxOutputTokens
                     };
                     return await SendOnceAsync(fallback, tracked, ct).ConfigureAwait(false);
                 }
@@ -209,9 +218,17 @@ namespace OMNIX.Core.AiGateway.Adapters
                                 OpenAiCompatibleClient.RetryAfterSeconds(response));
                         }
 
+                        if (ProviderProtocol.IsHtmlContentType(
+                                response.Content.Headers.ContentType != null
+                                    ? response.Content.Headers.ContentType.MediaType : null))
+                            throw OmnixException.Provider(
+                                "Ollama returned an HTML page instead of an API response (wrong port or proxy?)." +
+                                "; category=unexpected_html_response; provider_response_body=REDACTED");
                         var sb = new StringBuilder();
                         var nativeCalls = new List<ProviderToolCall>();
                         var tracker = new ProviderStreamTracker();
+                        int reasoningChars = 0;
+                        int promptTokens = 0, completionTokens = 0;
                         using (var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
                         {
                             foreach (string line in SseLineReader.ReadNdjsonLines(stream, ct))
@@ -230,6 +247,16 @@ namespace OMNIX.Core.AiGateway.Adapters
                                         "; provider_response_body=REDACTED");
                                 }
                                 if (obj == null) break;
+                                // Heartbeat for the gateway watchdog:
+                                // tool-call chunks are provider life.
+                                if (onDelta != null) onDelta(string.Empty);
+                                string thinking = ProviderProtocol.ExtractReasoningText(
+                                    obj.SelectToken("message"));
+                                if (thinking != null) reasoningChars += thinking.Length;
+                                int? chunkPrompt, chunkCompletion;
+                                ProviderProtocol.ExtractUsage(obj, out chunkPrompt, out chunkCompletion);
+                                if (chunkPrompt.HasValue) promptTokens = chunkPrompt.Value;
+                                if (chunkCompletion.HasValue) completionTokens = chunkCompletion.Value;
 
                                 string delta = ProviderProtocol.SafeString(obj.SelectToken("message.content"));
                                 if (!string.IsNullOrEmpty(delta))
@@ -278,6 +305,10 @@ namespace OMNIX.Core.AiGateway.Adapters
                             Text = sb.ToString(),
                             Model = Model,
                             FinishReason = tracker.FinishReason,
+                            HttpStatus = (int)response.StatusCode,
+                            ReasoningChars = reasoningChars,
+                            PromptTokens = promptTokens,
+                            CompletionTokens = completionTokens,
                             ToolCalls = nativeCalls.Count > 0 ? nativeCalls : null
                         };
                     }
@@ -291,6 +322,8 @@ namespace OMNIX.Core.AiGateway.Adapters
             }
             catch (HttpRequestException ex)
             { throw OmnixException.Network(ProviderProtocol.TransportErrorDetails("Ollama", ex.GetType().Name)); }
+            catch (System.IO.InvalidDataException)
+            { throw OmnixException.Provider("Ollama returned a malformed or over-sized response.; category=invalid_response; provider_response_body=REDACTED"); }
             catch (OmnixException) { throw; }
             catch (Exception ex)
             { throw OmnixException.Provider(ProviderProtocol.TransportErrorDetails("Ollama", ex.GetType().Name)); }
@@ -313,6 +346,13 @@ namespace OMNIX.Core.AiGateway.Adapters
 
                     string json = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
                     var root = ProviderProtocol.ParseObjectBounded(json);
+                    int? catalogError = ProviderProtocol.EmbeddedErrorStatus(root);
+                    if (catalogError.HasValue)
+                        throw HttpStatusMapper.Map(catalogError.Value, "", "Ollama",
+                            ProviderProtocol.EmbeddedRetryAfterSeconds(root));
+                    if (ProviderProtocol.HasEmbeddedError(root))
+                        throw OmnixException.Provider(
+                            "Ollama model catalog returned an embedded error.; category=embedded_error; provider_response_body=REDACTED");
                     var list = new List<string>();
                     var seenModels = new HashSet<string>(StringComparer.Ordinal);
                     var models = root["models"] as JArray;
@@ -320,9 +360,9 @@ namespace OMNIX.Core.AiGateway.Adapters
                     foreach (var m in models.OfType<JObject>())
                     {
                         if (list.Count >= MaxModels) break;
-                        string name = ProviderProtocol.SafeString(m["name"]);
-                        if (!string.IsNullOrWhiteSpace(name) &&
-                            name.Length <= ProviderProtocol.MaxModelIdChars && seenModels.Add(name))
+                        string name = ProviderProtocol.NormalizeModelId(
+                            ProviderProtocol.SafeString(m["name"]));
+                        if (name != null && seenModels.Add(name))
                             list.Add(name);
                     }
                     return list;
@@ -350,6 +390,13 @@ namespace OMNIX.Core.AiGateway.Adapters
             {
                 var models = await ListModelsAsync(ct).ConfigureAwait(false);
                 return models != null && models.Count > 0;
+            }
+            catch (OperationCanceledException)
+            {
+                // Stop/timeout of the caller is not "connection failed":
+                // swallowing it mislabels the model/provider as broken.
+                if (ct.IsCancellationRequested) throw;
+                return false;
             }
             catch
             {

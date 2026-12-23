@@ -54,7 +54,14 @@ namespace OMNIX.Core.Agent
                 if (sb.Length >= MaxChars) break;
             }
             string value = sb.ToString().Trim();
-            return value.Length > MaxChars ? value.Substring(0, MaxChars).Trim() : value;
+            if (value.Length > MaxChars)
+                value = value.Substring(0, MaxChars).Trim();
+            // The cap can land between a surrogate pair (emoji at
+            // char 2000): never store a lone high surrogate.
+            if (value.Length > 0 &&
+                char.IsHighSurrogate(value[value.Length - 1]))
+                value = value.Substring(0, value.Length - 1).TrimEnd();
+            return value;
         }
 
         /// <summary>The normalized instruction for one app, or "".</summary>
@@ -81,8 +88,15 @@ namespace OMNIX.Core.Agent
             string key = HostKey(hostName);
             string value = Normalize(text);
             if (key == null || map == null) return value;
-            if (value.Length == 0) map.Remove(key);
-            else map[key] = value;
+            // Remove every casing variant first: a hand-edited
+            // settings file may hold "EXCEL", and removing only the
+            // canonical key let a cleared instruction resurrect via
+            // For's case-insensitive fallback.
+            foreach (string existing in map.Keys.ToList())
+                if (string.Equals(existing, key,
+                        StringComparison.OrdinalIgnoreCase))
+                    map.Remove(existing);
+            if (value.Length > 0) map[key] = value;
             return value;
         }
 

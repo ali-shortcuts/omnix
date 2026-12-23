@@ -46,6 +46,8 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public Task<ChatResponse> SendAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
         {
+            if (string.IsNullOrWhiteSpace(Model))
+                throw Errors.OmnixException.Model("Select a Groq model from Load Models first (no model is selected).");
             if (request != null && request.HasImages && !SupportsVisionNow())
                 throw Errors.OmnixException.Model(
                     "Groq model '" + Model + "' does not accept images (Vision). " +
@@ -64,6 +66,13 @@ namespace OMNIX.Core.AiGateway.Adapters
             {
                 var models = await ListModelsAsync(ct).ConfigureAwait(false);
                 return models != null && models.Count > 0;
+            }
+            catch (OperationCanceledException)
+            {
+                // Stop/timeout of the caller is not "connection failed":
+                // swallowing it mislabels the model/provider as broken.
+                if (ct.IsCancellationRequested) throw;
+                return false;
             }
             catch
             {

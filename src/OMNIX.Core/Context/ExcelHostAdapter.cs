@@ -1167,12 +1167,14 @@ namespace OMNIX.Core.Context
             Excel.Range target = ResolveAndValidateTarget(adapter, ws, toolName, address, args);
 
             string before;
+            string beforeFa;
             if (toolName == ToolNames.HighlightRange)
             {
                 string old;
                 try { old = Convert.ToString(target.Interior.ColorIndex); }
                 catch { old = "(mixed/unknown)"; }
                 before = "Target " + target.Address[false, false] + " current Interior.ColorIndex: " + old;
+                beforeFa = "هدف " + target.Address[false, false] + "؛ رنگ داخلی کنونی: " + old;
             }
             else if (toolName == ToolNames.FormatRange)
             {
@@ -1182,32 +1184,58 @@ namespace OMNIX.Core.Context
                 try { fontName = Convert.ToString(target.Font.Name); } catch { }
                 before = "Target " + target.Address[false, false] + " (" + GetCellCount(target) +
                          " cells); current font=" + fontName + "; numberFormat=" + numberFormat;
+                beforeFa = "هدف " + target.Address[false, false] + " (" +
+                    Localization.BidiText.LocalizeDigits(GetCellCount(target).ToString(), true) +
+                    " خانه)؛ فونت کنونی=" + fontName + "؛ قالب عدد=" + numberFormat;
             }
             else
             {
                 object current = toolName == ToolNames.InsertFormula ? target.Formula : target.Value2;
                 before = target.Address[false, false] + " currently = " +
                          (current == null ? "(empty)" : TextUtil.Truncate(Convert.ToString(current), 1000));
+                beforeFa = target.Address[false, false] + " اکنون = " +
+                         (current == null ? "(خالی)" : TextUtil.Truncate(Convert.ToString(current), 1000));
             }
 
             string after;
+            string afterFa;
             if (toolName == ToolNames.WriteToCell)
             {
                 var valueToken = args.Token("value");
                 string previewValue = valueToken == null ? "" : valueToken.ToString(Newtonsoft.Json.Formatting.None);
                 after = target.Address[false, false] + " will contain: " + TextUtil.Truncate(previewValue, 2000);
+                afterFa = target.Address[false, false] + " این را دربر خواهد گرفت: " + TextUtil.Truncate(previewValue, 2000);
             }
             else if (toolName == ToolNames.InsertFormula)
+            {
                 after = target.Address[false, false] + " formula will be: " + TextUtil.Truncate(args.Get("formula", args.Get("value", "")), 2000);
+                afterFa = target.Address[false, false] + " فرمولش این خواهد شد: " + TextUtil.Truncate(args.Get("formula", args.Get("value", "")), 2000);
+            }
             else if (toolName == ToolNames.FormatRange)
+            {
                 after = target.Address[false, false] + " (" + GetCellCount(target) + " cells) formatting: " + DescribeFormatting(args);
+                afterFa = target.Address[false, false] + " (" +
+                    Localization.BidiText.LocalizeDigits(GetCellCount(target).ToString(), true) +
+                    " خانه) قالب‌بندی: " + DescribeFormatting(args);
+            }
             else
+            {
                 after = target.Address[false, false] + " (" + GetCellCount(target) + " cells) will be highlighted yellow.";
+                afterFa = target.Address[false, false] + " (" +
+                    Localization.BidiText.LocalizeDigits(GetCellCount(target).ToString(), true) +
+                    " خانه) زرد برجسته خواهد شد.";
+            }
 
             return new WritePreview
             {
                 ToolName = toolName,
                 Title = "Excel — " + ws.Name + " — " + toolName,
+                SummaryEn = "Change " + target.Address[false, false] +
+                    " on sheet " + ws.Name + " (" + toolName + ")",
+                SummaryFa = "تغییر " + target.Address[false, false] +
+                    " در کاربرگ «" + ws.Name + "» (" + toolName + ")",
+                DetailsEn = "Before: " + before + "\nAfter — exact changes:\n" + after,
+                DetailsFa = "قبل: " + beforeFa + "\nبعد — تغییرات دقیق:\n" + afterFa,
                 Before = before,
                 After = after,
                 ArgumentsJson = argumentsJson,
@@ -1241,7 +1269,12 @@ namespace OMNIX.Core.Context
                     break;
                 case ToolNames.InsertFormula:
                     target.NumberFormat = "General";
-                    target.Formula = args.Get("formula", args.Get("value", ""));
+                    // Write the validated (trimmed) formula, not the raw
+                    // argument: a leading-space formula would be stored
+                    // as text or rejected after the preview promised a
+                    // calculation.
+                    target.Formula = OMNIX.Core.Security.OfficeWriteSafety
+                        .ValidateExcelFormula(args.Get("formula", args.Get("value", "")));
                     if (!Convert.ToBoolean(target.HasFormula))
                         throw new InvalidOperationException("Excel did not accept this cell as a formula. Inspect the target cell before retrying.");
                     break;
@@ -1380,10 +1413,25 @@ namespace OMNIX.Core.Context
             return target;
         }
 
+        // Only a stale literal-text format is reset before a typed
+        // write; percent/currency/date formats the user already has
+        // must survive. The read is guarded: an unreadable format
+        // (multi-cell range returns null, COM hiccup) leaves the
+        // existing format untouched rather than destroying it.
+        private static void ResetStaleTextFormat(Excel.Range target)
+        {
+            string current = null;
+            try { current = target.NumberFormat as string; }
+            catch { current = null; }
+            if (ExcelCellFormatPolicy.ShouldResetToGeneral(current))
+                target.NumberFormat = "General";
+        }
+
         private static void ApplyTypedCellValue(Excel.Range target, Newtonsoft.Json.Linq.JToken token)
         {
             if (token == null || token.Type == Newtonsoft.Json.Linq.JTokenType.Null)
             {
+                ResetStaleTextFormat(target);
                 target.Value2 = null;
                 return;
             }
@@ -1397,6 +1445,7 @@ namespace OMNIX.Core.Context
 
             if (token.Type == Newtonsoft.Json.Linq.JTokenType.Boolean)
             {
+                ResetStaleTextFormat(target);
                 target.Value2 = (bool)token;
                 return;
             }
@@ -1407,6 +1456,7 @@ namespace OMNIX.Core.Context
                 double value = Convert.ToDouble(token, System.Globalization.CultureInfo.InvariantCulture);
                 if (double.IsNaN(value) || double.IsInfinity(value))
                     throw new InvalidOperationException("Numeric cell values must be finite.");
+                ResetStaleTextFormat(target);
                 target.Value2 = value;
                 return;
             }
@@ -1630,7 +1680,11 @@ namespace OMNIX.Core.Context
                         else if (value is DateTime)
                         {
                             item.Kind = "number";
-                            item.Value = ((DateTime)value).ToOADate().ToString("R",
+                            // Excel serial, not raw OLE: Jan/Feb 1900
+                            // would otherwise restore one day late.
+                            item.Value = ((DateTime)value >= new DateTime(1900, 1, 1)
+                                ? ExcelSerialDate.ToSerial((DateTime)value)
+                                : ((DateTime)value).ToOADate()).ToString("R",
                                 System.Globalization.CultureInfo.InvariantCulture);
                         }
                         else if (value is string)
@@ -1765,8 +1819,8 @@ namespace OMNIX.Core.Context
                 case "formula":
                     // A tampered journal must not smuggle external/DDE formulas
                     // back in; pre-existing external formulas fail honestly.
-                    OMNIX.Core.Security.OfficeWriteSafety.ValidateExcelFormula(item.Value ?? "");
-                    cell.Formula = item.Value;
+                    cell.Formula = OMNIX.Core.Security.OfficeWriteSafety
+                        .ValidateExcelFormula(item.Value ?? "");
                     break;
                 case "text":
                     cell.NumberFormat = "@";

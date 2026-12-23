@@ -62,6 +62,8 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public async Task<ChatResponse> SendAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
         {
+            if (string.IsNullOrWhiteSpace(Model))
+                throw OmnixException.Model("Select an OpenRouter model from Load Models first (no model is selected).");
             if (request != null && request.HasImages && !SupportsVisionNow())
                 throw OmnixException.Model(
                     "OpenRouter model '" + Model + "' is not known to accept images (Vision). " +
@@ -93,18 +95,27 @@ namespace OMNIX.Core.AiGateway.Adapters
 
                         string json = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxCatalogBytes, ct).ConfigureAwait(false);
                         var root = ProviderProtocol.ParseObjectBounded(json);
+                        int? catalogError = ProviderProtocol.EmbeddedErrorStatus(root);
+                        if (catalogError.HasValue)
+                            throw HttpStatusMapper.Map(catalogError.Value, "", "OpenRouter",
+                                ProviderProtocol.EmbeddedRetryAfterSeconds(root));
+                        if (ProviderProtocol.HasEmbeddedError(root))
+                            throw OmnixException.Provider(
+                                "OpenRouter model catalog returned an embedded error." +
+                                "; category=embedded_error; provider_response_body=REDACTED");
                         var all = new List<string>();
                         var free = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                         var vision = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
                         var data = root["data"] as JArray;
+                        var seenIds = new HashSet<string>(StringComparer.Ordinal);
                         if (data != null)
                         foreach (var m in data.OfType<JObject>())
                         {
                             if (all.Count >= MaxModels) break;
-                            string id = ProviderProtocol.SafeString(m["id"]);
-                            if (string.IsNullOrEmpty(id) ||
-                                id.Length > ProviderProtocol.MaxModelIdChars) continue;
+                            string id = ProviderProtocol.NormalizeModelId(
+                                ProviderProtocol.SafeString(m["id"]));
+                            if (id == null) continue;
                             all.Add(id);
 
                             if (IsFreeModel(m, id)) free.Add(id);
@@ -129,10 +140,11 @@ namespace OMNIX.Core.AiGateway.Adapters
                         _visionModels = vision;
 
                         return all
-                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .Distinct(StringComparer.Ordinal)
                             .OrderByDescending(x => string.Equals(x, "openrouter/free", StringComparison.OrdinalIgnoreCase))
                             .ThenByDescending(x => free.Contains(x))
                             .ThenBy(x => x, StringComparer.OrdinalIgnoreCase)
+                            .Take(MaxModels)
                             .ToList();
                     }
                 }
@@ -160,18 +172,34 @@ namespace OMNIX.Core.AiGateway.Adapters
 
             try
             {
-                string prompt = ProviderProtocol.SafeString(model.SelectToken("pricing.prompt"));
-                string completion = ProviderProtocol.SafeString(model.SelectToken("pricing.completion"));
-                decimal p, c;
-                if (decimal.TryParse(prompt, System.Globalization.NumberStyles.Any,
-                        System.Globalization.CultureInfo.InvariantCulture, out p) &&
-                    decimal.TryParse(completion, System.Globalization.NumberStyles.Any,
-                        System.Globalization.CultureInfo.InvariantCulture, out c))
+                // Pricing arrives as strings today, numbers on some
+                // routes; a per-request fee also makes a model paid even
+                // when token prices are zero. Unknown/absent pricing is
+                // never "free".
+                decimal p, c, r;
+                if (TryPrice(model.SelectToken("pricing.prompt"), out p) &&
+                    TryPrice(model.SelectToken("pricing.completion"), out c) &&
+                    (!TryPrice(model.SelectToken("pricing.request"), out r) || r == 0m))
                     return p == 0m && c == 0m;
             }
             catch { }
 
             return false;
+        }
+
+        private static bool TryPrice(JToken token, out decimal value)
+        {
+            value = 0m;
+            if (token == null) return false;
+            if (token.Type == JTokenType.Integer || token.Type == JTokenType.Float)
+            {
+                try { value = (decimal)token; return true; }
+                catch { return false; }
+            }
+            string text = ProviderProtocol.SafeString(token);
+            return text != null && decimal.TryParse(text,
+                System.Globalization.NumberStyles.Any,
+                System.Globalization.CultureInfo.InvariantCulture, out value);
         }
 
         public async Task<bool> TestConnectionAsync(CancellationToken ct)
@@ -180,6 +208,13 @@ namespace OMNIX.Core.AiGateway.Adapters
             {
                 var models = await ListModelsAsync(ct).ConfigureAwait(false);
                 return models != null && models.Count > 0;
+            }
+            catch (OperationCanceledException)
+            {
+                // Stop/timeout of the caller is not "connection failed":
+                // swallowing it mislabels the model/provider as broken.
+                if (ct.IsCancellationRequested) throw;
+                return false;
             }
             catch
             {

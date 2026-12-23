@@ -35,9 +35,18 @@ namespace OMNIX.Core.AiGateway.Http
                 if (_tlsConfigured) return;
                 try
                 {
-                    // net48 on supported Windows reliably supports TLS 1.2. Do not OR legacy TLS
-                    // protocols back in; certificate validation remains the platform default.
-                    ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+                    // net48 on supported Windows reliably supports TLS 1.2.
+                    // Strip legacy protocols (SSL3/TLS1.0/TLS1.1) and require
+                    // TLS 1.2, but preserve anything newer the host/OS
+                    // already enabled (TLS 1.3): assigning exactly Tls12
+                    // silently downgraded every connection in the Office
+                    // process, including other add-ins sharing it.
+                    // Certificate validation remains the platform default.
+                    const int legacy = 48 | 192 | 768; // Ssl3 | Tls | Tls11
+                    int current = (int)ServicePointManager.SecurityProtocol;
+                    ServicePointManager.SecurityProtocol =
+                        (SecurityProtocolType)((current & ~legacy) |
+                            (int)SecurityProtocolType.Tls12);
                 }
                 catch { }
                 _tlsConfigured = true;
@@ -97,6 +106,10 @@ namespace OMNIX.Core.AiGateway.Http
             {
                 AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
                 AllowAutoRedirect = false,
+                // No cookie jar: a provider Set-Cookie must never be
+                // replayed on the next catalog page / request (session
+                // fixation), and OMNIX auth is header-only by design.
+                UseCookies = false,
                 UseProxy = !ShouldBypassProxy(endpoint)
             };
             var client = new HttpClient(handler);
@@ -128,14 +141,82 @@ namespace OMNIX.Core.AiGateway.Http
         public static IEnumerable<string> ReadDataLines(Stream stream, CancellationToken ct)
         {
             if (stream == null) yield break;
+            // SSE spec: consecutive data: lines in one event are joined
+            // with LF (pretty-printed JSON from compatible gateways
+            // arrives that way); a blank line dispatches the event.
+            // Providers that omit the blank separator must not merge
+            // distinct chunks, so a buffer that already parses as one
+            // complete JSON object (or [DONE]) dispatches immediately.
+            StringBuilder pending = null;
             foreach (string line in ReadLines(stream, ct))
             {
-                if (line.StartsWith("data:", StringComparison.Ordinal))
+                string data;
+                if (TryParseDataField(line, out data))
                 {
-                    string data = line.Substring(5).Trim();
-                    if (data.Length > 0) yield return data;
+                    if (pending == null) pending = new StringBuilder();
+                    else pending.Append('\n');
+                    pending.Append(data);
+                    if (pending.Length > MaxPendingChars)
+                        throw new InvalidDataException("Provider stream contains an over-sized SSE event.");
+                    string buffered = pending.ToString();
+                    if (IsCompleteData(buffered))
+                    {
+                        pending = null;
+                        if (buffered.Trim().Length > 0) yield return buffered.Trim();
+                    }
                 }
+                else if (line.Length == 0 ||
+                         line.StartsWith("event:", StringComparison.Ordinal))
+                {
+                    if (pending != null)
+                    {
+                        string buffered = pending.ToString();
+                        pending = null;
+                        if (buffered.Trim().Length > 0) yield return buffered.Trim();
+                    }
+                }
+                // Comments (": keepalive") and id:/retry: fields neither
+                // dispatch nor disturb a pending event.
             }
+            if (pending != null && pending.ToString().Trim().Length > 0)
+                yield return pending.ToString().Trim();
+        }
+
+        // Field parsing tolerant of gateway spacing ("data:...",
+        // "data: ...", "data : ...", leading spaces). Value trimmed:
+        // payloads are JSON or [DONE], never significant-whitespace.
+        private static bool TryParseDataField(string line, out string data)
+        {
+            data = null;
+            if (line == null) return false;
+            int colon = line.IndexOf(':');
+            if (colon < 0) return false;
+            if (!string.Equals(line.Substring(0, colon).Trim(), "data",
+                    StringComparison.OrdinalIgnoreCase))
+                return false;
+            data = line.Substring(colon + 1).Trim();
+            return true;
+        }
+
+        private static bool IsCompleteData(string data)
+        {
+            string trimmed = data.Trim();
+            if (trimmed == "[DONE]") return true;
+            // A single huge line was complete-by-construction before
+            // multi-line support; do not pay a second full parse (the
+            // tracker parses again) or risk quadratic re-parsing of a
+            // growing multi-line buffer beyond this bound.
+            if (trimmed.Length > 256 * 1024) return true;
+            // Only an incomplete JSON object accumulates: plain-text
+            // data lines and complete chunks dispatch per line, exactly
+            // as before multi-line support.
+            if (!trimmed.StartsWith("{", StringComparison.Ordinal)) return true;
+            try
+            {
+                ProviderProtocol.ParseObjectBounded(trimmed);
+                return true;
+            }
+            catch { return false; }
         }
 
         /// <summary>Reads NDJSON lines (one JSON object per line — Ollama style).</summary>
@@ -164,10 +245,18 @@ namespace OMNIX.Core.AiGateway.Http
             Decoder decoder = new UTF8Encoding(false, true).GetDecoder();
             var pending = new StringBuilder();
             int start = 0;         // pending[0..start) already yielded
-            int scanFrom = 0;      // pending[start..scanFrom) contains no '\n'
+            int scanFrom = 0;      // pending[start..scanFrom) contains no terminator
+            bool skipLf = false;   // previous line ended CR: swallow one LF (CRLF)
             long totalChars = 0;
             bool firstChar = true;
-
+            // Some net48 network streams ignore the ReadAsync token
+            // until bytes arrive; disposing the stream on cancel is
+            // what actually releases a Stop/watchdog-abandoned read
+            // instead of pinning the thread to the HttpClient timeout.
+            using (ct.Register(() =>
+            {
+                try { stream.Dispose(); } catch { }
+            }))
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
@@ -180,8 +269,14 @@ namespace OMNIX.Core.AiGateway.Http
                 {
                     throw;
                 }
-                catch (IOException)
+                catch (Exception ex) when (ex is IOException ||
+                                           ex is ObjectDisposedException)
                 {
+                    // Our own cancel-dispose above surfaces as IO/disposed,
+                    // not cancellation: report the cancel the caller asked
+                    // for, never a provider transport failure.
+                    if (ct.IsCancellationRequested)
+                        throw new OperationCanceledException(ct);
                     throw;
                 }
 
@@ -192,8 +287,19 @@ namespace OMNIX.Core.AiGateway.Http
                 {
                     int bytesUsed, charsUsed;
                     bool completed;
-                    decoder.Convert(bytes, byteIndex, read - byteIndex, chars, 0, chars.Length, false,
-                        out bytesUsed, out charsUsed, out completed);
+                    try
+                    {
+                        decoder.Convert(bytes, byteIndex, read - byteIndex, chars, 0, chars.Length, false,
+                            out bytesUsed, out charsUsed, out completed);
+                    }
+                    catch (DecoderFallbackException)
+                    {
+                        // Callers classify InvalidDataException as a
+                        // malformed provider response; a raw decoder
+                        // exception fell into the generic transport bucket.
+                        throw new InvalidDataException(
+                            "Provider stream is not valid UTF-8.");
+                    }
                     byteIndex += bytesUsed;
                     int offset = 0;
                     // A BOM before the first "data:" would otherwise
@@ -216,12 +322,27 @@ namespace OMNIX.Core.AiGateway.Http
                 // Remove(0, n): shifting the pending tail after every socket
                 // read is O(n^2) memmove for a slow-drip endpoint that mixes
                 // short complete lines with one long growing line.
+                // SSE lines end CRLF, LF or CR alone; a CR-only stream
+                // previously accumulated until the pending cap and then
+                // failed as over-sized instead of streaming.
                 for (int i = scanFrom; i < pending.Length; i++)
                 {
-                    if (pending[i] != '\n') continue;
-                    string line = pending.ToString(start, i - start).TrimEnd('\r');
+                    char c = pending[i];
+                    if (skipLf)
+                    {
+                        skipLf = false;
+                        if (c == '\n')
+                        {
+                            start = i + 1;
+                            scanFrom = start;
+                            continue;
+                        }
+                    }
+                    if (c != '\n' && c != '\r') continue;
+                    string line = pending.ToString(start, i - start);
                     start = i + 1;
                     scanFrom = start;
+                    if (c == '\r') skipLf = true;
                     yield return line;
                 }
                 scanFrom = pending.Length;
@@ -238,8 +359,16 @@ namespace OMNIX.Core.AiGateway.Http
             // Flush any final decoder state and a final line that was not newline-terminated.
             int flushBytes, flushChars;
             bool flushCompleted;
-            decoder.Convert(new byte[0], 0, 0, chars, 0, chars.Length, true,
-                out flushBytes, out flushChars, out flushCompleted);
+            try
+            {
+                decoder.Convert(new byte[0], 0, 0, chars, 0, chars.Length, true,
+                    out flushBytes, out flushChars, out flushCompleted);
+            }
+            catch (DecoderFallbackException)
+            {
+                throw new InvalidDataException(
+                    "Provider stream ended inside a UTF-8 sequence.");
+            }
             int flushOffset = 0;
             if (firstChar && flushChars > 0)
             {
@@ -251,7 +380,7 @@ namespace OMNIX.Core.AiGateway.Http
             if (pending.Length - start > MaxPendingChars || totalChars > MaxTotalChars)
                 throw new InvalidDataException("Provider stream final line exceeded the safety limit.");
             if (pending.Length > start)
-                yield return pending.ToString(start, pending.Length - start).TrimEnd('\r');
+                yield return pending.ToString(start, pending.Length - start).TrimEnd('\r', '\n');
         }
 
         /// <summary>
@@ -285,7 +414,15 @@ namespace OMNIX.Core.AiGateway.Http
                 // Strict UTF-8, same rule as the streaming reader: invalid
                 // bytes are a provider protocol error, not U+FFFD silently
                 // spliced into assistant text or tool arguments.
-                return new UTF8Encoding(false, true).GetString(ms.ToArray());
+                try
+                {
+                    return new UTF8Encoding(false, true).GetString(ms.ToArray());
+                }
+                catch (DecoderFallbackException)
+                {
+                    throw new InvalidDataException(
+                        "Provider response body is not valid UTF-8.");
+                }
             }
         }
 

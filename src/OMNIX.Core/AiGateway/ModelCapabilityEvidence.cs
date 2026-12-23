@@ -9,13 +9,23 @@ namespace OMNIX.Core.AiGateway
     // No credentials or fingerprints are persisted or logged. Unknown is not a failed probe.
     public static class ModelCapabilityEvidence
     {
-        private sealed class Entry { public ModelVerificationState State; public DateTime Expires; public bool TextProtocol; }
+        private sealed class Entry { public ModelVerificationState State; public DateTime Expires; public bool TextProtocol; public DateTime RecordedUtc; public string Summary; public string ToolTransport; public long LatencyMs; }
         private static readonly object Gate = new object();
         private static readonly Dictionary<string,Entry> Entries = new Dictionary<string,Entry>(StringComparer.Ordinal);
         private static string Key(string provider, ProviderCredentials c)
         {
             if(c==null) return null;
-            string payload=JsonConvert.SerializeObject(new[]{provider??"",c.BaseUrl??"",c.ApiType??"",c.Model??"",c.ApiKey??""});
+            // Normalized tuple: the probe path clones credentials with
+            // a trimmed model while the gateway path may carry the raw
+            // settings values (spaces, trailing slash, provider case);
+            // unnormalized, measured evidence silently never matched
+            // and a TextOnly model was routed as native (or vice versa).
+            string payload=JsonConvert.SerializeObject(new[]{
+                (provider??"").Trim().ToLowerInvariant(),
+                (c.BaseUrl??"").Trim().TrimEnd('/'),
+                (c.ApiType??"").Trim().ToLowerInvariant(),
+                (c.Model??"").Trim(),
+                (c.ApiKey??"").Trim()});
             using(var sha=SHA256.Create()) return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(payload)));
         }
         public static void Record(string provider,ProviderCredentials credentials,ModelVerificationResult result)
@@ -26,8 +36,51 @@ namespace OMNIX.Core.AiGateway
             {
                 if(result.State!=ModelVerificationState.TextOnly && result.State!=ModelVerificationState.Incompatible && !result.Working)
                     return; // Transient/auth/quota failures prove nothing either way; keep prior evidence until expiry.
-                if(Entries.Count>=1000) Entries.Clear();
-                Entries[key]=new Entry { State=result.State,Expires=DateTime.UtcNow.AddHours(2),TextProtocol=result.Working && result.ToolTransport=="text-fallback" };
+                if(Entries.Count>=1000 && !Entries.ContainsKey(key))
+                {
+                    // Evict expired evidence first; clearing everything
+                    // discarded fresh Working/TextOnly verdicts for
+                    // unrelated models at an arbitrary threshold.
+                    var expired=new System.Collections.Generic.List<string>();
+                    foreach(var kv in Entries)
+                        if(kv.Value.Expires<=DateTime.UtcNow) expired.Add(kv.Key);
+                    foreach(string stale in expired) Entries.Remove(stale);
+                    if(Entries.Count>=1000) Entries.Clear();
+                }
+                Entries[key]=new Entry { State=result.State,Expires=DateTime.UtcNow.AddHours(2),TextProtocol=result.Working && result.ToolTransport=="text-fallback",RecordedUtc=DateTime.UtcNow,Summary=result.Summary,ToolTransport=result.ToolTransport,LatencyMs=result.LatencyMs };
+            }
+        }
+        /// <summary>Speed lane probe cache: a Working/TextOnly row
+        /// recorded within maxAge may be republished by Test
+        /// model(s) without a new provider request (repeat clicks
+        /// used to re-probe all 33 models). Failures are never
+        /// cached here, so a fixed key/quota is retested live.
+        /// The caller always re-probes the selected model fresh.</summary>
+        public static ModelVerificationResult TryGetFreshProbeResult(
+            string provider, ProviderCredentials credentials, TimeSpan maxAge)
+        {
+            string key=Key(provider,credentials); if(key==null) return null;
+            lock(Gate)
+            {
+                Entry entry;
+                if(!Entries.TryGetValue(key,out entry)) return null;
+                DateTime now=DateTime.UtcNow;
+                if(entry.Expires<=now || now-entry.RecordedUtc>maxAge) return null;
+                if(entry.State!=ModelVerificationState.Working &&
+                   entry.State!=ModelVerificationState.TextOnly) return null;
+                return new ModelVerificationResult
+                {
+                    ModelId=credentials.Model,
+                    State=entry.State,
+                    ErrorCategory="None",
+                    LatencyMs=entry.LatencyMs,
+                    ToolCallingVerified=entry.State==ModelVerificationState.Working,
+                    ToolTransport=entry.ToolTransport,
+                    Summary=(entry.Summary ?? "") +
+                        " (cached result from " +
+                        Math.Max(0,(int)(now-entry.RecordedUtc).TotalMinutes) +
+                        " min ago; select the model and test again for a fresh probe.)"
+                };
             }
         }
         public static bool BlocksOfficeActions(string provider,ProviderCredentials credentials)
@@ -43,28 +96,45 @@ namespace OMNIX.Core.AiGateway
         }
         public static bool PrefersTextProtocol(string provider,ProviderCredentials credentials)
         {
-            // NVIDIA/custom endpoints vary widely in native tool-schema
-            // support and free models time out under 30 schemas. The
-            // bounded text tool protocol is the reliable default there;
-            // the selected model itself never changes.
-            if (string.Equals(provider,"nvidia",StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(provider,"custom",StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(provider,"agentrouter",StringComparison.OrdinalIgnoreCase))
-                return true;
-            string key=Key(provider,credentials); if(key==null) return false;
-            lock(Gate)
+            string key=Key(provider,credentials);
+            if(key!=null)
             {
-                Entry entry;
-                // TextOnly/Incompatible evidence means "native tools
-                // did not verify" — never "this connected model may
-                // not work". Route it through the text tool protocol
-                // (repair + deterministic fallback behind it) instead
-                // of blocking Office actions.
-                return Entries.TryGetValue(key,out entry) && entry.Expires>DateTime.UtcNow &&
-                    (entry.TextProtocol ||
-                     entry.State==ModelVerificationState.TextOnly ||
-                     entry.State==ModelVerificationState.Incompatible);
+                lock(Gate)
+                {
+                    Entry entry;
+                    if(Entries.TryGetValue(key,out entry) && entry.Expires>DateTime.UtcNow)
+                    {
+                        // Measured evidence for THIS exact model wins
+                        // over every provider blanket rule: a model
+                        // verified Working with native tool calling
+                        // must not be reported/routed as not
+                        // tool-calling just because its provider is
+                        // NVIDIA/custom/agentrouter (strong models
+                        // were demoted to text protocol that way).
+                        if(entry.State==ModelVerificationState.Working &&
+                           !entry.TextProtocol)
+                            return false;
+                        // TextOnly/Incompatible evidence means "native
+                        // tools did not verify" — never "this
+                        // connected model may not work". Route it
+                        // through the text tool protocol (repair +
+                        // deterministic fallback behind it) instead
+                        // of blocking Office actions.
+                        if(entry.TextProtocol ||
+                           entry.State==ModelVerificationState.TextOnly ||
+                           entry.State==ModelVerificationState.Incompatible)
+                            return true;
+                    }
+                }
             }
+            // No measured evidence: NVIDIA/custom endpoints vary
+            // widely in native tool-schema support and free models
+            // time out under 30 schemas. The bounded text tool
+            // protocol is the reliable default there; the selected
+            // model itself never changes.
+            return string.Equals(provider,"nvidia",StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(provider,"custom",StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(provider,"agentrouter",StringComparison.OrdinalIgnoreCase);
         }
         // Particle-level capability evidence for the monitor: exact
         // verification state of the selected provider/model, or

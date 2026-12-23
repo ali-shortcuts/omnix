@@ -87,9 +87,18 @@ namespace OMNIX.Core.AiGateway
 
         public async Task ProbeLocalProvidersAsync()
         {
-            foreach (var p in _registry.All.Where(x =>
+            // Speed lane: probe both local providers in parallel;
+            // sequential 2 s caps made worst-case availability
+            // detection 4 s after pane open.
+            var locals = _registry.All.Where(x =>
                 string.Equals(x.Info.Id, "ollama", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(x.Info.Id, "lmstudio", StringComparison.OrdinalIgnoreCase)))
+                string.Equals(x.Info.Id, "lmstudio", StringComparison.OrdinalIgnoreCase)).ToList();
+            await Task.WhenAll(locals.Select(p => ProbeLocalProviderAsync(p)))
+                .ConfigureAwait(false);
+        }
+
+        private async Task ProbeLocalProviderAsync(IProviderAdapter p)
+        {
             {
                 var sw = Stopwatch.StartNew();
                 try
@@ -143,7 +152,9 @@ namespace OMNIX.Core.AiGateway
                 }
 
                 throw new OmnixException(ErrorCode.PRIVACY_BLOCKED,
-                    Localization.Strings.T("S.Privacy.LocalOnlyBlocked").Replace("{0}", "selected cloud provider"),
+                    Localization.Strings.T("S.Privacy.LocalOnlyBlocked").Replace("{0}",
+                        string.IsNullOrWhiteSpace(selectedProviderId)
+                            ? "cloud" : selectedProviderId),
                     "PrivacyMode=LocalOnly and no compatible local AI is reachable.",
                     "Start Ollama or LM Studio, configure a localhost Custom endpoint, or switch Privacy Mode in Settings.");
             }

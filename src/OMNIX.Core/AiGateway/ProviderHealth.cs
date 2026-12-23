@@ -60,8 +60,11 @@ namespace OMNIX.Core.AiGateway
         }
 
         private readonly object _gate = new object();
+        // Ordinal: model ids are case-sensitive on several providers
+        // ("Qwen/..." vs "qwen/..." are different models with different
+        // quotas); Key() folds only the provider id's case.
         private readonly Dictionary<string, State> _states =
-            new Dictionary<string, State>(StringComparer.OrdinalIgnoreCase);
+            new Dictionary<string, State>(StringComparer.Ordinal);
         private readonly int _failureThreshold;
         private readonly TimeSpan _baseCooldown;
         private readonly TimeSpan _maxCooldown;
@@ -259,15 +262,22 @@ namespace OMNIX.Core.AiGateway
             if (error.Code == ErrorCode.NETWORK_ERROR || error.Code == ErrorCode.TIMEOUT) return true;
             if (error.Code != ErrorCode.PROVIDER_ERROR) return false;
 
-            string details = error.TechnicalDetails ?? string.Empty;
-            return details.IndexOf("category=provider_unavailable", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   details.IndexOf("category=provider_timeout", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   details.IndexOf("category=rate_limit_or_quota", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   details.IndexOf("category=payment_required", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   details.IndexOf("category=stream_truncated", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   details.IndexOf("category=stream_error", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   details.IndexOf("category=empty_response", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   details.IndexOf("category=circuit_open", StringComparison.OrdinalIgnoreCase) >= 0;
+            // Exact category, not substring: "category=provider_unavailable"
+            // as a prefix of some other token must not open the circuit.
+            switch (Http.ProviderProtocol.ProviderCategory(error.TechnicalDetails))
+            {
+                case "provider_unavailable":
+                case "provider_timeout":
+                case "rate_limit_or_quota":
+                case "payment_required":
+                case "stream_truncated":
+                case "stream_error":
+                case "empty_response":
+                case "circuit_open":
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         private void RecordFailureCore(string providerId, string model, ErrorCode code,
@@ -313,7 +323,7 @@ namespace OMNIX.Core.AiGateway
 
         private static string Key(string providerId, string model)
         {
-            return (providerId ?? string.Empty).Trim() + "\n" +
+            return (providerId ?? string.Empty).Trim().ToLowerInvariant() + "\n" +
                    (model ?? string.Empty).Trim();
         }
 

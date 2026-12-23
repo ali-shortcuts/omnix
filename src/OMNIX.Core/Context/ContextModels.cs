@@ -132,16 +132,145 @@ namespace OMNIX.Core.Context
     /// capability engines, kept here so they are unit-testable off Windows.</summary>
     public static class HostGuards
     {
-        /// <summary>Excel worksheet name rules: 1-31 chars, none of : \ / ? * [ ],
-        /// not blank, not the reserved name "History".</summary>
+        /// <summary>Excel worksheet name rules (Microsoft Support, "Rename a
+        /// worksheet"): 1-31 chars, none of : \ / ? * [ ], not blank, must
+        /// not begin or end with an apostrophe, not the reserved name
+        /// "History". Control characters are also refused by Excel.</summary>
         public static bool IsValidWorksheetName(string name)
         {
             if (string.IsNullOrWhiteSpace(name)) return false;
             string n = name.Trim();
             if (n.Length < 1 || n.Length > 31) return false;
             if (n.IndexOfAny(new[] { ':', '\\', '/', '?', '*', '[', ']' }) >= 0) return false;
+            if (n[0] == '\'' || n[n.Length - 1] == '\'') return false;
+            foreach (char c in n)
+                if (char.IsControl(c)) return false;
             if (string.Equals(n, "History", StringComparison.OrdinalIgnoreCase)) return false;
             return true;
+        }
+
+        /// <summary>Excel defined-name / table-name rules (Microsoft, "Define
+        /// and use names in formulas"; MS-XLSB XLNameWideString): 1-255
+        /// chars, first char a letter (any script, e.g. Persian), "_" or
+        /// "\", remaining chars letters/digits/period/underscore, never a
+        /// cell reference (A1 or R1C1 form), never the single letters
+        /// C/c/R/r, never a reserved print/filter name. Names outside the
+        /// worksheet grid (e.g. XFE1) are not cell references and stay
+        /// legal.</summary>
+        public static bool IsValidDefinedName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return false;
+            string n = name.Trim();
+            if (n.Length < 1 || n.Length > 255) return false;
+            if (!(char.IsLetter(n[0]) || n[0] == '_' || n[0] == '\\')) return false;
+            for (int i = 1; i < n.Length; i++)
+                if (!(char.IsLetterOrDigit(n[i]) || n[i] == '.' || n[i] == '_'))
+                    return false;
+            if (n.Length == 1 && (n[0] == 'C' || n[0] == 'c' || n[0] == 'R' || n[0] == 'r'))
+                return false;
+            if (IsA1CellReference(n) || IsR1C1Reference(n)) return false;
+            if (string.Equals(n, "Print_Area", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(n, "Print_Titles", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(n, "_FilterDatabase", StringComparison.OrdinalIgnoreCase))
+                return false;
+            return true;
+        }
+
+        private static bool IsA1CellReference(string n)
+        {
+            int i = 0, column = 0;
+            while (i < n.Length && ((n[i] >= 'A' && n[i] <= 'Z') || (n[i] >= 'a' && n[i] <= 'z')))
+            {
+                column = column * 26 + (char.ToUpperInvariant(n[i]) - 'A' + 1);
+                i++;
+                if (i > 3) return false;
+            }
+            if (i == 0 || i == n.Length) return false;
+            long row = 0;
+            for (; i < n.Length; i++)
+            {
+                if (n[i] < '0' || n[i] > '9') return false;
+                row = row * 10 + (n[i] - '0');
+                if (row > 1048576) return false;
+            }
+            return column >= 1 && column <= 16384 && row >= 1;
+        }
+
+        private static bool IsR1C1Reference(string n)
+        {
+            // R, C alone are handled above; R1C1, R1C, RC1, RC and the
+            // C1R1 mirror are all refused by Excel.
+            string u = n.ToUpperInvariant();
+            int i = 0;
+            if (u.Length < 2 || (u[0] != 'R' && u[0] != 'C')) return false;
+            char first = u[0], second = first == 'R' ? 'C' : 'R';
+            i = 1;
+            while (i < u.Length && u[i] >= '0' && u[i] <= '9') i++;
+            if (i >= u.Length || u[i] != second) return false;
+            i++;
+            while (i < u.Length && u[i] >= '0' && u[i] <= '9') i++;
+            return i == u.Length;
+        }
+
+        /// <summary>Normalize Persian (U+06F0..06F9) and Arabic-Indic
+        /// (U+0660..0669) digits, the Arabic decimal separator U+066B and
+        /// thousands separator U+066C, and U+2212 minus to the Latin forms
+        /// invariant parsers accept. Models answering in Persian routinely
+        /// emit these in numeric tool arguments and A1 addresses; rejecting
+        /// them made valid calls fail. Non-digit characters pass through.</summary>
+        public static string NormalizeNumericText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return text;
+            var sb = new System.Text.StringBuilder(text.Length);
+            foreach (char c in text)
+            {
+                if (c >= '۰' && c <= '۹') sb.Append((char)('0' + (c - '۰')));
+                else if (c >= '٠' && c <= '٩') sb.Append((char)('0' + (c - '٠')));
+                else if (c == '٫') sb.Append('.');
+                else if (c == '٬') { /* thousands separator: drop */ }
+                else if (c == '−') sb.Append('-');
+                else sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>Parse an integer tool argument tolerating Persian /
+        /// Arabic-Indic digits and an integral float spelling ("2.0", as
+        /// JSON numbers often arrive). Non-integral values still fail.</summary>
+        public static bool TryParseIntArg(string raw, out int value)
+        {
+            value = 0;
+            if (raw == null) return false;
+            string text = NormalizeNumericText(raw.Trim());
+            if (int.TryParse(text, System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture, out value))
+                return true;
+            double d;
+            if (double.TryParse(text, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out d) &&
+                !double.IsNaN(d) && !double.IsInfinity(d) &&
+                d == Math.Truncate(d) && d >= int.MinValue && d <= int.MaxValue)
+            {
+                value = (int)d;
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>Parse a double tool argument tolerating Persian /
+        /// Arabic-Indic digits and separators.</summary>
+        public static bool TryParseDoubleArg(string raw, out double value)
+        {
+            value = 0;
+            if (raw == null) return false;
+            // double.TryParse accepts "NaN"/"Infinity" spellings; a
+            // model-emitted NaN width/opacity must fail parsing here
+            // (TryParseIntArg already guards), not propagate into
+            // COM property setters.
+            return double.TryParse(NormalizeNumericText(raw.Trim()),
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out value) &&
+                !double.IsNaN(value) && !double.IsInfinity(value);
         }
 
         /// <summary>True for an A1-style address/range with no sheet or workbook
@@ -178,18 +307,35 @@ namespace OMNIX.Core.Context
         }
 
         // [$]letters[$]digits | [$]letters | [$]digits, letters before digits.
+        // Bounds are the real Excel grid (XFD = column 16384, row
+        // 1048576): "A0", "XFE1" and "A1048577" previously passed
+        // this guard and only failed later inside COM Range(),
+        // after preview/confirmation had presented them as valid.
         private static bool IsAddressPart(string part)
         {
             if (part.Length == 0) return false;
             int i = 0;
             if (part[i] == '$') i++;
-            int letters = 0;
-            while (i < part.Length && ((part[i] >= 'A' && part[i] <= 'Z') || (part[i] >= 'a' && part[i] <= 'z'))) { i++; letters++; }
-            if (letters > 3) return false;
-            if (i < part.Length && part[i] == '$') i++;
+            int letters = 0, column = 0;
+            while (i < part.Length && ((part[i] >= 'A' && part[i] <= 'Z') || (part[i] >= 'a' && part[i] <= 'z')))
+            {
+                column = column * 26 + (char.ToUpperInvariant(part[i]) - 'A' + 1);
+                i++; letters++;
+            }
+            if (letters > 3 || column > 16384) return false;
+            bool rowDollar = false;
+            if (i < part.Length && part[i] == '$') { rowDollar = true; i++; }
             int digits = 0;
-            while (i < part.Length && part[i] >= '0' && part[i] <= '9') { i++; digits++; }
+            long row = 0;
+            while (i < part.Length && part[i] >= '0' && part[i] <= '9')
+            {
+                row = row * 10 + (part[i] - '0');
+                i++; digits++;
+            }
             if (digits > 7) return false;
+            // "A$" (row dollar with no row) is not an address.
+            if (rowDollar && digits == 0) return false;
+            if (digits > 0 && (row < 1 || row > 1048576)) return false;
             return i == part.Length && (letters > 0 || digits > 0);
         }
 

@@ -270,9 +270,7 @@ namespace OMNIX.Core.Context
                     if (_default == null)
                     {
                         string dir = Path.Combine(
-                            Environment.GetFolderPath(
-                                Environment.SpecialFolder.LocalApplicationData),
-                            "OMNIX", "handoff");
+                            OmnixDataPaths.LocalOmnixDir, "handoff");
                         _default = new CrossAppHandoffStore(
                             Path.Combine(dir, "packet.dat"));
                     }

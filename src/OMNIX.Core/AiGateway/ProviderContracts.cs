@@ -113,6 +113,10 @@ namespace OMNIX.Core.AiGateway
                 return OmnixException.Provider(
                     Diagnostic(provider, statusCode, "native_tools_unsupported"));
 
+            if (ProviderProtocol.LooksLikeMaxTokensRejection(statusCode, detectionBody))
+                return OmnixException.Provider(
+                    Diagnostic(provider, statusCode, "max_tokens_unsupported"));
+
             switch (statusCode)
             {
                 case 401:
@@ -127,8 +131,19 @@ namespace OMNIX.Core.AiGateway
                     return OmnixException.Provider(Diagnostic(provider, statusCode, "provider_conflict"));
                 case 413:
                     return OmnixException.Provider(Diagnostic(provider, statusCode, "request_too_large"));
+                case 400:
                 case 422:
                     return OmnixException.Provider(Diagnostic(provider, statusCode, "request_rejected"));
+                case 301:
+                case 302:
+                case 303:
+                case 307:
+                case 308:
+                    // Redirects are never followed (the API key must not
+                    // leave the configured origin); name that plainly
+                    // instead of a generic provider error so a wrong
+                    // http:// or moved endpoint is diagnosable.
+                    return OmnixException.Provider(Diagnostic(provider, statusCode, "redirect_not_followed"));
                 case 402:
                     return OmnixException.PaymentRequired(
                         Diagnostic(provider, statusCode, "payment_required"), UiLanguage());
@@ -138,18 +153,27 @@ namespace OMNIX.Core.AiGateway
                     // only inside the error body. The numeric value is
                     // extracted, the body itself is still discarded.
                     int? effectiveRetryAfter = retryAfterSeconds.HasValue && retryAfterSeconds.Value >= 0
-                        ? retryAfterSeconds
+                        ? Math.Min(retryAfterSeconds.Value, 3600)
                         : ProviderProtocol.BodyRetryAfterSeconds(detectionBody);
                     if (effectiveRetryAfter.HasValue)
                         rateLimit += "; retry_after_seconds=" + effectiveRetryAfter.Value;
                     return OmnixException.RateLimit(rateLimit, UiLanguage());
-                case 500:
-                case 502:
-                case 503:
-                case 504:
-                    return OmnixException.Provider(Diagnostic(provider, statusCode, "provider_unavailable"));
                 default:
-                    return OmnixException.Provider(Diagnostic(provider, statusCode, "provider_http_error"));
+                    // Every 5xx (incl. Anthropic 529 overloaded and
+                    // Cloudflare 52x) is provider_unavailable; a
+                    // Retry-After it carried is preserved so RetryPolicy
+                    // honors it instead of resending into the overload.
+                    string category = ProviderProtocol.CategoryForHttpStatus(statusCode);
+                    string diagnostic = Diagnostic(provider, statusCode, category);
+                    if (category == "provider_unavailable")
+                    {
+                        int? effectiveRetryAfter = retryAfterSeconds.HasValue && retryAfterSeconds.Value >= 0
+                            ? retryAfterSeconds
+                            : ProviderProtocol.BodyRetryAfterSeconds(detectionBody);
+                        if (effectiveRetryAfter.HasValue)
+                            diagnostic += "; retry_after_seconds=" + effectiveRetryAfter.Value;
+                    }
+                    return OmnixException.Provider(diagnostic);
             }
         }
 

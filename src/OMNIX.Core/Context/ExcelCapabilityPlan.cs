@@ -377,14 +377,20 @@ namespace OMNIX.Core.Context
             if (t == null) return fallback;
             bool v;
             if (bool.TryParse(t.ToString(), out v)) return v;
+            string raw = HostGuards.NormalizeNumericText(t.ToString().Trim());
+            if (raw == "1") return true;
+            if (raw == "0") return false;
             throw new ArgumentException(key + " must be true or false.");
         }
 
         public static int I(JObject a, string key, int fallback, int min, int max)
         {
             int v;
-            if (!int.TryParse(S(a, key, fallback.ToString(CultureInfo.InvariantCulture)),
-                    NumberStyles.Integer, CultureInfo.InvariantCulture, out v) || v < min || v > max)
+            // Persian/Arabic digits and float-form counts ("۵", "5.0")
+            // are how weak models write these; invariant parse refused.
+            if (!Util.LocalizedNumber.TryParseInteger(
+                    S(a, key, fallback.ToString(CultureInfo.InvariantCulture)),
+                    out v) || v < min || v > max)
                 throw new ArgumentException(key + " must be between " + min + " and " + max + ".");
             return v;
         }
@@ -392,9 +398,9 @@ namespace OMNIX.Core.Context
         public static double D(JObject a, string key, double fallback, double min, double max)
         {
             double v;
-            if (!double.TryParse(S(a, key, fallback.ToString(CultureInfo.InvariantCulture)),
-                    NumberStyles.Float, CultureInfo.InvariantCulture, out v) ||
-                double.IsNaN(v) || double.IsInfinity(v) || v < min || v > max)
+            if (!Util.LocalizedNumber.TryParseDouble(
+                    S(a, key, fallback.ToString(CultureInfo.InvariantCulture)),
+                    out v) || double.IsNaN(v) || double.IsInfinity(v) || v < min || v > max)
                 throw new ArgumentException(key + " must be between " +
                     min.ToString(CultureInfo.InvariantCulture) + " and " +
                     max.ToString(CultureInfo.InvariantCulture) + ".");
@@ -467,7 +473,9 @@ namespace OMNIX.Core.Context
         /// rewrites cells must name exactly the cells it may touch.</summary>
         public static Address ParseAddress(string raw, string key = "address", int maxCells = MaxRangeCells)
         {
-            string text = (raw ?? "").Trim();
+            // Row digits may arrive Persian/Arabic ("B۲:D۹").
+            string text = Agent.Database.JalaliCalendar.NormalizeDigits(
+                (raw ?? "").Trim());
             var m = AddressPattern.Match(text);
             if (!m.Success || !HostGuards.IsUnqualifiedRangeAddress(text))
                 throw new ArgumentException(key + " must be an explicit unqualified A1 address like B2:D9 " +
@@ -503,6 +511,25 @@ namespace OMNIX.Core.Context
         }
 
         // ---------------- deterministic text transforms ----------------
+        /// <summary>True when writing this string through Range.Value2 could
+        /// make Excel reinterpret plain text as a formula or a signed
+        /// number ("=SUM(..)", "+1+1", "-5", "@SUM(..)" Lotus form, also
+        /// after leading blanks/tabs a transform may strip). Such text
+        /// must be written with NumberFormat "@" set first so it stays
+        /// text; a text transform must never create a live formula that
+        /// bypassed ValidateExcelFormula.</summary>
+        public static bool IsFormulaLikeText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            int i = 0;
+            while (i < text.Length &&
+                   (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n'))
+                i++;
+            if (i >= text.Length - 1) return false;
+            char c = text[i];
+            return c == '=' || c == '+' || c == '-' || c == '@';
+        }
+
         public static string TrimCellText(string text, bool collapseSpaces)
         {
             if (text == null) return null;
@@ -642,18 +669,20 @@ namespace OMNIX.Core.Context
                     throw new ArgumentException(key + " contains control characters.");
         }
 
-        private static bool IsDefinedName(string name)
+        /// <summary>Excel defined/table name validity, shared by the plan
+        /// validator and the COM appliers so preview and apply agree.
+        /// Beyond A1 addresses, Excel also forbids every R1C1-shaped name
+        /// (R, C, RC, R1C, RC1, R1C1, any case): Names.Add / table rename
+        /// throw a raw COM error for them, which used to surface only
+        /// after the user confirmed a preview that claimed validity.</summary>
+        public static bool IsDefinedName(string name)
         {
-            return Regex.IsMatch(name ?? "", @"^[A-Za-z_\\][A-Za-z0-9_.]*$") &&
-                   !HostGuards.IsUnqualifiedRangeAddress(name) &&
-                   !string.Equals(name, "Print_Area", StringComparison.OrdinalIgnoreCase) &&
-                   !string.Equals(name, "Print_Titles", StringComparison.OrdinalIgnoreCase) &&
-                   !string.Equals(name, "_FilterDatabase", StringComparison.OrdinalIgnoreCase);
+            return HostGuards.IsValidDefinedName(name);
         }
 
         private static double TimeFraction(JObject a, string key)
         {
-            string raw = S(a, key, "").Trim();
+            string raw = HostGuards.NormalizeNumericText(S(a, key, "").Trim());
             var m = Regex.Match(raw, @"^([0-9]{1,2}):([0-9]{2})$");
             int hour, minute;
             if (!m.Success ||
@@ -666,6 +695,365 @@ namespace OMNIX.Core.Context
 
         public static double TimeMinFraction(JObject a) { return TimeFraction(a, "min"); }
         public static double TimeMaxFraction(JObject a) { return TimeFraction(a, "max"); }
+
+        // ---------------- sort read-back (pure mirror) ----------------
+        /// <summary>True when a sorted key column reads back in Excel's own
+        /// order: numbers before text before logicals ascending (reversed
+        /// descending), blanks always last in both directions. Numeric
+        /// TEXT ("10", "2") compares as text, exactly as Excel sorts it;
+        /// comparing it numerically made a correct sort read back as a
+        /// failure and the retry re-sorted already-sorted data.</summary>
+        public static bool SortOrderOk(object[] values, bool descending)
+        {
+            if (values == null) return true;
+            object previous = null;
+            bool seenBlank = false;
+            foreach (object value in values)
+            {
+                if (value == null || (value is string && ((string)value).Length == 0))
+                {
+                    seenBlank = true;
+                    continue;
+                }
+                if (seenBlank) return false; // blanks sort last, both ways
+                if (previous != null)
+                {
+                    int compare = CompareSortValues(previous, value);
+                    if (descending ? compare < 0 : compare > 0) return false;
+                }
+                previous = value;
+            }
+            return true;
+        }
+
+        private static int SortKindRank(object value)
+        {
+            if (value is bool) return 2;
+            if (value is string) return 1;
+            return 0; // numbers and dates (Value2 doubles / DateTime)
+        }
+
+        private static int CompareSortValues(object left, object right)
+        {
+            int rank = SortKindRank(left).CompareTo(SortKindRank(right));
+            if (rank != 0) return rank;
+            if (left is bool) return ((bool)left).CompareTo((bool)right);
+            if (left is string)
+                return string.Compare((string)left, (string)right,
+                    StringComparison.CurrentCultureIgnoreCase);
+            double l = Convert.ToDouble(left, CultureInfo.InvariantCulture);
+            double r = Convert.ToDouble(right, CultureInfo.InvariantCulture);
+            return l.CompareTo(r);
+        }
+
+        // ---------------- core/extension feature validation ----------------
+        // The catalog above validates itself before confirmation; the older
+        // core (OfficeCapabilityEngine) and extension
+        // (OfficeCapabilityExtensions) Excel capabilities did not, so bad
+        // arguments were only discovered at Apply, after the user had
+        // confirmed, sometimes after a partial mutation (a conditional
+        // rule added, then its invalid fill color threw). This pure
+        // validator mirrors those Apply defaults exactly and runs in
+        // Prepare and again at Apply. Returns false for ids owned
+        // elsewhere (catalog, media, Word, PowerPoint).
+        public static bool ValidateFeatureArgs(string id, JObject a)
+        {
+            a = a ?? new JObject();
+            switch ((id ?? "").Trim().ToLowerInvariant())
+            {
+                case "worksheet.add":
+                    if (!HostGuards.IsValidWorksheetName(S(a, "name", "Sheet").Trim()))
+                        throw new ArgumentException("Invalid worksheet name (1-31 characters, none of \\ / ? * : [ ], no leading/trailing apostrophe, not \"History\").");
+                    return true;
+                case "worksheet.rename":
+                    if (!HostGuards.IsValidWorksheetName(S(a, "newName", "").Trim()))
+                        throw new ArgumentException("Invalid worksheet name (1-31 characters, none of \\ / ? * : [ ], no leading/trailing apostrophe, not \"History\").");
+                    return true;
+                case "worksheet.copy":
+                    if (S(a, "newName", "").Trim().Length > 0 &&
+                        !HostGuards.IsValidWorksheetName(S(a, "newName", "").Trim()))
+                        throw new ArgumentException("Invalid worksheet name (1-31 characters, none of \\ / ? * : [ ], no leading/trailing apostrophe, not \"History\").");
+                    return true;
+                case "worksheet.move":
+                    I(a, "index", 1, 1, 10000);
+                    return true;
+                case "worksheet.visibility":
+                    Choice(a, "state", "visible", "visible", "hidden", "veryHidden");
+                    return true;
+                case "worksheet.tab_color":
+                    Color(a, "color", "");
+                    return true;
+                case "worksheet.delete":
+                case "worksheet.calculate":
+                    return true;
+                case "worksheet.protect":
+                case "worksheet.unprotect":
+                case "workbook.protect_structure":
+                case "workbook.unprotect":
+                    BoundedText(a, "password", 255);
+                    return true;
+                case "validation.list":
+                    RequireAddress(a);
+                    OfficeWriteSafety.ValidateValidationListSource(S(a, "source", ""));
+                    return true;
+                case "validation.clear":
+                    RequireAddress(a);
+                    return true;
+                case "validation.whole_number":
+                case "validation.decimal":
+                {
+                    RequireAddress(a);
+                    double min = D(a, "min", 0, -1e15, 1e15);
+                    double max = D(a, "max", 100, -1e15, 1e15);
+                    if (min > max) throw new ArgumentException("min must not exceed max.");
+                    if (id == "validation.whole_number" &&
+                        (min != Math.Truncate(min) || max != Math.Truncate(max)))
+                        throw new ArgumentException("Whole-number validation bounds must be integers.");
+                    return true;
+                }
+                case "validation.date":
+                {
+                    RequireAddress(a);
+                    DateTime min = ParseValidationDate(a, "min", "2000-01-01");
+                    DateTime max = ParseValidationDate(a, "max", "2100-01-01");
+                    if (min > max) throw new ArgumentException("min must not exceed max.");
+                    return true;
+                }
+                case "filter.apply":
+                {
+                    int columns = RequireAddress(a);
+                    I(a, "field", 1, 1, columns > 0 ? columns : 16384);
+                    string criteria = S(a, "criteria", "");
+                    if (criteria.Trim().Length == 0)
+                        throw new ArgumentException("filter.apply requires a criteria (e.g. \">5\", \"Tehran\", \"*\"); use filter.clear to remove filtering.");
+                    if (criteria.Length > 1000)
+                        throw new ArgumentException("criteria exceeds 1000 characters.");
+                    foreach (char c in criteria)
+                        if (char.IsControl(c))
+                            throw new ArgumentException("criteria contains control characters.");
+                    return true;
+                }
+                case "filter.clear":
+                    return true;
+                case "sort.range":
+                {
+                    int columns = RequireAddress(a);
+                    I(a, "keyColumn", 1, 1, columns > 0 ? columns : 16384);
+                    B(a, "descending", false); B(a, "hasHeader", true);
+                    return true;
+                }
+                case "window.freeze_panes":
+                    RequireAddress(a);
+                    return true;
+                case "window.unfreeze_panes":
+                case "view.gridlines":
+                case "view.headings":
+                    if (id != "window.unfreeze_panes") B(a, "visible", true);
+                    return true;
+                case "view.zoom":
+                    I(a, "percent", 100, 10, 400);
+                    return true;
+                case "name.define":
+                    if (!HostGuards.IsValidDefinedName(S(a, "name", "").Trim()))
+                        throw new ArgumentException("Invalid defined name (letter/underscore/backslash first, then letters/digits/period/underscore, max 255, not a cell address like A1/R1C1, not C or R, not a reserved print/filter name).");
+                    RequireAddress(a);
+                    return true;
+                case "name.delete":
+                    RequireName(a, "name");
+                    return true;
+                case "hyperlink.add":
+                    RequireAddress(a);
+                    OfficeWriteSafety.ValidateHyperlinkUrl(S(a, "url", ""));
+                    BoundedText(a, "text", 1000);
+                    return true;
+                case "note.add":
+                    RequireAddress(a);
+                    BoundedText(a, "text", 32767, true);
+                    return true;
+                case "note.delete":
+                    RequireAddress(a);
+                    return true;
+                case "table.create":
+                {
+                    RequireAddress(a);
+                    string name = S(a, "name", "").Trim();
+                    if (name.Length > 0 && !HostGuards.IsValidDefinedName(name))
+                        throw new ArgumentException("Invalid table name (letter/underscore/backslash first, then letters/digits/period/underscore, max 255, not a cell address like A1/R1C1, not C or R).");
+                    BoundedText(a, "style", 255);
+                    if (S(a, "style", "TableStyleMedium2").Trim().Length == 0)
+                        throw new ArgumentException("style must not be empty.");
+                    return true;
+                }
+                case "table.delete":
+                    RequireName(a, "name");
+                    B(a, "deleteData", false);
+                    return true;
+                case "table.resize":
+                    RequireName(a, "name");
+                    RequireAddress(a);
+                    return true;
+                case "table.style":
+                    RequireName(a, "name");
+                    BoundedText(a, "style", 255, true);
+                    return true;
+                case "table.totals":
+                    RequireName(a, "name");
+                    B(a, "visible", true);
+                    return true;
+                case "chart.create":
+                {
+                    RequireAddress(a);
+                    Choice(a, "type", "column", "column", "bar", "line", "pie");
+                    if (S(a, "name", "").Trim().Length > 0) BoundedText(a, "name", 255, true);
+                    BoundedText(a, "title", 255);
+                    return true;
+                }
+                case "chart.delete":
+                    RequireName(a, "name");
+                    return true;
+                case "chart.title":
+                    RequireName(a, "name");
+                    BoundedText(a, "title", 255);
+                    return true;
+                case "chart.legend":
+                    RequireName(a, "name");
+                    B(a, "visible", true);
+                    if (S(a, "position", "").Trim().Length > 0)
+                        Choice(a, "position", "right", "right", "left", "top", "bottom");
+                    return true;
+                case "chart.axis_titles":
+                    RequireName(a, "name");
+                    BoundedText(a, "categoryTitle", 255);
+                    BoundedText(a, "valueTitle", 255);
+                    if (S(a, "categoryTitle", "").Trim().Length == 0 &&
+                        S(a, "valueTitle", "").Trim().Length == 0)
+                        throw new ArgumentException("set categoryTitle and/or valueTitle.");
+                    return true;
+                case "chart.data_labels":
+                    RequireName(a, "name");
+                    B(a, "visible", true);
+                    return true;
+                case "chart.type":
+                    RequireName(a, "name");
+                    Choice(a, "type", "column", "column", "bar", "line", "pie", "area", "scatter");
+                    return true;
+                case "chart.source":
+                    RequireName(a, "name");
+                    RequireAddress(a);
+                    return true;
+                case "conditional.clear":
+                    RequireAddress(a);
+                    return true;
+                case "conditional.cell_value":
+                    RequireAddress(a);
+                    Choice(a, "operator", "greaterThan", "greaterThan", "lessThan", "equal");
+                    D(a, "minOrValue", 0, -1e15, 1e15);
+                    Color(a, "fillColor", "#FFF2CC");
+                    return true;
+                case "conditional.formula":
+                    RequireAddress(a);
+                    OfficeWriteSafety.ValidateExcelFormula(S(a, "formula", ""));
+                    Color(a, "fillColor", "#FFF2CC");
+                    return true;
+                case "page.orientation":
+                    Choice(a, "orientation", "portrait", "portrait", "landscape");
+                    return true;
+                case "page.fit":
+                    I(a, "pagesWide", 1, 1, 100);
+                    I(a, "pagesTall", 0, 0, 100);
+                    return true;
+                case "page.margins":
+                    D(a, "top", 54, 0, 1000); D(a, "bottom", 54, 0, 1000);
+                    D(a, "left", 54, 0, 1000); D(a, "right", 54, 0, 1000);
+                    return true;
+                case "page.header_footer":
+                    OfficeWriteSafety.ValidateExcelHeaderFooterText(S(a, "header", ""));
+                    OfficeWriteSafety.ValidateExcelHeaderFooterText(S(a, "footer", ""));
+                    return true;
+                case "page.center":
+                    B(a, "horizontal", false); B(a, "vertical", false);
+                    return true;
+                case "print_area.set":
+                    RequireAddress(a);
+                    return true;
+                case "print_area.clear":
+                    return true;
+                case "print_titles.rows":
+                case "print_titles.columns":
+                    RequireAddress(a);
+                    return true;
+                case "shape.add":
+                    Choice(a, "type", "rectangle", "rectangle", "ellipse", "roundedRectangle", "arrow");
+                    D(a, "left", 50, 0, 10000); D(a, "top", 50, 0, 10000);
+                    D(a, "width", 150, 1, 10000); D(a, "height", 80, 1, 10000);
+                    if (a["name"] != null) BoundedText(a, "name", 255, true);
+                    return true;
+                case "shape.text":
+                    RequireName(a, "shape");
+                    BoundedText(a, "text", 32767);
+                    return true;
+                case "shape.format":
+                {
+                    RequireName(a, "shape");
+                    bool any = false;
+                    foreach (var key in new[] { "fillColor", "lineColor", "fontColor" })
+                        if (S(a, key, "").Trim().Length > 0) { Color(a, key, ""); any = true; }
+                    if (a["fontSize"] != null) { D(a, "fontSize", 11, 6, 96); any = true; }
+                    if (a["bold"] != null) { B(a, "bold"); any = true; }
+                    if (!any)
+                        throw new ArgumentException("set at least one of fillColor, lineColor, fontColor, fontSize, bold.");
+                    return true;
+                }
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>Address must be unqualified A1-style (whole row/column
+        /// forms stay legal here, matching CapabilityArgs.RangeAddress).
+        /// Returns the explicit column count when the address is a bounded
+        /// cell range, else 0.</summary>
+        private static int RequireAddress(JObject a, string key = "address")
+        {
+            string raw = HostGuards.NormalizeNumericText(S(a, key, "").Trim());
+            if (raw.Length == 0)
+                throw new ArgumentException("Missing " + key + ".");
+            if (!HostGuards.IsUnqualifiedRangeAddress(raw))
+                throw new ArgumentException(key + " must be an unqualified A1-style address on the target sheet (no sheet/workbook qualifier, defined name or multi-area union).");
+            try { return ParseAddress(raw, key, int.MaxValue).Columns; }
+            catch (ArgumentException)
+            {
+                // Only pure whole-column (A:A) / whole-row (1:1)
+                // forms fall through with 0 columns. Mixed forms
+                // ("A1:B", "1:B") also fail ParseAddress but are
+                // not legal Excel addresses at all; swallowing
+                // them let preview approve a write COM rejects.
+                string[] parts = raw.Split(':');
+                bool wholeColumn = parts.Length == 2 &&
+                    parts.All(p => p.Replace("$", "").Length > 0 &&
+                        p.Replace("$", "").All(char.IsLetter));
+                bool wholeRow = parts.Length == 2 &&
+                    parts.All(p => p.Replace("$", "").Length > 0 &&
+                        p.Replace("$", "").All(char.IsDigit));
+                if (wholeColumn || wholeRow) return 0;
+                throw;
+            }
+        }
+
+        /// <summary>Strict ISO date for validation.date. The old
+        /// DateTime.Parse accepted ambiguous spellings, threw a raw
+        /// FormatException, and let pre-1900 dates through to fail inside
+        /// COM after the existing validation had already been deleted.</summary>
+        public static DateTime ParseValidationDate(JObject a, string key, string fallback)
+        {
+            string raw = HostGuards.NormalizeNumericText(S(a, key, fallback).Trim());
+            DateTime value;
+            if (!DateTime.TryParseExact(raw, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out value) ||
+                value < new DateTime(1900, 1, 1) || value > new DateTime(9999, 12, 31))
+                throw new ArgumentException(key + " must be an ISO date yyyy-MM-dd between 1900-01-01 and 9999-12-31.");
+            return value;
+        }
 
         /// <summary>Validate arguments for one catalog capability and build
         /// the concrete bilingual preview. Throws ArgumentException with a
@@ -807,8 +1195,8 @@ namespace OMNIX.Core.Context
                     foreach (var token in totals)
                     {
                         int col;
-                        if (!int.TryParse(token.ToString(), NumberStyles.Integer,
-                                CultureInfo.InvariantCulture, out col) || col < 1 || col > r.Columns)
+                        if (!HostGuards.TryParseIntArg(token.ToString(), out col) ||
+                            col < 1 || col > r.Columns)
                             throw new ArgumentException("totalColumns entries must be inside the range.");
                         if (col == groupBy)
                             throw new ArgumentException("totalColumns must not include the groupByColumn.");
@@ -1066,7 +1454,17 @@ namespace OMNIX.Core.Context
                 case "table.add_column":
                 {
                     RequireName(a, "name");
-                    if (a["columnName"] != null) BoundedText(a, "columnName", 255, true);
+                    if (a["columnName"] != null)
+                    {
+                        string columnName = BoundedText(a, "columnName", 255, true);
+                        // The name lands in the table header cell; a
+                        // formula-shaped name must never be re-parsed
+                        // as a live formula there.
+                        if (OMNIX.Core.Security.OfficeWriteSafety
+                                .IsFormulaLikeCellText(columnName))
+                            throw new ArgumentException(
+                                "columnName must not start with =, +, - or @ (Excel would treat it as a formula).");
+                    }
                     if (a["position"] != null) I(a, "position", 1, 1, 16384);
                     detailEn = "Add a column to table '" + S(a, "name", "") + "' on " + SheetLabel(a) + ".";
                     detailFa = "افزودن یک ستون به جدول «" + S(a, "name", "") + "» در " + SheetLabel(a) + ".";

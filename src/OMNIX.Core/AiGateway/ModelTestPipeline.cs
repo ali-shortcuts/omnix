@@ -43,6 +43,9 @@ namespace OMNIX.Core.AiGateway
         public string Summary { get; set; }
         public bool ToolCallingVerified { get; set; }
         public string ToolTransport { get; set; }
+        /// <summary>True when this row came from the short-lived
+        /// probe cache instead of a fresh provider request.</summary>
+        public bool FromCache { get; set; }
 
         public bool Working { get { return State == ModelVerificationState.Working && ToolCallingVerified; } }
         public bool IsFinal
@@ -120,6 +123,8 @@ namespace OMNIX.Core.AiGateway
         /// <summary>The model that was selected before the run; never auto-switched.</summary>
         public string SelectedModelId { get; set; }
         public bool Cancelled { get; set; }
+        /// <summary>Rows served from the probe cache (no request).</summary>
+        public int CachedCount { get; set; }
         /// <summary>True when more models were detected than the bounded cap allows testing.</summary>
         public bool Truncated { get; set; }
         public int DetectedCount { get; set; }
@@ -140,8 +145,31 @@ namespace OMNIX.Core.AiGateway
     public static class ModelTestPipeline
     {
         public const int MaxModelsToTest = 100;
-        public const int DefaultMaxConcurrency = 3;
+        // Speed lane (Ali: 33 models, 10 probes cancelled at ~15 s,
+        // test ~60 s): 3-wide probing made hanging models dominate
+        // (ceil(10/3)*15 s of pure timeout). 6-wide tiny probes are
+        // still bounded; a 429 is classified honestly per model.
+        public const int DefaultMaxConcurrency = 6;
         public static readonly TimeSpan DefaultPerModelTimeout = TimeSpan.FromSeconds(15);
+        /// <summary>Non-selected models get a shorter cap: the
+        /// selected model (the one the user will actually run)
+        /// keeps the full timeout, catalog neighbours that hang
+        /// are classified TimedOut sooner instead of stalling the
+        /// whole run. Selecting one and retesting gives it the
+        /// full timeout, so no model is permanently misjudged.</summary>
+        public static readonly TimeSpan NonSelectedTimeoutCap = TimeSpan.FromSeconds(8);
+
+        public static TimeSpan TimeoutFor(string model, string selectedModel,
+            TimeSpan perModelTimeout)
+        {
+            if (perModelTimeout <= TimeSpan.Zero)
+                perModelTimeout = DefaultPerModelTimeout;
+            bool selected = !string.IsNullOrEmpty(selectedModel) &&
+                string.Equals(model, selectedModel, StringComparison.Ordinal);
+            if (selected || perModelTimeout <= NonSelectedTimeoutCap)
+                return perModelTimeout;
+            return NonSelectedTimeoutCap;
+        }
 
         /// <summary>
         /// Candidate set for one run: every detected model plus the
@@ -188,12 +216,21 @@ namespace OMNIX.Core.AiGateway
 
         public static IReadOnlyList<string> ModelOptions(IEnumerable<string> discovered, string current)
         {
+            // Trim before de-duplicating: " model " from a catalog and
+            // "model" typed manually are one option, not two rows that
+            // probe the same model twice.
             var options = (discovered ?? Enumerable.Empty<string>())
                 .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(x => x.Trim())
                 .Distinct(StringComparer.Ordinal).Take(5000).ToList();
             // A manually entered model need not be advertised by the server's catalog.
-            if (!string.IsNullOrWhiteSpace(current) && !options.Contains(current))
-                options.Insert(0, current);
+            string selected = (current ?? "").Trim();
+            if (selected.Length > 0 && !options.Contains(selected))
+            {
+                options.Insert(0, selected);
+                // The selected model stays inside the cap, never 5001 rows.
+                if (options.Count > 5000) options.RemoveAt(options.Count - 1);
+            }
             return options;
         }
 
@@ -208,6 +245,8 @@ namespace OMNIX.Core.AiGateway
                 case 404: return ModelVerificationState.NotFoundOrUnavailable;
                 case 408: return ModelVerificationState.TimedOut;
                 case 429: return ModelVerificationState.RateLimited;
+                case 400:
+                case 422: return ModelVerificationState.Incompatible;
                 default: return ModelVerificationState.Failed;
             }
         }
@@ -240,6 +279,11 @@ namespace OMNIX.Core.AiGateway
         /// <param name="onCandidates">Called once after the connection step
         /// with the final candidate list (UI renders Testing rows).</param>
         /// <param name="onResult">Called per finished model, serialized.</param>
+        /// <param name="cachedResult">Optional short-lived probe
+        /// cache lookup (speed lane): a fresh Working/TextOnly row
+        /// for a NON-selected model is published without a new
+        /// provider request. The selected model is always probed
+        /// fresh; failures are never served from cache.</param>
         public static async Task<ModelTestRunResult> RunAsync(
             IEnumerable<string> detectedModels,
             string selectedModel,
@@ -249,7 +293,8 @@ namespace OMNIX.Core.AiGateway
             Action<ModelVerificationResult, int, int> onResult,
             int maxConcurrency,
             TimeSpan perModelTimeout,
-            CancellationToken ct)
+            CancellationToken ct,
+            Func<string, ModelVerificationResult> cachedResult = null)
         {
             if (connectionProbe == null) throw new ArgumentNullException("connectionProbe");
             if (modelProbe == null) throw new ArgumentNullException("modelProbe");
@@ -266,7 +311,8 @@ namespace OMNIX.Core.AiGateway
             ConnectionTestResult connection;
             try
             {
-                connection = await connectionProbe(ct).ConfigureAwait(false)
+                connection = await AwaitWithCancellationAsync(
+                    () => connectionProbe(ct), ct).ConfigureAwait(false)
                     ?? new ConnectionTestResult
                     {
                         State = ConnectionTestState.ProviderRejected,
@@ -344,11 +390,35 @@ namespace OMNIX.Core.AiGateway
                 return Run(connection, results, selected, false, truncated, detected.Count);
             }
 
+            int cachedCount = 0;
+            if (cachedResult != null)
+            {
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    string model = candidates[i];
+                    if (string.Equals(model, selected, StringComparison.Ordinal))
+                        continue;
+                    ModelVerificationResult cached = null;
+                    try { cached = cachedResult(model); } catch { }
+                    // Only stable positive evidence may skip a probe.
+                    if (cached == null ||
+                        (cached.State != ModelVerificationState.Working &&
+                         cached.State != ModelVerificationState.TextOnly))
+                        continue;
+                    cached.ModelId = model;
+                    cached.FromCache = true;
+                    results[i] = cached;
+                    cachedCount++;
+                    publish(cached);
+                }
+            }
+
             using (var gate = new SemaphoreSlim(maxConcurrency, maxConcurrency))
             {
                 var tasks = new List<Task>();
                 for (int i = 0; i < candidates.Count; i++)
                 {
+                    if (results[i] != null) continue;
                     int index = i;
                     string model = candidates[i];
                     tasks.Add(Task.Run(async () =>
@@ -359,7 +429,9 @@ namespace OMNIX.Core.AiGateway
                             await gate.WaitAsync(ct).ConfigureAwait(false);
                             entered = true;
                             results[index] = await ProbeOneAsync(
-                                model, modelProbe, perModelTimeout, ct).ConfigureAwait(false);
+                                model, modelProbe,
+                                TimeoutFor(model, selected, perModelTimeout),
+                                ct).ConfigureAwait(false);
                         }
                         catch (OperationCanceledException) when (ct.IsCancellationRequested)
                         {
@@ -389,7 +461,9 @@ namespace OMNIX.Core.AiGateway
 
             bool cancelled = ct.IsCancellationRequested &&
                 results.Any(r => r != null && r.State == ModelVerificationState.Cancelled);
-            return Run(connection, results, selected, cancelled, truncated, detected.Count);
+            var run = Run(connection, results, selected, cancelled, truncated, detected.Count);
+            run.CachedCount = cachedCount;
+            return run;
         }
 
         private static async Task<ModelVerificationResult> ProbeOneAsync(
@@ -404,7 +478,14 @@ namespace OMNIX.Core.AiGateway
             {
                 try
                 {
-                    var result = await modelProbe(model, linked.Token).ConfigureAwait(false);
+                    // Await with abandonment: the per-model timeout (and
+                    // Stop) must release this row even when an adapter
+                    // ignores its token (hung socket read, sync block).
+                    // The abandoned probe's late fault is observed and
+                    // its result discarded, never published.
+                    var result = await AwaitWithCancellationAsync(
+                        () => modelProbe(model, linked.Token), linked.Token)
+                        .ConfigureAwait(false);
                     sw.Stop();
                     if (result == null)
                         return new ModelVerificationResult
@@ -432,6 +513,35 @@ namespace OMNIX.Core.AiGateway
                         Summary = "Timed out."
                     };
                 }
+            }
+        }
+
+        // Cancellation releases the waiter, not the remote work: the
+        // abandoned task keeps running to its own bound (HttpClient
+        // timeout) but cannot publish a result or fault unobserved.
+        private static async Task<T> AwaitWithCancellationAsync<T>(
+            Func<Task<T>> start, CancellationToken ct)
+        {
+            if (start == null) throw new ArgumentNullException("start");
+            ct.ThrowIfCancellationRequested();
+            // Start on a pool thread: a probe that blocks synchronously
+            // before returning its Task must not block the waiter either.
+            Task<T> pending = Task.Run(start);
+            pending.ContinueWith(task => { var observed = task.Exception; },
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted |
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            ct.ThrowIfCancellationRequested();
+            if (!ct.CanBeCanceled)
+                return await pending.ConfigureAwait(false);
+            var cancelled = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            using (ct.Register(() => cancelled.TrySetResult(true)))
+            {
+                await Task.WhenAny(pending, cancelled.Task).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                return await pending.ConfigureAwait(false);
             }
         }
 

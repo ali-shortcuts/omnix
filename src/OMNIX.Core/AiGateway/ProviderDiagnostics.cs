@@ -112,10 +112,16 @@ namespace OMNIX.Core.AiGateway
             {
                 sw.Stop();
                 // Configure can reject a custom endpoint (bad Base URL)
-                // before any request; surface that as a provider rejection
-                // with the local validation message, not a crash.
+                // before any request; surface that as a provider
+                // rejection, not a crash. The raw exception message is
+                // never copied into the summary: transport/config
+                // exceptions can echo the endpoint URL or key material.
+                // (Local validation failures arrive as OmnixException
+                // above with their safe localized message.)
                 return Connection(ConnectionTestState.ProviderRejected, false, false, null,
-                    ErrorCode.PROVIDER_ERROR, null, sw, ex.Message);
+                    ErrorCode.PROVIDER_ERROR, null, sw,
+                    "Provider configuration was rejected before the catalog request (" +
+                    ex.GetType().Name + "). Check the provider settings and Base URL.");
             }
         }
 
@@ -152,15 +158,22 @@ namespace OMNIX.Core.AiGateway
                 {
                     var result = await ProbeModelAsync(providerId, credentials, model, token)
                         .ConfigureAwait(false);
-                    ModelCapabilityEvidence.Record(
-                        providerId, CloneCredentials(credentials, model), result);
+                    // A probe abandoned by the per-model timeout/Stop may
+                    // still finish late; its verdict must not overwrite
+                    // the TimedOut/Cancelled row the user already saw.
+                    if (!token.IsCancellationRequested)
+                        ModelCapabilityEvidence.Record(
+                            providerId, CloneCredentials(credentials, model), result);
                     return result;
                 },
                 onCandidates,
                 onResult,
                 ModelTestPipeline.DefaultMaxConcurrency,
                 ModelTestPipeline.DefaultPerModelTimeout,
-                ct).ConfigureAwait(false);
+                ct,
+                model => ModelCapabilityEvidence.TryGetFreshProbeResult(
+                    providerId, CloneCredentials(credentials, model),
+                    TimeSpan.FromMinutes(10))).ConfigureAwait(false);
                 int working = run.Results != null
                     ? run.Results.Count(x => x.Working) : 0;
                 int textOnly = run.Results != null
@@ -176,6 +189,7 @@ namespace OMNIX.Core.AiGateway
                     "; tested=" + (run.Results != null ? run.Results.Count : 0) +
                     "; working=" + working +
                     "; textOnly=" + textOnly +
+                    "; cached=" + run.CachedCount +
                     "; truncated=" + run.Truncated);
                 return run;
             }
@@ -261,6 +275,15 @@ namespace OMNIX.Core.AiGateway
                 var response = await adapter.SendAsync(new ChatRequest
                 {
                     UseNativeTools = true,
+                    // Speed lane: one-tool schema + small output cap.
+                    // Shipping all 31 schemas (~19k chars) and an
+                    // unbounded completion per model made slow/free
+                    // endpoints time out before answering the probe.
+                    NativeToolNames = new List<string> { ToolNames.ReadOfficeAccess },
+                    // 1024, not smaller: reasoning models spend
+                    // output tokens thinking before the tool call;
+                    // a tighter cap misclassifies them TextOnly.
+                    MaxOutputTokens = 1024,
                     SystemPrompt =
                         "OMNIX PROVIDER CAPABILITY TEST. Do not use Office document data. " +
                         "Call exactly one OMNIX tool: read_office_access (it takes no arguments). " +
@@ -326,12 +349,17 @@ namespace OMNIX.Core.AiGateway
         private static string VerifiedTransport(ChatResponse response)
         {
             if (response == null) return null;
-            if (response.HasToolCalls && response.ToolCalls.Count == 1)
+            if (response.HasToolCalls)
             {
-                var native = response.ToolCalls[0];
-                if (string.Equals(ToolNames.Normalize(native != null ? native.Name : ""),
-                        ToolNames.ReadOfficeAccess, StringComparison.Ordinal))
+                // Any valid read_office_access call verifies native tool
+                // calling; a model that emits it twice (or beside a
+                // second call) was previously misclassified TextOnly /
+                // Incompatible even though tool calling plainly works.
+                foreach (var native in response.ToolCalls)
                 {
+                    if (!string.Equals(ToolNames.Normalize(native != null ? native.Name : ""),
+                            ToolNames.ReadOfficeAccess, StringComparison.Ordinal))
+                        continue;
                     JObject ignored;
                     if (TryParseObject(native != null ? native.ArgumentsJson : "{}", out ignored))
                         return "native";

@@ -43,13 +43,27 @@ namespace OMNIX.Core.AiGateway.Http
             // Some gateways prefix JSON with a UTF-8 BOM; the streaming
             // reader strips it, the whole-body path must too.
             if (json[0] == '\uFEFF') json = json.Substring(1);
+            var token = ParseTokenBounded(json);
+            var root = token as JObject;
+            if (root == null)
+                throw new JsonReaderException("provider returned a JSON value that is not an object");
+            return root;
+        }
+
+        /// <summary>Any JSON value with the same depth/trailing caps as
+        /// ParseObjectBounded (some catalogs are a top-level array).</summary>
+        public static JToken ParseTokenBounded(string json)
+        {
+            if (string.IsNullOrWhiteSpace(json))
+                throw new JsonReaderException("provider returned an empty JSON body");
+            if (json[0] == '\uFEFF') json = json.Substring(1);
             using (var reader = new JsonTextReader(new StringReader(json)))
             {
                 reader.DateParseHandling = DateParseHandling.None;
                 reader.MaxDepth = MaxJsonDepth;
-                var root = JObject.Load(reader);
+                var root = JToken.Load(reader);
                 if (reader.Read())
-                    throw new JsonReaderException("provider returned trailing content after the JSON object");
+                    throw new JsonReaderException("provider returned trailing content after the JSON value");
                 return root;
             }
         }
@@ -65,6 +79,20 @@ namespace OMNIX.Core.AiGateway.Http
 
         public static int? SafeInt(JToken token)
         {
+            // Some gateways serialize indexes/token counts as 1.0; an
+            // integral float is the same value, a fractional one is not.
+            if (token != null && token.Type == JTokenType.Float)
+            {
+                try
+                {
+                    double d = (double)token;
+                    if (double.IsNaN(d) || double.IsInfinity(d) ||
+                        d != Math.Floor(d) || d < int.MinValue || d > int.MaxValue)
+                        return null;
+                    return (int)d;
+                }
+                catch { return null; }
+            }
             if (token == null || token.Type != JTokenType.Integer) return null;
             // A hostile index beyond Int64 is stored as BigInteger and a
             // bare (long) cast throws OverflowException, breaking "Safe".
@@ -78,8 +106,42 @@ namespace OMNIX.Core.AiGateway.Http
 
         public static bool? SafeBool(JToken token)
         {
+            // Strict typing is intentional: a quoted "true" done marker is
+            // wrong-typed data, not a terminal signal (perf tests pin this).
             return token != null && token.Type == JTokenType.Boolean
                 ? (bool)token : (bool?)null;
+        }
+
+        /// <summary>Non-negative token count from a usage field, or null.
+        /// A hostile/buggy gateway sending negative or absurd counts must
+        /// not poison diagnostics/budget math downstream.</summary>
+        public static int? SafeTokenCount(JToken token)
+        {
+            int? value = SafeInt(token);
+            return value.HasValue && value.Value >= 0 ? value : (int?)null;
+        }
+
+        /// <summary>Prompt/completion token counts in every dialect OMNIX
+        /// speaks: OpenAI usage.prompt_tokens, Anthropic
+        /// usage.input_tokens (also nested under message.usage in
+        /// message_start), Gemini usageMetadata.*TokenCount and Ollama
+        /// prompt_eval_count/eval_count. Nulls when absent.</summary>
+        public static void ExtractUsage(JObject root,
+            out int? promptTokens, out int? completionTokens)
+        {
+            promptTokens = null;
+            completionTokens = null;
+            if (root == null) return;
+            promptTokens = SafeTokenCount(root.SelectToken("usage.prompt_tokens")) ??
+                SafeTokenCount(root.SelectToken("usage.input_tokens")) ??
+                SafeTokenCount(root.SelectToken("message.usage.input_tokens")) ??
+                SafeTokenCount(root.SelectToken("usageMetadata.promptTokenCount")) ??
+                SafeTokenCount(root["prompt_eval_count"]);
+            completionTokens = SafeTokenCount(root.SelectToken("usage.completion_tokens")) ??
+                SafeTokenCount(root.SelectToken("usage.output_tokens")) ??
+                SafeTokenCount(root.SelectToken("message.usage.output_tokens")) ??
+                SafeTokenCount(root.SelectToken("usageMetadata.candidatesTokenCount")) ??
+                SafeTokenCount(root["eval_count"]);
         }
 
         /// <summary>
@@ -108,6 +170,66 @@ namespace OMNIX.Core.AiGateway.Http
                 if (partText != null) sb.Append(partText);
             }
             return sb.Length == 0 ? null : sb.ToString();
+        }
+
+
+        /// <summary>
+        /// Reasoning/thinking text carried by one message/delta object, in
+        /// every dialect OMNIX meets: reasoning_content (DeepSeek),
+        /// reasoning (OpenRouter), thinking_content / thinking (Anthropic
+        /// thinking_delta, Ollama message.thinking, weak gateways),
+        /// reasoning_text, or an array of parts (reasoning_details /
+        /// content parts typed thinking|reasoning). Counted for the
+        /// monitor and treated as provider life; never assistant text.
+        /// Null when the node carries no reasoning.
+        /// </summary>
+        public static string ExtractReasoningText(JToken node)
+        {
+            var obj = node as JObject;
+            if (obj == null) return null;
+            foreach (string field in new[]
+                     { "reasoning_content", "reasoning", "thinking_content",
+                       "thinking", "reasoning_text", "thought" })
+            {
+                string text = ReasoningTokenText(obj[field]);
+                if (!string.IsNullOrEmpty(text)) return text;
+            }
+            string details = ReasoningTokenText(obj["reasoning_details"]);
+            return string.IsNullOrEmpty(details) ? null : details;
+        }
+
+        private static string ReasoningTokenText(JToken token)
+        {
+            string text = SafeString(token);
+            if (text != null) return text;
+            var parts = token as JArray;
+            if (parts == null) return null;
+            var sb = new StringBuilder();
+            foreach (var part in parts.OfType<JObject>())
+            {
+                string partText = SafeString(part["text"]) ??
+                                  SafeString(part["thinking"]) ??
+                                  SafeString(part["reasoning"]);
+                if (partText != null) sb.Append(partText);
+            }
+            return sb.Length == 0 ? null : sb.ToString();
+        }
+
+        /// <summary>
+        /// Tool-call arguments as JSON text. The OpenAI shape is a string,
+        /// but weak compatible gateways emit the arguments as a JSON
+        /// object/array directly; reading only the string form silently
+        /// replaced real arguments with "{}" and the tool then ran with
+        /// empty input. Null for absent/scalar arguments.
+        /// </summary>
+        public static string ToolArgumentsJson(JToken token)
+        {
+            if (token == null || token.Type == JTokenType.Null) return null;
+            string text = SafeString(token);
+            if (text != null) return text;
+            if (token.Type == JTokenType.Object || token.Type == JTokenType.Array)
+                return token.ToString(Formatting.None);
+            return null;
         }
 
         public static CustomApiMode ParseMode(string apiType)
@@ -164,6 +286,30 @@ namespace OMNIX.Core.AiGateway.Http
         {
             var uri = new Uri((absoluteUrl ?? "").Trim());
             string value = uri.GetLeftPart(UriPartial.Path).TrimEnd('/');
+            // A pasted double slash (https://host//v1) 404s on strict
+            // servers once /chat/completions is appended; collapse runs
+            // of '/' in the path only, never the scheme separator.
+            int schemeEnd = value.IndexOf("://", StringComparison.Ordinal);
+            if (schemeEnd >= 0)
+            {
+                int pathAt = value.IndexOf('/', schemeEnd + 3);
+                if (pathAt >= 0)
+                {
+                    var collapsed = new StringBuilder(value.Substring(0, pathAt));
+                    bool previousSlash = false;
+                    for (int i = pathAt; i < value.Length; i++)
+                    {
+                        if (value[i] == '/')
+                        {
+                            if (previousSlash) continue;
+                            previousSlash = true;
+                        }
+                        else previousSlash = false;
+                        collapsed.Append(value[i]);
+                    }
+                    value = collapsed.ToString();
+                }
+            }
             bool root = uri.AbsolutePath == "/" || uri.AbsolutePath.Length == 0;
             if (mode == CustomApiMode.Gemini)
             {
@@ -324,7 +470,13 @@ namespace OMNIX.Core.AiGateway.Http
                 "tool calling", "does not support tools",
                 "unsupported parameter: tools", "unknown parameter: tools",
                 "unknown field: tools", "invalid tools", "'tools'",
-                "\"tools\"", "tools.", "invoke", "parameters", "tool name", "invalid function", "function name"
+                 "\"tools\"", "tools parameter", "tools field",
+                "tool parameters", "function parameters",
+                "tool name", "invalid function", "function name"
+                // Deliberately absent: bare "parameters", "invoke" and
+                // "tools." -- a context-length or sampling 400 mentioning
+                // "invalid parameters" is not a tool-schema rejection and
+                // must not burn a counted text-protocol resend.
             };
             foreach (string signature in signatures)
                 if (text.IndexOf(signature, StringComparison.OrdinalIgnoreCase) >= 0)
@@ -334,6 +486,22 @@ namespace OMNIX.Core.AiGateway.Http
             bool toolContext = text.IndexOf("tool", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                text.IndexOf("function", StringComparison.OrdinalIgnoreCase) >= 0;
             return schema && toolContext;
+        }
+
+        /// <summary>True when a 400/422 body says the output-cap
+        /// parameter name is wrong for this model (newer OpenAI models
+        /// reject max_tokens and require max_completion_tokens). The
+        /// client resends once with the other name; the selected model
+        /// and every other parameter stay identical.</summary>
+        public static bool LooksLikeMaxTokensRejection(int statusCode, string body)
+        {
+            if (statusCode != 400 && statusCode != 422) return false;
+            if (string.IsNullOrEmpty(body)) return false;
+            string text = body.Length > 16384 ? body.Substring(0, 16384) : body;
+            return text.IndexOf("max_completion_tokens",
+                       StringComparison.OrdinalIgnoreCase) >= 0 &&
+                   text.IndexOf("max_tokens",
+                       StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         /// <summary>Fallback gate over redacted technical details: only the
@@ -462,21 +630,33 @@ namespace OMNIX.Core.AiGateway.Http
             return list;
         }
 
-        /// <summary>Model ids from OpenAI/Anthropic catalogs ({data:[{id}]}).</summary>
+        /// <summary>Model ids from a provider catalog. Standard shape is
+        /// OpenAI/Anthropic {data:[{id}]}, but weak compatible servers also
+        /// emit {models:[...]} / {result:[...]}, bare string entries, or
+        /// {name} instead of {id}; all are read, trimmed and deduped so
+        /// Load Models does not silently return an empty list.</summary>
         public static List<string> ParseDataModels(JObject root)
         {
             var list = new List<string>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            var data = root == null ? null : root["data"] as JArray;
-            if (data == null) return list;
-            foreach (var model in data.OfType<JObject>())
+            if (root == null) return list;
+            foreach (string key in new[] { "data", "models", "result" })
             {
-                if (list.Count >= MaxModelIds) break;
-                string id = SafeString(model["id"]);
-                if (string.IsNullOrWhiteSpace(id)) continue;
-                id = id.Trim();
-                if (id.Length <= MaxModelIdChars && seen.Add(id))
-                    list.Add(id);
+                var array = root[key] as JArray;
+                if (array == null) continue;
+                foreach (JToken entry in array)
+                {
+                    if (list.Count >= MaxModelIds) return list;
+                    string id = SafeString(entry);
+                    var obj = entry as JObject;
+                    if (id == null && obj != null)
+                        id = SafeString(obj["id"]) ?? SafeString(obj["name"]);
+                    if (string.IsNullOrWhiteSpace(id)) continue;
+                    id = id.Trim();
+                    if (id.Length <= MaxModelIdChars && seen.Add(id))
+                        list.Add(id);
+                }
+                if (list.Count > 0) return list;
             }
             return list;
         }
@@ -490,7 +670,7 @@ namespace OMNIX.Core.AiGateway.Http
         public static int RateLimitRetryDelayMs(string technicalDetails)
         {
             if (string.IsNullOrEmpty(technicalDetails)) return 0;
-            if (technicalDetails.IndexOf("category=rate_limit_or_quota", StringComparison.OrdinalIgnoreCase) < 0)
+            if (ProviderCategory(technicalDetails) != "rate_limit_or_quota")
                 return 0;
             const string marker = "retry_after_seconds=";
             int at = technicalDetails.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
@@ -504,6 +684,28 @@ namespace OMNIX.Core.AiGateway.Http
             if (seconds > 30) return 0;
             // Retry-After: 0 means "retry now"; still leave a small gap so a
             // hammering loop cannot burn counted free-tier attempts instantly.
+            return Math.Max(250, seconds * 1000);
+        }
+
+
+        /// <summary>
+        /// Server-directed retry delay from redacted details, for both
+        /// rate_limit_or_quota (429) and provider_unavailable (500/502/
+        /// 503/504/529 with Retry-After). Returns milliseconds to wait,
+        /// 0 when the provider sent no Retry-After (caller backoff), or
+        /// -1 for "do not retry": a Retry-After beyond 30s is an explicit
+        /// instruction not to come back yet, and hammering it after a
+        /// fixed 750ms only burns counted free-tier attempts.
+        /// </summary>
+        public static int ServerRetryDelayMs(string technicalDetails)
+        {
+            string category = ProviderCategory(technicalDetails);
+            if (category != "rate_limit_or_quota" &&
+                category != "provider_unavailable")
+                return 0;
+            int seconds = RetryAfterSecondsFromDetails(technicalDetails);
+            if (seconds < 0) return 0;
+            if (seconds > 30) return -1;
             return Math.Max(250, seconds * 1000);
         }
 
@@ -586,6 +788,31 @@ namespace OMNIX.Core.AiGateway.Http
             return ErrorObjectStatus(root.SelectToken("choices[0].error") as JObject);
         }
 
+        /// <summary>True when the body carries an error object/string at
+        /// all, even one whose code/type OMNIX does not recognize. Such a
+        /// body is a provider failure, never an empty catalog/response:
+        /// callers use this to fail with an embedded-error category
+        /// instead of collapsing into empty_response / no models.</summary>
+        public static bool HasEmbeddedError(JObject root)
+        {
+            if (root == null) return false;
+            return IsErrorToken(root["error"]) ||
+                   IsErrorToken(root.SelectToken("choices[0].error"));
+        }
+
+        private static bool IsErrorToken(JToken error)
+        {
+            if (error == null || error.Type == JTokenType.Null) return false;
+            if (error.Type == JTokenType.String)
+                return !string.IsNullOrWhiteSpace((string)error);
+            var obj = error as JObject;
+            if (obj != null) return obj.Count > 0;
+            var array = error as JArray;
+            if (array != null) return array.Count > 0;
+            // A bare number/bool error field is still an error field.
+            return true;
+        }
+
         private static int? ErrorObjectStatus(JObject error)
         {
             if (error == null) return null;
@@ -618,6 +845,7 @@ namespace OMNIX.Core.AiGateway.Http
             switch (type.Trim().ToLowerInvariant())
             {
                 case "rate_limit_error":
+                case "rate_limit":
                 case "rate_limit_exceeded":
                 case "rate_limited":
                 case "too_many_requests":
@@ -635,14 +863,25 @@ namespace OMNIX.Core.AiGateway.Http
                 case "out_of_credits":
                     return 402;
                 case "overloaded_error":
+                case "overloaded":
                 case "model_overloaded":
                 case "service_unavailable":
+                case "service_unavailable_error":
                 case "unavailable":
                     return 503;
                 case "api_error":
                 case "internal":
                 case "internal_error":
+                case "server_error":
+                case "api_connection_error":
                     return 500;
+                case "timeout_error":
+                case "request_timeout":
+                case "gateway_timeout":
+                    return 504;
+                case "billing_error":
+                case "insufficient_funds":
+                    return 402;
                 case "authentication_error":
                 case "invalid_api_key":
                 case "unauthenticated":
@@ -652,12 +891,14 @@ namespace OMNIX.Core.AiGateway.Http
                     return 403;
                 case "not_found_error":
                 case "not_found":
+                case "model_not_found":
                     return 404;
                 case "request_too_large":
                     return 413;
                 case "deadline_exceeded":
                     return 504;
                 case "invalid_request_error":
+                case "invalid_request":
                 case "invalid_argument":
                 case "failed_precondition":
                 // Context overflow is a request-shape failure here, not 413.
@@ -677,13 +918,49 @@ namespace OMNIX.Core.AiGateway.Http
             if (root == null) return null;
             return RetryAfterValue(root["error"] as JObject) ??
                    RetryAfterValue(root.SelectToken("choices[0].error") as JObject) ??
-                   RetryAfterValue(root);
+                   RetryAfterValue(root) ??
+                   RetryDelayDetail(root["error"] as JObject);
+        }
+
+        // Google/Gemini 429 shape: error.details[] carries a RetryInfo
+        // entry {"@type":".../RetryInfo","retryDelay":"30s"} instead of
+        // a Retry-After header or numeric field. Without reading it, a
+        // short Gemini refill looked like an unbounded quota failure.
+        private static int? RetryDelayDetail(JObject error)
+        {
+            var details = error == null ? null : error["details"] as JArray;
+            if (details == null) return null;
+            foreach (var entry in details.OfType<JObject>().Take(16))
+            {
+                int? seconds = ParseRetryDelay(SafeString(entry["retryDelay"]));
+                if (seconds.HasValue) return seconds;
+            }
+            return null;
+        }
+
+        /// <summary>Protobuf duration ("30s", "1.5s") as whole seconds
+        /// (ceiling, capped at one hour), or null.</summary>
+        public static int? ParseRetryDelay(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return null;
+            string text = value.Trim();
+            if (!text.EndsWith("s", StringComparison.OrdinalIgnoreCase))
+                return null;
+            double seconds;
+            if (!double.TryParse(text.Substring(0, text.Length - 1),
+                    System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out seconds) ||
+                double.IsNaN(seconds) || double.IsInfinity(seconds) ||
+                seconds < 0)
+                return null;
+            return (int)Math.Ceiling(Math.Min(seconds, 3600));
         }
 
         private static int? RetryAfterValue(JObject obj)
         {
             if (obj == null) return null;
-            foreach (string key in new[] { "retry_after_seconds", "retry_after", "retryAfterSeconds", "retryAfter", "retry-after" })
+            foreach (string key in new[] { "retry_after_seconds", "retry_after", "retryAfterSeconds", "retryAfter", "retry-after", "retry_after_ms", "retryAfterMs" })
             {
                 JToken token = obj[key];
                 double seconds;
@@ -700,6 +977,9 @@ namespace OMNIX.Core.AiGateway.Http
                     continue;
                 if (double.IsNaN(seconds) || double.IsInfinity(seconds) || seconds < 0)
                     continue;
+                if (key.EndsWith("_ms", StringComparison.OrdinalIgnoreCase) ||
+                    key.EndsWith("Ms", StringComparison.Ordinal))
+                    seconds = seconds / 1000.0;
                 if (seconds > 3600) seconds = 3600;
                 return (int)Math.Ceiling(seconds);
             }
@@ -715,21 +995,44 @@ namespace OMNIX.Core.AiGateway.Http
             string text = body.Length > 16384 ? body.Substring(0, 16384) : body;
             foreach (string key in new[] { "\"retry_after_seconds\"", "\"retry_after\"", "\"retryAfterSeconds\"", "\"retryAfter\"", "\"retry-after\"" })
             {
-                int at = text.IndexOf(key, StringComparison.OrdinalIgnoreCase);
-                if (at < 0) continue;
-                int i = at + key.Length;
-                while (i < text.Length && (text[i] == ' ' || text[i] == '\t')) i++;
-                if (i >= text.Length || text[i] != ':') continue;
-                i++;
-                while (i < text.Length && (text[i] == ' ' || text[i] == '\t' || text[i] == '"')) i++;
+                // Every occurrence: the first mention may sit inside a
+                // message string or carry a non-numeric value while the
+                // real field follows it.
+                int searchFrom = 0;
+                while (searchFrom < text.Length)
+                {
+                    int at = text.IndexOf(key, searchFrom, StringComparison.OrdinalIgnoreCase);
+                    if (at < 0) break;
+                    searchFrom = at + key.Length;
+                    int i = at + key.Length;
+                    while (i < text.Length && (text[i] == ' ' || text[i] == '\t')) i++;
+                    if (i >= text.Length || text[i] != ':') continue;
+                    i++;
+                    while (i < text.Length && (text[i] == ' ' || text[i] == '\t' || text[i] == '"')) i++;
+                    int start = i;
+                    while (i < text.Length && (char.IsDigit(text[i]) || text[i] == '.')) i++;
+                    double seconds;
+                    if (i > start && double.TryParse(text.Substring(start, i - start),
+                            System.Globalization.NumberStyles.Float,
+                            System.Globalization.CultureInfo.InvariantCulture, out seconds) &&
+                        seconds >= 0)
+                        return (int)Math.Ceiling(Math.Min(seconds, 3600));
+                }
+            }
+            // Gemini RetryInfo in a (possibly truncated) HTTP error body:
+            // "retryDelay": "30s".
+            int delayAt = text.IndexOf("\"retryDelay\"",
+                StringComparison.OrdinalIgnoreCase);
+            if (delayAt >= 0)
+            {
+                int i = delayAt + "\"retryDelay\"".Length;
+                while (i < text.Length && (text[i] == ' ' || text[i] == '\t' ||
+                       text[i] == ':' || text[i] == '"')) i++;
                 int start = i;
-                while (i < text.Length && (char.IsDigit(text[i]) || text[i] == '.')) i++;
-                double seconds;
-                if (i > start && double.TryParse(text.Substring(start, i - start),
-                        System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture, out seconds) &&
-                    seconds >= 0)
-                    return (int)Math.Ceiling(Math.Min(seconds, 3600));
+                while (i < text.Length && (char.IsDigit(text[i]) ||
+                       text[i] == '.' || text[i] == 's' || text[i] == 'S')) i++;
+                if (i > start)
+                    return ParseRetryDelay(text.Substring(start, i - start));
             }
             return null;
         }
@@ -760,6 +1063,9 @@ namespace OMNIX.Core.AiGateway.Http
                 case "end_turn":
                 case "stop_sequence":
                 case "pause_turn":
+                case "complete":
+                case "completed":
+                case "eos":
                     return FinishStop;
                 case "tool_calls":
                 case "tool_use":
@@ -768,6 +1074,7 @@ namespace OMNIX.Core.AiGateway.Http
                 case "length":
                 case "max_tokens":
                 case "max_output_tokens":
+                case "model_context_window_exceeded":
                     return FinishLength;
                 case "content_filter":
                 case "safety":
@@ -777,6 +1084,7 @@ namespace OMNIX.Core.AiGateway.Http
                 case "spii":
                 case "refusal":
                 case "image_safety":
+                case "error_toxic":
                     return FinishContentFilter;
                 case "error":
                     return FinishError;
@@ -800,6 +1108,8 @@ namespace OMNIX.Core.AiGateway.Http
         {
             if (chunk == null) return null;
             string raw = SafeString(chunk.SelectToken("choices[0].finish_reason"))
+                ?? SafeString(chunk.SelectToken("choices[0].delta.finish_reason"))
+                ?? SafeString(chunk.SelectToken("choices[0].message.finish_reason"))
                 ?? SafeString(chunk.SelectToken("delta.stop_reason"))
                 ?? SafeString(chunk["stop_reason"])
                 ?? SafeString(chunk.SelectToken("candidates[0].finishReason"))
@@ -830,6 +1140,59 @@ namespace OMNIX.Core.AiGateway.Http
             return true;
         }
 
+
+        /// <summary>Catalog model id normalized for selection/storage: a
+        /// whitespace-padded id (" model-a ") must dedupe and select as the
+        /// same model everywhere, not as a distinct broken entry. Null when
+        /// empty/over-long.</summary>
+        public static string NormalizeModelId(string id)
+        {
+            if (string.IsNullOrWhiteSpace(id)) return null;
+            string value = id.Trim();
+            return value.Length <= MaxModelIdChars ? value : null;
+        }
+
+        /// <summary>A 200 text/html body is a proxy/captive-portal/login
+        /// page, not a provider answer (HTML error pages also arrive with
+        /// error statuses, where the status alone is mapped). Detecting it
+        /// by content type gives an honest category instead of a JSON
+        /// parse failure or a truncated stream.</summary>
+        public static bool IsHtmlContentType(string mediaType)
+        {
+            return string.Equals((mediaType ?? "").Trim(), "text/html",
+                       StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals((mediaType ?? "").Trim(), "application/xhtml+xml",
+                       StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>Category for statuses the mapper does not special-case:
+        /// 400 is a rejected request (like 422), and every 5xx is provider
+        /// unavailability — including Anthropic 529 overloaded_error
+        /// (platform.claude.com/docs/en/api/errors) and Cloudflare 52x
+        /// origin errors, which previously fell into provider_http_error
+        /// and were never retried.</summary>
+        public static string CategoryForHttpStatus(int statusCode)
+        {
+            if (statusCode == 400 || statusCode == 422) return "request_rejected";
+            if (statusCode >= 500 && statusCode <= 599) return "provider_unavailable";
+            return "provider_http_error";
+        }
+
+        /// <summary>Retry delay for a provider_unavailable failure that
+        /// carried Retry-After: -1 = do not retry (provider asked for a
+        /// wait over 30s; resending after ~1s is a retry storm against an
+        /// overloaded endpoint), 0 = no Retry-After (default backoff),
+        /// otherwise the honored delay in ms.</summary>
+        public static int UnavailableRetryDelayMs(string technicalDetails)
+        {
+            if (ProviderCategory(technicalDetails) != "provider_unavailable")
+                return 0;
+            int seconds = RetryAfterSecondsFromDetails(technicalDetails);
+            if (seconds < 0) return 0;
+            if (seconds > 30) return -1;
+            return Math.Max(250, seconds * 1000);
+        }
+
         /// <summary>Short user-facing error per HTTP status (fa/en), no provider body.</summary>
         public static string ShortError(int statusCode, bool persian)
         {
@@ -841,7 +1204,7 @@ namespace OMNIX.Core.AiGateway.Http
                 case 404:
                     return persian ? "مدل یا آدرس پیدا نشد." : "Model or endpoint not found.";
                 case 402:
-                    return persian ? "اعتبار پرووایدر تمام شده؛ شارژ یا پرووایدر رایگان دیگری انتخاب کنید."
+                    return persian ? "اعتبار ارائه‌دهنده تمام شده؛ شارژ یا ارائه‌دهنده رایگان دیگری انتخاب کنید."
                                    : "Provider credit is empty; top up or pick another free provider.";
                 case 429:
                     return persian ? "سقف استفاده پر شده؛ کمی صبر کنید." : "Rate limit reached; wait a little.";
@@ -851,8 +1214,8 @@ namespace OMNIX.Core.AiGateway.Http
                                    : "Request rejected; check model and connection mode.";
                 default:
                     return statusCode >= 500
-                        ? (persian ? "سرور پرووایدر در دسترس نیست." : "Provider server unavailable.")
-                        : (persian ? "خطای اتصال به پرووایدر." : "Provider connection error.");
+                        ? (persian ? "سرور ارائه‌دهنده در دسترس نیست." : "Provider server unavailable.")
+                        : (persian ? "خطای اتصال به ارائه‌دهنده." : "Provider connection error.");
             }
         }
     }
@@ -864,6 +1227,57 @@ namespace OMNIX.Core.AiGateway.Http
         Terminal,   // stream finished cleanly (may still carry content)
         Error,      // provider sent an error object mid-stream
         Malformed   // data line was not a JSON object / caps exceeded
+    }
+
+
+    /// <summary>
+    /// Separates stream liveness from visible output. Adapters emit an
+    /// empty-string delta as a heartbeat for reasoning/tool-only chunks:
+    /// that must reset the stall watchdog, but it is NOT partial output —
+    /// treating it as such (the old sawDelta flag) vetoed the bounded
+    /// retry/fallback after a transient failure even though nothing was
+    /// shown, and reported first_token before any token. Thread-safe:
+    /// deltas arrive on the provider task, the watchdog polls elsewhere.
+    /// </summary>
+    public sealed class StreamProgress
+    {
+        private int _sawChunk;
+        private int _sawVisible;
+        private long _lastChunkTicks;
+
+        public StreamProgress()
+        {
+            _lastChunkTicks = DateTime.UtcNow.Ticks;
+        }
+
+        /// <summary>Records one delta; returns true only for the first
+        /// visible (non-empty) delta.</summary>
+        public bool Observe(string part)
+        {
+            System.Threading.Interlocked.Exchange(ref _lastChunkTicks,
+                DateTime.UtcNow.Ticks);
+            System.Threading.Interlocked.Exchange(ref _sawChunk, 1);
+            if (string.IsNullOrEmpty(part)) return false;
+            return System.Threading.Interlocked.Exchange(ref _sawVisible, 1) == 0;
+        }
+
+        public bool SawChunk
+        {
+            get { return System.Threading.Volatile.Read(ref _sawChunk) != 0; }
+        }
+
+        public bool SawVisible
+        {
+            get { return System.Threading.Volatile.Read(ref _sawVisible) != 0; }
+        }
+
+        /// <summary>Retry/fallback is safe until visible output exists.</summary>
+        public bool AllowRetry { get { return !SawVisible; } }
+
+        public long LastChunkTicks
+        {
+            get { return System.Threading.Interlocked.Read(ref _lastChunkTicks); }
+        }
     }
 
     /// <summary>
@@ -917,7 +1331,7 @@ namespace OMNIX.Core.AiGateway.Http
                 LastError = "provider sent an empty streaming chunk";
                 return ProviderStreamEvent.Malformed;
             }
-            if (data == "[DONE]")
+            if (string.Equals(data.Trim(), "[DONE]", StringComparison.OrdinalIgnoreCase))
             {
                 SawTerminal = true;
                 return ProviderStreamEvent.Terminal;
@@ -972,10 +1386,10 @@ namespace OMNIX.Core.AiGateway.Http
             // {"error":{...}} or {"error":"..."}.
             if (string.Equals(ProviderProtocol.SafeString(chunk["type"]), "error", StringComparison.OrdinalIgnoreCase))
                 return true;
-            var error = chunk["error"];
-            if (error != null && error.Type != JTokenType.Null &&
-                !(error.Type == JTokenType.String && string.IsNullOrWhiteSpace((string)error)))
-                return true;
+            // Top-level or choices[0] error, same definition as the
+            // whole-body path: an empty {} / "" error beside real
+            // content is not a failure, a choices-level error is.
+            if (ProviderProtocol.HasEmbeddedError(chunk)) return true;
             // Gemini safety block with no candidate is a refusal, not text.
             string block = ProviderProtocol.SafeString(chunk.SelectToken("promptFeedback.blockReason"));
             return !string.IsNullOrWhiteSpace(block);
@@ -1005,9 +1419,13 @@ namespace OMNIX.Core.AiGateway.Http
                 return true; // Anthropic
             if (ProviderProtocol.SafeBool(chunk["done"]) == true)
                 return true; // Ollama NDJSON
-            string finish = ProviderProtocol.SafeString(chunk.SelectToken("choices[0].finish_reason"));
+            // OpenAI-compatible, including weak gateways that nest
+            // finish_reason inside delta/message.
+            string finish = ProviderProtocol.SafeString(chunk.SelectToken("choices[0].finish_reason"))
+                ?? ProviderProtocol.SafeString(chunk.SelectToken("choices[0].delta.finish_reason"))
+                ?? ProviderProtocol.SafeString(chunk.SelectToken("choices[0].message.finish_reason"));
             if (!string.IsNullOrWhiteSpace(finish))
-                return true; // OpenAI-compatible
+                return true;
             string geminiFinish = ProviderProtocol.SafeString(chunk.SelectToken("candidates[0].finishReason"));
             return !string.IsNullOrWhiteSpace(geminiFinish); // Gemini
         }
@@ -1016,7 +1434,7 @@ namespace OMNIX.Core.AiGateway.Http
         public string IncompleteText(bool persian)
         {
             return persian
-                ? "پاسخ پرووایدر نیمه‌کاره قطع شد؛ دوباره تلاش کنید."
+                ? "پاسخ ارائه‌دهنده نیمه‌کاره قطع شد؛ دوباره تلاش کنید."
                 : "Provider response was cut off mid-stream; please retry.";
         }
     }

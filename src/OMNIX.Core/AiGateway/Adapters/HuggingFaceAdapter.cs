@@ -61,7 +61,7 @@ namespace OMNIX.Core.AiGateway.Adapters
             get
             {
                 return _creds != null && !string.IsNullOrWhiteSpace(_creds.Model)
-                    ? _creds.Model
+                    ? _creds.Model.Trim()
                     : "";
             }
         }
@@ -70,6 +70,8 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public async Task<ChatResponse> SendAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
         {
+            if (string.IsNullOrWhiteSpace(Model))
+                throw Errors.OmnixException.Model("Select a Hugging Face model from Load Models first (no model is selected).");
             if (request != null && request.HasImages && !SupportsVisionNow())
             {
                 throw OmnixException.Model(
@@ -103,18 +105,34 @@ namespace OMNIX.Core.AiGateway.Adapters
 
                         string json = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxCatalogBytes, ct).ConfigureAwait(false);
                         var root = ProviderProtocol.ParseObjectBounded(json);
+                        int? catalogError = ProviderProtocol.EmbeddedErrorStatus(root);
+                        if (catalogError.HasValue)
+                            throw HttpStatusMapper.Map(catalogError.Value, "", "Hugging Face",
+                                ProviderProtocol.EmbeddedRetryAfterSeconds(root));
+                        if (ProviderProtocol.HasEmbeddedError(root))
+                            throw OmnixException.Provider(
+                                "Hugging Face model catalog returned an embedded error." +
+                                "; category=embedded_error; provider_response_body=REDACTED");
                         var baseModels = new List<string>();
-                        var freeRoutes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        var freeRoutes = new HashSet<string>(StringComparer.Ordinal);
                         var vision = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+                        int? catalogError = ProviderProtocol.EmbeddedErrorStatus(root);
+                        if (catalogError.HasValue)
+                            throw HttpStatusMapper.Map(catalogError.Value, "", "Hugging Face",
+                                ProviderProtocol.EmbeddedRetryAfterSeconds(root));
+                        if (ProviderProtocol.HasEmbeddedError(root))
+                            throw OmnixException.Provider(
+                                "Hugging Face model catalog returned an embedded error.; category=embedded_error; provider_response_body=REDACTED");
                         var data = root["data"] as JArray;
+                        var seenBase = new HashSet<string>(StringComparer.Ordinal);
                         if (data != null)
                         foreach (var m in data.OfType<JObject>())
                         {
                             if (baseModels.Count >= MaxModels) break;
-                            string id = ProviderProtocol.SafeString(m["id"]);
-                            if (string.IsNullOrWhiteSpace(id) ||
-                                id.Length > ProviderProtocol.MaxModelIdChars) continue;
+                            string id = ProviderProtocol.NormalizeModelId(
+                                ProviderProtocol.SafeString(m["id"]));
+                            if (id == null) continue;
                             baseModels.Add(id);
 
                             bool visionCapable = false;
@@ -141,9 +159,11 @@ namespace OMNIX.Core.AiGateway.Adapters
                                         ProviderProtocol.SafeBool(provider["is_free"]) != true)
                                         continue;
 
-                                    string providerId = ProviderProtocol.SafeString(provider["provider"]);
-                                    if (string.IsNullOrWhiteSpace(providerId) || providerId.Length > 128) continue;
+                                    string providerId = (ProviderProtocol.SafeString(provider["provider"]) ?? "").Trim();
+                                    if (providerId.Length == 0 || providerId.Length > 128 ||
+                                        providerId.IndexOfAny(new[] { ' ', '\t', '\r', '\n' }) >= 0) continue;
                                     string route = id + ":" + providerId;
+                                    if (route.Length > ProviderProtocol.MaxModelIdChars) continue;
                                     freeRoutes.Add(route);
                                     if (visionCapable) vision.Add(route);
                                 }
@@ -157,10 +177,14 @@ namespace OMNIX.Core.AiGateway.Adapters
                         ordered.AddRange(freeRoutes.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
                         ordered.AddRange(baseModels.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
 
-                        if (!ordered.Any(x => string.Equals(x, Model, StringComparison.OrdinalIgnoreCase)))
+                        // Keep the user's current model selectable even if
+                        // the catalog dropped it — but never invent an empty row:
+                        // no empty-string model entry when none is selected.
+                        if (!string.IsNullOrWhiteSpace(Model) &&
+                            !ordered.Any(x => string.Equals(x, Model, StringComparison.OrdinalIgnoreCase)))
                             ordered.Add(Model);
 
-                        return ordered.Distinct(StringComparer.OrdinalIgnoreCase).Take(MaxModels + 1).ToList();
+                        return ordered.Distinct(StringComparer.Ordinal).Take(MaxModels + 1).ToList();
                     }
                 }
             }
@@ -186,6 +210,13 @@ namespace OMNIX.Core.AiGateway.Adapters
             {
                 var models = await ListModelsAsync(ct).ConfigureAwait(false);
                 return models != null && models.Count > 0;
+            }
+            catch (OperationCanceledException)
+            {
+                // Stop/timeout of the caller is not "connection failed":
+                // swallowing it mislabels the model/provider as broken.
+                if (ct.IsCancellationRequested) throw;
+                return false;
             }
             catch
             {

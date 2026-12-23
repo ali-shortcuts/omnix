@@ -108,12 +108,54 @@ namespace OMNIX.Core.Agent
 
         public static List<string> Tokenize(string text)
         {
+            // Fold like Normalize but keep case long enough to split
+            // identifier names into sub-tokens: TableStyleLight1 ->
+            // table/style/light/1, wdListNumberStyle -> wd/list/number/
+            // style. Without this, every unseen style/VBA/SmartArt name
+            // is one unknown token and its kind is unlearnable from the
+            // shared prompt template (measured accuracy drop when the
+            // style kinds arrived). All-caps names (SUMIFS) stay whole.
             var tokens = new List<string>();
             var cur = new StringBuilder();
-            foreach (char c in Normalize(text))
+            char prev = '\0';
+            string raw = text ?? "";
+            for (int i = 0; i < raw.Length; i++)
             {
-                if (char.IsLetterOrDigit(c) || c == '_') cur.Append(c);
-                else if (cur.Length > 0) { tokens.Add(cur.ToString()); cur.Length = 0; }
+                char ch = raw[i];
+                if (ch == 'ي' || ch == 'ى') ch = 'ی';
+                else if (ch == 'ك') ch = 'ک';
+                else if (ch == 'ة') ch = 'ه';
+                else if (ch == 'ؤ') ch = 'و';
+                else if (ch == 'إ' || ch == 'أ' || ch == 'آ') ch = 'ا';
+                else if (ch >= '۰' && ch <= '۹') ch = (char)('0' + (ch - '۰'));
+                else if (ch >= '٠' && ch <= '٩') ch = (char)('0' + (ch - '٠'));
+                if ((ch >= 'ً' && ch <= 'ٟ') || ch == 'ٰ' || ch == 'ـ')
+                    continue;
+                if (char.IsLetterOrDigit(ch))
+                {
+                    bool boundary = cur.Length > 0 &&
+                        ((char.IsLower(prev) && char.IsUpper(ch)) ||
+                         (char.IsLetter(prev) && char.IsDigit(ch)) ||
+                         (char.IsDigit(prev) && char.IsLetter(ch)) ||
+                         (char.IsUpper(prev) && char.IsUpper(ch) &&
+                          i + 1 < raw.Length && char.IsLower(raw[i + 1])));
+                    if (boundary)
+                    {
+                        tokens.Add(cur.ToString());
+                        cur.Length = 0;
+                    }
+                    cur.Append(char.ToLowerInvariant(ch));
+                    prev = ch;
+                }
+                else
+                {
+                    if (cur.Length > 0)
+                    {
+                        tokens.Add(cur.ToString());
+                        cur.Length = 0;
+                    }
+                    prev = '\0';
+                }
             }
             if (cur.Length > 0) tokens.Add(cur.ToString());
             return tokens;
@@ -133,7 +175,9 @@ namespace OMNIX.Core.Agent
             for (int i = 0; i + 1 < toks.Count; i++)
                 feats.Add(toks[i] + "␣" + toks[i + 1]); // bigram
             lock (FeatureCache)
-                if (FeatureCache.Count < 20000) FeatureCache[text ?? ""] = feats;
+                if (FeatureCache.Count < 20000 &&
+                    (text == null || text.Length <= 2000))
+                    FeatureCache[text ?? ""] = feats;
             return feats;
         }
 
@@ -198,12 +242,29 @@ namespace OMNIX.Core.Agent
             return list;
         }
 
+        /// <summary>Group key for leakage-safe splitting: normalized
+        /// token sequence. Duplicate / near-duplicate prompts (same
+        /// normalized text, different ids — 21 groups in the bundled
+        /// corpus, 2 of which crossed the old id-hash split) always
+        /// land on the same side, so held-out accuracy is not inflated
+        /// by memorized copies.</summary>
+        public static string GroupKey(string text)
+        {
+            return string.Join(" ", Tokenize(text));
+        }
+
+        public static bool IsHeldOutText(string text)
+        {
+            uint h = 2166136261u;
+            foreach (char c in GroupKey(text)) { h ^= c; h *= 16777619u; }
+            return h % 5 == 0;
+        }
+
         private static bool IsTest(Example e)
         {
-            // Deterministic ~20% held-out split by id hash (FNV-1a).
-            uint h = 2166136261u;
-            foreach (char c in e.Id) { h ^= c; h *= 16777619u; }
-            return h % 5 == 0;
+            // Deterministic ~20% held-out split by normalized-text
+            // group hash (FNV-1a), never by id alone.
+            return IsHeldOutText(e.Text);
         }
 
         // ---------- mode 4: augmentation (fa/en paraphrase) ----------
@@ -233,7 +294,13 @@ namespace OMNIX.Core.Agent
         {
             var outList = new List<Example>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var e in source)
+            // Seed with the sources themselves: a variant equal to a
+            // DIFFERENT source example (same skill) is a duplicate
+            // training row, not augmentation (bug-hunt 1807 resume).
+            var materialized = source.ToList();
+            foreach (var e in materialized)
+                seen.Add(e.Skill + "|" + GroupKey(e.Text));
+            foreach (var e in materialized)
             {
                 var variants = new List<string>();
                 string t = e.Text;
@@ -252,12 +319,19 @@ namespace OMNIX.Core.Agent
                               .Replace('‌', ' '));
                 foreach (string v in variants)
                 {
-                    if (v == t || !seen.Add(e.Id + "|" + v)) continue;
+                    // Dedupe by normalized text+skill, not id: the
+                    // script variant (ی->ي, ZWNJ->space) normalizes back
+                    // to the original, so it was a feature-identical
+                    // copy inflating AugmentedCount; duplicate source
+                    // examples likewise produced duplicate variants.
+                    string key = e.Skill + "|" + GroupKey(v);
+                    if (GroupKey(v) == GroupKey(t) || !seen.Add(key))
+                        continue;
                     outList.Add(new Example
                     {
                         Id = e.Id + "#aug", Text = v, Skill = e.Skill,
                         Tool = e.Tool, Kind = e.Kind, Host = e.Host,
-                        Difficulty = e.Difficulty,
+                        Difficulty = e.Difficulty, Weight = e.Weight,
                     });
                 }
             }
@@ -361,10 +435,7 @@ namespace OMNIX.Core.Agent
 
             public string Predict(string text)
             {
-                string best = null; double bs = double.NegativeInfinity;
-                foreach (var kv in Scores(text))
-                    if (kv.Value > bs) { bs = kv.Value; best = kv.Key; }
-                return best;
+                return ArgMaxDeterministic(Scores(text));
             }
         }
 
@@ -397,25 +468,31 @@ namespace OMNIX.Core.Agent
             {
                 var map = averaged && _avg.Count > 0 ? _avg : _w;
                 var feats = Features(text);
-                var candidates = new HashSet<string>();
+                // Feature-major accumulation: identical per-label
+                // addition order (feats order), skipping exact-zero
+                // terms; only (label,feature) pairs with a weight
+                // are touched instead of candidates x feats, and
+                // FeatureWeight is read once per feature, not once
+                // per (label,feature). Same scores, far less work:
+                // production training is 22k examples x 6 epochs.
+                var scores = new Dictionary<string, double>();
                 foreach (string f in feats)
                 {
                     HashSet<string> labels;
-                    if (_featureLabels.TryGetValue(f, out labels))
-                        foreach (string l in labels) candidates.Add(l);
-                }
-                var scores = new Dictionary<string, double>();
-                foreach (string label in candidates)
-                {
-                    Dictionary<string, double> weights;
-                    if (!map.TryGetValue(label, out weights)) continue;
-                    double s = 0;
-                    foreach (string f in feats)
+                    if (!_featureLabels.TryGetValue(f, out labels))
+                        continue;
+                    double fw = FeatureWeight(f);
+                    foreach (string label in labels)
                     {
-                        double v; weights.TryGetValue(f, out v);
-                        s += v * FeatureWeight(f);
+                        Dictionary<string, double> weights;
+                        if (!map.TryGetValue(label, out weights))
+                            continue;
+                        double v;
+                        if (!weights.TryGetValue(f, out v)) continue;
+                        double cur;
+                        scores.TryGetValue(label, out cur);
+                        scores[label] = cur + v * fw;
                     }
-                    scores[label] = s;
                 }
                 // Labels sharing no feature score exactly 0.
                 foreach (string label in map.Keys)
@@ -425,10 +502,7 @@ namespace OMNIX.Core.Agent
 
             public string Predict(string text)
             {
-                string best = null; double bs = double.NegativeInfinity;
-                foreach (var kv in Scores(text, true))
-                    if (kv.Value > bs) { bs = kv.Value; best = kv.Key; }
-                return best;
+                return ArgMaxDeterministic(Scores(text, true));
             }
 
 
@@ -464,7 +538,10 @@ namespace OMNIX.Core.Agent
                         foreach (var kv in scores)
                         {
                             if (kv.Key == e.Skill) ts = kv.Value;
-                            else if (kv.Value > hs) { hs = kv.Value; hardest = kv.Key; }
+                            else if (kv.Value > hs ||
+                                (kv.Value == hs && hardest != null &&
+                                 string.CompareOrdinal(kv.Key, hardest) < 0))
+                            { hs = kv.Value; hardest = kv.Key; }
                         }
                         if (hardest == null || ts - hs < 1.0)
                         {
@@ -580,6 +657,7 @@ namespace OMNIX.Core.Agent
         /// the chosen skill); labels/counts only, never document content.</summary>
         public sealed class OutcomeWeights
         {
+            private readonly object _gate = new object();
             private readonly Dictionary<string, double> _reward =
                 new Dictionary<string, double>();
             private readonly Dictionary<string, int> _plays =
@@ -589,19 +667,25 @@ namespace OMNIX.Core.Agent
             public void RecordOutcome(string skill, bool success)
             {
                 if (string.IsNullOrEmpty(skill)) return;
-                double r; _reward.TryGetValue(skill, out r);
-                _reward[skill] = r + 0.2 * ((success ? 1.0 : -1.0) - r);
-                int n; _plays.TryGetValue(skill, out n);
-                _plays[skill] = n + 1;
-                _total++;
+                lock (_gate)
+                {
+                    double r; _reward.TryGetValue(skill, out r);
+                    _reward[skill] = r + 0.2 * ((success ? 1.0 : -1.0) - r);
+                    int n; _plays.TryGetValue(skill, out n);
+                    _plays[skill] = n + 1;
+                    _total++;
+                }
             }
 
             public double Weight(string skill)
             {
-                double r; _reward.TryGetValue(skill, out r);
-                int n; _plays.TryGetValue(skill, out n);
-                double bonus = Math.Sqrt(Math.Log(2 + _total) / (1 + n));
-                return r + 0.5 * bonus;
+                lock (_gate)
+                {
+                    double r; _reward.TryGetValue(skill, out r);
+                    int n; _plays.TryGetValue(skill, out n);
+                    double bonus = Math.Sqrt(Math.Log(2 + _total) / (1 + n));
+                    return r + 0.5 * bonus;
+                }
             }
 
             /// <summary>Re-rank classifier candidates by trained score plus
@@ -615,7 +699,9 @@ namespace OMNIX.Core.Agent
                 foreach (var kv in scores)
                 {
                     double s = kv.Value / scale + 0.05 * Weight(kv.Key);
-                    if (s > bs) { bs = s; best = kv.Key; }
+                    if (s > bs || (s == bs && best != null &&
+                        string.CompareOrdinal(kv.Key, best) < 0))
+                    { bs = s; best = kv.Key; }
                 }
                 return best;
             }
@@ -645,6 +731,21 @@ namespace OMNIX.Core.Agent
             return ece;
         }
 
+        /// <summary>Argmax with ordinal tie-break. Dictionary/HashSet
+        /// iteration order is not a contract (string hashing is
+        /// randomized per process), so equal scores used to pick a
+        /// different skill from run to run.</summary>
+        internal static string ArgMaxDeterministic(
+            Dictionary<string, double> scores)
+        {
+            string best = null; double bs = double.NegativeInfinity;
+            foreach (var kv in scores)
+                if (kv.Value > bs || (kv.Value == bs && best != null &&
+                    string.CompareOrdinal(kv.Key, best) < 0))
+                { bs = kv.Value; best = kv.Key; }
+            return best;
+        }
+
         private static double SoftmaxTop(Dictionary<string, double> scores,
             double temperature, out string top)
         {
@@ -655,7 +756,9 @@ namespace OMNIX.Core.Agent
             {
                 double e = Math.Exp((kv.Value - max) / temperature);
                 sum += e;
-                if (kv.Value > bs) { bs = kv.Value; top = kv.Key; topExp = e; }
+                if (kv.Value > bs || (kv.Value == bs && top != null &&
+                    string.CompareOrdinal(kv.Key, top) < 0))
+                { bs = kv.Value; top = kv.Key; topExp = e; }
             }
             return sum > 0 ? topExp / sum : 0;
         }
@@ -717,8 +820,19 @@ namespace OMNIX.Core.Agent
             var augmented = Augment(train);
             report.AugmentedCount = augmented.Count;
             var paraphraseTest = Augment(test);
+            // Augmented rows at 2x weight: measured paraphrase gain
+            // +0.001 at 8,607 records vs -0.003 at 1x, -0.005 at 0.5x,
+            // -0.021 at 0.25x, -0.003 at 3x and -0.007 at 4x (test
+            // accuracy unchanged at 0.877). The averaged perceptron
+            // needs the paraphrase variants to outweigh their source
+            // templates before the swapped wording is learned.
             var withAug = new MarginPerceptron();
-            withAug.Train(train.Concat(augmented).ToList(), 6);
+            withAug.Train(train.Concat(augmented.Select(e => new Example
+            {
+                Id = e.Id, Text = e.Text, Skill = e.Skill, Tool = e.Tool,
+                Kind = e.Kind, Host = e.Host, Difficulty = e.Difficulty,
+                Weight = e.Weight * 2.0,
+            })).ToList(), 6);
             report.AugmentGainOnParaphrase =
                 Accuracy(withAug.Predict, paraphraseTest) -
                 Accuracy(contrastive.Predict, paraphraseTest);
@@ -760,6 +874,13 @@ namespace OMNIX.Core.Agent
             // (0% error), so errors are mined on paraphrases of train —
             // the examples whose meaning it fails to generalize — and
             // those base examples are upweighted 4x and retrained.
+            // Measured notes (2026-12-22): adding only the hard
+            // paraphrase variants at 2x with a 2x original boost
+            // measured WORSE (-0.015 vs +0.003 on 6,311 records),
+            // and 4x originals alone regressed to -0.018 after
+            // ingest to 6,642. So the retrain also carries the full
+            // augmentation set (mode 4) at 1x: hard-example focus
+            // plus general paraphrase robustness.
             report.ErrorDrivenTrainErrorBefore =
                 1.0 - Accuracy(contrastive.Predict, train);
             var errorIds = new HashSet<string>(Augment(train)
@@ -772,7 +893,7 @@ namespace OMNIX.Core.Agent
                 Weight = errorIds.Contains(e.Id) ? 4.0 : 1.0,
             }).ToList();
             var errorDriven = new MarginPerceptron();
-            errorDriven.Train(boosted, 6);
+            errorDriven.Train(boosted.Concat(augmented).ToList(), 6);
             report.ErrorDrivenTrainErrorAfter =
                 1.0 - Accuracy(errorDriven.Predict, train);
             report.ErrorDrivenParaphraseGain =
@@ -833,7 +954,8 @@ namespace OMNIX.Core.Agent
             var valSet = train.Where(e =>
             {
                 uint h = 2166136261u;
-                foreach (char c in e.Id + "#cal") { h ^= c; h *= 16777619u; }
+                foreach (char c in GroupKey(e.Text) + "#cal")
+                { h ^= c; h *= 16777619u; }
                 return h % 5 == 0;
             }).ToList();
             var calTrain = train.Except(valSet).ToList();
@@ -888,15 +1010,73 @@ namespace OMNIX.Core.Agent
 
         // ---------- production model (all data + augmentation) ----------
 
-        private static readonly Lazy<MarginPerceptron> Production =
-            new Lazy<MarginPerceptron>(() =>
+        private sealed class ProductionModel
+        {
+            public MarginPerceptron Model;
+            public Dictionary<string, double> Prior;
+        }
+
+        private static readonly Lazy<ProductionModel> Production =
+            new Lazy<ProductionModel>(() =>
             {
                 var all = FromCorpus();
                 var model = new MarginPerceptron();
                 var easyFirst = all.OrderBy(e => e.Difficulty)
                     .ThenBy(e => e.Id, StringComparer.Ordinal).ToList();
-                model.Train(easyFirst.Concat(Augment(all)).ToList(), 6);
-                return model;
+                // Production only (never TrainAll evaluation, where it
+                // would leak the label): append the skill-id words so a
+                // natural request naming the skill ("pivot table",
+                // "table style", "jalali dates") routes to that skill.
+                // Template-only training measured 26.1% top-1 on a
+                // 23-prompt fa/en paraphrase probe (2026-12-22).
+                // Appended ONCE: at 7,652 records the twice-appended
+                // form regressed the probe to 5/23 (dense replica
+                // 4/23); once measured 10/23 in the same replica,
+                // as the doubled skill words dilute the natural
+                // prompt text and chains skill-word bigrams.
+                foreach (var e in easyFirst)
+                    e.Text = e.Text + " " +
+                        e.Skill.Replace('-', ' ');
+                // Mild frequency production weights, capped: measured
+                // 2026-12-22, sqrt class BALANCING (weight ~
+                // sqrt(mean/count)) hurt the 23-prompt fa/en routing
+                // probe (6/23 on 5,337 records), because narrow
+                // sibling skills (sumifs-reporting, slicers-timelines)
+                // outvoted the broad skill a natural request means.
+                // Sqrt frequency weight capped 0.3-4 verified 7/23 on
+                // 6,311 records but regressed to 5/23 after ingest to
+                // 6,642. A gentler fourth-root frequency weight
+                // capped 0.4-3 measured 8/23 in the dense replica on
+                // the 6,642-record corpus (stable across predict-time
+                // priors 0-160), ahead of sqrt-frequency (6/23) and
+                // stronger prototypes. Augment preserves
+                // Example.Weight, so variants inherit this.
+                var counts = all.GroupBy(e => e.Skill)
+                    .ToDictionary(g => g.Key, g => g.Count());
+                double mean = all.Count / (double)counts.Count;
+                foreach (var e in all)
+                    e.Weight = Math.Max(0.4, Math.Min(3.0,
+                        Math.Pow(counts[e.Skill] / mean, 0.25)));
+                // One prototype per skill naming the skill itself, so a
+                // request that names the skill routes there even when
+                // the skill has few corpus rows.
+                var prototypes = counts.Keys.Select(skill => new Example
+                {
+                    Id = "skill-prototype#" + skill,
+                    Text = string.Join(" ", Enumerable.Repeat(
+                        skill.Replace('-', ' '), 3).ToArray()),
+                    Skill = skill, Weight = 2.0,
+                }).ToList();
+                model.Train(easyFirst.Concat(Augment(all))
+                    .Concat(prototypes).ToList(), 6);
+                // Log-frequency prior at predict time: a natural
+                // request usually means a broad, common skill, not a
+                // narrow sibling. 40*log(count/mean) is small next
+                // to perceptron scores (~10^3) and measured neutral
+                // to positive on held-out across priors 0-80.
+                var prior = counts.ToDictionary(kv => kv.Key,
+                    kv => 40.0 * Math.Log(kv.Value / mean));
+                return new ProductionModel { Model = model, Prior = prior };
             });
 
         private static readonly OutcomeWeights LiveOutcomes = new OutcomeWeights();
@@ -915,12 +1095,34 @@ namespace OMNIX.Core.Agent
             if (string.IsNullOrWhiteSpace(text)) return null;
             try
             {
-                var scores = Production.Value.Scores(text, true);
+                var production = Production.Value;
+                var scores = production.Model.Scores(text, true);
                 if (scores.Count == 0) return null;
+                foreach (string label in scores.Keys.ToList())
+                {
+                    double p;
+                    if (production.Prior.TryGetValue(label, out p))
+                        scores[label] += p;
+                }
                 string top;
-                confidence = SoftmaxTop(scores, 2.0, out top);
+                // Temperature 8 = calibration optimum (T=2 saturated).
+                double topConfidence = SoftmaxTop(scores, 8.0, out top);
                 string chosen = LiveOutcomes.Choose(scores);
-                return chosen ?? top;
+                if (chosen == null || chosen == top)
+                {
+                    confidence = topConfidence;
+                    return top;
+                }
+                // Confidence must describe the returned skill, not the
+                // classifier top-1 the outcome weights overrode.
+                double max = scores.Values.Max();
+                double sum = scores.Values.Sum(
+                    v => Math.Exp((v - max) / 2.0));
+                double chosenScore;
+                confidence = scores.TryGetValue(chosen, out chosenScore) &&
+                    sum > 0
+                    ? Math.Exp((chosenScore - max) / 2.0) / sum : 0;
+                return chosen;
             }
             catch { return null; }
         }

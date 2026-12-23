@@ -39,7 +39,7 @@ namespace OMNIX.Core.AiGateway.Adapters
             _client.SetModel(_creds.Model);
         }
 
-        private string Model { get { return _creds != null ? _creds.Model : ""; } }
+        private string Model { get { return _creds != null && _creds.Model != null ? _creds.Model.Trim() : ""; } }
 
         public Task<ChatResponse> SendAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
         {
@@ -60,6 +60,13 @@ namespace OMNIX.Core.AiGateway.Adapters
             {
                 var models = await ListModelsAsync(ct).ConfigureAwait(false);
                 return models != null && models.Count > 0;
+            }
+            catch (OperationCanceledException)
+            {
+                // Stop/timeout of the caller is not "connection failed":
+                // swallowing it mislabels the model/provider as broken.
+                if (ct.IsCancellationRequested) throw;
+                return false;
             }
             catch
             {

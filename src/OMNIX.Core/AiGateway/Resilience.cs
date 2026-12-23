@@ -50,6 +50,7 @@ namespace OMNIX.Core.AiGateway
             if (action == null) throw new ArgumentNullException("action");
 
             int retryCount = 0;
+            int rateLimitRetries = 0;
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
@@ -67,8 +68,11 @@ namespace OMNIX.Core.AiGateway
                     if (allowRetry != null && !allowRetry()) throw;
                     // A short Retry-After 429 earns exactly one retry, per
                     // ProviderProtocol: a second 429 is quota, not refill.
-                    if (retryCount >= 1 &&
-                        ProviderProtocol.RateLimitRetryDelayMs(ex.TechnicalDetails) > 0) throw;
+                    // Counted separately: a network failure first must not
+                    // consume the 429's one refill retry (and vice versa).
+                    bool rateLimit = ProviderProtocol.RateLimitRetryDelayMs(ex.TechnicalDetails) > 0;
+                    if (rateLimit && rateLimitRetries >= 1) throw;
+                    if (rateLimit) rateLimitRetries++;
                     retryCount++;
                     await Task.Delay(GetDelayMs(ex, retryCount), ct).ConfigureAwait(false);
                 }
@@ -99,6 +103,9 @@ namespace OMNIX.Core.AiGateway
             string details = ex.TechnicalDetails ?? string.Empty;
             if (details.IndexOf("category=provider_timeout",
                     StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            // provider_unavailable with a long Retry-After (overloaded
+            // 529/503 asking for >30s) must not be resent after ~1s.
+            if (ProviderProtocol.UnavailableRetryDelayMs(details) < 0) return false;
             return details.IndexOf("category=provider_unavailable", StringComparison.OrdinalIgnoreCase) >= 0 ||
                    ProviderProtocol.RateLimitRetryDelayMs(details) > 0;
         }
@@ -108,6 +115,9 @@ namespace OMNIX.Core.AiGateway
             int rateLimitDelay = ex == null ? 0
                 : ProviderProtocol.RateLimitRetryDelayMs(ex.TechnicalDetails);
             if (rateLimitDelay > 0) return rateLimitDelay;
+            int serverDelay = ex == null ? 0
+                : ProviderProtocol.ServerRetryDelayMs(ex.TechnicalDetails);
+            if (serverDelay > 0) return Math.Max(750, serverDelay);
             bool providerOutage = ex != null && ex.Code == ErrorCode.PROVIDER_ERROR;
             if (providerOutage)
                 return retryCount <= 1 ? 750 : 1800;
