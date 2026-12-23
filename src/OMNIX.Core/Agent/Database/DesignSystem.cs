@@ -172,15 +172,17 @@ namespace OMNIX.Core.Agent.Database
         /// <summary>Money format for one known currency choice, or null.</summary>
         public static string MoneyFormatForCurrency(DatabaseSpec spec, string currency)
         {
-            string value = (currency ?? "").Trim();
+            // Folded: «افغاني» (Arabic ي) must still wear the AFN
+            // format, not fall back to a plain/other-currency one.
+            string value = DatabaseSpecParser.FoldKey(currency ?? "");
             if (value.Contains("دالر") ||
-                string.Equals(value, "USD", StringComparison.OrdinalIgnoreCase))
+                value.Contains("usd"))
                 return spec.IsPersian ? MoneyFormatUsdFa : MoneyFormatUsdEn;
             if (value.Contains("کلدار") ||
-                string.Equals(value, "PKR", StringComparison.OrdinalIgnoreCase))
+                value.Contains("pkr"))
                 return spec.IsPersian ? MoneyFormatPkrFa : MoneyFormatPkrEn;
             if (value.Contains("افغانی") ||
-                string.Equals(value, "AFN", StringComparison.OrdinalIgnoreCase))
+                value.Contains("afn"))
                 return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
             return null;
         }
@@ -214,7 +216,14 @@ namespace OMNIX.Core.Agent.Database
         {
             switch (field.Type)
             {
-                case "money": return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
+                case "money":
+                    // Field's own currency wins: a USD/PKR column must
+                    // not wear the AFN format (USD cents hidden).
+                    if (HasHint(field, "usd", "dollar", "دالر"))
+                        return spec.IsPersian ? MoneyFormatUsdFa : MoneyFormatUsdEn;
+                    if (HasHint(field, "pkr", "کلدار"))
+                        return spec.IsPersian ? MoneyFormatPkrFa : MoneyFormatPkrEn;
+                    return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
                 case "number":
                     // "rate" alone is a price/نرخ, not a fraction: a number
                     // field keyed exchange_rate displayed 70 as 7000.0%.
@@ -227,13 +236,22 @@ namespace OMNIX.Core.Agent.Database
                     // typed columns: فیصدی shows %, وزن (گرام) keeps decimals
                     // (5.00 not 5), (افغانی) shows the AFN label. Integer
                     // format for all three hid real precision.
+                    // Currency first: "amount after 10% discount
+                    // (USD)" is money, not a percent fraction.
+                    if (HasHint(field, "usd", "dollar", "دالر"))
+                        return spec.IsPersian ? MoneyFormatUsdFa : MoneyFormatUsdEn;
+                    if (HasHint(field, "pkr", "کلدار"))
+                        return spec.IsPersian ? MoneyFormatPkrFa : MoneyFormatPkrEn;
+                    if (HasHint(field, "افغانی", "afn"))
+                        return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
+                    if (HasHint(field, "amount", "مبلغ", "قیمت", "تخفیف", "discount") &&
+                        HasHint(field, "%", "فیصد", "درصد"))
+                        return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
                     if (HasHint(field, "percent", "pct", "فیصد", "درصد", "%"))
                         return PercentFormat;
                     if (HasHint(field, "gram", "weight", "carat", "گرام", "وزن", "عیار",
                             "لیتر", "litre", "liter"))
                         return DecimalFormat;
-                    if (HasHint(field, "افغانی", "afn"))
-                        return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
                     return IntegerFormat;
                 case "date": return AfghanReference.DateFormat;
                 case "jalali-date": return AfghanReference.TextFormat;
@@ -342,7 +360,7 @@ namespace OMNIX.Core.Agent.Database
                     ["wrapText"] = WrapFor(f),
                     ["numberFormat"] = (JToken)NumberFormatFor(spec, fields, f) ?? JValue.CreateNull(),
                     ["derived"] = f.IsComputed,
-                    ["total"] = f.Total && f.IsNumeric
+                    ["total"] = f.Total && f.IsNumeric && f.Type != "id" && f.Key != "id"
                 });
             }
             // Totals contract mirrors the compiler's totals stages exactly:
@@ -351,7 +369,7 @@ namespace OMNIX.Core.Agent.Database
             // contradicted the applied stages (and any consumer of this
             // object would have summed لغو rows and افغانی+دالر together).
             var probe = new DbEntity { Fields = fields };
-            var totalFields = fields.Where(f => f.Total && f.IsNumeric).ToList();
+            var totalFields = fields.Where(f => f.Total && f.IsNumeric && f.Type != "id" && f.Key != "id").ToList();
             var currencyField = AccountingSemantics.CurrencyField(probe);
             bool splitCurrency = currencyField != null &&
                                  totalFields.Any(f => AccountingSemantics.IsMoneyLike(probe, f));

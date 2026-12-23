@@ -160,7 +160,7 @@ namespace OMNIX.Core.AiGateway.Adapters
             if (request.MaxOutputTokens > 0)
                 payload["options"] = new JObject
                 {
-                    { "num_predict", request.MaxOutputTokens }
+                    { "num_predict", Math.Min(request.MaxOutputTokens, 65536) }
                 };
             return payload.ToString(Formatting.None);
         }

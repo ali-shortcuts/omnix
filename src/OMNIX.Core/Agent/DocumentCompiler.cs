@@ -47,6 +47,13 @@ namespace OMNIX.Core.Agent
             ValidateParagraphText(title, "title");
             if (sections == null || sections.Count < 1)
                 throw new ArgumentException("sections requires at least one {heading, body} object.");
+            // Budget before building: compiling 100k sections only to
+            // reject them at the end wastes the pane's time/memory.
+            if (1 + sections.Count * 2 > PlanLimits.MaxModelPlanSteps)
+                throw new ArgumentException(
+                    "Compiled Word document needs " + (1 + sections.Count * 2) +
+                    " steps; one plan holds at most " +
+                    PlanLimits.MaxModelPlanSteps + ". Split the content into two requests.");
             var steps = new JArray();
             AddParagraph(steps, 1, title, "title", rtl, true);
             int paragraph = 2;
@@ -72,6 +79,11 @@ namespace OMNIX.Core.Agent
         {
             if (paragraphs == null || paragraphs.Count < 1)
                 throw new ArgumentException("paragraphs requires at least one {text, role} object.");
+            if (paragraphs.Count > PlanLimits.MaxModelPlanSteps)
+                throw new ArgumentException(
+                    "Compiled Word document needs " + paragraphs.Count +
+                    " steps; one plan holds at most " +
+                    PlanLimits.MaxModelPlanSteps + ". Split the content into two requests.");
             var steps = new JArray();
             for (int i = 0; i < paragraphs.Count; i++)
             {
@@ -96,6 +108,13 @@ namespace OMNIX.Core.Agent
         {
             if (slides == null || slides.Count < 1)
                 throw new ArgumentException("slides requires at least one {title, body} object.");
+            // Minimum steps = one per slide (notes add more, judged
+            // by RequireStepBudget after compiling).
+            if (slides.Count > PlanLimits.MaxModelPlanSteps)
+                throw new ArgumentException(
+                    "Compiled deck needs at least " + slides.Count +
+                    " steps; one plan holds at most " +
+                    PlanLimits.MaxModelPlanSteps + ". Split the content into two requests.");
             if (startIndex < 1 || startIndex > 9997)
                 throw new ArgumentException("startIndex must be between 1 and 9997 (inspect the presentation first).");
             var steps = new JArray();
@@ -224,8 +243,26 @@ namespace OMNIX.Core.Agent
         // refuses them on the template path.
         private static bool IsBidiOverride(char ch)
         {
+            // ALM (U+061C) and BOM/ZWNBSP (U+FEFF) spoof direction the
+            // same way; WordLane.CleanField and
+            // PowerPointFidelity.ValidatePlainText already refuse them.
             return (ch >= '\u202A' && ch <= '\u202E') ||
-                   (ch >= '\u2066' && ch <= '\u2069');
+                   (ch >= '\u2066' && ch <= '\u2069') ||
+                   ch == '\u061C' || ch == '\uFEFF';
+        }
+
+        private static bool HasUnpairedSurrogate(string text)
+        {
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (char.IsHighSurrogate(text[i]) &&
+                    (i + 1 >= text.Length ||
+                     !char.IsLowSurrogate(text[i + 1]))) return true;
+                if (char.IsLowSurrogate(text[i]) &&
+                    (i == 0 || !char.IsHighSurrogate(text[i - 1])))
+                    return true;
+            }
+            return false;
         }
 
         private static string Text(JObject obj, string key, string field)
@@ -245,7 +282,8 @@ namespace OMNIX.Core.Agent
             string value = (string)token;
             if (value.Length > maxChars)
                 throw new ArgumentException(field + " exceeds " + maxChars + " characters.");
-            if (value.Any(ch => (char.IsControl(ch) && ch != '\n' && ch != '\r' && ch != '\t') ||
+            if (HasUnpairedSurrogate(value) ||
+                value.Any(ch => (char.IsControl(ch) && ch != '\n' && ch != '\r' && ch != '\t') ||
                     IsBidiOverride(ch)))
                 throw new ArgumentException(field + " contains control or bidi-override characters.");
             return value;
@@ -256,6 +294,7 @@ namespace OMNIX.Core.Agent
         private static void ValidateParagraphText(string text, string field)
         {
             if (string.IsNullOrWhiteSpace(text) || text.Length > 4000 ||
+                HasUnpairedSurrogate(text) ||
                 text.Any(ch => char.IsControl(ch) || IsBidiOverride(ch)))
                 throw new ArgumentException(field +
                     " must be one nonempty paragraph of at most 4000 characters without control characters (split long text into more sections/paragraphs).");

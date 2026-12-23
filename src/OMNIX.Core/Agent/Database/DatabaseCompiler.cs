@@ -75,6 +75,7 @@ namespace OMNIX.Core.Agent.Database
         public static CompiledDatabasePlan Compile(DatabaseSpec spec, string listsSuffix = "")
         {
             GuardSpecBounds(spec);
+            AccountingSemantics.ResolveAggregateMoney(spec);
             var plan = new CompiledDatabasePlan { Title = spec.Title };
             int dataEnd = DataStartRow + spec.Capacity - 1;
             var ordered = DatabaseSpecParser.DependencyOrder(spec);
@@ -295,7 +296,7 @@ namespace OMNIX.Core.Agent.Database
             var columnsBySignature =
                 new Dictionary<string, ListColumn>(StringComparer.Ordinal);
             var usedHeaders =
-                new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                new HashSet<string>(StringComparer.Ordinal);
             foreach (var entity in spec.Entities)
                 foreach (var field in entity.Fields)
                 {
@@ -336,14 +337,18 @@ namespace OMNIX.Core.Agent.Database
                         if (!shared.Keys.Contains(key)) shared.Keys.Add(key);
                         continue;
                     }
+                    // Folded: ولایت vs ولايت (Arabic ي) are the same
+                    // visible header on the lists sheet.
                     string header = field.Label;
-                    if (usedHeaders.Contains(header))
+                    if (usedHeaders.Contains(
+                            DatabaseSpecParser.FoldKey(header)))
                         header = field.Label + " (" + entity.Sheet + ")";
                     int n = 2;
                     string unique = header;
-                    while (usedHeaders.Contains(unique))
+                    while (usedHeaders.Contains(
+                               DatabaseSpecParser.FoldKey(unique)))
                         unique = header + " " + (n++);
-                    usedHeaders.Add(unique);
+                    usedHeaders.Add(DatabaseSpecParser.FoldKey(unique));
                     var column = new ListColumn
                     {
                         Header = unique,
@@ -730,12 +735,11 @@ namespace OMNIX.Core.Agent.Database
                 args.Append(FormulaCatalog.Range(target.Sheet, criteria[0].Key,
                     DataStartRow, dataEnd)).Append(',')
                     .Append(FormulaCatalog.ExactTextCriteria(selfCell));
-                string excludeField;
-                string[] excluded = ResolveExclusions(target, term, out excludeField);
-                if (excludeField != null && excluded != null)
-                    foreach (string value in excluded)
+                var exclusionPairs = ResolveExclusions(target, term);
+                foreach (var pair in exclusionPairs)
+                    foreach (string value in pair.Value)
                         args.Append(',').Append(FormulaCatalog.Range(target.Sheet,
-                                ColumnLetter(target.FieldIndex(excludeField) + 1),
+                                ColumnLetter(target.FieldIndex(pair.Key) + 1),
                                 DataStartRow, dataEnd))
                             .Append(",\"<>").Append(value.Replace("\"", "\"\"")
                                 .Replace("~", "~~").Replace("*", "~*").Replace("?", "~?"))
@@ -753,11 +757,11 @@ namespace OMNIX.Core.Agent.Database
                 // the value range exactly as SUMIFS does.
                 var factors = new StringBuilder("(" + matchRange + "=" +
                     selfCell + ")");
-                if (excludeField != null && excluded != null)
-                    foreach (string value in excluded)
+                foreach (var pair in exclusionPairs)
+                    foreach (string value in pair.Value)
                         factors.Append("*(").Append(FormulaCatalog.Range(
                                 target.Sheet,
-                                ColumnLetter(target.FieldIndex(excludeField) + 1),
+                                ColumnLetter(target.FieldIndex(pair.Key) + 1),
                                 DataStartRow, dataEnd))
                             .Append("<>").Append(FormulaCatalog.TextLiteral(value))
                             .Append(')');
@@ -774,12 +778,23 @@ namespace OMNIX.Core.Agent.Database
                           ColumnLetter(target.FieldIndex(term.ValueField) + 1),
                           DataStartRow, dataEnd) + "," + args + ")"
                     : "COUNTIFS(" + args + ")";
-                body.Append(term.Sign < 0 ? "-" : "+")
-                    .Append("IF(AND(ISTEXT(").Append(selfCell)
-                    .Append("),LEN(").Append(selfCell).Append(")>")
-                    .Append(FormulaCatalog.MaxCriteriaChars).Append("),")
-                    .Append(longTerm).Append(',').Append(termFormula)
-                    .Append(')');
+                // A compile-time excluded value whose escaped
+                // "<>..." criteria exceeds 255 (weak models send
+                // excludeValues uncapped, unlike 80-char choices)
+                // breaks SUMIFS for EVERY key, so that term is
+                // SUMPRODUCT-only; otherwise branch on the key's
+                // escaped criteria length, not its raw length.
+                bool exclusionTooLong = exclusionPairs
+                    .SelectMany(pair => pair.Value)
+                    .Any(v => FormulaCatalog.ExcludedValueTooLong(v));
+                body.Append(term.Sign < 0 ? "-" : "+");
+                if (exclusionTooLong)
+                    body.Append(longTerm);
+                else
+                    body.Append("IF(")
+                        .Append(FormulaCatalog.LongTextCriteriaCondition(selfCell))
+                        .Append(',').Append(longTerm).Append(',')
+                        .Append(termFormula).Append(')');
             }
             int? decimals = AccountingSemantics.MoneyDecimals(entity, field);
             string core = decimals == null ? body.ToString()
@@ -788,15 +803,19 @@ namespace OMNIX.Core.Agent.Database
         }
 
 
-        /// <summary>Aggregate-term exclusions, deriving whichever half a
-        /// weak model omitted: excludeField without values takes that
-        /// field's cancelled choices; values without a field take the
-        /// entity's status field; neither takes the status field + values.
-        /// (Previously either omission silently counted لغو rows in stock.)</summary>
-        private static string[] ResolveExclusions(DbEntity target,
-            AggregateTerm term, out string excludeField)
+        /// <summary>Aggregate-term exclusions as (field, values) pairs,
+        /// deriving whichever half a weak model omitted: excludeField
+        /// without values takes that field's cancelled choices; values
+        /// without a field take the entity's status field; neither
+        /// takes the status field + values. Every OTHER status field
+        /// (حالت ثبت حذف‌شده soft-delete) also excludes, exactly as
+        /// totals/summary already did — honouring only the first let
+        /// soft-deleted movement rows move stock.</summary>
+        private static List<KeyValuePair<string, string[]>> ResolveExclusions(
+            DbEntity target, AggregateTerm term)
         {
-            excludeField = term.ExcludeField;
+            var pairs = new List<KeyValuePair<string, string[]>>();
+            string excludeField = term.ExcludeField;
             string[] excluded = term.ExcludeValues;
             if (excludeField != null && (excluded == null || excluded.Length == 0))
                 excluded = AccountingSemantics.ExcludedValuesFor(
@@ -813,7 +832,26 @@ namespace OMNIX.Core.Agent.Database
                         excluded = statusValues;
                 }
             }
-            return excluded;
+            if (excludeField != null && excluded != null && excluded.Length > 0)
+            {
+                // Excel criteria compare codepoints: an explicit
+                // لغو‌شده (ZWNJ) never excludes a لغو شده (space) cell.
+                // Map each value to the field's own choice spelling
+                // when a folded match exists.
+                var choiceField = target.Field(excludeField);
+                if (choiceField != null && choiceField.Choices != null)
+                    excluded = excluded.Select(v => choiceField.Choices
+                        .FirstOrDefault(c =>
+                            DatabaseSpecParser.FoldKey(c) ==
+                            DatabaseSpecParser.FoldKey(v)) ?? v).ToArray();
+                pairs.Add(new KeyValuePair<string, string[]>(
+                    excludeField, excluded));
+            }
+            foreach (var pair in AccountingSemantics.ExcludedStatusFields(target))
+                if (pair.Key.Key != excludeField)
+                    pairs.Add(new KeyValuePair<string, string[]>(
+                        pair.Key.Key, pair.Value));
+            return pairs;
         }
 
         private static IEnumerable<CompiledStage> AggregateStages(
@@ -1005,22 +1043,22 @@ namespace OMNIX.Core.Agent.Database
                     {
                         var target = spec.Entity(term.Entity);
                         if (target == null) return false;
-                        string excludeField;
-                        string[] excluded = ResolveExclusions(target, term,
-                            out excludeField);
+                        var exclusionPairs = ResolveExclusions(target, term);
                         double termSum = 0;
                         foreach (var movement in target.Rows)
                         {
                             var match = movement[term.MatchField];
                             if (!KeyEquals(match, selfToken)) continue;
-                            if (excludeField != null && excluded != null)
+                            bool excludedRow = false;
+                            foreach (var pair in exclusionPairs)
                             {
-                                var statusToken = movement[excludeField];
-                                if (statusToken != null && excluded.Any(v =>
+                                var statusToken = movement[pair.Key];
+                                if (statusToken != null && pair.Value.Any(v =>
                                         string.Equals(statusToken.ToString().Trim(), v,
                                             StringComparison.OrdinalIgnoreCase)))
-                                    continue;
+                                { excludedRow = true; break; }
                             }
+                            if (excludedRow) continue;
                             if (term.ValueField == null) { termSum += 1; continue; }
                             var valueField = target.Field(term.ValueField);
                             double value;
@@ -1326,8 +1364,8 @@ namespace OMNIX.Core.Agent.Database
                 foreach (string value in pair.Value)
                 {
                     if (pair.Key.Key == pinnedFieldKey &&
-                        string.Equals(value, (pinnedValue ?? "").Trim(),
-                            StringComparison.OrdinalIgnoreCase))
+                        DatabaseSpecParser.FoldKey(value) ==
+                        DatabaseSpecParser.FoldKey(pinnedValue ?? ""))
                         continue;
                     criteria.Add(new KeyValuePair<string, string>(
                         column, "<>" + value));
@@ -1706,7 +1744,11 @@ namespace OMNIX.Core.Agent.Database
             var stages = new List<CompiledStage>();
             if (sh.Entity == null) return stages;
             var entity = sh.Entity;
-            var totalFields = entity.Fields.Where(f => f.Total && f.IsNumeric).ToList();
+            // id is a filled-down sequence (1..capacity): summing it
+            // totals the capacity, and its expected value is 0, so a
+            // correct build failed its own totals postcondition.
+            var totalFields = entity.Fields.Where(
+                f => f.Total && f.IsNumeric && f.Type != "id" && f.Key != "id").ToList();
             if (totalFields.Count == 0) return stages;
 
             // Accounting semantics: cancelled/returned rows never enter a

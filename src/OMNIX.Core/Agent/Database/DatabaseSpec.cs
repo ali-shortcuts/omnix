@@ -127,6 +127,10 @@ namespace OMNIX.Core.Agent.Database
         public int Sign = -1;        // +1 in, -1 out
         public string ExcludeField;  // e.g. status
         public string[] ExcludeValues; // e.g. لغو / برگشتی never move stock
+        // Resolved by AccountingSemantics.ResolveAggregateMoney from
+        // the target field's real type; null until resolved (manual
+        // specs), when name tokens are only a fallback guess.
+        public bool? ValueIsMoney;
     }
 
     /// <summary>
@@ -140,11 +144,45 @@ namespace OMNIX.Core.Agent.Database
     {
         private static readonly string[] ExcludedValues =
         {
-            "لغو", "لغوشده", "لغو‌شده", "برگشتی", "رد", "حذف‌شده",
+            "لغو", "لغوشده", "لغو‌شده", "برگشتی", "رد", "رد‌شده",
+            "فسخ‌شده", "مرجوعی", "حذف‌شده",
             "cancelled", "canceled", "returned", "rejected", "void", "deleted"
         };
         private static readonly string[] CurrencyValues =
             { "افغانی", "دالر", "کلدار", "afn", "usd", "pkr" };
+        private static readonly HashSet<string> MoneyValueTokens =
+            new HashSet<string>(StringComparer.Ordinal)
+            {
+                "amount", "paid", "payment", "payments", "total",
+                "balance", "price", "cost", "fee", "salary", "debt",
+                "credit", "advance", "rent", "wage", "wages",
+                "received", "cash", "income", "due", "collected"
+            };
+
+        // Quantity tokens veto the name guess: total_qty/total_weight
+        // are stock, not money, whatever "total" suggests.
+        private static readonly HashSet<string> QuantityValueTokens =
+            new HashSet<string>(StringComparer.Ordinal)
+            {
+                "qty", "quantity", "weight", "count", "litre", "liter",
+                "litres", "liters", "gram", "grams", "unit", "units"
+            };
+
+        // Folded comparison (Arabic ي/ك, ZWNJ vs space, tatweel):
+        // exact matching let افغاني+دالر escape currency detection
+        // (AFN+USD summed together) and برگشتي / لغو شده rows enter
+        // every total, while the rest of the parser canonicalises
+        // those spellings via FoldKey.
+        private static string Fold(string text)
+        {
+            return DatabaseSpecParser.FoldKey(text ?? "");
+        }
+
+        private static bool FoldEquals(string a, string b)
+        {
+            return DatabaseSpecParser.FoldKey(a ?? "") ==
+                   DatabaseSpecParser.FoldKey(b ?? "");
+        }
 
         /// <summary>Excluded (cancelled-like) choices of one field, or empty.</summary>
         public static string[] ExcludedValuesFor(DbField field)
@@ -152,8 +190,7 @@ namespace OMNIX.Core.Agent.Database
             if (field == null || field.Type != "choice" || field.Choices == null)
                 return new string[0];
             return field.Choices
-                .Where(c => ExcludedValues.Any(v =>
-                    string.Equals((c ?? "").Trim(), v, StringComparison.OrdinalIgnoreCase)))
+                .Where(c => ExcludedValues.Any(v => FoldEquals(c, v)))
                 .ToArray();
         }
 
@@ -161,9 +198,9 @@ namespace OMNIX.Core.Agent.Database
         {
             return field.Key == "status" || field.Key == "state" ||
                 field.Key == "approved" ||
-                (field.Label ?? "").Contains("حالت") ||
-                (field.Label ?? "").Contains("وضعیت") ||
-                (field.Label ?? "").Contains("اجراات");
+                Fold(field.Label ?? "").Contains("حالت") ||
+                Fold(field.Label ?? "").Contains("وضعیت") ||
+                Fold(field.Label ?? "").Contains("اجراات");
         }
 
         /// <summary>ALL status fields + their excluded values. An entity can
@@ -200,8 +237,7 @@ namespace OMNIX.Core.Agent.Database
             {
                 var token = row[pair.Key.Key];
                 if (token != null && pair.Value.Any(v =>
-                        string.Equals(token.ToString().Trim(), v,
-                            StringComparison.OrdinalIgnoreCase)))
+                        FoldEquals(token.ToString(), v)))
                     return true;
             }
             return false;
@@ -214,12 +250,14 @@ namespace OMNIX.Core.Agent.Database
             foreach (var field in entity.Fields)
             {
                 if (field.Type != "choice" || field.Choices == null) continue;
-                bool currencyLike = field.Key == "currency" ||
-                    (field.Label ?? "").Contains("واحد پول") ||
-                    (field.Label ?? "").ToLowerInvariant().Contains("currency");
-                if (!currencyLike) continue;
-                int known = field.Choices.Count(c => CurrencyValues.Any(v =>
-                    string.Equals((c ?? "").Trim(), v, StringComparison.OrdinalIgnoreCase)));
+                // Two currency choices ARE a currency field whatever
+                // a weak model keyed/labelled it (unit / نوع پول / ارز
+                // escaped the old key+label gate and AFN+USD summed).
+                // Contained, not whole-string: دالر امریکایی / USD $
+                // are still دالر/USD rows.
+                int known = field.Choices.Count(c =>
+                    CurrencyValues.Any(v =>
+                        Fold(c).Contains(Fold(v))));
                 if (known >= 2) return field;
             }
             return null;
@@ -229,7 +267,9 @@ namespace OMNIX.Core.Agent.Database
         {
             if (field == null) return false;
             if (field.Type == "money") return true;
-            string label = field.Label ?? "";
+            // Folded: «مبلغ (افغاني)» with Arabic ي is still money;
+            // exact matching summed it across افغانی/دالر rows.
+            string label = Fold(field.Label ?? "");
             return field.IsNumeric &&
                    (label.Contains("افغانی") || label.Contains("دالر") ||
                     label.Contains("کلدار") ||
@@ -257,16 +297,70 @@ namespace OMNIX.Core.Agent.Database
             HashSet<string> visiting)
         {
             if (field == null) return false;
-            string label = field.Label ?? "";
-            if (label.Contains("فیصد") || label.Contains("درصد") ||
-                label.Contains("%") ||
-                label.IndexOf("percent", StringComparison.OrdinalIgnoreCase) >= 0)
-                return false;
+            // Explicit money is money even when its label mentions a
+            // percent discount (مبلغ با 10% تخفیف was summed across
+            // افغانی/دالر); the percent guard below is for derived
+            // ratio/percent formulas only.
+            if (field.Type == "money") return true;
+            string label = Fold(field.Label ?? "");
+            // Currency-labelled number/formula stays money even when
+            // it mentions a percent discount (مبلغ (افغانی) با 10%
+            // تخفیف); the percent veto below is for ratio fields.
             if (IsMoneyLike(field)) return true;
+            bool percentLabel = label.Contains("فیصد") ||
+                label.Contains("درصد") || label.Contains("%") ||
+                label.Contains("\u066A") ||
+                label.IndexOf("percent", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool moneyWord = label.Contains("مبلغ") ||
+                label.Contains("باقی") || label.Contains("قرض") ||
+                label.Contains("مجموع") || label.Contains("قیمت");
+            if (percentLabel && !moneyWord) return false;
             if (entity == null || field.Type != "formula" ||
-                string.IsNullOrWhiteSpace(field.Formula) ||
-                field.Formula.Contains("/") || !visiting.Add(field.Key))
+                !visiting.Add(field.Key))
                 return false;
+            // Aggregate money (باقی‌مانده over payments.amount) has no
+            // {placeholder} formula to traverse: a money base field or
+            // a money-named movement value field makes it money, so
+            // totals split per currency like {due}-{paid} does.
+            // Stock over qty/count terms stays non-money.
+            if (field.IsAggregate)
+            {
+                try
+                {
+                    if (field.AggregateBaseField != null &&
+                        IsMoneyLike(entity,
+                            entity.Field(field.AggregateBaseField), visiting))
+                        return true;
+                    // Real target type wins over name guessing:
+                    // total_qty stock was money (split + ROUNDed),
+                    // payments.received money was not (AFN+USD summed).
+                    if (field.AggregateTerms.Any(t =>
+                            t.ValueIsMoney == true))
+                        return true;
+                    var valueTerms = field.AggregateTerms
+                        .Where(t => t.ValueField != null).ToList();
+                    if (valueTerms.Count > 0 && valueTerms.All(t =>
+                            t.ValueIsMoney.HasValue))
+                        return false;
+                    return valueTerms.Any(t =>
+                        !t.ValueField.Split('_')
+                            .Any(QuantityValueTokens.Contains) &&
+                        t.ValueField.Split('_')
+                            .Any(MoneyValueTokens.Contains));
+                }
+                finally { visiting.Remove(field.Key); }
+            }
+            // Division by a field is a ratio/rate ({profit}/{sales},
+            // {total}/{qty}) unless the label says money amount
+            // (سهم هر نفر); division by a constant ({total}/3) is a
+            // money share and stays money.
+            if (string.IsNullOrWhiteSpace(field.Formula) ||
+                (field.Formula.Contains("/{") && !moneyWord &&
+                 !label.Contains("سهم")))
+            {
+                visiting.Remove(field.Key);
+                return false;
+            }
             try
             {
                 return Regex.Matches(field.Formula, @"\{([a-z][a-z0-9_]*)\}")
@@ -274,6 +368,34 @@ namespace OMNIX.Core.Agent.Database
                     .Any(key => IsMoneyLike(entity, entity.Field(key), visiting));
             }
             finally { visiting.Remove(field.Key); }
+        }
+
+        /// <summary>Resolve each aggregate term's money-ness from the
+        /// target field's real type (fixpoint for chained aggregates),
+        /// so IsMoneyLike never has to guess from the field name when
+        /// the spec is known. Idempotent; called by parser + compiler.</summary>
+        public static void ResolveAggregateMoney(DatabaseSpec spec)
+        {
+            if (spec == null || spec.Entities == null) return;
+            for (int pass = 0; pass < 4; pass++)
+                foreach (var entity in spec.Entities)
+                {
+                    if (entity == null || entity.Fields == null) continue;
+                    foreach (var field in entity.Fields)
+                    {
+                        if (field == null || !field.IsAggregate ||
+                            field.AggregateTerms == null) continue;
+                        foreach (var term in field.AggregateTerms)
+                        {
+                            if (term.ValueField == null) continue;
+                            var target = spec.Entity(term.Entity ?? "");
+                            var targetField = target == null ? null
+                                : target.Field(term.ValueField);
+                            term.ValueIsMoney = targetField != null &&
+                                IsMoneyLike(target, targetField);
+                        }
+                    }
+                }
         }
 
         /// <summary>
@@ -289,9 +411,17 @@ namespace OMNIX.Core.Agent.Database
         {
             if (field == null || field.Type != "formula" ||
                 !IsMoneyLike(entity, field)) return null;
+            string label = Fold(field.Label ?? "");
             if (field.Type == "formula" && !field.IsAggregate &&
-                (field.Formula ?? "").Contains("/")) return null;
-            string label = field.Label ?? "";
+                (field.Formula ?? "").Contains("/") &&
+                (label.Contains("فیصد") || label.Contains("درصد") ||
+                 label.Contains("%") || label.Contains("نرخ") ||
+                 label.Contains("rate") || label.Contains("ratio") ||
+                 label.Contains("فی واحد") || label.Contains("per ")))
+                // Rate/ratio/percent division keeps full precision;
+                // a money share ({total}/3, سهم (افغانی)) is a money
+                // amount and rounds like any other money formula.
+                return null;
             bool afn = label.Contains("افغانی") ||
                 label.IndexOf("AFN", StringComparison.OrdinalIgnoreCase) >= 0;
             bool usd = label.Contains("دالر") ||
@@ -448,6 +578,14 @@ namespace OMNIX.Core.Agent.Database
             if (root["entities"] != null && root["entities"].Type != JTokenType.Null &&
                 entities == null)
                 errors.Add("entities must be an array of tables. Fix: one object per sheet.");
+            if (compose != null && compose.Count > 64)
+            {
+                // JObject path has no MaxSpecChars cap: never
+                // materialise thousands of compose entries first.
+                errors.Add("compose has " + compose.Count +
+                           " entries; at most 64 primitive ids. Fix: list only the digits this database needs.");
+                return null;
+            }
             if (compose != null)
             {
                 if (entities == null) entities = new JArray();
@@ -776,9 +914,23 @@ namespace OMNIX.Core.Agent.Database
                         parsed.Sign = Int(term, "sign", -1, errors, at + ".aggregate.sign");
                         var exclude = term["excludeValues"] as JArray;
                         if (exclude != null)
+                        {
+                            if (exclude.Count > 8 ||
+                                exclude.Any(t => t.Type != JTokenType.String))
+                                errors.Add(at + ".aggregate.excludeValues must be at most 8 text values. Fix: e.g. [\"لغو\",\"برگشتی\"].");
                             parsed.ExcludeValues = exclude.Take(8)
                                 .Where(t => t.Type == JTokenType.String)
                                 .Select(t => (string)t).ToArray();
+                            // Empty value compiles to "<>" (excludes
+                            // blank-status rows in Excel, includes
+                            // them in expected values); oversized
+                            // values blow the formula-length cap
+                            // mid-build. Plain bounded text only.
+                            if (parsed.ExcludeValues.Any(v =>
+                                    string.IsNullOrWhiteSpace(v) ||
+                                    v.Length > 500 || HasUnsafeText(v)))
+                                errors.Add(at + ".aggregate.excludeValues values must be plain text of 1-500 characters, none blank.");
+                        }
                         field.AggregateTerms.Add(parsed);
                     }
             }
@@ -889,12 +1041,25 @@ namespace OMNIX.Core.Agent.Database
             ExpandSnapshots(spec, byPrimitive);
             foreach (var entity in spec.Entities)
             {
-                if (!entity.Fields.Any(f => f.Type == "id"))
+                // A model-defined code column keyed "id" (text/number)
+                // already fills the id role; inserting a second "id"
+                // stripped its sample codes and failed duplicate-key.
+                if (!entity.Fields.Any(f => f.Type == "id" || f.Key == "id"))
                 {
+                    // A model code column (key code, label کد) must not
+                    // collide with the inserted id's own heading, or
+                    // code-created duplicate labels fail validation.
+                    string idLabel = spec.IsPersian ? "کد" : "ID";
+                    if (entity.Fields.Any(f =>
+                            FoldKey(f.Label ?? "") == FoldKey(idLabel)))
+                        idLabel = spec.IsPersian ? "شماره" : "No.";
+                    if (entity.Fields.Any(f =>
+                            FoldKey(f.Label ?? "") == FoldKey(idLabel)))
+                        idLabel = spec.IsPersian ? "شماره ردیف" : "Row";
                     entity.Fields.Insert(0, new DbField
                     {
                         Key = "id",
-                        Label = spec.IsPersian ? "کد" : "ID",
+                        Label = idLabel,
                         Type = "id"
                     });
                 }
@@ -905,6 +1070,7 @@ namespace OMNIX.Core.Agent.Database
                     foreach (var field in entity.Fields.Where(f => f.IsComputed))
                         row.Remove(field.Key);
             }
+            AccountingSemantics.ResolveAggregateMoney(spec);
             if (spec.Summary == null)
             {
                 spec.Summary = new DbSummary();
@@ -917,7 +1083,8 @@ namespace OMNIX.Core.Agent.Database
                         Aggregate = "count"
                     });
                     var currency = AccountingSemantics.CurrencyField(entity);
-                    foreach (var field in entity.Fields.Where(f => f.Total && f.IsNumeric))
+                    foreach (var field in entity.Fields.Where(
+                             f => f.Total && f.IsNumeric && f.Type != "id" && f.Key != "id"))
                     {
                         // Mixed currency: one metric per currency, never a
                         // combined افغانی+دالر sum.
@@ -1003,9 +1170,9 @@ namespace OMNIX.Core.Agent.Database
                     string label = SnapshotCurrentLabelFor(spec, field);
                     string uniqueLabel = label;
                     int m = 2;
-                    while (entity.Fields.Any(f => string.Equals(
-                               (f.Label ?? "").Trim(), uniqueLabel,
-                               StringComparison.OrdinalIgnoreCase)))
+                    while (entity.Fields.Any(f =>
+                               FoldKey(f.Label ?? "") ==
+                               FoldKey(uniqueLabel)))
                         uniqueLabel = label + " " + (m++);
                     entity.Fields.Insert(i, new DbField
                     {
@@ -1090,9 +1257,9 @@ namespace OMNIX.Core.Agent.Database
         {
             if ((spec.Kind ?? "").Length > 40 || HasUnsafeText(spec.Kind))
                 errors.Add("kind must be a short plain identifier. Fix: e.g. \"custom\".");
-            if (HasUnsafeText(spec.Title))
-                errors.Add("title contains control or bidi-override characters. Fix: plain text only " +
-                           "(no U+202A-U+202E / U+2066-U+2069 directional controls).");
+            if (HasUnsafeText(spec.Title) || FormulaLikeText(spec.Title))
+                errors.Add("title must be plain text (no control/bidi-override characters, " +
+                           "and not starting with '=' — Excel would read it as a formula).");
             string titleReplacement;
             string titleForbidden = AfghanIntent.ForbiddenTermIn(spec.Title, out titleReplacement);
             if (titleForbidden != null)
@@ -1108,16 +1275,16 @@ namespace OMNIX.Core.Agent.Database
                 else if (!entityKeys.Add(entity.Key))
                     errors.Add(at + ": duplicate entity key. Fix: rename one entity.");
                 if (!IsValidSheetName(entity.Sheet))
-                    errors.Add(at + ": sheet name \"" + entity.Sheet + "\" is invalid (1-31 chars, none of : \\ / ? * [ ]).");
+                    errors.Add(at + ": sheet name \"" + Short(entity.Sheet) + "\" is invalid (1-31 chars, none of : \\ / ? * [ ], none of : \\ / ? * [ ]).");
                 else if (!sheetNames.Add(entity.Sheet))
-                    errors.Add(at + ": duplicate sheet name \"" + entity.Sheet + "\". Fix: give each table its own sheet.");
+                    errors.Add(at + ": duplicate sheet name \"" + Short(entity.Sheet) + "\". Fix: give each table its own sheet.");
                 if (IsReservedSheetName(entity.Sheet))
                     errors.Add(at + ": sheet name \"" + Short(entity.Sheet) + "\" is reserved by Excel. Fix: rename the sheet.");
                 if (string.Equals(entity.Sheet, ListsSheetName(spec), StringComparison.OrdinalIgnoreCase))
                     errors.Add(at + ": sheet name \"" + Short(entity.Sheet) + "\" collides with the reference-lists sheet " +
                                "OMNIX creates for long drop-downs. Fix: rename the entity sheet.");
-                if (HasUnsafeText(entity.Title))
-                    errors.Add(at + ": title contains control or bidi-override characters. Fix: plain text only.");
+                if (HasUnsafeText(entity.Title) || FormulaLikeText(entity.Title))
+                    errors.Add(at + ": title must be plain text, not starting with '=' (Excel formula).");
                 if (string.IsNullOrWhiteSpace(entity.Title) || entity.Title.Length > 120)
                     errors.Add(at + ": title is required, at most 120 characters.");
                 // Afghan skill rules as repair hints (docs/AFGHAN-SKILL.md):
@@ -1146,10 +1313,10 @@ namespace OMNIX.Core.Agent.Database
                         errors.Add(fat + ": duplicate field key in this entity.");
                     if (string.IsNullOrWhiteSpace(field.Label) || field.Label.Length > 60)
                         errors.Add(fat + ": label is required, at most 60 characters.");
-                    if (HasUnsafeText(field.Label))
-                        errors.Add(fat + ": label contains control or bidi-override characters. Fix: plain heading text only.");
+                    if (HasUnsafeText(field.Label) || FormulaLikeText(field.Label))
+                        errors.Add(fat + ": label must be plain heading text, not starting with '=' (Excel formula).");
                     else if (!labels.Add(FoldKey(field.Label)))
-                        errors.Add(fat + ": duplicate label \"" + field.Label + "\" in this entity (Excel table headers must be unique).");
+                        errors.Add(fat + ": duplicate label \"" + Short(field.Label) + "\" in this entity (Excel table headers must be unique).");
                     if (!Types.Contains(field.Type))
                         errors.Add(fat + ": unknown type \"" + field.Type + "\". Fix: use one of " + string.Join(", ", Types) + ".");
                     if (field.Type == "id" && ++idCount > 1)
@@ -1160,8 +1327,8 @@ namespace OMNIX.Core.Agent.Database
                     {
                         if (field.Choices.Any(c => string.IsNullOrWhiteSpace(c) || c.Length > 80))
                             errors.Add(fat + ": every choice must be 1-80 characters, none blank.");
-                        if (field.Choices.Any(c => HasUnsafeText(c)))
-                            errors.Add(fat + ": choices must be plain text (no control or bidi-override characters).");
+                        if (field.Choices.Any(c => HasUnsafeText(c) || FormulaLikeText(c)))
+                            errors.Add(fat + ": choices must be plain text, none starting with '=' (Excel formula).");
                         if (field.Choices.Select(c => FoldKey(c))
                                 .Distinct(StringComparer.Ordinal).Count() != field.Choices.Count)
                             errors.Add(fat + ": duplicate choice values. Fix: list each choice once.");
@@ -1170,7 +1337,7 @@ namespace OMNIX.Core.Agent.Database
                             string choiceReplacement;
                             string choiceForbidden = AfghanIntent.ForbiddenTermIn(choice, out choiceReplacement);
                             if (choiceForbidden != null)
-                                errors.Add(fat + ": choice \"" + choice + "\" uses \"" + choiceForbidden +
+                                errors.Add(fat + ": choice \"" + Short(choice) + "\" uses \"" + choiceForbidden +
                                            "\", not the Afghan Dari term. Fix: use \"" + choiceReplacement + "\".");
                         }
                     }
@@ -1219,19 +1386,29 @@ namespace OMNIX.Core.Agent.Database
                 foreach (var field in entity.Fields.Where(
                              f => AccountingSemantics.IsMoneyLike(entity, f)))
                 {
-                    string label = field.Label ?? "";
+                    string label = FoldKey(field.Label ?? "");
                     // Every currency the choice offers must be named, or
                     // none: "(افغانی/دالر)" on a sheet that also takes
                     // کلدار rows mislabels every کلدار amount.
                     var named = currencyField.Choices.Where(c =>
-                        label.IndexOf(c, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        (c == "افغانی" && label.IndexOf("AFN", StringComparison.OrdinalIgnoreCase) >= 0) ||
-                        (c == "دالر" && label.IndexOf("USD", StringComparison.OrdinalIgnoreCase) >= 0) ||
-                        (c == "کلدار" && label.IndexOf("PKR", StringComparison.OrdinalIgnoreCase) >= 0))
-                        .ToList();
+                    {
+                        string choice = FoldKey(c);
+                        if (label.Contains(choice)) return true;
+                        // Same currency, other spelling/code either way:
+                        // choice USD $ vs heading (دالر), choice دالر
+                        // امریکایی vs heading (USD).
+                        if ((choice.Contains("افغانی") || choice.Contains("afn")) &&
+                            (label.Contains("افغانی") || label.Contains("afn")))
+                            return true;
+                        if ((choice.Contains("دالر") || choice.Contains("usd")) &&
+                            (label.Contains("دالر") || label.Contains("usd")))
+                            return true;
+                        return (choice.Contains("کلدار") || choice.Contains("pkr")) &&
+                               (label.Contains("کلدار") || label.Contains("pkr"));
+                    }).ToList();
                     if (named.Count > 0 && named.Count < currencyField.Choices.Count)
                         errors.Add("entity '" + entity.Key + "' field '" + field.Key +
-                                   "': label \"" + label + "\" names only " +
+                                   "': label \"" + field.Label + "\" names only " +
                                    string.Join("/", named) + " but '" + entity.Key +
                                    "' mixes " + string.Join("/", currencyField.Choices) +
                                    " (واحد پول choice). Fix: head it \"(" +
@@ -1421,6 +1598,26 @@ namespace OMNIX.Core.Agent.Database
                             if (target.Field(term.MatchField ?? "") == null)
                                 errors.Add(fat + ": aggregate matchField \"" + term.MatchField +
                                            "\" does not exist in '" + target.Key + "'.");
+                            // Key-family mismatch (selfMatch id numeric
+                            // vs movement lookup of names) makes SUMIFS
+                            // match nothing forever: stock never moves
+                            // and no expected value can be computed.
+                            var selfKey = entity.Field(
+                                field.AggregateSelfMatchField ?? "");
+                            var matchKey = target.Field(
+                                term.MatchField ?? "");
+                            if (selfKey != null && matchKey != null &&
+                                KeyFamily(selfKey) != null &&
+                                KeyFamily(matchKey) != null &&
+                                KeyFamily(selfKey) != KeyFamily(matchKey))
+                                errors.Add(fat + ": aggregate selfMatchField \"" +
+                                    field.AggregateSelfMatchField + "\" (" +
+                                    selfKey.Type + ") cannot match matchField \"" +
+                                    term.MatchField + "\" (" + matchKey.Type +
+                                    ") in '" + target.Key + "' — SUMIFS would " +
+                                    "match nothing. Fix: match on the same key " +
+                                    "both sides (e.g. selfMatchField \"name\", " +
+                                    "matchField the lookup of that name).");
                             if (term.ValueField != null &&
                                 (target.Field(term.ValueField) == null ||
                                  !target.Field(term.ValueField).IsNumeric))
@@ -1507,12 +1704,14 @@ namespace OMNIX.Core.Agent.Database
                     string.Equals(spec.Summary.Sheet, ListsSheetName(spec), StringComparison.OrdinalIgnoreCase))
                     errors.Add("summary.sheet \"" + Short(spec.Summary.Sheet) + "\" is reserved or collides with the " +
                                "reference-lists sheet. Fix: rename the summary sheet.");
-                if ((spec.Summary.Title ?? "").Length > 120 || HasUnsafeText(spec.Summary.Title))
+                if ((spec.Summary.Title ?? "").Length > 120 || HasUnsafeText(spec.Summary.Title) ||
+                    FormulaLikeText(spec.Summary.Title))
                     errors.Add("summary.title must be plain text of at most 120 characters.");
                 foreach (var metric in spec.Summary.Metrics)
                 {
                     if (string.IsNullOrWhiteSpace(metric.Label) || metric.Label.Length > 120 ||
-                        HasUnsafeText(metric.Label))
+                        HasUnsafeText(metric.Label) ||
+                        FormulaLikeText(metric.Label))
                         errors.Add("summary metric label must be plain text of 1-120 characters.");
                     if ((metric.Criteria ?? "").Length > 200 || HasUnsafeText(metric.Criteria))
                         errors.Add("summary metric \"" + Short(metric.Label) +
@@ -1532,6 +1731,41 @@ namespace OMNIX.Core.Agent.Database
                     if ((metric.Aggregate == "countif" || metric.Aggregate == "sumif") &&
                         (string.IsNullOrWhiteSpace(metric.Criteria) || entity.Field(metric.Field ?? "") == null))
                         errors.Add("summary metric \"" + metric.Label + "\": countif/sumif need field (criteria column) and criteria text.");
+                    // Fold-canonicalise criteria like sample choice
+                    // values: «لغو شده»/«برگشتي»/«افغانى» criteria
+                    // matched zero rows in Excel (codepoint compare)
+                    // and the summary silently showed 0.
+                    if ((metric.Aggregate == "countif" ||
+                         metric.Aggregate == "sumif") &&
+                        entity.Field(metric.Field ?? "") != null &&
+                        !string.IsNullOrWhiteSpace(metric.Criteria))
+                    {
+                        var criteriaField = entity.Field(metric.Field);
+                        string canonical = criteriaField.Choices == null
+                            ? null
+                            : criteriaField.Choices.FirstOrDefault(c =>
+                                FoldKey(c) == FoldKey(metric.Criteria));
+                        // Text/lookup criteria have no choice list:
+                        // canonicalise against the sample spellings
+                        // actually in the column (لغو شده criteria vs
+                        // لغو‌شده cells matched zero rows), then known
+                        // currency names (افغاني -> افغانی).
+                        if (canonical == null)
+                            canonical = entity.Rows
+                                .Select(r => r[metric.Field])
+                                .Where(t => t != null &&
+                                    t.Type == JTokenType.String)
+                                .Select(t => (string)t)
+                                .FirstOrDefault(v =>
+                                    FoldKey(v) == FoldKey(metric.Criteria));
+                        if (canonical == null)
+                            canonical = new[] { "افغانی", "دالر", "کلدار" }
+                                .FirstOrDefault(v =>
+                                    FoldKey(v) == FoldKey(metric.Criteria));
+                        metric.Criteria = canonical ??
+                            JalaliCalendar.NormalizeDigits(
+                                metric.Criteria.Trim());
+                    }
                     if (metric.Aggregate == "sumif" &&
                         (entity.Field(metric.SumField ?? "") == null || !entity.Field(metric.SumField).IsNumeric))
                         errors.Add("summary metric \"" + metric.Label + "\": sumif needs a numeric sumField.");
@@ -1748,8 +1982,9 @@ namespace OMNIX.Core.Agent.Database
             amount = 0;
             if (string.IsNullOrWhiteSpace(text)) return false;
             string v = text.Trim();
-            string[] units = { "افغانی", "دالر", "کلدار", "AFN", "USD",
-                               "PKR", "؋", "$" };
+            string[] units = { "افغانی", "افغاني", "افغانى", "دالر",
+                               "کلدار", "\u0643لدار",
+                               "AFN", "USD", "PKR", "؋", "$" };
             bool stripped = true;
             while (stripped)
             {
@@ -1967,6 +2202,25 @@ namespace OMNIX.Core.Agent.Database
             }
         }
 
+        // Aggregate match-key family: numeric keys (id/number/money)
+        // never SUMIFS-match text keys (text/lookup/choice/phone/
+        // dates) in Excel. Formula keys are unknown — skip.
+        private static string KeyFamily(DbField field)
+        {
+            switch (field.Type)
+            {
+                // Gregorian date cells are Excel serials (numeric);
+                // jalali-date cells are canonical text. Mixing them
+                // in SUMIFS matches nothing either way round.
+                case "id": case "number": case "money":
+                case "date": return "numeric";
+                case "text": case "lookup": case "choice":
+                case "phone": case "jalali-date":
+                    return "text";
+                default: return null;
+            }
+        }
+
         /// <summary>Entities ordered so lookup/autoFrom/snapshotFrom targets are created first; null on cycle.</summary>
         public static List<DbEntity> DependencyOrder(DatabaseSpec spec)
         {
@@ -1998,6 +2252,16 @@ namespace OMNIX.Core.Agent.Database
             state[entity.Key] = 2;
             result.Add(entity);
             return true;
+        }
+
+        // Text Excel/the table builder would read as a formula when
+        // written as a literal cell (labels, titles, choices, metric
+        // labels): rejected at parse time with a repair hint instead
+        // of failing mid-build after earlier sheets exist.
+        internal static bool FormulaLikeText(string text)
+        {
+            return text != null &&
+                text.TrimStart().StartsWith("=", StringComparison.Ordinal);
         }
 
         public static bool IsValidSheetName(string name)
@@ -2104,13 +2368,15 @@ namespace OMNIX.Core.Agent.Database
         private static int Int(JObject obj, string key, int fallback, List<string> errors, string at)
         {
             var token = obj[key];
-            if (token == null) return fallback;
+            if (token == null || token.Type == JTokenType.Null)
+                return fallback;
             if (token.Type == JTokenType.String || token.Type == JTokenType.Float)
             {
                 double parsed;
-                string digits = token.ToString()
-                    .Replace('۰','0').Replace('۱','1').Replace('۲','2').Replace('۳','3').Replace('۴','4')
-                    .Replace('۵','5').Replace('۶','6').Replace('۷','7').Replace('۸','8').Replace('۹','9');
+                // Persian AND Arabic-Indic digits (٢٠٠), like every
+                // other numeric path via NormalizeDigits.
+                string digits = JalaliCalendar.NormalizeDigits(
+                    token.ToString());
                 if (double.TryParse(digits, System.Globalization.NumberStyles.Any,
                         System.Globalization.CultureInfo.InvariantCulture, out parsed) &&
                     parsed == Math.Floor(parsed) && Math.Abs(parsed) < 2147483647)

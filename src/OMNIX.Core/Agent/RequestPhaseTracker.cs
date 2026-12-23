@@ -16,6 +16,10 @@ namespace OMNIX.Core.Agent
             "confirmation_wait","stage_execution","stage_verify","timeout",
             "skill_loaded_waiting_build","deterministic_rescue",
             "text_protocol","tool_repair","no_valid_answer",
+            // Real gateway phases: missing here, they collapsed to
+            // context_read, which EmitActivity treats as a new-request
+            // burst start — activity total reset to ~0 mid-request.
+            "alignment_guard","execution_plan","intent_route",
             "retry","failover","complete","failed","cancelled","incomplete" };
         // Request-terminal phases: nothing is being waited on any more,
         // so heartbeat/still-waiting must stop and waitingFor is none.
@@ -32,6 +36,7 @@ namespace OMNIX.Core.Agent
         private readonly Func<long> _nowMs;
         private long _phaseStartedMs;
         private long _lastHeartbeatMs;
+        private bool _hasTransitioned;
         public string Phase { get; private set; }
         public string Detail { get; private set; }
         public string Provider { get; private set; }
@@ -61,8 +66,12 @@ namespace OMNIX.Core.Agent
             // transition out of a terminal phase (or re-entering
             // context_read after terminal) starts fresh instead of
             // reporting previousElapsedMs=1143000 (Ali file).
-            bool freshStart = IsTerminalPhase(Phase) &&
-                !IsTerminalPhase(phase);
+            // The tracker lives as long as the pane: the first
+            // transition's "previous" phase is pane idle time, not
+            // waiting (same idle-gap rule as terminal -> new request).
+            bool freshStart = !_hasTransitioned ||
+                (IsTerminalPhase(Phase) && !IsTerminalPhase(phase));
+            _hasTransitioned = true;
             long elapsed = freshStart ? 0 : PhaseElapsedMs;
             PreviousPhase = Phase;
             History.Add(Phase + ":" + elapsed + "ms");
@@ -73,7 +82,7 @@ namespace OMNIX.Core.Agent
         }
         public bool HeartbeatDue(long intervalMs = 10000)
         {
-            if (IsTerminalPhase(Phase)) return false;
+            if (!_hasTransitioned || IsTerminalPhase(Phase)) return false;
             long now = _nowMs();
             if (now - _lastHeartbeatMs < Math.Max(1000, intervalMs)) return false;
             _lastHeartbeatMs = now; return true;

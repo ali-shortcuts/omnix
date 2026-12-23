@@ -116,7 +116,13 @@ namespace OMNIX.Core.AiGateway.Adapters
                             string id = ProviderProtocol.NormalizeModelId(
                                 ProviderProtocol.SafeString(m["id"]));
                             if (id == null) continue;
-                            all.Add(id);
+                            // Dedupe during the scan: duplicates counted
+                            // toward MaxModels and truncated the catalog
+                            // before real models (seenIds was unused).
+                            // Duplicate entries still contribute
+                            // free/vision evidence below; only the
+                            // id list dedupes.
+                            if (seenIds.Add(id)) all.Add(id);
 
                             if (IsFreeModel(m, id)) free.Add(id);
 

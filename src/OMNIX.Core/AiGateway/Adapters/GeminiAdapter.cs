@@ -190,7 +190,7 @@ namespace OMNIX.Core.AiGateway.Adapters
             if (request.MaxOutputTokens > 0)
                 payload["generationConfig"] = new JObject
                 {
-                    { "maxOutputTokens", request.MaxOutputTokens }
+                    { "maxOutputTokens", Math.Min(request.MaxOutputTokens, 65536) }
                 };
 
             return payload.ToString(Formatting.None);

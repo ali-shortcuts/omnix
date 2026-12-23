@@ -230,8 +230,35 @@ namespace OMNIX.Core.Agent.Database
         public static string ExactTextCriteria(string cell)
         {
             string cellRef = ValidateCellReference(cell, "cell");
-            return "IF(ISTEXT(" + cellRef + "),SUBSTITUTE(SUBSTITUTE(SUBSTITUTE(" + cellRef +
-                   ",\"~\",\"~~\"),\"*\",\"~*\"),\"?\",\"~?\")," + cellRef + ")";
+            return "IF(ISTEXT(" + cellRef + ")," + EscapedText(cellRef) +
+                   "," + cellRef + ")";
+        }
+
+        private static string EscapedText(string cellRef)
+        {
+            return "SUBSTITUTE(SUBSTITUTE(SUBSTITUTE(" + cellRef +
+                   ",\"~\",\"~~\"),\"*\",\"~*\"),\"?\",\"~?\")";
+        }
+
+        /// <summary>True-in-Excel condition for a cell key whose MATCH /
+        /// *IFS criteria would exceed Excel's 255-char limit. The limit
+        /// applies to the ESCAPED criteria string Excel receives, so a
+        /// 200-char key of '*' (escaped: 400) must branch exactly like
+        /// a 300-char plain key; measuring LEN(key) alone left those
+        /// keys on MATCH/SUMIFS, which return #VALUE! / blank.</summary>
+        public static string LongTextCriteriaCondition(string cell)
+        {
+            string cellRef = ValidateCellReference(cell, "cell");
+            return "AND(ISTEXT(" + cellRef + "),LEN(" +
+                   EscapedText(cellRef) + ")>" + MaxCriteriaChars + ")";
+        }
+
+        /// <summary>Compile-time twin for a literal excluded value
+        /// ("&lt;&gt;لغو"): true when its escaped criteria exceeds 255,
+        /// so no *IFS branch can ever evaluate it.</summary>
+        public static bool ExcludedValueTooLong(string value)
+        {
+            return CriteriaTooLong("<>" + (value ?? ""), true);
         }
 
         /// <summary>Lookup pull: value from another sheet where match column equals this row's key.
@@ -248,8 +275,8 @@ namespace OMNIX.Core.Agent.Database
             string key = ValidateCellReference(keyCell, "keyCell");
             string valueRange = Range(targetSheet, valueColumn, dataStartRow, dataEndRow);
             string matchRange = Range(targetSheet, matchColumn, dataStartRow, dataEndRow);
-            return "=IF(" + key + "=\"\",\"\",IFERROR(IF(AND(ISTEXT(" + key +
-                   "),LEN(" + key + ")>" + MaxCriteriaChars + "),INDEX(" + valueRange +
+            return "=IF(" + key + "=\"\",\"\",IFERROR(IF(" +
+                   LongTextCriteriaCondition(key) + ",INDEX(" + valueRange +
                    ",MATCH(1,INDEX(--(" + matchRange + "=" + key + "),0),0)),INDEX(" +
                    valueRange + ",MATCH(" + ExactTextCriteria(key) + "," + matchRange +
                    ",0))),\"\"))";
@@ -316,9 +343,15 @@ namespace OMNIX.Core.Agent.Database
                     "distinct count range is at most 1000 rows " +
                     "(comparison matrix); use a helper column beyond that.",
                     "dataEndRow");
-            return "=SUMPRODUCT((" + range + "<>\"\")/MMULT(--((" + range +
+            // +(range="") in the denominator: a blank capacity row has
+            // numerator 0 and MMULT denominator 0 (blank columns are
+            // excluded above, text columns do not equal blank), so the
+            // bare form was 0/0 = #DIV/0! for the whole count whenever
+            // the range held any blank row. Non-blank rows add 0.
+            return "=SUMPRODUCT((" + range + "<>\"\")/(MMULT(--((" + range +
                    "=TRANSPOSE(" + range + "))*(TRANSPOSE(" + range +
-                   ")<>\"\")),ROW(" + range + ")^0))";
+                   ")<>\"\")),ROW(" + range + ")^0)+(" + range +
+                   "=\"\")))";
         }
 
         public static string Sum(string sheet, string column, int dataStartRow, int dataEndRow)

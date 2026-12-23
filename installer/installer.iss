@@ -137,6 +137,7 @@ Type: filesandordirs; Name: "{app}"
 Type: filesandordirs; Name: "{localappdata}\OMNIX"
 Type: filesandordirs; Name: "{userappdata}\OMNIX"
 Type: filesandordirs; Name: "{userprograms}\OMNIX"
+Type: filesandordirs; Name: "{userprofile}\OMNIX"
 ; Deliberately NO TEMP/TMP entries here: an undefined environment
 ; variable constant expands to an empty string (Inno Setup constants
 ; documentation), which would turn the entry into a root-relative
@@ -166,6 +167,7 @@ var
   InstallEventSeq: Integer;
   UninstallWarningCount: Integer;
   UninstallWarningText: String;
+  OfficeReopenWarned: Boolean;
   ProbeImageName: String;
   ProbeFound: Boolean;
   ProbeSawError: Boolean;
@@ -1152,6 +1154,22 @@ begin
   Result := ManifestUriPrefix(Encoded) + Encoded + '|vstolocal';
 end;
 
+{ True only when the key exists with no values and no subkeys. }
+function IsEmptyRegKey(const Key: String): Boolean;
+var
+  Names: TArrayOfString;
+begin
+  Result := False;
+  if not RegKeyExists(HKCU, Key) then exit;
+  { Fail closed: a failed enumeration proves nothing about the key,
+    so it must never be treated as empty and deleted. }
+  if not RegGetValueNames(HKCU, Key, Names) then exit;
+  if GetArrayLength(Names) > 0 then exit;
+  if not RegGetSubkeyNames(HKCU, Key, Names) then exit;
+  if GetArrayLength(Names) > 0 then exit;
+  Result := True;
+end;
+
 procedure RemoveOwnedRegistration(const Key, Host: String);
 var
   Actual, Expected, LegacyExpected, EncodedExpected: String;
@@ -1210,6 +1228,13 @@ begin
       installation's manifest is still preserved below. }
     if (CompareText(FriendlyName, 'OMNIX') = 0) and
        (CompareText(Description, 'OMNIX AI Office') = 0) then
+      DeleteRegKeyVerified(Key)
+    else if (Trim(FriendlyName) = '') and (Trim(Description) = '') and
+       IsEmptyRegKey(Key) then
+      { Completely empty OMNIX-named key (no values, no subkeys): it
+        cannot load anything and no other installation can be using
+        it, yet it was preserved with a warning through every
+        uninstall. A key carrying any other value stays preserved. }
       DeleteRegKeyVerified(Key)
     else if RegKeyExists(HKCU, Key) then
       UninstallWarn('UNINSTALL_WARNING: preserved registration owned by another installation: ' + Key);
@@ -1484,6 +1509,27 @@ begin
   Result := True;
 end;
 
+{ One-click update starts Setup while Office is open by definition.
+  Aborting dead-ended the update (downloaded installer forgotten).
+  Wait with Retry/Cancel so closing Office then Retry continues the
+  same install; Cancel still aborts cleanly before touching files. }
+function WaitForOfficeClose: Boolean;
+begin
+  Result := True;
+  while IsProcessRunning('excel.exe') or IsProcessRunning('winword.exe') or
+        IsProcessRunning('powerpnt.exe') do
+  begin
+    if SuppressibleMsgBox(
+         'Close Excel, Word and PowerPoint to finish updating OMNIX, then choose Retry. Save your work first.' + #13#10#13#10 +
+         'Choose Cancel to stop; the downloaded installer stays in your Temp folder and Check for updates can start again.',
+         mbInformation, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
+    begin
+      Result := False;
+      exit;
+    end;
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var VstoExe, AcquireError: String; ResultCode, Decision, GateDecision: Integer; RecoveryRequested: Cardinal;
 begin
@@ -1512,9 +1558,9 @@ begin
       Result := CompatGateMessage(4);
       exit;
     end;
-    if IsProcessRunning('excel.exe') or IsProcessRunning('winword.exe') or IsProcessRunning('powerpnt.exe') then
+    if not WaitForOfficeClose() then
     begin
-      Result := 'Close Excel, Word and PowerPoint, then retry installation. Save your work first.';
+      Result := 'Installation cancelled while Office was open. Close Excel, Word and PowerPoint, then run OMNIX Setup again (or Check for updates inside OMNIX).';
       exit;
     end;
     { Stop a running maintenance-scan instance (logon race) without
@@ -1583,9 +1629,9 @@ begin
       downloading/installing (the running check above predates it);
       copying over DLLs a live Office has loaded fails or half-upgrades.
       This is the last point Setup can still abort cleanly. }
-    if IsProcessRunning('excel.exe') or IsProcessRunning('winword.exe') or IsProcessRunning('powerpnt.exe') then
+    if not WaitForOfficeClose() then
     begin
-      Result := 'Close Excel, Word and PowerPoint, then retry installation. Save your work first.';
+      Result := 'Installation cancelled while Office was open. Close Excel, Word and PowerPoint, then run OMNIX Setup again (or Check for updates inside OMNIX).';
       exit;
     end;
     InstallStage('PrepareToInstallComplete');
@@ -1926,6 +1972,17 @@ function RemoveTreeWithRetry(Path: String): Boolean;
 var
   Attempt: Integer;
 begin
+  { Fail closed on anything that is not a fully rooted path below a
+    drive/UNC root: an empty or root-relative value (undefined TEMP,
+    TMP='\') must never become a recursive delete of '\OMNIX' or a
+    drive root. Callers surface False as residue. }
+  Path := Trim(Path);
+  if (Length(Path) < 4) or
+     ((Pos(':\', Path) <> 2) and (Copy(Path, 1, 2) <> '\\')) then
+  begin
+    Result := False;
+    exit;
+  end;
   Result := True;
   for Attempt := 1 to 5 do
   begin
@@ -1961,6 +2018,10 @@ begin
     Residue := Residue + '- Roaming OMNIX remains (learning/skills may remain)' + #13#10;
   if DirExists(ExpandConstant('{userprograms}') + '\OMNIX') then
     Residue := Residue + '- Start Menu OMNIX group remains' + #13#10;
+  { Path.GetTempPath falls back to the user profile when TMP/TEMP are
+    unset, so captures can live in the profile OMNIX tree. }
+  if DirExists(ExpandConstant('{userprofile}') + '\OMNIX') then
+    Residue := Residue + '- user-profile OMNIX folder remains (captures/cache may remain)' + #13#10;
   { TEMP/TMP capture trees, with the same empty-value guard as the
     sweep: an undefined variable must not become a root-relative check. }
   TempDir := ExpandConstant('{%TEMP}');
@@ -1996,14 +2057,40 @@ begin
             Residue := Residue + '- ' + Hosts[I] + ' duplicate OMNIX add-in registration remains: HKCU\' + RootKey + '\' + Names[J] + #13#10;
     end;
   end;
-  if (Residue = '') and (UninstallWarningCount = 0) then exit;
   ReportPath := ExpandConstant('{userdesktop}') + '\OMNIX-uninstall-residue.txt';
-  SaveStringToFile(ReportPath,
+  if (Residue = '') and (UninstallWarningCount = 0) then
+  begin
+    { A clean uninstall must not leave an earlier failed uninstall's
+      residue report on the Desktop claiming incompleteness. }
+    DeleteFile(ReportPath);
+    exit;
+  end;
+  if SaveStringToFile(ReportPath,
     'OMNIX uninstall did not remove everything.' + #13#10 +
     'Close Excel, Word and PowerPoint, restart Windows if asked, then delete the items below or reinstall and uninstall again.' + #13#10 + #13#10 +
-    Residue + UninstallWarningText, False);
-  SuppressibleMsgBox('OMNIX uninstall finished, but some items could not be removed.' + #13#10 +
-    'Details were saved to: ' + ReportPath, mbError, MB_OK, IDOK);
+    Residue + UninstallWarningText, False) then
+    SuppressibleMsgBox('OMNIX uninstall finished, but some items could not be removed.' + #13#10 +
+      'Details were saved to: ' + ReportPath, mbError, MB_OK, IDOK)
+  else
+    SuppressibleMsgBox('OMNIX uninstall finished, but some items could not be removed ' +
+      'and the residue report could not be written to the Desktop:' + #13#10#13#10 +
+      Residue + UninstallWarningText, mbError, MB_OK, IDOK);
+end;
+
+{ InitializeUninstall checks Office-running once, but the VSTO step can
+  take minutes: Office reopened meanwhile loads OMNIX (registration is
+  still present) and its shutdown flush recreates settings/logs after
+  the sweep. Recheck at each uninstall step and surface it in the
+  residue report instead of silently leaving data behind. }
+procedure WarnIfOfficeReopened();
+begin
+  if OfficeReopenWarned then exit;
+  if IsProcessRunning('excel.exe') or IsProcessRunning('winword.exe') or
+     IsProcessRunning('powerpnt.exe') then
+  begin
+    OfficeReopenWarned := True;
+    UninstallWarn('UNINSTALL_WARNING: Excel, Word or PowerPoint was opened during uninstall; OMNIX data may have been recreated after the sweep. Close Office and delete any remaining OMNIX folders.');
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -2014,6 +2101,7 @@ var
 begin
   if CurUninstallStep = usUninstall then
   begin
+    WarnIfOfficeReopened();
     RemoveMaintenanceTask();
     { Dual-deployment residue: install ran Microsoft VSTOInstaller, which
       left a ClickOnce cache deployment and a VSTO inclusion-list trust
@@ -2067,6 +2155,7 @@ begin
       LocalAppData and Roaming AppData -- with no prompt and no
       keep-settings option. Only the user's own Office documents remain.
       Locked files (Office still holding a log/journal) are retried. }
+    WarnIfOfficeReopened();
     Residue := '';
     if not RemoveTreeWithRetry(ExpandConstant('{app}')) then
       Residue := Residue + ExpandConstant('{app}') + #13#10;
@@ -2085,6 +2174,8 @@ begin
     if (TmpDir <> '') and (CompareText(TmpDir, TempDir) <> 0) and
        not RemoveTreeWithRetry(TmpDir + '\OMNIX') then
       Residue := Residue + TmpDir + '\OMNIX' + #13#10;
+    if not RemoveTreeWithRetry(ExpandConstant('{userprofile}') + '\OMNIX') then
+      Residue := Residue + ExpandConstant('{userprofile}') + '\OMNIX' + #13#10;
     { LocalAppData last: InstallLog writes there, so nothing may log
       after this sweep or it recreates the folder. }
     if not RemoveTreeWithRetry(ExpandConstant('{localappdata}') + '\OMNIX') then

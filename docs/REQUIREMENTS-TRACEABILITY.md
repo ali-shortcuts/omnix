@@ -53,7 +53,7 @@ security, UI and installer lanes integrated onto the reconciled v0.2
 base. Registry **323 capabilities** (Excel 161 / Word 83 / PowerPoint 79,
 zero duplicates; `review.accept_one`/`review.reject_one` exist once, with
 the identity-key guard and pane review list); pure-logic
-suite **45,862 passed, 0 failed**; localization **366 keys fa+en**.
+suite **46,105 passed, 0 failed**; localization **371 keys fa+en**.
 ExcelAnalysis planner is library-only (adapter to capability JSON tested;
 no model/UI entry point yet). Real Windows/Office behaviour remains
 **UNPROVEN**.
@@ -67,8 +67,8 @@ typed schema, whitelist now 27 tools) and privacy evidence binding from
 `TimestampUtc` + `CoreEvidenceBinding` source/Core hash; final gate
 passes `-PrivacyReport` to the binding guard, which now accepts and
 validates it — schema/freshness ≤72h/source/Core — fail-closed).
-Capability registry unchanged (323); localization 366 keys;
-pure-logic suite **45,862 passed, 0 failed**.
+Capability registry unchanged (323); localization 371 keys;
+pure-logic suite **46,105 passed, 0 failed**.
 Real Windows/Office search behaviour remains **UNPROVEN** (#53).
 
 Legend: DONE = in code + tested · PARTIAL = works with stated limits ·

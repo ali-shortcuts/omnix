@@ -306,6 +306,7 @@ SUPPORT = {
     "findclose": (1, {0: "TFindRec"}),
     "regdeletekeyincludingsubkeys": (2, {}), "regdeletevalue": (3, {}),
     "reggetsubkeynames": (3, {2: "TArrayOfString"}),
+    "reggetvaluenames": (3, {2: "TArrayOfString"}),
     "regkeyexists": (2, {}),
     "regquerydwordvalue": (4, {3: "Cardinal"}),
     "regquerystringvalue": (4, {3: "String"}),
@@ -338,7 +339,8 @@ ROPS_SPECIALS = {"high", "low", "sizeof", "succ", "pred", "inc", "dec",
 # the roaming profile constant is {userappdata}.
 ALLOWED_CONSTANTS = {"app", "tmp", "sys", "cmd", "localappdata",
                      "commonpf32", "commonpf64", "userappdata",
-                     "userprograms", "group", "uninstallexe", "userdesktop"}
+                     "userprograms", "group", "uninstallexe", "userdesktop",
+                     "userprofile"}
 KEYWORDS = {"if", "then", "else", "while", "for", "to", "downto", "do",
             "and", "or", "not", "div", "mod", "shr", "shl", "begin",
             "end", "var", "const", "function", "procedure", "exit",
@@ -699,6 +701,66 @@ def check_code(lines, label):
         fail("[%s] LogHelperOutput callback signature changed" % label)
 
 
+def check_uninstall_completeness():
+    text = INSTALLER.read_text(encoding="utf-8", errors="replace")
+    required = [
+        # [UninstallDelete] trees
+        'Name: "{app}"', 'Name: "{localappdata}\\OMNIX"',
+        'Name: "{userappdata}\\OMNIX"', 'Name: "{userprograms}\\OMNIX"',
+        'Name: "{userprofile}\\OMNIX"',
+        # usPostUninstall second-chance sweeps
+        "RemoveTreeWithRetry(ExpandConstant('{app}'))",
+        "RemoveTreeWithRetry(ExpandConstant('{userappdata}') + '\\OMNIX')",
+        "RemoveTreeWithRetry(ExpandConstant('{userprograms}') + '\\OMNIX')",
+        "RemoveTreeWithRetry(ExpandConstant('{userprofile}') + '\\OMNIX')",
+        "RemoveTreeWithRetry(ExpandConstant('{localappdata}') + '\\OMNIX')",
+        "RemoveTreeWithRetry(TempDir + '\\OMNIX')",
+        "RemoveTreeWithRetry(TmpDir + '\\OMNIX')",
+        # registry / task / certificate / deployment removal
+        "RemoveMaintenanceTask();",
+        "RemoveDevCertificate();",
+        "RemoveAddinRegistry();",
+        "DeleteRegKeyVerified('Software\\OMNIX');",
+        "-Uninstall -Silent",
+        "WarnIfOfficeReopened();",
+        "VerifyUninstallComplete();",
+        # fail-closed probes: failed registry enumeration is not
+        # "empty", and tree deletion refuses unrooted paths
+        "if not RegGetValueNames(HKCU, Key, Names) then exit;",
+        "if not RegGetSubkeyNames(HKCU, Key, Names) then exit;",
+        "(Pos(':\\', Path) <> 2)",
+    ]
+    for needle in required:
+        if needle not in text:
+            fail("uninstall completeness: missing %r -- uninstall must "
+                 "remove everything OMNIX created" % needle)
+    # Declaration + call(s): a pin that only matches the procedure
+    # declaration would stay green with the call deleted.
+    for needle, minimum in [("RemoveMaintenanceTask();", 2),
+                            ("RemoveDevCertificate();", 2),
+                            ("RemoveAddinRegistry();", 2),
+                            ("WarnIfOfficeReopened();", 3),
+                            ("VerifyUninstallComplete();", 2)]:
+        if text.count(needle) < minimum:
+            fail("uninstall completeness: %r appears %d time(s), need "
+                 "declaration + call(s) >= %d"
+                 % (needle, text.count(needle), minimum))
+    # Version is always exactly two numbers (v0.2, never v0.2.0), in the
+    # installer default and the build.bat caller alike.
+    version_re = re.compile(r"^\d+\.\d+(-smoke)?$")
+    for where, pattern in [
+            ("installer.iss", r'#define MyAppVersion "([^"]+)"'),
+            ("build/build.bat", r"/DMyAppVersion=(\S+)")]:
+        path = ROOT / where
+        if not path.exists():
+            continue
+        for value in re.findall(pattern, path.read_text(
+                encoding="utf-8", errors="replace")):
+            if not version_re.match(value):
+                fail("%s: version %r is not exactly two numbers "
+                     "(v0.2 form, optional -smoke)" % (where, value))
+
+
 def main():
     if not INSTALLER.exists() or not RUNTIME.exists():
         print("FAIL: installer.iss / runtime-policy.iss not found under %s" % ROOT)
@@ -710,6 +772,7 @@ def main():
     # (the #ifdef branches differ; both must compile-shape cleanly).
     check_code(expanded["lite-smoke"], "lite-smoke")
     check_code(expanded["offline-release"], "offline-release")
+    check_uninstall_completeness()
     if FAILURES:
         print("FAIL: installer.iss preflight (%d problem(s))" % len(FAILURES))
         for problem in FAILURES:

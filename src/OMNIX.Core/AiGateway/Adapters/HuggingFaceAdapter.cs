@@ -126,7 +126,14 @@ namespace OMNIX.Core.AiGateway.Adapters
                             string id = ProviderProtocol.NormalizeModelId(
                                 ProviderProtocol.SafeString(m["id"]));
                             if (id == null) continue;
-                            baseModels.Add(id);
+                            // Dedupe during the scan (seenBase was
+                            // declared but never used): duplicates
+                            // counted toward MaxModels and truncated
+                            // the catalog before real models.
+                            // Duplicate entries still contribute
+                            // vision/free-route evidence below; only
+                            // the base list dedupes.
+                            if (seenBase.Add(id)) baseModels.Add(id);
 
                             bool visionCapable = false;
                             try

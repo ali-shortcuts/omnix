@@ -138,7 +138,8 @@ namespace OMNIX.Core.Agent.Database
             E(null, "دوسیه و آرشیف", null,
                 "دوسیه", "آرشیف", "archive register"),
             E("gov_payroll", "حاضری و معاش دولتی", null,
-                "معاش دولتی", "حاضری و معاش دولتی", "دفتر دولتی", "دفاتر دولتی",
+                "معاش دولتی", "حاضری و معاش دولتی", "معاشات دولتی",
+                "حاضری دولتی", "حاضری و معاشات دولتی", "دفتر دولتی", "دفاتر دولتی",
                 "شعبه دولتی", "ریاست", "وزارت", "بست و قدم", "بست", "قدم",
                 "کارمندان دولتی", "government payroll", "civil service",
                 "ministry office", "directorate"),
@@ -338,6 +339,17 @@ namespace OMNIX.Core.Agent.Database
         /// accept their documented fallback. Generic/undetected requests
         /// never block (the model may know context code cannot see).
         /// </summary>
+        private static readonly HashSet<string> GenericAliases =
+            new HashSet<string>(StringComparer.Ordinal)
+            {
+                "دکان", "دوکان", "فروشگاه", "مغازه", "shop", "store",
+                "dokan", "dukaan", "معاش",
+                // Bare موبایل is usually a phone-number FIELD mention
+                // («حاضری بساز، نمبر موبایل هم باشد»), not a mobile
+                // shop; «موبایل فروشی» still detects and vetoes.
+                "موبایل"
+            };
+
         public static string TemplateMismatch(string requestText, string chosenTemplate)
         {
             if (string.IsNullOrWhiteSpace(requestText) ||
@@ -349,8 +361,13 @@ namespace OMNIX.Core.Agent.Database
             if (expected == null || expected == chosen) return null;
             // Only block on a specific match, not a lone generic word:
             // «دکان» alone must not veto a gold_shop the user described.
+            // A length guard cannot express that (دکان=4, دوکان=5,
+            // معاش=4 chars all passed "< 4"), so name the generic
+            // aliases: bare shop words and bare معاش (attendance vs
+            // gov payroll is exactly what context must decide).
             string alias = Normalize(detected.MatchedAlias ?? "");
-            if (alias.Replace(" ", "").Length < 4) return null;
+            if (alias.Replace(" ", "").Length < 4 ||
+                GenericAliases.Contains(alias)) return null;
             return "template '" + chosen + "' does not match the user's request, " +
                    "which is about " + (detected.DomainFa ?? expected) +
                    " — Fix: call build_database with {\"template\":\"" + expected +
