@@ -61,6 +61,9 @@
             <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CaretBrush" Value="{DynamicResource B.Foreground}" />
+            <Setter Property="SelectionBrush" Value="#007AFF" />
+            <Setter Property="SelectionTextBrush" Value="White" />
+            <Setter Property="SelectionOpacity" Value="0.85" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Padding" Value="4,3" />
             <Style.Triggers>
@@ -133,37 +136,37 @@
              caption is the localized Chat word, never blank. -->
         <Border Grid.Row="0" Background="{DynamicResource B.Surface}"
                 BorderBrush="{DynamicResource B.Border}" BorderThickness="0,0,0,1" Padding="4,0">
-            <StackPanel Orientation="Horizontal" MinHeight="20" VerticalAlignment="Center">
+            <Grid MinHeight="20" VerticalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
                 <RadioButton x:Name="TabChat" Style="{StaticResource TabToggle}"
                              GroupName="OmnixTabs" VerticalAlignment="Center"
                              Content="{DynamicResource S.Tab.Chat}" Checked="ShowChat" />
                 <!-- Templates: ONE short top tab beside Chat holding
                      every ready-made action; opens a menu, not a page. -->
-                <Button x:Name="TemplatesButton" Style="{StaticResource OmnixButton}"
-                        Click="OpenTemplatesMenu" Margin="2,0,0,0" Padding="5,0" MinHeight="20" FontSize="12.5" VerticalAlignment="Center"
+                <Button x:Name="TemplatesButton" Grid.Column="1" Style="{StaticResource OmnixButton}"
+                        Click="OpenTemplatesMenu" Margin="2,0,2,0" Padding="5,0" MinHeight="20" FontSize="12.5" VerticalAlignment="Center" HorizontalAlignment="Stretch"
                         ToolTip="{DynamicResource S.Templates.Tip}"
                         AutomationProperties.AutomationId="OMNIX.TemplatesButton"
                         AutomationProperties.Name="{DynamicResource S.Tab.Templates}">
                     <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="{DynamicResource S.Tab.Templates}" VerticalAlignment="Center" />
+                        <TextBlock Text="{DynamicResource S.Tab.Templates}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                         <TextBlock Text="▾" Margin="4,0,0,0" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
-                <RadioButton x:Name="TabSettings" Style="{StaticResource TabToggle}" Margin="2,0,0,0" VerticalAlignment="Center"
+                <RadioButton x:Name="TabSettings" Grid.Column="2" Style="{StaticResource TabToggle}" Margin="2,0,0,0" VerticalAlignment="Center"
                              GroupName="OmnixTabs" Content="{DynamicResource S.Tab.Settings}" Checked="ShowSettings" />
                 <RadioButton x:Name="TabAbout" Visibility="Collapsed" Style="{StaticResource TabToggle}"
                              GroupName="OmnixTabs" Content="{DynamicResource S.Tab.About}" Checked="ShowAbout" />
                 <RadioButton x:Name="TabLearn" Visibility="Collapsed" Style="{StaticResource TabToggle}" GroupName="OmnixTabs" Content="{DynamicResource S.Tab.Learn}" Checked="ShowLearn" />
-                <Button x:Name="ThemeToggleButton" Content="☀" Style="{StaticResource OmnixButton}"
-                        Click="OnThemeToggle" Margin="2,0,0,0" Padding="5,0" MinHeight="20" FontSize="12.5" VerticalAlignment="Center"
-                        AutomationProperties.AutomationId="OMNIX.ThemeToggle" AutomationProperties.Name="{DynamicResource S.Settings.Theme}" />
-                <Button x:Name="PaneDefaultButton" Content="{DynamicResource S.Pane.Default}" Style="{StaticResource OmnixButton}"
-                        Click="OnPaneDefault" Margin="2,0,0,0" Padding="5,0" MinHeight="20" FontSize="11" VerticalAlignment="Center"
-                        AutomationProperties.AutomationId="OMNIX.PaneDefault" />
-                <Button x:Name="WorkspaceMenuButton" Content="☰" FontFamily="Segoe UI Symbol" Style="{StaticResource OmnixButton}"
+                <Button x:Name="WorkspaceMenuButton" Grid.Column="3" Content="☰" FontFamily="Segoe UI Symbol" Style="{StaticResource OmnixButton}"
                         Click="OpenWorkspaceMenu" Margin="2,0,0,0" Padding="5,0" MinHeight="20" FontSize="12.5" VerticalAlignment="Center" ToolTip="{DynamicResource S.Menu}"
                         AutomationProperties.AutomationId="OMNIX.WorkspaceMenu" AutomationProperties.Name="{DynamicResource S.Menu}" />
-            </StackPanel>
+            </Grid>
         </Border>
 
         <!-- Pages -->

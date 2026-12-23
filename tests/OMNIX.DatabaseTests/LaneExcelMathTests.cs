@@ -45,6 +45,7 @@ internal static class LaneExcelMathTests
         JalaliGroupingTests();
         ReadbackVerifiers();
         CapabilityAdapterTests();
+        FormulaBughunt2107();
     }
 
     private static void PlannerHappyPaths()
@@ -220,10 +221,10 @@ internal static class LaneExcelMathTests
         _eq("=SUMIFS('فروش'!$F$5:$F$204,'فروش'!$G$5:$G$204,\"دالر\")",
             ExcelAnalysisPlanner.AggregationFormula("sum", "فروش", "F", 5, 204, "G", "دالر"),
             "excel agg USD sum golden");
-        _eq("=IF(COUNTIFS('فروش'!$G$5:$G$204,\"افغانی\")=0,\"\",AGGREGATE(14,6,'فروش'!$F$5:$F$204/('فروش'!$G$5:$G$204=\"افغانی\"),1))",
+        _eq("=IF(SUMPRODUCT(ISNUMBER('فروش'!$F$5:$F$204)*('فروش'!$G$5:$G$204=\"افغانی\"))=0,\"\",AGGREGATE(14,6,'فروش'!$F$5:$F$204/(('فروش'!$G$5:$G$204=\"افغانی\")*ISNUMBER('فروش'!$F$5:$F$204)),1))",
             ExcelAnalysisPlanner.AggregationFormula("max", "فروش", "F", 5, 204, "G", "افغانی"),
             "excel agg AFN max AGGREGATE golden (no MAXIFS)");
-        _eq("=IF(COUNTIFS('فروش'!$G$5:$G$204,\"دالر\")=0,\"\",AGGREGATE(15,6,'فروش'!$F$5:$F$204/('فروش'!$G$5:$G$204=\"دالر\"),1))",
+        _eq("=IF(SUMPRODUCT(ISNUMBER('فروش'!$F$5:$F$204)*('فروش'!$G$5:$G$204=\"دالر\"))=0,\"\",AGGREGATE(15,6,'فروش'!$F$5:$F$204/(('فروش'!$G$5:$G$204=\"دالر\")*ISNUMBER('فروش'!$F$5:$F$204)),1))",
             ExcelAnalysisPlanner.AggregationFormula("min", "فروش", "F", 5, 204, "G", "دالر"),
             "excel agg USD min AGGREGATE golden (no MINIFS)");
         string median = ExcelAnalysisPlanner.AggregationFormula(
@@ -516,5 +517,155 @@ internal static class LaneExcelMathTests
             5, 204, "قیمت فی واحد");
         Throws(() => ExcelAnalysisCapabilityAdapter.ToCapabilityJson(lookup),
             "excel adapter formula.write fails closed (no destination)");
+    }
+
+    // Bug-hunt 2107: formula construction/validation particles.
+    private static void FormulaBughunt2107()
+    {
+        // FunctionsUsed must fail closed, never miss a call.
+        Check(!FormulaCatalog.IsCompatibleWith(
+                "=XLOOKUP      (A1,B:B,C:C)", 15),
+            "formula2107 compat: many spaces before ( still a call");
+        Check(!FormulaCatalog.IsCompatibleWith("=XLOOKUP\t(A1,B:B,C:C)", 15),
+            "formula2107 compat: tab before ( still a call");
+        var fns = FormulaCatalog.FunctionsUsed("=MY_SUM(A1)");
+        Check(fns.Contains("MY_SUM") && !fns.Contains("SUM") &&
+              !FormulaCatalog.IsCompatibleWith("=MY_SUM(A1)", 15),
+            "formula2107 compat: defined-name MY_SUM is not SUM",
+            string.Join(",", fns));
+        Check(FormulaCatalog.FunctionsUsed("=СУММ(A1:A2)").Count == 1 &&
+              !FormulaCatalog.IsCompatibleWith("=СУММ(A1:A2)", 15),
+            "formula2107 compat: non-Latin function name fails closed");
+        Check(!FormulaCatalog.IsCompatibleWith(
+                "=Table1[[#All],[O'Brien]]+XLOOKUP(A1,B:B,C:C)", 15),
+            "formula2107 compat: apostrophe in structured ref hides nothing");
+        fns = FormulaCatalog.FunctionsUsed("=Table1[SUM(]+SUM(A1)");
+        Check(fns.Count == 1 && fns[0] == "SUM",
+            "formula2107 compat: SUM( as column name is not a call",
+            string.Join(",", fns));
+        Check(FormulaCatalog.FunctionsUsed("=_xlfn.XLOOKUP(A1)").Contains("XLOOKUP") &&
+              FormulaCatalog.FunctionsUsed("=_xlfn._xlws.FILTER(A1)").Contains("FILTER"),
+            "formula2107 compat: _xlfn prefixes resolve to the function");
+        Check(OfficeCompatibility.TooNewFunction(
+                "='XLOOKUP('!A1+SUM(B1)", OfficeRelease.Office2013) == null &&
+              OfficeCompatibility.TooNewFunction(
+                "=Table1[XLOOKUP(]+SUM(A1)", OfficeRelease.Office2013) == null,
+            "formula2107 too-new: sheet/column names are not calls");
+        Check(OfficeCompatibility.TooNewFunction(
+                "=XLOOKUP\t(A1)", OfficeRelease.Office2013) == "XLOOKUP",
+            "formula2107 too-new: tab before ( still a call");
+
+        // Currency-separated extremes: blank matching rows are not 0,
+        // and currency rows without a number show blank, not #NUM!.
+        string minSep = ExcelAnalysisPlanner.AggregationFormula(
+            "min", "فروش", "F", 5, 204, "G", "دالر");
+        Check(minSep.Contains("ISNUMBER('فروش'!$F$5:$F$204)") &&
+              minSep.Contains("SUMPRODUCT("),
+            "formula2107 agg: separated min ignores blank amounts", minSep);
+        foreach (string fn in new[] { "max", "median" })
+        {
+            string sep = ExcelAnalysisPlanner.AggregationFormula(
+                fn, "فروش", "F", 5, 204, "G", "افغانی");
+            Check(sep.Contains("ISNUMBER(") && sep.Contains("SUMPRODUCT("),
+                "formula2107 agg: separated " + fn + " numeric guard", sep);
+        }
+
+        // Literal criteria starting with an operator character.
+        Check(FormulaCatalog.CountIf("S", "A", 5, 204, ">30 days")
+                .Contains("\"=>30 days\""),
+            "formula2107 criteria: >-leading label is literal");
+        Check(FormulaCatalog.CountIf("S", "A", 5, 204, "<>")
+                .Contains("\"=<>\""),
+            "formula2107 criteria: <> label is literal in CountIf");
+        Check(FormulaCatalog.CountIf("S", "A", 5, 204, "=x")
+                .Contains("\"==x\""),
+            "formula2107 criteria: =-leading label is literal");
+        string sumIfs = FormulaCatalog.SumIfs("S", "B", 5, 204,
+            new List<KeyValuePair<string, string>>
+            {
+                new KeyValuePair<string, string>("A", ">=5"),
+                new KeyValuePair<string, string>("C", "<>لغو")
+            });
+        Check(sumIfs.Contains("\"=>=5\"") && sumIfs.Contains("\"<>لغو\""),
+            "formula2107 criteria: SumIfs literal vs exclusion", sumIfs);
+
+        // Empty criteria would emit =COUNTIFS() / =SUMIFS(range).
+        var none = new List<KeyValuePair<string, string>>();
+        Throws(() => FormulaCatalog.SumIfs("S", "B", 5, 204, none),
+            "formula2107 ifs: SumIfs empty criteria throws");
+        Throws(() => FormulaCatalog.CountIfs("S", 5, 204, none),
+            "formula2107 ifs: CountIfs empty criteria throws");
+        Throws(() => FormulaCatalog.AverageIfs("S", "B", 5, 204, none),
+            "formula2107 ifs: AverageIfs empty criteria throws");
+        Throws(() => FormulaCatalog.SumIfsLocal("B", 5, 204, null),
+            "formula2107 ifs: SumIfsLocal null criteria throws");
+
+        // Construction API must not emit off-grid/invalid references.
+        Throws(() => FormulaCatalog.Range("", "F", 5, 204),
+            "formula2107 range: empty sheet throws");
+        Throws(() => FormulaCatalog.Range("S", "ZZZ", 5, 204),
+            "formula2107 range: column past XFD throws");
+        Throws(() => FormulaCatalog.Range("S", "F", 0, 204),
+            "formula2107 range: row 0 throws");
+        Throws(() => FormulaCatalog.Range("S", "F", 204, 5),
+            "formula2107 range: reversed rows throw");
+        Throws(() => FormulaCatalog.LocalRange("F", 5, 1048577),
+            "formula2107 range: row past grid throws");
+        Throws(() => FormulaCatalog.LookupValue("$C0", "اجناس", "B", "E", 5, 204),
+            "formula2107 lookup: key row 0 throws");
+        Throws(() => FormulaCatalog.LookupValue("$C5+1", "اجناس", "B", "E", 5, 204),
+            "formula2107 lookup: key expression throws");
+        Throws(() => FormulaCatalog.SequenceId(-1),
+            "formula2107 sequence: negative header row throws");
+        Throws(() => FormulaCatalog.GuardedArithmetic("", null),
+            "formula2107 guard: empty body throws");
+        Throws(() => FormulaCatalog.GuardedArithmetic(null, null),
+            "formula2107 guard: null body throws");
+        Throws(() => FormulaCatalog.GuardedArithmetic("$A5",
+                new List<string> { null }),
+            "formula2107 guard: null input cell throws");
+        _eq("=IF(COUNT($A5,$B5)<2,\"\",IFERROR($A5-$B5,\"\"))",
+            FormulaCatalog.GuardedArithmetic("$A5-$B5",
+                new List<string> { "$A5", "$B5" }),
+            "formula2107 guard: subtraction overflow is blank, not #NUM!");
+
+        // Cell grid bounds + Persian/Arabic digit normalisation.
+        Throws(() => FormulaCatalogue.LineTotal("$D0", "$E5"),
+            "formula2107 cell: row 0 throws");
+        Throws(() => FormulaCatalogue.LineTotal("$ZZZ5", "$E5"),
+            "formula2107 cell: column past XFD throws");
+        Throws(() => FormulaCatalogue.LineTotal("$D1048577", "$E5"),
+            "formula2107 cell: row past grid throws");
+        _eq(FormulaCatalogue.LineTotal("$D5", "$E5"),
+            FormulaCatalogue.LineTotal("$D۵", "$E٥"),
+            "formula2107 cell: Persian/Arabic digits normalise");
+        _eq(FormulaCatalogue.GuardedDivision("$P5", "$T5"),
+            FormulaCatalogue.GuardedDivision("$P۵", "$T٥"),
+            "formula2107 cell: division digits normalise");
+        var bounds = ExcelAnalysisPlanner.ParseRange("A۵:G۲۰۴", true);
+        Check(bounds.StartRow == 5 && bounds.EndRow == 204,
+            "formula2107 range: Persian digits parse");
+        bool overflowAsArgument = false;
+        try { ExcelAnalysisPlanner.ParseRange("A99999999999999999:G5", true); }
+        catch (ArgumentException) { overflowAsArgument = true; }
+        catch (Exception) { overflowAsArgument = false; }
+        Check(overflowAsArgument,
+            "formula2107 range: huge row is ArgumentException, not overflow");
+        var lookupFa = ExcelAnalysisPlanner.Lookup("$C۵", "اجناس", "B", "E",
+            5, 204, "قیمت");
+        Check(lookupFa.Formula.Contains("$C5") &&
+              !lookupFa.Formula.Contains("۵"),
+            "formula2107 lookup: Persian key digit normalises",
+            lookupFa.Formula);
+        Throws(() => ExcelAnalysisPlanner.Lookup("$C0", "اجناس", "B", "E",
+                5, 204, "قیمت"),
+            "formula2107 lookup planner: key row 0 throws");
+        Throws(() => ExcelAnalysisPlanner.Lookup("$ZZZ5", "اجناس", "B", "E",
+                5, 204, "قیمت"),
+            "formula2107 lookup planner: key past XFD throws");
+        Throws(() => ExcelAnalysisPlanner.ValidateSheet("History"),
+            "formula2107 sheet: reserved History throws");
+        Throws(() => ExcelAnalysisPlanner.ValidateSheet("history"),
+            "formula2107 sheet: reserved history (lower) throws");
     }
 }

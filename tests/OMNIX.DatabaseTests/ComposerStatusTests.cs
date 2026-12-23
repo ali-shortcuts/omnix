@@ -238,14 +238,14 @@ internal static class ComposerStatusTests
               !code.Contains("StillWaiting") && !xaml.Contains("StillWaiting"),
             "composer-status: still-waiting text completely removed");
         check(composer.Contains("MaxHeight=\"120\"") &&
-              composer.Contains("Block.LineHeight=\"12\"") &&
+              composer.Contains("Block.LineHeight=\"16\"") &&
               code.Contains("historyKey != _lastHistoryContent") &&
               code.Contains("DispatcherPriority.Background") &&
               code.Contains("ExecutionHistory.ScrollToEnd()"),
             "composer-status: activity scrolls clean, deduped, newest visible");
 
         check(code.Contains("S.Execution.Phase.Waiting") &&
-              xaml.Contains("x:Name=\"ExecutionElapsed\" Grid.Column=\"0\" FontSize=\"9\"") &&
+              xaml.Contains("x:Name=\"ExecutionElapsed\" Grid.Column=\"0\" FontSize=\"10.5\"") &&
               code.Contains("ExecutionToggle.Content = expanded ? \"▾\"") &&
               code.Contains("string.Join(Environment.NewLine, _operationHistory)") &&
               code.Contains("ExecutionHistory.ScrollToEnd()"),
@@ -296,6 +296,163 @@ internal static class ComposerStatusTests
               code.Contains("InputBox.GotKeyboardFocus") &&
               code.Contains("ClearRangeSelection();\n            _allTurns"),
             "chat: Ctrl+C in composer copies draft, never stale bubble range");
+
+        // --- UI/I18N bug hunt 18:07: top row, persistence, focus ---
+        string wsXaml2 = Read(root, "src/OMNIX.Core/Ui/Views/WorkspaceView.xaml");
+        string wsCode2 = Read(root, "src/OMNIX.Core/Ui/Views/WorkspaceView.xaml.cs");
+        string settingsXaml2 = Read(root, "src/OMNIX.Core/Ui/Views/SettingsView.xaml");
+        string settingsCode2 = Read(root, "src/OMNIX.Core/Ui/Views/SettingsView.xaml.cs");
+        check(!wsXaml2.Contains("ThemeToggleButton") &&
+              !wsXaml2.Contains("PaneDefaultButton") &&
+              xaml.Contains("OnMenuToggleTheme") &&
+              xaml.Contains("OnMenuPaneDefault") &&
+              wsXaml2.Contains("Grid.Column=\"3\""),
+            "ui-hunt: top row only Chat/Templates/Settings/menu, theme+default in menu, menu never pushed off");
+        check(code.Contains("InputBox.SelectionLength > 0") &&
+              code.Contains("ConversationBox.Selection.IsEmpty") &&
+              code.Contains("ExecutionHistory.SelectionLength > 0"),
+            "ui-hunt: Ctrl+C copies selected draft/transcript/history, never stops instead");
+        check(code.Contains("_selectionDragging = false;\n                if (_selectionScrollTimer"),
+            "ui-hunt: drag released outside pane clears stale selection drag");
+        check(code.Contains("historyPinned") && code.Contains("historySelecting"),
+            "ui-hunt: activity history follows newest only when pinned, selection kept");
+        check(code.Contains("InputBox.IsKeyboardFocused") &&
+              code.Contains("ExecutionToggle.Focus()"),
+            "ui-hunt: busy focus lands on activity toggle, not lost with collapsed input");
+        check(settingsXaml2.Contains("SetToggle") &&
+              settingsXaml2.Contains("Style=\"{StaticResource SetToggle}\""),
+            "ui-hunt: API key eye themed, checked state visible on black pane");
+        check(settingsCode2.Contains("SavePendingEdits") &&
+              wsCode2.Contains("SavePendingSettings()") &&
+              settingsCode2.Contains("keepCatalog"),
+            "ui-hunt: settings edits + detected models survive tab switch");
+        check(settingsCode2.Contains("TextTrimming.CharacterEllipsis") &&
+              settingsXaml2.Contains("HorizontalScrollBarVisibility=\"Disabled\""),
+            "ui-hunt: long model names ellipsize in pane, no horizontal scroll");
+        check(composer.Contains("TextWrapping=\"Wrap\" MaxHeight=\"54\""),
+            "ui-hunt: status/error text wraps instead of one-line ellipsis");
+
+        check(code.Contains("ExecutionDetails.Visibility = expanded ?") &&
+              !code.Contains("Visibility = _busy || expanded"),
+            "ui-hunt: activity box collapses while busy, toggle arrow honest");
+        check(code.Contains("CompactContextMenuStyle") &&
+              code.Contains("menu.FlowDirection = FlowDirection") &&
+              xaml.Contains("MaxWidth=\"300\""),
+            "ui-hunt: attach/mode/model menus themed, RTL-pinned, width-capped");
+        check(code.Contains("ConfirmDestructive(\n                            \"S.Chat.DeleteChat\"") &&
+              code.Contains("\"AllChatsMenuItem\""),
+            "ui-hunt: delete chat confirms, All chats disabled while busy");
+        check(settingsCode2.Contains("keyDirty") &&
+              settingsCode2.Contains("PendingProviderId = null") &&
+              settingsCode2.Contains("ModelVerificationState.Cancelled") &&
+              settingsCode2.Contains("registry.Get(\"kilo\")"),
+            "ui-hunt: external key preserve-only-if-dirty, pending cleared, stop cancels rows, unknown provider falls back");
+        check(!settingsCode2.Contains("current = models.Count > 0 ? models[0]"),
+            "ui-hunt: unkeeping selected model never auto-switches");
+        // --- Ctrl+C copy-wins (busy): selection in transcript,
+        // bubble/range, activity, composer or inline-confirm copies;
+        // Stop only with no selection, exactly-Ctrl only. ---
+        string ctrlCStop = Between(code, "private void OnCtrlCStop",
+            "private string SelectedCopyText");
+        string selectedCopy = Between(code,
+            "private string SelectedCopyText",
+            "private void OnSelectionKeyDown");
+        check(ctrlCStop.Contains(
+                  "Keyboard.Modifiers != ModifierKeys.Control") &&
+              ctrlCStop.Contains("string selected = SelectedCopyText();") &&
+              ctrlCStop.Contains("Clipboard.SetText(selected)") &&
+              ctrlCStop.IndexOf("Clipboard.SetText(selected)",
+                  StringComparison.Ordinal) <
+              ctrlCStop.IndexOf("RequestStop();",
+                  StringComparison.Ordinal),
+            "chat: Ctrl+C copies selection before any Stop");
+        check(selectedCopy.Contains("ConversationBox.Selection") &&
+              selectedCopy.Contains("ExecutionHistory.SelectionLength") &&
+              selectedCopy.Contains("InlineConfirmDetails.SelectionLength") &&
+              selectedCopy.Contains("InputBox.SelectionLength") &&
+              selectedCopy.Contains("BodyForSelection") &&
+              selectedCopy.Contains("_selectionRangeMode") &&
+              selectedCopy.Contains("FindAncestor<TextBox>(focused)") &&
+              selectedCopy.Contains("FindAncestor<RichTextBox>(focused)"),
+            "chat: Ctrl+C selection covers transcript/activity/composer/confirm");
+        check(code.Contains("int activitySelectionStart") &&
+              code.Contains("ExecutionHistory.SelectionLength == 0"),
+            "activity: selection survives new chronological lines");
+        // Activity timestamp is HH:mm:ss (Ali), never hour-only HH.
+        check(code.Contains("DateTime.Now.ToString(\"HH:mm:ss\"") &&
+              !code.Contains("DateTime.Now.ToString(\"HH\")"),
+            "activity: timestamp HH:mm:ss not hour-only");
+
+        // --- Detect/Test no-auto-switch: displayed fields probed
+        // transiently; only explicit Save/select commits. ---
+        string settingsView = Read(root,
+            "src/OMNIX.Core/Ui/Views/SettingsView.xaml.cs");
+        string detect = Between(settingsView,
+            "private async Task OnLoadModelsCore",
+            "private async void OnTestModels");
+        string testModels = Between(settingsView,
+            "private async Task OnTestModelsCore",
+            "private void RefreshModelOptions");
+        string transient = Between(settingsView,
+            "private ProviderCredentials BuildTransientCredentials",
+            "// Detect models");
+        check(detect.Contains("BuildTransientCredentials(info)") &&
+              testModels.Contains("BuildTransientCredentials(info)") &&
+              !detect.Contains("SaveProviderFields") &&
+              !testModels.Contains("SaveProviderFields") &&
+              !detect.Contains("PersistApiKey") &&
+              !testModels.Contains("PersistApiKey") &&
+              !detect.Contains("BuildCredentials") &&
+              !testModels.Contains("BuildCredentials") &&
+              !detect.Contains("SelectedProviderId") &&
+              !testModels.Contains("SelectedProviderId"),
+            "settings: Detect/Test commit nothing before result");
+        check(transient.Contains("Model = EffectiveModelId") &&
+              transient.Contains("CurrentApiKey") &&
+              transient.Contains("CustomBaseUrlBox.Text.Trim()") &&
+              transient.Contains("CloudflareAccountBox.Text.Trim()") &&
+              !transient.Contains("Logger") &&
+              !transient.Contains("RuntimeDiagnosticJournal") &&
+              !transient.Contains("SettingsManager"),
+            "settings: transient credentials from displayed fields, key unlogged");
+        string onSave = Between(settingsView, "private void OnSave",
+            "private void SaveProviderFields");
+        check(onSave.Contains("SaveProviderFields();"),
+            "settings: explicit Save still commits provider/model");
+        string remember = Between(settingsView,
+            "private void RememberModel",
+            "private async void OnProbeLocal");
+        check(remember.Contains("if (select)") &&
+              remember.Contains("settings.SelectedProviderId") &&
+              !remember.Contains("models[0]") &&
+              !remember.Contains("else if (keep"),
+            "settings: keep/unkeep never preselects a model");
+
+        // --- About reset: plain reopen is plain About; Templates
+        // Monitor/Learning still reachable; dead System card gone. ---
+        string aboutView = Read(root,
+            "src/OMNIX.Core/Ui/Views/AboutView.xaml.cs");
+        string aboutXaml = Read(root,
+            "src/OMNIX.Core/Ui/Views/AboutView.xaml");
+        string aboutOnShown = Between(aboutView,
+            "public void OnShown()",
+            "public void RefreshLanguage()");
+        string aboutSection = Between(aboutView,
+            "public void ShowSection(string section)",
+            "public void OnShown()");
+        check(aboutOnShown.Contains("ShowSection(null);") &&
+              aboutSection.Contains("section == \"monitor\"") &&
+              aboutSection.Contains("section == \"learning\"") &&
+              workspaceCode.Contains("_about.ShowSection(null)") &&
+              workspaceCode.Contains(
+                  "ShowAboutTab(); EnsureAbout().ShowSection(section);") &&
+              code.Contains("new[] { \"monitor\", \"learning\" }"),
+            "about: plain reopen resets, Templates Monitor/Learning kept");
+        check(!aboutXaml.Contains("SystemSection") &&
+              !aboutXaml.Contains("SystemCardText") &&
+              !aboutView.Contains("SystemSection") &&
+              !aboutView.Contains("LoadSystemCard"),
+            "about: dead System card removed");
 
         // --- speed: Normal default, cycle, Slow only explicit ---
         check(ExecutionSpeed.PresetFor(250) == ExecutionSpeed.Preset.Normal &&

@@ -84,16 +84,16 @@ internal static class CorpusTests
     {
         _eq("=IF(COUNT($D5,$E5)<2,\"\",IFERROR($D5*$E5,\"\"))",
             FormulaCatalogue.LineTotal("$D5", "$E5"), "catalogue: line total qty*price");
-        _eq("=IF(COUNT($F5,$G5)<2,\"\",$F5-$G5)",
+        _eq("=IF(COUNT($F5,$G5)<2,\"\",IFERROR($F5-$G5,\"\"))",
             FormulaCatalogue.Balance("$F5", "$G5"), "catalogue: balance total-paid");
-        _eq("=IF(COUNT($C5,$D5,$E5)<3,\"\",$C5+$D5-$E5)",
+        _eq("=IF(COUNT($C5,$D5,$E5)<3,\"\",IFERROR($C5+$D5-$E5,\"\"))",
             FormulaCatalogue.StockOnHand("$C5", "$D5", "$E5"), "catalogue: stock opening+in-out");
-        _eq("=IF(COUNT($G5,$F5)<2,\"\",$G5-$F5)",
+        _eq("=IF(COUNT($G5,$F5)<2,\"\",IFERROR($G5-$F5,\"\"))",
             FormulaCatalogue.FuelLitresSold("$G5", "$F5"), "catalogue: fuel meter end-start");
         _eq("=IF(COUNT($F5,$H5,$I5)<3,\"\",IFERROR($F5*$H5+$I5,\"\"))",
             FormulaCatalogue.GoldTotal("$F5", "$H5", "$I5"),
             "catalogue: gold net*rate+اجرت (no purity factor)");
-        _eq("=IF(COUNT($E5,$F5,$G5)<3,\"\",$E5+$F5-$G5)",
+        _eq("=IF(COUNT($E5,$F5,$G5)<3,\"\",IFERROR($E5+$F5-$G5,\"\"))",
             FormulaCatalogue.PayrollNet("$E5", "$F5", "$G5"), "catalogue: payroll net");
         _eq("=IF(COUNT($P5,$T5)<2,\"\",IF($T5=0,\"\",$P5/$T5))",
             FormulaCatalogue.AttendancePercent("$P5", "$T5"),
@@ -101,7 +101,7 @@ internal static class CorpusTests
         _eq("=IF(COUNT('فروش'!$F$5:$F$204)=0,\"\",AVERAGE('فروش'!$F$5:$F$204))",
             FormulaCatalogue.AverageGuarded("فروش", "F", 5, 204),
             "catalogue: guarded average");
-        _eq("=IF(COUNT($H5,$F5)<2,\"\",MAX(0,$H5-$F5))",
+        _eq("=IF(COUNT($H5,$F5)<2,\"\",IFERROR(MAX(0,$H5-$F5),\"\"))",
             FormulaCatalogue.ReorderQty("$H5", "$F5"), "catalogue: reorder qty floored");
 
         // Every catalogue pattern: Office-2013 functions only, invariants hold,
@@ -670,7 +670,9 @@ internal static class CorpusTests
         { "IF", "IFERROR", "COUNT", "COUNTA", "COUNTIF", "SUM", "SUMIF",
           "SUMIFS", "COUNTIFS", "AVERAGEIFS", "OR", "AND",
           "AVERAGE", "INDEX", "MATCH", "ROW", "MAX", "MIN", "ROUND",
-          "SUBSTITUTE", "SUMPRODUCT", "ISNUMBER" };
+          "SUBSTITUTE", "SUMPRODUCT", "ISNUMBER", "ISTEXT",
+          // Long-criteria (>255) and distinct-count forms.
+          "LEN", "MMULT", "TRANSPOSE" };
 
     /// <summary>Formula syntax invariants; returns a problem or null.</summary>
     private static string FormulaProblem(string formula, int dataEnd)

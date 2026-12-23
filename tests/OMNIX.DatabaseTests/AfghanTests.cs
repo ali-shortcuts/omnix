@@ -44,6 +44,7 @@ internal static class AfghanTests
         LexiconTests();
         WeakModelTests();
         AuditFixTests();
+        TemplateParameterTests();
         SkillPackTests();
     }
 
@@ -440,6 +441,99 @@ internal static class AfghanTests
             Check(summaryArgs.Contains("COUNTIF(") && summaryArgs.Contains("AVERAGE("),
                 "audit " + name + " compiled COUNTIF/AVERAGE");
         }
+    }
+
+    // Template parameter validation/escaping + intent particle audit:
+    // weak-model parameter wobble must be a repair error or a correct
+    // build, never a throw or the wrong template.
+    private static void TemplateParameterTests()
+    {
+        List<string> errors;
+        // Non-string language used to throw ArgumentException out of
+        // Load (object/array) instead of returning a repair error.
+        foreach (string json in new[]
+                 { "{\"language\":{\"x\":1}}", "{\"language\":[\"fa\"]}",
+                   "{\"language\":5}", "{\"language\":true}" })
+        {
+            var bad = DatabaseTemplates.Load("shop", JObject.Parse(json), out errors);
+            Check(bad == null && errors.Count > 0,
+                "afghan template non-string language is an error: " + json,
+                string.Join("; ", errors));
+        }
+        // fa spellings the custom-spec parser accepts are Dari here too.
+        foreach (string lang in new[]
+                 { "fa", "FA", " fa ", "fa-IR", "fa_AF", "Persian", "Dari",
+                   "دری", "فارسی" })
+        {
+            var spec = DatabaseTemplates.Load("shop",
+                new JObject { ["language"] = lang }, out errors);
+            Check(spec != null, "afghan template language accepted: " + lang,
+                string.Join("; ", errors));
+        }
+        var en = DatabaseTemplates.Load("shop",
+            new JObject { ["language"] = "en" }, out errors);
+        Check(en == null && errors.Any(e => e.Contains("Dari (fa)")),
+            "afghan template language en still precise error",
+            string.Join("; ", errors));
+
+        // A supplied title carrying {organization} is substituted like
+        // the template's own title (it used to stay literal).
+        var titled = DatabaseTemplates.Load("shop", new JObject
+        {
+            ["organization"] = "نور",
+            ["title"] = "دیتابیس {organization}"
+        }, out errors);
+        Check(titled != null && titled.Title == "دیتابیس نور",
+            "afghan template title placeholder substituted",
+            titled == null ? string.Join("; ", errors) : titled.Title);
+
+        // Canonical template name with hyphen/space/punctuation wobble
+        // resolves to itself: "gov payroll" used to fall into Detect
+        // and return attendance_payroll via the payroll alias.
+        _eq("gov_payroll", AfghanIntent.ResolveTemplateName("gov-payroll"),
+            "afghan resolve gov-payroll");
+        _eq("gov_payroll", AfghanIntent.ResolveTemplateName("gov payroll"),
+            "afghan resolve gov payroll");
+        _eq("attendance_payroll",
+            AfghanIntent.ResolveTemplateName("attendance-payroll"),
+            "afghan resolve attendance-payroll");
+        _eq("shop", AfghanIntent.ResolveTemplateName("shop."),
+            "afghan resolve shop. punctuation");
+        _eq(null, AfghanIntent.ResolveTemplateName("gold"),
+            "afghan resolve gold still ambiguous");
+
+        // Bare معاش is the payroll domain noun ("معاش بساز"), like
+        // طلا/خوراکه for their domains; معاش دولتی stays gov.
+        _eq("attendance_payroll", AfghanIntent.Detect("معاش بساز").Template,
+            "afghan detect bare معاش");
+        _eq("gov_payroll", AfghanIntent.Detect("معاش دولتی بساز").Template,
+            "afghan detect معاش دولتی stays gov");
+        _eq("attendance_payroll", AfghanIntent.ResolveTemplateName("معاش"),
+            "afghan resolve معاش");
+
+        // Madda-less spellings (اموزشگاه/ارایشگاه/ارشیف) match the
+        // lexicon aliases آموزشگاه/آرایشگاه/آرشیف.
+        _eq("کورس آموزشی", AfghanIntent.Detect("اموزشگاه زبان").DomainFa,
+            "afghan detect اموزشگاه");
+        _eq("سلمانی", AfghanIntent.Detect("ارایشگاه").DomainFa,
+            "afghan detect ارایشگاه");
+        _eq("دوسیه و آرشیف", AfghanIntent.Detect("ارشیف اسناد").DomainFa,
+            "afghan detect ارشیف");
+
+        // Forbidden terms with attached plural/possessive suffixes are
+        // still forbidden; رستورانت (correct) stays unflagged.
+        string replacement;
+        _eq("خودرو", AfghanIntent.ForbiddenTermIn("خودروها", out replacement),
+            "afghan forbidden خودروها");
+        _eq("تلفن همراه",
+            AfghanIntent.ForbiddenTermIn("تلفن همراهم", out replacement),
+            "afghan forbidden تلفن همراهم");
+        _eq("بنزین", AfghanIntent.ForbiddenTermIn("بنزینی", out replacement),
+            "afghan forbidden بنزینی");
+        _eq(null, AfghanIntent.ForbiddenTermIn("رستورانت", out replacement),
+            "afghan forbidden رستورانت clean");
+        _eq(null, AfghanIntent.ForbiddenTermIn("دیتابیس دکان", out replacement),
+            "afghan forbidden clean دکان");
     }
 
     private static void SkillPackTests()

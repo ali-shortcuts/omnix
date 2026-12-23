@@ -383,5 +383,25 @@ internal static class LaneWordTests
         Check(!lane.Contains("ExecuteMso") && !lane.Contains("Shell(") &&
               !lane.Contains("Macros"),
             "wordlane: no macro/shell escape hatch");
+        // Bug-hunt regressions (COM side pinned by source contract;
+        // real Word remains unproven).
+        Check(lane.Contains("Style color read-back verification failed") &&
+              lane.Contains("Style space-after read-back verification failed"),
+            "wordlane: style color/spaceAfter read back");
+        Check(lane.Contains("link.SubAddress") &&
+              !lane.Contains("Hyperlinks.Count <= before"),
+            "wordlane: bookmark link verifies target, not count");
+        Check(lane.Contains("for (int i = 1; i <= sel.Paragraphs.Count; i++)"),
+            "wordlane: direction verified on every paragraph");
+        Check(lane.Contains("WordLane.CleanField("),
+            "wordlane: header/content apply uses preview-cleaned text");
+        Check(adapter.Contains("NormalizeWordText") &&
+              adapter.Contains("Rewrite read-back verification failed") &&
+              adapter.Contains("RejectTextInjection"),
+            "wordlane: rewrite strict text + normalized read-back");
+        Check(adapter.Contains("Journal revert read-back verification failed"),
+            "wordlane: journal revert read-back wired");
+        Check(adapter.Contains("wdMainTextStory"),
+            "wordlane: non-main-story rewrite offers no wrong revert");
     }
 }

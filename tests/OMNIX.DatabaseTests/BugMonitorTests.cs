@@ -170,6 +170,41 @@ internal static class BugMonitorTests
             check(Directory.GetFiles(dir, "omnix-bugs.json.corrupt-*").Length >= 1,
                 "bug: corrupt original preserved");
 
+            // RecordRich redacts monitor-side even when a caller hands
+            // it raw text (journal redaction alone was a single point
+            // of failure for the sendable file).
+            string richSecret = "can" + "ary-rich-123";
+            check(BugMonitor.RecordRich("warning", "chat", "chat_text",
+                "recorded", "chat_text recorded", "status=recorded",
+                "Excel", "16.0", "trace-rich", "chatText",
+                "hello api_" + "key=" + richSecret + " world",
+                40, false, "provider", "model", null, null),
+                "bug: rich chat particle recorded");
+            string richDoc = File.ReadAllText(path);
+            check(!richDoc.Contains(richSecret) &&
+                  richDoc.Contains("hello") &&
+                  richDoc.Contains("<redacted>"),
+                "bug: RecordRich redacts secrets monitor-side");
+            JObject richEv = null;
+            foreach (JObject ev in (JArray)JObject.Parse(richDoc)["events"])
+                if ((string)ev["operation"] == "chat_text") richEv = ev;
+            check(richEv != null &&
+                  (int)richEv["recordedChars"] ==
+                      ((string)richEv["chatText"]).Length,
+                "bug: recordedChars matches stored redacted text");
+
+            // Monotonic event clock: a backwards wall-clock step can
+            // never make a later event's tsUtc decrease.
+            DateTime t1 = BugMonitor.ClampMonotonicUtc(
+                DateTime.UtcNow.AddHours(2));
+            DateTime t2 = BugMonitor.ClampMonotonicUtc(
+                DateTime.UtcNow.AddHours(-2));
+            check(t2 == t1,
+                "bug: backwards clock clamped to last timestamp");
+            check(BugMonitor.ClampMonotonicUtc(t1.AddSeconds(1)) ==
+                  t1.AddSeconds(1),
+                "bug: forward clock passes through monotonic clamp");
+
             // Category inference coverage.
             eq("install", BugMonitor.InferCategory("installer", "registration failed", null), "bug: infer install");
             eq("ribbon", BugMonitor.InferCategory("ui", "GetCustomUI failed", null), "bug: infer ribbon");

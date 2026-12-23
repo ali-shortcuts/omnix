@@ -163,7 +163,7 @@ internal static class Capability10xTests
         if (path != null)
         {
             var lines = File.ReadAllLines(path).Where(l => l.Trim().Length > 0).ToArray();
-            eq(4072, lines.Length, "cap10x: corpus 4072 records (1851 + collector 2221)");
+            eq(9543, lines.Length, "cap10x: corpus 9543 records (1851 + collector 7692)");
             var kinds = new System.Collections.Generic.Dictionary<string,int>();
             var ids = new System.Collections.Generic.HashSet<string>();
             var prompts = new System.Collections.Generic.HashSet<string>();
@@ -188,8 +188,8 @@ internal static class Capability10xTests
                 check(!string.IsNullOrWhiteSpace((string)row["expected_tool"]),
                     "cap10x: corpus expected_tool present " + row["id"]);
             }
-            eq(4072, ids.Count, "cap10x: corpus ids unique");
-            eq(4072, prompts.Count, "cap10x: corpus prompts distinct, no padding");
+            eq(9543, ids.Count, "cap10x: corpus ids unique");
+            eq(9543, prompts.Count, "cap10x: corpus prompts distinct, no padding");
             eq(521, kinds["function"], "cap10x: corpus 521 functions");
             eq(94, examples, "cap10x: corpus 94 worked function examples");
             eq(178, kinds["shortcut"], "cap10x: corpus 178 shortcuts");
@@ -210,7 +210,7 @@ internal static class Capability10xTests
             check(new FileInfo(path).Length > 1000000, "cap10x: corpus real bytes");
         }
         // Embedded in the program and searchable at runtime.
-        eq(4072, KnowledgeCorpus.Count, "cap10x: embedded corpus loads 4072");
+        eq(9543, KnowledgeCorpus.Count, "cap10x: embedded corpus loads 9543");
         check(KnowledgeCorpus.Search("Excel", "SUMIFS", 0)
                 .Contains("expected_skill") == false &&
               KnowledgeCorpus.Search("Excel", "SUMIFS", 0).Contains("skill="),

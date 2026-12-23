@@ -219,8 +219,8 @@ internal static class ModeSelectorTests
             "mode: language refresh re-syncs selector (no reset)");
         string setBusy = Between(chatCode, "public void SetBusy(bool busy)",
             "public void ShowOperation");
-        check(setBusy.Contains("ModeMenuButton.IsEnabled = !busy"),
-            "mode: selector locked while a run is busy");
+        check(setBusy.Contains("ModeMenuButton.IsEnabled = true"),
+            "mode: selector never locked/disabled (Ali)");
 
         // --- context strip: compact lower status line only ---
         int composerRow = chatXaml.IndexOf("<Border Grid.Row=\"3\"", StringComparison.Ordinal);

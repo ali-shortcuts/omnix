@@ -434,7 +434,7 @@ internal static class InstallerContractTests
         string markdownCs = Read(root, "src/OMNIX.Core/Ui/Markdown/MarkdownRenderer.cs");
         check(!redactorCs.Contains("[A-Za-z0-9]+[_-])*") &&
               redactorCs.Contains("[A-Za-z0-9]{1,32}[_-]){0,8}") &&
-              formulaCs.Contains("[A-Z0-9\\.]{0,63}") &&
+              formulaCs.Contains("Linear scanner, fail-closed") && !formulaCs.Contains("[A-Z0-9") &&
               markdownCs.Contains("[^\\[\\]]{1,500}"),
             "harness preflight: quadratic regex sites stay length-bounded");
         check(buildWorkflow.Contains("deltaVsVsto") &&

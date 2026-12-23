@@ -242,7 +242,7 @@ internal static class Focus2DatabaseTests
         // Excel MATCH/SUMIFS treat * ? in criteria as wildcards.
         string lookup = FormulaCatalog.LookupValue(
             "$C5", "اجناس", "B", "E", 5, 204);
-        Check(lookup.Contains("MATCH(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($C5," +
+        Check(lookup.Contains("MATCH(IF(ISTEXT($C5),SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($C5," +
                               "\"~\",\"~~\"),\"*\",\"~*\"),\"?\",\"~?\"),"),
             "focus2 wildcard: MATCH criteria escaped", lookup);
         Check(FormulaCatalog.IsCompatibleWith(lookup, 15),

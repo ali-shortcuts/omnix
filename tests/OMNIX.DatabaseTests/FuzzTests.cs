@@ -575,13 +575,15 @@ internal static class FuzzTests
         Check(ioThrew, "fuzz: mid-stream connection reset surfaces, not a partial success");
 
         // Invalid UTF-8 is a protocol error, not replacement characters.
+        // Surfaced as InvalidDataException so adapters classify it as a
+        // malformed provider response, not a transport failure.
         bool decoderThrew = false;
         try
         {
             ReadAll(new MockStream(new byte[] { (byte)'d', (byte)'a', (byte)'t', (byte)'a',
                 (byte)':', (byte)' ', 0xFF, 0xFE, (byte)'\n' }), CancellationToken.None);
         }
-        catch (DecoderFallbackException) { decoderThrew = true; }
+        catch (InvalidDataException) { decoderThrew = true; }
         Check(decoderThrew, "fuzz: invalid UTF-8 in stream rejected strictly");
 
         // Huge no-newline payload is capped.

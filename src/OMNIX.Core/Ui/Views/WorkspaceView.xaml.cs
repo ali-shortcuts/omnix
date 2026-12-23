@@ -38,7 +38,6 @@ namespace OMNIX.Core.Ui
             _controller = controller;
             ChatPage.Initialize(controller);
             _ready = true;
-            SyncThemeToggle();
             TabChat.IsChecked = true;
         }
 
@@ -76,28 +75,6 @@ namespace OMNIX.Core.Ui
             double available = ActualHeight > 0 ? ActualHeight - 48 : 380;
             menu.MaxHeight = Math.Max(160, Math.Min(380, available));
         }
-        // NOTE: SettingsManager/ThemeMode stay unqualified (via the
-        // OMNIX.Core.Settings using). The namespace-qualified form
-        // would bind to this class's Settings property (a
-        // SettingsView), which shadows the namespace (CS1061).
-        private void SyncThemeToggle()
-        {
-            bool dark = SettingsManager.Instance.Settings.Theme !=
-                ThemeMode.Light;
-            ThemeToggleButton.Content = dark ? "☀" : "☾";
-            ThemeToggleButton.ToolTip = dark ? "Day" : "Night";
-        }
-        private void OnThemeToggle(object sender, RoutedEventArgs e)
-        {
-            var settings = SettingsManager.Instance.Settings;
-            settings.Theme = settings.Theme == ThemeMode.Light
-                ? ThemeMode.Dark : ThemeMode.Light;
-            SettingsManager.Instance.SaveExplicit();
-            Theming.ThemeManager.Instance.NotifySettingsChanged();
-            SyncThemeToggle();
-        }
-        private void OnPaneDefault(object sender, RoutedEventArgs e)
-        { ChatPage.RequestPaneDefault(); }
         private void OpenWorkspaceMenu(object sender, RoutedEventArgs e)
         {
             RuntimeDiagnosticJournal.Ui("open_workspace_menu");
@@ -127,7 +104,12 @@ namespace OMNIX.Core.Ui
             menu.Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom;
             menu.IsOpen=true;
         }
-        public void ShowAboutTab() { TabAbout.IsChecked=true; }
+        // Plain About: reset any Templates-opened Monitor/Learning
+        // section even when About is already the checked tab (then
+        // no Checked event fires to run OnShown's reset).
+        public void ShowAboutTab() { TabAbout.IsChecked=true; if (_about != null) _about.ShowSection(null); }
+        // Templates route: plain reset first, then the requested
+        // section on top — Monitor/Learning stay reachable.
         public void ShowAboutSection(string section) { ShowAboutTab(); EnsureAbout().ShowSection(section); }
         public void ShowLearnTab() { TabLearn.IsChecked=true; }
 
@@ -140,19 +122,56 @@ namespace OMNIX.Core.Ui
 
         public void OnPaneClosing()
         {
+            // Closing the pane from Settings must not discard typed
+            // edits (tab switches already save; the Office X did
+            // not, and OnShown reloads stored values over them).
+            SavePendingSettings();
             if (ChatPage != null) ChatPage.CancelPending();
         }
 
         private int _referenceOffset;
+        // The reference picker defaults to the UI language (a Persian
+        // pane opened English reference text) and follows every fa/en
+        // switch until the user picks a reference language by hand;
+        // a manual pick then stays until they change it again.
+        private bool _referenceLanguageManual;
+        private bool _syncingReferenceLanguage;
+
+        /// <summary>fa/en switch (WorkspaceController.ApplyLanguage):
+        /// Learn/Reference content follows unless manually pinned.</summary>
+        public void RefreshReferenceLanguage(string language)
+        {
+            if (!_ready || _referenceLanguageManual ||
+                ReferenceLanguage == null) return;
+            int index = Localization.Strings.IsPersian(language) ? 1 : 0;
+            if (ReferenceLanguage.SelectedIndex != index)
+            {
+                _syncingReferenceLanguage = true;
+                try { ReferenceLanguage.SelectedIndex = index; }
+                finally { _syncingReferenceLanguage = false; }
+                _referenceOffset = 0;
+            }
+            if (LearnPage.Visibility == Visibility.Visible)
+                UpdateReference();
+        }
+
         private void ShowLearn(object sender, RoutedEventArgs e)
         {
             RuntimeDiagnosticJournal.Ui("show_learn");
-            if (!_ready) return;
+            if (!_ready) return; SavePendingSettings();
             ChatPage.Visibility = SettingsPage.Visibility = AboutPage.Visibility = Visibility.Collapsed;
+            RefreshReferenceLanguage(Localization.Strings.CurrentLanguage);
             LearnPage.Visibility = Visibility.Visible;
             UpdateReference();
         }
-        private void ReferenceChanged(object sender, RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("reference_changed"); _referenceOffset = 0; UpdateReference(); }
+        private void ReferenceChanged(object sender, RoutedEventArgs e)
+        {
+            RuntimeDiagnosticJournal.Ui("reference_changed");
+            if (object.ReferenceEquals(sender, ReferenceLanguage) &&
+                !_syncingReferenceLanguage)
+                _referenceLanguageManual = true;
+            _referenceOffset = 0; UpdateReference();
+        }
         private void ReferencePrevious(object sender, RoutedEventArgs e) { RuntimeDiagnosticJournal.Ui("reference_previous"); _referenceOffset = Math.Max(0, _referenceOffset - 40); UpdateReference(); }
         private bool _referenceHasNext = true;
         private void ReferenceNext(object sender, RoutedEventArgs e)
@@ -181,28 +200,44 @@ namespace OMNIX.Core.Ui
             // and the query box direction follow this picker. Relabelling
             // the buttons in the reference language made a half-RTL page.
 
-            ReferenceText.Text = Reference.OfficeReference.Search(
+            string referenceText = Reference.OfficeReference.Search(
                 host != null && host.Content != null ? host.Content.ToString() : "Excel",
                 ReferenceQuery.Text,
                 _referenceOffset,
                 language);
             // Both paged sections must be exhausted before Next stops:
-            // the capability catalog ("nextOffset=none", always English)
-            // and, for Excel, the function list ("nextOffset: none" /
-            // fa end marker). Previous is dead at the first page.
-            bool catalogDone = ReferenceText.Text.Contains("nextOffset=none");
+            // the capability catalog ("nextOffset=none" canonical
+            // token) and, for Excel, the function list ("next page:
+            // none" / fa end marker). Previous is dead at page one.
+            bool catalogDone = referenceText.Contains("nextOffset=none");
             bool functionsDone = host == null
                 || !string.Equals(host.Content as string, "Excel",
                         StringComparison.OrdinalIgnoreCase)
-                || ReferenceText.Text.Contains("nextOffset: none")
-                || ReferenceText.Text.Contains("\u067E\u0627\u06CC\u0627\u0646");
+                || referenceText.Contains("next page: none")
+                || referenceText.Contains("\u067E\u0627\u06CC\u0627\u0646");
             _referenceHasNext = !(catalogDone && functionsDone);
+            // The paging token is machine state for the model/tool
+            // path, not user text: strip its line from the display
+            // (it showed as raw English "nextOffset=50" in both UIs).
+            ReferenceText.Text = System.Text.RegularExpressions.Regex.Replace(
+                referenceText, @"(?m)^nextOffset=[^\r\n]*(\r?\n|$)", "");
             ReferenceNextButton.IsEnabled = _referenceHasNext;
             ReferencePreviousButton.IsEnabled = _referenceOffset > 0;
         }
 
-        private void ShowChat(object sender, RoutedEventArgs e) { if (!_ready) return; if (ChatPage.Visibility != Visibility.Visible) RuntimeDiagnosticJournal.Ui("show_chat"); LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Visible; SettingsPage.Visibility = Visibility.Collapsed; AboutPage.Visibility = Visibility.Collapsed; }
+        // Leaving Settings must never silently discard typed edits:
+        // OnShown reloads every control from stored settings, so any
+        // unsaved standing-instruction/privacy/history edit was lost
+        // on a plain tab switch. Persist silently first (explicit
+        // Save still reports + returns to Chat).
+        private void SavePendingSettings()
+        {
+            if (_settings != null &&
+                SettingsPage.Visibility == Visibility.Visible)
+                _settings.SavePendingEdits();
+        }
+        private void ShowChat(object sender, RoutedEventArgs e) { if (!_ready) return; SavePendingSettings(); if (ChatPage.Visibility != Visibility.Visible) RuntimeDiagnosticJournal.Ui("show_chat"); LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Visible; SettingsPage.Visibility = Visibility.Collapsed; AboutPage.Visibility = Visibility.Collapsed; }
         private void ShowSettings(object sender, RoutedEventArgs e) { if (!_ready) return; if (SettingsPage.Visibility != Visibility.Visible) RuntimeDiagnosticJournal.Ui("show_settings"); LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Collapsed; SettingsPage.Visibility = Visibility.Visible; AboutPage.Visibility = Visibility.Collapsed; EnsureSettings().OnShown(); }
-        private void ShowAbout(object sender, RoutedEventArgs e) { if (!_ready) return; if (AboutPage.Visibility != Visibility.Visible) RuntimeDiagnosticJournal.Ui("show_about"); LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Collapsed; SettingsPage.Visibility = Visibility.Collapsed; AboutPage.Visibility = Visibility.Visible; EnsureAbout().OnShown(); }
+        private void ShowAbout(object sender, RoutedEventArgs e) { if (!_ready) return; SavePendingSettings(); if (AboutPage.Visibility != Visibility.Visible) RuntimeDiagnosticJournal.Ui("show_about"); LearnPage.Visibility = Visibility.Collapsed; ChatPage.Visibility = Visibility.Collapsed; SettingsPage.Visibility = Visibility.Collapsed; AboutPage.Visibility = Visibility.Visible; EnsureAbout().OnShown(); }
     }
 }
