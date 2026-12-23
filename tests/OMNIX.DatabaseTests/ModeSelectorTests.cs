@@ -210,7 +210,8 @@ internal static class ModeSelectorTests
             "private void OnModelMenu");
         check(selected.Contains("settings.AgentMode = mode") &&
               selected.Contains("settings.AgentMode = mode") &&
-              selected.Contains("SaveExplicit()") &&
+              selected.Contains(".Save()") &&
+              !selected.Contains("SaveExplicit()") &&
               selected.Contains("SyncModeSelector()"),
             "mode: click parses tag, persists, busy-guarded, re-synced");
         check(chatCode.Contains("SyncModeSelector();\n            RefreshSkillPicker();") ||

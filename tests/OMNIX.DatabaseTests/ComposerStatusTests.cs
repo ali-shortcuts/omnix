@@ -417,7 +417,8 @@ internal static class ComposerStatusTests
             "settings: transient credentials from displayed fields, key unlogged");
         string onSave = Between(settingsView, "private void OnSave",
             "private void SaveProviderFields");
-        check(onSave.Contains("SaveProviderFields();"),
+        check(onSave.Contains("SaveProviderFields()") &&
+              onSave.Contains("SaveFailed"),
             "settings: explicit Save still commits provider/model");
         string remember = Between(settingsView,
             "private void RememberModel",

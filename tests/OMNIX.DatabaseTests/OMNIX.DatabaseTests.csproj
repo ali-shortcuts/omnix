@@ -57,6 +57,32 @@
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\AfghanTemplates.cs" Link="Database\AfghanTemplates.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\QuickActions.cs" Link="Agent\QuickActions.cs" />
     <Compile Include="..\..\src\OMNIX.Core\AiGateway\Http\ProviderProtocol.cs" Link="Http\ProviderProtocol.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Models\Models.cs" Link="AiGateway\Models.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Storage\ChatStorage.cs" Link="Storage\ChatStorage.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Errors\OmnixErrors.cs" Link="Errors\OmnixErrors.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Http\OpenAiCompatibleClient.cs" Link="Http\OpenAiCompatibleClient.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\CerebrasAdapter.cs" Link="AiGateway\Adapters\CerebrasAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\CloudflareAdapter.cs" Link="AiGateway\Adapters\CloudflareAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\CompatiblePresetAdapter.cs" Link="AiGateway\Adapters\CompatiblePresetAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\CustomOpenAiCompatibleAdapter.cs" Link="AiGateway\Adapters\CustomOpenAiCompatibleAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\GeminiAdapter.cs" Link="AiGateway\Adapters\GeminiAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\GroqAdapter.cs" Link="AiGateway\Adapters\GroqAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\HuggingFaceAdapter.cs" Link="AiGateway\Adapters\HuggingFaceAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\LmStudioAdapter.cs" Link="AiGateway\Adapters\LmStudioAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\MistralAdapter.cs" Link="AiGateway\Adapters\MistralAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\OllamaAdapter.cs" Link="AiGateway\Adapters\OllamaAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\OpenRouterAdapter.cs" Link="AiGateway\Adapters\OpenRouterAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\ModelCapabilityEvidence.cs" Link="AiGateway\ModelCapabilityEvidence.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\PrivacyGate.cs" Link="AiGateway\PrivacyGate.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\ProviderContracts.cs" Link="AiGateway\ProviderContracts.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\ProviderDiagnostics.cs" Link="AiGateway\ProviderDiagnostics.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\ProviderHealth.cs" Link="AiGateway\ProviderHealth.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\ProviderRegistry.cs" Link="AiGateway\ProviderRegistry.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Resilience.cs" Link="AiGateway\Resilience.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Localization\Strings.cs" Link="Localization\Strings.cs" />
+    <EmbeddedResource Include="..\..\src\OMNIX.Core\Localization\Strings-en.xml" LogicalName="OMNIX.Core.Localization.Strings-en.xml" />
+    <EmbeddedResource Include="..\..\src\OMNIX.Core\Localization\Strings-fa.xml" LogicalName="OMNIX.Core.Localization.Strings-fa.xml" />
+    <Compile Include="..\..\src\OMNIX.Core\Settings\DpapiSettingsProtector.cs" Link="Settings\DpapiSettingsProtector.cs" />
     <Compile Include="..\..\src\OMNIX.Core\AiGateway\Http\SseLineReader.cs" Link="Http\SseLineReader.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Security\UntrustedData.cs" Link="Security\UntrustedData.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\StageRunner.cs" Link="Database\StageRunner.cs" />

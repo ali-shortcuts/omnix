@@ -446,7 +446,7 @@ namespace OMNIX.Core.Ui
                 // compactly INSIDE the composer, destructive/existing-data
                 // writes keep the explicit modal. Apply resumes the staged
                 // executor immediately — never a silent disappearance.
-                var mode = SettingsManager.Instance.Settings.AgentMode;
+                var mode = _toolExecutor.EffectiveMode();
                 if (!AgentModePolicy.RequiresConfirmation(mode, preview.ToolName, preview.ArgumentsJson))
                 {
                     RuntimeDiagnosticJournal.Event("write_policy", preview.ToolName,

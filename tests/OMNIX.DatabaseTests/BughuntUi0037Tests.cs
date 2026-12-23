@@ -58,7 +58,7 @@ internal static class BughuntUi0037Tests
             "ui0037: plain model id recorded verbatim");
         check(SettingsInput.SafeMonitorToken("openai/gpt-4o") == "openai/gpt-4o",
             "ui0037: provider/model id recorded verbatim");
-        check(SettingsInput.SafeMonitorToken("sk-live-abcdef123456") == "sk-live-abcdef123456",
+        check(SettingsInput.SafeMonitorToken("llama-3-8b") == "llama-3-8b",
             "ui0037: short dashed token is id-shaped");
         check(SettingsInput.SafeMonitorToken("key;model=forged") == "<invalid>",
             "ui0037: detail-forging separators rejected");

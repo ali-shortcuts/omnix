@@ -18,6 +18,8 @@ namespace OMNIX.Core.Ui
         private UpdateReleaseInfo _availableUpdate;
         private bool _updateBusy;
         private bool _autoUpdateChecked;
+        private bool _updateDownloading;
+        private DateTime _lastUpdateCheckUtc = DateTime.MinValue;
         private System.Windows.Threading.DispatcherTimer _updateTimer;
 
         private string UpdateLanguage
@@ -76,6 +78,10 @@ namespace OMNIX.Core.Ui
                     _updateTimer.Stop();
                     _updateTimer = null;
                 }
+                // Keep _autoUpdateChecked/_lastUpdateCheckUtc: pane
+                // hide/show (Unload/Load) must not hammer the GitHub
+                // API with a fresh auto-check every cycle; the 6h
+                // timer + 1h throttle in CheckForUpdates govern it.
                 _autoUpdateChecked = false;
             };
         }
@@ -113,7 +119,27 @@ namespace OMNIX.Core.Ui
 
         private void CheckForUpdates(bool manual)
         {
-            if (_updateBusy) return;
+            if (_updateBusy)
+            {
+                // Never a dead click: say what is already running.
+                if (manual)
+                    ShowUpdateBanner(
+                        Localization.Strings.T(
+                            _updateDownloading
+                                ? "S.Update.Downloading"
+                                : "S.Update.Checking", UpdateLanguage)
+                            .Replace("{0}",
+                                _availableUpdate == null
+                                    ? string.Empty
+                                    : _availableUpdate.Version.ToString()),
+                        showUpdateNow: false);
+                return;
+            }
+            if (!manual &&
+                DateTime.UtcNow - _lastUpdateCheckUtc <
+                    TimeSpan.FromHours(1))
+                return; // auto-check throttle (manual always runs)
+            _lastUpdateCheckUtc = DateTime.UtcNow;
             _updateBusy = true;
             if (manual)
                 ShowUpdateBanner(
@@ -152,10 +178,25 @@ namespace OMNIX.Core.Ui
                             "update_available",
                             "version=" + result.Release.Version);
                     }
+                    else if (result != null &&
+                             result.Status == UpdateStatus.NoUpdate)
+                    {
+                        // Release withdrawn / already updated: a stale
+                        // badge must not keep offering the old update.
+                        ClearUpdateBadge();
+                        if (manual)
+                            ShowUpdateBanner(
+                                string.Format(
+                                    Localization.Strings.T(
+                                        "S.Update.UpToDate",
+                                        UpdateLanguage), current),
+                                showUpdateNow: false);
+                        RuntimeDiagnosticJournal.Ui(
+                            "update_check", "outcome=NoUpdate");
+                    }
                     else if (manual)
                     {
-                        bool upToDate = result != null &&
-                            result.Status == UpdateStatus.NoUpdate;
+                        bool upToDate = false;
                         ShowUpdateBanner(
                             upToDate
                                 ? string.Format(
@@ -175,10 +216,21 @@ namespace OMNIX.Core.Ui
                 }, TaskScheduler.FromCurrentSynchronizationContext());
         }
 
+        private void ClearUpdateBadge()
+        {
+            _availableUpdate = null;
+            UpdateButton.Content = "⬆";
+            UpdateButton.ClearValue(
+                System.Windows.Controls.Control.BackgroundProperty);
+            UpdateButton.ClearValue(
+                System.Windows.Controls.Control.ForegroundProperty);
+        }
+
         private void OnUpdateNow(object sender, RoutedEventArgs e)
         {
             if (_updateBusy || _availableUpdate == null) return;
             _updateBusy = true;
+            _updateDownloading = true;
             UpdateReleaseInfo release = _availableUpdate;
             string lang = UpdateLanguage;
             ShowUpdateBanner(
@@ -193,6 +245,7 @@ namespace OMNIX.Core.Ui
                 .ContinueWith(task =>
                 {
                     _updateBusy = false;
+                    _updateDownloading = false;
                     UpdateDownloadResult result = task.IsFaulted
                         ? null : task.Result;
                     if (result == null ||
@@ -222,17 +275,40 @@ namespace OMNIX.Core.Ui
                             Localization.Strings.T(
                                 "S.Update.Verifying", lang),
                             showUpdateNow: false);
+                        string safeName =
+                            UpdateService.SafeInstallerFileName(release);
+                        if (safeName == null)
+                            throw new InvalidOperationException(
+                                "Unsafe installer name.");
+                        // Unique per-run directory (never the
+                        // predictable shared path another process
+                        // could pre-plant/replace), then re-hash the
+                        // bytes ON DISK and launch only on a match.
+                        string dir = Path.Combine(
+                            Path.GetTempPath(), "OMNIX-Update",
+                            Guid.NewGuid().ToString("N"));
+                        Directory.CreateDirectory(dir);
+                        string installer = Path.Combine(dir, safeName);
+                        File.WriteAllBytes(
+                            installer, result.InstallerBytes);
+                        if (!UpdateService.VerifySha256(
+                                File.ReadAllBytes(installer),
+                                result.ExpectedSha256))
+                        {
+                            try { File.Delete(installer); } catch { }
+                            ShowUpdateBanner(
+                                Localization.Strings.T(
+                                    "S.Update.ChecksumFailed", lang),
+                                showUpdateNow: true);
+                            RuntimeDiagnosticJournal.Ui(
+                                "update_download_outcome",
+                                "outcome=DiskChecksumMismatch");
+                            return;
+                        }
                         ShowUpdateBanner(
                             Localization.Strings.T(
                                 "S.Update.Starting", lang),
                             showUpdateNow: false);
-                        string dir = Path.Combine(
-                            Path.GetTempPath(), "OMNIX-Update");
-                        Directory.CreateDirectory(dir);
-                        string installer = Path.Combine(
-                            dir, release.LiteAssetName);
-                        File.WriteAllBytes(
-                            installer, result.InstallerBytes);
                         System.Diagnostics.Process.Start(
                             new System.Diagnostics.ProcessStartInfo
                             {

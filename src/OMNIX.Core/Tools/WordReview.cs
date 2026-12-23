@@ -330,7 +330,12 @@ namespace OMNIX.Core.Tools
 
             var comparison = matchCase
                 ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-            var after = new StringBuilder(beforeText.Length);
+            // Count first, materialize only a journal-sized result:
+            // building the after-text unconditionally let a preview
+            // allocate matches x replacement chars (100k matches x a
+            // 20k replacement = a 2-billion-char string) before the
+            // >500-match non-reversible reason was even computed.
+            var beforePositions = new List<int>();
             int cursor = 0;
             while (cursor <= beforeText.Length - find.Length)
             {
@@ -341,18 +346,34 @@ namespace OMNIX.Core.Tools
                     cursor = hit + 1;
                     continue;
                 }
-                after.Append(beforeText, cursor, hit - cursor);
-                plan.AfterPositions.Add(after.Length);
-                after.Append(replace);
+                if (beforePositions.Count <= MaxSnapshotMatches)
+                    beforePositions.Add(hit);
                 plan.MatchCount++;
                 cursor = hit + find.Length;
             }
-            after.Append(beforeText, cursor, beforeText.Length - cursor);
-            plan.AfterText = after.ToString();
+            long projected = (long)beforeText.Length +
+                (long)plan.MatchCount * (replace.Length - find.Length);
+            if (plan.MatchCount <= MaxSnapshotMatches &&
+                projected <= MaxSimulatedChars)
+            {
+                var after = new StringBuilder(beforeText.Length);
+                int from = 0;
+                foreach (int hit in beforePositions)
+                {
+                    after.Append(beforeText, from, hit - from);
+                    plan.AfterPositions.Add(after.Length);
+                    after.Append(replace);
+                    from = hit + find.Length;
+                }
+                after.Append(beforeText, from, beforeText.Length - from);
+                plan.AfterText = after.ToString();
+            }
             if (reason == null && plan.MatchCount == 0)
                 reason = "no matches (nothing would change)";
             if (reason == null && plan.MatchCount > MaxSnapshotMatches)
                 reason = "more than " + MaxSnapshotMatches + " matches";
+            if (reason == null && projected > MaxSimulatedChars)
+                reason = "the replaced text would exceed the journal snapshot cap";
             plan.Reversible = reason == null;
             plan.NotReversibleReason = reason;
             return plan;

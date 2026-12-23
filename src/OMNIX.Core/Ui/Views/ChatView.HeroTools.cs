@@ -14,6 +14,8 @@ namespace OMNIX.Core.Ui
     public partial class ChatView
     {
         private DispatcherTimer _kernelTimer;
+        private DispatcherTimer _toolsSearchTimer;
+        private bool _heroHooksWired;
         private double _kernelAngle;
 
         /// <summary>Raised by the ☰ Check-for-updates item; the
@@ -26,7 +28,16 @@ namespace OMNIX.Core.Ui
         /// never pays for it during real work.</summary>
         private void UpdateEmptyHero()
         {
-            bool empty = _allTurns.Count == 0 && !TranscriptVisible;
+            if (!_heroHooksWired)
+            {
+                _heroHooksWired = true;
+                // Reparent/reload and tab switches: hero + animation
+                // must re-sync instead of staying stale/static.
+                Loaded += (sender, args) => UpdateEmptyHero();
+                IsVisibleChanged += (sender, args) => UpdateEmptyHero();
+            }
+            bool empty = _allTurns.Count == 0 && !TranscriptVisible &&
+                IsVisible;
             EmptyHero.Visibility = empty
                 ? Visibility.Visible : Visibility.Collapsed;
             if (empty) StartKernelAnimation();
@@ -42,7 +53,11 @@ namespace OMNIX.Core.Ui
             };
             _kernelTimer.Tick += (sender, args) =>
             {
-                _kernelAngle += 0.045;
+                if (!IsVisible ||
+                    EmptyHero.Visibility != Visibility.Visible)
+                    return;
+                _kernelAngle = (_kernelAngle + 0.045) %
+                    (2 * Math.PI);
                 Canvas.SetLeft(KernelNode,
                     85 + 60 * Math.Cos(_kernelAngle) - 6.5);
                 Canvas.SetTop(KernelNode,
@@ -79,8 +94,24 @@ namespace OMNIX.Core.Ui
         private void OnToolsSearchChanged(object sender,
             TextChangedEventArgs e)
         {
-            if (ToolsBorder.Visibility == Visibility.Visible)
-                RenderTools();
+            if (ToolsBorder.Visibility != Visibility.Visible) return;
+            // Debounce: rebuilding up to 140 cards per keystroke on
+            // the UI thread janks typing in a narrow pane.
+            if (_toolsSearchTimer == null)
+            {
+                _toolsSearchTimer = new DispatcherTimer
+                {
+                    Interval = TimeSpan.FromMilliseconds(180)
+                };
+                _toolsSearchTimer.Tick += (s2, a2) =>
+                {
+                    _toolsSearchTimer.Stop();
+                    if (ToolsBorder.Visibility == Visibility.Visible)
+                        RenderTools();
+                };
+            }
+            _toolsSearchTimer.Stop();
+            _toolsSearchTimer.Start();
         }
 
         private void OnMenuCheckUpdates(object sender, RoutedEventArgs e)
@@ -177,7 +208,10 @@ namespace OMNIX.Core.Ui
                 header.Children.Add(icon);
                 var title = new TextBlock
                 {
-                    Text = group.Host + " · " + group.Title + "  (" +
+                    Text = Tools.ToolCatalog.LocalizedHost(
+                            group.Host, lang) + " · " +
+                        Tools.ToolCatalog.LocalizedCategory(
+                            group.Title, lang) + "  (" +
                         LocalCount(group.Entries.Count, lang) + ")",
                     FontSize = 13,
                     FontWeight = FontWeights.Bold,
@@ -225,15 +259,36 @@ namespace OMNIX.Core.Ui
                     desc.SetResourceReference(
                         TextBlock.ForegroundProperty, "B.ForegroundDim");
                     stack.Children.Add(desc);
+                    if (!string.IsNullOrWhiteSpace(entry.Arguments))
+                    {
+                        var argsText = new TextBlock
+                        {
+                            Text = entry.Arguments,
+                            FontSize = 10.5,
+                            FlowDirection = FlowDirection.LeftToRight,
+                            TextAlignment = TextAlignment.Left,
+                            TextWrapping = TextWrapping.Wrap,
+                            Margin = new Thickness(0, 2, 0, 0)
+                        };
+                        argsText.SetResourceReference(
+                            TextBlock.ForegroundProperty,
+                            "B.ForegroundDim");
+                        stack.Children.Add(argsText);
+                    }
                     card.Child = stack;
                     string capturedId = entry.Id;
                     card.MouseLeftButtonUp += (sender, args) =>
                     {
                         ToolsBorder.Visibility = Visibility.Collapsed;
-                        InputBox.Text = string.Format(
+                        string prompt = string.Format(
                             Localization.Strings.T(
                                 "S.Tools.UsePrompt", UiLanguage),
                             capturedId);
+                        // Never destroy a draft the user already typed.
+                        string draft = InputBox.Text;
+                        InputBox.Text = string.IsNullOrWhiteSpace(draft)
+                            ? prompt
+                            : prompt + draft;
                         InputBox.CaretIndex = InputBox.Text.Length;
                         InputBox.Focus();
                     };
@@ -241,6 +296,10 @@ namespace OMNIX.Core.Ui
                 }
                 if (rendered >= 140) break;
             }
+            if (rendered < total)
+                ToolsCount.Text += " · " + string.Format(
+                    Localization.Strings.T("S.Tools.Showing", lang),
+                    LocalCount(rendered, lang));
         }
     }
 }

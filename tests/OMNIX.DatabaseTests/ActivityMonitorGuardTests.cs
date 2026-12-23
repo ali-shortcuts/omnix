@@ -78,9 +78,8 @@ internal static class ActivityMonitorGuardTests
         string root = FindRoot();
         string chat = File.ReadAllText(Path.Combine(root,
             "src/OMNIX.Core/Ui/Views/ChatView.xaml.cs"));
-        check(chat.Contains("headerExpectedVisible") &&
-              chat.Contains("IsTerminalExecutionPhase(_lastOperationPhase)"),
-            "guard: ChatView expects visible header while busy non-terminal");
+        check(chat.Contains("headerExpectedVisible = true"),
+            "guard: ChatView expects visible header whenever busy");
         check(chat.Contains("activity_header") &&
               chat.Contains("activity_chronology") &&
               chat.Contains("stop_latency"),

@@ -77,6 +77,17 @@ internal static class Program
                 _failed + " failed ==");
             return _failed == 0 ? 0 : 1;
         }
+        if (args.Length > 0 && args[0] == "net1107")
+        {
+            Net1107ProviderTests.Run((ok, name) => Check(ok, name));
+            NetBughuntTests.Run((ok, name) => Check(ok, name));
+            Net2037ProviderTests.Run((ok, name) => Check(ok, name));
+            Net2137ProviderTests.Run((ok, name) => Check(ok, name));
+            Net1637ProviderTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Length > 0 && args[0] == "trainonly")
         {
             TrainingModesTests.Run((ok, name) => Check(ok, name), Eq);
@@ -106,6 +117,56 @@ internal static class Program
                 _failed + " failed ==");
             return _failed == 0 ? 0 : 1;
         }
+        if (args.Length > 0 && args[0] == "mon1107")
+        {
+            BughuntMon1107Tests.Run((ok, name) => Check(ok, name));
+            ActivityMonitorGuardTests.Run((ok, name) => Check(ok, name));
+            MonitorParticleTests.Run((ok, name) => Check(ok, name));
+            RequestPhaseTests.Run((ok, name) => Check(ok, name));
+            NightSettingsTests.Run((ok, name) => Check(ok, name), Eq);
+            SettingsPersistenceBughuntTests.Run((ok, name) => Check(ok, name));
+            LocalizationUiTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "db1107")
+        {
+            BughuntDb1107Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "wp1107")
+        {
+            BughuntWordPpt1107Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "upd1737")
+        {
+            BughuntUpd1737Tests.Run((ok, name) => Check(ok, name));
+            UpdateServiceTests.Run((ok, name) => Check(ok, name));
+            ToolCatalogTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "net1737")
+        {
+            BughuntNet1737Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "bughunt1837")
+        {
+            Bughunt1837Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Length > 0 && args[0] == "monitor")
         {
             BugMonitorTests.Run((ok, name) => Check(ok, name), Eq);
@@ -113,6 +174,7 @@ internal static class Program
             MonitorCoverageTests.Run((ok, name) => Check(ok, name));
             MonitorGapsTests.Run((ok, name) => Check(ok, name));
             MonitorLaneTests.Run((ok, name) => Check(ok, name));
+            BughuntMon1737Tests.Run((ok, name) => Check(ok, name));
             Console.WriteLine("== " + _passed + " passed, " +
                 _failed + " failed ==");
             return _failed == 0 ? 0 : 1;
@@ -162,10 +224,11 @@ internal static class Program
         Focus2ProviderTests.Run((ok, name) => Check(ok, name));
         LaneProviderTests.Run((ok, name) => Check(ok, name));
         ProviderBughunt1737Tests.Run((ok, name) => Check(ok, name));
+        BughuntNet1737Tests.Run((ok, name) => Check(ok, name));
         Net2037ProviderTests.Run((ok, name) => Check(ok, name));
         Net2137ProviderTests.Run((ok, name) => Check(ok, name));
         ProviderSecurityLaneTests.Run((ok, name) => Check(ok, name));
-        Net2037ProviderTests.Run((ok, name) => Check(ok, name));
+        Net1637ProviderTests.Run((ok, name) => Check(ok, name));
         Round3AgentTests.Run((ok, name) => Check(ok, name));
         TextProtocolMonitorTests.Run((ok, name) => Check(ok, name));
         ModelAlignmentTests.Run((ok, name) => Check(ok, name));
@@ -180,8 +243,10 @@ internal static class Program
         MonitorCoverageTests.Run((ok, name) => Check(ok, name));
         MonitorGapsTests.Run((ok, name) => Check(ok, name));
         MonitorLaneTests.Run((ok, name) => Check(ok, name));
+        BughuntMon1737Tests.Run((ok, name) => Check(ok, name));
         ActivityMonitorGuardTests.Run((ok, name) => Check(ok, name));
         MonitorParticleTests.Run((ok, name) => Check(ok, name));
+        BughuntMon1107Tests.Run((ok, name) => Check(ok, name));
         ResidualFixTests.Run((ok, name) => Check(ok, name));
         NightDatabaseTests.Run(Check, Eq);
         InstallerContractTests.Run((ok, name) => Check(ok, name));
@@ -238,10 +303,14 @@ internal static class Program
         BughuntOffice1637Tests.Run((ok, name) => Check(ok, name));
         BughuntWordPpt0037Tests.Run((ok, name) => Check(ok, name));
         BughuntWordPpt0407Tests.Run((ok, name) => Check(ok, name));
+        BughuntWordPpt1107Tests.Run((ok, name) => Check(ok, name));
         BughuntDbComfixTests.Run(Check, Eq);
         BughuntTrain1807Tests.Run((ok, name) => Check(ok, name), Eq);
         NetBughuntTests.Run((ok, name) => Check(ok, name));
         BughuntDb0407Tests.Run(Check, Eq);
+        BughuntDb1107Tests.Run((ok, name) => Check(ok, name));
+        BughuntUpd1737Tests.Run((ok, name) => Check(ok, name));
+        Bughunt1837Tests.Run((ok, name) => Check(ok, name));
         Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
         return _failed == 0 ? 0 : 1;
     }
@@ -792,7 +861,7 @@ internal static class Program
                 "learning: bundled seeds cover all templates");
             Check(bundled.VerifyChecksum(), "learning: bundled pack checksum verifies");
             // Same content as knowledge/knowledge-pack.json generated by Python.
-            Eq("08446fbaf83eb1173f10882a0ca00bcbaf9ce044eb3dc2ec3670ba271f28345f",
+            Eq("c462d66115dda8798cd3c38d09fe2e5cafc296a474d4c3196a61658907b5a2db",
                 bundled.Checksum, "learning: bundled pack matches repo knowledge-pack.json");
             Eq("300", bundled.TemplateDefaults["attendance_payroll.capacity"],
                 "learning: bundled template defaults");

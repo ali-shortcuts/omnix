@@ -12,6 +12,9 @@ internal static class RequestPhaseTests
         var t = new RequestPhaseTracker(() => now);
         t.SetProvider("Kilo Gateway", "model-x");
         now += 250;
+        // First transition: previous phase is pane idle, elapsed 0.
+        t.Transition("context_read");
+        now += 250;
         string d = t.Transition("provider_request_sent", "round=1 api_key=SECRET https://x.example/y");
         check(d.Contains("phase=provider_request_sent") && d.Contains("previousElapsedMs=250"), "phase: transition elapsed recorded");
         check(d.Contains("waitingFor=provider_first_token"), "phase: exact waiting-for reason");
@@ -76,7 +79,7 @@ internal static class RequestPhaseTests
             "uninstall: complete AppData removal with valid Inno constants");
         var allowedInno = new System.Collections.Generic.HashSet<string> {
             "app","cmd","commonpf32","commonpf64","group","localappdata",
-            "sys","tmp","uninstallexe","userappdata","userdesktop","userprograms" };
+            "sys","tmp","uninstallexe","userappdata","userdesktop","userprograms","userprofile" };
         foreach (Match m in Regex.Matches(iss, @"\{([a-zA-Z0-9_]+)\}"))
             check(allowedInno.Contains(m.Groups[1].Value),
                 "installer: valid Inno constant {" + m.Groups[1].Value + "}");

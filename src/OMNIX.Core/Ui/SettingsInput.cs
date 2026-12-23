@@ -103,11 +103,70 @@ namespace OMNIX.Core.Ui
                     c == ':' || c == '+';
                 if (!ok) return "<invalid>";
             }
-            // Key-shaped long opaque tokens are never model ids.
-            if (v.Length >= 32 && v.IndexOfAny(
-                    new[] { '.', '-', '_', '/', ':', '+' }) < 0)
-                return "<invalid>";
+            // Known API-key prefixes are never model ids, however short
+            // or separator-rich (sk-proj-..., gsk_..., AIza... pasted
+            // into the model box previously passed verbatim).
+            string lower = v.ToLowerInvariant();
+            foreach (string prefix in new[]
+                     {
+                         "sk-", "sk_", "gsk_", "xai-", "hf_", "nvapi-",
+                         "csk-", "pplx-", "r8_", "fw_", "pa-", "aiza",
+                         "aq.", "ghp_", "gho_", "ghu_", "ghs_", "ghr_",
+                         "github_pat_", "xoxb-", "xoxp-", "akia", "asia"
+                     })
+                if (lower.StartsWith(prefix, StringComparison.Ordinal))
+                    return "<invalid>";
+            // Key-shaped long opaque tokens are never model ids, but
+            // length/case alone must not block real long ids
+            // (DeepSeek-R1-Distill-Qwen-32B-Instruct is 38 chars of
+            // mixed case joined only by '-'). Judge by segment shape:
+            // a key is random chunks (upper+lower+digit in one chunk,
+            // or several long lower+digit chunks, or a UUID); a model
+            // id is word/number segments. Id structure ('/', ':',
+            // '.', '+') still passes outright.
+            if (v.Length >= 32 &&
+                v.IndexOfAny(new[] { '/', ':', '.', '+' }) < 0)
+            {
+                if (IsUuidShape(v)) return "<invalid>";
+                string[] segments = v.Split('-', '_');
+                int randomChunks = 0, lowerDigitChunks = 0;
+                foreach (string segment in segments)
+                {
+                    bool up = false, low = false, dig = false;
+                    foreach (char c in segment)
+                    {
+                        if (c >= 'A' && c <= 'Z') up = true;
+                        else if (c >= 'a' && c <= 'z') low = true;
+                        else if (c >= '0' && c <= '9') dig = true;
+                    }
+                    if (segment.Length >= 6 && up && low && dig)
+                        randomChunks++;
+                    else if (segment.Length >= 8 && low && dig && !up)
+                        lowerDigitChunks++;
+                }
+                if (segments.Length == 1)
+                    // One opaque 32+ chunk with no separator at all
+                    // is never a model id.
+                    return "<invalid>";
+                else if (randomChunks >= 2 || lowerDigitChunks >= 3)
+                    return "<invalid>";
+            }
             return v;
+        }
+
+        private static bool IsUuidShape(string v)
+        {
+            if (v.Length != 36 || v[8] != '-' || v[13] != '-' ||
+                v[18] != '-' || v[23] != '-') return false;
+            for (int i = 0; i < v.Length; i++)
+            {
+                if (i == 8 || i == 13 || i == 18 || i == 23) continue;
+                char c = v[i];
+                bool hex = (c >= '0' && c <= '9') ||
+                    (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!hex) return false;
+            }
+            return true;
         }
 
         /// <summary>Blank business defaults fall back to the shipped

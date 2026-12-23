@@ -4,6 +4,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using Newtonsoft.Json.Linq;
+using OMNIX.Core.Logging;
 
 namespace OMNIX.Core.Updates
 {
@@ -70,6 +71,9 @@ namespace OMNIX.Core.Updates
             // Digits only (no sign, no spaces inside), bounded length so a
             // hostile tag cannot overflow or look like a build number.
             if (string.IsNullOrEmpty(part) || part.Length > 5) return false;
+            // Canonical form only: "v00.02" is not the published "v0.2"
+            // tag/asset pair and must fail closed, not alias it.
+            if (part.Length > 1 && part[0] == '0') return false;
             for (int i = 0; i < part.Length; i++)
             {
                 if (part[i] < '0' || part[i] > '9') return false;
@@ -311,6 +315,11 @@ namespace OMNIX.Core.Updates
                     "Release response is not valid JSON: " + ex.Message);
             }
 
+            // "latest" excludes these, but never trust a body that says
+            // otherwise: a draft/prerelease must not become an update.
+            if (BoolValue(root["draft"]) || BoolValue(root["prerelease"]))
+                return CheckFailure(UpdateStatus.MalformedResponse, null,
+                    "Release is a draft or prerelease; refusing it.");
             string tag = StringValue(root["tag_name"]);
             UpdateVersion version;
             if (!UpdateVersion.TryParse(tag, out version))
@@ -326,8 +335,8 @@ namespace OMNIX.Core.Updates
             string exactLiteName =
                 "OMNIX-Setup-" + version.ToPlainString() + "-Lite.exe";
             string liteName = null, liteUrl = null;
-            string fallbackLiteName = null, fallbackLiteUrl = null;
             string checksumUrl = null;
+            bool duplicateLite = false, duplicateChecksum = false;
 
             foreach (JToken token in assets)
             {
@@ -335,34 +344,41 @@ namespace OMNIX.Core.Updates
                 if (asset == null) continue;
                 string name = StringValue(asset["name"]);
                 string url = StringValue(asset["browser_download_url"]);
-                if (string.IsNullOrEmpty(name) || !IsAllowedDownloadUrl(url))
-                    continue;
-
-                if (string.Equals(name, exactLiteName,
+                string state = StringValue(asset["state"]);
+                if (state != null &&
+                    !string.Equals(state, "uploaded",
                         StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (string.IsNullOrEmpty(name))
+                    continue;
+                // Exact asset for THIS tag/version only, at its exact
+                // ali-shortcuts/omnix release URL. Any other *-Lite.exe
+                // (older version, other repo, other tag) is not this
+                // update and must never be installed under its name.
+                if (string.Equals(name, exactLiteName,
+                        StringComparison.Ordinal))
                 {
+                    if (!IsReleaseAssetUrl(url, tag.Trim(), exactLiteName))
+                        continue;
+                    if (liteName != null) duplicateLite = true;
                     liteName = name;
                     liteUrl = url;
                 }
-                else if (fallbackLiteName == null &&
-                         name.EndsWith("-Lite.exe",
-                             StringComparison.OrdinalIgnoreCase))
-                {
-                    fallbackLiteName = name;
-                    fallbackLiteUrl = url;
-                }
                 else if (string.Equals(name, ChecksumAssetName,
-                             StringComparison.OrdinalIgnoreCase))
+                             StringComparison.Ordinal))
                 {
+                    if (!IsReleaseAssetUrl(url, tag.Trim(),
+                            ChecksumAssetName))
+                        continue;
+                    if (checksumUrl != null) duplicateChecksum = true;
                     checksumUrl = url;
                 }
             }
 
-            if (liteName == null)
-            {
-                liteName = fallbackLiteName;
-                liteUrl = fallbackLiteUrl;
-            }
+            if (duplicateLite || duplicateChecksum)
+                return CheckFailure(UpdateStatus.MalformedResponse, null,
+                    "Release " + version + " lists its installer or " +
+                    "checksum asset more than once; refusing ambiguity.");
             if (liteName == null)
                 return CheckFailure(UpdateStatus.MissingAsset, null,
                     "Release " + version + " has no Lite installer asset.");
@@ -371,9 +387,11 @@ namespace OMNIX.Core.Updates
                     "Release " + version + " has no " + ChecksumAssetName +
                     " asset; refusing to update without a checksum.");
 
+            string htmlUrl = StringValue(root["html_url"]);
+            if (!IsReleasePageUrl(htmlUrl, tag.Trim())) htmlUrl = null;
             var release = new UpdateReleaseInfo(version, tag.Trim(),
                 liteName, liteUrl, ChecksumAssetName, checksumUrl,
-                StringValue(root["html_url"]));
+                htmlUrl);
             return new UpdateCheckResult(UpdateStatus.None, null, release,
                 "Parsed release " + version + ".");
         }
@@ -385,10 +403,84 @@ namespace OMNIX.Core.Updates
             return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
         }
 
+        private static bool BoolValue(JToken token)
+        {
+            return token != null && token.Type == JTokenType.Boolean &&
+                   (bool)token;
+        }
+
+        /// <summary>Exact installer file name for a version.</summary>
+        public static string LiteAssetNameFor(UpdateVersion version)
+        {
+            return "OMNIX-Setup-" + version.ToPlainString() + "-Lite.exe";
+        }
+
+        /// <summary>
+        /// True only for the exact asset URL of this repo/release:
+        /// https://github.com/ali-shortcuts/omnix/releases/download/
+        /// {tag}/{assetName}. A GitHub-host URL for another repo, tag or
+        /// file (whose checksum file could agree with it) is refused.
+        /// </summary>
+        public static bool IsReleaseAssetUrl(string url, string tag,
+            string assetName)
+        {
+            if (string.IsNullOrEmpty(tag) ||
+                string.IsNullOrEmpty(assetName) ||
+                assetName.IndexOf('/') >= 0 ||
+                assetName.IndexOf('\\') >= 0)
+                return false;
+            string expected =
+                "https://github.com/ali-shortcuts/omnix/releases/download/" +
+                tag + "/" + assetName;
+            return string.Equals((url ?? string.Empty).Trim(), expected,
+                StringComparison.Ordinal);
+        }
+
+        public static bool IsReleasePageUrl(string url, string tag)
+        {
+            if (string.IsNullOrEmpty(tag)) return false;
+            return string.Equals((url ?? string.Empty).Trim(),
+                "https://github.com/ali-shortcuts/omnix/releases/tag/" + tag,
+                StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// File name the UI may write/launch for this release, or null.
+        /// Only the exact expected name: never a path, never another
+        /// version's installer (path-traversal / wrong-file guard for
+        /// Path.Combine in the caller).
+        /// </summary>
+        public static string SafeInstallerFileName(UpdateReleaseInfo release)
+        {
+            if (release == null) return null;
+            string exact = LiteAssetNameFor(release.Version);
+            return string.Equals(release.LiteAssetName, exact,
+                StringComparison.Ordinal) ? exact : null;
+        }
+
         private static UpdateCheckResult CheckFailure(UpdateStatus status,
             UpdateVersion? currentVersion, string message)
         {
+            RecordUpdateFailure("update_check", status, message, null);
             return new UpdateCheckResult(status, currentVersion, null, message);
+        }
+
+        // Every update failure lands in the sendable bug file under
+        // category "update" (previously the catch points recorded
+        // nothing, so check/download/checksum failures were invisible
+        // in omnix-bugs.json). Warning, never fatal: a failed update
+        // check must not look like an app crash. Monitor redacts and
+        // bounds the message itself; never throws into update flow.
+        private static void RecordUpdateFailure(string operation,
+            UpdateStatus status, string message, Exception exception)
+        {
+            try
+            {
+                BugMonitor.RecordStructured("warning", "update", operation,
+                    status.ToString(), message, null, 0, exception,
+                    null, null, null, true);
+            }
+            catch { }
         }
 
         // ----------------------------------------------------------------
@@ -477,7 +569,9 @@ namespace OMNIX.Core.Updates
                 string.IsNullOrWhiteSpace(assetName))
                 return null;
 
-            string wanted = BaseName(assetName.Trim());
+            string wanted = assetName.Trim();
+            if (wanted.IndexOf('/') >= 0 || wanted.IndexOf('\\') >= 0)
+                return null;
             string found = null;
 
             string[] lines = text.Split('\n');
@@ -493,7 +587,12 @@ namespace OMNIX.Core.Updates
                 if (name.StartsWith("*", StringComparison.Ordinal))
                     name = name.Substring(1).Trim();
                 if (!IsSha256Hex(hash)) continue;
-                if (!string.Equals(BaseName(name), wanted,
+                // Exact file name (optionally "./name") only: an entry
+                // for "dist/OMNIX-Setup-0.2-Lite.exe" or any other path
+                // is a different file's entry, not this asset's.
+                string entryName = name.StartsWith("./",
+                    StringComparison.Ordinal) ? name.Substring(2) : name;
+                if (!string.Equals(entryName, wanted,
                         StringComparison.OrdinalIgnoreCase))
                     continue;
 
@@ -509,12 +608,6 @@ namespace OMNIX.Core.Updates
             for (int i = 0; i < line.Length; i++)
                 if (line[i] == ' ' || line[i] == '\t') return i;
             return -1;
-        }
-
-        private static string BaseName(string path)
-        {
-            int slash = Math.Max(path.LastIndexOf('/'), path.LastIndexOf('\\'));
-            return slash >= 0 ? path.Substring(slash + 1) : path;
         }
 
         private static bool IsSha256Hex(string text)
@@ -599,6 +692,26 @@ namespace OMNIX.Core.Updates
                     null, null,
                     "Release is missing its installer or checksum asset; " +
                     "refusing to download unverified bytes.");
+            // Re-validate identity before ANY download, even for a
+            // hand-constructed release: exact Lite name for the version,
+            // exact checksum name, both at this tag's repo URLs, tag
+            // naming this version. Fail closed, fetch nothing.
+            if (SafeInstallerFileName(release) == null ||
+                !string.Equals(release.ChecksumAssetName, ChecksumAssetName,
+                    StringComparison.Ordinal) ||
+                !(string.Equals(release.Tag, release.Version.ToString(),
+                      StringComparison.Ordinal) ||
+                  string.Equals(release.Tag,
+                      release.Version.ToPlainString(),
+                      StringComparison.Ordinal)) ||
+                !IsReleaseAssetUrl(release.LiteAssetUrl, release.Tag,
+                    release.LiteAssetName) ||
+                !IsReleaseAssetUrl(release.ChecksumAssetUrl, release.Tag,
+                    ChecksumAssetName))
+                return DownloadFailure(UpdateStatus.MissingAsset, release,
+                    null, null,
+                    "Release identity does not match its version/tag/" +
+                    "repo asset URLs; refusing to download.");
             if (maxInstallerBytes <= 0 || maxChecksumBytes <= 0)
                 return DownloadFailure(UpdateStatus.DownloadError, release,
                     null, null, "Invalid download size limits.");
@@ -679,6 +792,7 @@ namespace OMNIX.Core.Updates
             UpdateReleaseInfo release, string expected, string actual,
             string message)
         {
+            RecordUpdateFailure("update_download", status, message, null);
             return new UpdateDownloadResult(status, release, null,
                 expected, actual, message);
         }
@@ -807,10 +921,12 @@ namespace OMNIX.Core.Updates
                         (SecurityProtocolType)((current & ~legacy) |
                             (int)SecurityProtocolType.Tls12);
                 }
-                catch
+                catch (Exception ex)
                 {
                     // Newer runtimes manage TLS themselves; the request
                     // below still negotiates TLS 1.2+ by default there.
+                    RecordUpdateFailure("update_tls", UpdateStatus.NetworkError,
+                        "TLS pinning skipped: " + ex.Message, ex);
                 }
                 _tlsConfigured = true;
             }

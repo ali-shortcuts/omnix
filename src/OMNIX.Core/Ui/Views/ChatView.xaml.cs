@@ -140,6 +140,7 @@ namespace OMNIX.Core.Ui
             MessagesScroll.PreviewKeyDown += OnSelectionKeyDown;
             PreviewKeyDown += OnCtrlCStop;
             InputBox.GotKeyboardFocus += (sender, args) => ClearRangeSelection();
+            UpdateEmptyHero(); // Preview badge only on a truly empty chat
             ApplyA11yLabels(); // names/tooltips/help + earlier/jump pills
             ApplyExecutionDetails(false); // Steps collapsed by default, inside composer
         }
@@ -695,7 +696,7 @@ namespace OMNIX.Core.Ui
                 {
                     var previous = settings.AgentMode;
                     settings.AgentMode = mode;
-                    OMNIX.Core.Settings.SettingsManager.Instance.SaveExplicit();
+                    OMNIX.Core.Settings.SettingsManager.Instance.Save();
                     if (!OMNIX.Core.Settings.SettingsManager.Instance.LastSaveSucceeded)
                     {
                         // Save refused/failed (lock, corrupt file, disk):
@@ -1131,10 +1132,13 @@ namespace OMNIX.Core.Ui
         {
             RuntimeDiagnosticJournal.Ui("on_menu_toggle_theme");
             var settings = OMNIX.Core.Settings.SettingsManager.Instance.Settings;
+            var previousTheme = settings.Theme;
             settings.Theme = settings.Theme == OMNIX.Core.Settings.ThemeMode.Light
                 ? OMNIX.Core.Settings.ThemeMode.Dark
                 : OMNIX.Core.Settings.ThemeMode.Light;
-            OMNIX.Core.Settings.SettingsManager.Instance.SaveExplicit();
+            OMNIX.Core.Settings.SettingsManager.Instance.Save();
+            if (!OMNIX.Core.Settings.SettingsManager.Instance.LastSaveSucceeded)
+                settings.Theme = previousTheme;
             Theming.ThemeManager.Instance.NotifySettingsChanged();
         }
 
@@ -1904,17 +1908,19 @@ namespace OMNIX.Core.Ui
             // in the chronological activity lines below (old at
             // top, latest at bottom), and Ctrl+C stopping is
             // explained in the guide, not in the header.
+            // While busy the header is ALWAYS Waiting (or Stopping):
+            // complete/failed/cancelled are per-TOOL phases too, and
+            // blanking on them left no header/clock mid-request until
+            // the next round. The header clears only when the whole
+            // request ends (not busy / ClearExecutionStatus).
             ExecutionText.Text = _stopRequested
                 ? Localization.Strings.T("S.Chat.Stopping", UiLanguage)
-                : IsTerminalExecutionPhase(_lastOperationPhase)
-                ? "" : Localization.Strings.T(
+                : Localization.Strings.T(
                     "S.Execution.Phase.Waiting", UiLanguage);
-            // Busy + non-terminal: the header must be visible. An
-            // empty header here is the "activity showed nothing"
-            // failure and now records an activity_header particle
-            // instead of passing as a legal terminal state.
-            bool headerExpectedVisible =
-                !IsTerminalExecutionPhase(_lastOperationPhase);
+            // Busy: the header must be visible. An empty header here
+            // is the "activity showed nothing" failure and records an
+            // activity_header particle instead of passing as legal.
+            bool headerExpectedVisible = true;
             string headerViolation = ActivityMonitorGuard.HeaderViolation(
                 ExecutionText.Text,
                 Localization.Strings.T("S.Execution.Phase.Waiting", UiLanguage),
@@ -1993,15 +1999,10 @@ namespace OMNIX.Core.Ui
             if (!_activityUserCollapsed &&
                 ExecutionDetails.Visibility != Visibility.Visible)
                 ApplyExecutionDetails(true);
-            bool terminal = IsTerminalExecutionPhase(phase);
-            if (terminal)
-            {
-                // Nothing is being waited on: the provider label ends
-                // with the terminal phase,
-                // not only when the whole request unwinds.
-                _executionProviderLabel = "";
-            }
-            else if (_elapsedTimer == null) StartElapsedTimer();
+            // Per-tool terminal phases do not end the request: the
+            // elapsed clock keeps running while busy (a following
+            // repair/failover round resumes the same count).
+            if (_elapsedTimer == null) StartElapsedTimer();
             ComposerStatusRow.Visibility = Visibility.Visible;
             RenderExecutionStatus();
             string lesson = TeachingLesson(phase, UiLanguage);
@@ -2145,14 +2146,9 @@ namespace OMNIX.Core.Ui
                     ";stepMs=" + stepMs + ";totalMs=" + totalMs +
                     ";generation=" + generation);
             }
-            if (terminal)
-            {
-                // Heartbeat pauses at the terminal phase but the
-                // watch keeps running: a following repair/failover
-                // phase resumes the SAME elapsed count, never zero.
-                StopElapsedTimer(clearWatch: false);
-                ExecutionElapsed.Text = "";
-            }
+            // No terminal clear here: while busy, header + elapsed
+            // stay visible through per-tool complete/failed phases.
+            // ClearExecutionStatus (request end) erases them.
         }
 
         // ------------------------------------------------ inline confirmation
@@ -2223,14 +2219,19 @@ namespace OMNIX.Core.Ui
                 : !string.IsNullOrEmpty(preview.Title)
                     ? preview.Title
                     : Localization.Strings.T("S.Tools.ConfirmTitle", lang);
-            InlineConfirmTitle.Text = Localization.BidiText.ForUi(title, persian);
+            // Strip bidi spoofing before isolating, exactly like the
+            // modal dialog: a U+202E in the preview must not render
+            // reversed in the confirmation the user approves from.
+            InlineConfirmTitle.Text = Localization.BidiText.ForUi(
+                Localization.BidiText.StripSpoofingControls(title), persian);
             string summary = persian ? preview.SummaryFa : preview.SummaryEn;
             if (string.IsNullOrEmpty(summary) && preview.Diff != null)
                 summary = preview.Diff.SummaryText(persian);
             if (string.IsNullOrEmpty(summary))
                 summary = !string.IsNullOrEmpty(preview.TargetLabel)
                     ? preview.TargetLabel : (preview.After ?? "");
-            InlineConfirmSummary.Text = Localization.BidiText.ForUi(summary, persian);
+            InlineConfirmSummary.Text = Localization.BidiText.ForUi(
+                Localization.BidiText.StripSpoofingControls(summary), persian);
             InlineConfirmUndo.Text = Localization.Strings.T(
                 preview.Safety == Tools.WriteSafety.SafeNewSheets
                     ? "S.Dialog.SafeNewSheets" : "S.Tools.UndoDepends", lang);
@@ -2242,7 +2243,8 @@ namespace OMNIX.Core.Ui
                           (preview.Before ?? "") + "\n" +
                           Localization.Strings.T("S.Dialog.AfterExact", lang) + "\n" +
                           (preview.After ?? "");
-            InlineConfirmDetails.Text = Localization.BidiText.ForUi(details, persian);
+            InlineConfirmDetails.Text = Localization.BidiText.ForUi(
+                Localization.BidiText.StripSpoofingControls(details), persian);
             // Details direction follows the details text itself, not
             // the UI language (English sheet data in a fa pane).
             InlineConfirmDetails.FlowDirection =

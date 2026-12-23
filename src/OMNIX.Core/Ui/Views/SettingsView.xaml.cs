@@ -29,7 +29,19 @@ namespace OMNIX.Core.Ui
         private bool _syncingModel;
         private bool _apiKeyVisible;
         private bool _syncingApiKey;
+        // True only when the user actually edited the key box since
+        // it was loaded/persisted. Dirty cannot be derived after a
+        // remote reload: the displayed (old stored) key then differs
+        // from the NEW stored key, so a comparison resurrects a key
+        // the other host rotated/deleted.
+        private bool _apiKeyDirty;
         private string _displayedProviderId;
+        // Key value last loaded into the box from storage. Dirty checks
+        // compare against THIS, never against current storage: callers
+        // reload settings before RefreshFromExternalChange, so comparing
+        // against storage made an untouched box look dirty after another
+        // host rotated/deleted the key and resurrected the old key.
+        private string _loadedApiKey = "";
         private bool _loadedOnce;
         private double _loadedStepDelaySliderValue = -1;
         private System.ComponentModel.DependencyPropertyDescriptor
@@ -89,11 +101,19 @@ namespace OMNIX.Core.Ui
             };
             ApiKeyBox.PasswordChanged += (sender, args) =>
             {
-                if (!_syncingApiKey) InvalidateVerification();
+                if (!_syncingApiKey)
+                {
+                    if (!_loading) _apiKeyDirty = true;
+                    InvalidateVerification();
+                }
             };
             ApiKeyPlainBox.TextChanged += (sender, args) =>
             {
-                if (!_syncingApiKey) InvalidateVerification();
+                if (!_syncingApiKey)
+                {
+                    if (!_loading) _apiKeyDirty = true;
+                    InvalidateVerification();
+                }
             };
             CustomBaseUrlBox.TextChanged += (sender, args) => InvalidateVerification();
             CloudflareAccountBox.TextChanged += (sender, args) => InvalidateVerification();
@@ -135,6 +155,8 @@ namespace OMNIX.Core.Ui
                 ApiKeyPlainBox.Visibility = Visibility.Collapsed;
                 ApiKeyBox.Visibility = Visibility.Visible;
                 ApiKeyBox.Password = SettingsManager.Instance.GetApiKey(providerId) ?? "";
+                _apiKeyDirty = false;
+                _loadedApiKey = ApiKeyBox.Password;
                 UpdateApiKeyEyeLabel();
             }
             finally { _syncingApiKey = false; }
@@ -196,14 +218,34 @@ namespace OMNIX.Core.Ui
             _testResultWatching = false;
         }
 
-        private void PersistApiKey()
+        // True when the typed key was persisted (or already stored);
+        // false when it was rejected, so Save can report failure
+        // instead of navigating away as if the new key saved.
+        private bool PersistApiKey()
         {
-            if (_loading || string.IsNullOrEmpty(_displayedProviderId)) return;
+            if (_loading || string.IsNullOrEmpty(_displayedProviderId)) return true;
             string key = (CurrentApiKey ?? "").Trim();
+            if (!SettingsManager.IsApiKeyAcceptable(key))
+            {
+                TestResultText.Text =
+                    Localization.Strings.T("S.Settings.SaveFailed");
+                return false;
+            }
             string stored = SettingsManager.Instance.GetApiKey(_displayedProviderId) ?? "";
-            if (!string.Equals(key, stored, StringComparison.Ordinal))
+            // Dirty empty box also persists: it explicitly clears a
+            // preserved undecryptable key that displays as empty.
+            // Persist only an actual edit (dirty + changed from the
+            // loaded value), or a dirty empty box clearing a preserved
+            // undecryptable key. Comparing against storage alone
+            // resurrects a stale displayed key over another host's
+            // rotation/deletion.
+            if (_apiKeyDirty &&
+                (!string.Equals(key, (_loadedApiKey ?? "").Trim(),
+                    StringComparison.Ordinal) ||
+                 (key.Length == 0 && stored.Length > 0)))
             {
                 SettingsManager.Instance.SetApiKey(_displayedProviderId, key);
+                _loadedApiKey = key;
                 // Value-free evidence that the credential rotated
                 // (the key itself never enters the monitor).
                 RuntimeDiagnosticJournal.Settings(
@@ -218,6 +260,8 @@ namespace OMNIX.Core.Ui
                     .EndpointConfig(_displayedProviderId);
                 if (cfg != null) cfg.SupportsVision = null;
             }
+            _apiKeyDirty = false;
+            return true;
         }
 
         private void OnApiKeyLostFocus(object sender, RoutedEventArgs e)
@@ -248,16 +292,20 @@ namespace OMNIX.Core.Ui
             string typedKey = CurrentApiKey;
             bool wasVisible = _apiKeyVisible;
             string providerBefore = _displayedProviderId;
-            // Only an unsaved edit is preserved: restoring a key that
-            // merely equalled the old stored value resurrects a key
-            // the other host rotated/deleted, and restoring it after
-            // a remote provider switch cross-assigns it to the new
-            // provider.
-            bool keyDirty = providerBefore != null &&
+            // Only an actual unsaved edit is preserved (tracked at
+            // edit time): comparing against the stored key here is
+            // post-reload, so the merely-displayed old key differs
+            // from the other host's rotated/deleted key and would be
+            // restored — then re-saved, resurrecting it. Restoring
+            // after a remote provider switch would also cross-assign.
+            bool keyDirty = _apiKeyDirty && providerBefore != null &&
                 !string.Equals((typedKey ?? "").Trim(),
-                    SettingsManager.Instance.GetApiKey(providerBefore) ?? "",
+                    (_loadedApiKey ?? "").Trim(),
                     StringComparison.Ordinal);
             LoadFromSettings();
+            // Another host may have rotated key/provider: stale
+            // "Working" results from before must not survive.
+            TestResultText.Text = "";
             if (!keyDirty || !string.Equals(providerBefore,
                     _displayedProviderId, StringComparison.Ordinal))
             {
@@ -276,6 +324,7 @@ namespace OMNIX.Core.Ui
                     _apiKeyVisible = true;
                 }
                 else ApiKeyBox.Password = typedKey ?? "";
+                _apiKeyDirty = true; // still an unsaved edit
                 UpdateApiKeyEyeLabel();
             }
             finally { _syncingApiKey = false; }
@@ -1489,7 +1538,12 @@ namespace OMNIX.Core.Ui
                 TestResultText.Text = Localization.Strings.T("S.Settings.ChangedElsewhere");
                 return;
             }
-            SaveProviderFields();
+            if (!SaveProviderFields())
+            {
+                TestResultText.Text =
+                    Localization.Strings.T("S.Settings.SaveFailed");
+                return;
+            }
             SaveGeneralFields();
             SettingsManager.Instance.SaveExplicit();
             if (!SettingsManager.Instance.LastSaveSucceeded)
@@ -1515,19 +1569,20 @@ namespace OMNIX.Core.Ui
             if (info != null) UpdateProviderUi(info);
         }
 
-        private void SaveProviderFields()
+        private bool SaveProviderFields()
         {
             var info = ProviderCombo.SelectedItem as ProviderInfo;
             var settings = SettingsManager.Instance.Settings;
 
-            SaveDisplayedProviderFields();
+            bool keyOk = SaveDisplayedProviderFields();
             if (info != null) settings.SelectedProviderId = info.Id;
             SettingsManager.Instance.Save();
+            return keyOk;
         }
 
-        private void SaveDisplayedProviderFields()
+        private bool SaveDisplayedProviderFields()
         {
-            if (string.IsNullOrEmpty(_displayedProviderId)) return;
+            if (string.IsNullOrEmpty(_displayedProviderId)) return true;
             var settings = SettingsManager.Instance.Settings;
 
             var customConfig = settings.EndpointConfig(_displayedProviderId);
@@ -1536,7 +1591,7 @@ namespace OMNIX.Core.Ui
                 string apiType = CustomApiTypeCombo.SelectedIndex == 1 ? "Anthropic" : CustomApiTypeCombo.SelectedIndex == 2 ? "Gemini" : "OpenAI";
                 if (!string.Equals(customConfig.ApiType, apiType, StringComparison.Ordinal) ||
                     !string.Equals((CurrentApiKey ?? "").Trim(),
-                        SettingsManager.Instance.GetApiKey(_displayedProviderId) ?? "",
+                        (_loadedApiKey ?? "").Trim(),
                         StringComparison.Ordinal) ||
                     !string.Equals(customConfig.BaseUrl, CustomBaseUrlBox.Text.Trim(), StringComparison.Ordinal) ||
                     (!string.Equals(customConfig.Model, EffectiveModelId, StringComparison.Ordinal)))
@@ -1550,7 +1605,7 @@ namespace OMNIX.Core.Ui
             if (_displayedProviderId == "cloudflare") settings.CloudflareAccountId = CloudflareAccountBox.Text.Trim();
             if (settings.Models == null) settings.Models = new Dictionary<string, string>();
             settings.Models[_displayedProviderId] = EffectiveModelId;
-            PersistApiKey();
+            return PersistApiKey();
         }
 
         private void SaveGeneralFields()

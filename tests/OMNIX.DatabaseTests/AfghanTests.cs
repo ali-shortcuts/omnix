@@ -70,7 +70,7 @@ internal static class AfghanTests
         _eq(350.0, Eval(fuel, "pumps", "meter_sold", 0), "afghan fuel meter sold");
         _eq("{total}-{paid}", fuel.Entity("credit_sales").Field("balance").Formula, "afghan fuel قرض باقی‌مانده formula");
         _eq(310000.0, Eval(fuel, "purchases", "total", 0), "afghan fuel purchase total");
-        Check(fuel.Summary.Metrics.Count == 10, "afghan fuel summary metrics");
+        Check(fuel.Summary.Metrics.Count == 14, "afghan fuel summary metrics");
 
         // --- طلا فروشی: عیار is a choice, never a formula input ---
         var gold = Load("gold_shop");

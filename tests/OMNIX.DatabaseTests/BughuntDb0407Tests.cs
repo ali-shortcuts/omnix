@@ -163,7 +163,7 @@ internal static class BughuntDb0407Tests
         Check(distinct.Contains("MMULT(") && distinct.Contains("TRANSPOSE(") &&
               !distinct.Contains("COUNTIF("),
             "db0407 distinct: equality/MMULT form, no COUNTIF", distinct);
-        Check(distinct.Contains("<>\"\")/MMULT") &&
+        Check(distinct.Contains("<>\"\")/(MMULT") &&
               distinct.Contains("*(TRANSPOSE("),
             "db0407 distinct: blanks excluded from numerator and denominator");
         Check(FormulaCatalog.IsCompatibleWith(distinct, 15),
@@ -181,7 +181,8 @@ internal static class BughuntDb0407Tests
     private static void LongKeyTests()
     {
         string lookup = FormulaCatalog.LookupValue("$C5", "اجناس", "B", "E", 5, 204);
-        Check(lookup.Contains("AND(ISTEXT($C5),LEN($C5)>255)") &&
+        Check(lookup.Contains("AND(ISTEXT($C5),LEN(SUBSTITUTE(") &&
+              lookup.Contains(">255)") &&
               lookup.Contains("MATCH(1,INDEX(--("),
             "db0407 long key: lookup branches past 255 chars", lookup);
         Check(lookup.Contains("MATCH(IF(ISTEXT($C5),SUBSTITUTE("),
@@ -215,7 +216,8 @@ internal static class BughuntDb0407Tests
         var plan = DatabaseCompiler.Compile(spec);
         var stage = plan.Stages.FirstOrDefault(s => s.Id == "db-aggregate-goods-stock");
         string formula = stage != null ? (string)stage.Args["formula"] : "";
-        Check(formula.Contains("LEN($B5)>255),SUMPRODUCT(--(") &&
+        Check(formula.Contains("LEN(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($B5") &&
+              formula.Contains(">255),SUMPRODUCT(--(") &&
               formula.Contains("<>\"لغو\"") && formula.Contains("SUMIFS("),
             "db0407 long key: stock aggregate branches, لغو excluded both ways",
             formula);

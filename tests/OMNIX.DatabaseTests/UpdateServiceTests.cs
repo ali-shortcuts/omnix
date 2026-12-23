@@ -125,9 +125,9 @@ public static class UpdateServiceTests
             ReleaseJson("v0.3",
                 Asset("OMNIX-Setup-Lite.exe", LiteUrl),
                 Asset("SHA256SUMS.txt", SumsUrl)));
-        check(fallback.Release != null &&
-              fallback.Release.LiteAssetName == "OMNIX-Setup-Lite.exe",
-            "update: falls back to any *-Lite.exe asset");
+        check(fallback.Status == UpdateStatus.MissingAsset &&
+              fallback.Release == null,
+            "update: no fallback to a non-exact *-Lite.exe asset (upd1737)");
 
         check(UpdateService.ParseLatestReleaseJson(ReleaseJson("v0.3",
                   Asset("OMNIX-Setup-0.3-Offline.exe", OfflineUrl),
@@ -202,9 +202,11 @@ public static class UpdateServiceTests
               AbcSha256,
             "update: sums uppercase hash, tab, *./ prefix parses lowercase");
         check(UpdateService.ParseSha256Sums(
-                  "# comment\n\n" + AbcSha256 + "  dist/" + LiteName + "\n",
-                  LiteName.ToLowerInvariant()) == AbcSha256,
-            "update: sums skips comments/blanks, matches basename any case");
+                  "# comment\n\n" + AbcSha256 + "  " + LiteName + "\n",
+                  LiteName.ToLowerInvariant()) == AbcSha256 &&
+              UpdateService.ParseSha256Sums(
+                  AbcSha256 + "  dist/" + LiteName + "\n", LiteName) == null,
+            "update: sums exact name only, directory entry refused (upd1737)");
         check(UpdateService.ParseSha256Sums(sums, "OMNIX-Setup-9.9-Lite.exe") == null &&
               UpdateService.ParseSha256Sums("", LiteName) == null &&
               UpdateService.ParseSha256Sums(null, LiteName) == null &&
