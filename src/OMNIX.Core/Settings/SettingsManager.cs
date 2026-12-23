@@ -103,6 +103,11 @@ namespace OMNIX.Core.Settings
         // Ciphertext we could not unprotect: carried through saves verbatim.
         private Dictionary<string, string> _preservedProtected =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // Providers the user explicitly cleared in this process:
+        // their preserved ciphertext must drop too (an undecryptable
+        // key displays empty, so plain-key diff alone never touches it).
+        private readonly HashSet<string> _explicitKeyDeletions =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // Merge base: the disk state this process last loaded or wrote.
         private JObject _baseSettings;
@@ -161,9 +166,10 @@ namespace OMNIX.Core.Settings
             if (_watchEnabled) StartWatching();
             // Legacy-plaintext purge / schema migration re-save, as before.
             // Merge-on-save makes this safe against a concurrent host.
-            // Explicit-grade: purging legacy plaintext / migrating must
-            // not be blocked by the future-schema routine-save guard.
-            if (needsPurgeSave) SaveCore(true, null, null, -1);
+            // Routine-grade: an automatic migration/purge must not
+            // overwrite a future-schema or corrupt file the guards
+            // protect (only a user's explicit Settings save may).
+            if (needsPurgeSave) SaveCore(false, null, null, -1);
         }
 
         // ------------------------------------------------------------ load
@@ -342,6 +348,11 @@ namespace OMNIX.Core.Settings
                         try { prot = Convert.FromBase64String(kv.Value); }
                         catch (FormatException)
                         {
+                            // Preserve verbatim like unprotect failures:
+                            // dropping here permanently deletes the
+                            // entry on the next save.
+                            if (!PreserveProtected(parsed, kv.Key, kv.Value))
+                                preservedDropped++;
                             invalidBase64++;
                             if (firstFailureProvider == null) firstFailureProvider = kv.Key;
                             continue;
@@ -370,7 +381,7 @@ namespace OMNIX.Core.Settings
                             "Stored API keys: " + unprotectFailed +
                             " could not be unprotected (ciphertext preserved, " +
                             "unavailable this session), " + invalidBase64 +
-                            " invalid base64 (dropped), " + preservedDropped +
+                             " invalid base64 (preserved), " + preservedDropped +
                             " preserved entries over cap (dropped); first " +
                             "affected provider '" + firstFailureProvider + "'.",
                             firstUnprotectError);
@@ -398,6 +409,7 @@ namespace OMNIX.Core.Settings
         /// (caller aggregates the count into one log line).</returns>
         private static bool PreserveProtected(ParsedFile parsed, string provider, string value)
         {
+            if (value == null || value.Length > 65536) return false;
             if (!parsed.PreservedProtected.ContainsKey(provider) &&
                 parsed.PreservedProtected.Count >= MaxPreservedKeys)
                 return false;
@@ -609,7 +621,8 @@ namespace OMNIX.Core.Settings
             Dictionary<string, string> mergedKeys =
                 SettingsMerge.MergeKeys(_baseKeys, currentKeys, remoteKeys);
             Dictionary<string, string> preserved =
-                ComputePreserved(remotePreserved, mergedKeys, currentKeys);
+                ComputePreserved(remotePreserved, mergedKeys, currentKeys,
+                    !remote.Corrupt && !remote.Missing);
 
             OmnixSettings mergedSettings = mergedJson.ToObject<OmnixSettings>() ??
                 CorruptDefaults();
@@ -660,23 +673,29 @@ namespace OMNIX.Core.Settings
             _missingReloads = 0;
             UpdateStatCache();
             _lastSaveSucceeded = true;
+            _explicitKeyDeletions.Clear();
             return ChangedArgs(changed, SettingsChangeSource.LocalSave);
         }
 
         private Dictionary<string, string> ComputePreserved(
             Dictionary<string, string> remotePreserved,
             Dictionary<string, string> mergedKeys,
-            Dictionary<string, string> currentKeys = null)
+            Dictionary<string, string> currentKeys = null,
+            bool remoteAuthoritative = false)
         {
             if (currentKeys == null) currentKeys = _plainKeys;
             var preserved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            // Start from what is on disk now; add our own preserved entries
-            // the disk does not know (e.g. first save after a corrupt-load
-            // recovery). Drop any provider this process explicitly set or
-            // deleted since base, and any now present as plaintext.
+            // Start from what is on disk now. When the disk file parsed
+            // cleanly it is authoritative: a preserved entry another
+            // host deleted must not resurrect from this process's stale
+            // copy. Only for corrupt/missing recovery do we add our own
+            // preserved entries the disk does not know. Drop any
+            // provider this process explicitly set or deleted since
+            // base, and any now present as plaintext.
             foreach (var kv in remotePreserved) preserved[kv.Key] = kv.Value;
-            foreach (var kv in _preservedProtected)
-                if (!preserved.ContainsKey(kv.Key)) preserved[kv.Key] = kv.Value;
+            if (!remoteAuthoritative)
+                foreach (var kv in _preservedProtected)
+                    if (!preserved.ContainsKey(kv.Key)) preserved[kv.Key] = kv.Value;
 
             var drop = new List<string>();
             foreach (string provider in preserved.Keys)
@@ -687,7 +706,8 @@ namespace OMNIX.Core.Settings
                 bool locallyTouched = hadBase != hasCurrent ||
                     (hadBase && hasCurrent && baseKey != currentKey) ||
                     (!hadBase && hasCurrent);
-                if (locallyTouched || mergedKeys.ContainsKey(provider)) drop.Add(provider);
+                if (locallyTouched || mergedKeys.ContainsKey(provider) ||
+                    _explicitKeyDeletions.Contains(provider)) drop.Add(provider);
             }
             foreach (string provider in drop) preserved.Remove(provider);
             return preserved;
@@ -814,7 +834,7 @@ namespace OMNIX.Core.Settings
             RaiseSettingsChanged(pending);
             // A legacy plaintext key found on disk must not linger: re-save
             // (merge-protected) to purge it into DPAPI storage.
-            if (purgePlaintext) SaveExplicit();
+            if (purgePlaintext) Save();
             return applied;
         }
 
@@ -885,7 +905,8 @@ namespace OMNIX.Core.Settings
             Dictionary<string, string> mergedKeySet =
                 SettingsMerge.MergeKeys(_baseKeys, _plainKeys, remote.PlainKeys);
             Dictionary<string, string> preserved =
-                ComputePreserved(remote.PreservedProtected, mergedKeySet);
+                ComputePreserved(remote.PreservedProtected, mergedKeySet,
+                    null, true);
 
             OmnixSettings mergedSettings = mergedSettingsJson.ToObject<OmnixSettings>() ??
                 CorruptDefaults();
@@ -1040,6 +1061,17 @@ namespace OMNIX.Core.Settings
             }
         }
 
+        /// <summary>True when a typed key would be accepted (empty =
+        /// clear is always acceptable). Settings UI checks this so a
+        /// rejected paste is reported, not silently "saved".</summary>
+        public static bool IsApiKeyAcceptable(string plainKey)
+        {
+            string key = string.IsNullOrWhiteSpace(plainKey)
+                ? null : plainKey.Trim();
+            return key == null || (key.Length <= MaxApiKeyChars &&
+                !ContainsControlChar(key));
+        }
+
         public void SetApiKey(string providerId, string plainKey)
         {
             if (string.IsNullOrWhiteSpace(providerId)) return;
@@ -1066,10 +1098,15 @@ namespace OMNIX.Core.Settings
             }
             lock (_gate)
             {
-                if (key == null) _plainKeys.Remove(id);
+                if (key == null)
+                {
+                    _plainKeys.Remove(id);
+                    _explicitKeyDeletions.Add(id);
+                }
                 else
                 {
                     _plainKeys[id] = key;
+                    _explicitKeyDeletions.Remove(id);
                     LogRedactor.RegisterKnownSecret(key);
                 }
             }

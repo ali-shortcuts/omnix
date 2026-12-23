@@ -146,7 +146,7 @@ namespace OMNIX.Core.Context
                     // Read-only citation chip ("¶n"): select that paragraph
                     // and scroll it into view; nothing is written.
                     int paragraphIndex = 0;
-                    if (int.TryParse(args.Get("paragraph", "0"), out paragraphIndex)
+                    if (HostGuards.TryParseIntArg(args.Get("paragraph", "0"), out paragraphIndex)
                         && paragraphIndex >= 1)
                     {
                         if (paragraphIndex > doc.Paragraphs.Count) return;
@@ -709,8 +709,8 @@ namespace OMNIX.Core.Context
                     // dropped the journal snapshot for that shape.
                     int index = 0;
                     if (args != null)
-                        int.TryParse(Convert.ToString(args["paragraph"]),
-                            out index);
+                        HostGuards.TryParseIntArg(
+                            Convert.ToString(args["paragraph"]), out index);
                     string after = StringArg(args, "text");
                     if (doc != null && index >= 1 && after != null)
                     {
@@ -782,6 +782,13 @@ namespace OMNIX.Core.Context
                     // main-story offset would overwrite body text).
                     var doc = CapabilityArgs.ActiveWordDocument(_app);
                     string after = StringArg(args, "text");
+                    // Even-page apply writes trimmed text; snapshot the
+                    // exact after-state or the revert guard compares
+                    // against padded text and always refuses.
+                    if (after != null &&
+                        capability.EndsWith("even_page",
+                            StringComparison.Ordinal))
+                        after = after.Trim();
                     var section = _app.Selection.Sections[1];
                     var target = doc == null ? null :
                         WordReviewCom.HeaderFooter(doc, section.Index, story);
@@ -813,8 +820,8 @@ namespace OMNIX.Core.Context
                     // tracked changes, fields, huge documents) gets no
                     // snapshot and the preview already said why.
                     var doc = CapabilityArgs.ActiveWordDocument(_app);
-                    string find = (string)args["find"] ?? "";
-                    string replace = (string)args["replace"] ?? "";
+                    string find = CapabilityArgs.S(args, "find", "");
+                    string replace = CapabilityArgs.S(args, "replace", "");
                     int length = doc == null ? 0 :
                         Math.Max(0, doc.Content.End - doc.Content.Start);
                     if (doc != null && length <= WordReview.MaxSimulatedChars &&
@@ -845,7 +852,11 @@ namespace OMNIX.Core.Context
         {
             var token = args == null ? null : args[key];
             bool value;
-            return token != null && bool.TryParse(token.ToString(), out value) && value;
+            // Apply accepts 1/0 (CapabilityArgs.B); the snapshot must
+            // simulate with the same flag or its guard hash is wrong.
+            return token != null &&
+                PowerPointFidelity.TryParseBoolArg(token.ToString(),
+                    out value) && value;
         }
 
         /// <summary>String token only, else null (no snapshot): a cast

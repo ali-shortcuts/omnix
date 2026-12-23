@@ -381,16 +381,33 @@ namespace OMNIX.Core.Logging
         {
             try
             {
-                var state = Current.Value ?? _lastCompleted;
+                // Same 30s carry-over expiry as WriteEvent: rich
+                // text long after a request must not be attributed
+                // to that request's trace/provider/model forever.
+                var state = Current.Value ??
+                    (_lastCompleted != null &&
+                     ElapsedMs(_lastCompletedTicks) < 30000
+                        ? _lastCompleted : null);
                 string traceId = state != null ? state.TraceId : "no-trace";
                 string provider = state != null ? state.Provider : null;
                 string model = state != null ? state.Model : null;
                 string host = state != null ? state.Host : null;
+                // Bound before redaction (headroom for a secret
+                // straddling the cut) and flag truncation from the
+                // ORIGINAL length: redaction shrinking a >max text
+                // under max used to claim the full text was kept.
+                string window = text.Length <= maxChars + 16384
+                    ? text : text.Substring(0, maxChars + 16384);
                 string redacted = LogRedactor.RemoveChars(
-                    LogRedactor.RedactForExport(text), '\0');
-                bool truncated = redacted.Length > maxChars;
-                string recorded = truncated
+                    LogRedactor.RedactForExport(window), '\0');
+                bool truncated = text.Length > maxChars ||
+                    redacted.Length > maxChars;
+                string recorded = redacted.Length > maxChars
                     ? redacted.Substring(0, maxChars) : redacted;
+                if (recorded.Length > 0 &&
+                    char.IsHighSurrogate(recorded[recorded.Length - 1]))
+                    recorded = recorded.Substring(0,
+                        recorded.Length - 1);
                 long seq = Interlocked.Increment(ref _sequence);
                 DateTime utc = BugMonitor.MonotonicUtcNow();
                 var o = new JObject
@@ -432,7 +449,9 @@ namespace OMNIX.Core.Logging
                 Logger.RuntimeEventJson(o.ToString(Formatting.None));
                 BugMonitor.RecordRich(
                     eventName == "user_visible_outcome"
-                        ? (status == "error" ? "error" : "warning")
+                        ? (status == "error" ? "error"
+                            : status == "deterministic_build" ? "info"
+                            : "warning")
                         : "info",
                     CategoryOf(eventName), eventName, status,
                     eventName + " " + status + " chars=" + text.Length,
@@ -532,7 +551,8 @@ namespace OMNIX.Core.Logging
                     IsFailureStatus(safeStatus) ||
                     IsFailureEvent(safeEvent, safeStatus);
                 string severity = IsTerminalFailure(safeEvent, safeStatus)
-                    ? "error" : failure || outcome == "ambiguous"
+                    ? "error" : failure || outcome == "ambiguous" ||
+                        safeEvent == "imperfection"
                         ? "warning" : "info";
                 BugMonitor.RecordStructured(severity,
                     category, safeEvent, safeStatus, summary,
@@ -580,7 +600,18 @@ namespace OMNIX.Core.Logging
         /// reject and stage verification_failed.</summary>
         internal static bool IsFailureStatus(string status)
         {
-            string s = status ?? "";
+            string s = (status ?? "").ToLowerInvariant();
+            // Negated/recovered statuses are not failures:
+            // error_free, no_error, nonempty (contains "empty"),
+            // failover_recovered and observed (imperfection) were
+            // all counted as failures by substring matching.
+            if (s == "observed" || s == "recovered" ||
+                s.IndexOf("error_free", StringComparison.Ordinal) >= 0 ||
+                s.IndexOf("no_error", StringComparison.Ordinal) >= 0 ||
+                s.IndexOf("nonempty", StringComparison.Ordinal) >= 0 ||
+                s.IndexOf("failover", StringComparison.Ordinal) >= 0 ||
+                s.EndsWith("_recovered", StringComparison.Ordinal))
+                return false;
             // Ali file: runtime_failure, finish_length,
             // text_without_write, not_eligible, length, partial,
             // bounded_limit, safe_stop all recorded info, so
@@ -609,7 +640,7 @@ namespace OMNIX.Core.Logging
                 s == "readback_mismatch" || s == "apply_failed" ||
                 s == "snapshot_failed" || s == "rollback_failed" ||
                 s == "needs_repair" || s == "check_failed" ||
-                s == "check_error" || s == "observed" ||
+                s == "check_error" ||
                 IsAmbiguousStatus(s) || s == "unknown_operation";
         }
 
@@ -653,6 +684,15 @@ namespace OMNIX.Core.Logging
             if (IsAmbiguousStatus(s) ||
                 d.IndexOf("outcome=ambiguous", StringComparison.Ordinal) >= 0)
                 return "ambiguous";
+            // Explicit outcome token wins over status shape:
+            // CompleteRequest failure was lost when status was
+            // request_complete (not a failure-shaped status).
+            if (d.IndexOf("outcome=failure", StringComparison.Ordinal) >= 0)
+                return "failure";
+            if (s == "deterministic_build") return "success";
+            if (d.IndexOf("outcome=success", StringComparison.Ordinal) >= 0 &&
+                !IsFailureStatus(s))
+                return "success";
             if (s == "observed") return "other"; // imperfection
             if (IsFailureStatus(s)) return "failure";
             if (IsSuccessStatus(s))
@@ -889,6 +929,7 @@ namespace OMNIX.Core.Logging
             string e = eventName ?? "";
             if (e.StartsWith("formula", StringComparison.Ordinal)) return "formula";
             if (e.StartsWith("export", StringComparison.Ordinal)) return "export";
+            if (e.StartsWith("update", StringComparison.Ordinal)) return "update";
             if (e.StartsWith("install", StringComparison.Ordinal)) return "install";
             if (e.StartsWith("uninstall", StringComparison.Ordinal)) return "uninstall";
             if (e.StartsWith("startup", StringComparison.Ordinal) ||

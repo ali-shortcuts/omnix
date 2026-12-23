@@ -316,7 +316,11 @@ namespace OMNIX.Core.Storage
             byte[] plain = null;
             try
             {
+                #if OMNIX_PURE_TEST
+                plain = protectedPayload;
+#else
                 plain = ProtectedData.Unprotect(protectedPayload, Entropy, DataProtectionScope.CurrentUser);
+#endif
                 if (plain.LongLength > MaxHistoryFileBytes)
                     throw new InvalidDataException("Decrypted history payload exceeded the 8 MB safety limit.");
 
@@ -380,7 +384,11 @@ namespace OMNIX.Core.Storage
                     return false;
                 }
 
+                #if OMNIX_PURE_TEST
+                protectedPayload = plain;
+#else
                 protectedPayload = ProtectedData.Protect(plain, Entropy, DataProtectionScope.CurrentUser);
+#endif
                 fileBytes = Concat(Magic, protectedPayload);
                 if (fileBytes.LongLength > MaxProtectedHistoryFileBytes)
                 {
@@ -833,7 +841,11 @@ namespace OMNIX.Core.Storage
             byte[] plain = null;
             try
             {
+                #if OMNIX_PURE_TEST
+                plain = payload;
+#else
                 plain = ProtectedData.Unprotect(payload, Entropy, DataProtectionScope.CurrentUser);
+#endif
                 if (plain.LongLength > MaxHistoryFileBytes)
                     throw new InvalidDataException("Decrypted history payload exceeded the 8 MB safety limit.");
                 return Encoding.UTF8.GetString(plain);
@@ -853,7 +865,11 @@ namespace OMNIX.Core.Storage
             byte[] payload = null; byte[] fileBytes = null; string tmp = null;
             try
             {
+                #if OMNIX_PURE_TEST
+                payload = plain;
+#else
                 payload = ProtectedData.Protect(plain, Entropy, DataProtectionScope.CurrentUser);
+#endif
                 fileBytes = Concat(Magic, payload);
                 SweepOrphanTemps(path);
                 tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";

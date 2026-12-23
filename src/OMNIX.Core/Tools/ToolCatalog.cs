@@ -196,12 +196,18 @@ namespace OMNIX.Core.Tools
             IEnumerable<ToolCatalogEntry> entries, string query, string language)
         {
             var matches = new List<ToolCatalogEntry>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (entries != null)
             {
                 foreach (var entry in entries)
                 {
-                    if (entry != null && Matches(entry, query))
-                        matches.Add(entry);
+                    if (entry == null || !Matches(entry, query)) continue;
+                    // A registry that lists one capability twice must
+                    // not render duplicate cards / inflate the count.
+                    string key = NormalizeHost(entry.Host) + "\n" +
+                        NormalizeCategory(entry.Category) + "\n" +
+                        (entry.Id ?? string.Empty).Trim();
+                    if (seen.Add(key)) matches.Add(entry);
                 }
             }
 
@@ -266,14 +272,116 @@ namespace OMNIX.Core.Tools
         public static bool Matches(ToolCatalogEntry entry, string query)
         {
             if (entry == null) return false;
-            string q = (query ?? string.Empty).Trim();
+            string q = NormalizeSearch(query);
             if (q.Length == 0) return true;
-            return Contains(entry.Id, q) ||
-                   Contains(entry.Category, q) ||
-                   Contains(entry.Description, q) ||
-                   Contains(entry.DescriptionFa, q) ||
-                   Contains(NormalizeHost(entry.Host), q);
+            string haystack = NormalizeSearch(
+                (entry.Id ?? string.Empty) + " " +
+                (entry.Category ?? string.Empty) + " " +
+                (entry.Description ?? string.Empty) + " " +
+                (entry.DescriptionFa ?? string.Empty) + " " +
+                (entry.Arguments ?? string.Empty) + " " +
+                NormalizeHost(entry.Host));
+            // Every word must match ("add sheet" finds worksheet.add),
+            // not only the whole phrase as one substring.
+            foreach (string token in q.Split(' '))
+                if (token.Length > 0 &&
+                    haystack.IndexOf(token,
+                        StringComparison.OrdinalIgnoreCase) < 0)
+                    return false;
+            return true;
         }
+
+        /// <summary>Search normalization: Arabic/Persian letter variants
+        /// (ي/ی, ك/ک, ة/ه), ZWNJ and punctuation become spaces, so a
+        /// Dari query typed on an Arabic keyboard still matches.</summary>
+        public static string NormalizeSearch(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return string.Empty;
+            var chars = new List<char>();
+            bool lastSpace = true;
+            foreach (char raw in text)
+            {
+                char c = raw;
+                if (c == '\u064A' || c == '\u0649') c = '\u06CC';
+                else if (c == '\u0643') c = '\u06A9';
+                else if (c == '\u0629') c = '\u0647';
+                else if (c == '\u200C' || c == '\u200D')
+                    c = ' ';
+                // '.'/'-' stay: "x.one" is one exact id token, not
+                // the loose tokens "x"+"one" (x hides inside Excel).
+                if (char.IsWhiteSpace(c))
+                {
+                    if (!lastSpace) chars.Add(' ');
+                    lastSpace = true;
+                }
+                else { chars.Add(c); lastSpace = false; }
+            }
+            return new string(chars.ToArray()).Trim();
+        }
+
+        /// <summary>Host label in the UI language (fa labels for the
+        /// known hosts/sections; verbatim otherwise).</summary>
+        public static string LocalizedHost(string host, string language)
+        {
+            string normalized = NormalizeHost(host);
+            if (!IsPersian(language)) return normalized;
+            switch (normalized)
+            {
+                case "Excel": return "اکسل";
+                case "Word": return "ورد";
+                case "PowerPoint": return "پاورپوینت";
+                case "Database": return "دیتابیس";
+                case "Formulas": return "فورمول‌ها";
+                case "Skills": return "مهارت‌ها";
+                case OtherHost: return "دیگر";
+                default: return normalized;
+            }
+        }
+
+        /// <summary>Category label in the UI language; unknown
+        /// categories stay verbatim rather than disappearing.</summary>
+        public static string LocalizedCategory(string category,
+            string language)
+        {
+            string normalized = NormalizeCategory(category);
+            if (!IsPersian(language)) return normalized;
+            string fa;
+            return CategoryFa.TryGetValue(normalized, out fa)
+                ? fa : normalized;
+        }
+
+        private static readonly Dictionary<string, string> CategoryFa =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                { "Calculation", "محاسبه" }, { "Chart", "چارت" },
+                { "Conditional Formatting", "فورمت شرطی" },
+                { "Data", "داده" }, { "Data Validation", "اعتبارسنجی داده" },
+                { "Filter", "فلتر" }, { "Formula", "فورمول" },
+                { "Layout", "چیدمان" }, { "Names", "نام‌ها" },
+                { "Outline", "ساختار" }, { "Range", "محدوده" },
+                { "Sort", "مرتب‌سازی" }, { "Table", "جدول" },
+                { "Tables", "جدول‌ها" }, { "View", "نمایش" },
+                { "What-If Analysis", "تحلیل فرضی" },
+                { "Workbook", "کتاب کاری" }, { "Worksheet", "شیت" },
+                { "Bookmarks", "نشانک‌ها" },
+                { "Content Controls", "کنترول‌های محتوا" },
+                { "Document Structure", "ساختار سند" },
+                { "Fields", "فیلدها" }, { "Formatting", "فورمت‌بندی" },
+                { "Headers/Footers", "سرصفحه/پاصفحه" },
+                { "Lists", "فهرست‌ها" }, { "Proofing", "بررسی متن" },
+                { "References", "مراجع" }, { "Review", "بازبینی" },
+                { "Templates", "قالب‌ها" }, { "Animations", "انیمیشن‌ها" },
+                { "Arrange", "تنظیم" }, { "Design", "دیزاین" },
+                { "Slides", "اسلایدها" }, { "Text", "متن" },
+                { "Transitions", "گذرها" }, { "Editing", "ویرایش" },
+                { "Links", "لینک‌ها" }, { "Notes", "یادداشت‌ها" },
+                { "Page Layout", "چیدمان صفحه" }, { "Shapes", "شکل‌ها" },
+                { "Styles", "سبک‌ها" }, { "Database", "دیتابیس" },
+                { "Databases", "دیتابیس‌ها" }, { "Formulas", "فورمول‌ها" },
+                { "Skills", "مهارت‌ها" }, { "Skill", "مهارت" },
+                { "Tools", "ابزارها" }, { "Search", "جست‌وجو" },
+                { "General", "عمومی" },
+            };
 
         /// <summary>Total number of entries (null list/items tolerated).</summary>
         public static int TotalCount(IEnumerable<ToolCatalogEntry> entries)
@@ -460,12 +568,6 @@ namespace OMNIX.Core.Tools
                 { "Search", "⌕" },
                 { "General", "◆" },
             };
-
-        private static bool Contains(string value, string query)
-        {
-            return value != null &&
-                   value.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
-        }
 
         private static string NormalizeHost(string host)
         {

@@ -315,6 +315,10 @@
     <sys:String x:Key="S.Activity.Why">why</sys:String>
     <sys:String x:Key="S.Activity.NoValidAnswer">No valid answer</sys:String>
     <sys:String x:Key="S.Activity.TextToolProtocol">Text tool protocol</sys:String>
+    <sys:String x:Key="S.Activity.AlignmentExecute">alignment · execute now, no more listing</sys:String>
+    <sys:String x:Key="S.Activity.RepairingToolCall">repairing tool call</sys:String>
+    <sys:String x:Key="S.Activity.ReadingModelReply">reading model reply</sys:String>
+    <sys:String x:Key="S.Activity.PlanRequired">plan required</sys:String>
     <sys:String x:Key="S.Activity.Step">step</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Inspect">Inspect the actual target before changing it.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Preview">Prepare the target range and proposed change.</sys:String>
@@ -389,4 +393,5 @@
     <sys:String x:Key="S.Tools.Count">Tools: {0}</sys:String>
     <sys:String x:Key="S.Tools.None">No tools match your search.</sys:String>
     <sys:String x:Key="S.Tools.UsePrompt">Use the {0} tool: </sys:String>
+    <sys:String x:Key="S.Tools.Showing">showing first {0}</sys:String>
 </ResourceDictionary>

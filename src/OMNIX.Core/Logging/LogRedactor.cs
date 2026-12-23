@@ -54,7 +54,10 @@ namespace OMNIX.Core.Logging
             // x-api-key / x-goog-api-key headers
             new Regex(@"(?i)(x-(api|goog-api)-key\s*[:=]\s*)[^\s"",}]{4,}", RegexOptions.Compiled),
             // Cookie / Set-Cookie headers (session credentials)
-            new Regex(@"(?i)((?:set-)?cookie\s*[:=]\s*)[^\r\n]+", RegexOptions.Compiled),
+            // Stop before a JSON '",' / '"}' boundary: eating to end of
+            // line destroyed every field after a cookie in one-line
+            // JSON evidence. A real Cookie header still redacts whole.
+            new Regex(@"(?i)((?:set-)?cookie""?\s*[:=]\s*""?)(?:(?!"",|""\})[^\r\n])+", RegexOptions.Compiled),
             // Google AI Studio keys: legacy AIza... and current AQ.... form
             new Regex(@"\bAQ\.[A-Za-z0-9\-_]{10,}", RegexOptions.Compiled),
             // Authorization with any scheme (ApiKey/Basic/Token ...), not only Bearer
@@ -436,6 +439,58 @@ namespace OMNIX.Core.Logging
             return result;
         }
 
+        // Cheap secret-shape check for token fields (provider/tool/
+        // operation ids): CleanToken only stripped characters, so a
+        // secret-shaped value in a structured field survived into
+        // the sendable bug file and its summary. One bounded regex
+        // + exact known-secret lookup, safe on the summary hot path.
+        // Keyword alone is not a credential: "password_reset",
+        // "secretary", "authorization_check" are operation ids, and
+        // a 40+ char hyphenated skill/model id is an id, not a key.
+        // The bare-word/long-run forms redacted those real monitor
+        // particles. Keywords count only assignment-shaped; the
+        // long run only when mixed-case+digit (key-like entropy).
+        private static readonly Regex SecretShapePattern = new Regex(
+            @"(?i)(sk|gsk|xai|hf|nvapi|csk|pplx|r8|fw|pa)[-_][A-Za-z0-9\-_]{8,}" +
+            @"|(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}" +
+            @"|xox[baprs]-[A-Za-z0-9\-]{8,}|\bAIza[A-Za-z0-9\-_]{10,}" +
+            @"|\b(AKIA|ASIA)[A-Z0-9]{16}\b|\bAQ\.[A-Za-z0-9\-_]{10,}" +
+            @"|\beyJ[A-Za-z0-9\-_]{8,}\.|bearer\s+\S" +
+            @"|(?i)(api[_-]?key|password|passwd|secret|authorization" +
+            @"|private[_-]?key)\s*[:=]\s*\S",
+            RegexOptions.Compiled);
+        private static readonly Regex LongOpaquePattern = new Regex(
+            @"^[A-Za-z0-9+/=_-]{40,}$", RegexOptions.Compiled);
+
+        internal static bool ContainsSecretShape(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return false;
+            string v = value.Trim();
+            if (v.Length < 8) return false;
+            string probe = v.Length > 512 ? v.Substring(0, 512) : v;
+            lock (KnownGate)
+            {
+                // Substring too: tool=<prefix><known key> leaked when
+                // only exact equality was checked.
+                foreach (string known in KnownSecrets)
+                    if (probe.IndexOf(known, StringComparison.Ordinal) >= 0)
+                        return true;
+            }
+            if (SecretShapePattern.IsMatch(probe)) return true;
+            if (LongOpaquePattern.IsMatch(v))
+            {
+                bool upper = false, lower = false, digit = false;
+                foreach (char c in v)
+                {
+                    if (char.IsUpper(c)) upper = true;
+                    else if (char.IsLower(c)) lower = true;
+                    else if (char.IsDigit(c)) digit = true;
+                }
+                return upper && lower && digit;
+            }
+            return false;
+        }
+
         // Any scheme://authority/path?query#fragment, incl. userinfo and
         // file:///C:/Users/... — export keeps the scheme only.
         private static readonly Regex UrlPattern = new Regex(
@@ -463,8 +518,22 @@ namespace OMNIX.Core.Logging
             @"\b[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,255}\.[A-Za-z]{2,63}\b", RegexOptions.Compiled);
         // Any Windows drive path (not only C:\\Users\\…): document and
         // project folder names are private data in an exported report.
+        // Spaces inside folder/file names are consumed when a later
+        // segment still looks like a path (separator or extension),
+        // so "C:\Users\Ali\My Documents\SecretPlan.xlsx" does not
+        // leak its tail.
         private static readonly Regex DrivePathPattern = new Regex(
-            @"\b[A-Za-z]:[\\/][^\s""'<>]*", RegexOptions.Compiled);
+            @"\b[A-Za-z]:[\\/][^\s""'<>]*(?: [^\s""'<>]*[\\/][^\s""'<>]*| [^\s""'<>]*\.[A-Za-z0-9]{1,10}\b[^\s""'<>]*)*",
+            RegexOptions.Compiled);
+        // Bare endpoint without scheme: host:port/path?query and
+        // host.tld/path?query (custom provider endpoints in errors).
+        // Label length+count bounded: unbounded, a dotted token with
+        // no port/query (a.a.a... 51,200 chars) backtracked segment
+        // by segment from every position -- quadratic (fuzz gate).
+        private static readonly Regex BareEndpointPattern = new Regex(
+            @"(?i)\b[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){1,8}(?::\d{2,5})(?:/[^\s""'<>]*)?" +
+            @"|\b[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){0,8}\.[a-z]{2,24}/[^\s""'<>]*\?[^\s""'<>]*",
+            RegexOptions.Compiled);
         private static readonly Regex BareIpv4Pattern = new Regex(
             @"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b", RegexOptions.Compiled);
         // Bare/bracketed IPv6 (LAN endpoint in an error): require "::"
@@ -486,6 +555,7 @@ namespace OMNIX.Core.Logging
             result = ReplaceMatches(result, MailtoPattern, "mailto:<redacted>");
             result = ReplaceMatches(result, EmailPattern, "<redacted-email>");
             result = ReplaceMatches(result, DrivePathPattern, "<redacted-path>");
+            result = ReplaceMatches(result, BareEndpointPattern, "<redacted-host>");
             result = ReplaceMatches(result, BareIpv4Pattern, "<redacted-ip>");
             result = ReplaceMatches(result, BareIpv6Pattern, "<redacted-ip>");
             return Redact(result);
@@ -538,7 +608,12 @@ namespace OMNIX.Core.Logging
         private static string Truncate(string value, int max)
         {
             if (value == null) return "";
-            return value.Length <= max ? value : value.Substring(0, max) + "…";
+            if (value.Length <= max) return value;
+            string cut = value.Substring(0, max);
+            if (cut.Length > 0 &&
+                char.IsHighSurrogate(cut[cut.Length - 1]))
+                cut = cut.Substring(0, cut.Length - 1);
+            return cut + "…";
         }
 
         /// <summary>Rotation decision: rotate when the file exceeds the cap.</summary>
@@ -581,8 +656,12 @@ namespace OMNIX.Core.Logging
         private static readonly Dictionary<string, int> AppendsSinceRotateCheck =
             new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private const int RotateCheckEveryAppends = 64;
-        private static Mutex _mutex;
-        private static string _mutexName;
+        // One mutex per directory, cached and never disposed: the
+        // single-slot cache disposed/replaced a mutex another thread
+        // currently held (different dir), so its release hit the new
+        // mutex (not owned) and the held one leaked unreleased.
+        private static readonly Dictionary<string, Mutex> MutexByDir =
+            new Dictionary<string, Mutex>(StringComparer.OrdinalIgnoreCase);
         private static bool _mutexUnavailable;
 
         /// <summary>Append text to path (redacted at the sink),
@@ -608,6 +687,7 @@ namespace OMNIX.Core.Logging
             text = LogRedactor.Redact(text);
             if (LogRedactor.ContainsKnownSecret(text)) return false;
             bool acquired = false;
+            Mutex heldMutex = null;
             try
             {
                 string dir = Path.GetDirectoryName(Path.GetFullPath(path));
@@ -629,7 +709,7 @@ namespace OMNIX.Core.Logging
                         lock (MutexGate) KnownDirs.Add(dir);
                     }
                 }
-                acquired = AcquireCrossProcessMutex(dir);
+                acquired = AcquireCrossProcessMutex(dir, out heldMutex);
                 // Rotate only while holding the cross-process mutex (or when
                 // mutexes are unavailable and the caller serializes in-process);
                 // a timed-out waiter appends without rotating.
@@ -668,7 +748,10 @@ namespace OMNIX.Core.Logging
             }
             finally
             {
-                if (acquired) ReleaseCrossProcessMutex();
+                if (acquired && heldMutex != null)
+                {
+                    try { heldMutex.ReleaseMutex(); } catch { }
+                }
             }
         }
 
@@ -734,45 +817,40 @@ namespace OMNIX.Core.Logging
             catch { }
         }
 
-        private static bool AcquireCrossProcessMutex(string dir)
+        private static bool AcquireCrossProcessMutex(string dir,
+            out Mutex held)
         {
+            held = null;
             try
             {
                 Mutex mutex;
                 lock (MutexGate)
                 {
-                    string name = "Local\\OMNIX-Log-" + StableHash(dir ?? "");
-                    if (_mutex == null || _mutexName != name)
+                    string key = dir ?? "";
+                    if (!MutexByDir.TryGetValue(key, out mutex))
                     {
-                        if (_mutex != null) { try { _mutex.Dispose(); } catch { } }
-                        _mutex = null;
-                        _mutexName = name;
-                        _mutexUnavailable = false;
-                        try { _mutex = new Mutex(false, name); }
-                        catch { _mutexUnavailable = true; }
+                        if (MutexByDir.Count > 256) MutexByDir.Clear();
+                        try
+                        {
+                            mutex = new Mutex(false,
+                                "Local\\OMNIX-Log-" + StableHash(key));
+                            MutexByDir[key] = mutex;
+                            _mutexUnavailable = false;
+                        }
+                        catch { _mutexUnavailable = true; mutex = null; }
                     }
-                    mutex = _mutex;
                 }
                 if (mutex == null) return false;
+                held = mutex;
                 try { return mutex.WaitOne(MutexWaitMs); }
                 catch (AbandonedMutexException) { return true; } // previous owner died; we hold it now
             }
             catch
             {
                 _mutexUnavailable = true;
+                held = null;
                 return false;
             }
-        }
-
-        private static void ReleaseCrossProcessMutex()
-        {
-            try
-            {
-                Mutex mutex;
-                lock (MutexGate) { mutex = _mutex; }
-                if (mutex != null) mutex.ReleaseMutex();
-            }
-            catch { }
         }
 
         // FNV-1a: string.GetHashCode is not stable across processes.

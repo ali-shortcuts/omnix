@@ -20,13 +20,35 @@ namespace OMNIX.Core.Tools
             if(role=="body") return -67;
             throw new ArgumentException("role must be title, heading or body.");
         }
+        // Same spoofing set WordLane.CleanField refuses (bidi
+        // overrides/isolates, LRM/RLM, ALM, BOM) plus unpaired
+        // surrogates: paragraph.write must not be the one Word write
+        // path that plants invisible direction controls.
+        private static bool HasSpoofingOrBrokenText(string text)
+        {
+            for(int i=0;i<text.Length;i++)
+            {
+                char c=text[i];
+                if((c>='\u202A' && c<='\u202E') ||
+                   (c>='\u2066' && c<='\u2069') ||
+                   c=='\u200E' || c=='\u200F' || c=='\uFEFF' ||
+                   c=='\u061C') return true;
+                if(char.IsHighSurrogate(c) &&
+                   (i+1>=text.Length || !char.IsLowSurrogate(text[i+1])))
+                    return true;
+                if(char.IsLowSurrogate(c) &&
+                   (i==0 || !char.IsHighSurrogate(text[i-1]))) return true;
+            }
+            return false;
+        }
         public static void Validate(JObject a)
         {
             if(a==null || a["paragraph"]==null || a["paragraph"].Type!=JTokenType.Integer ||
                 (int)a["paragraph"]<1 || (int)a["paragraph"]>10000)
                 throw new ArgumentException("An exact paragraph index between 1 and 10000 is required.");
             if(a["text"]==null || a["text"].Type!=JTokenType.String || string.IsNullOrWhiteSpace((string)a["text"]) ||
-                ((string)a["text"]).Length>4000 || ((string)a["text"]).Any(char.IsControl))
+                ((string)a["text"]).Length>4000 || ((string)a["text"]).Any(char.IsControl) ||
+                HasSpoofingOrBrokenText((string)a["text"]))
                 throw new ArgumentException("text must be one nonempty paragraph of at most 4000 characters without control characters.");
             if(a["expectedBefore"]==null || a["expectedBefore"].Type!=JTokenType.String || ((string)a["expectedBefore"]).Length>4000)
                 throw new ArgumentException("expectedBefore must contain the exact inspected paragraph text (empty for a new paragraph).");

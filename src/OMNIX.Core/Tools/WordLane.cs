@@ -412,6 +412,27 @@ namespace OMNIX.Core.Tools
 
         private static void CheckParagraphBudget(WordTemplatePlan plan)
         {
+            // Caller-supplied bracket gaps ("[نام اداره]" passed as the
+            // organization, "[تاریخ]" inside the body) are placeholders
+            // left in the document too: the preview must list every
+            // one, not only the gaps OMNIX inserted itself.
+            foreach (var paragraph in plan.Paragraphs)
+            {
+                string text = paragraph.Text ?? "";
+                int at = 0;
+                while (at < text.Length)
+                {
+                    int open = text.IndexOf('[', at);
+                    if (open < 0) break;
+                    int close = text.IndexOf(']', open + 1);
+                    if (close < 0) break;
+                    string gap = text.Substring(open, close - open + 1);
+                    if (gap.Length <= 80 &&
+                        !plan.Placeholders.Contains(gap))
+                        plan.Placeholders.Add(gap);
+                    at = close + 1;
+                }
+            }
             if (plan.Paragraphs.Count > MaxTemplateParagraphs)
                 throw new ArgumentException("Template exceeds " +
                     MaxTemplateParagraphs + " paragraphs.");
@@ -568,7 +589,11 @@ namespace OMNIX.Core.Tools
         public static string PreviewText(string id, JObject a)
         {
             a = a ?? new JObject();
-            switch ((id ?? "").Trim().ToLowerInvariant())
+            // Render from the normalized id too: dispatch normalized but
+            // the letter/header/footnote wording read the raw id, so a
+            // padded or upper-case id previewed the wrong operation.
+            id = (id ?? "").Trim().ToLowerInvariant();
+            switch (id)
             {
                 case "document.template_letter":
                 case "document.template_minutes":
@@ -586,8 +611,13 @@ namespace OMNIX.Core.Tools
                         preview += "\nPlaceholders left for you (never " +
                             "invented): " +
                             string.Join(", ", plan.Placeholders.ToArray());
-                    return preview + "\nJournal Reject can remove the " +
-                        "appended template while it is unchanged.";
+                    // The journal snapshot truncates above 20000 chars;
+                    // never promise a Reject that will refuse.
+                    return preview + (plan.JoinedText.Length + 2 > 20000
+                        ? "\nJournal Reject is not available for a " +
+                          "template this large; Word Undo steps back."
+                        : "\nJournal Reject can remove the " +
+                          "appended template while it is unchanged.");
                 }
                 case "selection.direction":
                 {
@@ -614,8 +644,27 @@ namespace OMNIX.Core.Tools
                 {
                     string name = CleanField(S(a, "name"), "name", 255, true);
                     ValidateStyleChanges(a);
+                    var changes = new List<string>();
+                    string newFont = CleanField(S(a, "fontName"),
+                        "fontName", 100, false);
+                    if (newFont.Length > 0)
+                        changes.Add("font=" + newFont);
+                    if (a["fontSize"] != null &&
+                        a["fontSize"].Type != JTokenType.Null)
+                        changes.Add("size=" + a["fontSize"].ToString().Trim());
+                    if (a["bold"] != null &&
+                        a["bold"].Type != JTokenType.Null)
+                        changes.Add("bold=" + a["bold"].ToString().Trim());
+                    string newColor = S(a, "color").Trim();
+                    if (newColor.Length > 0)
+                        changes.Add("color=" + newColor);
+                    if (a["spaceAfter"] != null &&
+                        a["spaceAfter"].Type != JTokenType.Null)
+                        changes.Add("spaceAfter=" +
+                            a["spaceAfter"].ToString().Trim());
                     return "Modify the existing custom paragraph style '" +
-                        name + "' (every paragraph using it changes). " +
+                        name + "' to " + string.Join(", ", changes.ToArray()) +
+                        " (every paragraph using it changes). " +
                         "Built-in styles are refused. Journal Reject is " +
                         "not available; Word Undo steps back.";
                 }
@@ -688,7 +737,12 @@ namespace OMNIX.Core.Tools
                 a["bold"].Type != JTokenType.Null)
             {
                 bool ignored;
-                if (!bool.TryParse(a["bold"].ToString(), out ignored))
+                // Apply (CapabilityArgs.B) also accepts 1/0; preview
+                // must not reject what apply would honour.
+                string boldRaw = Agent.Database.JalaliCalendar
+                    .NormalizeDigits(a["bold"].ToString().Trim());
+                if (!bool.TryParse(boldRaw, out ignored) &&
+                    boldRaw != "1" && boldRaw != "0")
                     throw new ArgumentException("bold must be true or false.");
                 any = true;
             }

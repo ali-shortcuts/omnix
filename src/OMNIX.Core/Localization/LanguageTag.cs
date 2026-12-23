@@ -28,10 +28,16 @@ namespace OMNIX.Core.Localization
                 tag.StartsWith("prs-", StringComparison.OrdinalIgnoreCase) ||
                 tag.StartsWith("prs_", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(tag, "farsi", StringComparison.OrdinalIgnoreCase) ||
+                tag.StartsWith("farsi-", StringComparison.OrdinalIgnoreCase) ||
+                tag.StartsWith("farsi_", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(tag, "dari", StringComparison.OrdinalIgnoreCase) ||
+                tag.StartsWith("dari-", StringComparison.OrdinalIgnoreCase) ||
+                tag.StartsWith("dari_", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(tag, "دری", StringComparison.Ordinal) ||
                 string.Equals(tag, "فارسی", StringComparison.Ordinal) ||
                 string.Equals(tag, "persian", StringComparison.OrdinalIgnoreCase) ||
+                tag.StartsWith("persian-", StringComparison.OrdinalIgnoreCase) ||
+                tag.StartsWith("persian_", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(tag, "per", StringComparison.OrdinalIgnoreCase) ||
                 tag.StartsWith("per-", StringComparison.OrdinalIgnoreCase) ||
                 tag.StartsWith("per_", StringComparison.OrdinalIgnoreCase))

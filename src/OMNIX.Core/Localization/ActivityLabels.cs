@@ -48,6 +48,16 @@ namespace OMNIX.Core.Localization
                 T("S.Activity.NoValidAnswer"));
             text = ReplacePrefix(text, "text tool protocol",
                 T("S.Activity.TextToolProtocol"));
+            // Gateway labels that leaked English into the fa pane.
+            text = ReplacePrefix(text,
+                "alignment · execute now, no more listing",
+                T("S.Activity.AlignmentExecute"));
+            text = ReplacePrefix(text, "repairing tool call",
+                T("S.Activity.RepairingToolCall"));
+            text = ReplacePrefix(text, "reading model reply",
+                T("S.Activity.ReadingModelReply"));
+            text = ReplacePrefix(text, "plan required",
+                T("S.Activity.PlanRequired"));
 
             text = text.Replace(" · round ",
                 " · " + T("S.Activity.Round") + " ");
@@ -344,6 +354,10 @@ namespace OMNIX.Core.Localization
                 case "S.Activity.Visual": return fa ? "بررسی دیداری" : "visual check";
                 case "S.Activity.TextToolProtocol": return fa ? "پروتکل متنی ابزار" : "Text tool protocol";
                 case "S.Activity.NoValidAnswer": return fa ? "پاسخ معتبر نیامد" : "No valid answer";
+                case "S.Activity.AlignmentExecute": return fa ? "هم‌راستایی · همین حالا اجرا کن، فهرست‌کردن بس است" : "alignment · execute now, no more listing";
+                case "S.Activity.RepairingToolCall": return fa ? "اصلاح فراخوان ابزار" : "repairing tool call";
+                case "S.Activity.ReadingModelReply": return fa ? "خواندن پاسخ مدل" : "reading model reply";
+                case "S.Activity.PlanRequired": return fa ? "برنامه لازم است" : "plan required";
                 case "S.Activity.At": return fa ? "در" : "at";
                 case "S.Activity.Why": return fa ? "برای" : "why";
                 default: return key;

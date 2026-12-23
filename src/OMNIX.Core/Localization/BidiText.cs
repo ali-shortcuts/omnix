@@ -36,7 +36,10 @@ namespace OMNIX.Core.Localization
         private const string LtrWord =
             @"[$\-{\[]?[A-Za-z0-9\u00C0-\u024F]+(?:[-_.,/\\:=+*()@%#?&~$'’<>;!^|\[\]{}]+[A-Za-z0-9\u00C0-\u024F]+)*[%$)\]}]?";
         private static readonly Regex LtrRun = new Regex(
-            LtrWord + @"(?:[ \t]+" + LtrWord + @")*",
+            // Sentence punctuation between words stays inside the run:
+            // "Hello, world" split at the comma lays the two isolates
+            // out right-to-left in an RTL paragraph ("world, Hello").
+            LtrWord + @"(?:[,.;:!?]?[ \t]+" + LtrWord + @")*",
             RegexOptions.Compiled);
         // Persian runs, anchored on STRONG RTL letters at both ends (same
         // ranges as TextDirection.IsStrongRtl): a lone "؟", "،" or "۱۲۳"
@@ -46,7 +49,10 @@ namespace OMNIX.Core.Localization
         private const string StrongRtl =
             @"[\u0591-\u05F2\u0621-\u064A\u066E-\u06D3\u06FA-\u06FC\u06FF\uFB1D-\uFB4F\uFB50-\uFBC1\uFBD3-\uFD3F\uFE70-\uFEFC]";
         private static readonly Regex RtlRun = new Regex(
-            StrongRtl + @"(?:[\u0590-\u06FF\u200C\u200D \t]*" + StrongRtl + @")?",
+            // ASCII sentence punctuation between RTL words stays
+            // inside (must still end on a strong letter, so trailing
+            // punctuation is excluded): "سلام, دنیا" is one isolate.
+            StrongRtl + @"(?:[\u0590-\u06FF\u200C\u200D \t,.;:!?]*" + StrongRtl + @")?",
             RegexOptions.Compiled);
 
         /// <summary>Wrap LTR runs for safe embedding in Persian (RTL) text.</summary>

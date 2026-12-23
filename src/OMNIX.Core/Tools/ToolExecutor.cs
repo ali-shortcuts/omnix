@@ -27,6 +27,22 @@ namespace OMNIX.Core.Tools
         /// <summary>UI wires this: returns true when the user confirmed the change.</summary>
         public Agent.ExecutionPlan Execution { get; private set; } = new Agent.ExecutionPlan();
 
+        /// <summary>Mode the current request started in (gateway
+        /// snapshot). Effective mode is the more restrictive of this
+        /// and the live setting, so a mid-request switch can tighten
+        /// (to Ask/Plan) immediately but never loosen.</summary>
+        public AgentMode? RequestMode { get; set; }
+
+        public AgentMode EffectiveMode()
+        {
+            AgentMode live = AgentMode.Plan;
+            try { live = Settings.SettingsManager.Instance.Settings.AgentMode; }
+            catch { /* unreadable settings: safe Plan default */ }
+            return RequestMode.HasValue
+                ? AgentModePolicy.MoreRestrictive(RequestMode.Value, live)
+                : live;
+        }
+
         public Func<string, string> ConversationSearch { get; set; }
 
         /// <summary>UI observes every tool result (e.g. cell citations for chips).</summary>
@@ -58,8 +74,19 @@ namespace OMNIX.Core.Tools
         private long _lastEmittedActivityId;
         private string _lastActivityUiKey = "";
         private string _lastActivityStepKey = "";
-        private DateTime _activityStepStartedUtc = DateTime.MinValue;
-        private DateTime _activityBurstStartedUtc = DateTime.MinValue;
+        // Monotonic ms (Stopwatch), never wall clock: an NTP/manual
+        // step backwards made totalMs decrease mid-request. -1 = unset.
+        private long _activityStepStartedMs = -1;
+        private long _activityBurstStartedMs = -1;
+
+        private static long ActivityNowMs()
+        {
+            // Divide first: timestamp*1000 overflows long after
+            // ~106 days at a 1GHz counter frequency.
+            long ts = System.Diagnostics.Stopwatch.GetTimestamp();
+            long freq = System.Diagnostics.Stopwatch.Frequency;
+            return ts / freq * 1000 + ts % freq * 1000 / freq;
+        }
 
         /// <summary>Single live-activity path: every section/tool/
         /// instruction/database-stage step the user must see as it
@@ -80,23 +107,27 @@ namespace OMNIX.Core.Tools
             // Per-step speed: a distinct label/phase ends the previous
             // step; heartbeats re-emitting the same step must not reset
             // its clock. context_read starts a new request burst.
-            DateTime nowUtc = DateTime.UtcNow;
+            long nowMs = ActivityNowMs();
             string stepKey = (_lastActivityLabel ?? "") + "|" + (phase ?? "");
             bool newStep = stepKey != _lastActivityStepKey;
             long stepMs = 0, totalMs = 0;
-            if (phase == "context_read" ||
-                _activityBurstStartedUtc == DateTime.MinValue)
-                _activityBurstStartedUtc = nowUtc;
-            if (newStep && _activityStepStartedUtc != DateTime.MinValue)
-                stepMs = Math.Max(0, (long)(nowUtc -
-                    _activityStepStartedUtc).TotalMilliseconds);
+            bool newBurst = phase == "context_read" ||
+                _activityBurstStartedMs < 0;
+            if (newBurst)
+            {
+                _activityBurstStartedMs = nowMs;
+                // First line of a request: stepMs is not the idle gap
+                // since the previous request's last step.
+                _activityStepStartedMs = nowMs;
+            }
+            else if (newStep && _activityStepStartedMs >= 0)
+                stepMs = Math.Max(0, nowMs - _activityStepStartedMs);
             if (newStep)
             {
                 _lastActivityStepKey = stepKey;
-                _activityStepStartedUtc = nowUtc;
+                _activityStepStartedMs = nowMs;
             }
-            totalMs = Math.Max(0, (long)(nowUtc -
-                _activityBurstStartedUtc).TotalMilliseconds);
+            totalMs = Math.Max(0, nowMs - _activityBurstStartedMs);
             // Monitor gets the activity KIND only (first label
             // segment: tool/skill/stage i/N/thinking); sheet names,
             // titles and ranges stay in the local pane, matching
@@ -947,9 +978,7 @@ namespace OMNIX.Core.Tools
                 // recoverable, so the model answers instead of retrying.
                 ToolResult result = null;
                 string skillSlice = null;
-                AgentMode agentMode = AgentMode.Plan;
-                try { agentMode = Settings.SettingsManager.Instance.Settings.AgentMode; }
-                catch { /* unreadable settings: safe Plan default */ }
+                AgentMode agentMode = EffectiveMode();
                 if (AgentModePolicy.IsToolBlocked(agentMode, call.Name))
                 {
                     RuntimeDiagnosticJournal.Event("agent_mode", call.Name,
@@ -1432,6 +1461,8 @@ namespace OMNIX.Core.Tools
                 return CancelledByUser(
                     "The user cancelled the OMNIX settings change. Do not retry without asking why.");
             }
+            if (AgentModePolicy.IsToolBlocked(EffectiveMode(), call.Name))
+                return NotStarted(AgentModePolicy.BlockedText(call.Name));
             ModelSelfAccess.Apply(change, settings, SkillSelectionSetter);
             Settings.SettingsManager.Instance.Save();
             RuntimeDiagnosticJournal.Event("settings_change", call.Name,
@@ -1714,6 +1745,8 @@ namespace OMNIX.Core.Tools
             }
 
             EnsureRequestScope(ct);
+            if (AgentModePolicy.IsToolBlocked(EffectiveMode(), call.Name))
+                return NotStarted(AgentModePolicy.BlockedText(call.Name));
             string applyArguments = !string.IsNullOrWhiteSpace(preview.ArgumentsJson)
                 ? preview.ArgumentsJson
                 : call.ArgumentsJson;
@@ -2163,7 +2196,17 @@ namespace OMNIX.Core.Tools
                 MarkApplying = () => Execution.MarkApplying(),
                 OnWarningContinue = stage =>
                     Execution.WaiveStep(stage.Id),
-                Apply = stage => adapter.ApplyWrite(stage.Tool, currentStageCall.ArgumentsJson),
+                Apply = stage =>
+                {
+                    // Stages bypass ExecuteAsync: re-check mode per
+                    // stage so switching to Ask mid-build stops the
+                    // remaining stages instead of applying all of them.
+                    if (AgentModePolicy.IsToolBlocked(EffectiveMode(),
+                            ToolNames.BuildDatabase))
+                        throw new OperationCanceledException(
+                            "Agent mode switched to Ask during the database build; remaining stages were not applied.");
+                    adapter.ApplyWrite(stage.Tool, currentStageCall.ArgumentsJson);
+                },
                 Verify = verifier == null
                     ? (Func<CompiledStage, System.Threading.Tasks.Task<string>>)null
                     : stage => Execution.AfterWriteAsync(verifier, ct, () => EnsureRequestScope(ct))

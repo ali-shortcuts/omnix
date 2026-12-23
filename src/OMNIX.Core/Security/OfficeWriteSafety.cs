@@ -396,6 +396,39 @@ namespace OMNIX.Core.Security
         {
             RejectWordCaretCodes(find, "find");
             RejectWordCaretCodes(replace, "replace");
+            // Literal structural/bidi characters are the same smuggling
+            // as ^p/^c spelled out: a paragraph/cell/section mark or a
+            // bidi override in plain-text find/replace must not pass
+            // just because it is not caret-coded. Tab stays legal.
+            RejectStructuralOrSpoofing(find, "find");
+            RejectStructuralOrSpoofing(replace, "replace");
+            if ((replace ?? "").Length > 20000)
+                throw new ArgumentException(
+                    "text.find_replace replace must be at most 20000 characters.");
+        }
+
+        private static void RejectStructuralOrSpoofing(string text,
+            string argName)
+        {
+            string s = text ?? "";
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c == '\t') continue;
+                if (char.IsControl(c) ||
+                    (c >= '\u202A' && c <= '\u202E') ||
+                    (c >= '\u2066' && c <= '\u2069') ||
+                    c == '\u200E' || c == '\u200F' || c == '\uFEFF' ||
+                    c == '\u061C' ||
+                    (char.IsHighSurrogate(c) &&
+                     (i + 1 >= s.Length || !char.IsLowSurrogate(s[i + 1]))) ||
+                    (char.IsLowSurrogate(c) &&
+                     (i == 0 || !char.IsHighSurrogate(s[i - 1]))))
+                    throw new ArgumentException(
+                        "text.find_replace " + argName + " must be plain text: " +
+                        "paragraph/cell/section marks, control and " +
+                        "bidi-override characters are refused.");
+            }
         }
 
         private static void RejectWordCaretCodes(string text, string argName)

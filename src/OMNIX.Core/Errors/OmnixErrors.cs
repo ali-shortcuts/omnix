@@ -131,6 +131,7 @@ namespace OMNIX.Core.Errors
         public static void Show(Exception ex, string context)
         {
             Logging.Logger.Error("error", "Error in " + context, ex);
+#if !OMNIX_PURE_TEST
             try
             {
                 // Persian UI: right-aligned RTL reading order, or the
@@ -148,6 +149,7 @@ namespace OMNIX.Core.Errors
             {
                 // If even the message box fails (no UI thread), the log entry is all we can do.
             }
+#endif
         }
     }
 }

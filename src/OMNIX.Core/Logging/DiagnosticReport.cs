@@ -81,7 +81,8 @@ namespace OMNIX.Core.Logging
             foreach(var group in groups.Skip(omitted))
             {
                 var timeline=new JArray(group.Select(e=>e.DeepClone()));
-                var findings=new JArray(); var pending=new Dictionary<string,JObject>();
+                var findings=new JArray(); int omittedFindings=0;
+                var pending=new Dictionary<string,JObject>();
                 bool started=false, terminal=false;
                 foreach(var e in group)
                 {
@@ -93,24 +94,45 @@ namespace OMNIX.Core.Logging
                     if(name=="executor_dispatch") pending["executor|"+tool]=e;
                     if(name=="executor_result") pending.Remove("executor|"+tool);
                     string code=null;
-                    if((string)e["outcome"]=="ambiguous" || new[]{"ambiguous","ambiguous_unverified","uncertain","unverified","unknown_outcome","no_verified_progress","final_before_readback","model_tools_not_verified","partial","incomplete"}.Contains(status)) code="ambiguous_outcome";
+                    // Specific codes before generic ones: incomplete
+                    // write_verification and page_setup apply_failed
+                    // were swallowed by ambiguous/recorded_failure and
+                    // their dedicated codes were unreachable.
+                    if(name=="write_verification" && status=="incomplete") code="result_not_verified";
+                    else if(name=="page_setup" && new[]{"warning_continued","apply_failed","readback_mismatch","rollback_failed","snapshot_failed"}.Contains(status)) code="page_setup_warning_continued";
+                    else if((string)e["outcome"]=="ambiguous" || new[]{"ambiguous","ambiguous_unverified","uncertain","unverified","unknown_outcome","no_verified_progress","final_before_readback","model_tools_not_verified","partial","incomplete"}.Contains(status)) code="ambiguous_outcome";
                     else if(e["errorCode"]!=null || new[]{"error","exception","omnix_error","failed","blocked","not_shown","verification_failed","apply_failed","final_verify_failed","incomplete_visible","plan_submit_failed_visible"}.Contains(status)) code="recorded_failure";
                     else if(name=="ui_dispatcher_gap") code="ui_delay_observed";
-                    else if(name=="write_verification" && status=="incomplete") code="result_not_verified";
-                    else if(name=="page_setup" && new[]{"warning_continued","apply_failed","readback_mismatch","rollback_failed","snapshot_failed"}.Contains(status)) code="page_setup_warning_continued";
                     else if(name=="execution_plan_reject") code="execution_plan_rejected";
                     else if(name=="tool_protocol_reject") code="tool_protocol_rejected";
                     else if((long?)e["elapsedMs"]>=15000 && name!="request_complete" && name!="request_abort") code="long_stage_observed";
-                    if(code!=null && findings.Count<256) findings.Add(Finding(code,e,"observed"));
+                    // The 256-finding cap was silent: summary counts
+                    // under-reported with no omission marker.
+                    if(code!=null)
+                    {
+                        if(findings.Count<256) findings.Add(Finding(code,e,"observed"));
+                        else omittedFindings++;
+                    }
                 }
                 if(started && !terminal)
                 {
                     if(findings.Count<256) findings.Add(Finding("request_without_terminal_event",group.Last(),"incomplete_evidence"));
-                    foreach(var e in pending.Values.Take(Math.Max(0,256-findings.Count))) findings.Add(Finding("stage_without_end_event",e,"incomplete_evidence"));
+                    else omittedFindings++;
                 }
+                // A terminal event does not prove every stage ended:
+                // a *_start with no *_end is incomplete evidence even
+                // when request_complete was recorded.
+                if(started)
+                    foreach(var e in pending.Values)
+                    {
+                        if(findings.Count<256) findings.Add(Finding("stage_without_end_event",e,"incomplete_evidence"));
+                        else omittedFindings++;
+                    }
                 var request=new JObject(); request["traceId"]=group.Key;
                 request["state"]=!started?"partial_trace":terminal?"terminal_event_recorded":"no_terminal_event";
-                request["findings"]=findings; request["timeline"]=timeline; requests.Add(request);
+                request["findings"]=findings;
+                request["omittedFindings"]=omittedFindings;
+                request["timeline"]=timeline; requests.Add(request);
             }
             var report=new JObject(); report["schema"]=1; report["generatedUtc"]=DateTime.UtcNow.ToString("o");
             report["coreVersion"]=typeof(DiagnosticReport).Assembly.GetName().Version.ToString(2);
@@ -150,7 +172,12 @@ namespace OMNIX.Core.Logging
             if(raw["provider"]!=null && raw["provider"].Type==JTokenType.String &&
                 new[]{"custom","agentrouter","kilo","zai","cohere","qwen","sambanova","nvidia","siliconflow","cloudflare","gemini","groq","openrouter","mistral","huggingface","cerebras","ollama","lmstudio"}.Contains((string)raw["provider"])) e["provider"]=raw["provider"].DeepClone();
             DateTime stamp;
-            if(raw["tsUtc"]!=null && raw["tsUtc"].Type==JTokenType.String && DateTime.TryParse((string)raw["tsUtc"],CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind,out stamp)) e["tsUtc"]=stamp.ToUniversalTime().ToString("o");
+            // JObject.Parse (the Collect path) converts ISO tsUtc to
+            // a Date token; requiring String silently dropped every
+            // timestamp from the exported timeline.
+            if(raw["tsUtc"]!=null && raw["tsUtc"].Type==JTokenType.Date)
+                e["tsUtc"]=((DateTime)raw["tsUtc"]).ToUniversalTime().ToString("o");
+            else if(raw["tsUtc"]!=null && raw["tsUtc"].Type==JTokenType.String && DateTime.TryParse((string)raw["tsUtc"],CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind,out stamp)) e["tsUtc"]=stamp.ToUniversalTime().ToString("o");
             foreach(string key in new[]{"elapsedMs","thread","processId"})
             {
                 long n;
@@ -164,7 +191,7 @@ namespace OMNIX.Core.Logging
             if(raw["skill"]!=null && raw["skill"].Type==JTokenType.String && Regex.IsMatch((string)raw["skill"],@"\A[a-z0-9][a-z0-9+\-]*\z")) e["skill"]=raw["skill"].DeepClone();
             if(raw["mode"]!=null && raw["mode"].Type==JTokenType.String && new[]{"plan","ask","edit","agent"}.Contains((string)raw["mode"])) e["mode"]=raw["mode"].DeepClone();
             if(raw["outcome"]!=null && raw["outcome"].Type==JTokenType.String && new[]{"success","failure","ambiguous","other"}.Contains((string)raw["outcome"])) e["outcome"]=raw["outcome"].DeepClone();
-            if(raw["category"]!=null && raw["category"].Type==JTokenType.String && new[]{"install","uninstall","startup","ribbon","pane","ui","activity","settings","provider","model","skill","plan","confirmation","stage","reveal","verify","undo","performance","tool","formula","export","chat","error","request","general","imperfection"}.Contains((string)raw["category"])) e["category"]=raw["category"].DeepClone();
+            if(raw["category"]!=null && raw["category"].Type==JTokenType.String && new[]{"install","uninstall","startup","ribbon","pane","ui","activity","settings","provider","model","skill","plan","confirmation","stage","reveal","verify","undo","performance","tool","formula","export","chat","error","request","general","imperfection","update"}.Contains((string)raw["category"])) e["category"]=raw["category"].DeepClone();
             int hr;
             if(raw["hresult"]!=null && raw["hresult"].Type==JTokenType.Integer && int.TryParse(raw["hresult"].ToString(),out hr)) e["hresult"]=hr;
             foreach(string key in new[]{"stage","sheet","range","property","rootCause","phase","step","target","hresultHex","exceptionType","valueKind","expected","observed","before","transition","fromState","toState","stepId","checkKind","checkKinds","provenance","aspect","surface"})

@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+#if !OMNIX_PURE_TEST
 using System.Windows;
+#endif
 using System.Xml;
 
 namespace OMNIX.Core.Localization
@@ -128,6 +130,7 @@ namespace OMNIX.Core.Localization
             return result;
         }
 
+#if !OMNIX_PURE_TEST
         public static ResourceDictionary Dictionary
         {
             get { return DictionaryFor(_currentLanguage); }
@@ -164,6 +167,7 @@ namespace OMNIX.Core.Localization
         {
             return dictionary != null && dictionary.Contains("S.Tab.Chat");
         }
+#endif
 
         public static string T(string key)
         {

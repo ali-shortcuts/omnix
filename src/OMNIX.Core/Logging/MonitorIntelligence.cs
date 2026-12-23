@@ -33,6 +33,13 @@ namespace OMNIX.Core.Logging
                     "unverified", "uncertain", "no_verified_progress",
                     "final_before_readback"))
                 return D("ambiguous_outcome", "verify by read-back before claiming success; record verified flag, successful/failed writes and exact stage; never count ambiguous as success", "warning");
+            // Verified success before the generic substring rules:
+            // a successful build whose detail mentions sheet=/pane/
+            // length= was diagnosed as an error root cause.
+            if (RuntimeDiagnosticJournal.IsSuccessStatus(status) ||
+                Contains(text, "outcome=success", "completed_verified",
+                    "checkpoint_verified"))
+                return D("verified_success", "record anonymized structure-only recipe; reuse proven shape, never document data", "info");
             if (Contains(text, "training_label_conflict", "label_conflict"))
                 return D("training_label_conflict", "quarantine conflicting ids/prompts, keep sourced label, rerun folds; never train on conflict", "error");
             if (Contains(text, "training_retrieval_miss", "retrieval_miss", "recall_drop"))
@@ -56,22 +63,19 @@ namespace OMNIX.Core.Logging
                 return D("skill_gate", "auto-load matching skill once, then deterministic build; never loop load_skill", "warning");
             if (Contains(text, "timeout", "first_token", "provider_stream"))
                 return D("provider_slow_or_silent", "show phase/elapsed, bound wait, deterministic rescue for known builds; never resend uncertain turn", "warning");
-            if (Contains(text, "finish_length", "length", "text_without_write"))
+            if ((status ?? "") == "length" ||
+                Contains(text, "finish_length", "text_without_write"))
                 return D("model_text_no_write", "text-protocol repair once, then deterministic composition; record exact model text in preview monitor", "warning");
             if (Contains(text, "tool_call", "valid tool", "runtime_failure"))
                 return D("model_no_native_tools", "use text tool protocol / deterministic path; every connected model must work", "error");
-            if (Contains(text, "badindex", "disp_e", "sheet", "reveal"))
+            if (Contains(text, "badindex", "disp_e", "sheet_missing", "sheet_not_found", "reveal_failed"))
                 return D("office_target_missing", "safe-find sheet/range, auto-suffix collision, reveal only after create", "error");
             if (Contains(text, "white", "contrast", "highlight", "bidi", "rtl"))
                 return D("ui_contrast_or_bidi", "contrast-gate colours, bidi-isolate mixed fa/en, Arial/Tahoma, check photo point by point", "warning");
-            if (Contains(text, "pane", "title", "e_invalidarg"))
+            if (Contains(text, "pane_create_failed", "pane_show_failed", "pane_visible_still_false", "e_invalidarg"))
                 return D("office_pane_chrome", "non-empty pane caption, verified show/recreate; Office owns dropdown/X", "error");
             if (Contains(text, "composition_compile", "spec_error"))
                 return D("composition_spec", "fix exactly named primitive/field, recompile, record operation+entities+stages", "warning");
-            if (RuntimeDiagnosticJournal.IsSuccessStatus(status) ||
-                Contains(text, "outcome=success", "completed_verified",
-                    "checkpoint_verified"))
-                return D("verified_success", "record anonymized structure-only recipe; reuse proven shape, never document data", "info");
             return D("unknown", "record exact error text, provider/model, phase, duration and last activity; compare monitor vs actual and add missing particle", "warning");
         }
 

@@ -37,7 +37,10 @@ namespace OMNIX.Core.Settings
         public int SchemaVersion { get; set; }
 
         public PrivacyMode Privacy { get; set; }
-        public ThemeMode Theme { get; set; }
+        // Dark initializer: a partial settings file omitting Theme
+        // must get the black default, not System (light on light
+        // Windows). An explicit System in the file still wins.
+        public ThemeMode Theme { get; set; } = ThemeMode.Dark;
         public string UiLanguage { get; set; }
         public string SelectedProviderId { get; set; }
         /// <summary>Confirmed model-requested provider/model switch,

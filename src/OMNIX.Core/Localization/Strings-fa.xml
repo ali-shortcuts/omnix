@@ -315,6 +315,10 @@
     <sys:String x:Key="S.Activity.Why">برای</sys:String>
     <sys:String x:Key="S.Activity.NoValidAnswer">پاسخ معتبر نیامد</sys:String>
     <sys:String x:Key="S.Activity.TextToolProtocol">پروتکل متنی ابزار</sys:String>
+    <sys:String x:Key="S.Activity.AlignmentExecute">هم‌راستایی · همین حالا اجرا کن، فهرست‌کردن بس است</sys:String>
+    <sys:String x:Key="S.Activity.RepairingToolCall">اصلاح فراخوان ابزار</sys:String>
+    <sys:String x:Key="S.Activity.ReadingModelReply">خواندن پاسخ مدل</sys:String>
+    <sys:String x:Key="S.Activity.PlanRequired">برنامه لازم است</sys:String>
     <sys:String x:Key="S.Activity.Step">گام</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Inspect">مقصد واقعی پیش از تغییر بررسی می‌شود.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Preview">محدوده و تغییر پیشنهادی آماده می‌شود.</sys:String>
@@ -389,4 +393,5 @@
     <sys:String x:Key="S.Tools.Count">ابزارها: {0}</sys:String>
     <sys:String x:Key="S.Tools.None">ابزاری با جست‌وجوی شما پیدا نشد.</sys:String>
     <sys:String x:Key="S.Tools.UsePrompt">از ابزار {0} استفاده کن: </sys:String>
+    <sys:String x:Key="S.Tools.Showing">نمایش {0} مورد نخست</sys:String>
 </ResourceDictionary>

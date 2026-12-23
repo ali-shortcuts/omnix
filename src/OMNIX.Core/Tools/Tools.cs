@@ -233,6 +233,21 @@ namespace OMNIX.Core.Tools
         /// <summary>Ask mode is Q&amp;A only: EVERY whitelisted tool is
         /// blocked — writes, reads, load_skill, document/settings access
         /// and plan submit/verify alike. No access means no access.</summary>
+        /// <summary>More restrictive of two modes (Ask &gt; Plan &gt;
+        /// Full access). A request runs under the mode it STARTED in:
+        /// switching to a looser mode mid-request (another pane/host,
+        /// settings sync, model settings change) must not unlock tools
+        /// or drop confirmations the starting mode required, and
+        /// switching to Ask mid-request must stop writes at once.</summary>
+        public static AgentMode MoreRestrictive(AgentMode a, AgentMode b)
+        {
+            if (a == AgentMode.Ask || b == AgentMode.Ask)
+                return AgentMode.Ask;
+            if (a == AgentMode.Plan || b == AgentMode.Plan)
+                return AgentMode.Plan;
+            return AgentMode.Edit;
+        }
+
         public static bool IsToolBlocked(AgentMode mode, string toolName)
         {
             return mode == AgentMode.Ask &&
@@ -418,8 +433,12 @@ namespace OMNIX.Core.Tools
                 "review.reject_selection", "review.accept_one", "review.reject_one",
                 "review.track_changes", "text.find_replace",
                 "header.set", "footer.set", "header.first_page",
-                "footer.first_page", "picture.insert", "hyperlink.remove_selection",
-                "animation.clear", "notes.clear", "goal_seek",
+                "footer.first_page", "header.even_page", "footer.even_page",
+                "style.modify", "content_control.set_text",
+                "selection.direction", "page.header_footer_sides",
+                "transition.apply_all", "picture.insert",
+                "hyperlink.remove_selection", "animation.clear",
+                "notes.clear", "notes.set", "goal_seek",
                 "fields.update", "toc.update", "pivot.refresh",
                 "workbook.calculate_full", "worksheet.calculate", "print_area.clear", "selection.clear_formatting",
                 "range.merge", "range.unmerge", "table.merge_cells",

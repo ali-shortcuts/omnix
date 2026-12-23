@@ -31,11 +31,25 @@ namespace OMNIX.Core.Settings
             return merged ?? new JObject();
         }
 
-        private static JToken MergeToken(JToken baseState, JToken current, JToken remote, string fieldName)
+        private static JToken MergeToken(JToken baseState, JToken current, JToken remote, string fieldName,
+            string parentField = null)
         {
             if (DeepEqual(current, baseState)) return Clone(remote);
             if (DeepEqual(remote, baseState)) return Clone(current);
             if (DeepEqual(current, remote)) return Clone(current);
+
+            // SavedModels lists are multi-select sets: both hosts
+            // keeping different models must union, not local-wins
+            // (the other host's kept models silently vanished).
+            // An unkeep on either side still wins for base items.
+            if (string.Equals(parentField, "SavedModels",
+                    StringComparison.OrdinalIgnoreCase) &&
+                current is JArray && remote is JArray)
+            {
+                JArray setMerged = MergeStringSet(
+                    baseState as JArray, (JArray)current, (JArray)remote);
+                if (setMerged != null) return setMerged;
+            }
 
             var baseObj = baseState as JObject;
             var currentObj = current as JObject;
@@ -63,11 +77,19 @@ namespace OMNIX.Core.Settings
                     }
                     if (r == null && b != null && DeepEqual(c, b))
                         continue; // remote deletion, locally untouched
-                    JToken value = MergeToken(b, c, r, name);
+                    JToken value = MergeToken(b, c, r, name, fieldName);
                     if (value != null) result[name] = value;
                 }
                 return result;
             }
+
+            // String arrays (SavedModels per provider) merge as a
+            // three-way set: additions from either host survive and a
+            // deletion on either side is honoured. Local-wins here
+            // silently dropped models the other host had just saved
+            // whenever both hosts touched the same provider's list.
+            var mergedArray = MergeStringArray(baseState, current, remote);
+            if (mergedArray != null) return mergedArray;
 
             // Both sides changed the same scalar differently.
             if (fieldName != null)
@@ -77,8 +99,10 @@ namespace OMNIX.Core.Settings
                 {
                     // Boolean safety fields stay boolean in the merged
                     // JSON (1/0 would deserialize as a corrupt bool).
-                    if (current != null && current.Type == JTokenType.Boolean &&
-                        remote != null && remote.Type == JTokenType.Boolean)
+                    if ((current != null && current.Type == JTokenType.Boolean &&
+                         remote != null && remote.Type == JTokenType.Boolean) ||
+                        string.Equals(fieldName, "MonitorFullChatText",
+                            StringComparison.OrdinalIgnoreCase))
                         return new JValue(restrictive != 0);
                     return new JValue(restrictive);
                 }
@@ -86,6 +110,105 @@ namespace OMNIX.Core.Settings
             return Clone(current);
         }
 
+        /// <summary>Three-way set merge for SavedModels string lists:
+        /// additions from both sides union (current order first, then
+        /// remote additions); a base item removed by either side stays
+        /// removed. Returns null for non-string arrays (caller falls
+        /// back to local-wins).</summary>
+        private static JArray MergeStringSet(JArray baseState,
+            JArray current, JArray remote)
+        {
+            var baseSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var currentSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var remoteSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in new[]
+            {
+                new KeyValuePair<JArray, HashSet<string>>(baseState, baseSet),
+                new KeyValuePair<JArray, HashSet<string>>(current, currentSet),
+                new KeyValuePair<JArray, HashSet<string>>(remote, remoteSet)
+            })
+            {
+                if (pair.Key == null) continue;
+                foreach (JToken item in pair.Key)
+                {
+                    if (item.Type != JTokenType.String) return null;
+                    pair.Value.Add((string)item);
+                }
+            }
+            var result = new JArray();
+            var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (JToken item in current)
+            {
+                string value = (string)item;
+                // Base item the other host unkept: honour the unkeep.
+                if (baseSet.Contains(value) && !remoteSet.Contains(value))
+                    continue;
+                if (added.Add(value)) result.Add(value);
+            }
+            foreach (JToken item in remote)
+            {
+                string value = (string)item;
+                // Only remote additions join; base items absent from
+                // current were unkept locally.
+                if (baseSet.Contains(value)) continue;
+                if (added.Add(value)) result.Add(value);
+            }
+            return result;
+        }
+
+        // Three-way set merge for arrays whose every entry is a string.
+        // Returns null when any side is not such an array (caller falls
+        // back to scalar rules). Order: current order first, then remote
+        // additions in remote order. A base entry missing from either
+        // side was deleted there and stays deleted.
+        private static JToken MergeStringArray(JToken baseState, JToken current, JToken remote)
+        {
+            var currentArray = current as JArray;
+            var remoteArray = remote as JArray;
+            if (currentArray == null || remoteArray == null) return null;
+            var baseArray = baseState as JArray;
+            if (baseState != null && baseArray == null) return null;
+
+            List<string> baseList, currentList, remoteList;
+            if (!TryStringList(baseArray, out baseList) ||
+                !TryStringList(currentArray, out currentList) ||
+                !TryStringList(remoteArray, out remoteList))
+                return null;
+
+            var baseSet = new HashSet<string>(baseList, StringComparer.Ordinal);
+            var currentSet = new HashSet<string>(currentList, StringComparer.Ordinal);
+            var remoteSet = new HashSet<string>(remoteList, StringComparer.Ordinal);
+            var result = new JArray();
+            var emitted = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string value in currentList)
+            {
+                // Kept locally: survives unless it is a base entry the
+                // remote host deleted.
+                if (baseSet.Contains(value) && !remoteSet.Contains(value)) continue;
+                if (emitted.Add(value)) result.Add(value);
+            }
+            foreach (string value in remoteList)
+            {
+                // Remote additions only; base entries missing locally
+                // were deleted locally and must not resurrect.
+                if (baseSet.Contains(value)) continue;
+                if (emitted.Add(value)) result.Add(value);
+            }
+            return result;
+        }
+
+
+        private static bool TryStringList(JArray array, out List<string> values)
+        {
+            values = new List<string>();
+            if (array == null) return true;
+            foreach (JToken entry in array)
+            {
+                if (entry == null || entry.Type != JTokenType.String) return false;
+                values.Add((string)entry);
+            }
+            return true;
+        }
         /// <summary>
         /// API-key merge (plaintext dictionaries; ciphertext is never merged
         /// because DPAPI re-protection changes the blob every save). A local
@@ -147,6 +270,29 @@ namespace OMNIX.Core.Settings
         private static bool TryMostRestrictive(string fieldName, JToken current, JToken remote, out int winner)
         {
             winner = 0;
+            // Full-chat monitor recording: false (opt-out) is the
+            // restrictive value; null means default-on. A stale host
+            // that kept recording on must not loosen another host's
+            // opt-out in a both-changed merge.
+            if (string.Equals(fieldName, "MonitorFullChatText",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                bool cOn = current == null ||
+                    current.Type == JTokenType.Null ||
+                    (current.Type == JTokenType.Boolean && (bool)current);
+                bool rOn = remote == null ||
+                    remote.Type == JTokenType.Null ||
+                    (remote.Type == JTokenType.Boolean && (bool)remote);
+                bool cValid = current == null ||
+                    current.Type == JTokenType.Null ||
+                    current.Type == JTokenType.Boolean;
+                bool rValid = remote == null ||
+                    remote.Type == JTokenType.Null ||
+                    remote.Type == JTokenType.Boolean;
+                if (!cValid || !rValid) return false;
+                winner = (cOn && rOn) ? 1 : 0;
+                return true;
+            }
             // Boolean safety fields: true is the restrictive value
             // (prefer local providers / confirm every write). A stale
             // host must not loosen either by winning a both-changed race.

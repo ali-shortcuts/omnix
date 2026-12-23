@@ -62,17 +62,28 @@ namespace OMNIX.Core.Logging
             string envValue, string userProfile, string appDataLeaf,
             string lastResort)
         {
-            if (IsRooted(specialFolder)) return specialFolder.Trim();
-            if (IsRooted(envValue)) return envValue.Trim();
+            // IsRooted tolerates surrounding quotes (a quoted
+            // LOCALAPPDATA is still rooted); the resolved path must
+            // not keep them -- a literal quote cannot exist in a
+            // Windows path, so every write under it would fail.
+            if (IsRooted(specialFolder)) return Unquote(specialFolder);
+            if (IsRooted(envValue)) return Unquote(envValue);
             if (IsRooted(userProfile))
-                return Join(Join(userProfile.Trim(), "AppData"), appDataLeaf);
+                return Join(Join(Unquote(userProfile), "AppData"), appDataLeaf);
             if (IsRooted(lastResort))
             {
-                // lastResort already ends in \OMNIX; strip it so the
-                // caller's Join(..., "OMNIX") does not double it.
-                string trimmed = lastResort.Trim().TrimEnd('\\', '/');
-                if (trimmed.EndsWith("OMNIX", StringComparison.OrdinalIgnoreCase))
-                    return trimmed.Substring(0, trimmed.Length - "OMNIX".Length)
+                // lastResort already ends in \OMNIX; strip that whole
+                // segment so the caller's Join(..., "OMNIX") does not
+                // double it. A folder merely ending in the letters
+                // OMNIX (MyOMNIX) is not the OMNIX segment.
+                string trimmed = lastResort.Trim().Trim('"')
+                    .TrimEnd('\\', '/');
+                if (trimmed.EndsWith("\\OMNIX",
+                        StringComparison.OrdinalIgnoreCase) ||
+                    trimmed.EndsWith("/OMNIX",
+                        StringComparison.OrdinalIgnoreCase))
+                    return trimmed.Substring(0,
+                        trimmed.Length - "OMNIX".Length)
                         .TrimEnd('\\', '/');
                 return trimmed;
             }
@@ -87,6 +98,11 @@ namespace OMNIX.Core.Logging
             catch { }
             // Practically unreachable on Windows; still absolute.
             return Path.DirectorySeparatorChar.ToString();
+        }
+
+        private static string Unquote(string path)
+        {
+            return (path ?? "").Trim().Trim('"').Trim();
         }
 
         internal static bool IsRooted(string path)
@@ -261,10 +277,18 @@ namespace OMNIX.Core.Logging
 
         private static string Cap(string text)
         {
+            return Cap(text, MaxLogLineChars);
+        }
+
+        private static string Cap(string text, int maxChars)
+        {
             if (text == null) return "";
-            return text.Length <= MaxLogLineChars
-                ? text
-                : text.Substring(0, MaxLogLineChars) + "...[truncated]";
+            if (text.Length <= maxChars) return text;
+            string cut = text.Substring(0, maxChars);
+            if (cut.Length > 0 &&
+                char.IsHighSurrogate(cut[cut.Length - 1]))
+                cut = cut.Substring(0, cut.Length - 1);
+            return cut + "...[truncated]";
         }
 
         /// <summary>Redact, then cap. Capping first (the old order) cut
@@ -275,11 +299,16 @@ namespace OMNIX.Core.Logging
         /// registered secret, percent-encoded), then cap the result.</summary>
         internal static string RedactCapped(string text)
         {
+            return RedactCapped(text, MaxLogLineChars);
+        }
+
+        internal static string RedactCapped(string text, int maxChars)
+        {
             if (text == null) return "";
-            string window = text.Length <= MaxLogLineChars + 16384
+            string window = text.Length <= maxChars + 16384
                 ? text
-                : text.Substring(0, MaxLogLineChars + 16384);
-            return Cap(LogRedactor.Redact(window));
+                : text.Substring(0, maxChars + 16384);
+            return Cap(LogRedactor.Redact(window), maxChars);
         }
 
         private static string SafeStreamName(string streamName)
@@ -332,7 +361,11 @@ namespace OMNIX.Core.Logging
                         line.Length + "}";
                 lock (Gate)
                     LogFileWriter.TryAppend(Path.Combine(LogsDir, SafeStreamName(streamName) + ".jsonl"),
-                        RedactCapped(line) + Environment.NewLine);
+                        // Cap at the JSON limit, not the 20k log-line
+                        // cap: RedactCapped(line) sliced 20k-64k rich
+                        // particles mid-string into invalid JSON.
+                        RedactCapped(line, MaxJsonLineChars) +
+                        Environment.NewLine);
             }
             catch
             {
