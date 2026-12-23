@@ -262,7 +262,7 @@ namespace OMNIX.Core.Context
             E("page.header_footer_sides","Page Layout",
               "Set left/right header and footer text (center sections are page.header_footer).",
               "متن سربرگ و پابرگ چپ/راست را تنظیم کنید (بخش‌های میانی با page.header_footer است).",
-              "sheet,leftHeader,rightHeader,leftFooter,rightFooter"),
+              "sheet,leftHeader,rightHeader,leftFooter,rightFooter", true),
             E("page.order","Page Layout",
               "Set print page order: down then over, or over then down.",
               "ترتیب صفحه‌های چاپ را تنظیم کنید: پایین سپس راست، یا راست سپس پایین.",

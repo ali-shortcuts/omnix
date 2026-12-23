@@ -432,16 +432,19 @@ namespace OMNIX.Core.Context
                 style.Font.Name = font;
                 try { style.Font.NameBi = font; } catch { }
             }
-            if (a["fontSize"] != null)
+            if (CapabilityArgs.Has(a, "fontSize"))
                 style.Font.Size =
                     (float)CapabilityArgs.D(a, "fontSize", 11, 6, 96);
-            if (a["bold"] != null)
+            if (CapabilityArgs.Has(a, "bold"))
                 style.Font.Bold = CapabilityArgs.B(a, "bold") ? -1 : 0;
-            string color = CapabilityArgs.S(a, "color", "");
+            // ValidateStyleChanges trims; apply must use the same
+            // normalized value or a padded color partially applies
+            // (font set) and then throws in ColorOle.
+            string color = CapabilityArgs.S(a, "color", "").Trim();
             if (color.Length > 0)
                 style.Font.Color =
                     (Word.WdColor)CapabilityArgs.ColorOle(color);
-            if (a["spaceAfter"] != null)
+            if (CapabilityArgs.Has(a, "spaceAfter"))
                 style.ParagraphFormat.SpaceAfter =
                     (float)CapabilityArgs.D(a, "spaceAfter", 6, 0, 500);
             // Read back the values Word actually stored.
@@ -449,12 +452,12 @@ namespace OMNIX.Core.Context
                     StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException(
                     "Style font read-back verification failed.");
-            if (a["fontSize"] != null &&
+            if (CapabilityArgs.Has(a, "fontSize") &&
                 Math.Abs(style.Font.Size -
                     CapabilityArgs.D(a, "fontSize", 11, 6, 96)) > 0.01)
                 throw new InvalidOperationException(
                     "Style size read-back verification failed.");
-            if (a["bold"] != null &&
+            if (CapabilityArgs.Has(a, "bold") &&
                 (style.Font.Bold != 0) != CapabilityArgs.B(a, "bold"))
                 throw new InvalidOperationException(
                     "Style bold read-back verification failed.");
@@ -463,7 +466,7 @@ namespace OMNIX.Core.Context
                     (Word.WdColor)CapabilityArgs.ColorOle(color))
                 throw new InvalidOperationException(
                     "Style color read-back verification failed.");
-            if (a["spaceAfter"] != null &&
+            if (CapabilityArgs.Has(a, "spaceAfter") &&
                 Math.Abs(style.ParagraphFormat.SpaceAfter -
                     CapabilityArgs.D(a, "spaceAfter", 6, 0, 500)) > 0.01)
                 throw new InvalidOperationException(

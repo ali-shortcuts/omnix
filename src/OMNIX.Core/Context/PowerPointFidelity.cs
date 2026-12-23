@@ -253,7 +253,7 @@ namespace OMNIX.Core.Context
                 case "shape.align":
                     // Aligning against the slide moves one axis only.
                     string alignment = ArgString(args, "alignment", "left")
-                        .ToLowerInvariant();
+                        .Trim().ToLowerInvariant();
                     fields.Add(alignment == "top" || alignment == "middle" ||
                                alignment == "bottom" ? "Top" : "Left");
                     break;
@@ -1261,7 +1261,7 @@ namespace OMNIX.Core.Context
                     // first let an invalid later flag through preview,
                     // then apply half-applied before throwing.
                     bool value;
-                    if (!bool.TryParse(args[key].ToString(), out value))
+                    if (!TryParseBoolArg(args[key].ToString(), out value))
                         throw new ArgumentException(
                             key + " must be true or false.");
                     any = true;
@@ -1511,25 +1511,49 @@ namespace OMNIX.Core.Context
             return token == null ? fallback : token.ToString();
         }
 
+        // Expected-after parsing must agree with apply parsing
+        // (CapabilityArgs/HostGuards): Persian/Arabic digits, integral
+        // floats and 1/0 booleans are accepted at apply, so a plain
+        // invariant TryParse here expected a different after-state
+        // and the journal guard then always refused Reject.
+        internal static bool TryParseBoolArg(string raw, out bool value)
+        {
+            value = false;
+            if (bool.TryParse((raw ?? "").Trim(), out value)) return true;
+            string text = HostGuards.NormalizeNumericText(
+                (raw ?? "").Trim());
+            if (text == "1") { value = true; return true; }
+            if (text == "0") { value = false; return true; }
+            return false;
+        }
+
         internal static double ArgDouble(JObject args, string key, double fallback)
         {
+            var token = args == null ? null : args[key];
+            if (token == null || token.Type == JTokenType.Null)
+                return fallback;
             double value;
-            return double.TryParse(ArgString(args, key, ""),
-                NumberStyles.Float, CultureInfo.InvariantCulture, out value)
+            return HostGuards.TryParseDoubleArg(token.ToString(), out value)
                 ? value : fallback;
         }
 
         internal static int ArgInt(JObject args, string key, int fallback)
         {
+            var token = args == null ? null : args[key];
+            if (token == null || token.Type == JTokenType.Null)
+                return fallback;
             int value;
-            return int.TryParse(ArgString(args, key, ""), out value)
+            return HostGuards.TryParseIntArg(token.ToString(), out value)
                 ? value : fallback;
         }
 
         internal static bool ArgBool(JObject args, string key, bool fallback)
         {
+            var token = args == null ? null : args[key];
+            if (token == null || token.Type == JTokenType.Null)
+                return fallback;
             bool value;
-            return bool.TryParse(ArgString(args, key, ""), out value)
+            return TryParseBoolArg(token.ToString(), out value)
                 ? value : fallback;
         }
     }

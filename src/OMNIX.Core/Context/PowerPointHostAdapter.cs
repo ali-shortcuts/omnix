@@ -89,7 +89,7 @@ namespace OMNIX.Core.Context
                     string capability = args.Get("capability", "");
                     var nested = args.Token("args") as Newtonsoft.Json.Linq.JObject;
                     int slideIndex = 0;
-                    if (nested != null && nested["slide"] != null) int.TryParse(nested["slide"].ToString(), out slideIndex);
+                    if (nested != null && nested["slide"] != null) HostGuards.TryParseIntArg(nested["slide"].ToString(), out slideIndex);
                     ActivateCapabilityRibbonTab(capability);
                     if (slideIndex > 0 && _app.ActiveWindow != null && CapabilityArgs.ActivePresentation(_app) != null &&
                         slideIndex <= CapabilityArgs.ActivePresentation(_app).Slides.Count)
@@ -107,9 +107,9 @@ namespace OMNIX.Core.Context
                 int slideIndex = 0;
                 if (toolName == ToolNames.ReadDocumentSection || toolName == ToolNames.CaptureSlideAsImage ||
                     toolName == ToolNames.AddSpeakerNotes)
-                    int.TryParse(args.Get("slide", "0"), out slideIndex);
+                    HostGuards.TryParseIntArg(args.Get("slide", "0"), out slideIndex);
                 else if (toolName == ToolNames.InsertSlide && stage == OfficeExecutionStage.Verify)
-                    int.TryParse(args.Get("index", "0"), out slideIndex);
+                    HostGuards.TryParseIntArg(args.Get("index", "0"), out slideIndex);
 
                 if (slideIndex <= 0)
                 {
@@ -124,7 +124,7 @@ namespace OMNIX.Core.Context
                 if (toolName == ToolNames.ReadDocumentSection)
                 {
                     int shapeIndex = 0;
-                    int.TryParse(args.Get("shape", "0"), out shapeIndex);
+                    HostGuards.TryParseIntArg(args.Get("shape", "0"), out shapeIndex);
                     if (shapeIndex >= 1 && shapeIndex <= slide.Shapes.Count)
                     {
                         try { slide.Shapes[shapeIndex].Select(Office.MsoTriState.msoFalse); } catch { }
@@ -748,12 +748,12 @@ namespace OMNIX.Core.Context
                 string capability = Convert.ToString(root["capability"]).Trim().ToLowerInvariant();
                 var args = root["args"] as Newtonsoft.Json.Linq.JObject ?? root;
                 int slideIndex = 0;
-                int.TryParse(Convert.ToString(args["slide"]), out slideIndex);
+                HostGuards.TryParseIntArg(Convert.ToString(args["slide"]), out slideIndex);
                 var slide = GetSlide(slideIndex > 0 ? slideIndex : 1);
                 if (capability == "slide.add")
                 {
                     int index = 0;
-                    int.TryParse(Convert.ToString(args["index"]), out index);
+                    HostGuards.TryParseIntArg(Convert.ToString(args["index"]), out index);
                     if (index < 1) index = ActiveSlideCount() + 1;
                     preview.JournalSnapshot = new JournalSnapshot
                     {
@@ -785,8 +785,8 @@ namespace OMNIX.Core.Context
                     if (shape != null)
                     {
                         int row = 0, column = 0;
-                        int.TryParse(Convert.ToString(args["row"]), out row);
-                        int.TryParse(Convert.ToString(args["column"]), out column);
+                        HostGuards.TryParseIntArg(Convert.ToString(args["row"]), out row);
+                        HostGuards.TryParseIntArg(Convert.ToString(args["column"]), out column);
                         if (capability == "table.cell_text")
                         {
                             if (row < 1) row = 1;
@@ -857,7 +857,7 @@ namespace OMNIX.Core.Context
             if (args == null) return;
             int slideIndex;
             if (args["slide"] != null &&
-                int.TryParse(Convert.ToString(args["slide"]),
+                HostGuards.TryParseIntArg(Convert.ToString(args["slide"]),
                     out slideIndex) &&
                 (slideIndex < 1 || slideIndex > pres.Slides.Count))
                 throw new ArgumentException("slide must be between 1 and " +
@@ -868,7 +868,7 @@ namespace OMNIX.Core.Context
                 textToken.Type != Newtonsoft.Json.Linq.JTokenType.String)
                 return; // DescribePreview judges the text argument
             var slide = GetSlide(args["slide"] != null &&
-                int.TryParse(Convert.ToString(args["slide"]),
+                HostGuards.TryParseIntArg(Convert.ToString(args["slide"]),
                     out slideIndex) ? slideIndex : 1);
             var notes = slide == null ? null : GetNotesBodyShape(slide);
             if (notes == null || notes.TextFrame == null) return;
@@ -894,7 +894,7 @@ namespace OMNIX.Core.Context
             int index;
             try
             {
-                if (int.TryParse(raw, out index))
+                if (HostGuards.TryParseIntArg(raw, out index))
                     return index >= 1 && index <= slide.Shapes.Count
                         ? slide.Shapes[index] : null;
                 return slide.Shapes[raw];
@@ -1340,8 +1340,8 @@ namespace OMNIX.Core.Context
                     before, capability, args);
                 if (after == null) return null;
                 int row = 0, column = 0;
-                int.TryParse(Convert.ToString(args["row"]), out row);
-                int.TryParse(Convert.ToString(args["column"]), out column);
+                HostGuards.TryParseIntArg(Convert.ToString(args["row"]), out row);
+                HostGuards.TryParseIntArg(Convert.ToString(args["column"]), out column);
                 bool truncated = before.CellTexts.Count > 400;
                 int totalChars = 0;
                 foreach (string cellText in before.CellTexts)
@@ -1370,8 +1370,8 @@ namespace OMNIX.Core.Context
             Ppt.Shape target = shape;
             if (capability == "table.cell_format")
             {
-                int.TryParse(Convert.ToString(args["row"]), out cellRow);
-                int.TryParse(Convert.ToString(args["column"]), out cellColumn);
+                HostGuards.TryParseIntArg(Convert.ToString(args["row"]), out cellRow);
+                HostGuards.TryParseIntArg(Convert.ToString(args["column"]), out cellColumn);
                 if (cellRow < 1) cellRow = 1;
                 if (cellColumn < 1) cellColumn = 1;
                 try
@@ -2775,7 +2775,7 @@ namespace OMNIX.Core.Context
         private static int ParseInt(string s, int fallback)
         {
             int v;
-            return int.TryParse(s, out v) ? v : fallback;
+            return HostGuards.TryParseIntArg(s, out v) ? v : fallback;
         }
 
         /// <summary>Strict bounded plain-text argument: a JSON object/

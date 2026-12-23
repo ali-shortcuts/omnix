@@ -650,7 +650,8 @@ namespace OMNIX.Core.AiGateway.Http
                     string id = SafeString(entry);
                     var obj = entry as JObject;
                     if (id == null && obj != null)
-                        id = SafeString(obj["id"]) ?? SafeString(obj["name"]);
+                        id = FirstNonBlank(SafeString(obj["id"]),
+                            SafeString(obj["name"]));
                     if (string.IsNullOrWhiteSpace(id)) continue;
                     id = id.Trim();
                     if (id.Length <= MaxModelIdChars && seen.Add(id))
@@ -897,6 +898,11 @@ namespace OMNIX.Core.AiGateway.Http
                     return 413;
                 case "deadline_exceeded":
                     return 504;
+                // Deterministic prompt rejection, not an outage: must
+                // not open the availability circuit as stream_error.
+                case "content_policy_violation":
+                case "content_filter":
+                case "moderation_blocked":
                 case "invalid_request_error":
                 case "invalid_request":
                 case "invalid_argument":
@@ -1010,7 +1016,14 @@ namespace OMNIX.Core.AiGateway.Http
                     i++;
                     while (i < text.Length && (text[i] == ' ' || text[i] == '\t' || text[i] == '"')) i++;
                     int start = i;
-                    while (i < text.Length && (char.IsDigit(text[i]) || text[i] == '.')) i++;
+                    // Exponent form is valid JSON (1e2 == 100s): stopping
+                    // at 'e' read it as 1s and retried against the quota
+                    // instruction. The sign is only consumed right after
+                    // the exponent marker so trailing text stays out.
+                    while (i < text.Length && (char.IsDigit(text[i]) ||
+                           text[i] == '.' || text[i] == 'e' || text[i] == 'E' ||
+                           ((text[i] == '+' || text[i] == '-') && i > start &&
+                            (text[i - 1] == 'e' || text[i - 1] == 'E')))) i++;
                     double seconds;
                     if (i > start && double.TryParse(text.Substring(start, i - start),
                             System.Globalization.NumberStyles.Float,
@@ -1052,6 +1065,9 @@ namespace OMNIX.Core.AiGateway.Http
         /// <summary>Clean EOF with content but no terminal marker (accepted
         /// text-only; see ShouldAcceptEofWithoutTerminal).</summary>
         public const string FinishEofUnverified = "eof_unverified";
+        /// <summary>Anthropic pause_turn: a long-running turn paused and
+        /// expects continuation; the partial text is NOT a final answer.</summary>
+        public const string FinishPauseTurn = "pause_turn";
 
         public static string NormalizeFinishReason(string raw)
         {
@@ -1062,7 +1078,6 @@ namespace OMNIX.Core.AiGateway.Http
                 case "stop":
                 case "end_turn":
                 case "stop_sequence":
-                case "pause_turn":
                 case "complete":
                 case "completed":
                 case "eos":
@@ -1085,8 +1100,22 @@ namespace OMNIX.Core.AiGateway.Http
                 case "refusal":
                 case "image_safety":
                 case "error_toxic":
+                // Remaining Gemini FinishReason block values: an empty
+                // blocked reply must read as content_filter, not
+                // empty_response (which opens the availability circuit).
+                case "language":
+                case "image_prohibited_content":
+                case "image_other":
+                case "no_image":
                     return FinishContentFilter;
+                case "pause_turn":
+                    return FinishPauseTurn;
                 case "error":
+                // Gemini tool-call failures: text beside them is not a
+                // successful final answer.
+                case "malformed_function_call":
+                case "unexpected_tool_call":
+                case "too_many_tool_calls":
                     return FinishError;
                 default:
                     // Unknown reasons stay visible (bounded, label-safe) for
@@ -1104,16 +1133,28 @@ namespace OMNIX.Core.AiGateway.Http
         /// <summary>Finish reason carried by one chunk/body in any dialect:
         /// OpenAI finish_reason, Anthropic stop_reason (message_delta or
         /// whole body), Gemini finishReason, Ollama done_reason.</summary>
+        // First non-blank of several dialect spellings: a gateway that
+        // sends finish_reason:"" beside delta.finish_reason:"stop" must
+        // not shadow the real value (?? only skips null).
+        internal static string FirstNonBlank(params string[] values)
+        {
+            if (values != null)
+                foreach (string value in values)
+                    if (!string.IsNullOrWhiteSpace(value)) return value;
+            return null;
+        }
+
         public static string ExtractFinishReason(JObject chunk)
         {
             if (chunk == null) return null;
-            string raw = SafeString(chunk.SelectToken("choices[0].finish_reason"))
-                ?? SafeString(chunk.SelectToken("choices[0].delta.finish_reason"))
-                ?? SafeString(chunk.SelectToken("choices[0].message.finish_reason"))
-                ?? SafeString(chunk.SelectToken("delta.stop_reason"))
-                ?? SafeString(chunk["stop_reason"])
-                ?? SafeString(chunk.SelectToken("candidates[0].finishReason"))
-                ?? SafeString(chunk["done_reason"]);
+            string raw = FirstNonBlank(
+                SafeString(chunk.SelectToken("choices[0].finish_reason")),
+                SafeString(chunk.SelectToken("choices[0].delta.finish_reason")),
+                SafeString(chunk.SelectToken("choices[0].message.finish_reason")),
+                SafeString(chunk.SelectToken("delta.stop_reason")),
+                SafeString(chunk["stop_reason"]),
+                SafeString(chunk.SelectToken("candidates[0].finishReason")),
+                SafeString(chunk["done_reason"]));
             return NormalizeFinishReason(raw);
         }
 
@@ -1407,6 +1448,8 @@ namespace OMNIX.Core.AiGateway.Http
             if (!string.IsNullOrEmpty(ProviderProtocol.SafeString(chunk.SelectToken("delta.partial_json")))) return true;
             if (string.Equals(ProviderProtocol.SafeString(chunk.SelectToken("content_block.type")),
                     "tool_use", StringComparison.OrdinalIgnoreCase)) return true;
+            if (!string.IsNullOrEmpty(ProviderProtocol.SafeString(
+                    chunk.SelectToken("content_block.text")))) return true;
             if (!string.IsNullOrEmpty(ProviderProtocol.SafeString(chunk.SelectToken("message.content")))) return true;
             if (chunk.SelectToken("message.tool_calls") != null) return true;
             if (ProviderProtocol.ParseGeminiText(chunk).Length > 0) return true;
@@ -1421,9 +1464,10 @@ namespace OMNIX.Core.AiGateway.Http
                 return true; // Ollama NDJSON
             // OpenAI-compatible, including weak gateways that nest
             // finish_reason inside delta/message.
-            string finish = ProviderProtocol.SafeString(chunk.SelectToken("choices[0].finish_reason"))
-                ?? ProviderProtocol.SafeString(chunk.SelectToken("choices[0].delta.finish_reason"))
-                ?? ProviderProtocol.SafeString(chunk.SelectToken("choices[0].message.finish_reason"));
+            string finish = ProviderProtocol.FirstNonBlank(
+                ProviderProtocol.SafeString(chunk.SelectToken("choices[0].finish_reason")),
+                ProviderProtocol.SafeString(chunk.SelectToken("choices[0].delta.finish_reason")),
+                ProviderProtocol.SafeString(chunk.SelectToken("choices[0].message.finish_reason")));
             if (!string.IsNullOrWhiteSpace(finish))
                 return true;
             string geminiFinish = ProviderProtocol.SafeString(chunk.SelectToken("candidates[0].finishReason"));

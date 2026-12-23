@@ -126,6 +126,12 @@ namespace OMNIX.Core.AiGateway
                 case 404:
                     return OmnixException.Model(Diagnostic(provider, statusCode, "model_or_endpoint_not_found"));
                 case 408:
+                // 504/524: the upstream may still be processing (and
+                // billing) the original heavy request; resending it as
+                // provider_unavailable duplicated counted attempts,
+                // exactly what the 408 timeout policy forbids.
+                case 504:
+                case 524:
                     return OmnixException.Timeout(Diagnostic(provider, statusCode, "provider_timeout"));
                 case 409:
                     return OmnixException.Provider(Diagnostic(provider, statusCode, "provider_conflict"));

@@ -41,8 +41,9 @@ namespace OMNIX.Core.AiGateway.Http
         private readonly CustomApiMode _mode;
         private readonly string _providerDisplayName;
         private readonly Dictionary<string, string> _extraHeaders;
+        private readonly HttpMessageHandler _handlerOverride;
 
-        public OpenAiCompatibleClient(string baseUrl, string providerDisplayName, Dictionary<string, string> extraHeaders = null, bool anthropic = false, string catalogPath = null, bool pagedCatalog = false, CustomApiMode mode = CustomApiMode.OpenAi)
+        public OpenAiCompatibleClient(string baseUrl, string providerDisplayName, Dictionary<string, string> extraHeaders = null, bool anthropic = false, string catalogPath = null, bool pagedCatalog = false, CustomApiMode mode = CustomApiMode.OpenAi, HttpMessageHandler handlerOverride = null)
         {
             if (string.IsNullOrWhiteSpace(baseUrl)) throw new ArgumentException("baseUrl is required", "baseUrl");
             _baseUrl = baseUrl.TrimEnd('/');
@@ -78,8 +79,18 @@ namespace OMNIX.Core.AiGateway.Http
                     _extraHeaders[kv.Key] = kv.Value;
                 }
             }
+            _handlerOverride = handlerOverride;
             _mode = anthropic ? CustomApiMode.Anthropic : mode;
             _anthropic = _mode == CustomApiMode.Anthropic;
+        }
+
+        private HttpClient CreateClient(TimeSpan? timeout)
+        {
+            if (_handlerOverride == null)
+                return HttpClientFactory.CreateForEndpoint(_baseUrl, timeout);
+            var client = new HttpClient(_handlerOverride, false);
+            client.Timeout = timeout ?? TimeSpan.FromSeconds(240);
+            return client;
         }
 
         // Single auth-header path for chat + catalog: the API key is
@@ -274,21 +285,25 @@ namespace OMNIX.Core.AiGateway.Http
             nativeCalls.Add(call);
         }
 
-        // Tool arguments are a JSON string in the OpenAI dialect, but
-        // some compatible gateways emit the object itself; dropping it
-        // (SafeString -> null -> "{}") executed the tool argument-less.
+        // Absent/null arguments mean "{}"; a PRESENT scalar (42, true)
+        // is malformed protocol, not an executable empty-args call:
+        // ToolArgumentsJson returns null for both, and "?? {}" then ran
+        // the tool argument-less. The sentinel routes it to the gateway
+        // protocol-repair turn like other malformed native arguments.
         private static string ArgumentText(JToken token)
         {
-            if (token == null || token.Type == JTokenType.Null) return null;
-            string text = ProviderProtocol.SafeString(token);
-            return text ?? token.ToString(Formatting.None);
+            if (token == null || token.Type == JTokenType.Null) return "{}";
+            return ProviderProtocol.ToolArgumentsJson(token) ??
+                "__MALFORMED_NATIVE_TOOL_ARGUMENTS__";
         }
 
         private static List<ProviderToolCall> ParseOpenAiNonStreamingToolCalls(JObject root)
         {
             var result = new List<ProviderToolCall>();
             var calls = root.SelectToken("choices[0].message.tool_calls") as JArray;
-            if (calls != null)
+            // An empty tool_calls array beside a legacy function_call
+            // (some gateways emit both fields) must not swallow the call.
+            if (calls != null && calls.Count > 0)
             {
                 foreach (JObject call in calls.OfType<JObject>())
                 {
@@ -298,8 +313,8 @@ namespace OMNIX.Core.AiGateway.Http
                         throw OmnixException.Provider("Provider returned too many tool calls; response rejected.");
                     string id = BoundedLabel(ProviderProtocol.SafeString(call["id"])) ?? "";
                     string name = BoundedLabel(ProviderProtocol.SafeString(call.SelectToken("function.name"))) ?? "";
-                    string args = ProviderProtocol.ToolArgumentsJson(
-                        call.SelectToken("function.arguments")) ?? "{}";
+                    string args = ArgumentText(
+                        call.SelectToken("function.arguments"));
                     result.Add(DecodeProviderToolCall(id, name, args));
                 }
             }
@@ -309,7 +324,7 @@ namespace OMNIX.Core.AiGateway.Http
                 if (legacy != null)
                     result.Add(DecodeProviderToolCall("",
                         ProviderProtocol.SafeString(legacy["name"]) ?? "",
-                        ProviderProtocol.ToolArgumentsJson(legacy["arguments"]) ?? "{}"));
+                        ArgumentText(legacy["arguments"])));
             }
             return result;
         }
@@ -632,7 +647,7 @@ namespace OMNIX.Core.AiGateway.Http
         {
             try
             {
-                using (var client = HttpClientFactory.CreateForEndpoint(_baseUrl))
+                using (var client = CreateClient(null))
                 using (var req = new HttpRequestMessage(HttpMethod.Post, ProviderProtocol.ChatEndpoint(_mode, _baseUrl, _configuredModel, onDelta != null)))
                 {
                     ApplyHeaders(req, apiKey);
@@ -729,6 +744,7 @@ namespace OMNIX.Core.AiGateway.Http
                         }
                         else
                         {
+                            bool sawNativeToolCalls = false;
                             var accumulators = new Dictionary<string, StreamingToolAccumulator>();
                             var orderedAccumulators = new List<StreamingToolAccumulator>();
                             var tracker = new ProviderStreamTracker();
@@ -797,6 +813,29 @@ namespace OMNIX.Core.AiGateway.Http
                                             if (input != null && input.Count > 0 && acc.Arguments.Length == 0)
                                                 AppendToolArguments(acc, input.ToString(Formatting.None));
                                         }
+                                        else if (type == "content_block_start" &&
+                                                 string.Equals(ProviderProtocol.SafeString(chunk.SelectToken("content_block.type")), "text", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            // Some Anthropic-compatible gateways
+                                            // put the first text fragment in the
+                                            // block start instead of a delta;
+                                            // dropping it lost the answer's head.
+                                            string initial = ProviderProtocol.SafeString(chunk.SelectToken("content_block.text"));
+                                            if (!string.IsNullOrEmpty(initial))
+                                            {
+                                                if (sb.Length + initial.Length > MaxAssistantChars)
+                                                    throw OmnixException.Provider(_providerDisplayName + " streamed an over-sized assistant response.");
+                                                sb.Append(initial);
+                                                onDelta(initial);
+                                            }
+                                        }
+                                        else if (type == "content_block_start" &&
+                                                 string.Equals(ProviderProtocol.SafeString(chunk.SelectToken("content_block.type")), "thinking", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            string initialThinking = ProviderProtocol.SafeString(chunk.SelectToken("content_block.thinking"));
+                                            if (initialThinking != null)
+                                                reasoningChars += initialThinking.Length;
+                                        }
                                         else if (type == "content_block_delta" &&
                                                  string.Equals(ProviderProtocol.SafeString(chunk.SelectToken("delta.type")), "input_json_delta", StringComparison.OrdinalIgnoreCase))
                                         {
@@ -817,8 +856,9 @@ namespace OMNIX.Core.AiGateway.Http
                                     else
                                     {
                                         var toolDeltas = chunk.SelectToken("choices[0].delta.tool_calls") as JArray;
-                                        if (toolDeltas != null)
+                                        if (toolDeltas != null && toolDeltas.Count > 0)
                                         {
+                                            sawNativeToolCalls = true;
                                             foreach (JObject toolDelta in toolDeltas.OfType<JObject>())
                                             {
                                                 int? index = ProviderProtocol.SafeInt(toolDelta["index"]);
@@ -826,7 +866,9 @@ namespace OMNIX.Core.AiGateway.Http
                                                 var acc = AccumulatorForDelta(accumulators, orderedAccumulators, index, id);
                                                 string name = BoundedLabel(ProviderProtocol.SafeString(toolDelta.SelectToken("function.name")));
                                                 JToken argsToken = toolDelta.SelectToken("function.arguments");
-                                                string args = ProviderProtocol.ToolArgumentsJson(argsToken);
+                                                string args = argsToken == null ||
+                                                    argsToken.Type == JTokenType.Null
+                                                    ? "" : ArgumentText(argsToken);
                                                 acc.Id = MergeLabel(acc.Id, id);
                                                 acc.Name = MergeLabel(acc.Name, name);
                                                 // String fragments accumulate
@@ -840,15 +882,32 @@ namespace OMNIX.Core.AiGateway.Http
                                                 AppendToolArguments(acc, args);
                                             }
                                         }
-                                        else
+                                        else if (!sawNativeToolCalls)
                                         {
+                                            // Empty tool_calls:[] beside a
+                                            // legacy function_call must not
+                                            // swallow it; once the native
+                                            // dialect appeared, a legacy
+                                            // echo is a duplicate, not a call.
                                             var legacy = chunk.SelectToken("choices[0].delta.function_call") as JObject;
                                             if (legacy != null)
                                             {
                                                 var acc = AccumulatorForDelta(accumulators, orderedAccumulators, 0, null);
                                                 string name = BoundedLabel(ProviderProtocol.SafeString(legacy["name"]));
-                                                string args = ProviderProtocol.ToolArgumentsJson(legacy["arguments"]);
+                                                JToken legacyArgs = legacy["arguments"];
+                                                string args = legacyArgs == null ||
+                                                    legacyArgs.Type == JTokenType.Null
+                                                    ? "" : ArgumentText(legacyArgs);
                                                 acc.Name = MergeLabel(acc.Name, name);
+                                                // Same rule as tool_calls above: an
+                                                // object-form value is cumulative,
+                                                // so it replaces the buffer; the
+                                                // legacy path appended it on every
+                                                // delta and duplicated the JSON.
+                                                if (legacyArgs != null &&
+                                                    legacyArgs.Type != JTokenType.String &&
+                                                    legacyArgs.Type != JTokenType.Null)
+                                                    acc.Arguments.Length = 0;
                                                 AppendToolArguments(acc, args);
                                             }
                                         }
@@ -883,7 +942,15 @@ namespace OMNIX.Core.AiGateway.Http
                                 if (ProviderProtocol.ShouldAcceptEofWithoutTerminal(
                                         sb.ToString(), nativeCalls.Count > 0))
                                 {
-                                    finishReason = ProviderProtocol.FinishEofUnverified;
+                                    // A finish reason already seen (Anthropic
+                                    // stop_reason on message_delta before a
+                                    // dropped message_stop) is knowledge, not
+                                    // absence: overwriting length/refusal
+                                    // with eof_unverified hid the truncation.
+                                    if (finishReason == null ||
+                                        finishReason == ProviderProtocol.FinishStop ||
+                                        finishReason == ProviderProtocol.FinishToolCalls)
+                                        finishReason = ProviderProtocol.FinishEofUnverified;
                                     Logger.Gateway("Provider stream ended at clean EOF without terminal marker; accepting plain-text response as eof_unverified. provider=" +
                                                    _providerDisplayName);
                                 }
@@ -898,6 +965,7 @@ namespace OMNIX.Core.AiGateway.Http
                         if (sb.Length == 0 && nativeCalls.Count == 0 &&
                             finishReason != ProviderProtocol.FinishContentFilter &&
                             finishReason != ProviderProtocol.FinishLength &&
+                            finishReason != ProviderProtocol.FinishPauseTurn &&
                             finishReason != ProviderProtocol.FinishError)
                             throw OmnixException.Provider(_providerDisplayName +
                                 " returned no assistant text or tool calls. Check the model and endpoint protocol." +
@@ -969,7 +1037,7 @@ namespace OMNIX.Core.AiGateway.Http
                 var cursors = new HashSet<string>(StringComparer.Ordinal);
                 string cursor = null;
                 string geminiPageToken = null;
-                using (var client = HttpClientFactory.CreateForEndpoint(_baseUrl, TimeSpan.FromSeconds(20)))
+                using (var client = CreateClient(TimeSpan.FromSeconds(20)))
                 for (int page = 0; page < 50; page++)
                 {
                     string url = _baseUrl + "/models" + (cursor == null ? "" : "?after_id=" + Uri.EscapeDataString(cursor));

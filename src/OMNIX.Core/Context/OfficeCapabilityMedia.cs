@@ -365,14 +365,30 @@ namespace OMNIX.Core.Context
                            spec.Series.Length + " series over " + spec.Categories.Length +
                            " categories. Embedded chart data is written in a brief visible Excel window.";
                 }
+                case "section.add":
+                {
+                    string name = PowerPointFidelity.ValidateBoundedName(
+                        CapabilityArgs.S(a, "name", ""), "name", 255);
+                    int slide = CapabilityArgs.I(a, "slide", 1, 1, 10000);
+                    return "Add section '" + name + "' starting at slide " +
+                        slide + ".";
+                }
+                case "transition.set":
+                {
+                    string type = PowerPointFidelity.ValidateTransitionType(
+                        CapabilityArgs.S(a, "type", "fade"));
+                    int slide = CapabilityArgs.I(a, "slide", 1, 1, 10000);
+                    if (CapabilityArgs.Has(a, "seconds"))
+                        CapabilityArgs.D(a, "seconds", 1, 0, 60);
+                    return "Set slide " + slide + " transition to " + type +
+                        ".";
+                }
                 case "sparkline.add":
                 case "page.paper":
                 case "pivot.refresh":
                 case "shape.delete":
                 case "style.create":
                 case "table.style":
-                case "section.add":
-                case "transition.set":
                     return "Execute " + id + " with validated Office Object Model arguments.";
                 default:
                     return null;
@@ -469,14 +485,14 @@ namespace OMNIX.Core.Context
                             v => setup.PaperSize =
                                 (Excel.XlPaperSize)v)
                     };
-                    if (a["printGridlines"] != null)
+                    if (CapabilityArgs.Has(a, "printGridlines"))
                         specs.Add(new PageSetupSpec("PrintGridlines",
                             PageSetupValue.Bool,
                             CapabilityArgs.B(a, "printGridlines"),
                             () => setup.PrintGridlines,
                             v => setup.PrintGridlines =
                                 Convert.ToBoolean(v)));
-                    if (a["printHeadings"] != null)
+                    if (CapabilityArgs.Has(a, "printHeadings"))
                         specs.Add(new PageSetupSpec("PrintHeadings",
                             PageSetupValue.Bool,
                             CapabilityArgs.B(a, "printHeadings"),
@@ -511,15 +527,15 @@ namespace OMNIX.Core.Context
                 anchor = ws.Range[address];
                 if (anchor.Areas.Count != 1 || Convert.ToInt64(anchor.Cells.CountLarge) != 1)
                     throw new ArgumentException("address must be a single anchor cell.");
-                double left = a["left"] != null ? CapabilityArgs.D(a, "left", 0, 0, 10000) : Convert.ToDouble(anchor.Left);
-                double top = a["top"] != null ? CapabilityArgs.D(a, "top", 0, 0, 10000) : Convert.ToDouble(anchor.Top);
+                double left = CapabilityArgs.Has(a, "left") ? CapabilityArgs.D(a, "left", 0, 0, 10000) : Convert.ToDouble(anchor.Left);
+                double top = CapabilityArgs.Has(a, "top") ? CapabilityArgs.D(a, "top", 0, 0, 10000) : Convert.ToDouble(anchor.Top);
                 // -1 keeps the picture's native size on that axis; resize afterwards so a
                 // single supplied dimension preserves the aspect ratio.
                 shape = ws.Shapes.AddPicture(path, Office.MsoTriState.msoFalse, Office.MsoTriState.msoTrue,
                     (float)left, (float)top, -1f, -1f);
                 shape.LockAspectRatio = Office.MsoTriState.msoTrue;
-                if (a["width"] != null) shape.Width = (float)CapabilityArgs.D(a, "width", shape.Width, 1, 3000);
-                if (a["height"] != null) shape.Height = (float)CapabilityArgs.D(a, "height", shape.Height, 1, 3000);
+                if (CapabilityArgs.Has(a, "width")) shape.Width = (float)CapabilityArgs.D(a, "width", shape.Width, 1, 3000);
+                if (CapabilityArgs.Has(a, "height")) shape.Height = (float)CapabilityArgs.D(a, "height", shape.Height, 1, 3000);
                 shape.Placement = Excel.XlPlacement.xlMoveAndSize;
                 if (name.Length > 0) shape.Name = name;
                 if (alt.Length > 0) shape.AlternativeText = alt;
@@ -773,8 +789,8 @@ namespace OMNIX.Core.Context
                     {
                         shape = doc.InlineShapes.AddPicture(path, false, true, sel.Range);
                         shape.LockAspectRatio = Office.MsoTriState.msoTrue;
-                        if (a["width"] != null) shape.Width = (float)CapabilityArgs.D(a, "width", shape.Width, 1, 2000);
-                        if (a["height"] != null) shape.Height = (float)CapabilityArgs.D(a, "height", shape.Height, 1, 2000);
+                        if (CapabilityArgs.Has(a, "width")) shape.Width = (float)CapabilityArgs.D(a, "width", shape.Width, 1, 2000);
+                        if (CapabilityArgs.Has(a, "height")) shape.Height = (float)CapabilityArgs.D(a, "height", shape.Height, 1, 2000);
                         if (alt.Length > 0) shape.AlternativeText = alt;
                         if (doc.InlineShapes.Count != before + 1
                             || shape.Type != Word.WdInlineShapeType.wdInlineShapePicture)
@@ -796,8 +812,8 @@ namespace OMNIX.Core.Context
                     try
                     {
                         shape = doc.InlineShapes.AddChart2(-1, OfficeChartType(spec.Type), sel.Range);
-                        if (a["width"] != null) shape.Width = (float)CapabilityArgs.D(a, "width", shape.Width, 50, 2000);
-                        if (a["height"] != null) shape.Height = (float)CapabilityArgs.D(a, "height", shape.Height, 50, 2000);
+                        if (CapabilityArgs.Has(a, "width")) shape.Width = (float)CapabilityArgs.D(a, "width", shape.Width, 50, 2000);
+                        if (CapabilityArgs.Has(a, "height")) shape.Height = (float)CapabilityArgs.D(a, "height", shape.Height, 50, 2000);
                         FillChartData(shape.Chart, spec);
                         if (doc.InlineShapes.Count != before + 1
                             || shape.Type != Word.WdInlineShapeType.wdInlineShapeChart
@@ -823,19 +839,19 @@ namespace OMNIX.Core.Context
                     // argument cannot leave an orphan style behind.
                     string colorCheck = CapabilityArgs.S(a, "color", "");
                     if (colorCheck.Length > 0) CapabilityArgs.ColorOle(colorCheck);
-                    if (a["fontSize"] != null) CapabilityArgs.D(a, "fontSize", 11, 6, 96);
-                    if (a["spaceAfter"] != null) CapabilityArgs.D(a, "spaceAfter", 6, 0, 500);
+                    if (CapabilityArgs.Has(a, "fontSize")) CapabilityArgs.D(a, "fontSize", 11, 6, 96);
+                    if (CapabilityArgs.Has(a, "spaceAfter")) CapabilityArgs.D(a, "spaceAfter", 6, 0, 500);
                     Word.Style style = null;
                     try
                     {
                         style = doc.Styles.Add(name, Word.WdStyleType.wdStyleTypeParagraph);
                         string fontName = CapabilityArgs.S(a, "fontName", "").Trim();
                         if (fontName.Length > 0) style.Font.Name = fontName;
-                        if (a["fontSize"] != null) style.Font.Size = (float)CapabilityArgs.D(a, "fontSize", 11, 6, 96);
-                        if (a["bold"] != null) style.Font.Bold = CapabilityArgs.B(a, "bold") ? -1 : 0;
+                        if (CapabilityArgs.Has(a, "fontSize")) style.Font.Size = (float)CapabilityArgs.D(a, "fontSize", 11, 6, 96);
+                        if (CapabilityArgs.Has(a, "bold")) style.Font.Bold = CapabilityArgs.B(a, "bold") ? -1 : 0;
                         string color = CapabilityArgs.S(a, "color", "");
                         if (color.Length > 0) style.Font.Color = (Word.WdColor)CapabilityArgs.ColorOle(color);
-                        if (a["spaceAfter"] != null)
+                        if (CapabilityArgs.Has(a, "spaceAfter"))
                             style.ParagraphFormat.SpaceAfter = (float)CapabilityArgs.D(a, "spaceAfter", 6, 0, 500);
                         if (!doc.Styles.Cast<Word.Style>().Any(s =>
                                 string.Equals(s.NameLocal, name, StringComparison.OrdinalIgnoreCase)))
@@ -899,8 +915,8 @@ namespace OMNIX.Core.Context
                         shape = target.Shapes.AddPicture(path, Office.MsoTriState.msoFalse,
                             Office.MsoTriState.msoTrue, left, top, -1f, -1f);
                         shape.LockAspectRatio = Office.MsoTriState.msoTrue;
-                        if (a["width"] != null) shape.Width = (float)CapabilityArgs.D(a, "width", shape.Width, 1, 3000);
-                        if (a["height"] != null) shape.Height = (float)CapabilityArgs.D(a, "height", shape.Height, 1, 3000);
+                        if (CapabilityArgs.Has(a, "width")) shape.Width = (float)CapabilityArgs.D(a, "width", shape.Width, 1, 3000);
+                        if (CapabilityArgs.Has(a, "height")) shape.Height = (float)CapabilityArgs.D(a, "height", shape.Height, 1, 3000);
                         if (name.Length > 0) shape.Name = name;
                         if (alt.Length > 0) shape.AlternativeText = alt;
                         try { shape.Select(); } catch { /* slide may not be active; picture is inserted */ }
@@ -947,7 +963,8 @@ namespace OMNIX.Core.Context
                 }
                 case "section.add":
                 {
-                    string name = OfficeCapabilityInputValidation.ValidateShapeName(CapabilityArgs.S(a, "name", ""), true);
+                    string name = PowerPointFidelity.ValidateBoundedName(
+                        CapabilityArgs.S(a, "name", ""), "name", 255);
                     int slideIndex = CapabilityArgs.I(a, "slide", 1, 1, pres.Slides.Count);
                     int before = pres.SectionProperties.Count;
                     int sectionIndex = pres.SectionProperties.AddSection(slideIndex, name);
@@ -977,7 +994,7 @@ namespace OMNIX.Core.Context
                     }
                     var transition = target.SlideShowTransition;
                     transition.EntryEffect = effect;
-                    if (a["seconds"] != null)
+                    if (CapabilityArgs.Has(a, "seconds"))
                         transition.Duration = (float)CapabilityArgs.D(a, "seconds", 1, 0, 60);
                     if (transition.EntryEffect != effect)
                         throw new InvalidOperationException("Transition read-back verification failed.");

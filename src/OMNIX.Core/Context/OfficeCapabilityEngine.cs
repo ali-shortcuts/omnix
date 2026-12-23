@@ -266,7 +266,21 @@ namespace OMNIX.Core.Context
 
         public static string S(JObject o, string key, string fallback = "")
         {
-            var t=o[key]; return t==null ? fallback : t.ToString();
+            // Explicit JSON null means absent, exactly as the preview
+            // validators treat it: otherwise {"top":null} passed
+            // preview, then apply wrote left and threw on top
+            // (partial apply after confirmation).
+            var t=o==null?null:o[key];
+            return t==null||t.Type==JTokenType.Null ? fallback : t.ToString();
+        }
+        // Presence means a real value: an explicit JSON null is absent,
+        // exactly as preview validators treat it. A bare a[key]!=null
+        // check let {"bold":null} unbold and {"fontSize":null} reset
+        // the size to the fallback at apply, unseen in the preview.
+        public static bool Has(JObject o,string key)
+        {
+            var t=o==null?null:o[key];
+            return t!=null && t.Type!=JTokenType.Null;
         }
         public static int I(JObject o,string key,int fallback,int min,int max)
         {
@@ -280,7 +294,7 @@ namespace OMNIX.Core.Context
         }
         public static bool B(JObject o,string key,bool fallback=false)
         {
-            var t=o[key]; if(t==null) return fallback; bool v; if(bool.TryParse(t.ToString(),out v)) return v;
+            var t=o==null?null:o[key]; if(t==null||t.Type==JTokenType.Null) return fallback; bool v; if(bool.TryParse(t.ToString(),out v)) return v;
             string raw=HostGuards.NormalizeNumericText(t.ToString().Trim());
             if(raw=="1") return true; if(raw=="0") return false;
             throw new ArgumentException(key+" must be true or false.");
@@ -387,7 +401,19 @@ namespace OMNIX.Core.Context
             if (array != null)
                 foreach (var item in array) RedactPreviewSecrets(item);
         }
-        public static JObject Args(JObject root) { return root["args"] as JObject ?? new JObject(); }
+        public static JObject Args(JObject root)
+        {
+            // A non-object args ("args":"oops") must not silently
+            // become {} -- table.delete would preview and delete with
+            // the model's intended targeting discarded.
+            var token = root == null ? null : root["args"];
+            if (token == null || token.Type == JTokenType.Null)
+                return new JObject();
+            var obj = token as JObject;
+            if (obj == null)
+                throw new ArgumentException("args must be an object.");
+            return obj;
+        }
 
         /// <summary>Pre-confirmation validation + concrete preview for the
         /// string-carrying capabilities whose target the user must see
@@ -838,6 +864,10 @@ namespace OMNIX.Core.Context
                 string before = target == null ? "" :
                     WordReviewCom.TrimStoryText(target.Range.Text ?? "");
                 string after = CapabilityArgs.S(a, "text", "");
+                // Even-page apply writes CleanField-trimmed text; the
+                // preview (and snapshot) must show that exact text.
+                if (id.EndsWith("even_page", StringComparison.Ordinal))
+                    after = after.Trim();
                 string blocker = target == null ? "the section could not be resolved" :
                     WordReviewCom.HeaderFooterSnapshotBlocker(doc, target.Range, before, after);
                 var notes = new List<string>();
@@ -1006,8 +1036,8 @@ namespace OMNIX.Core.Context
                 case "text.insert_before": sel.Range.InsertBefore(CapabilityArgs.S(a,"text","")); break;
                 case "text.insert_after": sel.Range.InsertAfter(CapabilityArgs.S(a,"text","")); break;
                 case "text.find_replace": { string findText=CapabilityArgs.S(a,"find",""); if(findText.Length==0) throw new ArgumentException("find must not be empty."); OMNIX.Core.Security.OfficeWriteSafety.ValidateWordFindReplace(findText,CapabilityArgs.S(a,"replace","")); if(findText.Length>WordReview.MaxFindChars) throw new ArgumentException("find exceeds Word's "+WordReview.MaxFindChars+"-character limit."); var f=doc.Content.Find; f.ClearFormatting(); f.Replacement.ClearFormatting(); f.Text=findText; f.Replacement.Text=CapabilityArgs.S(a,"replace",""); f.MatchCase=CapabilityArgs.B(a,"matchCase",false); f.MatchWholeWord=CapabilityArgs.B(a,"wholeWord",false); f.MatchWildcards=false; f.MatchSoundsLike=false; f.MatchAllWordForms=false; f.Forward=true; f.Wrap=Word.WdFindWrap.wdFindStop; f.Execute(Replace:Word.WdReplace.wdReplaceAll); break; }
-                case "selection.font": { var ft=sel.Font; string n=CapabilityArgs.S(a,"name",""); if(n.Length>0)ft.Name=n; if(a["size"]!=null)ft.Size=(float)CapabilityArgs.D(a,"size",11,6,96); if(a["bold"]!=null)ft.Bold=CapabilityArgs.B(a,"bold")?-1:0; if(a["italic"]!=null)ft.Italic=CapabilityArgs.B(a,"italic")?-1:0; if(a["underline"]!=null)ft.Underline=CapabilityArgs.B(a,"underline")?Word.WdUnderline.wdUnderlineSingle:Word.WdUnderline.wdUnderlineNone; string color=CapabilityArgs.S(a,"color",""); if(color.Length>0)ft.Color=(Word.WdColor)CapabilityArgs.ColorOle(color); break; }
-                case "selection.paragraph": { var p=sel.ParagraphFormat; string al=CapabilityArgs.S(a,"alignment",""); if(al=="left")p.Alignment=Word.WdParagraphAlignment.wdAlignParagraphLeft; else if(al=="center")p.Alignment=Word.WdParagraphAlignment.wdAlignParagraphCenter; else if(al=="right")p.Alignment=Word.WdParagraphAlignment.wdAlignParagraphRight; else if(al=="justify")p.Alignment=Word.WdParagraphAlignment.wdAlignParagraphJustify; if(a["spaceBefore"]!=null)p.SpaceBefore=(float)CapabilityArgs.D(a,"spaceBefore",0,0,500); if(a["spaceAfter"]!=null)p.SpaceAfter=(float)CapabilityArgs.D(a,"spaceAfter",0,0,500); if(a["lineSpacing"]!=null)p.LineSpacing=(float)CapabilityArgs.D(a,"lineSpacing",12,1,500); break; }
+                case "selection.font": { var ft=sel.Font; string n=CapabilityArgs.S(a,"name",""); if(n.Length>0)ft.Name=n; if(CapabilityArgs.Has(a, "size"))ft.Size=(float)CapabilityArgs.D(a,"size",11,6,96); if(CapabilityArgs.Has(a, "bold"))ft.Bold=CapabilityArgs.B(a,"bold")?-1:0; if(CapabilityArgs.Has(a, "italic"))ft.Italic=CapabilityArgs.B(a,"italic")?-1:0; if(CapabilityArgs.Has(a, "underline"))ft.Underline=CapabilityArgs.B(a,"underline")?Word.WdUnderline.wdUnderlineSingle:Word.WdUnderline.wdUnderlineNone; string color=CapabilityArgs.S(a,"color",""); if(color.Length>0)ft.Color=(Word.WdColor)CapabilityArgs.ColorOle(color); break; }
+                case "selection.paragraph": { var p=sel.ParagraphFormat; string al=CapabilityArgs.S(a,"alignment",""); if(al=="left")p.Alignment=Word.WdParagraphAlignment.wdAlignParagraphLeft; else if(al=="center")p.Alignment=Word.WdParagraphAlignment.wdAlignParagraphCenter; else if(al=="right")p.Alignment=Word.WdParagraphAlignment.wdAlignParagraphRight; else if(al=="justify")p.Alignment=Word.WdParagraphAlignment.wdAlignParagraphJustify; if(CapabilityArgs.Has(a, "spaceBefore"))p.SpaceBefore=(float)CapabilityArgs.D(a,"spaceBefore",0,0,500); if(CapabilityArgs.Has(a, "spaceAfter"))p.SpaceAfter=(float)CapabilityArgs.D(a,"spaceAfter",0,0,500); if(CapabilityArgs.Has(a, "lineSpacing"))p.LineSpacing=(float)CapabilityArgs.D(a,"lineSpacing",12,1,500); break; }
                 case "selection.style": sel.set_Style(CapabilityArgs.S(a,"style","Normal")); break;
                 case "selection.bullets": if(CapabilityArgs.B(a,"enabled",true))sel.Range.ListFormat.ApplyBulletDefault();else sel.Range.ListFormat.RemoveNumbers(); break;
                 case "selection.numbering": if(CapabilityArgs.B(a,"enabled",true))sel.Range.ListFormat.ApplyNumberDefault();else sel.Range.ListFormat.RemoveNumbers(); break;
@@ -1097,7 +1127,7 @@ namespace OMNIX.Core.Context
             if(!OfficeCapabilityRegistry.Exists(HostType.PowerPoint,id)) throw new ArgumentException("Unsupported PowerPoint capability: "+id);
             var p=CapabilityArgs.ActivePresentation(app); if(p==null) throw new InvalidOperationException("No active presentation.");
             Func<Ppt.Slide> slide=()=>p.Slides[CapabilityArgs.I(a,"slide",1,1,p.Slides.Count)];
-            Func<Ppt.Shape> shape=()=> { var s=slide(); string raw=CapabilityArgs.S(a,"shape","").Trim(); int ix; if(int.TryParse(raw,out ix)){ if(ix<1||ix>s.Shapes.Count) throw new ArgumentException("shape index must be between 1 and "+s.Shapes.Count+"."); return s.Shapes[ix]; } if(raw.Length==0) throw new ArgumentException("Missing shape."); return s.Shapes[raw]; };
+            Func<Ppt.Shape> shape=()=> { var s=slide(); string raw=CapabilityArgs.S(a,"shape","").Trim(); int ix; if(HostGuards.TryParseIntArg(raw,out ix)){ if(ix<1||ix>s.Shapes.Count) throw new ArgumentException("shape index must be between 1 and "+s.Shapes.Count+"."); return s.Shapes[ix]; } if(raw.Length==0) throw new ArgumentException("Missing shape."); return s.Shapes[raw]; };
             switch(id)
             {
                 case "slide.add": { int ix=CapabilityArgs.I(a,"index",p.Slides.Count+1,1,p.Slides.Count+1); string l=CapabilityArgs.S(a,"layout","blank").Trim().ToLowerInvariant(); if(l!="blank"&&l!="title"&&l!="text") throw new ArgumentException("layout must be blank, title or text."); var layout=l=="title"?Ppt.PpSlideLayout.ppLayoutTitle:l=="text"?Ppt.PpSlideLayout.ppLayoutText:Ppt.PpSlideLayout.ppLayoutBlank; PowerPointMasterCom.AddSlide(p,ix,l!="blank",l=="text",layout); try{ if(app.ActiveWindow!=null) app.ActiveWindow.View.GotoSlide(ix); }catch{} break; }
@@ -1109,8 +1139,8 @@ namespace OMNIX.Core.Context
                 case "shape.add": { string t=PowerPointFidelity.ValidateAutoShapeType(CapabilityArgs.S(a,"type","rectangle")); float left=(float)CapabilityArgs.D(a,"left",50,0,5000),top=(float)CapabilityArgs.D(a,"top",50,0,5000),width=(float)CapabilityArgs.D(a,"width",200,1,5000),height=(float)CapabilityArgs.D(a,"height",100,1,5000); Ppt.Shape sh; if(t=="line") sh=slide().Shapes.AddLine(left,top,left+width,top+height); else sh=slide().Shapes.AddShape(OfficeCapabilityPowerPoint.MapAutoShape(t),left,top,width,height); try{sh.Select();}catch{} break; }
                 case "shape.delete": shape().Delete(); break;
                 case "shape.text": { var sh=shape(); if(sh.HasTextFrame!=Office.MsoTriState.msoTrue) throw new InvalidOperationException("Shape has no text frame."); string text=CapabilityArgs.S(a,"text",""); sh.TextFrame.TextRange.Text=text; if(!string.Equals(Agent.OfficePostconditions.NormalizeLineEndings(sh.TextFrame.TextRange.Text),Agent.OfficePostconditions.NormalizeLineEndings(text),StringComparison.Ordinal)) throw new InvalidOperationException("Shape text read-back verification failed; inspect the shape before retrying."); break; }
-                case "shape.position": { var sh=shape(); if(a["left"]!=null)sh.Left=(float)CapabilityArgs.D(a,"left",sh.Left,-5000,10000);if(a["top"]!=null)sh.Top=(float)CapabilityArgs.D(a,"top",sh.Top,-5000,10000);if(a["width"]!=null)sh.Width=(float)CapabilityArgs.D(a,"width",sh.Width,1,10000);if(a["height"]!=null)sh.Height=(float)CapabilityArgs.D(a,"height",sh.Height,1,10000);break; }
-                case "shape.format": { var sh=shape(); string fc=CapabilityArgs.S(a,"fillColor","");if(fc.Length>0){sh.Fill.ForeColor.RGB=CapabilityArgs.ColorOle(fc);sh.Fill.Solid();}string lc=CapabilityArgs.S(a,"lineColor","");if(lc.Length>0)sh.Line.ForeColor.RGB=CapabilityArgs.ColorOle(lc);if(sh.HasTextFrame==Office.MsoTriState.msoTrue){var ft=sh.TextFrame.TextRange.Font;string tc=CapabilityArgs.S(a,"fontColor","");if(tc.Length>0)ft.Color.RGB=CapabilityArgs.ColorOle(tc);if(a["fontSize"]!=null)ft.Size=(float)Agent.Database.DesignSystem.Ppt.ClampFontSize(CapabilityArgs.D(a,"fontSize",18,6,96));if(a["bold"]!=null)ft.Bold=CapabilityArgs.B(a,"bold")?Office.MsoTriState.msoTrue:Office.MsoTriState.msoFalse;}break; }
+                case "shape.position": { var sh=shape(); if(CapabilityArgs.Has(a, "left"))sh.Left=(float)CapabilityArgs.D(a,"left",sh.Left,-5000,10000);if(CapabilityArgs.Has(a, "top"))sh.Top=(float)CapabilityArgs.D(a,"top",sh.Top,-5000,10000);if(CapabilityArgs.Has(a, "width"))sh.Width=(float)CapabilityArgs.D(a,"width",sh.Width,1,10000);if(CapabilityArgs.Has(a, "height"))sh.Height=(float)CapabilityArgs.D(a,"height",sh.Height,1,10000);break; }
+                case "shape.format": { var sh=shape(); string fc=CapabilityArgs.S(a,"fillColor","");if(fc.Length>0){sh.Fill.ForeColor.RGB=CapabilityArgs.ColorOle(fc);sh.Fill.Solid();}string lc=CapabilityArgs.S(a,"lineColor","");if(lc.Length>0)sh.Line.ForeColor.RGB=CapabilityArgs.ColorOle(lc);if(sh.HasTextFrame==Office.MsoTriState.msoTrue){var ft=sh.TextFrame.TextRange.Font;string tc=CapabilityArgs.S(a,"fontColor","");if(tc.Length>0)ft.Color.RGB=CapabilityArgs.ColorOle(tc);if(CapabilityArgs.Has(a, "fontSize"))ft.Size=(float)Agent.Database.DesignSystem.Ppt.ClampFontSize(CapabilityArgs.D(a,"fontSize",18,6,96));if(CapabilityArgs.Has(a, "bold"))ft.Bold=CapabilityArgs.B(a,"bold")?Office.MsoTriState.msoTrue:Office.MsoTriState.msoFalse;}break; }
                 case "shape.zorder": { var sh=shape(); string pos=CapabilityArgs.S(a,"position","front").Trim().ToLowerInvariant(); if(pos!="front"&&pos!="back"&&pos!="forward"&&pos!="backward") throw new ArgumentException("position must be front, back, forward or backward."); sh.ZOrder(pos=="back"?Office.MsoZOrderCmd.msoSendToBack:pos=="forward"?Office.MsoZOrderCmd.msoBringForward:pos=="backward"?Office.MsoZOrderCmd.msoSendBackward:Office.MsoZOrderCmd.msoBringToFront);break; }
                 case "shape.align": { var sh=shape(); string al=CapabilityArgs.S(a,"alignment","left").Trim().ToLowerInvariant(); if(al!="left"&&al!="center"&&al!="right"&&al!="top"&&al!="middle"&&al!="bottom") throw new ArgumentException("alignment must be left, center, right, top, middle or bottom."); try{ if(app.ActiveWindow!=null) app.ActiveWindow.View.GotoSlide(slide().SlideIndex); }catch{} sh.Select(); var range=app.ActiveWindow.Selection.ShapeRange; range.Align(al=="center"?Office.MsoAlignCmd.msoAlignCenters:al=="right"?Office.MsoAlignCmd.msoAlignRights:al=="top"?Office.MsoAlignCmd.msoAlignTops:al=="middle"?Office.MsoAlignCmd.msoAlignMiddles:al=="bottom"?Office.MsoAlignCmd.msoAlignBottoms:Office.MsoAlignCmd.msoAlignLefts,Office.MsoTriState.msoTrue);break; }
                 case "table.add": { var sh=slide().Shapes.AddTable(CapabilityArgs.I(a,"rows",2,1,75),CapabilityArgs.I(a,"columns",2,1,75),(float)CapabilityArgs.D(a,"left",50,0,5000),(float)CapabilityArgs.D(a,"top",50,0,5000),(float)CapabilityArgs.D(a,"width",500,1,5000),(float)CapabilityArgs.D(a,"height",200,1,5000)); PowerPointMasterCom.ApplyTableDesign(slide(),sh); try{sh.Select();}catch{} break; }

@@ -199,7 +199,7 @@ namespace OMNIX.Core.Context
                     if (text.Length > 200)
                         throw new ArgumentException(
                             "text must be at most 200 characters.");
-                    bool visible = a["visible"] != null
+                    bool visible = CapabilityArgs.Has(a, "visible")
                         ? CapabilityArgs.B(a, "visible")
                         : text.Length > 0;
                     return "Set slide " + SlideArg(a) + " footer to '" +
@@ -347,16 +347,16 @@ namespace OMNIX.Core.Context
                           SlideArg(a) + " to '" + Short(title) + "'."
                         : "Clear the title of chart '" + ShapeArg(a) +
                           "' on slide " + SlideArg(a) + ".") +
-                        " / عنوان نمودار در اسلاید " + SlideArg(a) +
+                        " / شمارهٔ اسلاید " + SlideArg(a) +
                         " تنظیم می‌شود.";
                 }
                 case "chart.legend":
                 {
-                    if (a["visible"] == null &&
+                    if (!CapabilityArgs.Has(a, "visible") &&
                         CapabilityArgs.S(a, "position", "").Length == 0)
                         throw new ArgumentException(
                             "chart.legend needs visible and/or position.");
-                    bool? visible = a["visible"] != null
+                    bool? visible = CapabilityArgs.Has(a, "visible")
                         ? (bool?)CapabilityArgs.B(a, "visible") : null;
                     string position =
                         CapabilityArgs.S(a, "position", "").Trim();
@@ -396,7 +396,9 @@ namespace OMNIX.Core.Context
                 {
                     string text = PowerPointFidelity.ValidatePlainText(
                         TextArg(a, "text", ""), "text");
-                    if (text.Length == 0 || text.Length > 10000)
+                    // AppendNotesText rejects whitespace-only at apply;
+                    // preview must reject it before confirmation too.
+                    if (text.Trim().Length == 0 || text.Length > 10000)
                         throw new ArgumentException(
                             "text is required (1..10000 characters).");
                     return "Append to the speaker notes of slide " +
@@ -417,11 +419,11 @@ namespace OMNIX.Core.Context
                 {
                     string type = PowerPointFidelity.ValidateTransitionType(
                         CapabilityArgs.S(a, "type", "fade"));
-                    if (a["seconds"] != null)
+                    if (CapabilityArgs.Has(a, "seconds"))
                         CapabilityArgs.D(a, "seconds", 1, 0, 60);
                     return "Apply the " + type + " transition to EVERY " +
                         "slide in this presentation" +
-                        (a["seconds"] != null
+                        (CapabilityArgs.Has(a, "seconds")
                             ? " (" + CapabilityArgs.S(a, "seconds", "") +
                               " seconds)" : "") +
                         ". This overwrites each slide's current " +
@@ -435,7 +437,7 @@ namespace OMNIX.Core.Context
                         CapabilityArgs.S(a, "effect", ""));
                     string trigger = PowerPointFidelity.ValidateAnimationTrigger(
                         CapabilityArgs.S(a, "trigger", "after"));
-                    if (a["seconds"] != null)
+                    if (CapabilityArgs.Has(a, "seconds"))
                         CapabilityArgs.D(a, "seconds", 1, 0, 60);
                     return "Add the " + effect + " animation to shape '" +
                         ShapeArg(a) + "' on slide " + SlideArg(a) +
@@ -460,7 +462,7 @@ namespace OMNIX.Core.Context
         {
             string entry = (raw ?? "").Trim();
             int index;
-            if (int.TryParse(entry, out index))
+            if (HostGuards.TryParseIntArg(entry, out index))
             {
                 if (index < 1 || index > slide.Shapes.Count)
                     throw new ArgumentException("shape index must be between 1 and " +
@@ -741,7 +743,7 @@ namespace OMNIX.Core.Context
                 {
                     var slide = Slide(pres, a);
                     string text = TextArg(a, "text", "");
-                    bool visible = a["visible"] != null
+                    bool visible = CapabilityArgs.Has(a, "visible")
                         ? CapabilityArgs.B(a, "visible") : text.Length > 0;
                     var footer = slide.HeadersFooters.Footer;
                     footer.Text = text;
@@ -893,16 +895,16 @@ namespace OMNIX.Core.Context
                         throw new InvalidOperationException(
                             "Shape is not a picture.");
                     var format = shape.PictureFormat;
-                    double left = a["left"] != null
+                    double left = CapabilityArgs.Has(a, "left")
                         ? CapabilityArgs.D(a, "left", 0, 0, 5000)
                         : format.CropLeft;
-                    double right = a["right"] != null
+                    double right = CapabilityArgs.Has(a, "right")
                         ? CapabilityArgs.D(a, "right", 0, 0, 5000)
                         : format.CropRight;
-                    double top = a["top"] != null
+                    double top = CapabilityArgs.Has(a, "top")
                         ? CapabilityArgs.D(a, "top", 0, 0, 5000)
                         : format.CropTop;
-                    double bottom = a["bottom"] != null
+                    double bottom = CapabilityArgs.Has(a, "bottom")
                         ? CapabilityArgs.D(a, "bottom", 0, 0, 5000)
                         : format.CropBottom;
                     if (left + right >= shape.Width + format.CropLeft +
@@ -911,10 +913,10 @@ namespace OMNIX.Core.Context
                             format.CropBottom)
                         throw new ArgumentException(
                             "Crop would remove the whole picture.");
-                    if (a["left"] != null) format.CropLeft = (float)left;
-                    if (a["right"] != null) format.CropRight = (float)right;
-                    if (a["top"] != null) format.CropTop = (float)top;
-                    if (a["bottom"] != null)
+                    if (CapabilityArgs.Has(a, "left")) format.CropLeft = (float)left;
+                    if (CapabilityArgs.Has(a, "right")) format.CropRight = (float)right;
+                    if (CapabilityArgs.Has(a, "top")) format.CropTop = (float)top;
+                    if (CapabilityArgs.Has(a, "bottom"))
                         format.CropBottom = (float)bottom;
                     Verify(Near(format.CropLeft, left) &&
                         Near(format.CropRight, right) &&
@@ -1033,35 +1035,35 @@ namespace OMNIX.Core.Context
                     // FirstCol / LastCol (not HorzBanding /
                     // FirstColumn / LastColumn); the journal DTO
                     // field names keep their original spelling.
-                    if (a["horizontal"] != null)
+                    if (CapabilityArgs.Has(a, "horizontal"))
                         table.HorizBanding =
                             CapabilityArgs.B(a, "horizontal");
-                    if (a["vertical"] != null)
+                    if (CapabilityArgs.Has(a, "vertical"))
                         table.VertBanding = CapabilityArgs.B(a, "vertical");
-                    if (a["firstRow"] != null)
+                    if (CapabilityArgs.Has(a, "firstRow"))
                         table.FirstRow = CapabilityArgs.B(a, "firstRow");
-                    if (a["lastRow"] != null)
+                    if (CapabilityArgs.Has(a, "lastRow"))
                         table.LastRow = CapabilityArgs.B(a, "lastRow");
-                    if (a["firstColumn"] != null)
+                    if (CapabilityArgs.Has(a, "firstColumn"))
                         table.FirstCol =
                             CapabilityArgs.B(a, "firstColumn");
-                    if (a["lastColumn"] != null)
+                    if (CapabilityArgs.Has(a, "lastColumn"))
                         table.LastCol = CapabilityArgs.B(a, "lastColumn");
-                    Verify((a["horizontal"] == null ||
+                    Verify((!CapabilityArgs.Has(a, "horizontal") ||
                             table.HorizBanding ==
                                 CapabilityArgs.B(a, "horizontal")) &&
-                        (a["vertical"] == null ||
+                        (!CapabilityArgs.Has(a, "vertical") ||
                             table.VertBanding ==
                                 CapabilityArgs.B(a, "vertical")) &&
-                        (a["firstRow"] == null ||
+                        (!CapabilityArgs.Has(a, "firstRow") ||
                             table.FirstRow ==
                                 CapabilityArgs.B(a, "firstRow")) &&
-                        (a["lastRow"] == null ||
+                        (!CapabilityArgs.Has(a, "lastRow") ||
                             table.LastRow == CapabilityArgs.B(a, "lastRow")) &&
-                        (a["firstColumn"] == null ||
+                        (!CapabilityArgs.Has(a, "firstColumn") ||
                             table.FirstCol ==
                                 CapabilityArgs.B(a, "firstColumn")) &&
-                        (a["lastColumn"] == null ||
+                        (!CapabilityArgs.Has(a, "lastColumn") ||
                             table.LastCol ==
                                 CapabilityArgs.B(a, "lastColumn")),
                         "Table banding");
@@ -1118,7 +1120,7 @@ namespace OMNIX.Core.Context
                     object chart = RequireChart(Shape(pres, a));
                     string position =
                         CapabilityArgs.S(a, "position", "").Trim();
-                    bool visible = a["visible"] != null
+                    bool visible = CapabilityArgs.Has(a, "visible")
                         ? CapabilityArgs.B(a, "visible")
                         : position.Length > 0;
                     ChartSet(chart, "HasLegend", visible);
@@ -1219,7 +1221,7 @@ namespace OMNIX.Core.Context
                 {
                     var effect = TransitionEffect(
                         CapabilityArgs.S(a, "type", "fade"));
-                    float? seconds = a["seconds"] != null
+                    float? seconds = CapabilityArgs.Has(a, "seconds")
                         ? (float?)CapabilityArgs.D(a, "seconds", 1, 0, 60)
                         : null;
                     foreach (Ppt.Slide slide in pres.Slides)
@@ -1255,12 +1257,12 @@ namespace OMNIX.Core.Context
                     var added = sequence.AddEffect(shape,
                         AnimationEffect(CapabilityArgs.S(a, "effect", "")),
                         Ppt.MsoAnimateByLevel.msoAnimateLevelNone, trigger);
-                    if (a["seconds"] != null)
+                    if (CapabilityArgs.Has(a, "seconds"))
                         added.Timing.Duration = (float)CapabilityArgs.D(
                             a, "seconds", 1, 0, 60);
                     Verify(sequence.Count == before + 1 &&
                         added.Timing.TriggerType == trigger &&
-                        (a["seconds"] == null || Near(added.Timing.Duration,
+                        (!CapabilityArgs.Has(a, "seconds") || Near(added.Timing.Duration,
                             CapabilityArgs.D(a, "seconds", 1, 0, 60),
                             0.05)),
                         "Animation");

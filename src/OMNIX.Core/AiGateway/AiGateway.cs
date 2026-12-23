@@ -167,6 +167,8 @@ namespace OMNIX.Core.AiGateway
                 toolExecutor.ResetSkillGate();
             }
             if (toolExecutor != null)
+                toolExecutor.RequestMode = agentMode;
+            if (toolExecutor != null)
                 toolExecutor.Execution.Begin(request.UserTurn != null ? request.UserTurn.Text : "", !askMode && hostAdapter is Agent.IPlanVerificationHost);
             RuntimeDiagnosticJournal.BeginRequest(
                 hostAdapter != null ? hostAdapter.HostDisplayName : "none",
@@ -847,7 +849,10 @@ namespace OMNIX.Core.AiGateway
                 }
 
                 bool truncatedByLength =
-                    response.FinishReason == Http.ProviderProtocol.FinishLength;
+                    response.FinishReason == Http.ProviderProtocol.FinishLength ||
+                    // pause_turn: partial text, turn not finished; never
+                    // present it as a completed final answer.
+                    response.FinishReason == Http.ProviderProtocol.FinishPauseTurn;
                 bool contentFiltered =
                     response.FinishReason == Http.ProviderProtocol.FinishContentFilter;
                 if (truncatedByLength || contentFiltered ||
@@ -958,7 +963,7 @@ namespace OMNIX.Core.AiGateway
                     call = null;
                 }
 
-                if (truncatedByLength && call != null &&
+                if (call != null && (truncatedByLength || call.SalvagedTruncated) &&
                     !ToolNames.IsWriteTool(call.Name) &&
                     call.Name != ToolNames.SubmitExecutionPlan &&
                     ToolNames.IsWhitelisted(call.Name))
@@ -974,7 +979,9 @@ namespace OMNIX.Core.AiGateway
                         null, null, "round=" + (round + 1));
                 }
 
-                if (truncatedByLength && call != null &&
+                // SalvagedTruncated write (missing closers, finish=stop)
+                // is still a partial write: never auto-apply in Full.
+                if (call != null && (truncatedByLength || call.SalvagedTruncated) &&
                     (ToolNames.IsWriteTool(call.Name) ||
                      call.Name == ToolNames.SubmitExecutionPlan ||
                      !ToolNames.IsWhitelisted(call.Name)))
@@ -1185,7 +1192,7 @@ namespace OMNIX.Core.AiGateway
                     };
                 }
 
-                if (call == null && !accessClarified && !writeAttempted && IsUnsupportedAccessClaim(response.Text))
+                if (call == null && !askMode && !accessClarified && !writeAttempted && IsUnsupportedAccessClaim(response.Text))
                 {
                     accessClarified = true;
                     RuntimeDiagnosticJournal.Event("access_claim_repair", null, "unverified_access_claim", null, null, null);
@@ -2677,6 +2684,11 @@ namespace OMNIX.Core.AiGateway
 
         private static string TruncationNotice(ChatResponse response, ChatRequest request)
         {
+            if (response != null &&
+                response.FinishReason == Http.ProviderProtocol.FinishPauseTurn)
+                return ContainsPersian(request != null && request.UserTurn != null ? request.UserTurn.Text : null)
+                    ? "\n\n[پاسخ مدل نیمه‌کاره متوقف شد و کامل نیست؛ برای ادامه «ادامه بده» بنویسید.]"
+                    : "\n\n[The model paused mid-answer; it is incomplete. Say \"continue\" to carry on.]";
             if (response == null ||
                 response.FinishReason != Http.ProviderProtocol.FinishLength)
                 return "";

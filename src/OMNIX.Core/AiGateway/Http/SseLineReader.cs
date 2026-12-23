@@ -153,6 +153,16 @@ namespace OMNIX.Core.AiGateway.Http
                 string data;
                 if (TryParseDataField(line, out data))
                 {
+                    // An empty data: line inside a multi-line event is
+                    // a blank payload line (LF), not a dispatch: the
+                    // empty buffer parsed as "complete" and flushed a
+                    // half-written JSON object as its own chunk.
+                    if (data.Length == 0 && pending != null &&
+                        pending.Length > 0)
+                    {
+                        pending.Append('\n');
+                        continue;
+                    }
                     if (pending == null) pending = new StringBuilder();
                     else pending.Append('\n');
                     pending.Append(data);
@@ -165,8 +175,7 @@ namespace OMNIX.Core.AiGateway.Http
                         if (buffered.Trim().Length > 0) yield return buffered.Trim();
                     }
                 }
-                else if (line.Length == 0 ||
-                         line.StartsWith("event:", StringComparison.Ordinal))
+                else if (line.Length == 0 || IsEventField(line))
                 {
                     if (pending != null)
                     {
@@ -196,6 +205,18 @@ namespace OMNIX.Core.AiGateway.Http
                 return false;
             data = line.Substring(colon + 1).Trim();
             return true;
+        }
+
+        // Same spacing tolerance as data: ("event : message", leading
+        // spaces); a strict prefix check merged the next event into a
+        // pending incomplete one on such gateways.
+        private static bool IsEventField(string line)
+        {
+            if (line == null) return false;
+            int colon = line.IndexOf(':');
+            return colon >= 0 && string.Equals(
+                line.Substring(0, colon).Trim(), "event",
+                StringComparison.OrdinalIgnoreCase);
         }
 
         private static bool IsCompleteData(string data)
@@ -387,6 +408,29 @@ namespace OMNIX.Core.AiGateway.Http
         /// Reads a normal JSON/text HTTP body without allowing an endpoint to allocate an unlimited
         /// string inside an Office process. Callers choose a route-specific byte cap.
         /// </summary>
+        // net48 network streams can ignore the cancellation token in
+        // ReadAsync; Stop must still release a stalled body read
+        // immediately, so race the read against cancellation and
+        // abandon (dispose) the stream on cancel.
+        private static async Task<int> ReadWithCancellationAsync(
+            Stream stream, byte[] buffer, int count, CancellationToken ct)
+        {
+            var readTask = stream.ReadAsync(buffer, 0, count, ct);
+            if (!ct.CanBeCanceled) return await readTask.ConfigureAwait(false);
+            var cancelled = new TaskCompletionSource<bool>();
+            using (ct.Register(() => cancelled.TrySetResult(true)))
+            {
+                var finished = await Task.WhenAny(readTask, cancelled.Task)
+                    .ConfigureAwait(false);
+                if (finished != readTask)
+                {
+                    try { stream.Dispose(); } catch { }
+                    ct.ThrowIfCancellationRequested();
+                }
+            }
+            return await readTask.ConfigureAwait(false);
+        }
+
         public static async Task<string> ReadBodyBoundedAsync(HttpContent content, int maxBytes, CancellationToken ct)
         {
             if (content == null) return string.Empty;
@@ -404,7 +448,7 @@ namespace OMNIX.Core.AiGateway.Http
                     long remaining = (long)maxBytes + 1L - ms.Length;
                     if (remaining <= 0)
                         throw new InvalidDataException("HTTP response body exceeded the OMNIX safety limit.");
-                    int read = await stream.ReadAsync(buffer, 0,
+                    int read = await ReadWithCancellationAsync(stream, buffer,
                         (int)Math.Min(buffer.Length, remaining), ct).ConfigureAwait(false);
                     if (read <= 0) break;
                     ms.Write(buffer, 0, read);
@@ -443,7 +487,7 @@ namespace OMNIX.Core.AiGateway.Http
                     {
                         ct.ThrowIfCancellationRequested();
                         int want = (int)Math.Min(buffer.Length, (long)MaxErrorBodyChars + 1L - ms.Length);
-                        int read = await stream.ReadAsync(buffer, 0, want, ct).ConfigureAwait(false);
+                        int read = await ReadWithCancellationAsync(stream, buffer, want, ct).ConfigureAwait(false);
                         if (read <= 0) break;
                         ms.Write(buffer, 0, read);
                         if (ms.Length > MaxErrorBodyChars) truncated = true;
