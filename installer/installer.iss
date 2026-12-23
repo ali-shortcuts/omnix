@@ -1,4 +1,4 @@
-﻿; ============================================================================
+; ============================================================================
 ; OMNIX — per-user native Office installer
 ;
 ; Microsoft-documented VSTO discovery path used by this installer:
@@ -100,6 +100,7 @@ english.CompatWindowsTooOld=OMNIX requires Windows 10 or 11 (build 10240 or newe
 english.CompatOfficeTooOld=OMNIX requires Office 2013 or newer. An older Office was detected, so Setup will exit.%nOMNIX به Office 2013 یا جدیدتر نیاز دارد. نسخه قدیمی Office یافت شد، پس نصب متوقف می‌شود.
 english.CompatOfficeNotFound=OMNIX requires Office 2013 or newer (Excel, Word or PowerPoint).%nOMNIX به Office 2013 یا جدیدتر (Excel، Word یا PowerPoint) نیاز دارد.
 english.CompatOlderOfficeWarning=An older Office (before 2013) was also detected. OMNIX works only in Office 2013 or newer and stays inactive in the older Office.%nیک نسخه قدیمی Office (پیش از 2013) هم یافت شد. OMNIX فقط در Office 2013 یا جدیدتر کار می‌کند و در Office قدیمی غیرفعال می‌ماند.
+english.VstoDownloadPrompt=Microsoft VSTO Runtime is not installed.%n%nDownload it now from Microsoft (about 39.9 MB)?%nChoose No to cancel and use the Offline installer instead, which needs no download.%n%nMicrosoft VSTO Runtime نصب نیست. اکنون از Microsoft دانلود شود (حدود 39.9 MB)؟ برای لغو و استفاده از نصب‌کنندهٔ آفلاین، No را انتخاب کنید؛ آن دانلود نمی‌خواهد.
 
 [Files]
 Source: "payload\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; Excludes: "vstor_redist.exe"
@@ -116,12 +117,32 @@ Source: "payload\vstor_redist.exe"; DestDir: "{tmp}"; Flags: dontcopy nocompress
 Name: "{group}\Rescan Office Integration"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy RemoteSigned -File ""{app}\office-registration-maintenance.ps1"" -InstallDir ""{app}"""; WorkingDir: "{app}"
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 
+; Upgrade hygiene: Inno Setup never removes files a newer payload no
+; longer ships, so a helper staged by an old build would linger in the
+; install folder forever. classify-dev-cert.ps1 runs at packaging time
+; only (package.ps1) and is deliberately not staged any more; delete the
+; stale copy an older install left behind. A vstor_redist.exe inside
+; the app folder is likewise never the copy Setup runs (that lives in
+; the temp folder) and must not linger as a stale, runnable
+; prerequisite. InstallDelete runs as the first installation step and
+; is not rolled back on cancel, so only provably dead files may be
+; listed here -- never anything the surviving previous installation
+; still needs.
+[InstallDelete]
+Type: files; Name: "{app}\classify-dev-cert.ps1"
+Type: files; Name: "{app}\vstor_redist.exe"
+
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
 Type: filesandordirs; Name: "{localappdata}\OMNIX"
 Type: filesandordirs; Name: "{userappdata}\OMNIX"
 Type: filesandordirs; Name: "{userprograms}\OMNIX"
-Type: filesandordirs; Name: "{%TEMP}\OMNIX"
+; Deliberately NO TEMP/TMP entries here: an undefined environment
+; variable constant expands to an empty string (Inno Setup constants
+; documentation), which would turn the entry into a root-relative
+; recursive delete of \OMNIX on the current drive. The guarded
+; usPostUninstall sweep deletes the TEMP/TMP OMNIX trees with an
+; empty-value check and locked-file retries instead.
 
 [Code]
 const
@@ -141,7 +162,13 @@ var
   InstallTrustPending: Boolean;
   VstoRestartNeeded: Boolean;
   MaintenanceTaskInstalled: Boolean;
+  EvidenceFinalWritten: Boolean;
   InstallEventSeq: Integer;
+  UninstallWarningCount: Integer;
+  UninstallWarningText: String;
+  ProbeImageName: String;
+  ProbeFound: Boolean;
+  ProbeSawError: Boolean;
 
 #include "runtime-policy.iss"
 
@@ -277,11 +304,21 @@ end;
 procedure InstallLog(const Line: String);
 var
   LogDir, Full: String;
+  LogSize: Int64;
 begin
   try
     LogDir := ExpandConstant('{localappdata}') + '\OMNIX\logs';
     ForceDirectories(LogDir);
     Full := LogDir + '\install-debug.log';
+    { Bounded like install-events.jsonl: every Setup run appends helper
+      output here, so without rotation the sendable evidence log grew
+      for the life of the machine. One 1 MB generation is kept. }
+    if FileExists(Full) and FileSize64(Full, LogSize) and
+       (LogSize > 1048576) then
+    begin
+      DeleteFile(Full + '.1');
+      RenameFile(Full, Full + '.1');
+    end;
     SaveStringToFile(Full, GetDateTimeString('yyyy-mm-dd hh:nn:ss.zzz', '-', ':') + '  ' + Line + #13#10, True);
   except
   end;
@@ -332,6 +369,28 @@ begin
   if B then Result := 'yes' else Result := 'no';
 end;
 
+{ Uninstall failures must not vanish into the log folder uninstall then
+  deletes. Every uninstall warning is counted and accumulated here; the
+  final verification in usPostUninstall reports them (dialog + a residue
+  report on the Desktop) instead of a silent false-complete success. }
+procedure UninstallWarn(const Line: String);
+begin
+  UninstallWarningCount := UninstallWarningCount + 1;
+  UninstallWarningText := UninstallWarningText + '- ' + Line + #13#10;
+  InstallLog(Line);
+end;
+
+{ Delete a registry key and read back: a delete that silently failed
+  (ACL, locked hive) must surface as an uninstall warning, never as a
+  false 'removed' log line. }
+procedure DeleteRegKeyVerified(const Key: String);
+begin
+  if not RegKeyExists(HKCU, Key) then exit;
+  RegDeleteKeyIncludingSubkeys(HKCU, Key);
+  if RegKeyExists(HKCU, Key) then
+    UninstallWarn('REGISTRY_WARNING: key could not be removed: HKCU\' + Key);
+end;
+
 function HostExeName(const Host: String): String;
 begin
   if CompareText(Host, 'Excel') = 0 then Result := 'EXCEL.EXE'
@@ -367,7 +426,11 @@ begin
 end;
 
 function RegistrationEvidence(const Host: String): String;
-var Key, Manifest, Kind: String; LoadBehavior: Cardinal; HasLoad: Boolean;
+var
+  Key, Manifest, Kind, ManifestBase, LoadJson: String;
+  LoadBehavior: Cardinal;
+  HasLoad: Boolean;
+  I, BaseStart: Integer;
 begin
   Key := Format(CanonicalRegAddinsFmt, [Host]);
   Manifest := '';
@@ -377,11 +440,25 @@ begin
   if Manifest = '' then Kind := 'missing'
   else if Pos('|vstolocal', Lowercase(Manifest)) > 0 then Kind := 'vstolocal'
   else Kind := 'other';
+  { Evidence must not invent state when the add-in never loads: a
+    missing/wrong-type LoadBehavior is null (not 0, which is a real
+    Microsoft value meaning do-not-load), and manifestFile is the
+    actual basename found (never the profile path), not the expected
+    name asserted regardless of what registration really points at. }
+  if HasLoad then LoadJson := IntToStr(LoadBehavior) else LoadJson := 'null';
+  ManifestBase := Trim(Manifest);
+  if Pos('|', ManifestBase) > 0 then
+    ManifestBase := Copy(ManifestBase, 1, Pos('|', ManifestBase) - 1);
+  BaseStart := 1;
+  for I := 1 to Length(ManifestBase) do
+    if (ManifestBase[I] = '\') or (ManifestBase[I] = '/') then
+      BaseStart := I + 1;
+  ManifestBase := Copy(ManifestBase, BaseStart, Length(ManifestBase));
   Result := '"' + Host + '":{"registered":' +
     EvidenceBool(HasLoad or (Manifest <> '')) +
-    ',"loadBehavior":' + IntToStr(LoadBehavior) +
+    ',"loadBehavior":' + LoadJson +
     ',"manifestKind":"' + Kind + '"' +
-    ',"manifestFile":"OMNIX.' + Host + '.vsto"' +
+    ',"manifestFile":"' + BugJsonEscape(ManifestBase) + '"' +
     ',"manifestMatchesHost":' +
     EvidenceBool(Pos('OMNIX.' + Uppercase(Host) + '.VSTO', Uppercase(Manifest)) > 0) + '}';
 end;
@@ -439,13 +516,35 @@ begin
   end;
 end;
 
+procedure ProcessProbeOutput(const S: String; const Error, FirstLine: Boolean);
+begin
+  if Error then ProbeSawError := True;
+  if Pos(Uppercase(ProbeImageName), Uppercase(S)) > 0 then ProbeFound := True;
+end;
+
 function IsProcessRunning(const ImageName: String): Boolean;
 var ResultCode: Integer;
 begin
-  Exec(ExpandConstant('{cmd}'),
-       '/C tasklist /FI "IMAGENAME eq ' + ImageName + '" | find /I "' + ImageName + '" >nul',
-       '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Result := (ResultCode = 0);
+  ResultCode := -1;
+  ProbeImageName := ImageName;
+  ProbeFound := False;
+  ProbeSawError := False;
+  { Fail closed: if the probe itself cannot run, assume the host may be
+    running rather than uninstalling/installing under a live Office.
+    The old tasklist-piped-to-find shape failed OPEN: a tasklist error
+    (access denied, WMI/service failure) made find exit 1, exactly like
+    "not running", so Setup proceeded under a possibly live Office.
+    Reading the probe output directly separates the three outcomes:
+    image line found = running; clean exit with no match = not running;
+    error output or a nonzero exit without a match = unknown = running. }
+  if not ExecAndLogOutput(ExpandConstant('{cmd}'),
+       '/C tasklist /FI "IMAGENAME eq ' + ImageName + '" /NH',
+       '', SW_HIDE, ewWaitUntilTerminated, ResultCode, @ProcessProbeOutput) then
+  begin
+    Result := True;
+    exit;
+  end;
+  Result := ProbeFound or ProbeSawError or (ResultCode <> 0);
 end;
 
 { --- Compatibility gate: Windows 10/11 + Office 2013+ (hard), older
@@ -466,17 +565,64 @@ begin
             (Copy(P, 1, 2) = '\\') or (Copy(P, 1, 2) = '//');
 end;
 
+{ Registry path evidence may be REG_EXPAND_SZ (%ProgramFiles%\...).
+  RegQueryStringValue returns it unexpanded, so without this the
+  installer missed a custom-folder Office that the maintenance script
+  (which expands) detects -- the two detectors must agree. Undefined
+  variables stay literal and then fail the rooted-path check. }
+function ExpandEnvVars(const S: String): String;
+var
+  I, Start: Integer;
+  Name, Value: String;
+begin
+  Result := '';
+  I := 1;
+  while I <= Length(S) do
+  begin
+    if S[I] = '%' then
+    begin
+      Start := I;
+      I := I + 1;
+      while (I <= Length(S)) and (S[I] <> '%') do I := I + 1;
+      if I <= Length(S) then
+      begin
+        Name := Copy(S, Start + 1, I - Start - 1);
+        Value := GetEnv(Name);
+        if Value <> '' then Result := Result + Value
+        else Result := Result + Copy(S, Start, I - Start + 1);
+        I := I + 1;
+      end
+      else
+        Result := Result + Copy(S, Start, Length(S) - Start + 1);
+    end
+    else
+    begin
+      Result := Result + S[I];
+      I := I + 1;
+    end;
+  end;
+end;
+
 function RegistryAppPath(const Exe: String): String;
 var P: String;
 begin
   Result := '';
   if IsWin64 then
     if RegQueryStringValue(HKLM64, 'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\' + Exe, '', P) then
-      if IsRootedWinPath(RemoveQuotes(P)) and FileExists(RemoveQuotes(P)) then begin Result := RemoveQuotes(P); exit; end;
+    begin
+      P := ExpandEnvVars(RemoveQuotes(P));
+      if IsRootedWinPath(P) and FileExists(P) then begin Result := P; exit; end;
+    end;
   if RegQueryStringValue(HKLM32, 'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\' + Exe, '', P) then
-    if IsRootedWinPath(RemoveQuotes(P)) and FileExists(RemoveQuotes(P)) then begin Result := RemoveQuotes(P); exit; end;
+  begin
+    P := ExpandEnvVars(RemoveQuotes(P));
+    if IsRootedWinPath(P) and FileExists(P) then begin Result := P; exit; end;
+  end;
   if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\App Paths\' + Exe, '', P) then
-    if IsRootedWinPath(RemoveQuotes(P)) and FileExists(RemoveQuotes(P)) then Result := RemoveQuotes(P);
+  begin
+    P := ExpandEnvVars(RemoveQuotes(P));
+    if IsRootedWinPath(P) and FileExists(P) then Result := P;
+  end;
 end;
 
 procedure NoteOfficeEvidence(const Major: Integer; var SupportedMajor, OlderMajor: Integer);
@@ -503,8 +649,8 @@ end;
   host executable in a custom folder, Click-to-Run VersionToReport. }
 procedure DetectHostOffice(const Host: String; var SupportedMajor, OlderMajor: Integer);
 var
-  Exe, AppPath, P, Ver: String;
-  I, Major: Integer;
+  Exe, AppPath, P, Ver, Leaf: String;
+  I, J, Major: Integer;
 begin
   SupportedMajor := 0;
   OlderMajor := 0;
@@ -531,29 +677,57 @@ begin
     CheckOfficeFolder(ExpandConstant('{commonpf64}'), 'Office12', Exe, 12, SupportedMajor, OlderMajor);
   end;
 
-  { MSI installs in custom folders: versioned InstallRoot + host exe. }
+  { MSI installs in custom folders: versioned InstallRoot + host exe.
+    Common AND per-host InstallRoot, HKLM (both views) AND HKCU --
+    exactly the maintenance scan's evidence set. Reading only HKLM
+    Common here made Setup refuse "no Office" for a per-user MSI
+    install the logon scan would happily have registered. }
   for I := 0 to 3 do
   begin
     if I = 0 then begin Ver := '16.0'; Major := 16; end
     else if I = 1 then begin Ver := '15.0'; Major := 15; end
     else if I = 2 then begin Ver := '14.0'; Major := 14; end
     else begin Ver := '12.0'; Major := 12; end;
-    if RegQueryStringValue(HKLM32, 'SOFTWARE\Microsoft\Office\' + Ver + '\Common\InstallRoot', 'Path', P) then
-      if IsRootedWinPath(RemoveQuotes(P)) and FileExists(AddBackslash(RemoveQuotes(P)) + Exe) then
-        NoteOfficeEvidence(Major, SupportedMajor, OlderMajor);
-    if IsWin64 then
-      if RegQueryStringValue(HKLM64, 'SOFTWARE\Microsoft\Office\' + Ver + '\Common\InstallRoot', 'Path', P) then
-        if IsRootedWinPath(RemoveQuotes(P)) and FileExists(AddBackslash(RemoveQuotes(P)) + Exe) then
+    for J := 0 to 1 do
+    begin
+      if J = 0 then Leaf := 'Common' else Leaf := Host;
+      if RegQueryStringValue(HKLM32, 'SOFTWARE\Microsoft\Office\' + Ver + '\' + Leaf + '\InstallRoot', 'Path', P) then
+      begin
+        P := ExpandEnvVars(RemoveQuotes(P));
+        if IsRootedWinPath(P) and FileExists(AddBackslash(P) + Exe) then
           NoteOfficeEvidence(Major, SupportedMajor, OlderMajor);
+      end;
+      if IsWin64 then
+        if RegQueryStringValue(HKLM64, 'SOFTWARE\Microsoft\Office\' + Ver + '\' + Leaf + '\InstallRoot', 'Path', P) then
+        begin
+          P := ExpandEnvVars(RemoveQuotes(P));
+          if IsRootedWinPath(P) and FileExists(AddBackslash(P) + Exe) then
+            NoteOfficeEvidence(Major, SupportedMajor, OlderMajor);
+        end;
+      if RegQueryStringValue(HKCU, 'Software\Microsoft\Office\' + Ver + '\' + Leaf + '\InstallRoot', 'Path', P) then
+      begin
+        P := ExpandEnvVars(RemoveQuotes(P));
+        if IsRootedWinPath(P) and FileExists(AddBackslash(P) + Exe) then
+          NoteOfficeEvidence(Major, SupportedMajor, OlderMajor);
+      end;
+    end;
   end;
 
-  { Click-to-Run: only to version a host exe whose folder gave no evidence. }
+  { Click-to-Run: only to version a host exe whose folder gave no
+    evidence. VersionToReport and the older ClientVersionToReport name,
+    both registry views -- again matching the maintenance scan. }
   if (AppPath <> '') and (SupportedMajor = 0) and (OlderMajor = 0) then
   begin
     if RegQueryStringValue(HKLM32, 'SOFTWARE\Microsoft\Office\ClickToRun\Configuration', 'VersionToReport', P) then
       NoteOfficeEvidence(OfficeMajorFromVersion(P), SupportedMajor, OlderMajor);
+    if (SupportedMajor = 0) and (OlderMajor = 0) then
+      if RegQueryStringValue(HKLM32, 'SOFTWARE\Microsoft\Office\ClickToRun\Configuration', 'ClientVersionToReport', P) then
+        NoteOfficeEvidence(OfficeMajorFromVersion(P), SupportedMajor, OlderMajor);
     if (SupportedMajor = 0) and (OlderMajor = 0) and IsWin64 then
       if RegQueryStringValue(HKLM64, 'SOFTWARE\Microsoft\Office\ClickToRun\Configuration', 'VersionToReport', P) then
+        NoteOfficeEvidence(OfficeMajorFromVersion(P), SupportedMajor, OlderMajor);
+    if (SupportedMajor = 0) and (OlderMajor = 0) and IsWin64 then
+      if RegQueryStringValue(HKLM64, 'SOFTWARE\Microsoft\Office\ClickToRun\Configuration', 'ClientVersionToReport', P) then
         NoteOfficeEvidence(OfficeMajorFromVersion(P), SupportedMajor, OlderMajor);
   end;
 end;
@@ -673,8 +847,12 @@ begin
   end;
 end;
 
-{ Authenticode check via PowerShell: valid signature, Microsoft signer.
-  Runs for every downloaded redistributable, pinned hash or not. }
+{ Authenticode check via PowerShell: valid signature, Microsoft signer
+  (anchored O= component, so a lookalike subject such as
+  O=Microsoft Corporation Ltd cannot pass). Runs for BOTH the downloaded
+  (Lite) and bundled (Offline) redistributable before either is executed
+  elevated: a tampered Offline payload must not get a UAC prompt for an
+  unverified binary. }
 function VerifyMicrosoftSignature(const FilePath: String): Boolean;
 var
   EscapedPath, Params: String;
@@ -685,7 +863,7 @@ begin
   StringChange(EscapedPath, '''', '''''');
   Params := '-NoProfile -NonInteractive -Command "$s = Get-AuthenticodeSignature -LiteralPath ''' +
     EscapedPath + '''; if ($s.Status -eq ''Valid'' -and $s.SignerCertificate.Subject -match ' +
-    '''O=Microsoft Corporation'') { exit 0 } else { exit 1 }"';
+    '''(^|,\s*)O=Microsoft Corporation(,|$)'') { exit 0 } else { exit 1 }"';
   if Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params, '',
        SW_HIDE, ewWaitUntilTerminated, ResultCode) then
     Result := (ResultCode = 0);
@@ -709,12 +887,17 @@ begin
     ErrorMessage := 'The bundled Microsoft VSTO Runtime is missing. Download a complete OMNIX installer.';
     exit;
   end;
+  if not VerifyMicrosoftSignature(VstoExe) then
+  begin
+    ErrorMessage := 'The bundled Microsoft VSTO Runtime failed signature verification and was not run. ' +
+      'Download a complete OMNIX installer from the official release. ' +
+      'The existing OMNIX installation was preserved.';
+    exit;
+  end;
   Result := True;
 #else
   if not WizardSilent then
-    if MsgBox('Microsoft VSTO Runtime is not installed.' + #13#10#13#10 +
-         'Download it now from Microsoft (about 39.9 MB)?' + #13#10 +
-         'Choose No to cancel and use the Offline installer instead, which needs no download.',
+    if MsgBox(CustomMessage('VstoDownloadPrompt'),
          mbConfirmation, MB_YESNO) <> IDYES then
     begin
       ErrorMessage := 'Microsoft VSTO Runtime is required but the download was declined. ' +
@@ -792,7 +975,12 @@ begin
   RegQueryStringValue(HKCU, Key, 'Description', Description);
   Result := (Pos('OMNIX.' + Uppercase(Host) + '.VSTO', Uppercase(Manifest)) > 0) or
     ((CompareText(FriendlyName, 'OMNIX') = 0) and
-     (CompareText(Description, 'OMNIX AI Office') = 0));
+     (CompareText(Description, 'OMNIX AI Office') = 0)) or
+    { Empty plain OMNIX key in the WOW6432Node root: no manifest, no
+      friendly pair, no other owner path -- partial residue only. }
+    ((CompareText(SubKeyName, 'OMNIX') = 0) and
+     (Pos('WOW6432NODE', Uppercase(RootKey)) > 0) and
+     (Manifest = '') and (FriendlyName = '') and (Description = ''));
 end;
 
 procedure RemoveDuplicateAddinKeysInRoot(const Host, RootKey: String);
@@ -806,8 +994,9 @@ begin
     if IsOwnedDuplicateAddinKey(Host, RootKey, Names[I]) then
     begin
       Key := RootKey + '\' + Names[I];
-      RegDeleteKeyIncludingSubkeys(HKCU, Key);
-      InstallLog('Removed duplicate OMNIX add-in key: HKCU\' + Key);
+      DeleteRegKeyVerified(Key);
+      if not RegKeyExists(HKCU, Key) then
+        InstallLog('Removed duplicate OMNIX add-in key: HKCU\' + Key);
     end;
 end;
 
@@ -834,14 +1023,15 @@ begin
   Key := Format(CanonicalRegAddinsFmt, [Host]);
   if RegKeyExists(HKCU, Key) then
   begin
-    RegDeleteKeyIncludingSubkeys(HKCU, Key);
-    InstallLog('Removed canonical OMNIX key: HKCU\' + Key);
+    DeleteRegKeyVerified(Key);
+    if not RegKeyExists(HKCU, Key) then
+      InstallLog('Removed canonical OMNIX key: HKCU\' + Key);
   end;
 
   Key := Format(LegacyRegAddinsFmt, ['16.0', Host]);
-  if RegKeyExists(HKCU, Key) then RegDeleteKeyIncludingSubkeys(HKCU, Key);
+  DeleteRegKeyVerified(Key);
   Key := Format(LegacyRegAddinsFmt, ['15.0', Host]);
-  if RegKeyExists(HKCU, Key) then RegDeleteKeyIncludingSubkeys(HKCU, Key);
+  DeleteRegKeyVerified(Key);
   RemoveDuplicateAddinKeys(Host);
 end;
 
@@ -963,7 +1153,9 @@ begin
 end;
 
 procedure RemoveOwnedRegistration(const Key, Host: String);
-var Actual, Expected, LegacyExpected, EncodedExpected, FriendlyName, Description: String;
+var
+  Actual, Expected, LegacyExpected, EncodedExpected: String;
+  PlainExpected, ShortExpected, FriendlyName, Description: String;
 begin
   Expected := ManifestUri(Host);
   EncodedExpected := ManifestUriEncoded(Host);
@@ -972,12 +1164,42 @@ begin
     Accept that legacy form too, or uninstall would strand the key. }
   LegacyExpected := ManifestFilePath(Host);
   StringChange(LegacyExpected, '\', '/');
+  { Other shapes of THIS installation's manifest that older/manual
+    registration wrote: plain path, file:// (two slashes), and any of
+    these without the |vstolocal suffix. All still name exactly this
+    install folder's manifest file, so they are provably ours even
+    when the FriendlyName/Description pair below is missing or altered;
+    another installation's manifest (different folder) still compares
+    unequal and is preserved. Surrounding whitespace is trimmed for
+    the same reason: a padded own value must not survive uninstall and
+    make Office chase a deleted manifest. }
+  PlainExpected := ManifestFilePath(Host);
+  ShortExpected := 'file://' + LegacyExpected + '|vstolocal';
   LegacyExpected := ManifestUriPrefix(LegacyExpected) + LegacyExpected + '|vstolocal';
   Actual := '';
+  FriendlyName := '';
+  Description := '';
   RegQueryStringValue(HKCU, Key, 'Manifest', Actual);
+  Actual := Trim(Actual);
+  RegQueryStringValue(HKCU, Key, 'FriendlyName', FriendlyName);
+  RegQueryStringValue(HKCU, Key, 'Description', Description);
   if (CompareText(Actual, Expected) = 0) or
      (CompareText(Actual, EncodedExpected) = 0) or
-     (CompareText(Actual, LegacyExpected) = 0) then RegDeleteKeyIncludingSubkeys(HKCU, Key)
+     (CompareText(Actual, LegacyExpected) = 0) or
+     (CompareText(Actual, ShortExpected) = 0) or
+     (CompareText(Actual, PlainExpected) = 0) or
+     (CompareText(Actual, PlainExpected + '|vstolocal') = 0) or
+     (CompareText(Actual, Copy(Expected, 1, Length(Expected) - 10)) = 0) or
+     (CompareText(Actual, Copy(EncodedExpected, 1, Length(EncodedExpected) - 10)) = 0) or
+     (CompareText(Actual, Copy(LegacyExpected, 1, Length(LegacyExpected) - 10)) = 0) or
+     (CompareText(Actual, Copy(ShortExpected, 1, Length(ShortExpected) - 10)) = 0) or
+     { Align with maintenance/duplicate-sweep ownership: exact pair plus a
+       manifest referencing this host's OMNIX deployment (ClickOnce cache,
+       moved install) is ours, not another installation's. }
+     ((CompareText(FriendlyName, 'OMNIX') = 0) and
+      (CompareText(Description, 'OMNIX AI Office') = 0) and
+      (Pos('OMNIX.' + Uppercase(Host) + '.VSTO', Uppercase(Actual)) > 0)) then
+    DeleteRegKeyVerified(Key)
   else if Actual = '' then
   begin
     { Partial own key: the exact FriendlyName/Description pair the host
@@ -986,17 +1208,13 @@ begin
       it, yet the old exact-manifest-only check preserved it through
       every stale cleanup and uninstall. A pair key WITH another
       installation's manifest is still preserved below. }
-    FriendlyName := '';
-    Description := '';
-    RegQueryStringValue(HKCU, Key, 'FriendlyName', FriendlyName);
-    RegQueryStringValue(HKCU, Key, 'Description', Description);
     if (CompareText(FriendlyName, 'OMNIX') = 0) and
        (CompareText(Description, 'OMNIX AI Office') = 0) then
-      RegDeleteKeyIncludingSubkeys(HKCU, Key)
+      DeleteRegKeyVerified(Key)
     else if RegKeyExists(HKCU, Key) then
-      InstallLog('UNINSTALL: preserved registration owned by another installation: ' + Key);
+      UninstallWarn('UNINSTALL_WARNING: preserved registration owned by another installation: ' + Key);
   end
-  else InstallLog('UNINSTALL: preserved registration owned by another installation: ' + Key);
+  else UninstallWarn('UNINSTALL_WARNING: preserved registration owned by another installation: ' + Key);
 end;
 
 procedure RemoveAddinRegistry();
@@ -1045,7 +1263,7 @@ begin
 end;
 
 function RegisterHost(const Host: String): Boolean;
-var Key, Manifest, ReadBack: String; LoadReadBack: Cardinal;
+var Key, Manifest, ReadBack, FriendlyReadBack, DescriptionReadBack: String; LoadReadBack: Cardinal;
 begin
   Result := False;
   if not IsHostInstalled(Host) then exit;
@@ -1065,15 +1283,26 @@ begin
     remains only as a legacy form uninstall/stale-cleanup recognises. }
   Manifest := ManifestUriEncoded(Host);
 
+  { LoadBehavior=3 LAST: Microsoft documents that a load error flips
+    LoadBehavior 3 -> 2, where it stays. Writing 3 before Manifest
+    existed let an Office start in between (user, logon task, COM
+    verify) attempt the load, fail on the missing manifest, and leave
+    the finished registration disabled until the next repair. }
+  RegWriteStringValue(HKCU, Key, 'Manifest', Manifest);
   RegWriteStringValue(HKCU, Key, 'Description', 'OMNIX AI Office');
   RegWriteStringValue(HKCU, Key, 'FriendlyName', 'OMNIX');
   RegWriteDWordValue(HKCU, Key, 'LoadBehavior', 3);
-  RegWriteStringValue(HKCU, Key, 'Manifest', Manifest);
 
   if not RegQueryStringValue(HKCU, Key, 'Manifest', ReadBack) then exit;
   if not RegQueryDWordValue(HKCU, Key, 'LoadBehavior', LoadReadBack) then exit;
 
-  Result := (CompareText(ReadBack, Manifest) = 0) and (LoadReadBack = 3);
+  FriendlyReadBack := '';
+  DescriptionReadBack := '';
+  RegQueryStringValue(HKCU, Key, 'FriendlyName', FriendlyReadBack);
+  RegQueryStringValue(HKCU, Key, 'Description', DescriptionReadBack);
+  Result := (CompareText(ReadBack, Manifest) = 0) and (LoadReadBack = 3) and
+    (CompareText(FriendlyReadBack, 'OMNIX') = 0) and
+    (CompareText(DescriptionReadBack, 'OMNIX AI Office') = 0);
   InstallLog('Canonical VSTO registration [' + Host + '] path=HKCU\' + Key + ' manifest=' + ReadBack + ' load=' + IntToStr(LoadReadBack) + ' pass=' + B2S(Result));
 end;
 
@@ -1089,13 +1318,35 @@ begin
       name here: that would break the other installation's maintenance. }
     RunSetupPowerShell('-NoProfile -NonInteractive -File "' + Helper + '" -InstallDir "' + ExpandConstant('{app}') + '" -Remove', ResultCode);
     if ResultCode <> 0 then
-      InstallLog('MAINTENANCE_WARNING: maintenance task removal helper exit=' + IntToStr(ResultCode) + '; task left as-is.');
+      UninstallWarn('MAINTENANCE_WARNING: maintenance task removal helper exit=' + IntToStr(ResultCode) + '; task left as-is.');
     exit;
   end;
   { Helper itself is gone (broken/partial install): the task action would
-    point at a missing script, so removing it by name is the cleanup. }
+    point at a missing script, so removing it by name is the cleanup.
+    Query first and read back after: schtasks /Delete exits nonzero when
+    the task never existed, and warning then would brand a clean partial
+    uninstall as residue (Desktop report) for a task that is not there. }
   InstallLog('MAINTENANCE_WARNING: install-maintenance-task.ps1 missing; removing maintenance task by name.');
+  ResultCode := -1;
+  if not Exec(ExpandConstant('{sys}') + '\schtasks.exe', '/Query /TN "' + MaintenanceTaskName + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  begin
+    { schtasks itself could not run: presence is unknown, not absent.
+      Fail closed with a residue warning instead of claiming clean. }
+    UninstallWarn('MAINTENANCE_WARNING: schtasks could not run; maintenance task presence unknown.');
+    exit;
+  end;
+  if ResultCode <> 0 then
+  begin
+    InstallLog('Maintenance task not present; nothing to remove by name.');
+    exit;
+  end;
+  ResultCode := -1;
   Exec(ExpandConstant('{sys}') + '\schtasks.exe', '/Delete /TN "' + MaintenanceTaskName + '" /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  InstallLog('schtasks delete exit=' + IntToStr(ResultCode));
+  ResultCode := -1;
+  if Exec(ExpandConstant('{sys}') + '\schtasks.exe', '/Query /TN "' + MaintenanceTaskName + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and
+     (ResultCode = 0) then
+    UninstallWarn('MAINTENANCE_WARNING: maintenance task still present after schtasks delete; maintenance task may remain.');
 end;
 
 function InstallMaintenanceTask(): Boolean;
@@ -1133,6 +1384,7 @@ begin
   InstallTrustPending := False;
   VstoRestartNeeded := False;
   MaintenanceTaskInstalled := False;
+  EvidenceFinalWritten := False;
 
   ForceDirectories(ExpandConstant('{localappdata}') + '\OMNIX\logs');
   InstallStage('InitializeSetup');
@@ -1142,6 +1394,7 @@ begin
   if IsAdminInstallMode then
   begin
     InstallLog('ELEVATION_BLOCK: Setup is running in admin install mode; OMNIX is per-user only.');
+    EvidenceFinalWritten := True;
     WritePreManagedEvidence('blocked_elevation', False, False, False, -1, -1);
     SuppressibleMsgBox('OMNIX installs per user and must not be run as administrator for all users.' + #13#10 +
       'Close Setup and run it normally (without "Run as administrator") while signed in as the user who uses Office.',
@@ -1161,6 +1414,7 @@ begin
     GateMessage := CompatGateMessage(GateDecision);
     Log(GateMessage);
     InstallLog('COMPAT_GATE_BLOCK decision=' + IntToStr(GateDecision) + ': ' + GateMessage);
+    EvidenceFinalWritten := True;
     WritePreManagedEvidence('blocked_compat_gate', False, False, False, -1, -1);
     SuppressibleMsgBox(GateMessage, mbError, MB_OK, IDOK);
     Result := False;
@@ -1177,6 +1431,57 @@ begin
     SuppressibleMsgBox(CustomMessage('CompatOlderOfficeWarning') + #13#10 +
       '(' + OlderHostsSummary() + ')', mbInformation, MB_OK, IDOK);
   end;
+  { Latest-attempt evidence: launching Setup and cancelling at the
+    wizard must not leave a previous version's installed_verified
+    evidence standing as if it described this attempt. ssInstall and
+    ssPostInstall overwrite this with in-progress/final outcomes, and
+    DeinitializeSetup marks a cancel before ssInstall as incomplete. }
+  WritePreManagedEvidence('setup_started', False, False, False, -1, -1);
+end;
+
+procedure DeinitializeSetup();
+begin
+  if (not EvidenceFinalWritten) and (HostList <> nil) then
+    WritePreManagedEvidence('setup_incomplete_or_cancelled',
+      False, False, False, -1, -1);
+end;
+
+{ Uninstall recursively deletes the install folder, so Setup must never
+  accept a /DIR pointing at an existing non-OMNIX folder (Documents, a
+  profile, a drive root): uninstall would delete the user's own files.
+  A fresh/empty folder, or an existing OMNIX install (marker DLL or
+  uninstaller present), is safe. }
+function IsSafeAppDir(): Boolean;
+var
+  App: String;
+  FindRec: TFindRec;
+begin
+  Result := False;
+  App := ExpandConstant('{app}');
+  while (Length(App) > 0) and (Copy(App, Length(App), 1) = '\') do
+    App := Copy(App, 1, Length(App) - 1);
+  if Length(App) <= 3 then exit;
+  if not DirExists(App) then
+  begin
+    Result := True;
+    exit;
+  end;
+  if FileExists(App + '\OMNIX.Excel.dll') or FileExists(App + '\unins000.exe') then
+  begin
+    Result := True;
+    exit;
+  end;
+  if FindFirst(App + '\*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then exit;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+  Result := True;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -1186,6 +1491,12 @@ begin
   NeedsRestart := False;
   InstallStage('PrepareToInstall');
   try
+    if not IsSafeAppDir() then
+    begin
+      Result := 'OMNIX cannot install into a folder that already contains other files. Choose an empty folder or the existing OMNIX folder.';
+      InstallLog('APP_DIR_BLOCK: unsafe install folder refused: ' + ExpandConstant('{app}'));
+      exit;
+    end;
     DetectHosts();
     { Re-check the hard gate here too (defense in depth): a refusal here
       still happens before any download or touching an existing install. }
@@ -1206,6 +1517,15 @@ begin
       Result := 'Close Excel, Word and PowerPoint, then retry installation. Save your work first.';
       exit;
     end;
+    { Stop a running maintenance-scan instance (logon race) without
+      removing the task registration: the scan holds the maintenance
+      script Setup is about to replace and rewrites add-in registration,
+      so racing it can lock payload files or resurrect stale keys
+      mid-upgrade. Best effort only -- no task / not running is fine,
+      and the task itself is repaired in place at ssPostInstall. }
+    ResultCode := -1;
+    Exec(ExpandConstant('{sys}') + '\schtasks.exe', '/End /TN "' + MaintenanceTaskName + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    InstallLog('Maintenance task running instance stop exit=' + IntToStr(ResultCode) + ' (best effort; task registration preserved)');
     if not IsDotNetInstalled(net48, 0) then
     begin
       Result := 'Microsoft .NET Framework 4.8 or later is required. Install it from Microsoft, then run OMNIX Setup again.';
@@ -1258,6 +1578,15 @@ begin
         Result := 'Microsoft VSTO Runtime installation failed (exit ' + IntToStr(ResultCode) + '). The existing OMNIX installation was preserved.';
         exit;
       end;
+    end;
+    { Office may have been opened while the VSTO prerequisite was
+      downloading/installing (the running check above predates it);
+      copying over DLLs a live Office has loaded fails or half-upgrades.
+      This is the last point Setup can still abort cleanly. }
+    if IsProcessRunning('excel.exe') or IsProcessRunning('winword.exe') or IsProcessRunning('powerpnt.exe') then
+    begin
+      Result := 'Close Excel, Word and PowerPoint, then retry installation. Save your work first.';
+      exit;
     end;
     InstallStage('PrepareToInstallComplete');
     InstallLog('PrepareToInstall hosts=[' + HostsSummary() + ']');
@@ -1317,7 +1646,13 @@ begin
     WritePreManagedEvidence('install_in_progress', False, False, False, -1, -1);
     InstallVerificationFailed := True;
     InstallTrustPending := False;
-    RemoveMaintenanceTask();
+    { Do NOT remove the maintenance task here: ssInstall is before file
+      replacement, so cancelling Setup after this point rolls the files
+      back but could never roll the task removal back -- the surviving
+      previous installation would silently lose its logon repair scan.
+      The task is repaired in place at ssPostInstall (Register -Force
+      with ownership checks in the helper), and removed only by the
+      uninstaller. }
     PreserveOfficeResiliencyState();
     { Inno Setup owns file replacement and rollback; never delete the install tree here. }
   end;
@@ -1392,19 +1727,24 @@ begin
     if RegistrationOk then
       MaintenanceOk := RunRegistrationMaintenance();
 
-    { The maintenance task is installed whenever registration is correct,
-      even if deployment/trust or COM verification still needs the user:
-      the logon re-scan is exactly what repairs registration later. }
-    if RegistrationOk and MaintenanceOk then
-    begin
-      MaintenanceTaskInstalled := InstallMaintenanceTask();
-      if not MaintenanceTaskInstalled then
-        InstallLog('MAINTENANCE_WARNING: optional current-user re-scan task was not installed.');
-    end
-    else InstallLog('MAINTENANCE_SKIPPED: registration or immediate maintenance scan failed.');
+    { The maintenance task is installed unconditionally (its helper
+      checks the scanner script exists and ownership): the logon
+      re-scan is exactly what repairs registration later, so gating it
+      on registration or the immediate scan already succeeding left
+      precisely the broken installs -- the ones needing repair -- with
+      no repair mechanism installed or refreshed. AllOk below still
+      requires the task, so a task failure on an otherwise good
+      install stays a loud verification failure. }
+    MaintenanceTaskInstalled := InstallMaintenanceTask();
+    if not MaintenanceTaskInstalled then
+      InstallLog('MAINTENANCE_ERROR: current-user re-scan task was not installed; ' +
+        'registration would not be repaired at logon, so this install is not verified.');
     InstallStage('MaintenanceDone maintenanceOk=' + B2S(MaintenanceOk) + ' taskInstalled=' + B2S(MaintenanceTaskInstalled));
 
-    AllOk := RegistrationOk and MaintenanceOk;
+    { AllOk must include the task: previously a failed/missing task
+      helper still produced verified success (exit 0, "installed and
+      registered") while logon repair silently did not exist. }
+    AllOk := RegistrationOk and MaintenanceOk and MaintenanceTaskInstalled;
     if AllOk and (not VstoRestartNeeded) then
     begin
       if FileExists(ExpandConstant('{app}') + '\post-install-verify.ps1') then
@@ -1447,6 +1787,7 @@ begin
       WritePreManagedEvidence('installed_verified', DeploymentOk, RegistrationOk, MaintenanceOk, TrustResultCode, VerifyResultCode)
     else
       WritePreManagedEvidence('verification_failed', DeploymentOk, RegistrationOk, MaintenanceOk, TrustResultCode, VerifyResultCode);
+    EvidenceFinalWritten := True;
     InstallLog('=== OMNIX install end verified=' + B2S(AllOk) + ' trustPending=' + B2S(InstallTrustPending) +
       ' deploymentOk=' + B2S(DeploymentOk) + ' restart=' + B2S(VstoRestartNeeded) + ' ===');
 
@@ -1531,14 +1872,30 @@ begin
         '" -InstallDir "' + ExpandConstant('{app}') + '"', ResultCode);
       if ResultCode = 0 then
         exit;
-      { Helper failed/skipped with a present marker: do not stop here.
-        Fall through to the direct certutil removal below, still bound
-        to the validated hex marker thumbprint. }
-      InstallLog('UNINSTALL_WARNING: development certificate removal helper exit=' + IntToStr(ResultCode) +
-        '; see DEV_CERT_REMOVAL lines above, falling back to direct certutil removal.');
+      { Helper ran and failed: NEVER fall through to certutil deletion.
+        Exit 10 also means identity mismatch / invalid marker, where the
+        helper deliberately touched no store; deleting by the marker
+        thumbprint here would defeat that identity check and let a
+        tampered marker in the user-writable install folder delete an
+        arbitrary CurrentUser TrustedPublisher/Root certificate. The
+        helper already tries certutil per store internally before
+        reporting still-present, so nothing is lost by stopping here.
+        The direct certutil path below is only for a MISSING helper
+        (partial install), where no identity check could run at all. }
+      if ResultCode = 10 then
+        UninstallWarn('UNINSTALL_WARNING: development certificate identity check failed (exit 10); no certificate store was touched.')
+      else
+        UninstallWarn('UNINSTALL_WARNING: development certificate removal helper exit=' + IntToStr(ResultCode) +
+          '; see DEV_CERT_REMOVAL lines above. No fallback deletion: a failed identity check must not be bypassed.');
+      { A remaining development certificate is residue too: never a
+        silent success (silent uninstall suppresses the box). }
+      SuppressibleMsgBox('OMNIX was uninstalled, but its development certificate could not be removed ' +
+        'from the Windows certificate store. See the OMNIX uninstall log for details.',
+        mbError, MB_OK, IDOK);
+      exit;
     end
     else
-      InstallLog('UNINSTALL_WARNING: remove-dev-cert.ps1 missing; falling back to direct certutil removal.');
+      UninstallWarn('UNINSTALL_WARNING: remove-dev-cert.ps1 missing; falling back to direct certutil removal.');
     CertMarker := ExpandConstant('{app}') + '\dev-cert-thumbprint.txt';
     DevThumbprintRaw := '';
     DevThumbprintText := '';
@@ -1558,17 +1915,18 @@ begin
         InstallLog('Dev certificate removal CurrentUser\' + RootStore + ' exit=' + IntToStr(ResultCode));
       end
       else
-        InstallLog('UNINSTALL_WARNING: dev-cert-thumbprint.txt did not contain a valid hex thumbprint; no certificate store was touched.');
+        UninstallWarn('UNINSTALL_WARNING: dev-cert-thumbprint.txt did not contain a valid hex thumbprint; no certificate store was touched.');
     end;
   except
-    InstallLog('UNINSTALL_WARNING: development certificate cleanup error: ' + GetExceptionMessage);
+    UninstallWarn('UNINSTALL_WARNING: development certificate cleanup error: ' + GetExceptionMessage);
   end;
 end;
 
-procedure RemoveTreeWithRetry(Path: String);
+function RemoveTreeWithRetry(Path: String): Boolean;
 var
   Attempt: Integer;
 begin
+  Result := True;
   for Attempt := 1 to 5 do
   begin
     if not DirExists(Path) then exit;
@@ -1576,14 +1934,83 @@ begin
     if not DirExists(Path) then exit;
     Sleep(400);
   end;
+  Result := not DirExists(Path);
   { No InstallLog here: logging would recreate LocalAppData OMNIX logs
-    after the sweep. Locked residue is reported by smoke/acceptance. }
+    after the sweep. The caller surfaces any residue to the user
+    instead of silently reporting a complete uninstall. }
+end;
+
+{ Final read-back verification. Anything still present -- or any warning
+  accumulated during uninstall -- is reported to the user and written to
+  a residue report on the Desktop, OUTSIDE every swept folder, instead of
+  vanishing with the deleted logs. No InstallLog here: it would recreate
+  the LocalAppData OMNIX tree just swept. }
+procedure VerifyUninstallComplete();
+var
+  Residue, ReportPath, TempDir, TmpDir, RootKey: String;
+  Hosts: array[0..2] of String;
+  Names: TArrayOfString;
+  I, J, K: Integer;
+begin
+  Residue := '';
+  if DirExists(ExpandConstant('{app}')) then
+    Residue := Residue + '- install folder remains: ' + ExpandConstant('{app}') + #13#10;
+  if DirExists(ExpandConstant('{localappdata}') + '\OMNIX') then
+    Residue := Residue + '- LocalAppData OMNIX remains (settings/logs/history may remain)' + #13#10;
+  if DirExists(ExpandConstant('{userappdata}') + '\OMNIX') then
+    Residue := Residue + '- Roaming OMNIX remains (learning/skills may remain)' + #13#10;
+  if DirExists(ExpandConstant('{userprograms}') + '\OMNIX') then
+    Residue := Residue + '- Start Menu OMNIX group remains' + #13#10;
+  { TEMP/TMP capture trees, with the same empty-value guard as the
+    sweep: an undefined variable must not become a root-relative check. }
+  TempDir := ExpandConstant('{%TEMP}');
+  if (TempDir <> '') and DirExists(TempDir + '\OMNIX') then
+    Residue := Residue + '- TEMP OMNIX folder remains (screenshots/cache may remain)' + #13#10;
+  TmpDir := ExpandConstant('{%TMP}');
+  if (TmpDir <> '') and (CompareText(TmpDir, TempDir) <> 0) and
+     DirExists(TmpDir + '\OMNIX') then
+    Residue := Residue + '- TMP OMNIX folder remains (screenshots/cache may remain)' + #13#10;
+  if RegKeyExists(HKCU, 'Software\OMNIX') then
+    Residue := Residue + '- registry key remains: HKCU\Software\OMNIX' + #13#10;
+  Hosts[0] := 'Excel'; Hosts[1] := 'Word'; Hosts[2] := 'PowerPoint';
+  for I := 0 to 2 do
+  begin
+    if RegKeyExists(HKCU, Format(CanonicalRegAddinsFmt, [Hosts[I]])) then
+      Residue := Residue + '- ' + Hosts[I] + ' OMNIX add-in registration remains' + #13#10;
+    if RegKeyExists(HKCU, Format(LegacyRegAddinsFmt, ['16.0', Hosts[I]])) or
+       RegKeyExists(HKCU, Format(LegacyRegAddinsFmt, ['15.0', Hosts[I]])) then
+      Residue := Residue + '- ' + Hosts[I] + ' legacy OMNIX registration remains' + #13#10;
+    { Owned duplicate keys under every per-user Addins root (canonical,
+      legacy, WOW6432Node): checking only canonical/legacy OMNIX let a
+      surviving OMNIX.<Host> duplicate pass as a complete uninstall.
+      Foreign OMNIX-prefixed keys are not ours and are not residue. }
+    for K := 0 to 3 do
+    begin
+      if K = 0 then RootKey := 'Software\Microsoft\Office\' + Hosts[I] + '\Addins'
+      else if K = 1 then RootKey := 'Software\Microsoft\Office\16.0\' + Hosts[I] + '\Addins'
+      else if K = 2 then RootKey := 'Software\Microsoft\Office\15.0\' + Hosts[I] + '\Addins'
+      else RootKey := 'Software\WOW6432Node\Microsoft\Office\' + Hosts[I] + '\Addins';
+      if RegGetSubkeyNames(HKCU, RootKey, Names) then
+        for J := 0 to GetArrayLength(Names) - 1 do
+          if IsOwnedDuplicateAddinKey(Hosts[I], RootKey, Names[J]) then
+            Residue := Residue + '- ' + Hosts[I] + ' duplicate OMNIX add-in registration remains: HKCU\' + RootKey + '\' + Names[J] + #13#10;
+    end;
+  end;
+  if (Residue = '') and (UninstallWarningCount = 0) then exit;
+  ReportPath := ExpandConstant('{userdesktop}') + '\OMNIX-uninstall-residue.txt';
+  SaveStringToFile(ReportPath,
+    'OMNIX uninstall did not remove everything.' + #13#10 +
+    'Close Excel, Word and PowerPoint, restart Windows if asked, then delete the items below or reinstall and uninstall again.' + #13#10 + #13#10 +
+    Residue + UninstallWarningText, False);
+  SuppressibleMsgBox('OMNIX uninstall finished, but some items could not be removed.' + #13#10 +
+    'Details were saved to: ' + ReportPath, mbError, MB_OK, IDOK);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ResultCode: Integer;
-  TrustHelper: String;
+  TrustHelper, TmpDir, TempDir: String;
+  Residue: String;
 begin
   if CurUninstallStep = usUninstall then
   begin
@@ -1602,11 +2029,11 @@ begin
         '" -InstallDir "' + ExpandConstant('{app}') +
         '" -HostNames "Excel,Word,PowerPoint" -Uninstall -Silent', ResultCode);
       if ResultCode <> 0 then
-        InstallLog('UNINSTALL_WARNING: Microsoft VSTO deployment removal exit=' + IntToStr(ResultCode) +
+        UninstallWarn('UNINSTALL_WARNING: Microsoft VSTO deployment removal exit=' + IntToStr(ResultCode) +
           '; ClickOnce/inclusion-list residue may remain, registry cleanup continues.');
     end
     else
-      InstallLog('UNINSTALL_WARNING: install-vsto-trust.ps1 missing; Microsoft VSTO deployment residue may remain.');
+      UninstallWarn('UNINSTALL_WARNING: install-vsto-trust.ps1 missing; Microsoft VSTO deployment residue may remain.');
     { Dev-cert cleanup LAST among trust-store writers: VSTOInstaller
       /Uninstall above re-validates signed-manifest trust and can re-add
       the publisher to CurrentUser TrustedPublisher/Root (bec20c4: Root
@@ -1619,8 +2046,7 @@ begin
     { Installer-owned setup state (RuntimeRecoveryRequested): a stale flag
       left behind would make a later reinstall skip its one recovery
       restart and report repair/diagnose instead. Remove only this key. }
-    if RegKeyExists(HKCU, 'Software\OMNIX') then
-      RegDeleteKeyIncludingSubkeys(HKCU, 'Software\OMNIX');
+    DeleteRegKeyVerified('Software\OMNIX');
 
     InstallLog('=== OMNIX uninstall: VSTO deployment, canonical + legacy + duplicate OMNIX registration removed; Office Resiliency preserved ===');
     WritePreManagedEvidence('uninstalled', False, False, False, -1, -1);
@@ -1641,12 +2067,36 @@ begin
       LocalAppData and Roaming AppData -- with no prompt and no
       keep-settings option. Only the user's own Office documents remain.
       Locked files (Office still holding a log/journal) are retried. }
-    RemoveTreeWithRetry(ExpandConstant('{app}'));
-    RemoveTreeWithRetry(ExpandConstant('{userappdata}') + '\OMNIX');
-    RemoveTreeWithRetry(ExpandConstant('{userprograms}') + '\OMNIX');
-    RemoveTreeWithRetry(ExpandConstant('{%TEMP}') + '\OMNIX');
+    Residue := '';
+    if not RemoveTreeWithRetry(ExpandConstant('{app}')) then
+      Residue := Residue + ExpandConstant('{app}') + #13#10;
+    if not RemoveTreeWithRetry(ExpandConstant('{userappdata}') + '\OMNIX') then
+      Residue := Residue + ExpandConstant('{userappdata}') + '\OMNIX' + #13#10;
+    if not RemoveTreeWithRetry(ExpandConstant('{userprograms}') + '\OMNIX') then
+      Residue := Residue + ExpandConstant('{userprograms}') + '\OMNIX' + #13#10;
+    TempDir := ExpandConstant('{%TEMP}');
+    if (TempDir <> '') and not RemoveTreeWithRetry(TempDir + '\OMNIX') then
+      Residue := Residue + TempDir + '\OMNIX' + #13#10;
+    { Runtime temp files use Path.GetTempPath() (TMP, then TEMP, then
+      USERPROFILE): when TMP differs from TEMP the capture folder lives
+      under TMP, so sweep it too. Guarded: an unset TMP must never
+      become a root-relative delete. }
+    TmpDir := ExpandConstant('{%TMP}');
+    if (TmpDir <> '') and (CompareText(TmpDir, TempDir) <> 0) and
+       not RemoveTreeWithRetry(TmpDir + '\OMNIX') then
+      Residue := Residue + TmpDir + '\OMNIX' + #13#10;
     { LocalAppData last: InstallLog writes there, so nothing may log
       after this sweep or it recreates the folder. }
-    RemoveTreeWithRetry(ExpandConstant('{localappdata}') + '\OMNIX');
+    if not RemoveTreeWithRetry(ExpandConstant('{localappdata}') + '\OMNIX') then
+      Residue := Residue + ExpandConstant('{localappdata}') + '\OMNIX' + #13#10;
+    if Residue <> '' then
+      { Locked residue (settings.dat with API keys, history, logs) must
+        never be a silent success: tell the user exactly what remains
+        so it can be deleted after closing whatever holds it. Silent
+        uninstall suppresses the box, as with every other prompt. }
+      SuppressibleMsgBox('OMNIX was uninstalled, but these OMNIX folders could not be deleted ' +
+        '(a file is still in use). Close Excel, Word and PowerPoint, then delete them manually:' + #13#10#13#10 +
+        Residue, mbError, MB_OK, IDOK);
+    VerifyUninstallComplete();
   end;
 end;

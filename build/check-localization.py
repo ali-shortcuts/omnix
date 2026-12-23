@@ -47,7 +47,7 @@ en = load("Strings-en.xml")
 fa = load("Strings-fa.xml")
 
 # Brand names legitimately identical / non-Persian in both languages.
-IDENTICAL_OK = {"S.AppName", "S.Ribbon.TabLabel", "S.Ribbon.TabKeytip"}
+IDENTICAL_OK = {"S.Ribbon.TabLabel", "S.Ribbon.TabKeytip"}
 for key in sorted(set(en) | set(fa)):
     if key not in en:
         errors.append(f"missing en: {key}")
@@ -67,7 +67,7 @@ for key in sorted(set(en) | set(fa)):
         elif not ARABIC.search(fa[key]):
             errors.append(f"fa value has no Persian text: {key}: {fa[key]!r}")
     if ARABIC.search(en[key]):
-        warnings.append(f"en value contains Persian text: {key}: {en[key]!r}")
+        errors.append(f"en value contains Persian text: {key}: {en[key]!r}")
     # Persian UI writes Persian digits; a fixed Latin-digit count in the
     # fa table (65,536) is a half-localized leak. Placeholders (filled
     # with LocalizeDigits output) and HTTP status codes are exempt.
@@ -75,10 +75,31 @@ for key in sorted(set(en) | set(fa)):
     if re.search(r"[0-9]", fa_fixed):
         errors.append(f"fa value has Latin digits (use Persian digits): "
                       f"{key}: {fa[key]!r}")
+    # Dari terminology stays one spelling: کمپیوتر / ارائه‌دهنده, never
+    # the Iranian کامپیوتر or the loanword پرووایدر mixed into the table.
+    for banned in ("کامپیوتر", "پرووایدر"):
+        if banned in fa[key]:
+            errors.append(f"fa value uses non-Dari term {banned}: {key}: {fa[key]!r}")
+    # "{0} models" renders "1 models"; count strings must be
+    # plural-neutral, except S.Settings.ModelsFound whose singular
+    # S.Settings.ModelFound covers count 1 ("33 models" style is spec).
+    if key != "S.Settings.ModelsFound" and \
+            re.search(r"\{\d+\}\s+[A-Za-z]{3,}s\b", en[key]):
+        errors.append(f"en count string not plural-neutral: {key}: {en[key]!r}")
+    # User-visible versions are exactly two numbers (v0.2, never v0.2.0).
+    for lang, table in (("en", en), ("fa", fa)):
+        if re.search(r"v\d+\.\d+\.\d+", table[key]):
+            errors.append(f"{lang} value has three-number version: {key}: {table[key]!r}")
+
+# README is English-only (Ali's rule) with two-number versions.
+readme = (ROOT / "README.md").read_text(encoding="utf-8")
+if ARABIC.search(readme):
+    errors.append("README.md contains Persian/Arabic text (English-only rule)")
+if re.search(r"v\d+\.\d+\.\d+", readme):
+    errors.append("README.md contains a three-number version (v0.2.0 form)")
 
 ALLOW = {
     "OMNIX", "v0.2", "Excel", "Word", "PowerPoint", "English", "فارسی",
-    "OpenAI-compatible", "Anthropic-compatible", "Gemini-compatible",
     # About page: fixed content mandated by spec Section 8.
     "Powered by Mr Ali", "Email", "Telegram", "Telegram Channel", "Facebook",
     "TikTok", "Instagram", "YouTube", "Ali.hekmati2026@gmail.com",
@@ -115,7 +136,7 @@ for view in sorted((ROOT / "src").rglob("*.xaml")):
 # selected language, never a hard-coded literal (fa/en ternaries and symbols
 # like "⧉"/"✓" are fine; brand names in concatenations are not matched).
 CODE_PATTERNS = [
-    re.compile(r'\.(?:Text|Content|ToolTip|Header|Title)\s*\+?=\s*"([^"]*[A-Za-z]{2,}[^"]*)"'),
+    re.compile(r'\.(?:Text|Content|ToolTip|Header|Title)\s*\+?=\s*"([^"]*(?:[A-Za-z]{2,}|[\u0600-\u06FF]{2,})[^"]*)"'),
     re.compile(r'\b(?:ShowError|SetStatus|MakeButton)\("([^"]*[A-Za-z]{2,}[^"]*)"'),
     # Object-initializer form: new Button { Content = "Save" }
     re.compile(r'(?:^|[{,]\s*)(?:Text|Content|ToolTip|Header|Title)\s*=\s*"([^"]*[A-Za-z]{2,}[^"]*)"'),
@@ -251,6 +272,32 @@ for needle in ("EffectiveThemeUri", "MergedDictionaries.Add(_theme)"):
 about = (ROOT / "src/OMNIX.Core/Ui/Views/AboutView.xaml").read_text(encoding="utf-8")
 if 'TargetType="Button"' not in about or "LinkCard_KeyDown" in about:
     errors.append("AboutView link cards must be Buttons, not focusable Borders")
+
+# Theme/RTL contract the string checks cannot see: all three themes
+# carry the same brush keys, Dark chat background stays pure black
+# (Ali), and the ComboBox chevron keeps its RTL flip trigger.
+theme_keys = {}
+for theme in ("Dark", "Light", "HighContrast"):
+    theme_path = ROOT / f"src/OMNIX.Core/Theming/Themes/{theme}.xaml"
+    theme_keys[theme] = set(re.findall(r'x:Key="([^"]+)"',
+                                       theme_path.read_text(encoding="utf-8")))
+if len({frozenset(v) for v in theme_keys.values()}) != 1:
+    errors.append(f"theme key parity broken: "
+                  f"{ {k: len(v) for k, v in theme_keys.items()} }")
+dark = (ROOT / "src/OMNIX.Core/Theming/Themes/Dark.xaml").read_text(encoding="utf-8")
+if 'C.Background">#000000' not in dark:
+    errors.append("Dark theme C.Background must stay #000000 (black chat)")
+controls = (ROOT / "src/OMNIX.Core/Ui/Resources/Controls.xaml").read_text(encoding="utf-8")
+if 'Property="FlowDirection" Value="RightToLeft"' not in controls:
+    errors.append("Controls.xaml lost the ComboBox RTL chevron trigger")
+# A placeholder key bound via DynamicResource renders literal {0}.
+placeholder_keys = {k for k, v in en.items() if re.search(r"\{\d+", v)}
+for view in sorted((ROOT / "src").rglob("*.xaml")):
+    for key in re.findall(r"(?:Dynamic|Static)Resource ((?:S|Err)\.[A-Za-z0-9_.]+)",
+                          view.read_text(encoding="utf-8")):
+        if key in placeholder_keys:
+            errors.append(f"{view.name}: placeholder key {key} bound in XAML "
+                          "would render literal {0}")
 
 if warnings:
     print(f"Localization warnings ({len(warnings)}):")

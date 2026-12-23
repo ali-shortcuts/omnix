@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Text;
 using Newtonsoft.Json.Linq;
+using OMNIX.Core.AiGateway.Http;
 
 namespace OMNIX.Core.Agent.Database
 {
@@ -48,8 +49,8 @@ namespace OMNIX.Core.Agent.Database
             get
             {
                 return Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                    "OMNIX", "memory", "knowledge-pack.json");
+                    OMNIX.Core.Logging.OmnixDataPaths.RoamingOmnixDir,
+                    "memory", "knowledge-pack.json");
             }
         }
 
@@ -145,7 +146,7 @@ namespace OMNIX.Core.Agent.Database
                     if (ms.Length + read > maxBytes) return null;
                     ms.Write(buffer, 0, read);
                 }
-                return Encoding.UTF8.GetString(ms.ToArray());
+                return Util.TextFileDecoder.Decode(ms.ToArray());
             }
         }
 
@@ -258,6 +259,7 @@ namespace OMNIX.Core.Agent.Database
         {
             try
             {
+                json = Util.TextFileDecoder.StripBom(json);
                 if (string.IsNullOrWhiteSpace(json) ||
                     json.Length > RecipeStore.MaxRecipeFileBytes) return -1;
                 JObject root;
@@ -447,6 +449,10 @@ namespace OMNIX.Core.Agent.Database
                 uri.UserInfo.Length > 0 || uri.Fragment.Length > 0 ||
                 uri.Query.Length > 0)
                 throw new ArgumentException("knowledge pack URL must be https", "url");
+            // Same TLS 1.2 floor as every provider call: if this fetch is
+            // the process's first network call, the protocol floor must not
+            // depend on OS/.NET defaults (which may still allow TLS 1.0/1.1).
+            HttpClientFactory.EnsureTls();
             var handler = new HttpClientHandler { AllowAutoRedirect = false };
             using (var client = new HttpClient(handler))
             {
@@ -475,7 +481,7 @@ namespace OMNIX.Core.Agent.Database
                                 throw new InvalidOperationException("knowledge pack too large");
                             ms.Write(buffer, 0, read);
                         }
-                        return Encoding.UTF8.GetString(ms.ToArray());
+                        return Util.TextFileDecoder.Decode(ms.ToArray());
                     }
                     }
                 }

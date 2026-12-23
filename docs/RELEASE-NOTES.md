@@ -1,8 +1,10 @@
 # OMNIX v0.2 — Release Notes / یادداشت انتشار
 
-> Released 2026-12-20 as **v0.2** (Lite and Offline installers). Product version reset by owner decision:
-> **v0.2** everywhere user-visible (installer `MyAppVersion` default `0.1`;
-> the internal assembly version keeps the extra segments .NET requires and
+> Released 2026-12-23 as **v0.2** (Lite and Offline installers), including
+> all overnight features consolidated for this release. Product version by
+> owner decision: **v0.2** everywhere user-visible (installer `MyAppVersion`
+> default `0.2`; the internal assembly version keeps the extra segments
+> .NET requires and
 > is never displayed; About/installer/tag show v0.2). Earlier preview tags
 > were development previews, not product versions. Knowledge-pack
 > and skill versions are independent content versions (see below).
@@ -23,9 +25,9 @@ OMNIX یک افزونهٔ هوش مصنوعی برای Microsoft Word، Excel و
   با سرستون دری، تاریخ شمسی، افغانی و ۳۴ ولایت.
 - **دفاتر دولتی:** حاضری و معاش دولتی (بست و قدم)، وارده و صادره،
   تحویلخانه، رخصتی، تخصیص بودجه، تدارکات و سفریه.
-- **اسکیل ترکیبی:** ۳۴ قطعهٔ پایه مثل رقم‌های صفر تا نه؛ دیتابیس
+- **اسکیل ترکیبی:** ۱۳۴ قطعهٔ پایه مثل رقم‌های صفر تا نه؛ دیتابیس
   ناشناخته از ترکیب قطعه‌ها ساخته می‌شود (کرایهٔ موتر، خیاطی، هوتل…).
-- **لغت‌نامهٔ دری:** بیش از ۱۳۰ سرستون درست افغانی؛ کلمات غلط رد می‌شوند.
+- **لغت‌نامهٔ دری:** ۱۳۹ سرستون درست افغانی؛ کلمات غلط رد می‌شوند.
 - **۳۲۳ قابلیت Office** (Excel ‏۱۶۱، Word ‏۸۳، PowerPoint ‏۷۹) با
   پیش‌نمایش، تأیید، قبول/رد هر تغییر و دفتر برگشت. ۶۹ قابلیت تازهٔ
   Excel دو زبانه‌اند (توضیح و پیش‌نمایش فارسی/انگلیسی).
@@ -46,7 +48,7 @@ OMNIX یک افزونهٔ هوش مصنوعی برای Microsoft Word، Excel و
 
 ### صادقانه بدانید
 - رفتار واقعی داخل Windows/Office هنوز روی کامپیوتر واقعی آزمایش نهایی
-  نشده است؛ تست خودکار (۲۸٬۰۶۲ تست) و بیلد ویندوز در CI انجام شده، اما
+  نشده است؛ تست خودکار (۴۵٬۷۶۶ تست) و بیلد ویندوز در CI انجام شده، اما
   آزمایش پنج دستور روی Office واقعی قدم بعدی است.
 - نرخ‌ها و اعداد رسمی دولتی که از منبع مطمئن ثابت نشده، ساخته نشده‌اند؛
   فیلد قابل تنظیم‌اند.
@@ -70,9 +72,9 @@ and document building from Persian or English instructions.
 - **Government offices:** government attendance/payroll (بست/قدم),
   incoming/outgoing correspondence, warehouse, leave, budget allotment,
   procurement, travel expenses.
-- **Compositional skill:** 34 primitives like digits 0–9; unknown
+- **Compositional skill:** 134 primitives like digits 0–9; unknown
   databases are composed from pieces (car rental, tailoring, hotel…).
-- **Dari lexicon:** 130+ canonical Afghan headings; wrong substitutes rejected.
+- **Dari lexicon:** 139 canonical Afghan headings; wrong substitutes rejected.
 - **323 Office capabilities** (Excel 161, Word 83, PowerPoint 79) with
   preview, confirmation, accept/reject per change and an undo journal.
   The 69 newest Excel capabilities are bilingual (fa/en descriptions and
@@ -97,7 +99,7 @@ and document building from Persian or English instructions.
 
 ### Honest notes
 - Real Windows/Office behaviour has not yet had its final real-machine
-  validation; automated tests (28,062) and Windows CI builds pass, and the
+  validation; automated tests (45,766) and Windows CI builds pass, and the
   five-prompt real-Office test is the next step.
 - Official government rates that could not be verified from reliable
   sources were not invented; they are configurable fields.

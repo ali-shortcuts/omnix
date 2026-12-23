@@ -81,6 +81,12 @@ namespace OMNIX.Core.Agent.Database
                 errors.Add("organization must be a JSON string. Fix: e.g. \"organization\":\"مکتب نور\".");
                 return null;
             }
+            // Overrides first, so a model-supplied title carrying the
+            // {organization} placeholder is substituted (or blanked)
+            // exactly like the template's own title below.
+            if (parameters["title"] != null) root["title"] = parameters["title"].DeepClone();
+            if (parameters["sampleData"] != null) root["sampleData"] = parameters["sampleData"].DeepClone();
+            if (parameters["capacity"] != null) root["capacity"] = parameters["capacity"].DeepClone();
             string organization = (string)parameters["organization"];
             if (!string.IsNullOrWhiteSpace(organization))
             {
@@ -101,11 +107,24 @@ namespace OMNIX.Core.Agent.Database
             }
             // Templates are Dari systems; language:"en" only flipped the
             // province drop-down to English and failed sample validation
-            // with confusing errors. Name the real fix instead.
-            string language = parameters["language"] == null ? null
-                : (string)parameters["language"];
-            if (language != null &&
-                !string.Equals(language, "fa", StringComparison.OrdinalIgnoreCase))
+            // with confusing errors. Name the real fix instead. The fa
+            // spellings the spec parser accepts for a custom spec
+            // (fa-IR, Persian, Dari, دری, فارسی) are the same language
+            // here, not an error; a non-string language (weak models
+            // send objects/arrays) must be a repair error, never a throw
+            // from the (string) cast.
+            var languageToken = parameters["language"];
+            if (languageToken != null &&
+                languageToken.Type != JTokenType.String &&
+                languageToken.Type != JTokenType.Null)
+            {
+                errors.Add("language must be a JSON string. Fix: omit " +
+                           "language or use \"fa\" for templates.");
+                return null;
+            }
+            string language = languageToken == null
+                ? null : (string)languageToken;
+            if (language != null && !IsDariLanguage(language))
             {
                 errors.Add("template '" + key + "' is a Dari (fa) system; " +
                            "language \"" + language + "\" is not supported for " +
@@ -113,11 +132,17 @@ namespace OMNIX.Core.Agent.Database
                            "English system send a custom spec with language \"en\".");
                 return null;
             }
-            if (parameters["title"] != null) root["title"] = parameters["title"].DeepClone();
-            if (parameters["sampleData"] != null) root["sampleData"] = parameters["sampleData"].DeepClone();
-            if (parameters["capacity"] != null) root["capacity"] = parameters["capacity"].DeepClone();
 
             return DatabaseSpecParser.Parse(root, errors);
+        }
+
+        // Same fa spellings DatabaseSpecParser.NormalizeLanguage accepts.
+        private static bool IsDariLanguage(string value)
+        {
+            string v = (value ?? "").Trim().ToLowerInvariant();
+            return v == "fa" || v.StartsWith("fa-") || v.StartsWith("fa_") ||
+                   v == "persian" || v == "dari" || v == "دری" ||
+                   v == "فارسی";
         }
 
         private static string ReadEmbedded(string fileName)

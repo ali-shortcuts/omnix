@@ -198,25 +198,34 @@ namespace OMNIX.Core.Agent
             {
                 decimal d = Convert.ToDecimal(value.Value,
                     CultureInfo.InvariantCulture);
+                // A nonzero float below decimal's smallest scale
+                // (1e-29) converts to 0m; it must not identity-match
+                // an actual 0 argument.
+                if (d == 0m && value.Type == JTokenType.Float)
+                {
+                    double f = Convert.ToDouble(value.Value,
+                        CultureInfo.InvariantCulture);
+                    if (f != 0.0)
+                        return f.ToString("R",
+                            CultureInfo.InvariantCulture);
+                }
                 // 18, 18.0 and 18.00 are the same argument.
                 return d.ToString("0.############################",
                     CultureInfo.InvariantCulture);
             }
             catch
             {
+                // Integers beyond decimal range (BigInteger in JSON)
+                // keep their exact digits: routing them through
+                // double made distinct huge integers identity-match.
+                if (value.Type == JTokenType.Integer)
+                    return Convert.ToString(value.Value,
+                        CultureInfo.InvariantCulture);
                 double d = Convert.ToDouble(value.Value,
                     CultureInfo.InvariantCulture);
                 return d.ToString("R", CultureInfo.InvariantCulture);
             }
         }
-
-        private static readonly Regex RangeLike = new Regex(
-            @"^\$?[A-Za-z]{1,3}\$?[0-9]+(:\$?[A-Za-z]{1,3}\$?[0-9]+)?$",
-            RegexOptions.Compiled);
-        private static readonly Regex ColumnRangeLike = new Regex(
-            @"^\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}$", RegexOptions.Compiled);
-        private static readonly Regex RowRangeLike = new Regex(
-            @"^\$?[0-9]+:\$?[0-9]+$", RegexOptions.Compiled);
 
         private static string NormalizeString(string text, string key)
         {
@@ -239,10 +248,17 @@ namespace OMNIX.Core.Agent
                     s = s.Substring(1, s.Length - 2).Replace("''", "'");
                 return s;
             }
+            // Range canonicalization ($A$1 vs a1) applies only to
+            // address-bearing keys. Applying it to every range-shaped
+            // string made genuinely different cell content identity-
+            // match: a planned value/title "A1" accepted a write of
+            // "$a$1" (and vice versa) as the same step.
             if (k == "address" || k == "range" || k == "cell" ||
                 k == "target" || k == "revealaddress" ||
-                RangeLike.IsMatch(s) || ColumnRangeLike.IsMatch(s) ||
-                RowRangeLike.IsMatch(s))
+                k == "source" || k == "destination" ||
+                k == "destinationaddress" || k == "printarea" ||
+                k == "selection" || k == "anchor" ||
+                k == "activecell" || k == "freezeaddress")
             {
                 return s.Replace("$", "").Replace(" ", "")
                         .ToUpperInvariant();

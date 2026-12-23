@@ -218,6 +218,16 @@ namespace OMNIX.Core.Agent
             });
         }
 
+        // U+202A-202E / U+2066-2069 are format chars, not controls, so
+        // IsControl misses them; they spoof displayed direction
+        // (e.g. "Report \u202Efdp.exe") and WordLane.CleanField already
+        // refuses them on the template path.
+        private static bool IsBidiOverride(char ch)
+        {
+            return (ch >= '\u202A' && ch <= '\u202E') ||
+                   (ch >= '\u2066' && ch <= '\u2069');
+        }
+
         private static string Text(JObject obj, string key, string field)
         {
             var token = obj[key];
@@ -235,8 +245,9 @@ namespace OMNIX.Core.Agent
             string value = (string)token;
             if (value.Length > maxChars)
                 throw new ArgumentException(field + " exceeds " + maxChars + " characters.");
-            if (value.Any(ch => char.IsControl(ch) && ch != '\n' && ch != '\r' && ch != '\t'))
-                throw new ArgumentException(field + " contains control characters.");
+            if (value.Any(ch => (char.IsControl(ch) && ch != '\n' && ch != '\r' && ch != '\t') ||
+                    IsBidiOverride(ch)))
+                throw new ArgumentException(field + " contains control or bidi-override characters.");
             return value;
         }
 
@@ -245,7 +256,7 @@ namespace OMNIX.Core.Agent
         private static void ValidateParagraphText(string text, string field)
         {
             if (string.IsNullOrWhiteSpace(text) || text.Length > 4000 ||
-                text.Any(char.IsControl))
+                text.Any(ch => char.IsControl(ch) || IsBidiOverride(ch)))
                 throw new ArgumentException(field +
                     " must be one nonempty paragraph of at most 4000 characters without control characters (split long text into more sections/paragraphs).");
         }

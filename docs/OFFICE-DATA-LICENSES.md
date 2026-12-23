@@ -25,12 +25,12 @@ facts are stored; Microsoft prose is not copied into the product.
   Counted separately from native capabilities; together >10x the native
   323 operation surface.
 - Bundled skill packs: **165** (5 core + 160 domain/technique packs).
-- Training/knowledge corpus: **4,072 records** in
+- Training/knowledge corpus: **9,543 records** in
   `knowledge/excel-training-corpus.jsonl`, embedded in the program and
   searched by `search_office_reference` (521 functions, 126 formula
   recipes, 183 Word/PowerPoint/Excel techniques, 323 capabilities,
   134 primitives, 139 Dari lexicon, 165 skill-routing, 65 template
-  entities, provinces/months/formats/tools), about 1.28 MB, SHA-256 in
+  entities, provinces/months/formats/tools), about 10.30 MB, SHA-256 in
   `docs/CAPABILITY-10X.md`. Every record sourced with expected
   skill/tool. No padding to reach an artificial size.
 - Office universe scale: Excel alone had >1,700 ribbon controls in the

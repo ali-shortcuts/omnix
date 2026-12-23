@@ -28,8 +28,13 @@
 
 [CmdletBinding()]
 param(
-    [string]$InstallDir = "$env:LOCALAPPDATA\Programs\OMNIX",
-    [string]$OutputPath = "$env:LOCALAPPDATA\OMNIX\logs\office-registration-maintenance.json",
+    # Defaults are resolved after binding, not in the param defaults:
+    # "$env:LOCALAPPDATA\Programs\OMNIX" with LOCALAPPDATA unset becomes
+    # the root-relative "\Programs\OMNIX", which -Remove would derive a
+    # manifest URI for and then pass having removed nothing, and the
+    # report would be written to \OMNIX\logs on the current drive.
+    [string]$InstallDir = '',
+    [string]$OutputPath = '',
     [switch]$AuditOnly,
     [switch]$Remove,
     [switch]$RequireInstalledHost,
@@ -481,10 +486,15 @@ function Get-RegistrationState([string]$HostName, [string]$ExpectedManifest) {
 function Ensure-Registration([string]$HostName, [string]$Manifest) {
     $path = Get-CanonicalRegistrationPath $HostName
     New-Item -Path $path -Force | Out-Null
+    # LoadBehavior=3 LAST (mirrors RegisterHost in installer.iss):
+    # Microsoft documents that a load error flips LoadBehavior 3 -> 2
+    # where it stays, so arming auto-load before the Manifest value is
+    # correct lets an Office start during this repair (logon race)
+    # fail the load and leave the repaired registration disabled.
+    New-ItemProperty -LiteralPath $path -Name 'Manifest' -Value $Manifest -PropertyType String -Force | Out-Null
     New-ItemProperty -LiteralPath $path -Name 'Description' -Value 'OMNIX AI Office' -PropertyType String -Force | Out-Null
     New-ItemProperty -LiteralPath $path -Name 'FriendlyName' -Value 'OMNIX' -PropertyType String -Force | Out-Null
     New-ItemProperty -LiteralPath $path -Name 'LoadBehavior' -Value 3 -PropertyType DWord -Force | Out-Null
-    New-ItemProperty -LiteralPath $path -Name 'Manifest' -Value $Manifest -PropertyType String -Force | Out-Null
 }
 
 function Remove-OmnixRegistration([string]$HostName, [string]$ExpectedManifest) {
@@ -534,6 +544,12 @@ $failures = @()
 $rows = @()
 
 try {
+    if ([string]::IsNullOrWhiteSpace($InstallDir)) {
+        if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            throw 'LOCALAPPDATA is not set and no -InstallDir was given; refusing to guess a root-relative install folder.'
+        }
+        $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\OMNIX'
+    }
     $InstallDir = Resolve-InstallDir $InstallDir
     if (-not $Remove -and -not (Test-Path -LiteralPath (Join-Path $InstallDir 'OMNIX.Core.dll') -PathType Leaf)) {
         throw 'OMNIX.Core.dll is missing from the configured installation directory.'
@@ -656,6 +672,16 @@ $report.Failures = $failures
 $report.OverallPass = ($failures.Count -eq 0)
 
 try {
+    # Default report path resolved here, not in the param default (see
+    # param block): with LOCALAPPDATA unset there is no safe default, so
+    # skip the file report instead of writing \OMNIX\logs at the drive
+    # root. The scan/removal above and the exit code are unaffected.
+    if ([string]::IsNullOrWhiteSpace($OutputPath)) {
+        if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            throw 'LOCALAPPDATA is not set and no -OutputPath was given; skipping the file report.'
+        }
+        $OutputPath = Join-Path $env:LOCALAPPDATA 'OMNIX\logs\office-registration-maintenance.json'
+    }
     $resolvedOutput = Resolve-OutputPath $OutputPath
     $dir = Split-Path -Parent $resolvedOutput
     # CreateDirectory, not New-Item -Path: -Path wildcard-expands, so a

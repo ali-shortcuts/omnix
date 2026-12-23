@@ -4,6 +4,7 @@
 
 - Windows 10/11
 - Microsoft Office (Click-to-Run or MSI, 2013 or newer, x86 or x64 — detected automatically)
+- Microsoft .NET Framework 4.8 or later (already included in current Windows 10/11; Setup stops with a clear message if it is missing — install it from Microsoft, then run Setup again). The Lite/Offline installers bundle or download the VSTO Runtime, but not .NET Framework.
 - A free-first provider (Kilo keyless, Z.ai, Groq, OpenRouter…) or your own API key, **or** a local AI server (Ollama / LM Studio)
 
 ## Install

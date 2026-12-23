@@ -87,7 +87,7 @@ Require $paneWidthHost 'QueueSave()' 'width persistence must use the debounced c
 $gateway = 'src/OMNIX.Core/AiGateway/AiGateway.cs'
 Require $gateway 'ToolProtocolDeltaFilter' 'Gateway must filter internal omnix_tool protocol from user-visible streaming.'
 Require $gateway '```omnix_tool' 'tool protocol marker must remain explicit and deterministic.'
-Require $gateway 'visibleDelta.Complete(call == null, response.Text)' 'Gateway must decide whether the held suffix is user-visible only after parsing the response.'
+Require $gateway 'ToolCallParser.StripProtocolMarkup(response.Text)' 'Gateway must decide whether the held suffix is user-visible only after parsing the response.'
 Require $gateway 'return ONLY one fenced tool block' 'system prompt must tell models not to mix tool protocol with user-facing prose.'
 Require $gateway 'await _privacy.EnsureAllowedAsync(provider)' 'privacy must still execute before cloud/provider SendAsync.'
 
@@ -102,7 +102,7 @@ Require $health 'CircuitOpenUntilUtc' 'repeated availability failures need a coo
 Forbid $health 'ChatRequest' 'provider health state must not retain prompts or Office request content.'
 Forbid $health 'ApiKey' 'provider health state must not retain API keys.'
 Require $health 'ShouldOpenCircuit(OmnixException error)' 'provider HTTP category must distinguish outages/rate pressure from deterministic request failures.'
-Require $health 'category=rate_limit_or_quota' 'rate pressure should use cooldown instead of repeated hammering.'
+Require $health 'case "rate_limit_or_quota":' 'rate pressure should use cooldown instead of repeated hammering.'
 Require $resilience 'IsRetryable(OmnixException ex)' 'retry behavior must be centrally classified.'
 Require $resilience 'category=provider_unavailable' 'provider outages may be retried.'
 Require $resilience 'provider_response_body=REDACTED' 'unexpected transport errors must not surface provider payload text.'

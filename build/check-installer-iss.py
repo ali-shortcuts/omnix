@@ -295,13 +295,15 @@ SUPPORT = {
     "fileexists": (1, {}), "filesize64": (2, {1: "Int64"}),
     "forcedirectories": (1, {}), "format": (2, {}),
     "getarraylength": (1, {0: "TArrayOfString"}), "getdatetimestring": (3, {}),
-    "getexceptionmessage": (0, {}),
+    "getexceptionmessage": (0, {}), "getenv": (1, {}),
     "getwindowsversionex": (1, {0: "TWindowsVersion"}),
     "inttostr": (1, {}),
     "isdotnetinstalled": (2, {}), "length": (1, {}), "log": (1, {}),
     "loadstringfromfile": (2, {1: "AnsiString"}),
     "lowercase": (1, {}), "msgbox": (3, {}), "ord": (1, {}),
     "pos": (2, {}),
+    "findfirst": (2, {1: "TFindRec"}), "findnext": (1, {0: "TFindRec"}),
+    "findclose": (1, {0: "TFindRec"}),
     "regdeletekeyincludingsubkeys": (2, {}), "regdeletevalue": (3, {}),
     "reggetsubkeynames": (3, {2: "TArrayOfString"}),
     "regkeyexists": (2, {}),
@@ -336,13 +338,14 @@ ROPS_SPECIALS = {"high", "low", "sizeof", "succ", "pred", "inc", "dec",
 # the roaming profile constant is {userappdata}.
 ALLOWED_CONSTANTS = {"app", "tmp", "sys", "cmd", "localappdata",
                      "commonpf32", "commonpf64", "userappdata",
-                     "userprograms", "group", "uninstallexe"}
+                     "userprograms", "group", "uninstallexe", "userdesktop"}
 KEYWORDS = {"if", "then", "else", "while", "for", "to", "downto", "do",
             "and", "or", "not", "div", "mod", "shr", "shl", "begin",
             "end", "var", "const", "function", "procedure", "exit",
             "try", "except", "finally", "case", "of", "in", "is"}
 EVENT_SIGNATURES = [
     "function InitializeSetup(): Boolean;",
+    "procedure DeinitializeSetup();",
     "function PrepareToInstall(var NeedsRestart: Boolean): String;",
     "function GetCustomSetupExitCode(): Integer;",
     "procedure CurStepChanged(CurStep: TSetupStep);",
@@ -351,7 +354,7 @@ EVENT_SIGNATURES = [
     # UpdateReadyMemo spans two lines in the source; checked by regex below.
 ]
 TYPES = ("String|AnsiString|Integer|Int64|Cardinal|Boolean|Char|"
-         "TStringList|TArrayOfString|TWindowsVersion|TSetupStep|TUninstallStep")
+         "TStringList|TArrayOfString|TWindowsVersion|TSetupStep|TUninstallStep|TFindRec")
 
 
 def strip_code(lines):

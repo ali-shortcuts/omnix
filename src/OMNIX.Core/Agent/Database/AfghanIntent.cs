@@ -150,6 +150,10 @@ namespace OMNIX.Core.Agent.Database
                 "store register", "tahwilkhana"),
             E("attendance_payroll", "حاضری و معاشات", null,
                 "حاضری و معاش", "لیست معاش", "معاش کارمندان", "معاشات", "حاضری",
+                // Bare معاش is the domain noun users type ("معاش بساز"),
+                // like طلا/خوراکه/دوا for their domains; longer معاش دولتی
+                // still wins for gov_payroll.
+                "معاش",
                 "payroll", "attendance", "hazeri", "maash"),
             E("clinic", "کلینیک", null,
                 "کلینیک", "شفاخانه", "مریضان", "داکتر",
@@ -310,6 +314,12 @@ namespace OMNIX.Core.Agent.Database
             string key = name.Trim().ToLowerInvariant();
             if (DatabaseTemplates.IsTemplate(key)) return key;
             string normalized = Normalize(name.Replace('_', ' ').Replace('-', ' '));
+            // Canonical name with hyphen/space/punctuation wobble
+            // ("gov-payroll", "gov payroll", "shop."): resolve to that
+            // template before free-text Detect, which read the payroll
+            // alias inside "gov payroll" and returned attendance_payroll.
+            string canonical = normalized.Replace(" ", "_");
+            if (DatabaseTemplates.IsTemplate(canonical)) return canonical;
             string template;
             if (SpecificTemplateByAlias.TryGetValue(normalized, out template))
                 return template;
@@ -370,6 +380,12 @@ namespace OMNIX.Core.Agent.Database
             { "مغازه", "دکان" },
         };
 
+        private static readonly HashSet<string> ForbiddenSuffixes =
+            new HashSet<string>(StringComparer.Ordinal)
+            {
+                "ها", "های", "م", "ش", "مان", "تان", "شان", "ای", "ی"
+            };
+
         /// <summary>First forbidden term found in text (normalized), or null.
         /// Word-boundary aware: رستورانت (correct) contains رستوران as a
         /// substring and must NOT be flagged.</summary>
@@ -386,7 +402,16 @@ namespace OMNIX.Core.Agent.Database
                 {
                     int after = at + term.Length;
                     bool beforeOk = at == 0 || !IsDariLetter(hay[at - 1]);
-                    bool afterOk = after >= hay.Length || !IsDariLetter(hay[after]);
+                    // Attached plural/possessive suffixes still carry the
+                    // forbidden term (خودروها, تلفن همراهم, بنزینی); the
+                    // remainder of the word must be exactly a suffix, so
+                    // رستورانت (remainder ت) stays unflagged.
+                    int wordEnd = after;
+                    while (wordEnd < hay.Length && IsDariLetter(hay[wordEnd]))
+                        wordEnd++;
+                    string remainder = hay.Substring(after, wordEnd - after);
+                    bool afterOk = remainder.Length == 0 ||
+                        ForbiddenSuffixes.Contains(remainder);
                     if (beforeOk && afterOk)
                     {
                         replacement = ForbiddenTerms[i, 1];
@@ -553,6 +578,11 @@ namespace OMNIX.Core.Agent.Database
                     case 'ة': c = 'ه'; break;
                     case 'ى': c = 'ی'; break;
                     case 'ؤ': c = 'و'; break;
+                    // آ/ئ fold like SkillSelector.NormalizeText: users
+                    // type اموزشگاه/ارایشگاه/ارشیف without the madda and
+                    // matched no lexicon alias (آموزشگاه/آرایشگاه/آرشیف).
+                    case 'ئ': c = 'ی'; break;
+                    case 'آ':
                     case 'إ':
                     case 'أ': c = 'ا'; break;
                 }
@@ -567,7 +597,7 @@ namespace OMNIX.Core.Agent.Database
                 // lives in these ranges; punctuation/diacritics in the
                 // block fall through to the exact checks below).
                 if ((c >= '\u0621' && c <= '\u064A' && c != '\u0640') ||
-                    (c >= '\u066E' && c <= '\u06D3'))
+                    (c >= '\u066E' && c <= '\u06D3' && c != '\u0670'))
                 {
                     if (pendingSpace) { sb.Append(' '); pendingSpace = false; }
                     sb.Append(c);

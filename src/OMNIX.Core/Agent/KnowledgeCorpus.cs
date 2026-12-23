@@ -10,7 +10,7 @@ namespace OMNIX.Core.Agent
 {
     /// <summary>
     /// Bundled training/knowledge corpus (knowledge/excel-training-corpus.jsonl,
-    /// embedded as OMNIX.KnowledgeCorpus.jsonl): 4,072 structured records —
+    /// embedded as OMNIX.KnowledgeCorpus.jsonl): 9,543 structured records —
     /// Excel functions/shortcuts/techniques, formula recipes, Word/PowerPoint
     /// techniques, the 323 implemented Office capabilities, 134 composition
     /// primitives, the Dari lexicon, skill routing, template entities,
@@ -31,6 +31,7 @@ namespace OMNIX.Core.Agent
             new Lazy<List<JObject>>(Load);
 
         public static int Count { get { return Records.Value.Count; } }
+
         /// <summary>Read-only snapshot for the parametric trainer
         /// (TrainingModes). Callers must not mutate the records.</summary>
         public static List<JObject> Snapshot()
@@ -38,9 +39,50 @@ namespace OMNIX.Core.Agent
             return new List<JObject>(Records.Value);
         }
 
+        // Ingestion validation (bug-hunt 1807): a corrupt, oversized,
+        // schema-drifted or duplicate-id record must never be counted
+        // or searched. Required fields mirror the generator/collector
+        // contract; name stays optional (capabilities/lexicon have none).
+        private static readonly string[] RequiredFields =
+        {
+            "id", "kind", "prompt_en", "prompt_fa", "answer",
+            "expected_skill", "expected_tool", "source"
+        };
+
+        internal static string CanonicalHost(string host)
+        {
+            string h = (host ?? "").Trim();
+            if (string.Equals(h, "excel", StringComparison.OrdinalIgnoreCase))
+                return "Excel";
+            if (string.Equals(h, "word", StringComparison.OrdinalIgnoreCase))
+                return "Word";
+            if (string.Equals(h, "powerpoint",
+                    StringComparison.OrdinalIgnoreCase))
+                return "PowerPoint";
+            if (string.Equals(h, "any", StringComparison.OrdinalIgnoreCase))
+                return "any";
+            return null; // unknown host: unreachable record, reject
+        }
+
+        private static bool IsValidRecord(JObject r, HashSet<string> ids)
+        {
+            foreach (string f in RequiredFields)
+            {
+                string v = r[f] != null && r[f].Type == JTokenType.String
+                    ? (string)r[f] : null;
+                if (string.IsNullOrWhiteSpace(v) || v.Length > 4000)
+                    return false;
+            }
+            string host = CanonicalHost((string)r["host"] ?? "any");
+            if (host == null) return false;
+            r["host"] = host; // fold schema drift e.g. "Powerpoint"
+            return ids.Add((string)r["id"]);
+        }
+
         private static List<JObject> Load()
         {
             var list = new List<JObject>();
+            var ids = new HashSet<string>(StringComparer.Ordinal);
             try
             {
                 Assembly asm = typeof(KnowledgeCorpus).Assembly;
@@ -53,7 +95,12 @@ namespace OMNIX.Core.Agent
                         while ((line = reader.ReadLine()) != null)
                         {
                             if (line.Trim().Length == 0) continue;
-                            try { list.Add(JObject.Parse(line)); }
+                            if (line.Length > 65536) continue; // oversized
+                            try
+                            {
+                                var r = JObject.Parse(line);
+                                if (IsValidRecord(r, ids)) list.Add(r);
+                            }
                             catch { /* one bad line never breaks the corpus */ }
                         }
                     }
@@ -63,6 +110,23 @@ namespace OMNIX.Core.Agent
             return list;
         }
 
+        // Normalized searchable text per record, built once. Search used
+        // to re-serialize every record to JSON on every query/token and
+        // matched raw substrings, so "SUMIFS," and Arabic-script
+        // "مي‌شود" found nothing although the records exist.
+        private static readonly Lazy<List<string>> SearchText =
+            new Lazy<List<string>>(() => Records.Value.Select(r =>
+                TrainingModes.Normalize(string.Join(" ", new[]
+                {
+                    (string)r["id"] ?? "", (string)r["kind"] ?? "",
+                    (string)r["name"] ?? "", (string)r["prompt_en"] ?? "",
+                    (string)r["prompt_fa"] ?? "", (string)r["answer"] ?? "",
+                    (string)r["guidance"] ?? "",
+                    (string)r["expected_skill"] ?? "",
+                    (string)r["expected_tool"] ?? "",
+                    (string)r["source"] ?? ""
+                }))).ToList());
+
         /// <summary>Bounded host-filtered search. Query tokens must all
         /// appear (case-insensitive) in the record text; empty query
         /// returns the first page. Offset pages deterministically by id
@@ -71,21 +135,28 @@ namespace OMNIX.Core.Agent
                                     int maxResults = 8)
         {
             query = (query ?? "").Trim();
-            string[] tokens = query.Split(
-                new[] { ' ', '\t', '\r', '\n' },
-                StringSplitOptions.RemoveEmptyEntries);
-            var matches = Records.Value.Where(r =>
-            {
-                string h = (string)r["host"] ?? "any";
-                if (!string.IsNullOrEmpty(host) &&
-                    !string.Equals(h, "any", StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(h, host, StringComparison.OrdinalIgnoreCase))
-                    return false;
-                if (tokens.Length == 0) return true;
-                string text = r.ToString(Newtonsoft.Json.Formatting.None);
-                return tokens.All(t => text.IndexOf(t,
-                    StringComparison.OrdinalIgnoreCase) >= 0);
-            }).ToList();
+            // fa/en tokenization shared with the trainer: punctuation
+            // splits, Arabic ي/ك and ZWNJ fold to Persian, digits fold,
+            // duplicate query tokens count once.
+            string[] tokens = TrainingModes.Tokenize(query)
+                .Distinct(StringComparer.Ordinal).ToArray();
+            string wantHost = CanonicalHost(host);
+            var texts = SearchText.Value;
+            var matches = Records.Value
+                .Select((r, i) => new { r, text = texts[i] })
+                .Where(x =>
+                {
+                    string h = (string)x.r["host"] ?? "any";
+                    if (!string.IsNullOrWhiteSpace(host) &&
+                        !string.Equals(h, "any",
+                            StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(h, wantHost,
+                            StringComparison.OrdinalIgnoreCase))
+                        return false;
+                    return tokens.All(t => x.text.IndexOf(t,
+                        StringComparison.Ordinal) >= 0);
+                })
+                .Select(x => x.r).ToList();
 
             // Retrieval ranking (training mode 5): TF-IDF-style token
             // rarity + exact name boost, deterministic id tie-break.
@@ -93,32 +164,39 @@ namespace OMNIX.Core.Agent
             if (tokens.Length > 0 && matches.Count > 1)
             {
                 var df = new Dictionary<string, int>(
-                    StringComparer.OrdinalIgnoreCase);
+                    StringComparer.Ordinal);
                 foreach (string t in tokens)
-                    df[t] = Records.Value.Count(r =>
-                        r.ToString(Newtonsoft.Json.Formatting.None)
-                         .IndexOf(t, StringComparison.OrdinalIgnoreCase) >= 0);
+                    df[t] = texts.Count(text => text.IndexOf(t,
+                        StringComparison.Ordinal) >= 0);
                 matches = matches
                     .OrderByDescending(r =>
                     {
-                        string name = (string)r["name"] ?? "";
-                        string prompt = ((string)r["prompt_en"] ?? "") +
-                                        ((string)r["prompt_fa"] ?? "");
+                        string name = string.Join(" ",
+                            TrainingModes.Tokenize((string)r["name"] ?? ""));
+                        string prompt = TrainingModes.Normalize(
+                            ((string)r["prompt_en"] ?? "") + " " +
+                            ((string)r["prompt_fa"] ?? ""));
                         double score = 0;
                         foreach (string t in tokens)
                         {
                             double idf = Math.Log(1.0 +
                                 Records.Value.Count / (double)Math.Max(1, df[t]));
                             if (string.Equals(name, t,
-                                    StringComparison.OrdinalIgnoreCase))
+                                    StringComparison.Ordinal))
                                 score += 10 * idf;
                             else if (name.IndexOf(t,
-                                    StringComparison.OrdinalIgnoreCase) >= 0)
+                                    StringComparison.Ordinal) >= 0)
                                 score += 3 * idf;
                             if (prompt.IndexOf(t,
-                                    StringComparison.OrdinalIgnoreCase) >= 0)
+                                    StringComparison.Ordinal) >= 0)
                                 score += idf;
                         }
+                        // Whole-query exact name (e.g. Table.SelectRows)
+                        // outranks records merely mentioning the tokens.
+                        if (name.Length > 0 && string.Equals(name,
+                                string.Join(" ", tokens),
+                                StringComparison.Ordinal))
+                            score += 10;
                         return score;
                     })
                     .ThenBy(r => (string)r["id"] ?? "",

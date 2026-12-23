@@ -217,10 +217,24 @@ function Get-ComAddIns($app) {
 function Verify-Host([string]$hostName, [string]$progId) {
     if (-not (Test-OmnixRegistration $hostName)) { Log "SKIP [$hostName]: no canonical OMNIX VSTO registry registration exists."; return $true }
     $app = $null; $comAddIns = $null; $addinItems = @(); $found = $false; $connected = $false; $matchCount = 0; $matchedAddin = $null
+    # Instance ownership: PowerPoint is single-instance (and Excel/Word
+    # automation can attach to a running instance), so a host process
+    # that already existed before this check is the USER's Office --
+    # hiding it, silencing its alerts, diagnostic-connecting into it or
+    # Quit()-ing it would close/hide their documents. Setup blocks on
+    # running Office up front, but Office can be opened during install
+    # and this script is also run standalone for diagnosis. Only an
+    # instance this check started may be hidden and quit.
+    $processName = switch ($hostName) { 'Excel' { 'EXCEL' } 'Word' { 'WINWORD' } default { 'POWERPNT' } }
+    $preExisting = @(Get-Process $processName -ErrorAction SilentlyContinue).Count -gt 0
+    if ($preExisting) { Log "INFO [$hostName]: $processName already running; inspecting that instance read-only (no hide/alerts/Quit)." }
     try {
         Log "START [$hostName]: creating $progId COM automation object..."
         $app = New-Object -ComObject $progId
-        try { $app.Visible = $false } catch {}; try { $app.DisplayAlerts = $false } catch {}; try { Log "INFO [$hostName]: version=$($app.Version)" } catch {}
+        if (-not $preExisting) {
+            try { $app.Visible = $false } catch {}; try { $app.DisplayAlerts = $false } catch {}
+        }
+        try { Log "INFO [$hostName]: version=$($app.Version)" } catch {}
         $wrapped = Get-ComAddIns $app; $comAddIns = $wrapped.Collection; $addinItems = @($wrapped.Items)
         foreach ($addin in $addinItems) {
             try {
@@ -240,6 +254,10 @@ function Verify-Host([string]$hostName, [string]$progId) {
         if ($matchCount -gt 1) { Log "FAIL [$hostName]: OMNIX appears $matchCount times in Application.COMAddIns (duplicate deployment/registration)."; return $false }
         if (-not $connected) {
             Log "FAIL [$hostName]: OMNIX was found but was NOT automatically Connect=True at Office startup."
+            if ($preExisting) {
+                Log "DIAGNOSTIC [$hostName]: skipping Connect=true diagnostic inside the user's running $hostName."
+                return $false
+            }
             Log "DIAGNOSTIC [$hostName]: attempting Connect=true only to capture the actual VSTO load result. This does NOT convert the automatic-load failure into PASS."
             try { $matchedAddin.Connect = $true; Log "DIAGNOSTIC [$hostName]: Connect after manual diagnostic request=$([bool]$matchedAddin.Connect)" }
             catch { Log "ERROR [$hostName]: Connect=true threw $($_.Exception.GetType().FullName): $($_.Exception.Message)"; if ($_.Exception.InnerException) { Log "ERROR [$hostName]: inner=$($_.Exception.InnerException.Message)" } }
@@ -249,7 +267,7 @@ function Verify-Host([string]$hostName, [string]$progId) {
     }
     catch { Log "FAIL [$hostName]: verification exception $($_.Exception.GetType().FullName): $($_.Exception.Message)"; return $false }
     finally {
-        try { if ($null -ne $app) { $app.Quit() } } catch {}
+        try { if ($null -ne $app -and -not $preExisting) { $app.Quit() } } catch {}
         foreach ($addin in $addinItems) { Release-ComObject $addin }; Release-ComObject $comAddIns; Release-ComObject $app
         [GC]::Collect(); [GC]::WaitForPendingFinalizers()
     }

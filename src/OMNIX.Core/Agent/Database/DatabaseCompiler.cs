@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 namespace OMNIX.Core.Agent.Database
@@ -17,6 +18,12 @@ namespace OMNIX.Core.Agent.Database
         public JArray Checks;
         public string RevealSheet;
         public string RevealAddress;
+        // Cosmetic finishing stage (freeze/format/tab/print/banding):
+        // a COM failure warns and the build continues, exactly like an
+        // isolated PageSetup property. Functional stages (create,
+        // validation, fill-down, aggregates, totals, summary) never
+        // carry this flag and still fail the build honestly.
+        public bool Cosmetic;
     }
 
     public sealed class CompiledDatabasePlan
@@ -35,7 +42,8 @@ namespace OMNIX.Core.Agent.Database
                     ["id"] = stage.Id,
                     ["tool"] = stage.Tool,
                     ["args"] = stage.Args.DeepClone(),
-                    ["checks"] = stage.Checks.DeepClone()
+                    ["checks"] = stage.Checks.DeepClone(),
+                    ["cosmetic"] = stage.Cosmetic
                 });
             return steps;
         }
@@ -138,6 +146,7 @@ namespace OMNIX.Core.Agent.Database
                     }
                 });
             }
+            GuardCreateTableStages(plan);
             AppendDesignStages(spec, plan, designSheets);
             NormalizeStageIds(plan);
             if (plan.Stages.Count > MaxCompiledStages)
@@ -186,6 +195,54 @@ namespace OMNIX.Core.Agent.Database
         }
 
 
+        /// <summary>
+        /// Every create_data_table stage must satisfy ExcelTableBuilder's
+        /// bounds (24 headers, 50 rows, 512 cells, 32000 argument chars,
+        /// unique trimmed headers) BEFORE any sheet is written. Parser caps
+        /// alone do not guarantee this: snapshot helpers + the inserted id
+        /// can push an entity past 24 columns, auto-generated summary
+        /// metrics past 50 rows, and long sample text past 32000 chars —
+        /// each previously compiled cleanly and then died mid-build in
+        /// Excel, after earlier sheets already existed.
+        /// </summary>
+        private static void GuardCreateTableStages(CompiledDatabasePlan plan)
+        {
+            foreach (var stage in plan.Stages)
+            {
+                if (stage.Tool != "create_data_table") continue;
+                var headers = stage.Args["headers"] as JArray;
+                var rows = stage.Args["rows"] as JArray;
+                int headerCount = headers == null ? 0 : headers.Count;
+                int rowCount = rows == null ? 0 : rows.Count;
+                if (headerCount < 1 || headerCount > 24 || rowCount > 50 ||
+                    (rowCount + 1) * headerCount > 512)
+                    throw new ArgumentException(
+                        "stage '" + stage.Id + "' needs " + headerCount +
+                        " columns x " + rowCount + " rows; one create_data_table " +
+                        "stage allows at most 24 headers, 50 rows and 512 cells. " +
+                        "Fix: fewer fields, sample rows or summary metrics " +
+                        "(send an explicit summary with fewer metrics), or split the system.");
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var header in headers)
+                {
+                    string text = header.Type == JTokenType.String
+                        ? (string)header : null;
+                    if (string.IsNullOrWhiteSpace(text) || text.Length > 100 ||
+                        !seen.Add(text.Trim()))
+                        throw new ArgumentException(
+                            "stage '" + stage.Id + "' has a blank, over-long or " +
+                            "duplicate table header. Fix: give every field a " +
+                            "unique label of at most 100 characters.");
+                }
+                int argChars = stage.Args.ToString(Formatting.None).Length;
+                if (argChars > 32000)
+                    throw new ArgumentException(
+                        "stage '" + stage.Id + "' arguments are " + argChars +
+                        " characters; at most 32000 are supported. Fix: " +
+                        "shorter or fewer sample rows / choice lists.");
+            }
+        }
+
         /// <summary>ExecutionPlan step ids are at most 40 chars and unique;
         /// legal 40-char entity/field keys pushed composed ids past that and
         /// the whole build was rejected before any write. Shorten with a
@@ -206,7 +263,14 @@ namespace OMNIX.Core.Agent.Database
                     id = baseId + suffix;
                     int n = 2;
                     while (used.Contains(id))
-                        id = baseId + suffix + "-" + (n++);
+                    {
+                        // Re-truncate: appending "-2" to an already
+                        // 40-char id pushed it past the step-id bound.
+                        string tail = suffix + "-" + (n++);
+                        string stem = baseId.Length > 40 - tail.Length
+                            ? baseId.Substring(0, 40 - tail.Length) : baseId;
+                        id = stem + tail;
+                    }
                     stage.Id = id;
                 }
                 used.Add(stage.Id);
@@ -222,7 +286,7 @@ namespace OMNIX.Core.Agent.Database
             public List<string> Keys = new List<string>(); // entityKey.fieldKey
         }
 
-        private static readonly char[] InlineUnsafeChars = { ',', '"' };
+        private static readonly char[] InlineUnsafeChars = { ',', '"', '|' };
 
         private static List<ListColumn> CollectListColumns(DatabaseSpec spec)
         {
@@ -451,11 +515,12 @@ namespace OMNIX.Core.Agent.Database
             // per formula field; two Regex passes + Distinct/Select
             // allocations per call were the compile hot spot).
             var inputs = new List<string>();
+            var inputKeys = new List<string>();
             var seenInputs = new HashSet<string>(StringComparer.Ordinal);
             string body = ReplacePlaceholders(field.Formula, key =>
             {
                 string cell = "$" + ColumnLetter(entity.FieldIndex(key) + 1) + row;
-                if (seenInputs.Add(key)) inputs.Add(cell);
+                if (seenInputs.Add(key)) { inputs.Add(cell); inputKeys.Add(key); }
                 return cell;
             });
             // Computed money is stored rounded to its currency precision
@@ -464,7 +529,118 @@ namespace OMNIX.Core.Agent.Database
             int? decimals = AccountingSemantics.MoneyDecimals(entity, field);
             if (decimals != null)
                 body = "ROUND(" + body + "," + decimals.Value + ")";
-            return FormulaCatalog.GuardedArithmetic(body, inputs);
+            // Only required operands gate the COUNT guard: a blank
+            // پرداخت‌شده on a full-credit sale is 0, so the balance must
+            // still show (and SUM must count it). See RequiredFormulaKeys.
+            var requiredKeys = RequiredFormulaKeys(entity, field);
+            var requiredCells = new List<string>();
+            for (int i = 0; i < inputKeys.Count; i++)
+                if (requiredKeys.Contains(inputKeys[i]))
+                    requiredCells.Add(inputs[i]);
+            return FormulaCatalog.GuardedArithmetic(body, inputs, requiredCells);
+        }
+
+        // Additive operands that are genuinely optional when blank
+        // (blank = 0): payments, discounts, deductions, movements…
+        // Deliberately an allowlist, not "every +/- operand": a blank
+        // meter_start or book_stock is an incomplete row, and treating
+        // it as 0 would poison litres/variance and every total over
+        // them. Unknown keys stay required (blank-until-complete).
+        private static readonly HashSet<string> OptionalAdditiveTokens =
+            new HashSet<string>(StringComparer.Ordinal)
+            {
+                "paid", "payment", "payments", "cash", "discount",
+                "advance", "stone", "making", "received", "sold",
+                "deduction", "deductions", "tax", "pension",
+                "allowance", "allowances", "overtime", "bonus",
+                "points", "spent", "parts", "lodging", "food", "other"
+            };
+
+        /// <summary>
+        /// Which placeholder keys must be present for a formula field to
+        /// show a value. The first top-level additive term anchors the
+        /// row (all its operands required, so capacity rows stay
+        /// blank); a later term that is one bare placeholder is
+        /// optional only when its key is a known optional additive
+        /// (paid, discount, stone_weight…) and the field is a plain
+        /// typed input — computed/snapshot/required fields and every
+        /// multiplicative or division operand stay required, as does a
+        /// key required by any other occurrence. If nothing would be
+        /// required (e.g. "100-{paid}"), every key is required.
+        /// TryEvaluateFormula mirrors this exactly.
+        /// </summary>
+        private static HashSet<string> RequiredFormulaKeys(DbEntity entity,
+            DbField field)
+        {
+            var required = new HashSet<string>(StringComparer.Ordinal);
+            if (field == null || string.IsNullOrEmpty(field.Formula))
+                return required;
+            List<string> terms = AdditiveTerms(field.Formula);
+            for (int t = 0; t < terms.Count; t++)
+            {
+                List<string> keys = PlaceholderKeys(terms[t]);
+                if (keys.Count == 0) continue;
+                if (t > 0 && keys.Count == 1 && IsBarePlaceholderTerm(terms[t]) &&
+                    IsOptionalAdditiveKey(entity, keys[0]))
+                    continue; // optional: blank reads as 0
+                foreach (string key in keys) required.Add(key);
+            }
+            if (required.Count == 0)
+                foreach (string key in PlaceholderKeys(field.Formula))
+                    required.Add(key);
+            return required;
+        }
+
+        private static bool IsOptionalAdditiveKey(DbEntity entity, string key)
+        {
+            DbField dependency = entity == null ? null : entity.Field(key);
+            // A computed/snapshot cell blank means its own inputs are
+            // missing (book_stock, making_total…), never a typed 0;
+            // an explicitly required field is the spec author's word.
+            if (dependency != null && (dependency.IsComputed ||
+                dependency.IsSnapshot || dependency.Required))
+                return false;
+            if (key == "stock_in" || key == "stock_out") return true;
+            foreach (string token in key.Split('_'))
+                if (OptionalAdditiveTokens.Contains(token)) return true;
+            return false;
+        }
+
+        /// <summary>Top-level additive terms: split on binary +/-
+        /// outside parentheses. Unary signs stay with their term.</summary>
+        private static List<string> AdditiveTerms(string formula)
+        {
+            var terms = new List<string>();
+            int depth = 0, start = 0;
+            char prev = '\0'; // last non-space char
+            for (int i = 0; i < formula.Length; i++)
+            {
+                char c = formula[i];
+                if (c == '(') depth++;
+                else if (c == ')') depth--;
+                else if (depth == 0 && (c == '+' || c == '-') &&
+                         (prev == '}' || prev == ')' || char.IsDigit(prev)))
+                {
+                    terms.Add(formula.Substring(start, i - start));
+                    start = i + 1;
+                }
+                if (!char.IsWhiteSpace(c)) prev = c;
+            }
+            terms.Add(formula.Substring(start));
+            return terms;
+        }
+
+        /// <summary>True when a term is one placeholder with only
+        /// unary signs/parentheses around it — no * or / scaling it.</summary>
+        private static bool IsBarePlaceholderTerm(string term)
+        {
+            string s = term.Replace(" ", "").Replace("\t", "");
+            while (s.Length > 1 &&
+                   ((s[0] == '(' && s[s.Length - 1] == ')') ||
+                    s[0] == '+' || s[0] == '-'))
+                s = s[0] == '(' ? s.Substring(1, s.Length - 2) : s.Substring(1);
+            return s.Length > 2 && s[0] == '{' && s[s.Length - 1] == '}' &&
+                   PlaceholderKeys(s).Count == 1;
         }
 
         /// <summary>Distinct {placeholder} keys in first-use order,
@@ -564,12 +740,46 @@ namespace OMNIX.Core.Agent.Database
                             .Append(",\"<>").Append(value.Replace("\"", "\"\"")
                                 .Replace("~", "~~").Replace("*", "~*").Replace("?", "~?"))
                             .Append("\"");
+                string matchRange = FormulaCatalog.Range(target.Sheet,
+                    criteria[0].Key, DataStartRow, dataEnd);
+                // A جنس/مشتری name typed longer than 255 characters
+                // makes SUMIFS/COUNTIFS return #VALUE! for the whole
+                // stock column (criteria-string limit), so long keys
+                // take a SUMPRODUCT equality term instead: "=" is
+                // wildcard-free, type-sensitive like the expected-value
+                // evaluator, and has no length limit. Exclusions keep
+                // the same "<>لغو" meaning (blank status still counts
+                // as not-cancelled); the comma form ignores text in
+                // the value range exactly as SUMIFS does.
+                var factors = new StringBuilder("(" + matchRange + "=" +
+                    selfCell + ")");
+                if (excludeField != null && excluded != null)
+                    foreach (string value in excluded)
+                        factors.Append("*(").Append(FormulaCatalog.Range(
+                                target.Sheet,
+                                ColumnLetter(target.FieldIndex(excludeField) + 1),
+                                DataStartRow, dataEnd))
+                            .Append("<>").Append(FormulaCatalog.TextLiteral(value))
+                            .Append(')');
+                // "--" is load-bearing: a lone boolean array passed to
+                // SUMPRODUCT is treated as zeroes, not 1/0.
+                string longTerm = term.ValueField != null
+                    ? "SUMPRODUCT(--" + factors + "," + FormulaCatalog.Range(
+                          target.Sheet,
+                          ColumnLetter(target.FieldIndex(term.ValueField) + 1),
+                          DataStartRow, dataEnd) + ")"
+                    : "SUMPRODUCT(--" + factors + ")";
                 string termFormula = term.ValueField != null
                     ? "SUMIFS(" + FormulaCatalog.Range(target.Sheet,
                           ColumnLetter(target.FieldIndex(term.ValueField) + 1),
                           DataStartRow, dataEnd) + "," + args + ")"
                     : "COUNTIFS(" + args + ")";
-                body.Append(term.Sign < 0 ? "-" : "+").Append(termFormula);
+                body.Append(term.Sign < 0 ? "-" : "+")
+                    .Append("IF(AND(ISTEXT(").Append(selfCell)
+                    .Append("),LEN(").Append(selfCell).Append(")>")
+                    .Append(FormulaCatalog.MaxCriteriaChars).Append("),")
+                    .Append(longTerm).Append(',').Append(termFormula)
+                    .Append(')');
             }
             int? decimals = AccountingSemantics.MoneyDecimals(entity, field);
             string core = decimals == null ? body.ToString()
@@ -686,6 +896,10 @@ namespace OMNIX.Core.Agent.Database
             if (aNum && bNum)
                 return Convert.ToDouble(a, CultureInfo.InvariantCulture) ==
                        Convert.ToDouble(b, CultureInfo.InvariantCulture);
+            // MATCH is type-sensitive: numeric 123 never matches text
+            // "123" (and vice versa), so the evaluator must not either,
+            // or expected values claim a pull Excel leaves blank.
+            if (aNum != bNum) return false;
             return string.Equals(a.ToString(), b.ToString(),
                 StringComparison.OrdinalIgnoreCase);
         }
@@ -696,8 +910,9 @@ namespace OMNIX.Core.Agent.Database
         /// is itself a formula) and autoFrom pulls (matched through the
         /// entity's lookup field against the target's sample rows), so chained
         /// money columns get exact formula/value postconditions instead of
-        /// none. Returns false when an input is missing or the result is
-        /// non-finite (Excel shows blank via the COUNT/IFERROR guards).
+        /// none. Returns false when a required input is missing or the result
+        /// is non-finite (Excel shows blank via the COUNT/IFERROR guards;
+        /// optional additive operands such as blank paid evaluate as 0).
         /// </summary>
         public static bool TryEvaluateFormula(DatabaseSpec spec, DbEntity entity, DbField field,
             JObject sample, out double result)
@@ -832,6 +1047,11 @@ namespace OMNIX.Core.Agent.Database
                 if (field.Type != "formula" || string.IsNullOrWhiteSpace(field.Formula))
                     return false;
                 bool missing = false;
+                // Mirror the Excel COUNT guard exactly: only required
+                // operands missing means blank; an optional additive
+                // operand (blank پرداخت‌شده) evaluates as 0, or totals
+                // postconditions would understate what Excel shows.
+                var requiredKeys = RequiredFormulaKeys(entity, field);
                 // Resolve each distinct placeholder once: a chained formula
                 // repeating {b} many times must not re-evaluate b per
                 // occurrence (exponential over chained fields).
@@ -844,7 +1064,10 @@ namespace OMNIX.Core.Agent.Database
                     {
                         if (!TryEvaluate(spec, entity, dependency, sample, visiting,
                                 out dependencyValue))
-                        { missing = true; resolved[key] = "0"; }
+                        {
+                            if (requiredKeys.Contains(key)) missing = true;
+                            resolved[key] = "0";
+                        }
                         else resolved[key] = dependencyValue.ToString(
                             "R", CultureInfo.InvariantCulture);
                         continue;
@@ -852,7 +1075,10 @@ namespace OMNIX.Core.Agent.Database
                     var token = sample[key];
                     if (token == null || (token.Type != JTokenType.Integer &&
                                            token.Type != JTokenType.Float))
-                    { missing = true; resolved[key] = "0"; }
+                    {
+                        if (requiredKeys.Contains(key)) missing = true;
+                        resolved[key] = "0";
+                    }
                     else resolved[key] = Convert.ToDouble(token, CultureInfo.InvariantCulture)
                         .ToString("R", CultureInfo.InvariantCulture);
                 }
@@ -909,7 +1135,7 @@ namespace OMNIX.Core.Agent.Database
                 if (format != null) check["numberFormat"] = format;
                 yield return new CompiledStage
                 {
-                    Id = "db-format-" + entity.Key + "-" + field.Key,
+                    Id = "db-format-" + entity.Key + "-" + field.Key, Cosmetic = true,
                     Description = (spec.IsPersian ? "قالب‌بندی ستون «" : "Format column \"") + field.Label +
                                   (spec.IsPersian ? "» در «" : "\" in \"") + entity.Sheet + (spec.IsPersian ? "»" : "\""),
                     Tool = "format_range",
@@ -992,6 +1218,35 @@ namespace OMNIX.Core.Agent.Database
                 if (!field.IsComputed || field.IsAggregate) continue;
                 string column = ColumnLetter(c + 1);
                 string address = column + DataStartRow + ":" + column + dataEnd;
+                if (entity.Rows.Count == 0)
+                {
+                    // No sample row means the create stage wrote no formula
+                    // cell for FillDown to copy: sampleData=false (or an
+                    // entity without rows) left id/formula/autoFrom columns
+                    // blank forever. Seed row 5 first, exactly as
+                    // AggregateStages does for derived stock. Dependencies
+                    // are safe here: lookup/autoFrom targets are created
+                    // earlier by DependencyOrder, formula inputs are local.
+                    string cell = column + DataStartRow;
+                    yield return new CompiledStage
+                    {
+                        Id = "db-seed-" + entity.Key + "-" + field.Key,
+                        Description = (spec.IsPersian ? "فرمول آغازین ستون «" : "Seed formula for \"") + field.Label +
+                                      (spec.IsPersian ? "» در «" : "\" in \"") + entity.Sheet + (spec.IsPersian ? "»" : "\""),
+                        Tool = "insert_formula",
+                        Args = new JObject
+                        {
+                            ["sheet"] = entity.Sheet, ["address"] = cell,
+                            ["formula"] = FormulaFor(spec, entity, field, DataStartRow, dataEnd)
+                        },
+                        Checks = new JArray(new JObject
+                        {
+                            ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
+                            ["address"] = cell
+                        }),
+                        RevealSheet = entity.Sheet, RevealAddress = cell
+                    };
+                }
                 yield return new CompiledStage
                 {
                     Id = "db-fill-" + entity.Key + "-" + field.Key,
@@ -1021,7 +1276,7 @@ namespace OMNIX.Core.Agent.Database
             string title = entity != null ? entity.Title : spec.Summary.Title;
             return new CompiledStage
             {
-                Id = "db-freeze-" + (entity != null ? entity.Key : "summary"),
+                Id = "db-freeze-" + (entity != null ? entity.Key : "summary"), Cosmetic = true,
                 Description = (spec.IsPersian ? "ثابت‌کردن سرستون‌ها در «" : "Freeze headers in \"") + sheet +
                               (spec.IsPersian ? "»" : "\""),
                 Tool = "execute_office_capability",
@@ -1102,7 +1357,12 @@ namespace OMNIX.Core.Agent.Database
                     // rows leave the count too (COUNTIFS on "<>" alone would
                     // count blank capacity rows, so the typed column must
                     // also be non-empty: "<>").
-                    var textField = entity.Fields.FirstOrDefault(f => f.Type == "text")
+                    // !IsComputed matters for text too: an autoFrom text
+                    // pull is a filled-down formula returning "" on blank
+                    // capacity rows, and COUNTA counts "" — the summary
+                    // reported the full capacity as the record count.
+                    var textField = entity.Fields.FirstOrDefault(
+                            f => f.Type == "text" && !f.IsComputed)
                         ?? entity.Fields.FirstOrDefault(f => !f.IsComputed)
                         ?? entity.Fields[0];
                     string column = ColumnLetter(entity.FieldIndex(textField.Key) + 1);
@@ -1299,7 +1559,7 @@ namespace OMNIX.Core.Agent.Database
         {
             return new CompiledStage
             {
-                Id = id, Description = description, Tool = "execute_office_capability",
+                Id = id, Description = description, Tool = "execute_office_capability", Cosmetic = true,
                 Args = new JObject { ["capability"] = capability, ["args"] = args },
                 Checks = new JArray(HeadingCheckFor(sh)),
                 RevealSheet = sh.Sheet, RevealAddress = reveal
@@ -1313,7 +1573,7 @@ namespace OMNIX.Core.Agent.Database
             style["address"] = address;
             return new CompiledStage
             {
-                Id = id, Description = description, Tool = "format_range", Args = style,
+                Id = id, Description = description, Tool = "format_range", Args = style, Cosmetic = true,
                 Checks = new JArray(check), RevealSheet = sh.Sheet, RevealAddress = address
             };
         }
@@ -1537,7 +1797,10 @@ namespace OMNIX.Core.Agent.Database
                             rowSpecs[r].Value));
                     string formula = criteria.Count == 0
                         ? "=SUM(" + col + DataStartRow + ":" + col + sh.DataEnd + ")"
-                        : FormulaCatalog.SumIfs(sh.Sheet, col, DataStartRow, sh.DataEnd, criteria);
+                        // Own-sheet totals must not carry a sheet qualifier:
+                        // Excel normalizes it away in Range.Formula read-back,
+                        // so the exact-formula postcondition could never pass.
+                        : FormulaCatalog.SumIfsLocal(col, DataStartRow, sh.DataEnd, criteria);
                     stages.Add(new CompiledStage
                     {
                         Id = "ds-totals-" + i + "-" + field.Key + suffix,
@@ -1804,6 +2067,18 @@ namespace OMNIX.Core.Agent.Database
                 int start = _pos;
                 while (_pos < _text.Length && (char.IsDigit(_text[_pos]) || _text[_pos] == '.')) _pos++;
                 if (start == _pos) throw new FormatException("number expected");
+                // Resolved dependency values are formatted "R", which uses
+                // exponent form outside ~1e-4..1e15 ("1E+15"): without this
+                // a chained formula's expected value silently failed to
+                // evaluate and its totals check compared against 0.
+                if (_pos < _text.Length && (_text[_pos] == 'E' || _text[_pos] == 'e'))
+                {
+                    int exp = _pos + 1;
+                    if (exp < _text.Length && (_text[exp] == '+' || _text[exp] == '-')) exp++;
+                    int expStart = exp;
+                    while (exp < _text.Length && char.IsDigit(_text[exp])) exp++;
+                    if (exp > expStart) _pos = exp;
+                }
                 return double.Parse(_text.Substring(start, _pos - start), CultureInfo.InvariantCulture);
             }
         }

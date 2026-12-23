@@ -719,8 +719,8 @@ namespace OMNIX.Core.Agent.Database
     /// <summary>
     /// JSON-file recipe store at a caller-supplied path. DefaultPath lives under
     /// %AppData%\OMNIX\memory\ — outside the program folder, so it survives app
-    /// updates and uninstalling/reinstalling the program files (it is removed
-    /// only if the user deletes it or wipes their Windows profile). Bounded to
+    /// updates; complete uninstall removes it with the Roaming OMNIX tree.
+    /// Bounded to
     /// MaxRecipes, deduplicated by structural hash with success/failure counts.
     /// Load/save failures never throw into the host app; see LastError.
     /// </summary>
@@ -753,8 +753,8 @@ namespace OMNIX.Core.Agent.Database
             get
             {
                 return System.IO.Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                    "OMNIX", "memory", "recipes.json");
+                    OMNIX.Core.Logging.OmnixDataPaths.RoamingOmnixDir,
+                    "memory", "recipes.json");
             }
         }
 
@@ -777,8 +777,15 @@ namespace OMNIX.Core.Agent.Database
                 if (new FileInfo(Path).Length > MaxRecipeFileBytes)
                     throw new InvalidDataException(
                         "recipes file exceeds the " + (MaxRecipeFileBytes / (1024 * 1024)) + " MB safety limit");
+                byte[] rawBytes = File.ReadAllBytes(Path);
+                if (rawBytes.Length > MaxRecipeFileBytes)
+                    throw new InvalidDataException(
+                        "recipes file exceeds the " + (MaxRecipeFileBytes / (1024 * 1024)) + " MB safety limit");
+                string fileText = Util.TextFileDecoder.Decode(rawBytes);
+                if (fileText == null)
+                    throw new InvalidDataException("recipes file is not readable text");
                 JObject root;
-                using (var reader = new JsonTextReader(new StringReader(File.ReadAllText(Path))))
+                using (var reader = new JsonTextReader(new StringReader(fileText)))
                 {
                     reader.DateParseHandling = DateParseHandling.None;
                     reader.MaxDepth = 32;

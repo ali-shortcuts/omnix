@@ -96,8 +96,6 @@ namespace OMNIX.Core.Agent.Database
             RegexOptions.Compiled);
         private static readonly Regex ColumnPattern = new Regex(
             @"^[A-Z]{1,3}$", RegexOptions.Compiled);
-        private static readonly Regex CellPattern = new Regex(
-            @"^\$?[A-Z]{1,3}\$?[0-9]+$", RegexOptions.Compiled);
         private static readonly Regex ColorPattern = new Regex(
             @"^#[0-9A-Fa-f]{6}$", RegexOptions.Compiled);
 
@@ -110,9 +108,12 @@ namespace OMNIX.Core.Agent.Database
             sheet = sheet.Trim();
             if (sheet.Length > 31)
                 throw new ArgumentException("sheet name exceeds Excel's 31 characters.", "sheet");
+            if (string.Equals(sheet, "History", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException(
+                    "sheet name \"History\" is reserved by Excel.", "sheet");
             foreach (char c in sheet)
-                if (c < 0x20 || c == '[' || c == ']' || c == ':' || c == '*' ||
-                    c == '?' || c == '/' || c == '\\')
+                if (c < 0x20 || c == 0x7F || c == '[' || c == ']' || c == ':' ||
+                    c == '*' || c == '?' || c == '/' || c == '\\')
                     throw new ArgumentException(
                         "sheet name contains a character Excel forbids: " + sheet, "sheet");
             if (sheet.StartsWith("'") || sheet.EndsWith("'"))
@@ -142,7 +143,8 @@ namespace OMNIX.Core.Agent.Database
         {
             if (string.IsNullOrWhiteSpace(address))
                 throw new ArgumentException("range address is required.", "address");
-            string text = address.Trim().ToUpperInvariant();
+            string text = JalaliCalendar.NormalizeDigits(address.Trim())
+                .ToUpperInvariant();
             var match = AddressPattern.Match(text);
             if (!match.Success)
                 throw new ArgumentException(
@@ -151,12 +153,12 @@ namespace OMNIX.Core.Agent.Database
             var bounds = new RangeBounds
             {
                 StartColumn = ColumnIndex(match.Groups[1].Value),
-                StartRow = int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture)
+                StartRow = ParseRow(match.Groups[2].Value)
             };
             if (match.Groups[3].Success)
             {
                 bounds.EndColumn = ColumnIndex(match.Groups[3].Value);
-                bounds.EndRow = int.Parse(match.Groups[4].Value, CultureInfo.InvariantCulture);
+                bounds.EndRow = ParseRow(match.Groups[4].Value);
             }
             else
             {
@@ -177,12 +179,27 @@ namespace OMNIX.Core.Agent.Database
             return bounds;
         }
 
+        // Row digits without int.Parse overflow: a 17-digit row is a
+        // repairable ArgumentException, never an OverflowException.
+        private static int ParseRow(string digits)
+        {
+            string trimmed = digits.TrimStart('0');
+            int row;
+            if (trimmed.Length == 0 || trimmed.Length > 7 ||
+                !int.TryParse(trimmed, NumberStyles.None,
+                    CultureInfo.InvariantCulture, out row))
+                throw new ArgumentException(
+                    "address row is outside the Excel grid.", "address");
+            return row;
+        }
+
         public static int ColumnIndex(string letters)
         {
-            if (letters == null || !ColumnPattern.IsMatch(letters.ToUpperInvariant()))
+            if (letters == null ||
+                !ColumnPattern.IsMatch(letters.Trim().ToUpperInvariant()))
                 throw new ArgumentException("column letters like F expected.", "letters");
             int index = 0;
-            foreach (char c in letters.ToUpperInvariant())
+            foreach (char c in letters.Trim().ToUpperInvariant())
                 index = index * 26 + (c - 'A' + 1);
             if (index > MaxColumn)
                 throw new ArgumentException("column is outside the Excel grid.", "letters");
@@ -613,11 +630,12 @@ namespace OMNIX.Core.Agent.Database
             string matchColumn, string valueColumn, int dataStartRow, int dataEndRow,
             string valueHeadingFa)
         {
-            if (keyCell == null || !CellPattern.IsMatch(keyCell))
-                throw new ArgumentException("key cell like $C5 expected.", "keyCell");
+            keyCell = FormulaCatalog.ValidateCellReference(keyCell, "keyCell");
             string sheet = ValidateSheet(targetSheet);
             ColumnIndex(matchColumn);
             ColumnIndex(valueColumn);
+            matchColumn = matchColumn.Trim().ToUpperInvariant();
+            valueColumn = valueColumn.Trim().ToUpperInvariant();
             if (dataStartRow < 1 || dataEndRow < dataStartRow || dataEndRow > MaxRow)
                 throw new ArgumentException("lookup data rows are invalid.", "dataStartRow");
             if ((long)(dataEndRow - dataStartRow + 1) > MaxCells)
@@ -679,6 +697,7 @@ namespace OMNIX.Core.Agent.Database
                     string.Join(", ", AggregationFunctions), "function");
             sheet = ValidateSheet(sheet);
             ColumnIndex(column);
+            column = column.Trim().ToUpperInvariant();
             if (dataStartRow < 1 || dataEndRow < dataStartRow || dataEndRow > MaxRow)
                 throw new ArgumentException("aggregation data rows are invalid.", "dataStartRow");
             string range = FormulaCatalog.Range(sheet, column.ToUpperInvariant(),
@@ -704,6 +723,7 @@ namespace OMNIX.Core.Agent.Database
                 }
             }
             ColumnIndex(currencyColumn);
+            currencyColumn = currencyColumn.Trim().ToUpperInvariant();
             // Normalise افغانی/دالر to the stored choice label the caller
             // passes; criteria escaping is FormulaCatalog's job.
             string currencyRange = FormulaCatalog.Range(sheet,
@@ -731,17 +751,27 @@ namespace OMNIX.Core.Agent.Database
                     // 1..13 AGGREGATE functions do not process arrays.
                     int aggregateFn = fn == "max" ? 14 : fn == "min" ? 15 : 16;
                     string k = fn == "median" ? "0.5" : "1";
-                    string match = FormulaCatalog.CountIfs(sheet, dataStartRow,
-                        dataEndRow, criteria).Substring(1);
-                    return "=IF(" + match + "=0,\"\",AGGREGATE(" + aggregateFn +
-                        ",6," + range + "/(" + currencyRange + "=" +
-                        QuoteLiteral(currency.Trim()) + ")," + k + "))";
+                    // Blank amounts on matching rows must not enter as
+                    // 0 (MIN/MEDIAN, and MAX over negatives), and a
+                    // currency with rows but no number shows blank,
+                    // not AGGREGATE's #NUM!: divide by
+                    // (match AND ISNUMBER) so blanks become ignored
+                    // #DIV/0!, and guard on the numeric-match count.
+                    string match = currencyRange + "=" +
+                        QuoteLiteral(currency.Trim());
+                    string guard = "SUMPRODUCT(ISNUMBER(" + range + ")*(" +
+                        match + "))";
+                    return "=IF(" + guard + "=0,\"\",AGGREGATE(" + aggregateFn +
+                        ",6," + range + "/((" + match + ")*ISNUMBER(" + range +
+                        "))," + k + "))";
             }
         }
 
         private static string QuoteLiteral(string value)
         {
-            return "\"" + value.Replace("\"", "\"\"") + "\"";
+            // Chunked: one formula string literal is capped at 255
+            // characters, so a long currency label must be joined.
+            return FormulaCatalog.TextLiteral(value);
         }
 
         public static AnalysisPlan Aggregation(string function, string sheet,
@@ -814,8 +844,10 @@ namespace OMNIX.Core.Agent.Database
                     "=IF(COUNT($F5)=0,\"\",RANK.EQ($F5,$F$5:$F$204,0))",
                     "RANK.EQ is Office 2010+; ties share a rank."),
                 Pattern("summary", "Distinct count", "تعداد یکتا",
-                    "=SUMPRODUCT(('فروش'!$B$5:$B$204<>\"\")/COUNTIF('فروش'!$B$5:$B$204,'فروش'!$B$5:$B$204&\"\"))",
-                    "Unique customers/items without UNIQUE (newer Office).")
+                    FormulaCatalog.DistinctCount("فروش", "B", 5, 204),
+                    "Unique customers/items without UNIQUE (newer Office); " +
+                    "equality-based, so * ? in names and >255-char values " +
+                    "count correctly where COUNTIF would not.")
             };
         }
 
@@ -887,12 +919,18 @@ namespace OMNIX.Core.Agent.Database
     {
         public static int Decimals(MoneyCurrency currency)
         {
-            return currency == MoneyCurrency.Usd ? 2 : 0;
+            // Fail closed: an out-of-range enum cast must not silently
+            // become AFN whole-unit money.
+            if (currency == MoneyCurrency.Usd) return 2;
+            if (currency == MoneyCurrency.Afn) return 0;
+            throw new ArgumentException("unknown currency: " + (int)currency, "currency");
         }
 
         public static string LabelFa(MoneyCurrency currency)
         {
-            return currency == MoneyCurrency.Usd ? "دالر" : "افغانی";
+            if (currency == MoneyCurrency.Usd) return "دالر";
+            if (currency == MoneyCurrency.Afn) return "افغانی";
+            throw new ArgumentException("unknown currency: " + (int)currency, "currency");
         }
 
         public static bool TryParseCurrency(string text, out MoneyCurrency currency)
@@ -901,20 +939,30 @@ namespace OMNIX.Core.Agent.Database
             if (string.IsNullOrWhiteSpace(text)) return false;
             switch (text.Trim().ToLowerInvariant())
             {
-                case "afn": case "افغانی": case "afghani":
+                case "afn": case "افغانی": case "افغاني": case "afghani":
+                case "؋":
                     currency = MoneyCurrency.Afn; return true;
                 case "usd": case "دالر": case "دلار": case "dollar":
+                case "$": case "دالر امریکایی": case "دالر امريكايي":
                     currency = MoneyCurrency.Usd; return true;
                 default: return false;
             }
         }
 
-        /// <summary>Excel ROUND(value, digits): half away from zero.</summary>
+        /// <summary>Excel ROUND(value, digits): half away from zero.
+        /// Negative digits round left of the decimal point
+        /// (ROUND(1250,-2)=1300), which Math.Round(decimal,int)
+        /// refuses, so scale through a power of ten instead.</summary>
         public static decimal RoundExcel(decimal value, int digits)
         {
             if (digits < -10 || digits > 10)
                 throw new ArgumentException("digits must be -10..10.", "digits");
-            return Math.Round(value, digits, MidpointRounding.AwayFromZero);
+            if (digits >= 0)
+                return Math.Round(value, digits, MidpointRounding.AwayFromZero);
+            decimal factor = 1m;
+            for (int i = 0; i < -digits; i++) factor *= 10m;
+            return Math.Round(value / factor, 0,
+                MidpointRounding.AwayFromZero) * factor;
         }
 
         public static decimal Round(decimal value, MoneyCurrency currency)
@@ -974,26 +1022,40 @@ namespace OMNIX.Core.Agent.Database
         {
             if (weights == null || weights.Count == 0)
                 throw new ArgumentException("weights are required.", "weights");
-            decimal weightSum = 0m;
+            decimal maxWeight = 0m;
             foreach (decimal weight in weights)
             {
                 if (weight < 0m)
                     throw new ArgumentException("weights must not be negative.", "weights");
-                weightSum += weight;
+                if (weight > maxWeight) maxWeight = weight;
             }
-            if (weightSum <= 0m)
+            if (maxWeight <= 0m)
                 throw new ArgumentException("at least one weight must be positive.", "weights");
+            // Normalize by the largest weight first: summing raw
+            // weights overflowed decimal for huge-but-equal weights
+            // whose allocation is trivially even.
+            var normalized = new decimal[weights.Count];
+            decimal weightSum = 0m;
+            for (int i = 0; i < weights.Count; i++)
+            {
+                normalized[i] = weights[i] / maxWeight;
+                weightSum += normalized[i];
+            }
             int decimals = Decimals(currency);
             decimal scale = decimals == 0 ? 1m : 100m;
             decimal roundedTotal = Round(total, currency);
-            long totalUnits = (long)(roundedTotal * scale);
+            decimal unitsDecimal = roundedTotal * scale;
+            if (unitsDecimal > long.MaxValue || unitsDecimal < long.MinValue)
+                throw new ArgumentOutOfRangeException("total",
+                    "total is beyond the allocatable unit range.");
+            long totalUnits = (long)unitsDecimal;
             int n = weights.Count;
             var units = new long[n];
             var remainders = new decimal[n];
             long assigned = 0;
             for (int i = 0; i < n; i++)
             {
-                decimal exact = totalUnits * weights[i] / weightSum;
+                decimal exact = totalUnits * normalized[i] / weightSum;
                 // Floor toward negative infinity so negative totals also
                 // distribute their remainder units consistently.
                 long floor = (long)Math.Floor(exact);
@@ -1021,6 +1083,7 @@ namespace OMNIX.Core.Agent.Database
         public static decimal Convert(decimal amount, MoneyCurrency from,
             MoneyCurrency to, decimal rate)
         {
+            Decimals(from); Decimals(to); // reject invalid enum casts
             if (from == to) return Round(amount, to);
             if (rate <= 0m)
                 throw new ArgumentException(
@@ -1092,15 +1155,20 @@ namespace OMNIX.Core.Agent.Database
             if (string.IsNullOrWhiteSpace(key)) return false;
             string[] parts = JalaliCalendar.NormalizeDigits(key.Trim()).Split('/');
             if (parts.Length != 2) return false;
+            if (parts[0].Length != 4 || parts[1].Length == 0 ||
+                parts[1].Length > 2) return false;
             foreach (string part in parts)
             {
-                if (part.Length == 0) return false;
                 foreach (char c in part)
                     if (c < '0' || c > '9') return false;
             }
-            return int.TryParse(parts[0], out year) &&
-                   int.TryParse(parts[1], out month) &&
-                   JalaliCalendar.IsValid(year, month, 1);
+            int parsedYear, parsedMonth;
+            if (!int.TryParse(parts[0], out parsedYear) ||
+                !int.TryParse(parts[1], out parsedMonth) ||
+                !JalaliCalendar.IsValid(parsedYear, parsedMonth, 1))
+                return false;
+            year = parsedYear; month = parsedMonth;
+            return true;
         }
 
         /// <summary>First/last day of a Jalali month, as Jalali strings.</summary>

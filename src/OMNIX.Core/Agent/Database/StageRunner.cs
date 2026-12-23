@@ -22,7 +22,16 @@ namespace OMNIX.Core.Agent.Database
     public sealed class StageRunResult
     {
         public StageRunOutcome Outcome;
+        /// <summary>Stages fully processed (verified or warning).</summary>
         public int Completed;
+        /// <summary>Stages whose write landed, including one whose
+        /// verification was then stopped/failed: Completed alone
+        /// under-reported that stage as never applied.</summary>
+        public int Applied;
+        /// <summary>Stages whose postconditions actually passed. A
+        /// verification-warning stage is Completed but never Verified;
+        /// progress text must quote this count as "verified".</summary>
+        public int Verified;
         public int Total;
         public string FailedStageId;
         public string Failure;
@@ -68,6 +77,14 @@ namespace OMNIX.Core.Agent.Database
         public Action EnsureScope;
         /// <summary>Progress/reveal hook: (stage, "apply"|"verify"|"repair").</summary>
         public Action<CompiledStage, string> OnPhase;
+        /// <summary>Called when a stage was waived as a warning
+        /// (cosmetic apply failure, or verification still failing
+        /// after repair) but the build continues: the executor must
+        /// advance plan ordering past this stage or the NEXT stage's
+        /// write is rejected as a mismatch against this unpassed
+        /// step, aborting the build. Final VerifyAll rechecks waived
+        /// steps: cosmetic may stay waived, functional may not.</summary>
+        public Action<CompiledStage> OnWarningContinue;
 
         public async Task<StageRunResult> RunAsync(IList<CompiledStage> stages)
         {
@@ -80,8 +97,16 @@ namespace OMNIX.Core.Agent.Database
 
             foreach (var stage in stages)
             {
+                // True once this stage's write has landed (apply
+                // returned), so cancellation/failure during verify
+                // still counts it in Completed: the partial-state
+                // report must not claim an applied stage never ran.
+                bool applied = false;
                 try
                 {
+                    if (stage == null)
+                        return Fail(result, StageRunOutcome.Rejected, null,
+                            "stage list contains a null stage");
                     EnsureScope?.Invoke();
                     string rejection = BeforeWrite == null ? null : BeforeWrite(stage);
                     if (rejection != null)
@@ -95,19 +120,50 @@ namespace OMNIX.Core.Agent.Database
                     {
                         MarkApplying?.Invoke();
                         Apply(stage);
+                        if (!applied) { applied = true; result.Applied++; }
                     }
                     catch (OperationCanceledException) { throw; }
                     catch (Exception ex)
                     {
                         // One immediate retry: transient COM busy/
                         // focus failures must not kill a deterministic
-                        // build after tables flashed on screen.
-                        try { if (stage.Tool == "create_data_table") throw ex; Apply(stage); }
+                        // build after tables flashed on screen. Only
+                        // replay-safe stages: an additive stage (sheet
+                        // creation, conditional-format rule, chart…)
+                        // may have partially applied before throwing,
+                        // and replaying it duplicates content — the
+                        // same rule ExecutionPlan.IsAdditive enforces
+                        // for model writes.
+                        try
+                        {
+                            if (!IsReplaySafe(stage)) throw ex;
+                            MarkApplying?.Invoke();
+                            Apply(stage);
+                            if (!applied) { applied = true; result.Applied++; }
+                        }
                         catch (OperationCanceledException) { throw; }
                         catch (Exception ex2)
                         {
+                            // Cosmetic COM failure (freeze panes with
+                            // no active window, tab colour, banding,
+                            // format) must never abort a database
+                            // build — the PageSetup FitToPagesTall
+                            // class at stage level. Warn, waive,
+                            // build everything else; functional
+                            // stages still fail the build honestly.
+                            if (stage.Cosmetic)
+                            {
+                                result.Warnings.Add("stage " + stage.Id +
+                                    " cosmetic warning: " + ex2.Message);
+                                if (OnWarningContinue != null)
+                                    OnWarningContinue(stage);
+                                result.Completed++;
+                                continue;
+                            }
                             return Fail(result, StageRunOutcome.ApplyFailed, stage,
-                                "stage " + stage.Id + " (" + stage.Description + ") failed: " + ex2.Message);
+                                "stage " + stage.Id + " (" + stage.Description + ") failed: " + ex2.Message +
+                                (object.ReferenceEquals(ex, ex2) ? ""
+                                    : " (first attempt: " + ex.Message + ")"));
                         }
                     }
 
@@ -126,19 +182,26 @@ namespace OMNIX.Core.Agent.Database
                         // retry can never duplicate a sheet. Stop is checked
                         // again before the repair write.
                         bool repaired = false;
-                        if (stage.Tool != "create_data_table")
+                        if (IsReplaySafe(stage))
                         {
                             try
                             {
                                 EnsureScope?.Invoke();
                                 OnPhase?.Invoke(stage, "repair");
+                                MarkApplying?.Invoke();
                                 Apply(stage);
+                                if (!applied) { applied = true; result.Applied++; }
                                 verification = await Verify(stage).ConfigureAwait(true) ?? "";
                                 repaired = verification.StartsWith(
                                     "POSTCONDITIONS PASSED", StringComparison.Ordinal);
                             }
                             catch (OperationCanceledException) { throw; }
-                            catch { repaired = false; }
+                            catch (Exception repairEx)
+                            {
+                                repaired = false;
+                                verification += " (repair failed: " +
+                                    repairEx.Message + ")";
+                            }
                         }
                         if (!repaired)
                             // Deterministic completion: a verification
@@ -146,9 +209,16 @@ namespace OMNIX.Core.Agent.Database
                             // build leaving flashed tables unfinished.
                             // Record warning, continue remaining stages;
                             // final VerifyAll still gates success.
+                        {
                             result.Warnings.Add("stage " + stage.Id +
                                 " verification warning: " + verification);
+                            if (OnWarningContinue != null)
+                                OnWarningContinue(stage);
+                        }
                     }
+                    if (Verify != null && verification.StartsWith(
+                            "POSTCONDITIONS PASSED", StringComparison.Ordinal))
+                        result.Verified++;
                     result.Completed++;
                 }
                 catch (OperationCanceledException)
@@ -169,6 +239,55 @@ namespace OMNIX.Core.Agent.Database
 
             result.Outcome = StageRunOutcome.Completed;
             return result;
+        }
+
+        /// <summary>
+        /// A stage may be re-applied (transient-failure retry or
+        /// verification repair) only when applying it twice converges
+        /// to the same document state. Exact overwrites and the
+        /// compiled design capabilities (fill/validation/freeze/tab/
+        /// page) qualify; creation and additive capabilities
+        /// (conditional-format rules add one rule per apply, charts,
+        /// slides…) never do, and an unknown capability fails closed.
+        /// </summary>
+        public static bool IsReplaySafe(CompiledStage stage)
+        {
+            if (stage == null) return false;
+            switch (stage.Tool)
+            {
+                case "write_to_cell":
+                case "insert_formula":
+                case "format_range":
+                case "highlight_range":
+                    return true;
+                case "execute_office_capability":
+                    var token = stage.Args == null
+                        ? null : stage.Args["capability"];
+                    string capability = token != null &&
+                        token.Type == Newtonsoft.Json.Linq.JTokenType.String
+                        ? (string)token : null;
+                    switch (capability)
+                    {
+                        case "range.fill_down":
+                        case "validation.list":
+                        case "window.freeze_panes":
+                        case "worksheet.tab_color":
+                        case "page.orientation":
+                        case "sheet.heading":
+                        case "shape.text":
+                        case "shape.format":
+                        case "table.cell_text":
+                        case "table.cell_shading":
+                        case "table.cell_alignment":
+                        case "paragraph.write":
+                        case "conditional.clear":
+                            return true;
+                        default:
+                            return false;
+                    }
+                default:
+                    return false;
+            }
         }
 
         private static StageRunResult Fail(StageRunResult result,

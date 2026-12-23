@@ -13,7 +13,10 @@
 param(
     [Parameter(Mandatory=$true)][string]$InstallDir,
     [switch]$Remove,
-    [string]$ReportPath = "$env:LOCALAPPDATA\OMNIX\logs\office-maintenance-task.json"
+    # Default resolved at report-write time, not here: with LOCALAPPDATA
+    # unset the param-default form becomes the root-relative
+    # "\OMNIX\logs\..." and the report would be created at the drive root.
+    [string]$ReportPath = ''
 )
 
 Set-StrictMode -Version Latest
@@ -63,12 +66,28 @@ $report = [ordered]@{
     Error = $null
 }
 
-function Test-TaskBoundToThisInstall($Task) {
-    if ($null -eq $Task) { return $false }
-    $actionText = (@($Task.Actions | ForEach-Object {
+function Get-TaskActionText($Task) {
+    if ($null -eq $Task) { return '' }
+    return (@($Task.Actions | ForEach-Object {
         ([string]$_.Execute) + ' ' + ([string]$_.Arguments)
     }) -join ' ')
-    return ($actionText.IndexOf($scriptPath, [StringComparison]::OrdinalIgnoreCase) -ge 0)
+}
+
+function Test-TaskBoundToThisInstall($Task) {
+    if ($null -eq $Task) { return $false }
+    # Exact token, not substring: "...\office-registration-maintenance.ps1.evil"
+    # or a longer sibling path containing ours as a prefix is NOT this
+    # installation's task, and must never be removed/claimed as owned.
+    $pattern = '(?i)(^|[\s"])' + [regex]::Escape($scriptPath) + '($|[\s"])'
+    return ((Get-TaskActionText $Task) -match $pattern)
+}
+
+function Get-TaskScannerPath($Task) {
+    $m = [regex]::Match((Get-TaskActionText $Task), '(?i)-File\s+"([^"]+)"')
+    if ($m.Success) { return $m.Groups[1].Value }
+    $m = [regex]::Match((Get-TaskActionText $Task), '(?i)-File\s+(\S+)')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return $null
 }
 
 try {
@@ -81,6 +100,10 @@ try {
         $report.OwnedByThisInstall = Test-TaskBoundToThisInstall $existing
         $report.ActionBoundToInstalledScanner = $report.OwnedByThisInstall
         if ($null -ne $existing -and $report.OwnedByThisInstall) {
+            # Stop a running instance first: unregistering alone lets it
+            # finish and re-write registration + logs after the uninstall
+            # sweep, resurrecting residue. Best-effort: not running is fine.
+            try { Stop-ScheduledTask -TaskName $taskName -ErrorAction Stop } catch { }
             Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop
             $report.Registered = ($null -ne (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue))
             $report.Pass = (-not $report.Registered)
@@ -98,6 +121,22 @@ try {
     else {
         if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) {
             throw "Maintenance script missing: $scriptPath"
+        }
+
+        # Ownership on install too, not only on remove: Register -Force
+        # used to steal the single named task from another OMNIX
+        # installation, whose logon repair then silently stopped (and
+        # uninstalling this copy removed the task entirely). A task
+        # bound to another installation whose scanner still exists is
+        # left alone and reported as failure; a stale task pointing at
+        # a deleted scanner is taken over.
+        $existingTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+        if ($null -ne $existingTask -and -not (Test-TaskBoundToThisInstall $existingTask)) {
+            $otherScanner = Get-TaskScannerPath $existingTask
+            if ($otherScanner -and (Test-Path -LiteralPath $otherScanner -PathType Leaf)) {
+                $report.Registered = $true
+                throw "Maintenance task belongs to another OMNIX installation ($otherScanner) and was kept; this installation has no logon re-scan task."
+            }
         }
 
         $exe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -150,6 +189,12 @@ catch {
 }
 
 try {
+    if ([string]::IsNullOrWhiteSpace($ReportPath)) {
+        if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            throw 'LOCALAPPDATA is not set and no -ReportPath was given; skipping the file report.'
+        }
+        $ReportPath = Join-Path $env:LOCALAPPDATA 'OMNIX\logs\office-maintenance-task.json'
+    }
     $resolvedReport = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($ReportPath.Trim().Trim('"')))
     $dir = Split-Path -Parent $resolvedReport
     if ($dir) { [void][IO.Directory]::CreateDirectory($dir) }

@@ -168,6 +168,7 @@ namespace OMNIX.Core.Agent.Database
         {
             pack = null;
             error = null;
+            json = Util.TextFileDecoder.StripBom(json);
             if (string.IsNullOrWhiteSpace(json)) { error = "knowledge pack is empty"; return false; }
             if (json.Length > MaxPackChars) { error = "knowledge pack exceeds size limit"; return false; }
             JObject root;

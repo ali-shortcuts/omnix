@@ -479,7 +479,11 @@ namespace OMNIX.Core.Agent.Database
                 foreach (var token in entities)
                 {
                     var obj = token as JObject;
-                    string pid = obj == null ? null : (string)obj["primitive"];
+                    // Non-string primitive (object/array) must reach
+                    // ParseEntity's repair hint, not crash this scan.
+                    string pid = obj == null || obj["primitive"] == null ||
+                                 obj["primitive"].Type != JTokenType.String
+                        ? null : (string)obj["primitive"];
                     var prim = pid == null ? null : CompositionPrimitives.ById(pid);
                     if (prim != null) composedIds.Add(prim.Id);
                 }
@@ -1128,7 +1132,10 @@ namespace OMNIX.Core.Agent.Database
                 }
 
                 var fieldKeys = new HashSet<string>(StringComparer.Ordinal);
-                var labels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                // Folded, not raw: "قیمت" and "قيمت" (Arabic ي) are
+                // distinct strings to Excel but the same header to the
+                // reader, and a table with both is unusable.
+                var labels = new HashSet<string>(StringComparer.Ordinal);
                 int idCount = 0;
                 foreach (var field in entity.Fields)
                 {
@@ -1141,7 +1148,7 @@ namespace OMNIX.Core.Agent.Database
                         errors.Add(fat + ": label is required, at most 60 characters.");
                     if (HasUnsafeText(field.Label))
                         errors.Add(fat + ": label contains control or bidi-override characters. Fix: plain heading text only.");
-                    else if (!labels.Add(field.Label.Trim()))
+                    else if (!labels.Add(FoldKey(field.Label)))
                         errors.Add(fat + ": duplicate label \"" + field.Label + "\" in this entity (Excel table headers must be unique).");
                     if (!Types.Contains(field.Type))
                         errors.Add(fat + ": unknown type \"" + field.Type + "\". Fix: use one of " + string.Join(", ", Types) + ".");
@@ -1155,8 +1162,8 @@ namespace OMNIX.Core.Agent.Database
                             errors.Add(fat + ": every choice must be 1-80 characters, none blank.");
                         if (field.Choices.Any(c => HasUnsafeText(c)))
                             errors.Add(fat + ": choices must be plain text (no control or bidi-override characters).");
-                        if (field.Choices.Select(c => (c ?? "").Trim())
-                                .Distinct(StringComparer.OrdinalIgnoreCase).Count() != field.Choices.Count)
+                        if (field.Choices.Select(c => FoldKey(c))
+                                .Distinct(StringComparer.Ordinal).Count() != field.Choices.Count)
                             errors.Add(fat + ": duplicate choice values. Fix: list each choice once.");
                         foreach (string choice in field.Choices)
                         {
@@ -1278,14 +1285,14 @@ namespace OMNIX.Core.Agent.Database
                 if (entity == null) continue;
                 foreach (string keyField in pair.Value)
                 {
-                    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var seen = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var row in entity.Rows)
                     {
                         var token = row[keyField];
                         if (token == null || token.Type == JTokenType.Null) continue;
                         string value = token.ToString().Trim();
                         if (value.Length == 0) continue;
-                        if (!seen.Add(value))
+                        if (!seen.Add(FoldKey(value)))
                             errors.Add("entity '" + entity.Key + "': duplicate sample " +
                                        keyField + " \"" + Short(value) + "\". Fix: key " +
                                        "values that autoFrom/stock match on must be " +
@@ -1698,6 +1705,90 @@ namespace OMNIX.Core.Agent.Database
             return false;
         }
 
+        /// <summary>Comparison fold for headers/choices/keys: Arabic
+        /// ي ك ة ى to Dari ی ک ه ی, ZWNJ to space, tatweel dropped,
+        /// Persian/Arabic digits to ASCII, whitespace collapsed,
+        /// Latin lowercased. Punctuation is kept — "روغن 10*40" and
+        /// "روغن 10 40" are different goods.</summary>
+        internal static string FoldKey(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            string folded = JalaliCalendar.NormalizeDigits(text.Trim());
+            var sb = new System.Text.StringBuilder(folded.Length);
+            bool pendingSpace = false;
+            foreach (char raw in folded)
+            {
+                char c = raw;
+                switch (c)
+                {
+                    case 'ي': case 'ى': case 'ئ': c = 'ی'; break;
+                    case 'ك': c = 'ک'; break;
+                    case 'ة': c = 'ه'; break;
+                    case 'ؤ': c = 'و'; break;
+                    case 'ـ': continue; // tatweel
+                }
+                if (c == '\u200C' || char.IsWhiteSpace(c))
+                {
+                    pendingSpace = sb.Length > 0;
+                    continue;
+                }
+                if (pendingSpace) { sb.Append(' '); pendingSpace = false; }
+                sb.Append(char.ToLowerInvariant(c));
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>Sample amount written as text by a weak model:
+        /// Persian/Arabic digits, thousands separators (comma, ٬,
+        /// space), Arabic decimal ٫, and a currency word/symbol at
+        /// either end. Strict shape otherwise — a percent, a range or
+        /// words do not coerce.</summary>
+        internal static bool TryCoerceSampleNumber(string text, out double amount)
+        {
+            amount = 0;
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            string v = text.Trim();
+            string[] units = { "افغانی", "دالر", "کلدار", "AFN", "USD",
+                               "PKR", "؋", "$" };
+            bool stripped = true;
+            while (stripped)
+            {
+                stripped = false;
+                foreach (string unit in units)
+                {
+                    if (v.StartsWith(unit, StringComparison.OrdinalIgnoreCase))
+                    { v = v.Substring(unit.Length).Trim(); stripped = true; }
+                    if (v.EndsWith(unit, StringComparison.OrdinalIgnoreCase))
+                    { v = v.Substring(0, v.Length - unit.Length).Trim(); stripped = true; }
+                }
+            }
+            v = JalaliCalendar.NormalizeDigits(v)
+                .Replace('٫', '.').Replace("٬", "").Replace(",", "")
+                .Replace(" ", "").Replace("\u00A0", "")
+                .Replace('−', '-');
+            if (!Regex.IsMatch(v, @"^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$"))
+                return false;
+            return double.TryParse(v, NumberStyles.Float,
+                       CultureInfo.InvariantCulture, out amount) &&
+                   !double.IsNaN(amount) && !double.IsInfinity(amount) &&
+                   Math.Abs(amount) <= 999999999999999d;
+        }
+
+        /// <summary>One stored phone shape: 07xx xxx xxx, whatever
+        /// form (+93, 0093, Persian digits) the sample arrived in.
+        /// Caller has already validated with AfghanReference.IsPhone.</summary>
+        internal static string CanonicalPhone(string value)
+        {
+            string compact = JalaliCalendar.NormalizeDigits(value ?? "")
+                .Replace(" ", "").Replace("-", "")
+                .Replace("(", "").Replace(")", "");
+            if (compact.StartsWith("+93")) compact = compact.Substring(3);
+            else if (compact.StartsWith("0093")) compact = compact.Substring(4);
+            if (!compact.StartsWith("0")) compact = "0" + compact;
+            return compact.Substring(0, 4) + " " +
+                   compact.Substring(4, 3) + " " + compact.Substring(7);
+        }
+
         private static void ValidateRows(DatabaseSpec spec, DbEntity entity, List<string> errors)
         {
             // Field index once per entity: entity.Field() is a linear
@@ -1762,6 +1853,23 @@ namespace OMNIX.Core.Agent.Database
                     {
                         case "number":
                         case "money":
+                            // Weak models emit amounts as text —
+                            // "۱۲۵۰", "1,250", "۱۲٫۵", "1250 افغانی" —
+                            // and a repair round for that alone burns
+                            // the retry budget. Coerce what parses
+                            // unambiguously; anything else still errors.
+                            if (value.Type == JTokenType.String)
+                            {
+                                double coerced;
+                                if (TryCoerceSampleNumber((string)value, out coerced))
+                                {
+                                    property.Value = coerced == Math.Truncate(coerced) &&
+                                                     Math.Abs(coerced) < 9e15
+                                        ? new JValue((long)coerced)
+                                        : new JValue(coerced);
+                                    value = property.Value;
+                                }
+                            }
                             if (value.Type != JTokenType.Integer && value.Type != JTokenType.Float)
                                 errors.Add(at + ": must be a JSON number, not text.");
                             else
@@ -1789,12 +1897,33 @@ namespace OMNIX.Core.Agent.Database
                             if (value.Type != JTokenType.String ||
                                 !DateTime.TryParseExact((string)value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out parsed))
                                 errors.Add(at + ": must be an ISO date string \"yyyy-MM-dd\".");
+                            else if (parsed < new DateTime(1900, 1, 1))
+                                // Excel serial dates start 1900-01-01; an
+                                // earlier date would land as a negative
+                                // serial showing ####, not the typed date.
+                                errors.Add(at + ": Gregorian date must be on or after " +
+                                           "1900-01-01 (Excel cannot store earlier dates). " +
+                                           "Fix: use a jalali-date field for historical dates.");
                             break;
                         case "choice":
                             if (value.Type != JTokenType.String)
                                 errors.Add(at + ": must be one of the choice strings.");
-                            else if (field.Choices != null && !field.Choices.Contains((string)value))
-                                errors.Add(at + ": \"" + Short((string)value) + "\" is not one of the choices for this field.");
+                            else if (field.Choices != null &&
+                                     !field.Choices.Contains((string)value))
+                            {
+                                // "افغانى" (Arabic ي) or "پرداخت شده"
+                                // (space for ZWNJ) is the same choice
+                                // to the model but a different string
+                                // to Excel: SUMIFS on "افغانی" would
+                                // never count the row. Canonicalise
+                                // to the choice spelling instead of
+                                // rejecting the whole spec.
+                                string canonical = field.Choices.FirstOrDefault(
+                                    c => FoldKey(c) == FoldKey((string)value));
+                                if (canonical != null) property.Value = canonical;
+                                else
+                                    errors.Add(at + ": \"" + Short((string)value) + "\" is not one of the choices for this field.");
+                            }
                             break;
                         case "phone":
                             // Afghan mobile shape only (07xx / +93 7xx); the
@@ -1803,6 +1932,12 @@ namespace OMNIX.Core.Agent.Database
                             // reached sheets unchecked.
                             if (value.Type != JTokenType.String || !AfghanReference.IsPhone((string)value))
                                 errors.Add(at + ": must be an Afghan mobile like \"0700 123 456\" or \"+93 700 123 456\".");
+                            else
+                                // Store one canonical shape: Persian
+                                // digits / +93 / bare 7xx samples sat
+                                // next to typed 07xx rows as different
+                                // text, breaking search and dedupe.
+                                property.Value = CanonicalPhone((string)value);
                             break;
                         case "lookup":
                             if (value.Type != JTokenType.String)
@@ -1813,9 +1948,16 @@ namespace OMNIX.Core.Agent.Database
                                 var known = target.Rows
                                     .Select(tr => tr[field.LookupField] == null ? null : tr[field.LookupField].ToString())
                                     .Where(v => v != null).ToList();
-                                // Excel MATCH is case-insensitive for text.
-                                if (known.Count > 0 && !known.Any(v => string.Equals(
-                                        v, value.ToString(), StringComparison.OrdinalIgnoreCase)))
+                                // Excel MATCH is case-insensitive for
+                                // text but ي/ی are different strings:
+                                // canonicalise the sample to the known
+                                // spelling so the pull actually matches.
+                                string canonical = known.FirstOrDefault(
+                                    v => FoldKey(v) == FoldKey(value.ToString()));
+                                if (canonical != null &&
+                                    value.Type == JTokenType.String)
+                                    property.Value = canonical;
+                                if (known.Count > 0 && canonical == null)
                                     errors.Add(at + ": lookup value \"" + Short(value.ToString()) + "\" does not match any sample " +
                                                field.LookupField + " in entity '" + target.Key + "' (" + string.Join(", ", known.Take(5)) + ").");
                             }

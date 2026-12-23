@@ -10,7 +10,7 @@
 | Compositional operations | — | 13,965 | 133 entity primitives x 105 workflows |
 | Canonical operations (after dedupe) | — | 13,298 | distinct effective entity sets, tested |
 | Bundled skill packs | 5 | 165 (55 tripled) | embedded resources, loader + distinctness tested |
-| Training/knowledge corpus | 521 function names | 4,072 records (1,851 existing + 2,221 collector), embedded in program | JSONL count/kinds/fields tested, runtime search |
+| Training/knowledge corpus | 521 function names | 9,543 records (1,851 existing + 7,692 collector), embedded in program | JSONL count/kinds/fields tested, runtime search |
 
 ## Triple wave: 3,990 -> 13,965 compositional operations
 
@@ -82,10 +82,11 @@ path. Operations are not counted as native COM capabilities.
 
 ## Excel corpus
 
-`knowledge/excel-training-corpus.jsonl`: 4,072 records, 3,547,056 bytes,
-SHA-256 `80c484b7ec321a1f66c98818715b40a21c6ba4abdc3028b25a07dcbb479739e1`.
+`knowledge/excel-training-corpus.jsonl`: 9,543 records (1,851 existing +
+7,692 collector), 10,301,558 bytes,
+SHA-256 `f899049b10146aad41ae164b08d25f7d8e669d96698b2d4264fda9d47c3855e8`.
 Collector records are ingested idempotently by `tools/ingest_collector_corpus.py`;
-`TrainerExercises` builds 27,159 deterministic exercises (recall, reverse,
+`TrainerExercises` builds 246,788 deterministic exercises (recall, reverse,
 hard-negative, host-routing, version-gate, safety, composition) with
 curriculum, folds, error weighting, spaced repetition and reward/UCB.
 Embedded into OMNIX.Core (`OMNIX.KnowledgeCorpus.jsonl`) and searched at

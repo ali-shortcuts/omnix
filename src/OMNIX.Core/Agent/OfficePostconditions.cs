@@ -2,9 +2,12 @@ using System;
 using System.Globalization;
 using Newtonsoft.Json.Linq;
 using OMNIX.Core.Context;
+using OMNIX.Core.Logging;
+#if !OMNIX_PURE_TEST
 using Excel=Microsoft.Office.Interop.Excel;
 using Word=Microsoft.Office.Interop.Word;
 using Ppt=Microsoft.Office.Interop.PowerPoint;
+#endif
 
 namespace OMNIX.Core.Agent
 {
@@ -28,6 +31,39 @@ namespace OMNIX.Core.Agent
             }
             return actual is string && string.Equals((string)actual,(string)expected,StringComparison.Ordinal);
         }
+#if !OMNIX_PURE_TEST
+        private static object PageSetupExpected(JToken value,
+            string property, string valueKind)
+        {
+            if(value==null) return null;
+            if(value.Type==JTokenType.Boolean) return (bool)value;
+            if(value.Type==JTokenType.Integer) return (long)value;
+            if(value.Type==JTokenType.Float) return (double)value;
+            string text=(string)value;
+            if(valueKind=="enum")
+            {
+                // Friendly enum names for the common properties.
+                string t=text.Trim().ToLowerInvariant();
+                if(property=="Orientation")
+                    return t=="landscape"
+                        ? (object)Excel.XlPageOrientation.xlLandscape
+                        : Excel.XlPageOrientation.xlPortrait;
+                if(property=="PaperSize")
+                {
+                    if(t=="a3") return Excel.XlPaperSize.xlPaperA3;
+                    if(t=="a5") return Excel.XlPaperSize.xlPaperA5;
+                    if(t=="letter") return Excel.XlPaperSize.xlPaperLetter;
+                    if(t=="legal") return Excel.XlPaperSize.xlPaperLegal;
+                    if(t=="tabloid") return Excel.XlPaperSize.xlPaperTabloid;
+                    return Excel.XlPaperSize.xlPaperA4;
+                }
+                if(property=="Order")
+                    return t=="overthendown" || t=="over_then_down"
+                        ? (object)Excel.XlOrder.xlOverThenDown
+                        : Excel.XlOrder.xlDownThenOver;
+            }
+            return text;
+        }
         public static string ExcelCheck(Excel.Application app,JObject c)
         {
             ExecutionPlan.ValidateCheck(c,HostType.Excel);
@@ -39,6 +75,61 @@ namespace OMNIX.Core.Agent
             { var ws=item as Excel.Worksheet;
               if(ws!=null && string.Equals(ws.Name,(string)c["sheet"],StringComparison.OrdinalIgnoreCase)) { sheet=ws; break; } }
             if(sheet==null) return "Planned sheet does not exist yet: "+(string)c["sheet"];
+            if((string)c["kind"]=="page_setup")
+            {
+                // Typed PageSetup postcondition: exact property,
+                // value kind and expected value, read back natively
+                // with a monitor particle (expected/observed).
+                var setup=sheet.PageSetup;
+                string property=(string)c["property"];
+                string valueKind=(string)c["valueKind"];
+                object observed;
+                switch(property)
+                {
+                    case "Orientation": observed=setup.Orientation; break;
+                    case "PaperSize": observed=setup.PaperSize; break;
+                    case "Zoom": observed=setup.Zoom; break;
+                    case "FitToPagesWide": observed=setup.FitToPagesWide; break;
+                    case "FitToPagesTall": observed=setup.FitToPagesTall; break;
+                    case "PrintArea": observed=setup.PrintArea; break;
+                    case "PrintTitleRows": observed=setup.PrintTitleRows; break;
+                    case "PrintTitleColumns": observed=setup.PrintTitleColumns; break;
+                    case "TopMargin": observed=setup.TopMargin; break;
+                    case "BottomMargin": observed=setup.BottomMargin; break;
+                    case "LeftMargin": observed=setup.LeftMargin; break;
+                    case "RightMargin": observed=setup.RightMargin; break;
+                    case "CenterHorizontally": observed=setup.CenterHorizontally; break;
+                    case "CenterVertically": observed=setup.CenterVertically; break;
+                    case "PrintGridlines": observed=setup.PrintGridlines; break;
+                    case "PrintHeadings": observed=setup.PrintHeadings; break;
+                    case "Order": observed=setup.Order; break;
+                    case "CenterHeader": observed=setup.CenterHeader; break;
+                    case "CenterFooter": observed=setup.CenterFooter; break;
+                    case "LeftHeader": observed=setup.LeftHeader; break;
+                    case "RightHeader": observed=setup.RightHeader; break;
+                    case "LeftFooter": observed=setup.LeftFooter; break;
+                    case "RightFooter": observed=setup.RightFooter; break;
+                    default: return "Unsupported PageSetup property: "+property;
+                }
+                object expected=PageSetupExpected(c["value"],property,valueKind);
+                bool verified=PageSetupValue.Matches(expected,observed,valueKind,0);
+                RuntimeDiagnosticJournal.PageSetupParticle(
+                    "verify_execution_plan","postcondition",
+                    sheet.Name,(string)c["address"] ?? "unknown",null,
+                    true,property,valueKind,
+                    verified?"readback_verified":"readback_mismatch",
+                    "expected="+PageSetupValue.Format(expected,valueKind)+
+                    ";observed="+PageSetupValue.Format(observed,valueKind)+
+                    ";verified="+verified+
+                    ";provenance="+((string)c["provenance"] ?? "model")+
+                    (verified?"":";rootCause=page_setup_readback_mismatch"),
+                    null);
+                return verified?null:
+                    "PageSetup "+property+" expected "+
+                    PageSetupValue.Format(expected,valueKind)+
+                    " but read back "+
+                    PageSetupValue.Format(observed,valueKind)+".";
+            }
             var range=sheet.Range[(string)c["address"]];
             if(range.Areas.Count!=1 || Convert.ToInt64(range.Cells.CountLarge)>512) return "Check range must be contiguous and at most 512 cells.";
             string kind=(string)c["kind"];
@@ -131,6 +222,7 @@ namespace OMNIX.Core.Agent
             if (!(errors is double || errors is int)) return "Excel error scan could not be evaluated.";
             return Convert.ToDouble(errors, CultureInfo.InvariantCulture) == 0 ? null : "Excel errors exist in the checked range.";
         }
+#endif
         // Remove only Office's terminal structural marker, preserving meaningful spaces and lines.
         public static string WordText(string text)
         {
@@ -148,6 +240,7 @@ namespace OMNIX.Core.Agent
             if (actual == null || expected == null || actual.Length > 10000) return false;
             return exact ? string.Equals(NormalizeLineEndings(actual), NormalizeLineEndings(expected), StringComparison.Ordinal) : actual.Contains(expected);
         }
+#if !OMNIX_PURE_TEST
         public static string WordCheck(Word.Application app,JObject c)
         {
             ExecutionPlan.ValidateCheck(c,HostType.Word);
@@ -234,5 +327,6 @@ namespace OMNIX.Core.Agent
             if(text.Length>10000) return "Shape exceeds the bounded text check.";
             return TextMatches(text.Text,(string)c["text"],(bool?)c["exact"]??false)?null:"Shape text differs from the plan.";
         }
+#endif
     }
 }

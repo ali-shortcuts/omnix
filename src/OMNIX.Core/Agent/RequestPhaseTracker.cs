@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Text.RegularExpressions;
 
 namespace OMNIX.Core.Agent
@@ -39,7 +40,13 @@ namespace OMNIX.Core.Agent
 
         public RequestPhaseTracker(Func<long> nowMs = null)
         {
-            _nowMs = nowMs ?? (() => Environment.TickCount & int.MaxValue);
+            // Monotonic Stopwatch clock, not TickCount & int.MaxValue:
+            // that wraps every ~24.8 days of uptime, after which
+            // PhaseElapsedMs collapsed to 0 and HeartbeatDue could
+            // never fire again for a phase spanning the wrap (the
+            // "still waiting" diagnosis silently died).
+            _nowMs = nowMs ?? (() => Stopwatch.GetTimestamp() * 1000 /
+                Stopwatch.Frequency);
             Phase = "context_read"; Detail = ""; History = new List<string>();
             _phaseStartedMs = _nowMs(); _lastHeartbeatMs = _phaseStartedMs;
         }
@@ -124,7 +131,13 @@ namespace OMNIX.Core.Agent
             // one sanitizer for every log-bound label.
             string s = Logging.LogRedactor.RedactForExport(value.Trim());
             s = Regex.Replace(s, @"\s+", " ");
-            return s.Length <= max ? s : s.Substring(0, max);
+            if (s.Length <= max) return s;
+            // Never split a surrogate pair: a lone high surrogate in
+            // a log/UI label renders as U+FFFD and can break strict
+            // JSON/text encoders downstream.
+            int cut = max;
+            if (cut > 0 && char.IsHighSurrogate(s[cut - 1])) cut--;
+            return s.Substring(0, cut);
         }
     }
 }

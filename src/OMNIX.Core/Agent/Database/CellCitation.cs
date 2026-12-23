@@ -122,8 +122,15 @@ namespace OMNIX.Core.Agent.Database
                 {
                     var field = entity.Fields[c];
                     if (!field.IsComputed) continue;
+                    // Aggregate fields fill via db-aggregate-fill-*,
+                    // not db-fill-*: gating only on the latter cited
+                    // a blank aggregate column as a live formula.
                     string fillId = "db-fill-" + entity.Key + "-" + field.Key;
-                    if (plan.Stages.Any(s => s.Id == fillId) && !Created(fillId))
+                    string aggregateFillId = "db-aggregate-fill-" +
+                        entity.Key + "-" + field.Key;
+                    if ((plan.Stages.Any(s => s.Id == fillId) && !Created(fillId)) ||
+                        (plan.Stages.Any(s => s.Id == aggregateFillId) &&
+                         !Created(aggregateFillId)))
                         continue;
                     string column = DatabaseCompiler.ColumnLetter(c + 1);
                     citations.Add(new CellCitation

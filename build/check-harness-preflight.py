@@ -205,8 +205,8 @@ check("{1,2048})\\?" in redactor and "{1,2048})#" in redactor
 check("[A-Za-z0-9]+[_-])*" not in redactor,
       "regex: no unbounded secret-name prefix remains")
 formula = (ROOT / "src/OMNIX.Core/Agent/Database/FormulaCatalog.cs").read_text()
-check("[A-Z0-9\\.]{0,63}" in formula,
-      "regex: Excel function-name pattern bounded")
+check("Linear scanner, fail-closed" in formula and "[A-Z0-9" not in formula,
+      "regex: Excel function-name scan linear/fail-closed, no unbounded pattern")
 markdown = (ROOT / "src/OMNIX.Core/Ui/Markdown/MarkdownRenderer.cs").read_text()
 check(r"\[([^\[\]]{1,500})\]\(([^)]{1,2048})\)" in markdown,
       "regex: markdown link pattern bounded, no nested '['")
