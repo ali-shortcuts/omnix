@@ -123,16 +123,17 @@ public static class Round3ProviderTests
                 "provider r3: error body truncated, signature retained");
         }
 
-        // Presets: whitespace/case-insensitive dedupe and free-first order.
+        // Presets: whitespace trim, case-SENSITIVE dedupe (distinct
+        // ids differing only by case are distinct models), free first.
         check(ProviderPresets.Get(" kilo ") != null &&
               ProviderPresets.Get(" kilo ").Id == "kilo",
             "provider r3: Presets.Get trims id");
         var kilo = ProviderPresets.Get("kilo");
         var ordered = ProviderPresets.OrderModels(kilo,
             new List<string> { " paid-a ", "KILO-AUTO/FREE", "paid-a", "kilo-auto/free" });
-        check(ordered.Count == 2 && ordered[0] == "KILO-AUTO/FREE" &&
-              ordered[1] == "paid-a",
-            "provider r3: OrderModels trims, dedupes case-insensitively, free first");
+        check(ordered.Count == 3 && ordered[0] == "kilo-auto/free" &&
+              ordered[1] == "KILO-AUTO/FREE" && ordered[2] == "paid-a",
+            "provider r3: OrderModels trims, dedupes case-sensitively, free first");
     }
 
     private sealed class DripStream : MemoryStream

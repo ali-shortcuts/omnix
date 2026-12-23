@@ -63,8 +63,62 @@ internal static class Program
         return cell == null ? null : (string)cell["formula"];
     }
 
-    private static int Main()
+    private static int Main(string[] args)
     {
+        // Subset filters: `modes` = corpus/training, `monitor` =
+        // monitor tests. No args = full suite (CI).
+        if (args.Length > 0 && args[0] == "modes")
+        {
+            Capability10xTests.Run((ok, name) => Check(ok, name), Eq);
+            TrainingModesTests.Run((ok, name) => Check(ok, name), Eq);
+            TrainerTests.Run((ok, name) => Check(ok, name), Eq);
+            TrainingModesMaxTests.Run((ok, name) => Check(ok, name), Eq);
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "trainonly")
+        {
+            TrainingModesTests.Run((ok, name) => Check(ok, name), Eq);
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "maxonly")
+        {
+            TrainingModesMaxTests.Run((ok, name) => Check(ok, name), Eq);
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "excelfix2")
+        {
+            BughuntExcelFix2Tests.Run((ok, name) => Check(ok, name));
+            BughuntExcel0037Tests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "db0407")
+        {
+            BughuntDb0407Tests.Run(Check, Eq);
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length > 0 && args[0] == "monitor")
+        {
+            BugMonitorTests.Run((ok, name) => Check(ok, name), Eq);
+            BugMonitorAuditTests.Run((ok, name) => Check(ok, name));
+            MonitorCoverageTests.Run((ok, name) => Check(ok, name));
+            MonitorGapsTests.Run((ok, name) => Check(ok, name));
+            MonitorLaneTests.Run((ok, name) => Check(ok, name));
+            Console.WriteLine("== " + _passed + " passed, " +
+                _failed + " failed ==");
+            return _failed == 0 ? 0 : 1;
+        }
+        PlanOrchestrationTests.Run((ok, name) => Check(ok, name));
+        BughuntAgent0037Tests.Run((ok, name) => Check(ok, name));
         JalaliTests();
         ReferenceTests();
         TemplateTests();
@@ -98,15 +152,21 @@ internal static class Program
         FuzzTests.Run(Check, Eq);
         PerformanceTests.Run(Check, Eq);
         PerfLaneTests.Run(Check, Eq);
+        SpeedLaneTests.Run((ok, name) => Check(ok, name));
         CorpusTests.Run(Check, Eq);
         Round3DatabaseTests.Run((ok, name) => Check(ok, name));
         Round3ProviderTests.Run((ok, name) => Check(ok, name));
         NightProviderTests.Run((ok, name) => Check(ok, name));
         Focus2ProviderTests.Run((ok, name) => Check(ok, name));
         LaneProviderTests.Run((ok, name) => Check(ok, name));
+        ProviderBughunt1737Tests.Run((ok, name) => Check(ok, name));
+        Net2037ProviderTests.Run((ok, name) => Check(ok, name));
+        Net2137ProviderTests.Run((ok, name) => Check(ok, name));
         ProviderSecurityLaneTests.Run((ok, name) => Check(ok, name));
+        Net2037ProviderTests.Run((ok, name) => Check(ok, name));
         Round3AgentTests.Run((ok, name) => Check(ok, name));
         TextProtocolMonitorTests.Run((ok, name) => Check(ok, name));
+        ModelAlignmentTests.Run((ok, name) => Check(ok, name));
         DeterministicBuildTests.Run((ok, name) => Check(ok, name));
         Round3SkillTests.Run((ok, name) => Check(ok, name));
         Round3UiTests.Run((ok, name) => Check(ok, name));
@@ -117,26 +177,38 @@ internal static class Program
         BugMonitorAuditTests.Run((ok, name) => Check(ok, name));
         MonitorCoverageTests.Run((ok, name) => Check(ok, name));
         MonitorGapsTests.Run((ok, name) => Check(ok, name));
+        MonitorLaneTests.Run((ok, name) => Check(ok, name));
+        ActivityMonitorGuardTests.Run((ok, name) => Check(ok, name));
+        MonitorParticleTests.Run((ok, name) => Check(ok, name));
         ResidualFixTests.Run((ok, name) => Check(ok, name));
         NightDatabaseTests.Run(Check, Eq);
         InstallerContractTests.Run((ok, name) => Check(ok, name));
+        SecurityBughuntTests.Run((ok, name) => Check(ok, name));
         LaneInstallerTests.Run((ok, name) => Check(ok, name));
         OldBuildAuditTests.Run((ok, name) => Check(ok, name));
         NightSettingsTests.Run((ok, name) => Check(ok, name), Eq);
+        SettingsPersistenceBughuntTests.Run((ok, name) => Check(ok, name));
         CrossAppTests.Run((ok, name) => Check(ok, name), Eq);
         LearningDeepTests.Run(Check, Eq);
         Focus2DatabaseTests.Run(Check, Eq);
         LaneDatabaseTests.Run(Check, Eq);
         AboutSocialsTests.Run((ok, name) => Check(ok, name));
+        JalaliBughunt2107Tests.Run((ok, name) => Check(ok, name));
         LaneMathTests.Run(Check, Eq);
         LaneExcelMathTests.Run(Check, Eq);
         LanePriceTests.Run(Check, Eq);
         LaneSecurityTests.Run((ok, name) => Check(ok, name));
+        LaneIoTests.Run((ok, name) => Check(ok, name));
         LaneStartupTests.Run((ok, name) => Check(ok, name), Eq);
         OldHostsAuditTests.Run((ok, name) => Check(ok, name));
         OldUiTests.Run((ok, name) => Check(ok, name));
+        LaneParticleBugHuntTests.Run((ok, name) => Check(ok, name));
         OldCoreAuditTests.Run((ok, name) => Check(ok, name));
         LaneExcelCapsTests.Run((ok, name) => Check(ok, name));
+        BugHuntExcel2037Tests.Run((ok, name) => Check(ok, name));
+        BughuntExcel0037Tests.Run((ok, name) => Check(ok, name));
+        BughuntExcelFix2Tests.Run((ok, name) => Check(ok, name));
+        Particle2313Tests.Run((ok, name) => Check(ok, name));
         LanePptTests.Run((ok, name) => Check(ok, name));
         DocsVersionTests.Run((ok, name) => Check(ok, name));
         LaneCoverageTests.Run((ok, name) => Check(ok, name));
@@ -151,6 +223,8 @@ internal static class Program
         SettingsModelTests.Run((ok, name) => Check(ok, name));
         ModeSelectorTests.Run((ok, name) => Check(ok, name), Eq);
         ComposerStatusTests.Run((ok, name) => Check(ok, name));
+        UiExactnessLaneTests.Run((ok, name) => Check(ok, name));
+        BughuntUi0037Tests.Run((ok, name) => Check(ok, name));
         ChatHistoryTests.Run((ok, name) => Check(ok, name));
         DatabaseRescueTests.Run((ok, name) => Check(ok, name));
         ModelSelfAccessTests.Run((ok, name) => Check(ok, name));
@@ -158,8 +232,14 @@ internal static class Program
         Capability10xTests.Run((ok, name) => Check(ok, name), Eq);
         TrainerTests.Run((ok, name) => Check(ok, name), Eq);
         TrainingModesTests.Run((ok, name) => Check(ok, name), Eq);
-        TrainerTests.Run((ok, name) => Check(ok, name), Eq);
         TrainingModesMaxTests.Run((ok, name) => Check(ok, name), Eq);
+        BughuntOffice1637Tests.Run((ok, name) => Check(ok, name));
+        BughuntWordPpt0037Tests.Run((ok, name) => Check(ok, name));
+        BughuntWordPpt0407Tests.Run((ok, name) => Check(ok, name));
+        BughuntDbComfixTests.Run(Check, Eq);
+        BughuntTrain1807Tests.Run((ok, name) => Check(ok, name), Eq);
+        NetBughuntTests.Run((ok, name) => Check(ok, name));
+        BughuntDb0407Tests.Run(Check, Eq);
         Console.WriteLine("== " + _passed + " passed, " + _failed + " failed ==");
         return _failed == 0 ? 0 : 1;
     }
@@ -230,10 +310,11 @@ internal static class Program
         int balanceCol = studentEntity.FieldIndex("balance");
         int feeCol = studentEntity.FieldIndex("fee");
         int paidCol = studentEntity.FieldIndex("paid");
-        string expectedBalance = "=IF(COUNT($" + DatabaseCompiler.ColumnLetter(feeCol + 1) + "5,$" +
-            DatabaseCompiler.ColumnLetter(paidCol + 1) + "5)<2,\"\",ROUND($" +
+        // Blank paid = 0: only the fee gates the balance guard.
+        string expectedBalance = "=IF(COUNT($" + DatabaseCompiler.ColumnLetter(feeCol + 1) +
+            "5)<1,\"\",IFERROR(ROUND($" +
             DatabaseCompiler.ColumnLetter(feeCol + 1) + "5-$" +
-            DatabaseCompiler.ColumnLetter(paidCol + 1) + "5,0))";
+            DatabaseCompiler.ColumnLetter(paidCol + 1) + "5,0),\"\"))";
         Eq(expectedBalance, FormulaAt(students, 0, balanceCol), "school: balance formula computed by code");
         Eq("=ROW()-4", FormulaAt(students, 0, 0), "school: id formula");
         var formulaCheck = students.Checks.OfType<JObject>()
@@ -309,10 +390,10 @@ internal static class Program
             Check(plan.Sheets.Contains("گزارش"), "custom: auto summary sheet");
             var create = Stage(plan, "db-create-students");
             // columns: id A, name B, class C, fee_current D(live), fee E(snapshot), paid F, balance G, enrolled H
-            Eq("=IF(COUNT($E5,$F5)<2,\"\",ROUND($E5-$F5,0))", FormulaAt(create, 0, 6), "custom: balance formula exact");
+            Eq("=IF(COUNT($E5)<1,\"\",IFERROR(ROUND($E5-$F5,0),\"\"))", FormulaAt(create, 0, 6), "custom: balance formula exact (blank paid = 0)");
             string feeFormula = FormulaAt(create, 0, 3);
             Check(feeFormula != null && feeFormula.Contains("INDEX('صنف‌ها'!$C$5:$C$204") &&
-                  feeFormula.Contains("MATCH(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($C5,") &&
+                  feeFormula.Contains("MATCH(IF(ISTEXT($C5),SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($C5,") &&
                   feeFormula.Contains("'صنف‌ها'!$B$5:$B$204,0)"),
                 "custom: current-fee helper exact", feeFormula);
             Check(FormulaAt(create, 0, 4) == null,
@@ -362,7 +443,7 @@ internal static class Program
     private static void FormulaCatalogTests()
     {
         Eq("=ROW()-4", FormulaCatalog.SequenceId(4), "catalog: sequence id");
-        Eq("=IF(COUNT($D5,$E5)<2,\"\",$D5-$E5)",
+        Eq("=IF(COUNT($D5,$E5)<2,\"\",IFERROR($D5-$E5,\"\"))",
             FormulaCatalog.GuardedArithmetic("$D5-$E5", new List<string> { "$D5", "$E5" }),
             "catalog: guarded balance");
         Eq("=SUM('شاگردان'!$F$5:$F$204)", FormulaCatalog.Sum("شاگردان", "F", 5, 204), "catalog: sum");
@@ -371,7 +452,7 @@ internal static class Program
         Eq("=SUMIF('فروش'!$G$5:$G$204,\"پرداخت‌شده\",'فروش'!$F$5:$F$204)",
             FormulaCatalog.SumIf("فروش", "G", "F", 5, 204, "پرداخت‌شده"), "catalog: sumif");
         string lookup = FormulaCatalog.LookupValue("$C5", "اجناس", "B", "E", 5, 204);
-        Check(lookup.Contains("INDEX('اجناس'!$E$5:$E$204") && lookup.Contains("MATCH(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($C5,") && lookup.Contains("'اجناس'!$B$5:$B$204,0)"),
+        Check(lookup.Contains("INDEX('اجناس'!$E$5:$E$204") && lookup.Contains("MATCH(IF(ISTEXT($C5),SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($C5,") && lookup.Contains("'اجناس'!$B$5:$B$204,0)"),
             "catalog: lookup INDEX/MATCH", lookup);
     }
 
@@ -1370,7 +1451,7 @@ internal static class Program
             VisualLoop.FixKindOf(new[] { "address", "autofitRows" }), "visual: fix kind rows");
 
         // --- pacing + target label (H2) ---
-        Eq(120, VisualLoop.EffectivePaceMs(0, false), "visual: visible pace minimum");
+        Eq(0, VisualLoop.EffectivePaceMs(0, false), "visual: instant pace is instant (speed lane)");
         Eq(100, VisualLoop.EffectivePaceMs(100, false), "visual: fast pace 100ms");
         Eq(250, VisualLoop.EffectivePaceMs(250, false), "visual: normal pace kept");
         Eq(700, VisualLoop.EffectivePaceMs(0, true), "visual: teaching pace floor");

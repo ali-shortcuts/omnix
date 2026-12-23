@@ -171,6 +171,105 @@ public static class Round3SkillTests
         finally { Skills.UsePacksForTesting(null); }
 
         UserFolderTests(check);
+        ConceptBoundaryTests(check, packs);
+        ParserVariantTests(check);
+    }
+
+    // Concept routing must start at a word boundary: درس inside مدرسه
+    // and صنف inside مصنف used to load powerpoint-deck, نامه رسمی
+    // inside برنامه رسمی loaded word-document, petition inside
+    // competition likewise. Real concept phrases still route.
+    private static void ConceptBoundaryTests(
+        Action<bool, string> check, List<SkillPack> packs)
+    {
+        var schoolPpt = SkillSelector.Select(
+            packs, SkillHost.PowerPoint, "مدرسه");
+        check(!schoolPpt.Any(p => p.Id == "powerpoint-deck"),
+            "round3: مدرسه is not a درس concept");
+        var authorPpt = SkillSelector.Select(
+            packs, SkillHost.PowerPoint, "مصنف کتاب");
+        check(!authorPpt.Any(p => p.Id == "powerpoint-deck"),
+            "round3: مصنف is not a صنف concept");
+        var programWord = SkillSelector.Select(
+            packs, SkillHost.Word, "برنامه رسمی");
+        check(!programWord.Any(p => p.Id == "word-document"),
+            "round3: برنامه رسمی is not a نامه رسمی concept");
+        var competitionWord = SkillSelector.Select(
+            packs, SkillHost.Word, "competition");
+        check(!competitionWord.Any(p => p.Id == "word-document"),
+            "round3: competition is not a petition concept");
+
+        var lessonPpt = SkillSelector.Select(
+            packs, SkillHost.PowerPoint, "درس ریاضی بساز");
+        check(lessonPpt.Any(p => p.Id == "powerpoint-deck"),
+            "round3: درس still routes to powerpoint-deck");
+        var lessonsPpt = SkillSelector.Select(
+            packs, SkillHost.PowerPoint, "lessons plan");
+        check(lessonsPpt.Any(p => p.Id == "powerpoint-deck"),
+            "round3: lessons still routes to powerpoint-deck");
+        var ledger = SkillSelector.Select(
+            packs, SkillHost.Excel, "دفتر حسابداری");
+        check(ledger.Count > 0 && ledger[0].Id == "excel-database",
+            "round3: دفتر حسابداری still routes to excel-database");
+        var minutes = SkillSelector.Select(
+            packs, SkillHost.Word, "صورت جلسه بساز");
+        check(minutes.Any(p => p.Id == "word-document"),
+            "round3: صورت جلسه still routes to word-document");
+        // Persian triggers also start at a word boundary: ورد buried
+        // in مورد must not load word-document, نامه رسمی still does.
+        var mawrid = SkillSelector.Select(
+            packs, SkillHost.Word, "در مورد دکان");
+        check(!mawrid.Any(p => p.Id == "word-document"),
+            "round3: مورد is not a ورد trigger");
+        var letter = SkillSelector.Select(
+            packs, SkillHost.Word, "نامه رسمی بنویس");
+        check(letter.Any(p => p.Id == "word-document"),
+            "round3: نامه رسمی still routes to word-document");
+    }
+
+    // User-pack authoring variants that used to skip the whole pack or
+    // install triggers that could never match.
+    private static void ParserVariantTests(Action<bool, string> check)
+    {
+        string error;
+        var flow = SkillPackParser.Parse(
+            PackText("flow-pack", "excel", "[دکان, shop]"), "t", out error);
+        check(flow != null && flow.Triggers.SequenceEqual(
+                  new[] { "دکان", "shop" }),
+            "round3: YAML flow-list triggers parse clean");
+
+        var block = SkillPackParser.Parse(
+            "---\nid: block-pack\nhost: excel\ntriggers:\n  - دکان\n" +
+            "  - shop\ntask_types:\n  - build-database\n---\n" +
+            "## Instructions\ndo it\n## Checks\n- verify\n", "t", out error);
+        check(block != null && block.Triggers.SequenceEqual(
+                  new[] { "دکان", "shop" }) &&
+              block.TaskTypes.SequenceEqual(new[] { "build-database" }),
+            "round3: YAML block-list triggers/task_types parse");
+
+        var noSpace = SkillPackParser.Parse(
+            "---\nid: nospace-pack\ntriggers: دکان\n---\n" +
+            "##Instructions\ndo it\n##Checks\n- verify\n", "t", out error);
+        check(noSpace != null,
+            "round3: ##Instructions heading variant parses");
+
+        var singleHash = SkillPackParser.Parse(
+            "---\nid: single-pack\ntriggers: دکان\n---\n# My Skill\n" +
+            "# Instructions\ndo it\n# Checks\n- verify\n", "t", out error);
+        check(singleHash != null &&
+              !singleHash.Instructions.Contains("My Skill"),
+            "round3: single-# known sections parse, title ignored");
+
+        // AttachReferences must not throw on a null / id-less pack.
+        bool threw = false;
+        try
+        {
+            SkillLoader.AttachReferences(
+                new List<SkillPack> { null, new SkillPack { Id = null } },
+                new Dictionary<string, Dictionary<string, string>>());
+        }
+        catch { threw = true; }
+        check(!threw, "round3: AttachReferences tolerates id-less packs");
     }
 
     private static string PackText(string id, string host, string triggers)

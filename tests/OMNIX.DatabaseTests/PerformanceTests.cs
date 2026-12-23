@@ -268,7 +268,7 @@ internal static class PerformanceTests
 
         // Invalid UTF-8 is a protocol error, not replacement chars.
         byte[] invalid = { (byte)'d', (byte)'a', (byte)'t', (byte)'a', (byte)':', 0xFF, 0xFE, (byte)'\n' };
-        Check(Throws<DecoderFallbackException>(() =>
+        Check(Throws<InvalidDataException>(() =>
             {
                 using (var ms = new MemoryStream(invalid))
                     SseLineReader.ReadDataLines(ms, CancellationToken.None).ToList();
@@ -293,7 +293,7 @@ internal static class PerformanceTests
         }
         using (var content = new ByteArrayContent(new byte[] { 0x7B, 0xFF, 0x7D }))
         {
-            Check(Throws<DecoderFallbackException>(() =>
+            Check(Throws<InvalidDataException>(() =>
                 SseLineReader.ReadBodyBoundedAsync(content, 1024, CancellationToken.None)
                     .GetAwaiter().GetResult()),
                 "perf: bounded body invalid UTF-8 rejected");

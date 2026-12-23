@@ -346,7 +346,9 @@ internal static class SettingsModelTests
             "settings: clean layout, count + names only, tested state per row");
         check(code.Contains("RememberModel(captured.ModelId, true, true)") &&
               code.Contains("bool select = false") &&
-              code.Contains("if (select) current = model;") &&
+              code.Contains("if (select)") &&
+              code.Contains("current = model;") &&
+              code.Contains("settings.Models[_displayedProviderId] = model;") &&
               code.IndexOf("ModelCombo.Text = captured.ModelId;") <
                   code.IndexOf("RememberModel(captured.ModelId, true, true)") &&
               code.Contains("settings.SelectedProviderId = _displayedProviderId") &&

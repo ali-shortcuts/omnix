@@ -116,10 +116,16 @@ public static class OldUiTests
         // Linux harness never compiles this WPF file, hence the pin.
         string workspaceCode = Read("src", "OMNIX.Core", "Ui", "Views",
             "WorkspaceView.xaml.cs");
-        check(workspaceCode.Contains("using OMNIX.Core.Settings;")
-            && workspaceCode.Contains("SettingsManager.Instance.Settings.Theme")
-            && workspaceCode.Contains("ThemeMode.Light"),
-            "old-ui: WorkspaceView theme toggle uses unqualified settings types");
+        // Theme toggle moved into the menu (ChatView): the top row is
+        // exactly Chat/Templates/Settings/menu. ChatView has no
+        // Settings property shadowing the namespace, so the qualified
+        // form is safe there; WorkspaceView must still never use it.
+        string chatCode = Read("src", "OMNIX.Core", "Ui", "Views",
+            "ChatView.xaml.cs");
+        check(chatCode.Contains("OnMenuToggleTheme")
+            && chatCode.Contains("OMNIX.Core.Settings.ThemeMode.Light")
+            && !workspaceCode.Contains("ThemeToggleButton"),
+            "old-ui: theme toggle in menu, top row exact, no shadowed types");
         check(!workspaceCode.Contains("Settings.SettingsManager")
             && !workspaceCode.Contains("Settings.ThemeMode"),
             "old-ui: WorkspaceView never qualifies via shadowed Settings property");

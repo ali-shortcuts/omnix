@@ -9,7 +9,7 @@ internal static class TrainerTests
     public static void Run(Action<bool,string> check, Action<object,object,string> eq)
     {
         var rows=KnowledgeCorpus.Snapshot();
-        eq(4072,rows.Count,"trainer: collector 2221 + existing 1851 embedded");
+        eq(9543,rows.Count,"trainer: collector 7692 + existing 1851 embedded");
         var report=TrainerExercises.RunCycle(rows,5);
         check(report.Exercises>20000,"trainer: diverse exercises "+report.Summary());
         foreach(var mode in new[]{"recall","reverse","hard-negative","host-routing","version-gate","safety","composition"})

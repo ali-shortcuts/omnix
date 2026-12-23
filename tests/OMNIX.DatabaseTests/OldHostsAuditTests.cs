@@ -115,8 +115,16 @@ internal static class OldHostsAuditTests
             check(shutdownAt >= 0 && disposeAt > shutdownAt &&
                   flushAt > disposeAt && bugFlushAt > disposeAt,
                 tag + "shutdown disposes panes before flushing settings/bugs");
-            check(addin.Contains("if (Ribbon != null) return Ribbon;"),
-                tag + "ribbon object reused, no stacked subscriptions");
+            // Reused ribbon must also re-subscribe: Shutdown detached
+            // its language/settings handlers, so reuse without
+            // EnsureSubscriptions left a reloaded ribbon unlabelled.
+            // All three hosts fixed (Word/PowerPoint lane C 0037,
+            // Excel ported after; pinned strictly per host in
+            // BughuntWordPpt0037Tests) — no either/or relaxation.
+            check(!addin.Contains("if (Ribbon != null) return Ribbon;") &&
+                  addin.Contains("Ribbon.EnsureSubscriptions();") &&
+                  addin.Contains("return Ribbon;"),
+                tag + "ribbon object reused and re-subscribed, no stacking");
 
             // Ribbon callback hardening.
             check(ribbon.Contains("only live relabel is lost") &&
