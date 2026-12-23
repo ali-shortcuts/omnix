@@ -150,6 +150,14 @@ public static class NetBughuntTests
               client.Contains("deadline.CancelAfter(TimeSpan.FromSeconds(60))") &&
               client.Contains("IsNvidia ? NvidiaMaxTokens"),
             "net: client empty-model guard, object args, catalog deadline, NVIDIA cap");
+        // Regression (v0.2 CI round 3): OpenAI streaming tool_calls
+        // deltas decoded arguments but never appended them, so native
+        // streamed calls materialized argument-less. All three
+        // streaming dialects (Anthropic, OpenAI, legacy) must append.
+        int appends = client.Split(new[]{"AppendToolArguments(acc,"},
+            StringSplitOptions.None).Length - 1;
+        check(appends >= 3,
+            "net: streamed tool arguments appended in every dialect");
         string ollama = Source("src/OMNIX.Core/AiGateway/Adapters/OllamaAdapter.cs");
         string gemini = Source("src/OMNIX.Core/AiGateway/Adapters/GeminiAdapter.cs");
         check(ollama.Contains("onDelta(string.Empty)") &&

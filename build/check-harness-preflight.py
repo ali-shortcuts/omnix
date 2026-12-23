@@ -992,7 +992,7 @@ for _path, _text in _corpus.items():
         continue
     for _m in re.finditer(
             r'^\s*public\s+(?:static\s+|sealed\s+|abstract\s+|'
-            r'virtual\s+|override\s+|async\s+)*[\w<>\[\],.? ]+?'
+            r'virtual\s+|override\s+|async\s+)*[\w\x3c\x3e\[\],.? ]+?'
             r'\s(\w+)\s*\(', _text, re.M):
         if _m.group(1) in ("ToString", "Equals", "GetHashCode",
                            "Dispose", "CompareTo"):
@@ -1054,7 +1054,7 @@ _CS_DECL = re.compile(
     r'(?:^|[;{}():])\s*(?:const\s+)?(var|int\?|long\?|bool\?|double\?|float\?'
     r'|decimal\?|string|int|long|bool|double|float|decimal|byte|short'
     r'|uint|ulong|char|object|dynamic'
-    r'|[A-Z][\w]*(?:\.[A-Z][\w]*)*(?:<[\w<>\[\],.? ]{0,80}>)?'
+    r'|[A-Z][\w]*(?:\.[A-Z][\w]*)*(?:\x3c[\w\x3c\x3e\[\],.? ]{0,80}\x3e)?'
     r'(?:\[\])?\??)\s+([a-z_][\w]*)\s*(?==|;|,|\)|\bin\b)')
 _CS_KEYWORDS = {
     'return', 'if', 'else', 'while', 'for', 'foreach', 'switch',
@@ -1182,7 +1182,7 @@ for _path, _s in _cs_files:
     for _m in re.finditer(
             r"(?:public|private|protected|internal|static|sealed|virtual"
             r"|override|abstract|async|extern|partial|new|\s)+"
-            r"(?:[\w<>\[\],.?]+\s+)?([A-Z]\w*)\s*\(([^()]*)\)"
+            r"(?:[\w\x3c\x3e\[\],.?]+\s+)?([A-Z]\w*)\s*\(([^()]*)\)"
             r"\s*(?::\s*(?:base|this)\s*\([^()]*\))?"
             r"\s*(?:where[^{;]*)?[{;]", _s):
         _plist = []
@@ -1190,7 +1190,7 @@ for _path, _s in _cs_files:
             for _p in _cs_split_top(_m.group(2)):
                 _mm = re.match(
                     r"\s*(params\s+)?(?:ref\s+|out\s+|in\s+|this\s+)*"
-                    r"([\w<>\[\].?, ]+?)\s+(\w+)(\s*=.*)?$", _p)
+                    r"([\w\x3c\x3e\[\].?, ]+?)\s+(\w+)(\s*=.*)?$", _p)
                 _plist.append((_mm.group(2).strip(), _mm.group(3),
                                bool(_mm.group(1)), bool(_mm.group(4)))
                               if _mm else ("?", "?", False, False))

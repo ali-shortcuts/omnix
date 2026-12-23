@@ -829,10 +829,15 @@ namespace OMNIX.Core.AiGateway.Http
                                                 string args = ProviderProtocol.ToolArgumentsJson(argsToken);
                                                 acc.Id = MergeLabel(acc.Id, id);
                                                 acc.Name = MergeLabel(acc.Name, name);
+                                                // String fragments accumulate
+                                                // across deltas; a whole-object
+                                                // arguments value replaces any
+                                                // partial text (gateway dialect).
                                                 if (argsToken != null &&
                                                     argsToken.Type != JTokenType.String &&
                                                     argsToken.Type != JTokenType.Null)
                                                     acc.Arguments.Length = 0;
+                                                AppendToolArguments(acc, args);
                                             }
                                         }
                                         else

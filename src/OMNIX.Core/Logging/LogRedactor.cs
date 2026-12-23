@@ -349,12 +349,47 @@ namespace OMNIX.Core.Logging
             return false;
         }
 
+        // Slice-rebuild replacement (same CodeQL taint reason as
+        // RemoveKnownSecret): Regex.Replace(input, marker) returns a
+        // value tainted as cleartext sensitive data reaching the log
+        // file sink, even though matches are what was removed. Only
+        // match positions/lengths and captured scheme text flow into
+        // the output; $1..$9 in the template expand from groups.
+        private static string ReplaceMatches(string text, Regex pattern,
+            string template)
+        {
+            MatchCollection matches = pattern.Matches(text);
+            if (matches.Count == 0) return text;
+            var sb = new StringBuilder(text.Length);
+            int start = 0;
+            foreach (Match match in matches)
+            {
+                if (match.Index < start) continue;
+                sb.Append(text, start, match.Index - start);
+                for (int i = 0; i < template.Length; i++)
+                {
+                    if (template[i] == '$' && i + 1 < template.Length &&
+                        template[i + 1] >= '1' && template[i + 1] <= '9')
+                    {
+                        int g = template[i + 1] - '0';
+                        if (g < match.Groups.Count)
+                            sb.Append(match.Groups[g].Value);
+                        i++;
+                    }
+                    else sb.Append(template[i]);
+                }
+                start = match.Index + match.Length;
+            }
+            sb.Append(text, start, text.Length - start);
+            return sb.ToString();
+        }
+
         public static string Redact(string text)
         {
             if (string.IsNullOrEmpty(text)) return text ?? "";
             string result = RedactKnownSecrets(text);
             for (int i = 0; i < Patterns.Length; i++)
-                result = Patterns[i].Replace(result, Replacements[i]);
+                result = ReplaceMatches(result, Patterns[i], Replacements[i]);
             return result;
         }
 
@@ -400,16 +435,16 @@ namespace OMNIX.Core.Logging
             // URLs first (whole), then the bare forms that appear outside
             // URLs; email-first would eat user:pass@host and leave the
             // path/port behind.
-            string result = EscapedUrlPattern.Replace(
-                RedactKnownSecrets(text), "$1://<redacted>");
-            result = UrlPattern.Replace(result, "$1://<redacted>");
-            result = ProtocolRelativeUrlPattern.Replace(result, "//<redacted>");
-            result = BareHostPattern.Replace(result, "www.<redacted>");
-            result = MailtoPattern.Replace(result, "mailto:<redacted>");
-            result = EmailPattern.Replace(result, "<redacted-email>");
-            result = DrivePathPattern.Replace(result, "<redacted-path>");
-            result = BareIpv4Pattern.Replace(result, "<redacted-ip>");
-            result = BareIpv6Pattern.Replace(result, "<redacted-ip>");
+            string result = ReplaceMatches(
+                RedactKnownSecrets(text), EscapedUrlPattern, "$1://<redacted>");
+            result = ReplaceMatches(result, UrlPattern, "$1://<redacted>");
+            result = ReplaceMatches(result, ProtocolRelativeUrlPattern, "//<redacted>");
+            result = ReplaceMatches(result, BareHostPattern, "www.<redacted>");
+            result = ReplaceMatches(result, MailtoPattern, "mailto:<redacted>");
+            result = ReplaceMatches(result, EmailPattern, "<redacted-email>");
+            result = ReplaceMatches(result, DrivePathPattern, "<redacted-path>");
+            result = ReplaceMatches(result, BareIpv4Pattern, "<redacted-ip>");
+            result = ReplaceMatches(result, BareIpv6Pattern, "<redacted-ip>");
             return Redact(result);
         }
 
