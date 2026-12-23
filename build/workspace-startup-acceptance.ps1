@@ -858,7 +858,7 @@ class WorkspaceStartupRegression {
             Check(!rejected.Success && rejected.WriteNotStarted && host.Writes==0 && previews==0,"Unplanned write reached preview or was counted as a native failure");
             var gateway=new OMNIX.Core.AiGateway.AiGateway(registry);
             var result=WaitPumped(gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write one into A1"}},host,part=>{},executor,CancellationToken.None),60000,"gateway round");
-            Check(provider.Calls==6 && provider.ProtocolHint && provider.PrematureWriteHint && provider.PlanHint && provider.CompletedPlanHint,"Contract recovery skipped the state-specific next action");
+            Check(provider.Calls==6 && provider.ProtocolHint && provider.PrematureWriteHint && provider.PlanHint && provider.CompletedPlanHint,"Contract recovery skipped the state-specific next action calls="+provider.Calls+" protocol="+provider.ProtocolHint+" premature="+provider.PrematureWriteHint+" plan="+provider.PlanHint+" completed="+provider.CompletedPlanHint);
             Check(host.Writes==1 && previews==1 && executor.Execution.Complete && result.Text=="Recovered and verified.","Malformed protocol or premature write prevented verified recovery, or repeated a write");
         } finally {settings.SelectedProviderId=providerId;settings.Privacy=privacy;settings.PreferLocalWhenAvailable=local;}
     }

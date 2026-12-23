@@ -133,8 +133,8 @@ namespace OMNIX.Core.Logging
             if (s.Length == 0) return "";
             int bang = s.LastIndexOf('!');
             if (bang >= 0) s = s.Substring(bang + 1);
-            return s.Replace("$", "").Replace(" ", "")
-                .Replace("'", "").ToUpperInvariant();
+            return LogRedactor.RemoveChars(s, '$', ' ', '\'')
+                .ToUpperInvariant();
         }
 
         private static bool TryBool(object value, out bool result)

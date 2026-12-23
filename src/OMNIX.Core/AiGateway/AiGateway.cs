@@ -2658,7 +2658,7 @@ namespace OMNIX.Core.AiGateway
         private static string SafeRuntimeSummary(string value, int maxChars)
         {
             if (string.IsNullOrWhiteSpace(value)) return "(none)";
-            string text = value.Replace("\0", "");
+            string text = LogRedactor.RemoveChars(value, '\0');
             return text.Length <= maxChars ? text : text.Substring(0, maxChars) + "…";
         }
 

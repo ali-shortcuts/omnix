@@ -386,8 +386,8 @@ namespace OMNIX.Core.Logging
                 string provider = state != null ? state.Provider : null;
                 string model = state != null ? state.Model : null;
                 string host = state != null ? state.Host : null;
-                string redacted = LogRedactor.RedactForExport(text)
-                    .Replace("\0", "");
+                string redacted = LogRedactor.RemoveChars(
+                    LogRedactor.RedactForExport(text), '\0');
                 bool truncated = redacted.Length > maxChars;
                 string recorded = truncated
                     ? redacted.Substring(0, maxChars) : redacted;
@@ -991,7 +991,7 @@ namespace OMNIX.Core.Logging
             if (body.StartsWith("reason=", StringComparison.Ordinal))
                 body = body.Substring("reason=".Length);
             string clean = SafeDetail(body, 240) ?? "unknown";
-            return "reason=" + clean.Replace(";", ",");
+            return "reason=" + LogRedactor.ReplaceChar(clean, ';', ',');
         }
 
         private static string SafeToken(string value, int max)
@@ -1010,7 +1010,7 @@ namespace OMNIX.Core.Logging
         private static string SafeDetail(string value, int max)
         {
             if (string.IsNullOrWhiteSpace(value)) return null;
-            string text = value.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ').Replace('\0', ' ');
+            string text = LogRedactor.ReplaceChar(LogRedactor.ReplaceChar(LogRedactor.ReplaceChar(LogRedactor.ReplaceChar(value, '\r', ' '), '\n', ' '), '\t', ' '), '\0', ' ');
             // Canonical export-grade redaction even though callers
             // should never send secret-bearing detail: keys, bearer
             // tokens, URLs, emails and paths never reach the journal

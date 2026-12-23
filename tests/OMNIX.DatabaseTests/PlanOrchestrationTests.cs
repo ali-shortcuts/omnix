@@ -164,6 +164,36 @@ internal static class PlanOrchestrationTests
             "{\"tool\":\"read_selection\",\"args\":null}");
         check(nullArgs != null && nullArgs.ArgumentsJson == "{}",
             "plan-orch: args:null means no arguments, not malformed");
+        // PlanRecoveryGatewayRegression root cause: args:[] on a
+        // WRITE tool was silently normalized to {}, skipping the
+        // gateway protocol-repair turn (JSON OBJECT) and reaching
+        // the plan gate half-specified. Write/submit empty args
+        // stay malformed verbatim; read tools keep {}.
+        var emptyWrite = ToolCallParser.Parse(
+            "```omnix_tool\n{\"tool\":\"write_to_cell\",\"args\":[]}\n```");
+        check(emptyWrite != null && emptyWrite.ArgumentsJson == "[]",
+            "plan-orch: write args:[] stays malformed for protocol repair");
+        var nullWrite = ToolCallParser.Parse(
+            "{\"tool\":\"write_to_cell\",\"args\":null}");
+        check(nullWrite != null && nullWrite.ArgumentsJson == "null",
+            "plan-orch: write args:null stays malformed for protocol repair");
+        var emptySubmit = ToolCallParser.Parse(
+            "{\"tool\":\"submit_execution_plan\",\"args\":[]}");
+        check(emptySubmit != null && emptySubmit.ArgumentsJson == "[]",
+            "plan-orch: submit args:[] stays malformed for protocol repair");
+        var emptyRead = ToolCallParser.Parse(
+            "{\"tool\":\"read_selection\",\"args\":[]}");
+        check(emptyRead != null && emptyRead.ArgumentsJson == "{}",
+            "plan-orch: read args:[] means no arguments");
+        // Logging Replace-to-sink audit (CodeQL cleartext storage):
+        // slice helpers preserve semantics without Replace results.
+        check(OMNIX.Core.Logging.LogRedactor.RemoveChars(
+                  "a\0b-c", '\0', '-') == "abc" &&
+              OMNIX.Core.Logging.LogRedactor.ReplaceChar(
+                  "a;b;c", ';', ',') == "a,b,c" &&
+              OMNIX.Core.Logging.LogRedactor.RemoveChars(
+                  "clean", '\0') == "clean",
+            "plan-orch: log slice helpers strip/replace exactly");
         var smart = ToolCallParser.Parse(
             "{\u201ctool\u201d:\u201cread_selection\u201d,\u201cargs\u201d:{}}");
         check(smart != null && smart.Name == "read_selection",

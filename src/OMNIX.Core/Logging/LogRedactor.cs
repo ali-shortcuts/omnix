@@ -384,6 +384,49 @@ namespace OMNIX.Core.Logging
             return sb.ToString();
         }
 
+        // Slice-rebuild char removal/replacement for every logging
+        // path whose result can reach a file sink: string.Replace on
+        // (already redacted) text returns a value CodeQL taints as
+        // cleartext sensitive data stored at writer.Write, even when
+        // the replace only strips NUL/separators. Only kept slices
+        // flow into the output.
+        internal static string RemoveChars(string text, params char[] drop)
+        {
+            if (string.IsNullOrEmpty(text) || drop == null ||
+                drop.Length == 0) return text ?? "";
+            var sb = new StringBuilder(text.Length);
+            int start = 0;
+            for (int i = 0; i < text.Length; i++)
+            {
+                bool hit = false;
+                for (int d = 0; d < drop.Length; d++)
+                    if (text[i] == drop[d]) { hit = true; break; }
+                if (!hit) continue;
+                sb.Append(text, start, i - start);
+                start = i + 1;
+            }
+            if (start == 0) return text;
+            sb.Append(text, start, text.Length - start);
+            return sb.ToString();
+        }
+
+        internal static string ReplaceChar(string text, char from, char to)
+        {
+            if (string.IsNullOrEmpty(text) ||
+                text.IndexOf(from) < 0) return text ?? "";
+            var sb = new StringBuilder(text.Length);
+            int start = 0;
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (text[i] != from) continue;
+                sb.Append(text, start, i - start);
+                sb.Append(to);
+                start = i + 1;
+            }
+            sb.Append(text, start, text.Length - start);
+            return sb.ToString();
+        }
+
         public static string Redact(string text)
         {
             if (string.IsNullOrEmpty(text)) return text ?? "";

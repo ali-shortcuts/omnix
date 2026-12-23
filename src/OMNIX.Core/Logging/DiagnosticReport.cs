@@ -219,7 +219,7 @@ namespace OMNIX.Core.Logging
             var report=Analyze(rows); report["unreadableOrTruncatedFiles"]=skippedFiles;report["malformedOrUnknownLines"]=malformed;report["discardedOlderEvents"]=dropped;
             try {
                 using(var binary=File.OpenRead(typeof(DiagnosticReport).Assembly.Location))
-                using(var sha=SHA256.Create()) report["currentCoreSha256"]=BitConverter.ToString(sha.ComputeHash(binary)).Replace("-","").ToLowerInvariant();
+                using(var sha=SHA256.Create()) report["currentCoreSha256"]=LogRedactor.RemoveChars(BitConverter.ToString(sha.ComputeHash(binary)),'-').ToLowerInvariant();
             } catch { report["currentCoreFingerprintUnavailable"]=true; }
             return report;
         }

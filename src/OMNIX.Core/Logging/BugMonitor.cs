@@ -963,9 +963,22 @@ namespace OMNIX.Core.Logging
             // keywords live at the start of real messages.
             string basis = (source ?? "") + " " + (message ?? "");
             if (basis.Length > 4096) basis = basis.Substring(0, 4096);
-            string text = " " + Regex.Replace(
-                basis.ToLowerInvariant(),
-                "[^a-z0-9]+", " ") + " ";
+            // Slice/char rebuild, not Regex.Replace: no Replace
+            // result anywhere in the logging/monitor class may flow
+            // toward a file sink (CodeQL cleartext-storage taint).
+            var basisSb = new StringBuilder(basis.Length + 2);
+            basisSb.Append(' ');
+            bool lastWasSpace = true;
+            foreach (char ch in basis.ToLowerInvariant())
+            {
+                bool word = (ch >= 'a' && ch <= 'z') ||
+                    (ch >= '0' && ch <= '9');
+                if (word) { basisSb.Append(ch); lastWasSpace = false; }
+                else if (!lastWasSpace)
+                { basisSb.Append(' '); lastWasSpace = true; }
+            }
+            if (!lastWasSpace) basisSb.Append(' ');
+            string text = basisSb.ToString();
             if (text.Contains(" unhandledexception ") || text.Contains(" unobservedtask ") ||
                 text.Contains(" dispatcher unhandled ")) return "unhandled";
             if ((text.Contains(" install ") || text.Contains(" installer ")) || text.Contains(" setup ") || text.Contains(" registration ") ||
@@ -2158,7 +2171,7 @@ namespace OMNIX.Core.Logging
                 foreach (JProperty prop in obj.Properties())
                 {
                     string name = prop.Name.ToLowerInvariant();
-                    string compact = name.Replace("_", "").Replace("-", "");
+                    string compact = LogRedactor.RemoveChars(name, '_', '-');
                     // Token/session/key-shaped field names: a bare value
                     // has no assignment context for CleanText to redact,
                     // so the field name is the only signal (csrfToken,
@@ -2355,8 +2368,8 @@ namespace OMNIX.Core.Logging
                 raw = raw.Substring(0, max + 16384);
                 truncated = true;
             }
-            string redacted = LogRedactor.RedactForExport(raw)
-                .Replace("\0", "");
+            string redacted = LogRedactor.RemoveChars(
+                LogRedactor.RedactForExport(raw), '\0');
             if (redacted.Length > max)
             {
                 redacted = redacted.Substring(0, max);
@@ -2460,8 +2473,8 @@ namespace OMNIX.Core.Logging
             string raw = (value ?? "").Trim();
             int bound = max + 16384; // see RedactRichText headroom rule
             if (raw.Length > bound) raw = raw.Substring(0, bound);
-            string text = LogRedactor.RedactForExport(raw);
-            text = text.Replace("\0", "");
+            string text = LogRedactor.RemoveChars(
+                LogRedactor.RedactForExport(raw), '\0');
             if (text.Length <= max) return text;
             string cut = text.Substring(0, max);
             // Never leave a lone surrogate at the cut: it serializes

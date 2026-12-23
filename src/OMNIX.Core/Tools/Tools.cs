@@ -3089,17 +3089,30 @@ namespace OMNIX.Core.Tools
             // Match native wrapper decoding: some providers JSON-encode
             // args as a string. Decode one layer only; the Gateway
             // still requires a bounded JSON object. args:null / []
-            // means no arguments, not malformed JSON.
-            string args = argument.Type == JTokenType.Null ||
-                    (argument is JArray && ((JArray)argument).Count == 0)
+            // means no arguments for a READ tool, but for a write or
+            // submit_execution_plan it is malformed protocol: silently
+            // normalizing it to {} skipped the gateway protocol-repair
+            // turn that teaches "args is a JSON OBJECT" and let a
+            // half-specified write reach the plan gate instead
+            // (PlanRecoveryGatewayRegression). Keep [] / null verbatim
+            // there so validation rejects it and repair runs, exactly
+            // like native transport.
+            string normalizedTool = ToolNames.Normalize(tool);
+            bool emptyArgs = argument.Type == JTokenType.Null ||
+                (argument is JArray && ((JArray)argument).Count == 0);
+            bool argsRequired = ToolNames.IsWriteTool(normalizedTool) ||
+                normalizedTool == ToolNames.SubmitExecutionPlan;
+            string args = emptyArgs && !argsRequired
                 ? "{}"
+                : emptyArgs
+                    ? argument.ToString(Formatting.None)
                 : argument.Type == JTokenType.String
                     ? RepairJson((string)argument)
                     : argument.ToString(Formatting.None);
             if (string.IsNullOrWhiteSpace(args)) args = "{}";
             return new ToolCall
             {
-                Name = ToolNames.Normalize(tool),
+                Name = normalizedTool,
                 SalvagedTruncated = salvaged,
                 ArgumentsJson = args
             };
