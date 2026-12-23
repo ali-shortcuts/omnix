@@ -119,6 +119,7 @@ namespace OMNIX.Core.Ui
                 if (_jumpTimer != null) { _jumpTimer.Stop(); _jumpTimer = null; }
                 if (_statusTimer != null) { _statusTimer.Stop(); _statusTimer = null; }
                 if (_selectionScrollTimer != null) _selectionScrollTimer.Stop();
+                StopKernelAnimation();
                 _selectionDragging = false;
                 StopElapsedTimer();
                 CompleteInlineConfirm(false);
@@ -1188,6 +1189,7 @@ namespace OMNIX.Core.Ui
                     CreateRendered(_allTurns[i], -1);
             }
             finally { _reloading = false; }
+            UpdateEmptyHero();
             _pinned = true;
             _unseenCount = 0;
             UpdateEarlierButton();
@@ -1269,6 +1271,7 @@ namespace OMNIX.Core.Ui
 
             // The visible surface renders now; the hidden one renders lazily on toggle.
             if (TranscriptVisible) RenderConversationPart(part, part.Text, false);
+            if (!_reloading) UpdateEmptyHero();
             return bubble;
         }
 
@@ -1924,7 +1927,7 @@ namespace OMNIX.Core.Ui
                 BugMonitor.RecordStructured("error", "ui",
                     "activity_header", headerViolation,
                     "ui/activity_header " + headerViolation,
-                    "generation=" + _executionGeneration, null, null,
+                    "generation=" + _executionGeneration, 0, null,
                     null, Logger.OfficeVersion,
                     BugMonitor.CurrentTraceId, true);
             }
@@ -2561,6 +2564,7 @@ namespace OMNIX.Core.Ui
                 MessagesScroll.Focus();
             }
             if (_pinned) QueueScrollToBottom();
+            UpdateEmptyHero();
             UpdateJumpButton();
         }
 

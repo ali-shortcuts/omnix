@@ -167,11 +167,14 @@ namespace OMNIX.Core.AiGateway
                     string diagnostic = Diagnostic(provider, statusCode, category);
                     if (category == "provider_unavailable")
                     {
-                        int? effectiveRetryAfter = retryAfterSeconds.HasValue && retryAfterSeconds.Value >= 0
+                        // Distinct name: switch-case locals share the
+                        // switch scope, so reusing the 429 case's
+                        // effectiveRetryAfter here is CS0136.
+                        int? unavailableRetryAfter = retryAfterSeconds.HasValue && retryAfterSeconds.Value >= 0
                             ? retryAfterSeconds
                             : ProviderProtocol.BodyRetryAfterSeconds(detectionBody);
-                        if (effectiveRetryAfter.HasValue)
-                            diagnostic += "; retry_after_seconds=" + effectiveRetryAfter.Value;
+                        if (unavailableRetryAfter.HasValue)
+                            diagnostic += "; retry_after_seconds=" + unavailableRetryAfter.Value;
                     }
                     return OmnixException.Provider(diagnostic);
             }

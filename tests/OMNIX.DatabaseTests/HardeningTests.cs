@@ -157,6 +157,28 @@ internal static class HardeningTests
             Check(LogFileWriter.TryAppend(path, "world\n"), "logwriter: second append");
             Eq("hello\nworld\n", File.ReadAllText(path), "logwriter: content intact");
 
+            // Sink-side redaction (v0.2 CodeQL cleartext-storage):
+            // TryAppend must not trust callers to have redacted.
+            string sinkCanary = "QwErTy12345678UiOpAsDf87654321Gh";
+            LogRedactor.RegisterKnownSecret(sinkCanary);
+            try
+            {
+                string sinkPath = Path.Combine(dir, "sink.log");
+                Check(LogFileWriter.TryAppend(sinkPath,
+                        "bare " + sinkCanary + " api_key=zzz123456789\n"),
+                    "logwriter: sink-redacted append succeeds");
+                string sinkText = File.ReadAllText(sinkPath);
+                Check(!sinkText.Contains(sinkCanary) &&
+                        sinkText.Contains("<redacted-key>"),
+                    "logwriter: registered secret never reaches disk", sinkText);
+                Check(!sinkText.Contains("zzz123456789"),
+                    "logwriter: api_key assignment redacted at sink", sinkText);
+                Check(LogRedactor.ContainsKnownSecret("x " + sinkCanary) &&
+                        !LogRedactor.ContainsKnownSecret(sinkText),
+                    "logwriter: ContainsKnownSecret detects verbatim secret");
+            }
+            finally { LogRedactor.ClearKnownSecretsForTests(); }
+
             // Disk-full / locked / unauthorized: bounded retries, false, no throw.
             int attempts = 0;
             bool ok = LogFileWriter.TryAppend(path, "x\n", (p, t) =>

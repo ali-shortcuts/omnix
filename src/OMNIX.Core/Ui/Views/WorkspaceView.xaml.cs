@@ -37,6 +37,7 @@ namespace OMNIX.Core.Ui
             InitializeComponent();
             _controller = controller;
             ChatPage.Initialize(controller);
+            InitUpdateUi();
             _ready = true;
             TabChat.IsChecked = true;
         }

@@ -140,6 +140,8 @@ internal static class Program
         SkillEvalTests.Run(Check, Eq);
         SafetyTests.Run(Check, Eq);
         HardeningTests.Run(Check, Eq);
+        UpdateServiceTests.Run((ok, name) => Check(ok, name));
+        ToolCatalogTests.Run((ok, name) => Check(ok, name));
         JournalTests.Run(Check, Eq);
         WordReviewTests.Run(Check, Eq);
         LaneWordTests.Run(Check, Eq);

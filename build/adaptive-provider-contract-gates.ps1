@@ -41,8 +41,8 @@ foreach ($needle in @(
     'CircuitOpenUntilUtc',
     'ShouldOpenCircuit(OmnixException error)',
     'RecordFailure(string providerId, string model, OmnixException error)',
-    'category=provider_unavailable',
-    'category=rate_limit_or_quota'
+    'case "provider_unavailable":',
+    'case "rate_limit_or_quota":'
 )) { Require $health $needle 'adaptive provider state/classification drifted.' }
 Forbid $health 'ChatRequest' 'health telemetry must never retain request/prompt content.'
 Forbid $health 'ApiKey' 'health telemetry must never retain provider secrets.'

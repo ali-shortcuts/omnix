@@ -369,4 +369,24 @@
     <sys:String x:Key="S.Settings.ModelState.Testing">Testing…</sys:String>
     <sys:String x:Key="S.Settings.ModelState.PaymentRequired">Payment/credit required</sys:String>
     <sys:String x:Key="S.Settings.ModelState.Cancelled">Stopped</sys:String>
+    <sys:String x:Key="S.Preview.Badge">Preview</sys:String>
+    <sys:String x:Key="S.Preview.Note">Preview — OMNIX is still growing, so this may change.</sys:String>
+    <sys:String x:Key="S.Chat.EmptyTitle">How can OMNIX help?</sys:String>
+    <sys:String x:Key="S.Update.Menu">Check for updates</sys:String>
+    <sys:String x:Key="S.Update.Checking">Checking for updates…</sys:String>
+    <sys:String x:Key="S.Update.UpToDate">OMNIX {0} is up to date.</sys:String>
+    <sys:String x:Key="S.Update.Available">OMNIX {0} is available.</sys:String>
+    <sys:String x:Key="S.Update.Badge">Update {0}</sys:String>
+    <sys:String x:Key="S.Update.Now">Update now</sys:String>
+    <sys:String x:Key="S.Update.Downloading">Downloading OMNIX {0}…</sys:String>
+    <sys:String x:Key="S.Update.Verifying">Verifying download…</sys:String>
+    <sys:String x:Key="S.Update.Starting">Verified. Starting the installer…</sys:String>
+    <sys:String x:Key="S.Update.Failed">Update check failed. Check your connection and try again.</sys:String>
+    <sys:String x:Key="S.Update.ChecksumFailed">Download did not match its checksum, so nothing was run.</sys:String>
+    <sys:String x:Key="S.Tools.Menu">Tools</sys:String>
+    <sys:String x:Key="S.Tools.Title">OMNIX tools</sys:String>
+    <sys:String x:Key="S.Tools.Search">Search tools…</sys:String>
+    <sys:String x:Key="S.Tools.Count">Tools: {0}</sys:String>
+    <sys:String x:Key="S.Tools.None">No tools match your search.</sys:String>
+    <sys:String x:Key="S.Tools.UsePrompt">Use the {0} tool: </sys:String>
 </ResourceDictionary>

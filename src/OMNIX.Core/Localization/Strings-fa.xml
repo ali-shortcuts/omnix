@@ -369,4 +369,24 @@
     <sys:String x:Key="S.Settings.ModelState.Testing">در حال آزمایش…</sys:String>
     <sys:String x:Key="S.Settings.ModelState.PaymentRequired">پرداخت/اعتبار لازم است</sys:String>
     <sys:String x:Key="S.Settings.ModelState.Cancelled">متوقف شد</sys:String>
+    <sys:String x:Key="S.Preview.Badge">پیش‌نمایش</sys:String>
+    <sys:String x:Key="S.Preview.Note">پیش‌نمایش — OMNIX هنوز در حال رشد است و ممکن است تغییر کند.</sys:String>
+    <sys:String x:Key="S.Chat.EmptyTitle">OMNIX چطور می‌تواند کمک کند؟</sys:String>
+    <sys:String x:Key="S.Update.Menu">بررسی به‌روزرسانی</sys:String>
+    <sys:String x:Key="S.Update.Checking">در حال بررسی به‌روزرسانی…</sys:String>
+    <sys:String x:Key="S.Update.UpToDate">OMNIX {0} به‌روز است.</sys:String>
+    <sys:String x:Key="S.Update.Available">OMNIX {0} در دسترس است.</sys:String>
+    <sys:String x:Key="S.Update.Badge">به‌روزرسانی {0}</sys:String>
+    <sys:String x:Key="S.Update.Now">همین حالا به‌روز کن</sys:String>
+    <sys:String x:Key="S.Update.Downloading">در حال دانلود OMNIX {0}…</sys:String>
+    <sys:String x:Key="S.Update.Verifying">در حال بررسی درستی دانلود…</sys:String>
+    <sys:String x:Key="S.Update.Starting">بررسی شد. نصب‌کننده شروع می‌شود…</sys:String>
+    <sys:String x:Key="S.Update.Failed">بررسی به‌روزرسانی ناموفق بود. اتصال را بررسی و دوباره تلاش کن.</sys:String>
+    <sys:String x:Key="S.Update.ChecksumFailed">دانلود با چک‌سام آن یکی نبود، پس هیچ چیزی اجرا نشد.</sys:String>
+    <sys:String x:Key="S.Tools.Menu">ابزارها</sys:String>
+    <sys:String x:Key="S.Tools.Title">ابزارهای OMNIX</sys:String>
+    <sys:String x:Key="S.Tools.Search">جست‌وجوی ابزار…</sys:String>
+    <sys:String x:Key="S.Tools.Count">ابزارها: {0}</sys:String>
+    <sys:String x:Key="S.Tools.None">ابزاری با جست‌وجوی شما پیدا نشد.</sys:String>
+    <sys:String x:Key="S.Tools.UsePrompt">از ابزار {0} استفاده کن: </sys:String>
 </ResourceDictionary>

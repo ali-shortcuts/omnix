@@ -127,6 +127,7 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
@@ -140,6 +141,7 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
@@ -163,14 +165,59 @@
                 <RadioButton x:Name="TabAbout" Visibility="Collapsed" Style="{StaticResource TabToggle}"
                              GroupName="OmnixTabs" Content="{DynamicResource S.Tab.About}" Checked="ShowAbout" />
                 <RadioButton x:Name="TabLearn" Visibility="Collapsed" Style="{StaticResource TabToggle}" GroupName="OmnixTabs" Content="{DynamicResource S.Tab.Learn}" Checked="ShowLearn" />
-                <Button x:Name="WorkspaceMenuButton" Grid.Column="3" Content="☰" FontFamily="Segoe UI Symbol" Style="{StaticResource OmnixButton}"
+                <!-- Update check lives at the top, compact beside the
+                     menu; it becomes an accent badge naming the new
+                     version when one exists. The exact
+                     Chat|Templates|Settings|menu order is unchanged. -->
+                <Button x:Name="UpdateButton" Grid.Column="3" Content="⬆"
+                        FontFamily="Segoe UI Symbol" Style="{StaticResource OmnixButton}"
+                        Click="OnUpdateButton" Margin="2,0,0,0" Padding="5,0"
+                        MinHeight="20" FontSize="12.5" VerticalAlignment="Center"
+                        ToolTip="{DynamicResource S.Update.Menu}"
+                        AutomationProperties.AutomationId="OMNIX.UpdateButton"
+                        AutomationProperties.Name="{DynamicResource S.Update.Menu}" />
+                <Button x:Name="WorkspaceMenuButton" Grid.Column="4" Content="☰" FontFamily="Segoe UI Symbol" Style="{StaticResource OmnixButton}"
                         Click="OpenWorkspaceMenu" Margin="2,0,0,0" Padding="5,0" MinHeight="20" FontSize="12.5" VerticalAlignment="Center" ToolTip="{DynamicResource S.Menu}"
                         AutomationProperties.AutomationId="OMNIX.WorkspaceMenu" AutomationProperties.Name="{DynamicResource S.Menu}" />
             </Grid>
         </Border>
 
+        <!-- Update banner: check result / progress / one-click
+             verified install. Collapsed until relevant. -->
+        <Border x:Name="UpdateBanner" Grid.Row="1" Visibility="Collapsed"
+                Background="{DynamicResource B.Surface}"
+                BorderBrush="{DynamicResource B.Accent}" BorderThickness="0,0,0,1"
+                Padding="8,4"
+                AutomationProperties.AutomationId="OMNIX.UpdateBanner">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="UpdateBannerText" Grid.Column="0"
+                           FontSize="12" TextWrapping="Wrap"
+                           VerticalAlignment="Center"
+                           Foreground="{DynamicResource B.Foreground}"
+                           AutomationProperties.LiveSetting="Polite" />
+                <Button x:Name="UpdateNowButton" Grid.Column="1"
+                        Style="{StaticResource OmnixButton}"
+                        Content="{DynamicResource S.Update.Now}"
+                        Visibility="Collapsed" Margin="6,0,0,0" Padding="8,1"
+                        MinHeight="22" Click="OnUpdateNow"
+                        AutomationProperties.AutomationId="OMNIX.UpdateNowButton"
+                        AutomationProperties.Name="{DynamicResource S.Update.Now}" />
+                <Button x:Name="UpdateBannerClose" Grid.Column="2"
+                        Style="{StaticResource OmnixButton}" Content="✕"
+                        Margin="4,0,0,0" Padding="5,0" MinHeight="22"
+                        Click="OnUpdateBannerClose"
+                        AutomationProperties.AutomationId="OMNIX.UpdateBannerClose"
+                        AutomationProperties.Name="{DynamicResource S.Update.Menu}" />
+            </Grid>
+        </Border>
+
         <!-- Pages -->
-        <Grid Grid.Row="1">
+        <Grid Grid.Row="2">
             <local:ChatView x:Name="ChatPage" />
             <!-- Lazy: SettingsView (20 KB BAML) is built on first show, not at pane creation. -->
             <ContentControl x:Name="SettingsPage" Visibility="Collapsed" />

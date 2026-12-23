@@ -79,6 +79,8 @@
     <Compile Include="..\..\src\OMNIX.Core\Tools\Tools.cs" Link="Tools\Tools.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\DuplicateCallBreaker.cs" Link="Tools\DuplicateCallBreaker.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\ToolSchemas.cs" Link="Tools\ToolSchemas.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Tools\ToolCatalog.cs" Link="Tools\ToolCatalog.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Updates\UpdateService.cs" Link="Updates\UpdateService.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\ModelSelfAccess.cs" Link="Tools\ModelSelfAccess.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\DocumentSearch.cs" Link="Tools\DocumentSearch.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\ChangeJournal.cs" Link="Tools\ChangeJournal.cs" />

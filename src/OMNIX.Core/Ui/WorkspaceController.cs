@@ -297,6 +297,7 @@ namespace OMNIX.Core.Ui
         /// <summary>True in Word, where the tracked-changes review list
         /// exists. Other hosts never show the review button/panel.</summary>
         public bool HasWordReview { get { return _adapter is Context.IWordReviewHost; } }
+        public Context.HostType Host { get { return _adapter != null ? _adapter.Host : Context.HostType.Excel; } }
 
         /// <summary>Current tracked-changes snapshot for the review
         /// panel, or null outside Word / on a read failure.</summary>

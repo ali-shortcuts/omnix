@@ -117,13 +117,6 @@ namespace OMNIX.Core.AiGateway.Adapters
                         var freeRoutes = new HashSet<string>(StringComparer.Ordinal);
                         var vision = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-                        int? catalogError = ProviderProtocol.EmbeddedErrorStatus(root);
-                        if (catalogError.HasValue)
-                            throw HttpStatusMapper.Map(catalogError.Value, "", "Hugging Face",
-                                ProviderProtocol.EmbeddedRetryAfterSeconds(root));
-                        if (ProviderProtocol.HasEmbeddedError(root))
-                            throw OmnixException.Provider(
-                                "Hugging Face model catalog returned an embedded error.; category=embedded_error; provider_response_body=REDACTED");
                         var data = root["data"] as JArray;
                         var seenBase = new HashSet<string>(StringComparer.Ordinal);
                         if (data != null)

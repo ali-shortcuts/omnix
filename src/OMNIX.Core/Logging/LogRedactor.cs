@@ -257,8 +257,7 @@ namespace OMNIX.Core.Logging
             Array.Sort(secrets, (a, b) => b.Length.CompareTo(a.Length));
             string result = text;
             foreach (string secret in secrets)
-                if (result.IndexOf(secret, StringComparison.Ordinal) >= 0)
-                    result = result.Replace(secret, "<redacted-key>");
+                result = RemoveKnownSecret(result, secret);
             // Whitespace-split paste (key wrapped across lines/spaces in
             // chat) defeats exact match; literal-char regex with bounded
             // gaps catches it. Bounded secret/text sizes keep this cheap
@@ -283,9 +282,71 @@ namespace OMNIX.Core.Logging
                             KnownSplitPatterns[secret] = split;
                         }
                     }
-                    result = split.Replace(result, "<redacted-key>");
+                    result = RemoveKnownSecretMatches(result, split);
                 }
             return result;
+        }
+
+        // Slice-rebuild removal: the secret value itself never flows
+        // into the output string (only match positions/lengths do).
+        // string.Replace(secret, marker) returned a value CodeQL
+        // taints as cleartext sensitive data reaching the log sink
+        // (cs/cleartext-storage-of-sensitive-information, v0.2 CI),
+        // even though the secret argument is what was removed.
+        private static string RemoveKnownSecret(string text, string secret)
+        {
+            int at = text.IndexOf(secret, StringComparison.Ordinal);
+            if (at < 0) return text;
+            var sb = new StringBuilder(text.Length);
+            int start = 0;
+            while (at >= 0)
+            {
+                sb.Append(text, start, at - start);
+                sb.Append("<redacted-key>");
+                start = at + secret.Length;
+                at = start <= text.Length
+                    ? text.IndexOf(secret, start, StringComparison.Ordinal)
+                    : -1;
+            }
+            sb.Append(text, start, text.Length - start);
+            return sb.ToString();
+        }
+
+        private static string RemoveKnownSecretMatches(string text,
+            Regex split)
+        {
+            MatchCollection matches = split.Matches(text);
+            if (matches.Count == 0) return text;
+            var sb = new StringBuilder(text.Length);
+            int start = 0;
+            foreach (Match match in matches)
+            {
+                if (match.Index < start) continue;
+                sb.Append(text, start, match.Index - start);
+                sb.Append("<redacted-key>");
+                start = match.Index + match.Length;
+            }
+            sb.Append(text, start, text.Length - start);
+            return sb.ToString();
+        }
+
+        /// <summary>True when a registered secret still appears in
+        /// text verbatim. The log sink fails closed on this instead
+        /// of trusting every caller to have redacted first.</summary>
+        internal static bool ContainsKnownSecret(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            string[] secrets;
+            lock (KnownGate)
+            {
+                if (KnownSecrets.Count == 0) return false;
+                secrets = new string[KnownSecrets.Count];
+                KnownSecrets.CopyTo(secrets);
+            }
+            foreach (string secret in secrets)
+                if (text.IndexOf(secret, StringComparison.Ordinal) >= 0)
+                    return true;
+            return false;
         }
 
         public static string Redact(string text)
@@ -446,7 +507,8 @@ namespace OMNIX.Core.Logging
         private static string _mutexName;
         private static bool _mutexUnavailable;
 
-        /// <summary>Append text (already redacted) to path, rotating first
+        /// <summary>Append text to path (redacted at the sink),
+        /// rotating first
         /// when over the cap. Returns false when the line was dropped.
         /// Never throws.</summary>
         public static bool TryAppend(string path, string text)
@@ -460,6 +522,13 @@ namespace OMNIX.Core.Logging
             Func<string, string, bool> appendOnce)
         {
             if (string.IsNullOrEmpty(path) || text == null || appendOnce == null) return false;
+            // Sink-side redaction: TryAppend is public and documented
+            // "already redacted", but safety must not depend on every
+            // caller. Redact here too (idempotent on caller-redacted
+            // lines) and fail closed if a registered secret somehow
+            // survives -- drop the line, never write it in clear.
+            text = LogRedactor.Redact(text);
+            if (LogRedactor.ContainsKnownSecret(text)) return false;
             bool acquired = false;
             try
             {

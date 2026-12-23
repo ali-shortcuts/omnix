@@ -44,11 +44,16 @@ OMNIX یک افزونهٔ هوش مصنوعی برای Microsoft Word، Excel و
 - **نصب‌کنندهٔ سبک (Lite)** و نسخهٔ آفلاین؛ دروازهٔ نسخهٔ Office و ویندوز.
 - **رابط کامل فارسی راست‌چین / انگلیسی چپ‌چین**، قابل انتخاب، بدون راه‌اندازی مجدد.
 - **یادگیری ناشناس** ساختارها + بستهٔ دانش GitHub؛ اشتراک فقط با اجازهٔ شما.
+- **نشان پیش‌نمایش** روی هر گفت‌وگوی خالی، پنل دسته‌بندی‌شده و
+  قابل جست‌وجوی **ابزارها** در منوی ☰، و **بررسی به‌روزرسانی** در
+  بالای برنامه: بررسی خودکار در پس‌زمینه، نشان به‌روزرسانی را نشان
+  می‌دهد و با یک کلیک نصب‌کنندهٔ Lite دانلود، چک‌سام آن بررسی و
+  اجرا می‌شود.
 - **مانیتور باگ:** خطاها خودکار در `%LOCALAPPDATA%\OMNIX\logs\omnix-bugs.json` ثبت می‌شوند؛ اگر تب OMNIX نیامد، همین فایل را کامل بفرستید. هیچ داده‌ای خودکار فرستاده نمی‌شود.
 
 ### صادقانه بدانید
 - رفتار واقعی داخل Windows/Office هنوز روی کامپیوتر واقعی آزمایش نهایی
-  نشده است؛ تست خودکار (۴۵٬۷۶۶ تست) و بیلد ویندوز در CI انجام شده، اما
+  نشده است؛ تست خودکار (۴۵٬۸۵۶ تست) و بیلد ویندوز در CI انجام شده، اما
   آزمایش پنج دستور روی Office واقعی قدم بعدی است.
 - نرخ‌ها و اعداد رسمی دولتی که از منبع مطمئن ثابت نشده، ساخته نشده‌اند؛
   فیلد قابل تنظیم‌اند.
@@ -95,11 +100,16 @@ and document building from Persian or English instructions.
 - **Full Persian RTL / English LTR UI**, selectable without restart.
 - **Anonymized structural learning** + GitHub knowledge pack; sharing only
   with your permission.
+- **Preview badge** on every empty chat, categorized searchable
+  **Tools** panel in the ☰ menu, and **Check for updates** at the top:
+  background auto-check shows an Update badge when a newer release
+  exists; one click downloads the Lite installer, verifies SHA-256,
+  and starts it.
 - **Bug monitor:** failures are recorded automatically to `%LOCALAPPDATA%\OMNIX\logs\omnix-bugs.json`; if the OMNIX tab never appears, send that file complete (or About → Save complete bug report). Nothing is uploaded automatically.
 
 ### Honest notes
 - Real Windows/Office behaviour has not yet had its final real-machine
-  validation; automated tests (45,766) and Windows CI builds pass, and the
+  validation; automated tests (45,856) and Windows CI builds pass, and the
   five-prompt real-Office test is the next step.
 - Official government rates that could not be verified from reliable
   sources were not invented; they are configurable fields.
