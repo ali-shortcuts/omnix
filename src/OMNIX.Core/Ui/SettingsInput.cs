@@ -58,12 +58,56 @@ namespace OMNIX.Core.Ui
         public static int ExecutionDelayForSave(bool visibleSteps,
             bool teachingMode, int sliderValue, int currentDelayMs)
         {
+            return ExecutionDelayForSave(visibleSteps, teachingMode,
+                sliderValue, currentDelayMs, false);
+        }
+
+        /// <summary>Slider-untouched variant: the snap-to-tick slider
+        /// cannot represent every stored delay (Normal 250 ms on a
+        /// 100 ms tick grid snaps to 200/300 on load), so merely
+        /// opening and leaving Settings silently rewrote the pace.
+        /// When the user never moved the slider, the stored delay
+        /// survives verbatim (teaching floor still applies).</summary>
+        public static int ExecutionDelayForSave(bool visibleSteps,
+            bool teachingMode, int sliderValue, int currentDelayMs,
+            bool sliderUntouchedSinceLoad)
+        {
             int delay = visibleSteps ? sliderValue : 0;
-            if (visibleSteps && currentDelayMs > 0 && currentDelayMs < 100
-                && sliderValue <= 100)
+            if (visibleSteps && sliderUntouchedSinceLoad &&
+                currentDelayMs > 0)
+                delay = currentDelayMs;
+            else if (visibleSteps && currentDelayMs > 0 &&
+                currentDelayMs < 100 && sliderValue <= 100)
                 delay = currentDelayMs;
             if (teachingMode) delay = Math.Max(800, delay);
             return delay;
+        }
+
+        /// <summary>Monitor-safe token for a user-typed id (model /
+        /// provider / skill): only a plain id-shaped value is
+        /// recorded; anything else (a key pasted into the model
+        /// box, detail-forging ';'/'=') becomes "&lt;invalid&gt;" so
+        /// the bug file never carries it, even in structured
+        /// fields that bypass detail redaction.</summary>
+        public static string SafeMonitorToken(string value)
+        {
+            string v = (value ?? "").Trim();
+            if (v.Length == 0 || v.Length > 80) return "<invalid>";
+            for (int i = 0; i < v.Length; i++)
+            {
+                char c = v[i];
+                bool ok = (c >= 'a' && c <= 'z') ||
+                    (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9') ||
+                    c == '.' || c == '-' || c == '_' || c == '/' ||
+                    c == ':' || c == '+';
+                if (!ok) return "<invalid>";
+            }
+            // Key-shaped long opaque tokens are never model ids.
+            if (v.Length >= 32 && v.IndexOfAny(
+                    new[] { '.', '-', '_', '/', ':', '+' }) < 0)
+                return "<invalid>";
+            return v;
         }
 
         /// <summary>Blank business defaults fall back to the shipped

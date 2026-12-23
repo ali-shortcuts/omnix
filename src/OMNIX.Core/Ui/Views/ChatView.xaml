@@ -155,6 +155,7 @@
             </Setter>
         </Style>
         <Style x:Key="CompactMenuItemStyle" TargetType="MenuItem">
+            <Setter Property="FontFamily" Value="Arial, Tahoma" />
             <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="FontSize" Value="12" />
@@ -181,8 +182,11 @@
                                                Foreground="{TemplateBinding Foreground}"
                                                Visibility="Collapsed"
                                                VerticalAlignment="Center" />
+                                    <!-- Headers are user/model text (chat titles,
+                                         model names): an underscore must display,
+                                         not become an access-key marker. -->
                                     <ContentPresenter Grid.Column="1" ContentSource="Header"
-                                                      RecognizesAccessKey="True"
+                                                      RecognizesAccessKey="False"
                                                       TextElement.Foreground="{TemplateBinding Foreground}"
                                                       VerticalAlignment="Center" />
                                     <TextBlock x:Name="arrow" Grid.Column="2" Text="▸"
@@ -230,6 +234,9 @@
                             <Trigger Property="HasItems" Value="True">
                                 <Setter TargetName="arrow" Property="Visibility" Value="Visible" />
                             </Trigger>
+                            <Trigger Property="FlowDirection" Value="RightToLeft">
+                                <Setter TargetName="arrow" Property="Text" Value="◂" />
+                            </Trigger>
                             <Trigger Property="IsHighlighted" Value="True">
                                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource B.Accent}" />
                                 <Setter Property="Foreground" Value="{DynamicResource B.AccentForeground}" />
@@ -250,7 +257,7 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <ContextMenu x:Key="WorkspaceActions" Style="{StaticResource CompactContextMenuStyle}" Background="{DynamicResource B.Surface}" Foreground="{DynamicResource B.Foreground}" BorderBrush="{DynamicResource B.Border}" BorderThickness="1">
+        <ContextMenu x:Key="WorkspaceActions" MaxWidth="300" Style="{StaticResource CompactContextMenuStyle}" Background="{DynamicResource B.Surface}" Foreground="{DynamicResource B.Foreground}" BorderBrush="{DynamicResource B.Border}" BorderThickness="1">
             <ContextMenu.Resources>
                 <Style TargetType="MenuItem" BasedOn="{StaticResource CompactMenuItemStyle}">
                     <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
@@ -277,9 +284,18 @@
                 <MenuItem Header="{DynamicResource S.Pane.DockRight}" Click="OnMenuDockRight" AutomationProperties.AutomationId="OMNIX.DockRightButton" />
                 <MenuItem Header="{DynamicResource S.Pane.DockLeft}" Click="OnMenuDockLeft" AutomationProperties.AutomationId="OMNIX.DockLeftButton" />
                 <MenuItem Header="{DynamicResource S.Pane.Float}" Click="OnMenuFloatPane" AutomationProperties.AutomationId="OMNIX.FloatPaneButton" />
+                <Separator />
+                <MenuItem Header="{DynamicResource S.Pane.Default}" Click="OnMenuPaneDefault" AutomationProperties.AutomationId="OMNIX.PaneDefault" />
             </MenuItem>
+            <MenuItem Header="{DynamicResource S.Settings.Theme}" Click="OnMenuToggleTheme" AutomationProperties.AutomationId="OMNIX.ThemeToggle" />
             <Separator />
-            <MenuItem x:Name="AllChatsMenuItem" Header="{DynamicResource S.Chat.AllChats}" SubmenuOpened="OnAllChatsOpened" AutomationProperties.AutomationId="OMNIX.AllChatsButton" />
+            <!-- Dummy child: a MenuItem with no items is a leaf in
+                 WPF and never raises SubmenuOpened, so All chats
+                 could not open at all. OnAllChatsOpened clears and
+                 rebuilds the real list (20-30 chats) on open. -->
+            <MenuItem x:Name="AllChatsMenuItem" Header="{DynamicResource S.Chat.AllChats}" SubmenuOpened="OnAllChatsOpened" AutomationProperties.AutomationId="OMNIX.AllChatsButton">
+                <MenuItem Header="{DynamicResource S.Chat.NoChats}" IsEnabled="False" />
+            </MenuItem>
             <MenuItem x:Name="NewChatButton" Header="{DynamicResource S.Chat.NewChat}" Click="OnNewChat" AutomationProperties.AutomationId="OMNIX.NewChatButton" />
             <MenuItem x:Name="CopyButton" Header="{DynamicResource S.Chat.CopyAll}" Click="OnCopy" AutomationProperties.AutomationId="OMNIX.CopyButton" />
             <MenuItem Header="{DynamicResource S.Chat.MessageCards}" Click="OnTranscript" />
@@ -376,6 +392,7 @@
                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                          Background="{DynamicResource B.Background}" Foreground="{DynamicResource B.Foreground}"
                          BorderThickness="0" Padding="10,6" FontSize="15.5"
+                         SelectionBrush="#007AFF" SelectionTextBrush="White" SelectionOpacity="0.85"
                          AutomationProperties.AutomationId="OMNIX.ConversationBody" AutomationProperties.Name="{DynamicResource S.A11y.Conversation}">
                 <FlowDocument PagePadding="0" ColumnWidth="Infinity" FontFamily="Arial, Tahoma" FontSize="15.5" LineHeight="27" />
             </RichTextBox>
@@ -493,6 +510,7 @@
                              AcceptsReturn="True" TextWrapping="Wrap"
                              FontSize="15.5" MinHeight="30" MaxHeight="72" VerticalScrollBarVisibility="Auto"
                              VerticalContentAlignment="Top" Padding="10,6,10,1"
+                             SelectionBrush="#007AFF" SelectionTextBrush="White" SelectionOpacity="0.85"
                              PreviewKeyDown="OnInputKeyDown" TextChanged="OnInputTextChanged" />
                     <!-- Status line (errors / confirmations): inside the composer frame only -->
                     <Border x:Name="StatusBorder" Grid.Row="0" Grid.RowSpan="7" Panel.ZIndex="5" VerticalAlignment="Top" Visibility="Collapsed" Padding="8,2" Margin="4,3,4,0" CornerRadius="6" Background="{DynamicResource B.Surface}" BorderBrush="{DynamicResource B.Border}" BorderThickness="1">
@@ -501,7 +519,7 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock x:Name="StatusText" Grid.Column="0" FontSize="11" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxHeight="18" VerticalAlignment="Center"
+                            <TextBlock x:Name="StatusText" Grid.Column="0" FontSize="12" TextWrapping="Wrap" MaxHeight="54" VerticalAlignment="Center"
                                        AutomationProperties.AutomationId="OMNIX.StatusText"
                                        AutomationProperties.LiveSetting="Polite"
                                        Foreground="{DynamicResource B.Danger}" />
@@ -522,18 +540,18 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="ExecutionElapsed" Grid.Column="0" FontSize="9"
+                        <TextBlock x:Name="ExecutionElapsed" Grid.Column="0" FontSize="10.5"
                                    Foreground="{DynamicResource B.ForegroundDim}"
                                    VerticalAlignment="Center" Margin="0,0,4,0"
                                    AutomationProperties.AutomationId="OMNIX.ExecutionElapsed"
                                    AutomationProperties.LiveSetting="Off" />
                         <TextBlock x:Name="ExecutionText" Grid.Column="1" FontFamily="Arial, Tahoma" FontSize="11.5" FontWeight="Bold"
                                    Foreground="{DynamicResource B.Foreground}"
-                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                   TextWrapping="Wrap" VerticalAlignment="Center"
                                    AutomationProperties.AutomationId="OMNIX.ExecutionStatus"
                                    AutomationProperties.LiveSetting="Polite" />
                         <Button x:Name="ExecutionToggle" Grid.Column="2" Style="{StaticResource MiniButton}"
-                                MinHeight="16" Padding="3,0" FontSize="9.5" Margin="2,0,0,0"
+                                MinHeight="16" Padding="3,0" FontSize="11" Margin="2,0,0,0"
                                 ToolTip="{DynamicResource S.Chat.Steps}" Click="OnExecutionToggle"
                                 AutomationProperties.AutomationId="OMNIX.ExecutionToggle"
                                 AutomationProperties.Name="{DynamicResource S.Chat.Steps}" />
@@ -544,7 +562,7 @@
                     <Border x:Name="ExecutionDetails" Grid.Row="4" Visibility="Collapsed" Margin="0,1,0,1" Padding="0" CornerRadius="0" BorderThickness="0,1,0,1" BorderBrush="{DynamicResource B.Border}" Background="{DynamicResource B.Background}">
                       <StackPanel>
                         <TextBox x:Name="ExecutionHistory" IsReadOnly="True" TextWrapping="Wrap" HorizontalScrollBarVisibility="Disabled"
-                                 MaxHeight="120" VerticalScrollBarVisibility="Auto" FontFamily="Arial, Tahoma" FontSize="9.5" Padding="4,1" Block.LineHeight="12" VerticalContentAlignment="Top"
+                                 MaxHeight="120" VerticalScrollBarVisibility="Auto" FontFamily="Arial, Tahoma" FontSize="11.5" Padding="4,1" Block.LineHeight="16" SelectionBrush="#007AFF" SelectionTextBrush="White" SelectionOpacity="0.85" VerticalContentAlignment="Top"
                                  Background="Transparent" Foreground="{DynamicResource B.Foreground}"
                                  BorderThickness="0" AutomationProperties.AutomationId="OMNIX.ExecutionHistory" AutomationProperties.Name="{DynamicResource S.A11y.ExecutionHistory}" />
                       </StackPanel>
@@ -625,7 +643,7 @@
                                     AutomationProperties.AutomationId="OMNIX.SelectModel"
                                     AutomationProperties.Name="{DynamicResource S.Settings.Models}"
                                     ToolTip="{DynamicResource S.Settings.Models}"
-                                    Click="OnModelMenu" Padding="6,0" MaxWidth="150" MinHeight="20" FontSize="11.5" />
+                                    Click="OnModelMenu" Padding="6,0" MaxWidth="110" MinHeight="20" FontSize="11.5" />
                         </StackPanel>
                         <Button x:Name="SendButton" Grid.Column="2"
                                 AutomationProperties.AutomationId="OMNIX.SendButton"

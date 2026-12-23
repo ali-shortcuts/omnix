@@ -91,10 +91,19 @@ namespace OMNIX.Core.Ui.Markdown
                 foreach (string chunk in markdown.Replace("\r\n", "\n").Split('\n'))
                 {
                     if (chunk.Trim().Length == 0) continue;
-                    doc.Blocks.Add(new Paragraph(new Run(chunk))
+                    // Same per-block direction/isolation as the normal
+                    // path: a long mixed fa/en answer must not render
+                    // every block under the document majority.
+                    FlowDirection direction = BlockDirection(doc, chunk);
+                    doc.Blocks.Add(new Paragraph(new Run(
+                        Localization.BidiText.ForUi(chunk,
+                            direction == FlowDirection.RightToLeft)))
                     {
                         Margin = new Thickness(0, 2, 0, 2),
-                        LineHeight = BodyLineHeight
+                        LineHeight = BodyLineHeight,
+                        FlowDirection = direction,
+                        TextAlignment = direction == FlowDirection.RightToLeft
+                            ? TextAlignment.Right : TextAlignment.Left
                     });
                 }
                 return;
@@ -537,15 +546,33 @@ namespace OMNIX.Core.Ui.Markdown
                         };
                         href.RequestNavigate += delegate(object sender, System.Windows.Navigation.RequestNavigateEventArgs e)
                         {
+                            // Click particle: scheme + host only,
+                            // never the full URL (path/query can
+                            // carry tokens from model output).
+                            bool opened = false;
                             try
                             {
                                 if (e.Uri != null &&
                                     (string.Equals(e.Uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
                                      string.Equals(e.Uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
                                      string.Equals(e.Uri.Scheme, Uri.UriSchemeMailto, StringComparison.OrdinalIgnoreCase)))
+                                {
                                     Util.ProcessLauncher.Open(e.Uri.AbsoluteUri);
+                                    opened = true;
+                                }
                             }
-                            catch { /* navigation is UX only */ }
+                            catch (Exception ex)
+                            {
+                                Logging.Logger.Error("ui",
+                                    "Markdown link open failed", ex);
+                            }
+                            Logging.RuntimeDiagnosticJournal.Ui(
+                                "markdown_link_click",
+                                "scheme=" + (e.Uri == null ? ""
+                                    : e.Uri.Scheme) +
+                                ";host=" + (e.Uri == null ? ""
+                                    : e.Uri.Host) +
+                                ";opened=" + opened);
                             e.Handled = true;
                         };
                         p.Inlines.Add(href);

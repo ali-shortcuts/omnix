@@ -85,6 +85,13 @@ namespace OMNIX.Core.Settings
         // cap, a crafted settings.dat with tens of thousands of tiny
         // entries would be carried through every save forever.
         private const int MaxPreservedKeys = 400;
+        internal const int CurrentSchemaVersion = 6;
+        // Real provider keys are far below this. An unbounded paste was
+        // stored verbatim: past ~12k chars the protected value exceeds
+        // the loader's per-key cap (key silently unavailable next start)
+        // and a large enough paste pushes settings.dat past the 4 MB
+        // loader gate, bricking every stored key as "corrupt".
+        internal const int MaxApiKeyChars = 4096;
 
         private readonly string _path;
         private readonly ISettingsProtector _protector;
@@ -154,7 +161,9 @@ namespace OMNIX.Core.Settings
             if (_watchEnabled) StartWatching();
             // Legacy-plaintext purge / schema migration re-save, as before.
             // Merge-on-save makes this safe against a concurrent host.
-            if (needsPurgeSave) Save();
+            // Explicit-grade: purging legacy plaintext / migrating must
+            // not be blocked by the future-schema routine-save guard.
+            if (needsPurgeSave) SaveCore(true, null, null, -1);
         }
 
         // ------------------------------------------------------------ load
@@ -277,6 +286,15 @@ namespace OMNIX.Core.Settings
                     // values that look like dates stay strings.
                     reader.DateParseHandling = DateParseHandling.None;
                     root = JObject.Load(reader);
+                    // Trailing tokens after the root object mean a torn
+                    // or concatenated write; JObject.Load alone ignores
+                    // them and would silently accept a damaged file.
+                    if (reader.Read())
+                    {
+                        parsed.Corrupt = true;
+                        parsed.CorruptReason = "trailing data";
+                        return parsed;
+                    }
                 }
                 var dto = root.ToObject<SettingsDto>();
                 if (dto == null || dto.Settings == null)
@@ -570,6 +588,21 @@ namespace OMNIX.Core.Settings
                 remotePreserved = remote.PreservedProtected;
             }
 
+            if (!explicitUserSave && !remote.Corrupt && !remote.Missing &&
+                remote.Settings != null &&
+                remote.Settings.SchemaVersion > CurrentSchemaVersion)
+            {
+                // A newer OMNIX wrote this file. This build's DTO drops
+                // fields it does not know, so a routine toggle save here
+                // would silently delete the newer build's settings (and
+                // possibly its privacy semantics). Refuse routine saves;
+                // an explicit Settings-page save is the user's choice.
+                Logger.Error("settings", "Save refused: settings.dat schema " +
+                    remote.Settings.SchemaVersion + " is newer than this build (" +
+                    CurrentSchemaVersion + "); keeping it untouched.", null);
+                return null;
+            }
+
             JObject currentJson = snapshotJson ?? SettingsJson(Settings);
             Dictionary<string, string> currentKeys = snapshotKeys ?? _plainKeys;
             JObject mergedJson = SettingsMerge.MergeSettings(_baseSettings, currentJson, remoteJson);
@@ -689,6 +722,16 @@ namespace OMNIX.Core.Settings
                 }
 
                 string json = JsonConvert.SerializeObject(dto, Formatting.Indented);
+                // Never write a file our own loader would reject as
+                // oversized/corrupt: failing this save keeps the last
+                // good settings.dat (and its keys) intact.
+                if (Magic.Length + Encoding.UTF8.GetByteCount(json) > MaxFileBytes)
+                {
+                    Logger.Error("settings",
+                        "Save refused: serialized settings exceed the " +
+                        MaxFileBytes + "-byte safety limit.", null);
+                    return false;
+                }
                 string directory = Path.GetDirectoryName(_path);
                 if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
                 tmp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -771,7 +814,7 @@ namespace OMNIX.Core.Settings
             RaiseSettingsChanged(pending);
             // A legacy plaintext key found on disk must not linger: re-save
             // (merge-protected) to purge it into DPAPI storage.
-            if (purgePlaintext) Save();
+            if (purgePlaintext) SaveExplicit();
             return applied;
         }
 
@@ -1008,12 +1051,36 @@ namespace OMNIX.Core.Settings
             // secret is exactly the key (send-time validation still
             // rejects internal CR/LF/spaces).
             string key = string.IsNullOrWhiteSpace(plainKey) ? null : plainKey.Trim();
+            if (key != null && (key.Length > MaxApiKeyChars ||
+                ContainsControlChar(key)))
+            {
+                // Reject, never truncate: a truncated key fails auth
+                // mysteriously, and an oversized/control-char paste
+                // (whole config file, header injection shape) must not
+                // reach DPAPI storage. Previous key stays untouched.
+                _lastSaveSucceeded = false;
+                Logger.Error("settings",
+                    "API key rejected: exceeds " + MaxApiKeyChars +
+                    " characters or contains control characters.", null);
+                return;
+            }
             lock (_gate)
             {
                 if (key == null) _plainKeys.Remove(id);
-                else _plainKeys[id] = key;
+                else
+                {
+                    _plainKeys[id] = key;
+                    LogRedactor.RegisterKnownSecret(key);
+                }
             }
             Save();
+        }
+
+        private static bool ContainsControlChar(string value)
+        {
+            foreach (char c in value)
+                if (char.IsControl(c)) return true;
+            return false;
         }
 
         public bool HasApiKey(string providerId)
@@ -1094,7 +1161,13 @@ namespace OMNIX.Core.Settings
             Dictionary<string, string> preserved)
         {
             _plainKeys.Clear();
-            foreach (var kv in plain) _plainKeys[kv.Key] = kv.Value;
+            foreach (var kv in plain)
+            {
+                _plainKeys[kv.Key] = kv.Value;
+                // Known-secret redaction: a bare stored key pasted into
+                // chat/logs must never reach disk or the bug export.
+                LogRedactor.RegisterKnownSecret(kv.Value);
+            }
             _preservedProtected =
                 new Dictionary<string, string>(preserved, StringComparer.OrdinalIgnoreCase);
         }

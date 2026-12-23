@@ -2,7 +2,9 @@ using System;
 using System.Linq;
 using Newtonsoft.Json.Linq;
 using OMNIX.Core.Agent;
+#if !OMNIX_PURE_TEST
 using Word = Microsoft.Office.Interop.Word;
+#endif
 
 namespace OMNIX.Core.Tools
 {
@@ -11,9 +13,11 @@ namespace OMNIX.Core.Tools
     {
         public static int StyleId(string role)
         {
-            if(role=="title") return (int)Word.WdBuiltinStyle.wdStyleTitle;
-            if(role=="heading") return (int)Word.WdBuiltinStyle.wdStyleHeading1;
-            if(role=="body") return (int)Word.WdBuiltinStyle.wdStyleBodyText;
+            // WdBuiltinStyle values (wdStyleTitle/Heading1/BodyText),
+            // literals so pure validation compiles without COM.
+            if(role=="title") return -63;
+            if(role=="heading") return -2;
+            if(role=="body") return -67;
             throw new ArgumentException("role must be title, heading or body.");
         }
         public static void Validate(JObject a)
@@ -26,10 +30,11 @@ namespace OMNIX.Core.Tools
                 throw new ArgumentException("text must be one nonempty paragraph of at most 4000 characters without control characters.");
             if(a["expectedBefore"]==null || a["expectedBefore"].Type!=JTokenType.String || ((string)a["expectedBefore"]).Length>4000)
                 throw new ArgumentException("expectedBefore must contain the exact inspected paragraph text (empty for a new paragraph).");
-            StyleId((string)a["role"]);
+            StyleId(a["role"]!=null&&a["role"].Type==JTokenType.String?(string)a["role"]:null);
             foreach(string name in new[]{"rtl","requireBlankDocument"})
                 if(a[name]!=null && a[name].Type!=JTokenType.Boolean) throw new ArgumentException(name+" must be boolean.");
         }
+#if !OMNIX_PURE_TEST
         public static void Prepare(Word.Document doc,JObject a)
         {
             Validate(a);
@@ -94,5 +99,6 @@ namespace OMNIX.Core.Tools
             }
             finally { if(undo!=null) { try {undo.EndCustomRecord();} catch {} } }
         }
+#endif
     }
 }

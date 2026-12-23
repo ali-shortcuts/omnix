@@ -224,6 +224,13 @@ namespace OMNIX.Core.Settings
                 foreach (var key in excess) Models.Remove(key);
                 changed = true;
             }
+            // Endpoint URLs are stored plaintext (only keys are DPAPI):
+            // an embedded secret (https://user:pass@host/v1?key=...) must
+            // never persist. Strip userinfo/query/fragment on every
+            // normalize (load and save); the adapter still refuses such
+            // endpoints at send time, this keeps them off disk entirely.
+            changed |= SanitizeEndpointUrl(CustomProvider);
+            changed |= SanitizeEndpointUrl(AgentRouter);
             if (SavedModels != null)
             {
                 foreach (var kv in SavedModels)
@@ -235,7 +242,173 @@ namespace OMNIX.Core.Settings
                     }
                 }
             }
+            // String lengths were uncapped: one huge paste (custom model,
+            // endpoint, locale) or a hand-edited file could push
+            // settings.dat past the loader's 4 MB gate, after which the
+            // next start reads it as corrupt and every stored API key is
+            // unreachable. Cap every persisted string here (load + save
+            // both pass through migration) and normalize the model maps:
+            // JSON deserialization gives case-sensitive dictionaries, so
+            // {"Gemini":..,"gemini":..} survived as two entries and the
+            // winner depended on serialization order.
+            changed |= CapAssign(UiLanguage, 32, delegate(string v) { UiLanguage = v; });
+            changed |= CapAssign(SelectedProviderId, 128, delegate(string v) { SelectedProviderId = v; });
+            changed |= CapAssign(PendingProviderId, 128, delegate(string v) { PendingProviderId = v; });
+            changed |= CapAssign(PendingModel, 512, delegate(string v) { PendingModel = v; });
+            changed |= CapAssign(PreferredLocalProviderId, 128, delegate(string v) { PreferredLocalProviderId = v; });
+            changed |= CapAssign(BusinessLocale, 512, delegate(string v) { BusinessLocale = v; });
+            changed |= CapAssign(CloudflareAccountId, 256, delegate(string v) { CloudflareAccountId = v; });
+            changed |= CapEndpoint(CustomProvider);
+            changed |= CapEndpoint(AgentRouter);
+            changed |= NormalizeModels();
+            changed |= NormalizeSavedModels();
             return changed;
+        }
+
+        private static string CapString(string value, int max)
+        {
+            if (value == null || value.Length <= max) return value;
+            int cut = max;
+            if (cut > 0 && char.IsHighSurrogate(value[cut - 1])) cut--;
+            return value.Substring(0, cut);
+        }
+
+        private static bool CapAssign(string value, int max,
+            Action<string> assign)
+        {
+            string capped = CapString(value, max);
+            if (capped == value) return false;
+            assign(capped);
+            return true;
+        }
+
+        private static bool CapEndpoint(CustomProviderConfig config)
+        {
+            if (config == null) return false;
+            bool changed = false;
+            string name = CapString(config.Name, 128);
+            if (name != config.Name) { config.Name = name; changed = true; }
+            string url = CapString(config.BaseUrl, 2048);
+            if (url != config.BaseUrl) { config.BaseUrl = url; changed = true; }
+            string model = CapString(config.Model, 512);
+            if (model != config.Model) { config.Model = model; changed = true; }
+            string apiType = CapString(config.ApiType, 32);
+            if (apiType != config.ApiType) { config.ApiType = apiType; changed = true; }
+            return changed;
+        }
+
+        private bool NormalizeModels()
+        {
+            if (Models == null) return false;
+            var normalized = new Dictionary<string, string>(
+                StringComparer.OrdinalIgnoreCase);
+            bool changed = false;
+            foreach (var kv in Models)
+            {
+                if (string.IsNullOrWhiteSpace(kv.Key) || kv.Key.Length > 128)
+                { changed = true; continue; }
+                string key = kv.Key.Trim();
+                if (key != kv.Key) changed = true;
+                string value = CapString(kv.Value ?? "", 512);
+                if (value != (kv.Value ?? "")) changed = true;
+                string existing;
+                if (normalized.TryGetValue(key, out existing))
+                {
+                    changed = true;
+                    // Keep the non-empty choice when case variants collide.
+                    if (string.IsNullOrWhiteSpace(existing) &&
+                        !string.IsNullOrWhiteSpace(value))
+                        normalized[key] = value;
+                    continue;
+                }
+                normalized[key] = value;
+            }
+            if (normalized.Count > 100)
+            {
+                var excess = new List<string>();
+                foreach (var key in normalized.Keys)
+                    if (excess.Count < normalized.Count - 100) excess.Add(key);
+                foreach (var key in excess) normalized.Remove(key);
+                changed = true;
+            }
+            if (!object.Equals(Models.Comparer, StringComparer.OrdinalIgnoreCase))
+                changed = true;
+            if (changed) Models = normalized;
+            return changed;
+        }
+
+        private bool NormalizeSavedModels()
+        {
+            if (SavedModels == null) return false;
+            var normalized = new Dictionary<string, List<string>>(
+                StringComparer.OrdinalIgnoreCase);
+            bool changed = false;
+            foreach (var kv in SavedModels)
+            {
+                if (string.IsNullOrWhiteSpace(kv.Key) || kv.Key.Length > 128)
+                { changed = true; continue; }
+                string key = kv.Key.Trim();
+                if (key != kv.Key) changed = true;
+                var entries = new List<string>();
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (kv.Value != null)
+                    foreach (string entry in kv.Value)
+                    {
+                        if (string.IsNullOrWhiteSpace(entry)) { changed = true; continue; }
+                        string capped = CapString(entry.Trim(), 512);
+                        if (capped != entry) changed = true;
+                        if (!seen.Add(capped)) { changed = true; continue; }
+                        entries.Add(capped);
+                        if (entries.Count >= 500) break;
+                    }
+                List<string> existing;
+                if (normalized.TryGetValue(key, out existing))
+                {
+                    changed = true;
+                    foreach (string entry in entries)
+                        if (!existing.Contains(entry) && existing.Count < 500)
+                            existing.Add(entry);
+                    continue;
+                }
+                normalized[key] = entries;
+            }
+            if (normalized.Count > 100)
+            {
+                var excess = new List<string>();
+                foreach (var key in normalized.Keys)
+                    if (excess.Count < normalized.Count - 100) excess.Add(key);
+                foreach (var key in excess) normalized.Remove(key);
+                changed = true;
+            }
+            if (!object.Equals(SavedModels.Comparer, StringComparer.OrdinalIgnoreCase))
+                changed = true;
+            if (changed) SavedModels = normalized;
+            return changed;
+        }
+
+        private static bool SanitizeEndpointUrl(CustomProviderConfig config)
+        {
+            if (config == null || string.IsNullOrWhiteSpace(config.BaseUrl))
+                return false;
+            string raw = config.BaseUrl.Trim();
+            Uri uri;
+            if (!Uri.TryCreate(raw, UriKind.Absolute, out uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp &&
+                 uri.Scheme != Uri.UriSchemeHttps))
+                return false; // adapter validation reports it; keep as typed
+            if (string.IsNullOrEmpty(uri.UserInfo) &&
+                string.IsNullOrEmpty(uri.Query) &&
+                string.IsNullOrEmpty(uri.Fragment))
+                return false;
+            var clean = new UriBuilder(uri)
+            {
+                UserName = "",
+                Password = "",
+                Query = "",
+                Fragment = ""
+            };
+            config.BaseUrl = clean.Uri.ToString().TrimEnd('/');
+            return true;
         }
 
         private static bool Clamp(ref int value, int fallback, int min, int max)
@@ -253,10 +426,10 @@ namespace OMNIX.Core.Settings
             var s = new OmnixSettings();
             s.SchemaVersion = 6;
             s.Privacy = PrivacyMode.CloudAllowed;
-            s.SavedModels = new Dictionary<string, List<string>>();
+            s.SavedModels = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
             s.ExecutionStepDelayMs = 250;
             s.BusinessLocale = "Afghanistan; Dari; currency AFN";
-            s.StandingInstructions = new Dictionary<string, string>();
+            s.StandingInstructions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             s.Theme = ThemeMode.Dark; // default black chat background (Ali)
             s.UiLanguage = "en";
             s.SelectedProviderId = "kilo"; // keyless free-first: works on first run without an API key
@@ -264,7 +437,7 @@ namespace OMNIX.Core.Settings
             // No preselected/default model for any provider (incl.
             // NVIDIA Nemotron): Settings shows only "Custom model"
             // until the user selects a detected model or types one.
-            s.Models = new Dictionary<string, string>
+            s.Models = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
                 { "gemini", "" },
                 { "groq", "" },

@@ -687,8 +687,7 @@ namespace OMNIX.Core.Tools
                     if (_default == null)
                     {
                         string dir = Path.Combine(
-                            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                            "OMNIX", "journal");
+                            OMNIX.Core.Logging.OmnixDataPaths.LocalOmnixDir, "journal");
                         _default = new ChangeJournalStore(Path.Combine(dir, "changes.dat"));
                     }
                     return _default;

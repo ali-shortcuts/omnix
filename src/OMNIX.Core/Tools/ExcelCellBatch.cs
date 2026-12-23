@@ -41,7 +41,10 @@ namespace OMNIX.Core.Tools
                 // ValidatePlan tolerates leading space before '='; Excel
                 // would store " =SUM(..)" as text, so trim before writing.
                 if(token["formula"]!=null) return ((string)token["formula"]).Trim();
-                return DateTime.ParseExact((string)token["date"],"yyyy-MM-dd",CultureInfo.InvariantCulture).ToOADate();
+                DateTime date=DateTime.ParseExact((string)token["date"],"yyyy-MM-dd",CultureInfo.InvariantCulture);
+                // Shared Excel-serial correction (Jan/Feb 1900);
+                // ValidatePlan rejects pre-1900 dates.
+                return ExcelSerialDate.ToSerial(date);
             }
             return Convert.ToDouble(token,CultureInfo.InvariantCulture);
         }

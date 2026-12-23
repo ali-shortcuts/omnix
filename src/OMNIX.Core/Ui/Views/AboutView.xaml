@@ -104,18 +104,6 @@
             <TextBlock x:Name="VersionText" Text="v0.2" FontSize="11"
                        Foreground="{DynamicResource B.ForegroundDim}" Margin="0,0,0,10" />
 
-            <Border x:Name="SystemSection" Visibility="Collapsed" Background="{DynamicResource B.Surface}" CornerRadius="10" Padding="12,10" Margin="0,0,0,10">
-                <StackPanel>
-                    <TextBlock x:Name="SystemTitle" Text="{DynamicResource S.System}" FontSize="15" FontWeight="Bold"
-                               Foreground="{DynamicResource B.Foreground}" />
-                    <TextBlock x:Name="SystemCardText" Text="…" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"
-                               Foreground="{DynamicResource B.Foreground}" Margin="0,4,0,0" />
-                    <TextBlock x:Name="SystemHintsText" FontSize="12" TextWrapping="Wrap"
-                               Foreground="{DynamicResource B.ForegroundDim}" Margin="0,4,0,0" />
-                    <TextBlock x:Name="RecentErrorsText" FontSize="12" TextWrapping="Wrap"
-                               Foreground="{DynamicResource B.ForegroundDim}" Margin="0,6,0,0" />
-                </StackPanel>
-            </Border>
 
             <Border x:Name="MonitorSection" Visibility="Collapsed" Background="{DynamicResource B.Surface}" CornerRadius="10" Padding="12,10" Margin="0,0,0,10">
                 <StackPanel>
@@ -165,13 +153,13 @@
                        Foreground="{DynamicResource B.ForegroundDim}"
                        Text="{DynamicResource S.About.Text}" />
 
-            <TextBlock Text="Email" Style="{StaticResource LinkName}" Margin="0,14,0,4" />
-            <Button Style="{StaticResource LinkCard}" Tag="Email" AutomationProperties.Name="Email" Click="Open_Email">
+            <TextBlock Text="{DynamicResource S.About.Email}" Style="{StaticResource LinkName}" Margin="0,14,0,4" />
+            <Button Style="{StaticResource LinkCard}" Tag="Email" AutomationProperties.Name="{DynamicResource S.About.Email}" Click="Open_Email">
                 <StackPanel Orientation="Horizontal">
                     <Path Width="18" Height="18" Fill="{DynamicResource B.Accent}"
                           Data="{StaticResource IconGeometry.Gmail}" Stretch="Uniform" Margin="0,0,10,0" />
                     <StackPanel>
-                        <TextBlock Text="Email" Style="{StaticResource LinkName}" />
+                        <TextBlock Text="{DynamicResource S.About.Email}" Style="{StaticResource LinkName}" />
                         <TextBlock Text="Ali.hekmati2026@gmail.com" Style="{StaticResource LinkHandle}" />
                     </StackPanel>
                 </StackPanel>
@@ -188,12 +176,12 @@
                 </StackPanel>
             </Button>
 
-            <Button Style="{StaticResource LinkCard}" Tag="TelegramChannel" AutomationProperties.Name="Telegram Channel" Click="Open_TelegramChannel">
+            <Button Style="{StaticResource LinkCard}" Tag="TelegramChannel" AutomationProperties.Name="{DynamicResource S.About.TelegramChannel}" Click="Open_TelegramChannel">
                 <StackPanel Orientation="Horizontal">
                     <Path Width="18" Height="18" Fill="{DynamicResource B.Accent}"
                           Data="{StaticResource IconGeometry.TelegramChannel}" Stretch="Uniform" Margin="0,0,10,0" />
                     <StackPanel>
-                        <TextBlock Text="Telegram Channel" Style="{StaticResource LinkName}" />
+                        <TextBlock Text="{DynamicResource S.About.TelegramChannel}" Style="{StaticResource LinkName}" />
                         <TextBlock Text="@Ali_shortcuts" Style="{StaticResource LinkHandle}" />
                     </StackPanel>
                 </StackPanel>

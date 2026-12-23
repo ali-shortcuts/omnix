@@ -46,22 +46,36 @@ namespace OMNIX.Core.Security
                 "[fence-like line in untrusted content neutralized]");
         }
 
+        /// <summary>Explicit marker appended (inside the cap) whenever
+        /// SingleLineName actually cuts content, so the model can tell
+        /// "this field was truncated" from "this is the whole value"
+        /// instead of silently losing a formula/header/label tail.</summary>
+        public const string TruncationMarker = "…[truncated]";
+
         /// <summary>Document/container names placed OUTSIDE the untrusted
         /// fence (the system prompt's LIVE OFFICE LOCATION line) must be
         /// single-line, control/format-free and capped, or a crafted
         /// sheet/document name could break out of its line and pose as
-        /// a system instruction.</summary>
+        /// a system instruction. Callers pass a per-field cap sized to
+        /// the field (a composite exact-location/value/formula field
+        /// needs far more than a sheet name); when the cap cuts, the
+        /// result ends with TruncationMarker and never exceeds
+        /// maxChars, so truncation is explicit, never silent.</summary>
         public static string SingleLineName(string text, int maxChars = 200)
         {
             if (string.IsNullOrEmpty(text)) return "?";
+            if (maxChars < 1) maxChars = 1;
             var sb = new System.Text.StringBuilder();
             foreach (char c in Neutralize(text))
-            {
-                if (sb.Length >= maxChars) break;
                 sb.Append(char.IsControl(c) || c == '\r' || c == '\n' ? ' ' : c);
-            }
             string name = sb.ToString().Trim();
-            return name.Length == 0 ? "?" : name;
+            if (name.Length == 0) return "?";
+            if (name.Length <= maxChars) return name;
+            if (maxChars <= TruncationMarker.Length)
+                return TruncationMarker.Substring(0, maxChars);
+            string kept = name.Substring(
+                0, maxChars - TruncationMarker.Length).TrimEnd();
+            return kept + TruncationMarker;
         }
 
         public static string Wrap(string label, string content)

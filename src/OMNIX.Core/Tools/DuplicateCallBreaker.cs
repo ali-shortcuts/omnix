@@ -108,6 +108,8 @@ namespace OMNIX.Core.Tools
 
         private readonly List<string> _recentExecuted = new List<string>();
         private readonly HashSet<string> _pending = new HashSet<string>();
+        private readonly Dictionary<string, int> _warnCounts =
+            new Dictionary<string, int>();
         private string _lastExecutedFingerprint;
         private int _consecutiveExecuted;
         private string _lastSuccessfulWriteFingerprint;
@@ -128,6 +130,7 @@ namespace OMNIX.Core.Tools
         {
             _recentExecuted.Clear();
             _pending.Clear();
+            _warnCounts.Clear();
             _lastExecutedFingerprint = null;
             _consecutiveExecuted = 0;
             _lastSuccessfulWriteFingerprint = null;
@@ -186,6 +189,7 @@ namespace OMNIX.Core.Tools
             if (verifiedProgress > _lastProgress)
             {
                 _lastProgress = verifiedProgress;
+                _warnCounts.Clear();
                 _recentExecuted.Clear();
                 _lastExecutedFingerprint = null;
                 _consecutiveExecuted = 0;
@@ -262,6 +266,28 @@ namespace OMNIX.Core.Tools
 
         private DuplicateCallDecision Warn(string fingerprint, string alternate)
         {
+            // Warn cycles: a different intervening call clears the
+            // armed warning, so warn -> read -> warn -> read could
+            // repeat to the segment bound without ever tripping.
+            // The third warning for the same fingerprint trips (or
+            // recovers once, while nothing has been written).
+            int warns;
+            _warnCounts.TryGetValue(fingerprint, out warns);
+            _warnCounts[fingerprint] = warns + 1;
+            if (warns + 1 >= 3)
+            {
+                if (_successfulWrites == 0 && Recoveries < MaxRecoveries)
+                {
+                    Recoveries++;
+                    _warned = true;
+                    _warnedFingerprint = fingerprint;
+                    _warnedAlternate = alternate;
+                    _recoveredWarning = true;
+                    return DuplicateCallDecision.Recover;
+                }
+                Trips++;
+                return DuplicateCallDecision.Trip;
+            }
             _warned = true;
             _warnedFingerprint = fingerprint;
             _warnedAlternate = alternate;
@@ -402,7 +428,7 @@ namespace OMNIX.Core.Tools
                        PersianDigits(successfulWrites) + " نوشتن موفق و " +
                        PersianDigits(failedWrites) + " نوشتن ناموفق پیش از توقف ثبت شد؛ " +
                        "تغییرات اعمال‌شده در سند باقی می‌مانند. گام بعدی: سند را بررسی کنید، " +
-                       "بعد درخواست را با توضیح روشن‌تر دوباره بفرستید یا مدل/پرووایدر دیگری را امتحان کنید.";
+                       "بعد درخواست را با توضیح روشن‌تر دوباره بفرستید یا مدل/ارائه‌دهنده دیگری را امتحان کنید.";
             return "OMNIX stopped this request: the model repeated the identical " +
                    toolName + " call after a duplicate-call warning/recovery, so it " +
                    "stopped instead of looping or duplicating work. " +

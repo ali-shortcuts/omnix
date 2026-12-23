@@ -118,8 +118,16 @@ namespace OMNIX.Core.Tools
             if (text.Length > maxChars)
                 throw new ArgumentException(
                     key + " must be at most " + maxChars + " characters.");
-            foreach (char c in text)
+            for (int i = 0; i < text.Length; i++)
             {
+                char c = text[i];
+                if ((char.IsHighSurrogate(c) &&
+                     (i + 1 >= text.Length ||
+                      !char.IsLowSurrogate(text[i + 1]))) ||
+                    (char.IsLowSurrogate(c) &&
+                     (i == 0 || !char.IsHighSurrogate(text[i - 1]))))
+                    throw new ArgumentException(key +
+                        " must not contain unpaired surrogates.");
                 if (char.IsControl(c) || IsBidiSpoof(c))
                     throw new ArgumentException(key +
                         " must not contain control or bidi-override characters.");
@@ -131,7 +139,8 @@ namespace OMNIX.Core.Tools
         {
             return (c >= '\u202A' && c <= '\u202E') ||
                    (c >= '\u2066' && c <= '\u2069') ||
-                   c == '\u200E' || c == '\u200F' || c == '\uFEFF';
+                   c == '\u200E' || c == '\u200F' || c == '\uFEFF' ||
+                   c == '\u061C';
         }
 
         private static string S(JObject a, string key)
@@ -353,6 +362,10 @@ namespace OMNIX.Core.Tools
             Add(plan, (fa ? "ثبت‌کننده: " : "Recorder: ") + recorder +
                 (fa ? " — امضا: [امضا]" : " — signature: [Signature]"),
                 "body", false);
+            // Signature gaps written into the document must be listed,
+            // like the letter path lists [امضا و مهر].
+            if (!plan.Placeholders.Contains(fa ? "[امضا]" : "[Signature]"))
+                plan.Placeholders.Add(fa ? "[امضا]" : "[Signature]");
             CheckParagraphBudget(plan);
             return plan;
         }
@@ -467,7 +480,11 @@ namespace OMNIX.Core.Tools
             var token = a == null ? null : a[key];
             int index;
             if (token == null ||
-                !int.TryParse(token.ToString(),
+                (token.Type != JTokenType.Integer &&
+                 token.Type != JTokenType.String) ||
+                !int.TryParse(
+                    Agent.Database.JalaliCalendar.NormalizeDigits(
+                        token.ToString().Trim()),
                     System.Globalization.NumberStyles.Integer,
                     System.Globalization.CultureInfo.InvariantCulture,
                     out index) || index < 1 || index > 10000)
@@ -649,9 +666,12 @@ namespace OMNIX.Core.Tools
             foreach (string key in new[] { "fontSize", "spaceAfter" })
             {
                 var token = a == null ? null : a[key];
-                if (token == null) continue;
+                if (token == null || token.Type == JTokenType.Null)
+                    continue;
                 double value;
-                if (!double.TryParse(token.ToString(),
+                if (!double.TryParse(
+                        Agent.Database.JalaliCalendar.NormalizeDigits(
+                            token.ToString().Trim()),
                         System.Globalization.NumberStyles.Float,
                         System.Globalization.CultureInfo.InvariantCulture,
                         out value) || double.IsNaN(value) ||
@@ -664,7 +684,8 @@ namespace OMNIX.Core.Tools
                         min + " and " + max + ".");
                 any = true;
             }
-            if (a != null && a["bold"] != null)
+            if (a != null && a["bold"] != null &&
+                a["bold"].Type != JTokenType.Null)
             {
                 bool ignored;
                 if (!bool.TryParse(a["bold"].ToString(), out ignored))

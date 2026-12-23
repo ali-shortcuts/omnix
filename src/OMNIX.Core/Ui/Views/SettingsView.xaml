@@ -68,6 +68,9 @@
             <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CaretBrush" Value="{DynamicResource B.Foreground}" />
+            <Setter Property="SelectionBrush" Value="#007AFF" />
+            <Setter Property="SelectionTextBrush" Value="White" />
+            <Setter Property="SelectionOpacity" Value="0.85" />
             <Setter Property="FontSize" Value="13.5" />
             <Setter Property="Padding" Value="4,3" />
             <Style.Triggers>
@@ -91,6 +94,51 @@
                     <Setter Property="BorderThickness" Value="2" />
                 </Trigger>
             </Style.Triggers>
+        </Style>
+        <!-- Eye toggle: themed like SetButton (it used to fall back to
+             default light WPF chrome on the black pane); checked =
+             key visible = accent fill. -->
+        <Style x:Key="SetToggle" TargetType="ToggleButton">
+            <Setter Property="Background" Value="{DynamicResource B.Surface}" />
+            <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="8,3" />
+            <Setter Property="MinHeight" Value="24" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Grid>
+                        <Border x:Name="bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <Border x:Name="focusRing" BorderBrush="{DynamicResource B.AccentForeground}" BorderThickness="2" CornerRadius="4" Margin="2" IsHitTestVisible="False" Visibility="Collapsed" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="{DynamicResource B.Accent}" />
+                                <Setter Property="Foreground" Value="{DynamicResource B.AccentForeground}" />
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Opacity" Value="0.85" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource B.Foreground}" />
+                                <Setter TargetName="bd" Property="BorderThickness" Value="2" />
+                                <Setter TargetName="focusRing" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="bd" Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
         <Style x:Key="Radio" TargetType="RadioButton" BasedOn="{StaticResource {x:Type RadioButton}}">
             <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
@@ -122,9 +170,9 @@
             <TextBox x:Name="CustomNameBox" AutomationProperties.Name="{DynamicResource S.Settings.CustomName}" Style="{StaticResource Input}" />
             <TextBlock Text="{DynamicResource S.Settings.Endpoint}" Style="{StaticResource FieldLabel}" />
             <ComboBox x:Name="CustomApiTypeCombo" AutomationProperties.Name="{DynamicResource S.Settings.Endpoint}" Style="{StaticResource OmnixCombo}" SelectedIndex="0">
-                <ComboBoxItem Content="OpenAI-compatible" />
-                <ComboBoxItem Content="Anthropic-compatible" />
-                <ComboBoxItem Content="Gemini-compatible" />
+                <ComboBoxItem Content="{DynamicResource S.Settings.ApiType.OpenAI}" />
+                <ComboBoxItem Content="{DynamicResource S.Settings.ApiType.Anthropic}" />
+                <ComboBoxItem Content="{DynamicResource S.Settings.ApiType.Gemini}" />
             </ComboBox>
             <TextBlock Text="{DynamicResource S.Settings.CustomBaseUrl}" Style="{StaticResource FieldLabel}" />
             <TextBox x:Name="CustomBaseUrlBox" FlowDirection="LeftToRight" TextAlignment="Left" AutomationProperties.Name="{DynamicResource S.Settings.CustomBaseUrl}" Style="{StaticResource Input}" />
@@ -143,7 +191,7 @@
                 </Grid.ColumnDefinitions>
                 <PasswordBox x:Name="ApiKeyBox" PasswordChar="*" FlowDirection="LeftToRight" AutomationProperties.Name="{DynamicResource S.Settings.ApiKey}" Style="{StaticResource Secret}" LostFocus="OnApiKeyLostFocus" />
                 <TextBox x:Name="ApiKeyPlainBox" FlowDirection="LeftToRight" TextAlignment="Left" AutomationProperties.Name="{DynamicResource S.Settings.ApiKey}" Style="{StaticResource Input}" Visibility="Collapsed" LostFocus="OnApiKeyLostFocus" />
-                <ToggleButton x:Name="ApiKeyEyeButton" Grid.Column="1" Content="👁" Margin="4,0,0,0" MinWidth="32" MinHeight="24"
+                <ToggleButton x:Name="ApiKeyEyeButton" Grid.Column="1" Style="{StaticResource SetToggle}" Content="👁" Margin="4,0,0,0" MinWidth="32" MinHeight="24"
                               ToolTip="{DynamicResource S.Settings.ShowApiKey}" AutomationProperties.Name="{DynamicResource S.Settings.ShowApiKey}"
                               Click="OnApiKeyEyeClick" />
             </Grid>
@@ -172,7 +220,7 @@
                         AutomationProperties.Name="{DynamicResource S.Stop}"
                         Click="OnCancelTest" Style="{StaticResource SetButton}" Visibility="Collapsed" Margin="6,0,0,0" />
             </WrapPanel>
-            <ScrollViewer x:Name="ModelVerificationScroll" Visibility="Collapsed" MaxHeight="220" HorizontalScrollBarVisibility="Auto"
+            <ScrollViewer x:Name="ModelVerificationScroll" Visibility="Collapsed" MaxHeight="220" HorizontalScrollBarVisibility="Disabled"
                           VerticalScrollBarVisibility="Auto" Margin="0,4,0,0">
                 <StackPanel x:Name="VerifiedModelsPanel" />
             </ScrollViewer>
@@ -205,7 +253,7 @@
             <TextBlock Text="{DynamicResource S.Settings.MonitorFullChatNote}" TextWrapping="Wrap" FontSize="12.5"
                        Foreground="{DynamicResource B.ForegroundDim}" Margin="24,2,0,6" />
             <TextBlock Text="{DynamicResource S.Settings.StagePause}" Style="{StaticResource FieldLabel}" />
-            <Slider x:Name="StepDelaySlider" AutomationProperties.Name="{DynamicResource S.Settings.StagePause}" Minimum="100" Maximum="2000" TickFrequency="100" IsSnapToTickEnabled="True" ValueChanged="OnStepDelayChanged" />
+            <Slider x:Name="StepDelaySlider" AutomationProperties.Name="{DynamicResource S.Settings.StagePause}" Minimum="100" Maximum="2000" TickFrequency="50" IsSnapToTickEnabled="True" ValueChanged="OnStepDelayChanged" />
             <TextBlock x:Name="StepDelayValue" Foreground="{DynamicResource B.Foreground}" />
             <TextBlock Text="{DynamicResource S.Settings.Vision}" Style="{StaticResource FieldLabel}" />
             <ComboBox x:Name="VisionCombo" AutomationProperties.Name="{DynamicResource S.Settings.Vision}" Style="{StaticResource OmnixCombo}">

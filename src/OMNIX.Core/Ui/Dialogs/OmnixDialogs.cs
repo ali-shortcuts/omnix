@@ -66,6 +66,10 @@ namespace OMNIX.Core.Ui.Dialogs
                 MinWidth = Math.Min(380, SystemParameters.WorkArea.Width * 0.95),
                 MaxWidth = Math.Min(460, SystemParameters.WorkArea.Width * 0.95),
                 MaxHeight = Math.Max(320, SystemParameters.WorkArea.Height * 0.92),
+                // Arial-like like every pane view (dialogs used to
+                // fall back to Segoe UI, smaller than the pane).
+                FontFamily = new System.Windows.Media.FontFamily("Arial, Tahoma"),
+                FontSize = 13.5,
                 Background = Safe("B.Background"),
                 Foreground = Safe("B.Foreground", Brushes.Black),
                 UseLayoutRounding = true
@@ -245,10 +249,10 @@ namespace OMNIX.Core.Ui.Dialogs
             System.Windows.Automation.AutomationProperties.SetAutomationId(no, "OMNIX.PrivacyCancel");
             System.Windows.Automation.AutomationProperties.SetAutomationId(yes, "OMNIX.PrivacyAllow");
             System.Windows.Automation.AutomationProperties.SetAutomationId(rememberBox, "OMNIX.PrivacyRemember");
-            no.Click += delegate { window.DialogResult = false; window.Close(); };
-            yes.Click += delegate { allowed = true; window.DialogResult = true; window.Close(); };
-            rememberBox.Checked += delegate { remember = true; };
-            rememberBox.Unchecked += delegate { remember = false; };
+            no.Click += delegate { RuntimeDiagnosticJournal.Ui("dialog_cloud_send_cancel"); window.DialogResult = false; window.Close(); };
+            yes.Click += delegate { RuntimeDiagnosticJournal.Ui("dialog_cloud_send_allow"); allowed = true; window.DialogResult = true; window.Close(); };
+            rememberBox.Checked += delegate { RuntimeDiagnosticJournal.Ui("dialog_cloud_send_remember_on"); remember = true; };
+            rememberBox.Unchecked += delegate { RuntimeDiagnosticJournal.Ui("dialog_cloud_send_remember_off"); remember = false; };
             buttons.Children.Add(no);
             buttons.Children.Add(yes);
             panel.Children.Add(buttons);
@@ -263,8 +267,13 @@ namespace OMNIX.Core.Ui.Dialogs
                 // Privacy confirmation fails CLOSED: a dialog that could
                 // not be shown is a "no", never an implicit allow.
                 Logger.Error("ui", "Cloud-send confirmation dialog failed", ex);
+                RuntimeDiagnosticJournal.Ui("dialog_cloud_send_outcome",
+                    "allowed=False;remember=False;failed=True");
                 return Tuple.Create(false, false);
             }
+            // Outcome particle also covers the window X (no click).
+            RuntimeDiagnosticJournal.Ui("dialog_cloud_send_outcome",
+                "allowed=" + allowed + ";remember=" + remember);
             return Tuple.Create(allowed, remember);
         }
 
@@ -284,8 +293,10 @@ namespace OMNIX.Core.Ui.Dialogs
             var window = BuildShell(title);
             window.FlowDirection = fa ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
             var panel = new StackPanel { Margin = new Thickness(16), MinWidth = Math.Min(380, SystemParameters.WorkArea.Width * 0.9) };
-            panel.Children.Add(new ThemeText(title, 14, bold: true));
-            panel.Children.Add(new ThemeText(explanation, 11.5, dim: true));
+            panel.Children.Add(new ThemeText(
+                Localization.BidiText.ForUi(title, fa), 14, bold: true));
+            panel.Children.Add(new ThemeText(
+                Localization.BidiText.ForUi(explanation, fa), 11.5, dim: true));
             var previewBox = new TextBox
             {
                 Text = preview ?? "",
@@ -318,18 +329,18 @@ namespace OMNIX.Core.Ui.Dialogs
             var cancel = MakeButton(Localization.Strings.T("S.Privacy.Cancel", lang), false);
             cancel.IsCancel = true; cancel.IsDefault = true;
             System.Windows.Automation.AutomationProperties.SetAutomationId(cancel, "OMNIX.HandoffCancel");
-            cancel.Click += delegate { window.DialogResult = false; window.Close(); };
+            cancel.Click += delegate { RuntimeDiagnosticJournal.Ui("dialog_handoff_cancel"); window.DialogResult = false; window.Close(); };
             buttons.Children.Add(cancel);
             if (offerDiscard)
             {
                 var discard = MakeButton(Localization.Strings.T("S.Handoff.Discard", lang), false);
                 System.Windows.Automation.AutomationProperties.SetAutomationId(discard, "OMNIX.HandoffDiscard");
-                discard.Click += delegate { choice = 2; window.DialogResult = true; window.Close(); };
+                discard.Click += delegate { RuntimeDiagnosticJournal.Ui("dialog_handoff_discard"); choice = 2; window.DialogResult = true; window.Close(); };
                 buttons.Children.Add(discard);
             }
             var confirm = MakeButton(confirmLabel, true);
             System.Windows.Automation.AutomationProperties.SetAutomationId(confirm, "OMNIX.HandoffConfirm");
-            confirm.Click += delegate { choice = 1; window.DialogResult = true; window.Close(); };
+            confirm.Click += delegate { RuntimeDiagnosticJournal.Ui("dialog_handoff_confirm"); choice = 1; window.DialogResult = true; window.Close(); };
             buttons.Children.Add(confirm);
             panel.Children.Add(buttons);
             window.Content = panel;
@@ -337,8 +348,12 @@ namespace OMNIX.Core.Ui.Dialogs
             catch (Exception ex)
             {
                 Logger.Error("ui", "Handoff confirmation dialog failed", ex);
+                RuntimeDiagnosticJournal.Ui("dialog_handoff_outcome",
+                    "choice=0;failed=True");
                 return 0;
             }
+            RuntimeDiagnosticJournal.Ui("dialog_handoff_outcome",
+                "choice=" + choice);
             return choice;
         }
 
@@ -348,7 +363,12 @@ namespace OMNIX.Core.Ui.Dialogs
             if (preview == null) return false; // fail closed
             bool confirmed = false;
             string lang = Lang;
-            string safeTitle = Localization.BidiText.StripSpoofingControls(preview.Title);
+            // One language only: Persian title where the adapter
+            // supplied one, never the English phrase in a fa dialog.
+            string safeTitle = Localization.BidiText.StripSpoofingControls(
+                Localization.Strings.IsPersian(lang) &&
+                !string.IsNullOrEmpty(preview.TitleFa)
+                    ? preview.TitleFa : preview.Title);
             var window = BuildShell(safeTitle.Length > 0 ? safeTitle : Localization.Strings.T("S.Tools.ConfirmTitle", lang));
             // Long diffs scroll inside their text area; BuildShell caps
             // the dialog itself to the work area.
@@ -411,7 +431,11 @@ namespace OMNIX.Core.Ui.Dialogs
                           (preview.After ?? "");
             var after = new TextBox
             {
-                FlowDirection = fa ? FlowDirection.RightToLeft : FlowDirection.LeftToRight,
+                // Direction follows the DETAILS text, not the UI
+                // language (like the handoff preview): English sheet
+                // data in a fa dialog rendered RTL and scrambled
+                // punctuation/numbers, and vice versa.
+                FlowDirection = Markdown.MarkdownRenderer.DetectFlowDirection(details, fa),
                 Text = Localization.BidiText.StripSpoofingControls(details),
                 IsReadOnly = true,
                 FontSize = 11,
@@ -455,8 +479,10 @@ namespace OMNIX.Core.Ui.Dialogs
             cancel.IsCancel = true; cancel.IsDefault = true;
             System.Windows.Automation.AutomationProperties.SetAutomationId(cancel, "OMNIX.WritePreviewCancel");
             System.Windows.Automation.AutomationProperties.SetAutomationId(apply, "OMNIX.WritePreviewApply");
-            cancel.Click += delegate { window.DialogResult = false; window.Close(); };
-            apply.Click += delegate { confirmed = true; window.DialogResult = true; window.Close(); };
+            cancel.Click += delegate { RuntimeDiagnosticJournal.Ui("dialog_write_preview_cancel"); window.DialogResult = false; window.Close(); };
+            apply.Click += delegate { RuntimeDiagnosticJournal.Ui("dialog_write_preview_apply"); confirmed = true; window.DialogResult = true; window.Close(); };
+            expander.Expanded += delegate { RuntimeDiagnosticJournal.Ui("dialog_write_preview_details_expanded"); };
+            expander.Collapsed += delegate { RuntimeDiagnosticJournal.Ui("dialog_write_preview_details_collapsed"); };
             buttons.Children.Add(cancel);
             buttons.Children.Add(apply);
             panel.Children.Add(buttons);
@@ -470,8 +496,12 @@ namespace OMNIX.Core.Ui.Dialogs
             {
                 // Write confirmation fails CLOSED.
                 Logger.Error("ui", "Write-preview dialog failed", ex);
+                RuntimeDiagnosticJournal.Ui("dialog_write_preview_outcome",
+                    "confirmed=False;failed=True");
                 return false;
             }
+            RuntimeDiagnosticJournal.Ui("dialog_write_preview_outcome",
+                "confirmed=" + confirmed);
             return confirmed;
         }
 
@@ -518,7 +548,8 @@ namespace OMNIX.Core.Ui.Dialogs
             panel.Children.Add(new ThemeText(
                 Localization.Strings.T(titleKey, lang), 13, bold: true));
             if (!string.IsNullOrWhiteSpace(detailText))
-                panel.Children.Add(new ThemeText(detailText, 12));
+                panel.Children.Add(new ThemeText(
+                    Localization.BidiText.ForUi(detailText, fa), 12));
             var buttons = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
@@ -531,8 +562,8 @@ namespace OMNIX.Core.Ui.Dialogs
             cancel.IsCancel = true; cancel.IsDefault = true;
             System.Windows.Automation.AutomationProperties.SetAutomationId(cancel, "OMNIX.DestructiveCancel");
             System.Windows.Automation.AutomationProperties.SetAutomationId(confirm, "OMNIX.DestructiveConfirm");
-            cancel.Click += delegate { window.DialogResult = false; window.Close(); };
-            confirm.Click += delegate { confirmed = true; window.DialogResult = true; window.Close(); };
+            cancel.Click += delegate { RuntimeDiagnosticJournal.Ui("dialog_destructive_cancel"); window.DialogResult = false; window.Close(); };
+            confirm.Click += delegate { RuntimeDiagnosticJournal.Ui("dialog_destructive_confirm"); confirmed = true; window.DialogResult = true; window.Close(); };
             buttons.Children.Add(cancel);
             buttons.Children.Add(confirm);
             panel.Children.Add(buttons);
@@ -541,8 +572,12 @@ namespace OMNIX.Core.Ui.Dialogs
             catch (Exception ex)
             {
                 Logger.Error("ui", "Destructive confirmation dialog failed", ex);
+                RuntimeDiagnosticJournal.Ui("dialog_destructive_outcome",
+                    "confirmed=False;failed=True");
                 return false;
             }
+            RuntimeDiagnosticJournal.Ui("dialog_destructive_outcome",
+                "confirmed=" + confirmed);
             return confirmed;
         }
 

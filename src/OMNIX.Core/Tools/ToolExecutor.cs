@@ -34,6 +34,11 @@ namespace OMNIX.Core.Tools
 
         // Metadata only: never publish document values, credentials or full tool arguments.
         public Action<string, string> OperationProgress { get; set; }
+        /// <summary>Same progress path with the activity identity:
+        /// the emitted monitor particle and the rendered/not-shown
+        /// particle share this activityId for exact correlation.</summary>
+        public Action<string, string, long> OperationProgressWithId
+        { get; set; }
 
         /// <summary>Resolved provider display name + model (metadata only),
         /// reported per round after failover resolution so the composer
@@ -50,6 +55,8 @@ namespace OMNIX.Core.Tools
 
         private string _lastActivityLabel = "";
         private string _lastActivityMonitorKey = "";
+        private long _lastEmittedActivityId;
+        private string _lastActivityUiKey = "";
         private string _lastActivityStepKey = "";
         private DateTime _activityStepStartedUtc = DateTime.MinValue;
         private DateTime _activityBurstStartedUtc = DateTime.MinValue;
@@ -105,13 +112,21 @@ namespace OMNIX.Core.Tools
             bool terminal = phase == "failed" || phase == "complete" ||
                 phase == "timeout" || phase == "cancelled" ||
                 phase == "incomplete";
+            // Correlation: a deduped heartbeat reuses the id of the
+            // emitted particle it repeats, so the rendered proof
+            // always joins to an emitted activity event instead of
+            // carrying a fresh id nothing emitted.
+            long activityId = _lastEmittedActivityId;
             if (terminal || monitorKey != _lastActivityMonitorKey)
             {
+                activityId = RuntimeDiagnosticJournal.NextActivityId();
+                _lastEmittedActivityId = activityId;
                 _lastActivityMonitorKey = monitorKey;
                 // Particle carries where/why (canonical safe tokens
                 // only) + previous-step/total speed; target/sheet/
                 // query text never leaves the pane.
-                string detail = "kind=" + kind +
+                string detail = "activityId=" + activityId +
+                    ";kind=" + kind +
                     ";stepMs=" + stepMs + ";totalMs=" + totalMs;
                 foreach (string seg in (_lastActivityLabel ?? "").Split(
                     new[] { " · " }, StringSplitOptions.None))
@@ -123,8 +138,30 @@ namespace OMNIX.Core.Tools
                 RuntimeDiagnosticJournal.Event("activity", null,
                     phase ?? "", stepMs, null, detail);
             }
-            try { OperationProgress?.Invoke(_lastActivityLabel, phase); }
-            catch (Exception ex) { Logger.Error("ui", "Activity display failed", ex); }
+            // Speed lane: identical consecutive label+phase (stream
+            // heartbeats, repeated phase reports) must not queue
+            // another dispatcher render of the same line; the pane
+            // elapsed timer already ticks. Terminal phases always
+            // render. Monitor dedupe above is unchanged.
+            string uiKey = (_lastActivityLabel ?? "") + "|" + (phase ?? "");
+            // context_read starts a new request burst: never let the
+            // previous request's last line suppress this request's
+            // first identical line (activity would look dead).
+            if (terminal || phase == "context_read" ||
+                uiKey != _lastActivityUiKey)
+            {
+                _lastActivityUiKey = terminal ? "" : uiKey;
+                try
+                {
+                    if (OperationProgressWithId != null)
+                        OperationProgressWithId.Invoke(
+                            _lastActivityLabel, phase, activityId);
+                    else
+                        OperationProgress?.Invoke(_lastActivityLabel, phase);
+                }
+                catch (Exception ex) { Logger.Error("ui", "Activity display failed", ex); }
+            }
+
         }
 
         public void ReportRequestPhase(string phase, string detail = null,
@@ -304,6 +341,24 @@ namespace OMNIX.Core.Tools
             "follow it exactly and call load_skill again only if the " +
             "domain or host changes):\n";
 
+        /// <summary>Skill transition ledger particle: from/to state,
+        /// skill id(s), version and provenance (pinned / auto /
+        /// composition / gate / model load_skill) for every load and
+        /// gate decision.</summary>
+        private static void SkillLedger(string transition, string tool,
+            string skill, string version, string provenance,
+            string fromState, string toState, string extra)
+        {
+            RuntimeDiagnosticJournal.Transition("skill", transition,
+                tool,
+                "skill=" + (skill ?? "none") +
+                ";version=" + (version ?? "unknown") +
+                ";provenance=" + provenance +
+                ";fromState=" + fromState +
+                ";toState=" + toState +
+                (string.IsNullOrEmpty(extra) ? "" : ";" + extra));
+        }
+
         /// <summary>
         /// Belt-and-braces auto-load for weak models: when the request text
         /// clearly matches a skill, the gateway calls this before the first
@@ -327,6 +382,9 @@ namespace OMNIX.Core.Tools
                     RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,
                         "auto_loaded_pinned", null, null,
                         "skill=" + pinned.Id + "; version=" + pinned.DisplayVersion);
+                    SkillLedger("loaded", ToolNames.LoadSkill, pinned.Id,
+                        pinned.DisplayVersion, "user_pinned",
+                        "unloaded", "loaded", "host=" + host);
                     EmitActivity("load_skill · " + pinned.Id, "skill_load");
                     string pinnedPrefix = "OMNIX USER-PINNED SKILL (the user picked this skill in the "
                         + "picker; already loaded for this request; follow it exactly "
@@ -348,6 +406,10 @@ namespace OMNIX.Core.Tools
                     RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,
                         "auto_loaded_composition", null, null,
                         "skill=composition; version=1");
+                    SkillLedger("loaded", ToolNames.LoadSkill,
+                        "excel-database+afghan-business", "1",
+                        "composition_auto", "unloaded", "loaded",
+                        "host=" + host);
                     EmitActivity("load_skill · composition", "skill_load");
                     return AutoLoadedPrefix +
                            CompositionPrimitives.RenderSlice(requestText,
@@ -356,6 +418,9 @@ namespace OMNIX.Core.Tools
                 }
                 if (pack == null)
                 {
+                    SkillLedger("loaded", ToolNames.LoadSkill, "none",
+                        "unknown", "auto_none", "unloaded", "unloaded",
+                        "host=" + host);
                     EmitActivity("load_skill · none", "skill_load");
                     return "";
                 }
@@ -368,6 +433,10 @@ namespace OMNIX.Core.Tools
                     "auto_loaded", null, null,
                     "skill=" + string.Join("+", ordered.Select(o => o.Id)) +
                     "; version=" + pack.Version);
+                SkillLedger("loaded", ToolNames.LoadSkill,
+                    string.Join("+", ordered.Select(o => o.Id)),
+                    pack.Version, "auto", "unloaded", "loaded",
+                    "host=" + host);
                 EmitActivity("load_skill · " +
                     string.Join("+", ordered.Select(o => o.Id)), "skill_load");
                 return AutoLoadedPrefix +
@@ -407,6 +476,10 @@ namespace OMNIX.Core.Tools
                     RuntimeDiagnosticJournal.Event("skill_gate", call.Name, "pass",
                         null, null, "skill=" + loadedId +
                         "; version=" + (loaded != null ? loaded.Version : "?"));
+                    SkillLedger("gate_pass", call.Name, loadedId,
+                        loaded != null ? loaded.Version : "unknown",
+                        "gate", "loaded", "gate_passed",
+                        "host=" + host);
                     return null;
                 }
                 if (decision == SkillGateDecision.RejectLoadFirst)
@@ -414,6 +487,11 @@ namespace OMNIX.Core.Tools
                     RuntimeDiagnosticJournal.Event("skill_gate", call.Name, "reject",
                         null, null, "skill=" + requirement.PreferredId +
                         "; rejections=" + _skillGate.Rejections);
+                    SkillLedger("gate_reject", call.Name,
+                        requirement.PreferredId, "unknown", "gate",
+                        "unloaded", "gate_rejected",
+                        "rejections=" + _skillGate.Rejections +
+                        ";host=" + host);
                     return new ToolResult
                     {
                         Success = false,
@@ -426,6 +504,9 @@ namespace OMNIX.Core.Tools
                     "auto_loaded_after_gate", null, null,
                     "skill=" + pack.Id + "; version=" + pack.DisplayVersion +
                     "; tool=" + call.Name);
+                SkillLedger("gate_auto_loaded", call.Name, pack.Id,
+                    pack.DisplayVersion, "gate_auto", "unloaded",
+                    "loaded", "host=" + host);
                 bool persian = Localization.Strings.IsPersian(
                     Settings.SettingsManager.Instance.Settings.UiLanguage);
                 // A novel-domain build auto-loads the composition digits,
@@ -510,6 +591,10 @@ namespace OMNIX.Core.Tools
                 RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,
                     "loaded_composition", null, null,
                     "skill=composition; version=1");
+                SkillLedger("loaded", ToolNames.LoadSkill,
+                    "excel-database+afghan-business", "1",
+                    "model_load_skill_composition", "unloaded",
+                    "loaded", "host=" + host);
                 bool fa = Localization.Strings.IsPersian(
                     Settings.SettingsManager.Instance.Settings.UiLanguage);
                 return ToolResult.Ok(
@@ -519,6 +604,9 @@ namespace OMNIX.Core.Tools
             {
                 RuntimeDiagnosticJournal.Event("skill_load", ToolNames.LoadSkill,
                     "unresolved", null, null, "host=" + host);
+                SkillLedger("loaded", ToolNames.LoadSkill, "none",
+                    "unknown", "model_load_skill_unresolved",
+                    "unloaded", "unloaded", "host=" + host);
                 return ToolResult.Fail(
                     "No skill matched. Call load_skill with one exact domain/skill: " +
                     SkillGate.CatalogText(packs, host) +
@@ -545,6 +633,12 @@ namespace OMNIX.Core.Tools
                 "loaded", null, null,
                 "skill=" + string.Join("+", ordered.Select(o => o.Id)) +
                 "; version=" + pack.Version);
+            SkillLedger("loaded", ToolNames.LoadSkill,
+                string.Join("+", ordered.Select(o => o.Id)),
+                pack.Version,
+                explicitId ? "model_load_skill_explicit"
+                           : "model_load_skill_domain",
+                "unloaded", "loaded", "host=" + host);
             // No UiNote: skill loading is background/model-only, not UI clutter.
             return ToolResult.Ok(RenderOrderedSlices(ordered, sliceQuery, persian));
         }
@@ -656,6 +750,14 @@ namespace OMNIX.Core.Tools
                     decision.Trigger.ToString(), null, null,
                     "score=" + report.Score + "; issues=" + report.Issues.Count +
                     "; used=" + _structuralChecksUsed);
+                // Non-bug layout imperfections are monitor particles
+                // too (Ali): score/issues only, never layout content.
+                if (report.Issues.Count > 0)
+                    RuntimeDiagnosticJournal.Imperfection("layout",
+                        call.Name, "score100",
+                        "score" + report.Score,
+                        "issues=" + report.Issues.Count +
+                        ";trigger=" + decision.Trigger);
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
@@ -872,6 +974,9 @@ namespace OMNIX.Core.Tools
                     RuntimeDiagnosticJournal.Event("skill_gate", call.Name,
                         "auto_continue", null, null,
                         "stage=skill;rootCause=skill_gate_auto_loaded;continued=true");
+                    SkillLedger("gate_auto_continue", call.Name, "auto",
+                        "unknown", "gate_auto", "loaded",
+                        "gate_passed", "continued=true");
                     skillSlice = result.ContentForModel;
                     result = null;
                 }
@@ -953,6 +1058,11 @@ namespace OMNIX.Core.Tools
                 throw new OperationCanceledException("The active Office document changed while the AI request was running.", ct);
         }
 
+        // Re-entrancy guard: plan steps execute through ExecuteAsync,
+        // whose write path must never re-enter pending-plan execution
+        // on a mismatch (that would recurse instead of repairing).
+        private bool _executingPlanSteps;
+
         private async Task<ToolResult> ExecuteSubmitPlanAsync(ToolCall call, IHostAdapter adapter, CancellationToken ct)
         {
             var targets = adapter as Agent.IPlanTargetInspectionHost;
@@ -965,42 +1075,65 @@ namespace OMNIX.Core.Tools
             // through the same governed write path (mode, confirmation,
             // skill gate, postconditions). The model no longer has to
             // call execute_office_capability itself (Ali photo root).
+            // Plan-submit is a transition, never a terminal state.
+            return await ExecutePendingPlanStepsAsync(accepted, adapter, ct)
+                .ConfigureAwait(true);
+        }
+
+        private async Task<ToolResult> ExecutePendingPlanStepsAsync(
+            string accepted, IHostAdapter adapter, CancellationToken ct)
+        {
             var log = new System.Text.StringBuilder(accepted);
             int stage = 0, applied = 0, verified = 0, failed = 0;
-            foreach (var step in Execution.PendingStepCalls())
+            // Snapshot once: PendingStepCalls() shrinks as steps pass,
+            // so re-reading it per stage mislabelled stage ranges and
+            // cost O(n^2) on compiled plans.
+            var pendingSteps = Execution.PendingStepCalls();
+            bool wasExecuting = _executingPlanSteps;
+            _executingPlanSteps = true;
+            try
             {
-                if (stage % 6 == 0) log.Append("\nSTAGE ").Append(stage / 6 + 1).Append(" (steps ").Append(stage + 1).Append("-").Append(Math.Min(stage + 6, Execution.PendingStepCalls().Count)).Append(")");
-                stage++;
-                ct.ThrowIfCancellationRequested();
-                var r = await ExecuteAsync(step, adapter, ct).ConfigureAwait(true);
-                log.Append("\nSTEP ").Append(step.Name).Append(": ")
-                   .Append(r != null && r.Success ? "done" : "FAILED")
-                   .Append(" — ").Append(r == null ? "" : r.ContentForModel);
-                if (r != null)
+                foreach (var step in pendingSteps)
                 {
-                    applied += Math.Max(r.AppliedWrites, r.Success && ToolNames.IsWriteTool(step.Name) ? 1 : 0);
-                    // Verified means native postconditions actually
-                    // passed for that step; a merely successful apply
-                    // must never be inflated into a verified write
-                    // (VerificationEnforcementRegression root class).
-                    verified += r.VerifiedWrites;
-                    failed += r.FailedWrites;
-                }
-                if (r == null || !r.Success)
-                    return new ToolResult
+                    if (stage % 6 == 0) log.Append("\nSTAGE ").Append(stage / 6 + 1).Append(" (steps ").Append(stage + 1).Append("-").Append(Math.Min(stage + 6, pendingSteps.Count)).Append(")");
+                    stage++;
+                    ct.ThrowIfCancellationRequested();
+                    var r = await ExecuteAsync(step, adapter, ct).ConfigureAwait(true);
+                    log.Append("\nSTEP ").Append(step.Name).Append(": ")
+                       .Append(r != null && r.Success ? "done" : "FAILED")
+                       .Append(" — ").Append(r == null ? "" : r.ContentForModel);
+                    if (r != null)
                     {
-                        Success = false, ContentForModel = log.ToString(),
-                        WriteNotStarted = r != null && r.WriteNotStarted,
-                        WriteCancelledByUser = r != null && r.WriteCancelledByUser,
-                        SkillGateAutoLoaded = r != null && r.SkillGateAutoLoaded,
-                        AppliedButUnverified = r != null && r.AppliedButUnverified,
-                        AppliedWrites = applied, VerifiedWrites = verified,
-                        FailedWrites = failed + (r != null && r.FailedWrites == 0 && !r.WriteNotStarted ? 1 : 0)
-                    };
-                if (Execution.Complete) break;
+                        applied += Math.Max(r.AppliedWrites, r.Success && ToolNames.IsWriteTool(step.Name) ? 1 : 0);
+                        verified += r.VerifiedWrites; // verified only when native postconditions passed; never inflate from apply success
+                        failed += r.FailedWrites;
+                    }
+                    if (r == null || !r.Success)
+                        return new ToolResult
+                        {
+                            Success = false, ContentForModel = log.ToString(),
+                            // Earlier steps may already have applied:
+                            // claiming not-started hid real writes from
+                            // the duplicate breaker and gateway counts.
+                            WriteNotStarted = applied == 0 && r != null && r.WriteNotStarted,
+                            WriteCancelledByUser = r != null && r.WriteCancelledByUser,
+                            SkillGateAutoLoaded = r != null && r.SkillGateAutoLoaded,
+                            AppliedButUnverified = r != null && r.AppliedButUnverified,
+                            AppliedWrites = applied, VerifiedWrites = verified,
+                            FailedWrites = failed + (r != null && r.FailedWrites == 0 && !r.WriteNotStarted ? 1 : 0)
+                        };
+                    if (Execution.Complete) break;
+                }
             }
-            log.Append("\nPLAN ").Append(Execution.Complete ? "COMPLETE — all steps executed and verified by OMNIX." : "INCOMPLETE — pending steps remain; inspect and repair.");
-            return new ToolResult { Success = Execution.Complete, ContentForModel = log.ToString(), AppliedWrites = applied, VerifiedWrites = verified, FailedWrites = failed };
+            finally { _executingPlanSteps = wasExecuting; }
+            // Complete with zero verified writes in this call is
+            // only honest when nothing was pending (already verified
+            // earlier); steps that ran but never verified must not
+            // report success.
+            bool planVerified = Execution.Complete &&
+                (verified > 0 || pendingSteps.Count == 0);
+            log.Append("\nPLAN ").Append(planVerified ? "COMPLETE — all steps executed and verified by OMNIX." : "INCOMPLETE — pending or unverified steps remain; inspect and repair.");
+            return new ToolResult { Success = planVerified, ContentForModel = log.ToString(), AppliedWrites = applied, VerifiedWrites = verified, FailedWrites = failed + (planVerified ? 0 : 1), AppliedButUnverified = applied > verified };
         }
 
         private async Task<ToolResult> ExecuteVerificationAsync(ToolCall call, IHostAdapter adapter, CancellationToken ct)
@@ -1264,7 +1397,8 @@ namespace OMNIX.Core.Tools
             var preview = new WritePreview
             {
                 ToolName = call.Name,
-                Title = "OMNIX settings / تنظیمات OMNIX",
+                Title = Localization.Strings.IsPersian(settings.UiLanguage)
+                    ? "تنظیمات OMNIX" : "OMNIX settings",
                 ArgumentsJson = call.ArgumentsJson,
                 Safety = WriteSafety.DestructiveExisting,
                 SummaryEn = "Change OMNIX settings",
@@ -1304,7 +1438,7 @@ namespace OMNIX.Core.Tools
                 "applied", null, null,
                 "fields=" + string.Join(",", change.Fields.ToArray()) +
                 ";providerPending=" + (!string.IsNullOrWhiteSpace(settings.PendingProviderId)));
-            return ToolResult.Ok(
+            var settingsResult = ToolResult.Ok(
                 "OMNIX settings updated after user confirmation: " +
                 string.Join("; ", change.LinesEn.ToArray()) +
                 ". Provider/model changes apply at the next request, never mid-write. " +
@@ -1312,6 +1446,10 @@ namespace OMNIX.Core.Tools
                     id => Settings.SettingsManager.Instance.HasApiKey(id),
                     adapter != null ? adapter.Host.ToString() : "",
                     SkillSelectionGetter != null ? SkillSelectionGetter() : null));
+            // Read back above from live settings: applied and verified.
+            settingsResult.AppliedWrites = 1;
+            settingsResult.VerifiedWrites = 1;
+            return settingsResult;
         }
 
         private async Task<ToolResult> ExecuteWriteAsync(ToolCall call, IHostAdapter adapter, CancellationToken ct)
@@ -1364,6 +1502,7 @@ namespace OMNIX.Core.Tools
                         : "OMNIX already applied this exact plan step itself but its postconditions have not passed. Do not repeat the identical write; inspect the target and repair with different arguments, retaining the original checks."
                 };
             }
+            // PLAN REQUIRED is a real gate for the no-plan case.
             // Auto-continue only after a fully verified plan: a distinct
             // further write appends a small segment instead of hitting
             // "plan already completed". With NO plan the gate stays a
@@ -1372,6 +1511,7 @@ namespace OMNIX.Core.Tools
             // native checks, then OMNIX executes it itself. Auto-planning
             // an unplanned write with empty checks would bypass those
             // postconditions and the preview contract.
+            string autoPlanError = null;
             if (Execution.Required && Execution.HasPlan && Execution.Complete &&
                 call.Name != ToolNames.BuildDatabase)
             {
@@ -1386,7 +1526,11 @@ namespace OMNIX.Core.Tools
                         {
                             new Newtonsoft.Json.Linq.JObject
                             {
-                                ["id"] = "auto-" + (Execution.VerifiedStepCount + 1),
+                                // Collision-proof: auto-(verified+1)
+                                // could equal a model-authored step id
+                                // and reject a legitimate next write.
+                                ["id"] = "auto-" + Guid.NewGuid()
+                                    .ToString("N").Substring(0, 8),
                                 ["tool"] = call.Name,
                                 ["args"] = autoArgs,
                                 ["checks"] = new Newtonsoft.Json.Linq.JArray()
@@ -1404,6 +1548,10 @@ namespace OMNIX.Core.Tools
                 }
                 catch (Exception ex)
                 {
+                    // Keep the exact reason: returning a generic
+                    // PLAN REQUIRED next made the model guess and
+                    // burn rounds re-submitting the same bad plan.
+                    autoPlanError = ex.Message;
                     RuntimeDiagnosticJournal.ExceptionEvent(
                         "execution_plan", call.Name, "auto_plan_failed",
                         null, ex);
@@ -1413,7 +1561,53 @@ namespace OMNIX.Core.Tools
             if (rejection != null) {
                 RuntimeDiagnosticJournal.Event("execution_plan_reject",call.Name,
                     rejection.StartsWith("PLAN REQUIRED",StringComparison.Ordinal)?"plan_required":"plan_mismatch",null,null,null);
-                return new ToolResult { Success = false, ContentForModel = rejection, WriteNotStarted = true };
+                // Pending-step mismatch on a FRESH step (same tool
+                // with drifted args, or a different tool entirely):
+                // the accepted plan is the contract and OMNIX
+                // executes it itself, so run the pending steps
+                // deterministically now instead of rejecting the
+                // model's differing call with no auto-repair and
+                // burning rounds (pending-step mismatch dead end).
+                // The model's differing call is NOT executed; success
+                // still requires the plan's verified writes. A
+                // started/applied step keeps repair semantics (it
+                // may already have applied; never auto-replay it).
+                // An exact repeat of the pending step never reaches
+                // here: BeforeWrite accepts it and the duplicate
+                // breaker suppresses exact repeats after execution.
+                if (!_executingPlanSteps &&
+                    rejection.StartsWith("Write differs",
+                        StringComparison.Ordinal) &&
+                    Execution.HasPlan && !Execution.Complete &&
+                    !Execution.NextPendingStartedOrApplied)
+                {
+                    RuntimeDiagnosticJournal.Event("execution_plan",
+                        call.Name, "auto_continue", null, null,
+                        "stage=plan_mismatch;step=" +
+                        (Execution.NextPendingStepId ?? "none") +
+                        ";rootCause=pending_step_mismatch;continued=true");
+                    return await ExecutePendingPlanStepsAsync(
+                        "Your " + call.Name + " call differed from " +
+                        "the next pending plan step (" +
+                        (Execution.NextPendingStepId ?? "?") +
+                        ") and was NOT executed. OMNIX executed the " +
+                        "accepted plan itself instead.",
+                        adapter, ct).ConfigureAwait(true);
+                }
+                string detail = rejection;
+                if (rejection.StartsWith("PLAN REQUIRED",
+                        StringComparison.Ordinal))
+                    detail += " Recovery: call submit_execution_plan " +
+                        "NOW with one step per write (exact tool, exact " +
+                        "args, native checks on the exact sheet/address " +
+                        "or slide/paragraph). OMNIX executes the " +
+                        "accepted plan itself; do not re-call the write " +
+                        "directly and do not answer with text. " +
+                        Execution.NextAction();
+                if (!string.IsNullOrEmpty(autoPlanError))
+                    detail += " Exact auto-plan rejection: " +
+                        autoPlanError + " " + Execution.NextAction();
+                return new ToolResult { Success = false, ContentForModel = detail, WriteNotStarted = true };
             }
             WritePreview preview;
             long previewTimer = RuntimeDiagnosticJournal.StartTimer();
@@ -1434,20 +1628,25 @@ namespace OMNIX.Core.Tools
                 {
                     preview.Safety = AgentModePolicy.IsHighRisk(call.Name, call.ArgumentsJson)
                         ? WriteSafety.DestructiveExisting : WriteSafety.Routine;
+                    // Fill each language independently: an adapter that
+                    // supplied only the Persian text must not have it
+                    // overwritten by the English fallback (and vice
+                    // versa). The fa summary falls back to the fa
+                    // title, never the English phrase title.
                     if (string.IsNullOrEmpty(preview.SummaryEn))
-                    {
-                        string summary = !string.IsNullOrEmpty(preview.TargetLabel)
+                        preview.SummaryEn = !string.IsNullOrEmpty(preview.TargetLabel)
                             ? preview.TargetLabel : (preview.Title ?? call.Name);
-                        preview.SummaryEn = summary;
-                        preview.SummaryFa = summary;
-                    }
+                    if (string.IsNullOrEmpty(preview.SummaryFa))
+                        preview.SummaryFa = !string.IsNullOrEmpty(preview.TitleFa)
+                            ? preview.TitleFa
+                            : !string.IsNullOrEmpty(preview.TargetLabel)
+                                ? preview.TargetLabel : call.Name;
                     if (string.IsNullOrEmpty(preview.DetailsEn))
-                    {
                         preview.DetailsEn = "Before: " + (preview.Before ?? "") +
                             "\nAfter — exact changes:\n" + (preview.After ?? "");
+                    if (string.IsNullOrEmpty(preview.DetailsFa))
                         preview.DetailsFa = "قبل: " + (preview.Before ?? "") +
                             "\nبعد — تغییرات دقیق:\n" + (preview.After ?? "");
-                    }
                 }
                 RuntimeDiagnosticJournal.Event("write_preview_end", call.Name, "success",
                     RuntimeDiagnosticJournal.ElapsedMs(previewTimer), null, null);
@@ -1770,8 +1969,8 @@ namespace OMNIX.Core.Tools
             {
                 if (suffix.Length > 8 || suffix.Any(char.IsControl))
                     return SpecFailure("sheetSuffix must be at most 8 characters.");
-                foreach (var entity in spec.Entities) entity.Sheet = TruncateSheet(entity.Sheet + suffix);
-                if (spec.Summary != null) spec.Summary.Sheet = TruncateSheet(spec.Summary.Sheet + suffix);
+                foreach (var entity in spec.Entities) entity.Sheet = TruncateSheet(entity.Sheet, suffix);
+                if (spec.Summary != null) spec.Summary.Sheet = TruncateSheet(spec.Summary.Sheet, suffix);
             }
 
             var inspector = adapter as Agent.IPlanTargetInspectionHost;
@@ -1785,9 +1984,9 @@ namespace OMNIX.Core.Tools
             {
                 string auto = attempt == 1 ? "" : " " + attempt;
                 for (int i = 0; i < spec.Entities.Count; i++)
-                    spec.Entities[i].Sheet = TruncateSheet(originalSheets[i] + auto);
+                    spec.Entities[i].Sheet = TruncateSheet(originalSheets[i], auto);
                 if (spec.Summary != null)
-                    spec.Summary.Sheet = TruncateSheet(originalSummary + auto);
+                    spec.Summary.Sheet = TruncateSheet(originalSummary, auto);
                 try { plan = DatabaseCompiler.Compile(spec, auto); }
                 catch (ArgumentException ex) { return SpecFailure("SPEC ERRORS:\n- " + ex.Message); }
                 try
@@ -1808,6 +2007,11 @@ namespace OMNIX.Core.Tools
                 }
             }
 
+            if (plan.Sheets.Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Count() != plan.Sheets.Count)
+                return SpecFailure("SPEC ERRORS:\n- Sheet names collide after suffixing/truncation: " +
+                    string.Join(", ", plan.Sheets.ToArray()) +
+                    ". Rename an entity sheet or use a different sheetSuffix.");
             var diff = BuildPreviewDiff.Build(spec, plan);
             var preview = new WritePreview
             {
@@ -1957,6 +2161,8 @@ namespace OMNIX.Core.Tools
                     else await Task.Yield();
                 },
                 MarkApplying = () => Execution.MarkApplying(),
+                OnWarningContinue = stage =>
+                    Execution.WaiveStep(stage.Id),
                 Apply = stage => adapter.ApplyWrite(stage.Tool, currentStageCall.ArgumentsJson),
                 Verify = verifier == null
                     ? (Func<CompiledStage, System.Threading.Tasks.Task<string>>)null
@@ -1991,7 +2197,12 @@ namespace OMNIX.Core.Tools
                 try { ResultObserver?.Invoke(partial); } catch { }
                 throw new OperationCanceledException(partial.ContentForModel, ct);
             }
-            if (!run.Success)
+            // Warnings (cosmetic failure / verification false-negative)
+            // do not pre-empt final VerifyAll: every stage was applied,
+            // and VerifyAll below is the honest gate. Treating
+            // run.Success (warnings==0) as the gate reported a fully
+            // built database partial and invited a duplicate rebuild.
+            if (run.Outcome != StageRunOutcome.Completed)
                 return PartialDatabase(adapter, spec, plan, completed, template, run.Failure, run);
 
             // Final self-verification: re-read every native postcondition once more
@@ -2011,14 +2222,14 @@ namespace OMNIX.Core.Tools
                 throw new OperationCanceledException(partial.ContentForModel, ct);
             }
             if (verifier == null || !Execution.Complete ||
-                run.Warnings.Count > 0)
+                plan.Stages.Count == 0 || completed == 0)
             {
                 RuntimeDiagnosticJournal.Event("database_apply",
                     ToolNames.BuildDatabase, "final_verify_failed",
                     null, null, "stages=" + completed + "/" +
                     plan.Stages.Count);
                 return PartialDatabase(adapter, spec, plan, completed, template,
-                    "final self-verification did not pass: " + finalCheck);
+                    "final self-verification did not pass: " + finalCheck, run);
             }
             RecordRecipe(spec, template, true, plan.Stages.Count, _specRetryBudget.Used);
             // Deterministic citations + formula explanations from the compiled
@@ -2037,7 +2248,13 @@ namespace OMNIX.Core.Tools
                 "completed_verified", null, null,
                 "stages=" + completed + "/" + plan.Stages.Count);
             result.AppliedWrites = completed;
-            result.VerifiedWrites = completed;
+            // Exact passed count: waived cosmetic stages are applied
+            // but never counted verified.
+            result.VerifiedWrites = Math.Min(completed,
+                Execution.VerifiedStepCount);
+            if (run.Warnings.Count > 0)
+                result.ContentForModel += "\nCosmetic/verification warnings (database functional and verified): " +
+                    string.Join("; ", run.Warnings.ToArray());
             result.Citations = citations;
             result.JournalEntry = JournalApplied(adapter, ToolNames.BuildDatabase,
                 call.ArgumentsJson, preview, citations,
@@ -2065,9 +2282,18 @@ namespace OMNIX.Core.Tools
             catch { return ""; }
         }
 
-        private static string TruncateSheet(string name)
+        private static string TruncateSheet(string name, string suffix)
         {
-            return name.Length <= 31 ? name : name.Substring(0, 31).TrimEnd();
+            // Truncate the BASE to fit the suffix: truncating
+            // name+suffix to 31 returned the original 30-31-char
+            // name, so collision auto-suffixing could never succeed,
+            // and distinct sheets could truncate into one name.
+            suffix = suffix ?? "";
+            int room = Math.Max(1, 31 - suffix.Length);
+            string baseName = (name ?? "").TrimEnd();
+            if (baseName.Length > room)
+                baseName = baseName.Substring(0, room).TrimEnd();
+            return baseName + suffix;
         }
 
         private static ToolResult SpecFailure(string message)
@@ -2132,8 +2358,9 @@ namespace OMNIX.Core.Tools
                     ";failedStageId=" + (run.FailedStageId ?? "unknown")) +
                 ";failure=" + (failure ?? "").Replace(";", ",")
                     .Substring(0, Math.Min(300, (failure ?? "").Length)));
-            var result = ToolResult.Fail("DATABASE BUILD INCOMPLETE: " + completed + "/" + plan.Stages.Count +
-                " stages verified before stopping. " + failure +
+            int verifiedStages = run != null ? run.Verified : completed;
+            var result = ToolResult.Fail("DATABASE BUILD INCOMPLETE: " + verifiedStages + "/" + plan.Stages.Count +
+                " stages verified (" + completed + " applied) before stopping. " + failure +
                 " Sheets already created remain in the workbook; inspect them and repair the existing sheets, do not rebuild duplicates. " +
                 Execution.Summary() +
                 (citations.Count > 0
@@ -2142,6 +2369,12 @@ namespace OMNIX.Core.Tools
                     : "") +
                 " Tell the user only that the build stopped partway; do not quote stage ids or Plan status.");
             result.Citations = citations;
+            // Gateway/monitor counts: a half-built database is not
+            // zero writes.
+            result.AppliedWrites = completed;
+            result.VerifiedWrites = verifiedStages;
+            result.FailedWrites = 1;
+            result.AppliedButUnverified = completed > verifiedStages;
             bool createdAny = citations.Any(c =>
                 !string.IsNullOrEmpty(c.Sheet));
             result.UserTextEn = createdAny

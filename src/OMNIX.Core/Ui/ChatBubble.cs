@@ -84,7 +84,8 @@ namespace OMNIX.Core.Ui
         private string TimeText(string lang)
         {
             return Localization.BidiText.LocalizeDigits(
-                _timestampUtc.ToLocalTime().ToString("HH:mm"),
+                _timestampUtc.ToLocalTime().ToString("HH:mm",
+                    System.Globalization.CultureInfo.InvariantCulture),
                 Localization.Strings.IsPersian(lang));
         }
 
@@ -597,11 +598,27 @@ namespace OMNIX.Core.Ui
             // Clicking the message text copies it; a real text
             // selection is left alone so partial copy still works.
             if (_body != null && !_body.Selection.IsEmpty) return;
+            // A markdown link click navigates; it must not also
+            // overwrite the clipboard with the whole message.
+            var source = e.OriginalSource as DependencyObject;
+            while (source != null)
+            {
+                if (source is System.Windows.Documents.Hyperlink) return;
+                var fce = source as FrameworkContentElement;
+                source = fce != null ? fce.Parent
+                    : source is System.Windows.Media.Visual
+                        ? System.Windows.Media.VisualTreeHelper.GetParent(source)
+                        : null;
+            }
             RuntimeDiagnosticJournal.Ui("copy_message",
                 "chars=" + (_rawText != null ? _rawText.Length : 0));
             if (string.IsNullOrEmpty(_rawText)) return;
             try { Clipboard.SetText(_rawText); }
-            catch { return; }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Copy message failed", ex);
+                return;
+            }
             string lang = UiLanguage;
             if (IsUser && _timeLabel != null)
                 _timeLabel.Text = "✓ " + Localization.Strings.T("S.Chat.Copied", lang);
@@ -701,6 +718,10 @@ namespace OMNIX.Core.Ui
                 paragraph = new Paragraph { Margin = new Thickness(0), LineHeight = BodyLineHeight };
                 _doc.Blocks.Add(paragraph);
             }
+            // Direction first: the first chunk's bidi wrap used the
+            // stale document direction when this ran after the run.
+            if (firstChunk)
+                _doc.FlowDirection = MarkdownRenderer.DetectFlowDirection(chunk);
             var streamingRun = new Run(Localization.BidiText.ForUi(chunk, _doc.FlowDirection == FlowDirection.RightToLeft));
             streamingRun.SetResourceReference(
                 TextElement.BackgroundProperty,
@@ -709,8 +730,6 @@ namespace OMNIX.Core.Ui
                 TextElement.ForegroundProperty,
                 IsUser ? "B.BubbleUserForeground" : "B.BubbleAiForeground");
             paragraph.Inlines.Add(streamingRun);
-            if (firstChunk)
-                _doc.FlowDirection = MarkdownRenderer.DetectFlowDirection(chunk);
             // No ScrollToEnd here: the bubble sizes to content inside the outer
             // ScrollViewer, which ChatView follows only while pinned to the bottom.
         }
@@ -789,9 +808,15 @@ namespace OMNIX.Core.Ui
                     run.SetResourceReference(
                         TextElement.BackgroundProperty,
                         IsUser ? "B.BubbleUser" : "B.BubbleAi");
-                    run.SetResourceReference(
-                        TextElement.ForegroundProperty,
-                        IsUser ? "B.BubbleUserForeground" : "B.BubbleAiForeground");
+                    // Runs with their own foreground (markdown
+                    // links, list markers) keep it: tinting every
+                    // run flattened links/markers to plain text.
+                    if (run.ReadLocalValue(
+                            TextElement.ForegroundProperty) ==
+                        DependencyProperty.UnsetValue)
+                        run.SetResourceReference(
+                            TextElement.ForegroundProperty,
+                            IsUser ? "B.BubbleUserForeground" : "B.BubbleAiForeground");
                 }
             }
         }
@@ -809,7 +834,11 @@ namespace OMNIX.Core.Ui
                 "B.Foreground", "B.ForegroundDim", "B.Border", "B.Accent", "B.Link",
                 "B.CodeBackground", "B.CodeKeyword", "B.CodeString", "B.CodeComment",
                 "B.CodeNumber", "B.BubbleUserForeground", "B.BubbleAiForeground",
-                "B.BubbleUser", "B.BubbleAi"
+                "B.BubbleUser", "B.BubbleAi",
+                // Table headers / danger / success / accent text
+                // resolve inside the document too; missing keys
+                // fell back to black (unreadable in Light theme).
+                "B.Surface", "B.Danger", "B.Success", "B.AccentForeground"
             };
             foreach (string key in keys)
             {

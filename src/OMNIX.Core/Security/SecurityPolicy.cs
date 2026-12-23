@@ -401,9 +401,12 @@ namespace OMNIX.Core.Security
 
         private static readonly HashSet<string> ReservedNames =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            { "CON", "PRN", "AUX", "NUL",
-              "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-              "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9" };
+            { "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+              "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+              "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+              // Superscript forms Windows also treats as the device.
+              "COM\u00B9", "COM\u00B2", "COM\u00B3",
+              "LPT\u00B9", "LPT\u00B2", "LPT\u00B3" };
 
         /// <summary>Structural check for a model-supplied local file path. Returns error or null.</summary>
         public static string ValidateModelLocalPath(string path)
@@ -482,6 +485,7 @@ namespace OMNIX.Core.Security
                 return false;
             string dir = NormalizeForCompare(directory);
             string cand = NormalizeForCompare(candidate);
+            if (dir == null || cand == null) return false;
             if (dir.Length == 0 || cand.Length <= dir.Length) return false;
             return cand.StartsWith(dir + "\\", StringComparison.OrdinalIgnoreCase);
         }
@@ -500,14 +504,27 @@ namespace OMNIX.Core.Security
         {
             string p = path.Trim().Replace('/', '\\');
             var segments = new List<string>();
-            foreach (string segment in p.Split('\\'))
+            foreach (string rawSegment in p.Split('\\'))
             {
-                if (segment.Length == 0 || segment == ".") continue;
-                if (segment == "..")
+                if (rawSegment.Length == 0) continue;
+                // Windows strips trailing dots/spaces per segment, so
+                // "temp.\\a.png" IS "temp\\a.png"; comparing the raw
+                // spelling let alias spellings dodge the prefix check
+                // (and "temp .\\..\\secret" dodge it the other way).
+                // ".." (even ".. " after the space strip) is the parent
+                // segment and must pop BEFORE trailing dots are removed,
+                // or "temp\..\secret" would compare as inside temp.
+                if (rawSegment.TrimEnd(' ') == "..")
                 {
                     if (segments.Count > 1) segments.RemoveAt(segments.Count - 1);
                     continue;
                 }
+                string segment = rawSegment.TrimEnd(' ', '.');
+                if (segment.Length == 0 || segment == ".") continue;
+                // A colon past the drive segment is an ADS/device
+                // spelling ("a.png:evil"), never a plain child file.
+                if (segments.Count > 0 && segment.IndexOf(':') >= 0)
+                    return null;
                 segments.Add(segment);
             }
             return string.Join("\\", segments.ToArray());
@@ -775,6 +792,110 @@ namespace OMNIX.Core.Security
             foreach (JProperty prop in obj.Properties())
                 if (string.Equals(prop.Name, name, StringComparison.OrdinalIgnoreCase))
                     return prop;
+            return null;
+        }
+    }
+    /// <summary>
+    /// Content check for model-supplied picture files: the extension alone
+    /// proves nothing, so the file head must carry the signature of the
+    /// claimed format. A renamed executable/document/script must never
+    /// reach an Office picture parser, and an SVG must not carry script,
+    /// event handlers, entities or external references (Office renders
+    /// SVG; an external href would fetch on open). Pure: caller supplies
+    /// the first bytes (64 KB is ample for every signature and for the
+    /// SVG prolog checks).
+    /// </summary>
+    public static class PictureContentPolicy
+    {
+        public const int HeadBytes = 64 * 1024;
+
+        /// <summary>Returns error or null when head matches extension.</summary>
+        public static string Validate(string path, byte[] head)
+        {
+            string ext = System.IO.Path.GetExtension(path ?? "")
+                .ToLowerInvariant();
+            if (head == null || head.Length < 4)
+                return "picture file is too small to be a real image.";
+            switch (ext)
+            {
+                case ".png":
+                    return StartsWith(head, 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+                        ? null : Mismatch(ext);
+                case ".jpg":
+                case ".jpeg":
+                    return StartsWith(head, 0xFF, 0xD8, 0xFF) ? null : Mismatch(ext);
+                case ".gif":
+                    return StartsWith(head, (byte)'G', (byte)'I', (byte)'F', (byte)'8')
+                        ? null : Mismatch(ext);
+                case ".bmp":
+                    return StartsWith(head, (byte)'B', (byte)'M') ? null : Mismatch(ext);
+                case ".tif":
+                case ".tiff":
+                    return StartsWith(head, 0x49, 0x49, 0x2A, 0x00) ||
+                           StartsWith(head, 0x4D, 0x4D, 0x00, 0x2A)
+                        ? null : Mismatch(ext);
+                case ".emf":
+                    // EMR_HEADER: iType=1 then " EMF" signature at offset 40.
+                    return head.Length >= 44 &&
+                           head[0] == 1 && head[1] == 0 && head[2] == 0 && head[3] == 0 &&
+                           head[40] == 0x20 && head[41] == (byte)'E' &&
+                           head[42] == (byte)'M' && head[43] == (byte)'F'
+                        ? null : Mismatch(ext);
+                case ".wmf":
+                    return StartsWith(head, 0xD7, 0xCD, 0xC6, 0x9A) ||
+                           StartsWith(head, 0x01, 0x00, 0x09, 0x00)
+                        ? null : Mismatch(ext);
+                case ".svg":
+                    return ValidateSvg(head);
+                default:
+                    return "unsupported picture type '" + ext + "'.";
+            }
+        }
+
+        private static string Mismatch(string ext)
+        {
+            return "picture file content does not match its '" + ext +
+                   "' extension; refusing to insert a renamed non-image file.";
+        }
+
+        private static bool StartsWith(byte[] head, params byte[] sig)
+        {
+            if (head.Length < sig.Length) return false;
+            for (int i = 0; i < sig.Length; i++)
+                if (head[i] != sig[i]) return false;
+            return true;
+        }
+
+        private static string ValidateSvg(byte[] head)
+        {
+            string text = System.Text.Encoding.UTF8.GetString(head);
+            string lower = text.ToLowerInvariant();
+            if (!lower.Contains("<svg"))
+                return Mismatch(".svg");
+            string[] banned =
+            {
+                "<script", "<!entity", "<foreignobject", "<iframe",
+                "javascript:", "data:text/html", "@import"
+            };
+            foreach (string b in banned)
+                if (lower.Contains(b))
+                    return "SVG contains script, entities or external " +
+                           "references and is refused; use a plain local SVG " +
+                           "or a raster image (png/jpg).";
+            // External references with any spacing/quoting:
+            // href = 'https://..', xlink:href="//..", url( file:.. ).
+            if (System.Text.RegularExpressions.Regex.IsMatch(lower,
+                    @"(href|src)\s*=\s*[\""']\s*(https?:|file:|//)") ||
+                System.Text.RegularExpressions.Regex.IsMatch(lower,
+                    @"url\(\s*[\""']?\s*(https?:|file:|//)"))
+                return "SVG contains script, entities or external " +
+                       "references and is refused; use a plain local SVG " +
+                       "or a raster image (png/jpg).";
+            // Event-handler attributes (onload=, onclick=, ...).
+            if (System.Text.RegularExpressions.Regex.IsMatch(lower,
+                    @"\son[a-z]+\s*="))
+                return "SVG contains event-handler attributes and is " +
+                       "refused; use a plain local SVG or a raster image (png/jpg).";
             return null;
         }
     }
