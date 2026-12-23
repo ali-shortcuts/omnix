@@ -273,6 +273,84 @@ namespace OMNIX.Core.Security
             return f;
         }
 
+        // ---- Literal cell text that Excel would re-parse -----------------
+        // Assigning a string to Range.Value2 (or splitting text with
+        // TextToColumns, or editing a cell with Range.Replace) makes
+        // Excel parse it exactly like typed input: "=WEBSERVICE(…)",
+        // "+cmd|'/C calc'!A0" (DDE), "-SUM(A1)" and "@SUM(A1)" become
+        // live formulas, bypassing ValidateExcelFormula, and "00123" /
+        // "2026-01-01" / "TRUE" silently change type. Every OMNIX path
+        // that writes a string as literal text must therefore set
+        // NumberFormat="@" BEFORE the Value2 assignment (the pattern
+        // write_to_cell, sheet.heading and the table builder already
+        // use); this predicate identifies the formula-shaped subset for
+        // the paths that cannot do that (TextToColumns fields, table
+        // column names, find/replace results). Leading whitespace/tab/
+        // CR is trimmed first: trim_text can strip it and expose the
+        // marker, and CSV-style "\t=…" / "\r=…" prefixes are a known
+        // formula-injection smuggling shape.
+        public static bool IsFormulaLikeCellText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            int i = 0;
+            while (i < text.Length &&
+                   (char.IsWhiteSpace(text[i]) || text[i] == '\u00A0' ||
+                    text[i] == '\uFEFF'))
+                i++;
+            if (i >= text.Length) return false;
+            char first = text[i];
+            return first == '=' || first == '+' || first == '-' || first == '@';
+        }
+
+        /// <summary>TextToColumns parses each split field with the
+        /// General format, so a field starting with =/+/-/@ would become
+        /// a live formula that never passed ValidateExcelFormula (e.g.
+        /// the text cell "a,=WEBSERVICE(…)" split on comma). There is no
+        /// per-field NumberFormat="@" without also freezing legitimate
+        /// number/date conversion for every column, so formula-shaped
+        /// fields are refused before anything is written; the user can
+        /// insert a real formula through the validated formula path.
+        /// Splitting mirrors Excel's double-quote text qualifier
+        /// (quoted delimiters do not split, "" is an escaped quote) and
+        /// is deliberately conservative: a quoted formula-shaped field
+        /// is refused too.</summary>
+        public static void RejectFormulaLikeTextToColumnsFields(
+            string text, char delimiter)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            var field = new StringBuilder();
+            bool inQuotes = false;
+            for (int i = 0; i <= text.Length; i++)
+            {
+                char ch = i < text.Length ? text[i] : delimiter;
+                if (inQuotes)
+                {
+                    if (ch == '"')
+                    {
+                        if (i + 1 < text.Length && text[i + 1] == '"')
+                        { field.Append('"'); i++; }
+                        else inQuotes = false;
+                    }
+                    else field.Append(ch);
+                    continue;
+                }
+                if (ch == '"' && field.ToString().Trim().Length == 0)
+                { field.Length = 0; inQuotes = true; continue; }
+                if (ch == delimiter)
+                {
+                    if (IsFormulaLikeCellText(field.ToString()))
+                        throw new ArgumentException(
+                            "range.text_to_columns would turn the field \"" +
+                            field.ToString().Trim() + "\" into a live Excel " +
+                            "formula. OMNIX formulas go through the validated " +
+                            "formula path only; remove or reword that field first.");
+                    field.Length = 0;
+                    continue;
+                }
+                field.Append(ch);
+            }
+        }
+
         // ---- List-validation source --------------------------------------
         // Allowed: literal list ("a,b,c") or an in-workbook range
         // (=Sheet!$A$1:$A$9, =$A$1:$A$9, =NamedRange). External refs and
@@ -291,8 +369,8 @@ namespace OMNIX.Core.Security
             {
                 // Literal list, stored as text. A leading +/@ or a DDE pipe
                 // can be re-interpreted as a formula by Excel.
-                if (s[0] == '+' || s[0] == '@' || s.IndexOf('|') >= 0)
-                    throw new ArgumentException("validation.list literal list must not start with +/@ or contain '|'.");
+                if (s[0] == '+' || s[0] == '@' || s[0] == '-' || s.IndexOf('|') >= 0)
+                    throw new ArgumentException("validation.list literal list must not start with +/@/- or contain '|'.");
                 return s;
             }
             string code = StripStringLiterals(s);
@@ -300,7 +378,7 @@ namespace OMNIX.Core.Security
                 throw new ArgumentException("validation.list source must be a plain in-workbook range or named range, not a function call.");
             // Reuse the external-reference checks (formula must start with =).
             ValidateExcelFormula(s);
-            if (!Regex.IsMatch(code, "^=(('[^']+'|[\\p{L}0-9_ .]+)!)?\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*(:\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*)?$") &&
+            if (!Regex.IsMatch(code, "^=(('(?:[^']|'')+'|[\\p{L}0-9_ .]+)!)?\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*(:\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*)?$") &&
                 !Regex.IsMatch(code, "^=[\\p{L}_][\\p{L}0-9_.]*$"))
                 throw new ArgumentException("validation.list source must be a literal list, an in-workbook range (=Sheet!$A$2:$A$9) or a named range.");
             return s;
@@ -346,13 +424,20 @@ namespace OMNIX.Core.Security
         public static void ValidateExcelFindReplace(string find, string replace)
         {
             string r = (replace ?? "").TrimStart();
-            if (r.Length > 0 && (r[0] == '=' || r[0] == '+' || r[0] == '@'))
+            // '-' alone is ordinary text ("- متن"); only a formula-shaped
+            // "-2+3" / "-A1" is re-parsed by Excel as a formula.
+            bool minusFormula = r.Length > 1 && r[0] == '-' &&
+                (char.IsDigit(r[1]) || char.IsLetter(r[1]) || r[1] == '(');
+            if (r.Length > 0 && (r[0] == '=' || r[0] == '+' || r[0] == '@' || minusFormula))
             {
                 // A full formula replacement is judged as a formula; a
-                // bare +/@ DDE shape never is.
+                // bare +/@ DDE shape never is. "-SUM(A1)" is a formula
+                // too; only a plain negative number stays legal.
                 if (r[0] == '=') ValidateExcelFormula(r);
+                else if (r[0] == '-' && Regex.IsMatch(r,
+                             @"^-[0-9]+(\.[0-9]*)?([eE][+-]?[0-9]+)?$")) { }
                 else throw new ArgumentException(
-                    "range.find_replace replacement must not start with + or @ (Excel would re-interpret it as a formula/DDE cell).");
+                    "range.find_replace replacement must not start with +, @ or - (Excel would re-interpret it as a formula/DDE cell).");
             }
             string upper = (replace ?? "").ToUpperInvariant();
             foreach (string fn in BlockedFunctions)

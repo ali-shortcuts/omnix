@@ -16,10 +16,7 @@ namespace OMNIX.Core.Localization
             Func<string, string> lookup = null)
         {
             if (string.IsNullOrEmpty(label)) return label ?? "";
-            bool fa = language != null &&
-                (language.StartsWith("fa", StringComparison.OrdinalIgnoreCase) ||
-                 language.StartsWith("prs", StringComparison.OrdinalIgnoreCase) ||
-                 language.StartsWith("per", StringComparison.OrdinalIgnoreCase));
+            bool fa = LanguageTag.IsPersian(language);
             // Phase-suffix keys live in BuiltIn only (no XML key-count
             // churn); a lookup that returns the raw key means missing,
             // so fall back to the built-in fa/en wording.
@@ -58,7 +55,8 @@ namespace OMNIX.Core.Localization
                 " · " + T("S.Activity.Next") + " ");
             text = text.Replace(" · building database",
                 " · " + T("S.Activity.BuildingDatabase"));
-            text = text.Replace(" stages",
+            text = System.Text.RegularExpressions.Regex.Replace(text,
+                @"(?<=\d) stages(?=$| · )",
                 " " + T("S.Activity.Stages"));
             text = text.Replace(" · tool=",
                 " · " + T("S.Activity.Tool") + "=");
@@ -76,18 +74,15 @@ namespace OMNIX.Core.Localization
             // Tool lifecycle phase suffix (ChatView appends it so
             // inspect/preview/complete of the same tool are distinct
             // chronological lines, not one deduped label).
-            text = text.Replace(" · inspect",
-                " · " + T("S.Activity.Inspect"));
-            text = text.Replace(" · preview",
-                " · " + T("S.Activity.Preview"));
-            text = text.Replace(" · complete",
-                " · " + T("S.Activity.Complete"));
-            text = text.Replace(" · failed",
-                " · " + T("S.Activity.Failed"));
-            text = text.Replace(" · cancelled",
-                " · " + T("S.Activity.Cancelled"));
-            text = text.Replace(" · visual",
-                " · " + T("S.Activity.Visual"));
+            // Whole-segment only: a boundary-less Replace corrupted
+            // "failedWrites=2" into "ناموفقWrites=2" and rewrote sheet
+            // names containing " · complete".
+            text = ReplaceSegment(text, "inspect", T("S.Activity.Inspect"));
+            text = ReplaceSegment(text, "preview", T("S.Activity.Preview"));
+            text = ReplaceSegment(text, "complete", T("S.Activity.Complete"));
+            text = ReplaceSegment(text, "failed", T("S.Activity.Failed"));
+            text = ReplaceSegment(text, "cancelled", T("S.Activity.Cancelled"));
+            text = ReplaceSegment(text, "visual", T("S.Activity.Visual"));
             // Where/why/scope segments (at=/why=/queryChars=/rows=…):
             // canonical tokens from WhereWhy + executor scope counts,
             // localized segment-wise so exact tool/target text in the
@@ -152,6 +147,7 @@ namespace OMNIX.Core.Localization
                 case "submit_execution_plan": at = "plan"; why = "plan_steps"; break;
                 case "verify_execution_plan": at = "plan"; why = "verify_result"; break;
                 case "build_database": at = "database"; why = "build_database"; break;
+                case "show_office_tool": at = "office"; why = "show_tool"; break;
                 case "capture_chart_as_image": at = "chart"; why = "capture_view"; break;
                 case "capture_slide_as_image": at = "slide"; why = "capture_view"; break;
                 case "capture_current_view_as_image": at = "current_view"; why = "capture_view"; break;
@@ -183,11 +179,13 @@ namespace OMNIX.Core.Localization
             if (span < TimeSpan.Zero) span = TimeSpan.Zero;
             bool fa = IsFa(language);
             string sec = fa ? " ث" : "s";
-            if (span.TotalMilliseconds < 1000)
+            if (span.TotalMilliseconds < 999.5)
                 return (int)Math.Round(span.TotalMilliseconds) +
                     (fa ? " میلی‌ثانیه" : "ms");
             if (span.TotalSeconds < 60)
             {
+                if (span.TotalSeconds >= 59.95)
+                    return "1:00" + (fa ? " دقیقه" : "m");
                 string value = span.TotalSeconds.ToString("0.0",
                     System.Globalization.CultureInfo.InvariantCulture);
                 if (value.EndsWith(".0", StringComparison.Ordinal))
@@ -201,12 +199,17 @@ namespace OMNIX.Core.Localization
                 (fa ? " دقیقه" : "m");
         }
 
+        // Same spellings Strings.Normalize accepts (kept local: this
+        // file stays WPF-free for the Linux test build). The old
+        // StartsWith("fa"/"prs"/"per") missed "dari"/"دری"/"فارسی" and
+        // padded tags — Persian pane, English activity lines — and
+        // false-matched unrelated codes ("fao", "prsx").
         private static bool IsFa(string language)
         {
-            return language != null &&
-                (language.StartsWith("fa", StringComparison.OrdinalIgnoreCase) ||
-                 language.StartsWith("prs", StringComparison.OrdinalIgnoreCase) ||
-                 language.StartsWith("per", StringComparison.OrdinalIgnoreCase));
+            // One source of truth: "dari", " fa" and "fa-AF" must agree
+            // with the rest of the UI, and "false"/"performance" are
+            // not Persian.
+            return LanguageTag.IsPersian(language);
         }
 
         private static string Place(string token, bool fa)
@@ -216,7 +219,7 @@ namespace OMNIX.Core.Localization
                 case "document": return fa ? "سند" : "document";
                 case "selection": return fa ? "انتخاب فعلی" : "selection";
                 case "presentation": return fa ? "ارائه" : "presentation";
-                case "conversation": return fa ? "گفتگو" : "conversation";
+                case "conversation": return fa ? "گفت‌وگو" : "conversation";
                 case "office_reference": return fa ? "مرجع آفیس" : "Office reference";
                 case "capabilities": return fa ? "قابلیت‌های آفیس" : "Office capabilities";
                 case "office": return fa ? "آفیس" : "Office";
@@ -232,7 +235,7 @@ namespace OMNIX.Core.Localization
                 case "current_view": return fa ? "نمای فعلی" : "current view";
                 case "provider": return fa ? "ارائه‌دهنده مدل" : "model provider";
                 case "office_context": return fa ? "زمینه آفیس" : "Office context";
-                default: return token;
+                default: return token.Replace('_', ' ');
             }
         }
 
@@ -244,7 +247,7 @@ namespace OMNIX.Core.Localization
                 case "inspect_document": return fa ? "بررسی سند" : "inspect document";
                 case "inspect_selection": return fa ? "بررسی انتخاب" : "inspect selection";
                 case "inspect_presentation": return fa ? "بررسی ارائه" : "inspect presentation";
-                case "find_in_conversation": return fa ? "یافتن در گفتگو" : "find in conversation";
+                case "find_in_conversation": return fa ? "یافتن در گفت‌وگو" : "find in conversation";
                 case "look_up_reference": return fa ? "جستجوی مرجع" : "look up reference";
                 case "list_capabilities": return fa ? "دیدن قابلیت‌ها" : "list capabilities";
                 case "apply_change": return fa ? "اعمال تغییر" : "apply change";
@@ -275,13 +278,17 @@ namespace OMNIX.Core.Localization
                 case "tool_not_whitelisted": return fa ? "ابزار مجاز نبود" : "tool not in whitelist";
                 case "output_truncated": return fa ? "خروجی مدل بریده شد" : "model output truncated";
                 case "no_native_tool_calling": return fa ? "ابزار بومی ندارد؛ مسیر متنی" : "no native tool calling; text route";
-                case "model_not_tool_verified": return fa ? "مدل تست ابزار را نگذرانده" : "model not verified for tools";
+                case "model_not_tool_verified": return fa ? "مدل آزمایش ابزار را نگذرانده" : "model not verified for tools";
                 case "vision_not_supported": return fa ? "مدل بینایی ندارد" : "model has no vision";
                 case "provider_circuit_open": return fa ? "ارائه‌دهنده موقتاً بسته است" : "provider temporarily circuit-open";
                 case "provider_timeout": return fa ? "مدل به‌موقع پاسخ نداد" : "model did not answer in time";
                 case "write_failed": return fa ? "نوشتن موفق نشد" : "write did not succeed";
                 case "write_not_verified": return fa ? "نوشتن تأیید نشد" : "write could not be verified";
-                default: return token;
+                case "known_intent": return fa ? "درخواست شناخته‌شده، اجرای مستقیم" : "known request, direct execution";
+                case "text_protocol_call": return fa ? "فراخوان ابزار متنی" : "text tool call";
+                case "malformed_arguments": return fa ? "آرگومان ابزار خراب بود" : "malformed tool arguments";
+                case "show_tool": return fa ? "نمایش ابزار در روبان" : "show the ribbon tool";
+                default: return token.Replace('_', ' ');
             }
         }
 
@@ -341,6 +348,26 @@ namespace OMNIX.Core.Localization
                 case "S.Activity.Why": return fa ? "برای" : "why";
                 default: return key;
             }
+        }
+
+        private static string ReplaceSegment(string text, string token,
+            string replacement)
+        {
+            string needle = " · " + token;
+            int at = 0;
+            while ((at = text.IndexOf(needle, at, StringComparison.Ordinal)) >= 0)
+            {
+                int after = at + needle.Length;
+                if (after == text.Length ||
+                    text.Substring(after).StartsWith(" · ", StringComparison.Ordinal))
+                {
+                    text = text.Substring(0, at) + " · " + replacement +
+                        text.Substring(after);
+                    at += 3 + replacement.Length;
+                }
+                else at = after;
+            }
+            return text;
         }
 
         private static string ReplacePrefix(string text, string token,

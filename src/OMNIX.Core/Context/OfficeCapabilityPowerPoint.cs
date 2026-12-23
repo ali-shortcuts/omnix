@@ -132,9 +132,34 @@ namespace OMNIX.Core.Context
             return CapabilityArgs.I(a, "slide", 1, 1, 10000);
         }
 
+        /// <summary>Strict string argument: CapabilityArgs.S stringifies
+        /// any JSON token, so {"text":{...}} would otherwise be written
+        /// into the deck as JSON text. A text/name argument must arrive
+        /// as a string (numbers/booleans stay lenient only where the
+        /// numeric/boolean parsers judge them).</summary>
+        private static string TextArg(JObject a, string key,
+            string fallback = "")
+        {
+            var token = a == null ? null : a[key];
+            if (token == null || token.Type == JTokenType.Null)
+                return fallback;
+            if (token.Type != JTokenType.String)
+                throw new ArgumentException(key + " must be a string.");
+            return (string)token;
+        }
+
         private static string ShapeArg(JObject a)
         {
-            string shape = CapabilityArgs.S(a, "shape", "").Trim();
+            // Name (string) or one-based index (integer), as elsewhere.
+            var token = a == null ? null : a["shape"];
+            if (token != null && token.Type != JTokenType.Null &&
+                token.Type != JTokenType.String &&
+                token.Type != JTokenType.Integer)
+                throw new ArgumentException(
+                    "shape must be a shape name or index.");
+            string shape = (token == null ||
+                token.Type == JTokenType.Null
+                ? "" : token.ToString()).Trim();
             if (shape.Length == 0 || shape.Length > 255)
                 throw new ArgumentException(
                     "shape is required (name or one-based index, max 255 characters).");
@@ -153,7 +178,7 @@ namespace OMNIX.Core.Context
                 case "slide.layout_by_name":
                 {
                     string name = PowerPointFidelity.ValidateBoundedName(
-                        CapabilityArgs.S(a, "name", ""), "name", 255);
+                        TextArg(a, "name", ""), "name", 255);
                     return "Apply layout '" + name + "' from slide " +
                         SlideArg(a) + "'s own master to that slide. / " +
                         "چیدمان «" + name + "» از مستر خود اسلاید " +
@@ -169,7 +194,8 @@ namespace OMNIX.Core.Context
                 }
                 case "slide.footer":
                 {
-                    string text = CapabilityArgs.S(a, "text", "");
+                    string text = PowerPointFidelity.ValidatePlainText(
+                        TextArg(a, "text", ""), "text");
                     if (text.Length > 200)
                         throw new ArgumentException(
                             "text must be at most 200 characters.");
@@ -194,7 +220,7 @@ namespace OMNIX.Core.Context
                 {
                     int section = CapabilityArgs.I(a, "section", 1, 1, 10000);
                     string name = PowerPointFidelity.ValidateBoundedName(
-                        CapabilityArgs.S(a, "name", ""), "name", 255);
+                        TextArg(a, "name", ""), "name", 255);
                     return "Rename section " + section + " to '" + name +
                         "' (slides do not move). / نام بخش " + section +
                         " به «" + name + "» تغییر می‌کند (اسلایدها جابه‌جا نمی‌شوند).";
@@ -211,10 +237,10 @@ namespace OMNIX.Core.Context
                 {
                     string[] shapes =
                         PowerPointFidelity.ValidateGroupShapes(a);
-                    string name = CapabilityArgs.S(a, "name", "").Trim();
-                    if (name.Length > 255)
-                        throw new ArgumentException(
-                            "name must be at most 255 characters.");
+                    string name = TextArg(a, "name", "").Trim();
+                    if (name.Length > 0)
+                        PowerPointFidelity.ValidateBoundedName(
+                            name, "name", 255);
                     return "Group " + shapes.Length + " shapes (" +
                         string.Join(", ", shapes) + ") on slide " +
                         SlideArg(a) + ". / " + shapes.Length +
@@ -226,7 +252,8 @@ namespace OMNIX.Core.Context
                         "» در اسلاید " + SlideArg(a) + " باز می‌شود.";
                 case "shape.alt_text":
                 {
-                    string alt = CapabilityArgs.S(a, "altText", "").Trim();
+                    string alt = PowerPointFidelity.ValidatePlainText(
+                        TextArg(a, "altText", ""), "altText").Trim();
                     if (alt.Length > 1000)
                         throw new ArgumentException(
                             "altText must be at most 1000 characters.");
@@ -310,7 +337,8 @@ namespace OMNIX.Core.Context
                 }
                 case "chart.title":
                 {
-                    string title = CapabilityArgs.S(a, "title", "").Trim();
+                    string title = PowerPointFidelity.ValidatePlainText(
+                        TextArg(a, "title", ""), "title").Trim();
                     if (title.Length > 200)
                         throw new ArgumentException(
                             "title must be at most 200 characters.");
@@ -366,7 +394,8 @@ namespace OMNIX.Core.Context
                 }
                 case "notes.append":
                 {
-                    string text = CapabilityArgs.S(a, "text", "");
+                    string text = PowerPointFidelity.ValidatePlainText(
+                        TextArg(a, "text", ""), "text");
                     if (text.Length == 0 || text.Length > 10000)
                         throw new ArgumentException(
                             "text is required (1..10000 characters).");
@@ -676,7 +705,7 @@ namespace OMNIX.Core.Context
                 {
                     var slide = Slide(pres, a);
                     string name = PowerPointFidelity.ValidateBoundedName(
-                        CapabilityArgs.S(a, "name", ""), "name", 255);
+                        TextArg(a, "name", ""), "name", 255);
                     var layouts = slide.Master.CustomLayouts;
                     Ppt.CustomLayout match = null;
                     int matches = 0;
@@ -711,7 +740,7 @@ namespace OMNIX.Core.Context
                 case "slide.footer":
                 {
                     var slide = Slide(pres, a);
-                    string text = CapabilityArgs.S(a, "text", "");
+                    string text = TextArg(a, "text", "");
                     bool visible = a["visible"] != null
                         ? CapabilityArgs.B(a, "visible") : text.Length > 0;
                     var footer = slide.HeadersFooters.Footer;
@@ -719,8 +748,10 @@ namespace OMNIX.Core.Context
                     footer.Visible = visible
                         ? Office.MsoTriState.msoTrue
                         : Office.MsoTriState.msoFalse;
-                    Verify(string.Equals(footer.Text ?? "", text,
-                            StringComparison.Ordinal) &&
+                    // SameText, not ordinal: PowerPoint round-trips
+                    // paragraph breaks as \r whatever was written.
+                    Verify(PowerPointFidelity.SameText(
+                            footer.Text ?? "", text) &&
                         (footer.Visible == Office.MsoTriState.msoTrue) ==
                             visible, "Footer");
                     return true;
@@ -744,7 +775,7 @@ namespace OMNIX.Core.Context
                     int section = CapabilityArgs.I(a, "section", 1, 1,
                         sections.Count);
                     string name = PowerPointFidelity.ValidateBoundedName(
-                        CapabilityArgs.S(a, "name", ""), "name", 255);
+                        TextArg(a, "name", ""), "name", 255);
                     for (int i = 1; i <= sections.Count; i++)
                         if (i != section && string.Equals(sections.Name(i),
                                 name, StringComparison.OrdinalIgnoreCase))
@@ -816,12 +847,16 @@ namespace OMNIX.Core.Context
                     }
                     int before = slide.Shapes.Count;
                     var group = slide.Shapes.Range(indices).Group();
-                    string name = CapabilityArgs.S(a, "name", "").Trim();
+                    string name = TextArg(a, "name", "").Trim();
                     if (name.Length > 0) group.Name = name;
                     try { group.Select(); } catch { }
                     Verify(group.Type == Office.MsoShapeType.msoGroup &&
                         group.GroupItems.Count == entries.Length &&
-                        slide.Shapes.Count == before - entries.Length + 1,
+                        slide.Shapes.Count == before - entries.Length + 1 &&
+                        // A duplicate name is silently uniquified by
+                        // PowerPoint; the requested name must land.
+                        (name.Length == 0 || string.Equals(group.Name,
+                            name, StringComparison.Ordinal)),
                         "Group");
                     return true;
                 }
@@ -843,10 +878,11 @@ namespace OMNIX.Core.Context
                 case "shape.alt_text":
                 {
                     var shape = Shape(pres, a);
-                    string alt = CapabilityArgs.S(a, "altText", "").Trim();
+                    string alt = TextArg(a, "altText", "").Trim();
                     shape.AlternativeText = alt;
-                    Verify(string.Equals(shape.AlternativeText ?? "", alt,
-                        StringComparison.Ordinal), "Alternative text");
+                    Verify(PowerPointFidelity.SameText(
+                        shape.AlternativeText ?? "", alt),
+                        "Alternative text");
                     return true;
                 }
                 case "picture.crop":
@@ -967,16 +1003,25 @@ namespace OMNIX.Core.Context
                     int gridColumns = table.Columns.Count;
                     float originLeft = cell.Shape.Left;
                     float originTop = cell.Shape.Top;
+                    float mergedWidth = cell.Shape.Width;
+                    float mergedHeight = cell.Shape.Height;
                     cell.Split(rows, columns);
-                    int afterRows, afterColumns;
-                    bool spanKnown = TryCellSpan(table, row, column,
-                        out afterRows, out afterColumns);
                     var splitShape = table.Cell(row, column).Shape;
+                    // The top-left subcell covers 1/columns of the
+                    // merged width and 1/rows of its height. Requiring
+                    // a 1x1 grid span (the old check) false-failed
+                    // every partial split, e.g. a 2x2 merged cell
+                    // split 1x2, whose subcells still span 2 rows.
+                    double expectedWidth = mergedWidth / columns;
+                    double expectedHeight = mergedHeight / rows;
                     Verify(table.Rows.Count == gridRows &&
                         table.Columns.Count == gridColumns &&
                         Near(splitShape.Left, originLeft, 1.0) &&
                         Near(splitShape.Top, originTop, 1.0) &&
-                        spanKnown && afterRows == 1 && afterColumns == 1,
+                        Near(splitShape.Width, expectedWidth,
+                            Math.Max(1.0, expectedWidth * 0.01)) &&
+                        Near(splitShape.Height, expectedHeight,
+                            Math.Max(1.0, expectedHeight * 0.01)),
                         "Table split");
                     return true;
                 }
@@ -1050,7 +1095,7 @@ namespace OMNIX.Core.Context
                 case "chart.title":
                 {
                     object chart = RequireChart(Shape(pres, a));
-                    string title = CapabilityArgs.S(a, "title", "").Trim();
+                    string title = TextArg(a, "title", "").Trim();
                     if (title.Length > 0)
                     {
                         ChartSet(chart, "HasTitle", true);
@@ -1061,10 +1106,11 @@ namespace OMNIX.Core.Context
                         ChartGet(chart, "HasTitle"),
                         CultureInfo.InvariantCulture);
                     Verify(hasTitle == (title.Length > 0) &&
-                        (title.Length == 0 || string.Equals(Convert.ToString(
+                        (title.Length == 0 ||
+                         PowerPointFidelity.SameText(Convert.ToString(
                             ChartGet(ChartGet(chart, "ChartTitle"), "Text"),
-                            CultureInfo.InvariantCulture), title,
-                            StringComparison.Ordinal)), "Chart title");
+                            CultureInfo.InvariantCulture), title)),
+                        "Chart title");
                     return true;
                 }
                 case "chart.legend":
@@ -1133,9 +1179,22 @@ namespace OMNIX.Core.Context
                     if (notes == null || notes.TextFrame == null)
                         throw new InvalidOperationException(
                             "Speaker-notes placeholder is unavailable on this slide.");
+                    // Bound by Length before materializing the whole
+                    // notes text: existing notes can be far past the cap.
+                    string addition = TextArg(a, "text", "");
+                    int existingLength = 0;
+                    try
+                    {
+                        existingLength =
+                            notes.TextFrame.TextRange.Length;
+                    }
+                    catch { }
+                    if (existingLength + addition.Length + 1 > 20000)
+                        throw new ArgumentException(
+                            "Speaker notes would exceed 20000 characters.");
                     string before = notes.TextFrame.TextRange.Text ?? "";
                     string after = PowerPointFidelity.AppendNotesText(
-                        before, CapabilityArgs.S(a, "text", ""));
+                        before, addition);
                     if (after.Length > 20000)
                         throw new ArgumentException(
                             "Speaker notes would exceed 20000 characters.");
@@ -1172,7 +1231,11 @@ namespace OMNIX.Core.Context
                     }
                     foreach (Ppt.Slide slide in pres.Slides)
                         Verify(slide.SlideShowTransition.EntryEffect ==
-                            effect, "Transition apply-to-all");
+                                effect &&
+                            (!seconds.HasValue || Near(
+                                slide.SlideShowTransition.Duration,
+                                seconds.Value, 0.05)),
+                            "Transition apply-to-all");
                     return true;
                 }
                 case "animation.set":
@@ -1198,7 +1261,8 @@ namespace OMNIX.Core.Context
                     Verify(sequence.Count == before + 1 &&
                         added.Timing.TriggerType == trigger &&
                         (a["seconds"] == null || Near(added.Timing.Duration,
-                            CapabilityArgs.D(a, "seconds", 1, 0, 60))),
+                            CapabilityArgs.D(a, "seconds", 1, 0, 60),
+                            0.05)),
                         "Animation");
                     return true;
                 }

@@ -118,6 +118,32 @@ namespace OMNIX.Core.Diagnostics
             return string.Join(" · ", parts);
         }
 
+        /// <summary>Independent copy: the detector caches one
+        /// instance for the process, and handing that mutable
+        /// object to every caller let one host's CurrentHost /
+        /// dictionary writes race another reader (About export on
+        /// a background thread).</summary>
+        public EnvironmentInfo Clone()
+        {
+            var copy = new EnvironmentInfo
+            {
+                CurrentHost = CurrentHost,
+                WordInstalled = WordInstalled,
+                ExcelInstalled = ExcelInstalled,
+                PowerPointInstalled = PowerPointInstalled,
+                OfficeVersionRaw = OfficeVersionRaw,
+                OfficePlatform = OfficePlatform,
+                OfficeProduct = OfficeProduct,
+                WindowsBuild = WindowsBuild,
+                WindowsDisplay = WindowsDisplay,
+                DotNet48OrLater = DotNet48OrLater,
+                VstoRuntimePresent = VstoRuntimePresent
+            };
+            foreach (var pair in AddinLoadBehavior)
+                copy.AddinLoadBehavior[pair.Key] = pair.Value;
+            return copy;
+        }
+
         public bool IsReady
         {
             get { return DotNet48OrLater && VstoRuntimePresent && CompatibilityGate.IsWindowsSupported(WindowsBuild) && OfficeMajor >= OfficeCompatibility.MinimumSupportedMajor && SelfCheckHints(false).Count == 0; }
@@ -146,9 +172,17 @@ namespace OMNIX.Core.Diagnostics
             if (OfficeMajor > 0 && OfficeMajor < OfficeCompatibility.MinimumSupportedMajor)
                 hints.Add(fa ? "این نسخهٔ Office قدیمی است؛ Office 2013 یا جدیدتر لازم است."
                              : "This Office is too old; Office 2013 or newer is required.");
+            // Unknown is the fail-closed case: it must explain
+            // itself, not show "Check needed" with zero hints.
+            if (OfficeMajor <= 0)
+                hints.Add(fa ? "نسخهٔ Office شناسایی نشد؛ نصاب OMNIX را دوباره اجرا کنید."
+                             : "Office version could not be detected; re-run the OMNIX installer.");
             if (WindowsBuild > 0 && !CompatibilityGate.IsWindowsSupported(WindowsBuild))
                 hints.Add(fa ? "این Windows قدیمی است؛ Windows 10 یا 11 لازم است."
                              : "This Windows is too old; Windows 10 or 11 is required.");
+            if (WindowsBuild <= 0)
+                hints.Add(fa ? "نسخهٔ Windows شناسایی نشد؛ Windows 10 یا 11 لازم است."
+                             : "Windows version could not be detected; Windows 10 or 11 is required.");
             return hints;
         }
     }
@@ -249,7 +283,10 @@ namespace OMNIX.Core.Diagnostics
                 { "AVERAGEIFS", 12 }, { "OR", 12 }, { "AND", 12 },
                 { "IF", 12 }, { "IFERROR", 12 }, { "INDEX", 12 }, { "MATCH", 12 },
                 { "VLOOKUP", 12 }, { "MAX", 12 }, { "MIN", 12 }, { "ROUND", 12 },
-                { "SUBSTITUTE", 12 }, { "SUMPRODUCT", 12 }, { "ISNUMBER", 12 },
+                { "SUBSTITUTE", 12 }, { "SUMPRODUCT", 12 }, { "ISNUMBER", 12 }, { "ISTEXT", 12 },
+                // Long-criteria/distinct-count forms: LEN, MMULT and
+                // TRANSPOSE predate the 2013 floor by decades.
+                { "LEN", 12 }, { "MMULT", 12 }, { "TRANSPOSE", 12 },
                 { "TEXT", 12 }, { "TODAY", 12 }, { "ROW", 12 }, { "COLUMN", 12 }, { "IFNA", 15 },
                 // ExcelAnalysis catalogue: MEDIAN/LARGE/SMALL are ancient;
                 // AGGREGATE and RANK.EQ arrived in Office 2010 (14), still
@@ -375,7 +412,7 @@ namespace OMNIX.Core.Diagnostics
                         code[i] == '.' || code[i] == '_')) i++;
                 string name = code.Substring(start, i - start);
                 int j = i;
-                while (j < code.Length && code[j] == ' ') j++;
+                while (j < code.Length && char.IsWhiteSpace(code[j])) j++;
                 if (j >= code.Length || code[j] != '(') continue;
                 if (name.StartsWith("_XLFN._XLWS.", StringComparison.Ordinal))
                     name = name.Substring("_XLFN._XLWS.".Length);
@@ -386,22 +423,44 @@ namespace OMNIX.Core.Diagnostics
             return null;
         }
 
+        // Blank "..." literals, '...' quoted sheet names and [...]
+        // structured-reference brackets (nested, '' escapes inside
+        // quotes, ' escapes inside brackets): XLOOKUP( as a sheet or
+        // column name is not a call, and an apostrophe in a column
+        // name cannot hide a real call after it.
         private static string StripStringLiterals(string formula)
         {
             var chars = formula.ToCharArray();
-            bool inLiteral = false;
             for (int i = 0; i < chars.Length; i++)
             {
-                if (chars[i] == '"')
+                if (chars[i] == '[')
                 {
-                    if (inLiteral && i + 1 < chars.Length && chars[i + 1] == '"')
+                    int depth = 0;
+                    for (; i < chars.Length; i++)
                     {
-                        chars[i] = ' '; chars[i + 1] = ' '; i++; continue;
+                        char c = chars[i];
+                        chars[i] = ' ';
+                        if (c == '\'' && depth > 0 && i + 1 < chars.Length)
+                        { chars[++i] = ' '; continue; }
+                        if (c == '[') depth++;
+                        else if (c == ']' && --depth == 0) break;
                     }
-                    inLiteral = !inLiteral;
+                    continue;
+                }
+                if (chars[i] != '"' && chars[i] != '\'') continue;
+                char quote = chars[i];
+                chars[i] = ' ';
+                for (i++; i < chars.Length; i++)
+                {
+                    if (chars[i] == quote)
+                    {
+                        chars[i] = ' ';
+                        if (i + 1 < chars.Length && chars[i + 1] == quote)
+                        { chars[i + 1] = ' '; i++; continue; }
+                        break;
+                    }
                     chars[i] = ' ';
                 }
-                else if (inLiteral) chars[i] = ' ';
             }
             return new string(chars);
         }

@@ -65,7 +65,14 @@ namespace OMNIX.Core.Context
             string clean = value.Replace(';', ',').Replace('\r', ' ')
                 .Replace('\n', ' ').Trim();
             if (maxChars > 0 && clean.Length > maxChars)
+            {
                 clean = clean.Substring(0, maxChars);
+                // Never split a surrogate pair at the cut: a lone high
+                // surrogate renders as a replacement glyph in the map.
+                if (clean.Length > 0 &&
+                    char.IsHighSurrogate(clean[clean.Length - 1]))
+                    clean = clean.Substring(0, clean.Length - 1);
+            }
             return clean;
         }
 
@@ -455,7 +462,10 @@ namespace OMNIX.Core.Context
                     after.MarginBottom = ArgDouble(args, "bottom", 3.6);
                     break;
                 case "hyperlink.add":
-                    after.HyperlinkAddress = ArgString(args, "url", "");
+                    // Apply stores ValidateHyperlinkUrl's trimmed value;
+                    // the guard must expect that, not the raw argument.
+                    after.HyperlinkAddress =
+                        ArgString(args, "url", "").Trim();
                     break;
                 case "table.cell_format":
                     if (ArgString(args, "fillColor", "").Length > 0)
@@ -647,8 +657,7 @@ namespace OMNIX.Core.Context
                             StringComparison.Ordinal);
                 case "AlternativeText":
                     return a.AlternativeText != null && b.AlternativeText != null &&
-                        string.Equals(a.AlternativeText, b.AlternativeText,
-                            StringComparison.Ordinal);
+                        SameText(a.AlternativeText, b.AlternativeText);
                 case "TextDirection":
                     return TriEquals(a.TextDirection, b.TextDirection);
                 case "CropLeft":
@@ -661,8 +670,7 @@ namespace OMNIX.Core.Context
                     return a.CropBottom >= 0 && Near(a.CropBottom, b.CropBottom);
                 case "ChartTitle":
                     return a.ChartTitle != null && b.ChartTitle != null &&
-                        string.Equals(a.ChartTitle, b.ChartTitle,
-                            StringComparison.Ordinal);
+                        SameText(a.ChartTitle, b.ChartTitle);
                 case "ChartHasTitle":
                     return TriEquals(a.ChartHasTitle, b.ChartHasTitle);
                 case "ChartHasLegend":
@@ -829,9 +837,8 @@ namespace OMNIX.Core.Context
                     case "FooterText":
                         if (live.FooterText == null ||
                             expectedAfter.FooterText == null ||
-                            !string.Equals(live.FooterText,
-                                expectedAfter.FooterText,
-                                StringComparison.Ordinal))
+                            !SameText(live.FooterText,
+                                expectedAfter.FooterText))
                             return false;
                         break;
                     case "SlideNumberVisible":
@@ -1129,9 +1136,50 @@ namespace OMNIX.Core.Context
                 throw new ArgumentException(what + " must be at most " +
                     maxChars + " characters.");
             foreach (char c in value)
-                if (char.IsControl(c))
+                if (char.IsControl(c) || IsBidiSpoof(c))
                     throw new ArgumentException(what +
-                        " must not contain control characters.");
+                        " must not contain control or bidi-override characters.");
+            return value;
+        }
+
+        /// <summary>Bidi override/isolate controls and BOM: invisible
+        /// direction spoofing in a name or text the user approves in a
+        /// preview. ZWNJ/ZWJ and LRM/RLM (legitimate Dari/English
+        /// mixing) stay legal.</summary>
+        public static bool IsBidiSpoof(char c)
+        {
+            return (c >= '\u202A' && c <= '\u202E') ||
+                   (c >= '\u2066' && c <= '\u2069') || c == '\uFEFF' || c == '\u061C';
+        }
+
+        /// <summary>Model-supplied document text must stay plain text:
+        /// no C0 control characters other than tab/line breaks (field
+        /// marks, cell marks and friends are structural in Office, not
+        /// text) and no bidi-override spoofing. This is the Word/
+        /// PowerPoint analogue of the Excel formula-injection guard:
+        /// a text write must not smuggle structure the preview cannot
+        /// show. Returns the text unchanged.</summary>
+        public static string ValidatePlainText(string text, string what)
+        {
+            string value = text ?? "";
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                if (char.IsHighSurrogate(c) &&
+                    (i + 1 >= value.Length ||
+                     !char.IsLowSurrogate(value[i + 1])))
+                    throw new ArgumentException(what +
+                        " must be plain text (no unpaired surrogates).");
+                if (char.IsLowSurrogate(c) &&
+                    (i == 0 || !char.IsHighSurrogate(value[i - 1])))
+                    throw new ArgumentException(what +
+                        " must be plain text (no unpaired surrogates).");
+                if (c == '\t' || c == '\r' || c == '\n') continue;
+                if (char.IsControl(c) || IsBidiSpoof(c))
+                    throw new ArgumentException(what +
+                        " must be plain text (no control or " +
+                        "bidi-override characters).");
+            }
             return value;
         }
 
@@ -1147,15 +1195,32 @@ namespace OMNIX.Core.Context
             var result = new List<string>();
             foreach (var token in array)
             {
-                string entry = (token == null ? "" : token.ToString()).Trim();
+                // A name (string) or one-based index (integer) only:
+                // true/1.5/{...}/[...] stringified by ToString would
+                // otherwise pass preview as a "name" and fail — or
+                // worse, resolve — only at apply time.
+                if (token == null ||
+                    (token.Type != JTokenType.String &&
+                     token.Type != JTokenType.Integer))
+                    throw new ArgumentException(
+                        "Each shapes entry must be a shape name or index.");
+                string entry = Agent.Database.JalaliCalendar
+                    .NormalizeDigits(token.ToString().Trim());
                 if (entry.Length == 0 || entry.Length > 255)
                     throw new ArgumentException(
                         "Each shapes entry must be a shape name or index (1..255 characters).");
+                ValidatePlainText(entry, "shapes entry");
                 int index;
-                if (int.TryParse(entry, out index) && index < 1)
+                bool numeric = int.TryParse(entry, out index);
+                if (numeric && index < 1)
                     throw new ArgumentException(
                         "Shape indices are one-based.");
-                if (!seen.Add(entry))
+                // "01", "+1" and 1 are the same shape: canonicalise
+                // numeric entries so duplicates cannot slip past.
+                string canonical = numeric
+                    ? index.ToString(CultureInfo.InvariantCulture)
+                    : entry;
+                if (!seen.Add(canonical))
                     throw new ArgumentException(
                         "Duplicate shape in shapes: " + entry);
                 result.Add(entry);
@@ -1182,18 +1247,28 @@ namespace OMNIX.Core.Context
 
         public static void ValidateBandingArgs(JObject args)
         {
+            // Validate EVERY supplied flag, not just the first valid
+            // one: {horizontal:true, vertical:"yes"} used to pass
+            // preview, then throw at apply after the horizontal flag
+            // had already been written (partial apply).
+            bool any = false;
             foreach (string key in new[] { "horizontal", "vertical",
                      "firstRow", "lastRow", "firstColumn", "lastColumn" })
-                if (args != null && args[key] != null)
+                if (args != null && args[key] != null &&
+                    args[key].Type != JTokenType.Null)
                 {
+                    // Validate EVERY supplied flag: returning after the
+                    // first let an invalid later flag through preview,
+                    // then apply half-applied before throwing.
                     bool value;
                     if (!bool.TryParse(args[key].ToString(), out value))
                         throw new ArgumentException(
                             key + " must be true or false.");
-                    return;
+                    any = true;
                 }
-            throw new ArgumentException(
-                "table.banding needs at least one of horizontal, vertical, firstRow, lastRow, firstColumn, lastColumn.");
+            if (!any)
+                throw new ArgumentException(
+                    "table.banding needs at least one of horizontal, vertical, firstRow, lastRow, firstColumn, lastColumn.");
         }
 
         public static void ValidateCropArgs(JObject args)
@@ -1201,7 +1276,8 @@ namespace OMNIX.Core.Context
             bool any = false;
             foreach (string key in new[] { "left", "right", "top", "bottom" })
             {
-                if (args == null || args[key] == null) continue;
+                if (args == null || args[key] == null ||
+                    args[key].Type == JTokenType.Null) continue;
                 any = true;
                 double value = ArgDouble(args, key, -1);
                 if (double.IsNaN(value) || double.IsInfinity(value) ||
@@ -1320,8 +1396,8 @@ namespace OMNIX.Core.Context
         public static string AppendNotesText(string before, string addition)
         {
             string existing = before ?? "";
-            string add = addition ?? "";
-            if (add.Length == 0)
+            string add = ValidatePlainText(addition ?? "", "text");
+            if (add.Trim().Length == 0)
                 throw new ArgumentException("text is required.");
             if (existing.Length == 0) return add;
             if (existing.EndsWith("\n") || existing.EndsWith("\r"))
@@ -1332,7 +1408,20 @@ namespace OMNIX.Core.Context
         private static int BoundedInt(JObject args, string key,
                                       int fallback, int min, int max)
         {
-            int value = ArgInt(args, key, fallback);
+            // A supplied-but-invalid value (1.5, "x", true, {...}) must
+            // fail preview, never silently fall back: the preview would
+            // promise one rectangle and apply would merge another.
+            var token = args == null ? null : args[key];
+            int value;
+            if (token == null || token.Type == JTokenType.Null)
+                value = fallback;
+            else if (!int.TryParse(
+                    Agent.Database.JalaliCalendar.NormalizeDigits(
+                        token.ToString().Trim()),
+                    NumberStyles.Integer, CultureInfo.InvariantCulture,
+                    out value))
+                throw new ArgumentException(key +
+                    " must be a whole number.");
             if (value < min || value > max)
                 throw new ArgumentException(key + " must be between " +
                     min + " and " + max + ".");

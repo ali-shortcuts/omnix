@@ -35,7 +35,8 @@ namespace OMNIX.Core.Logging
             "pane_create_start","pane_create_ok","pane_create_null","pane_create_fallback",
             // Export outcome particles + formula work:
             "export_diagnostics","export_recipes","export_report",
-            "formula_apply","formula_verify","page_setup","execution_plan","monitor_intelligence" }, StringComparer.Ordinal);
+            "formula_apply","formula_verify","page_setup","execution_plan","monitor_intelligence",
+            "plan_transition","skill_transition","imperfection","postcondition_passed" }, StringComparer.Ordinal);
         private static readonly HashSet<string> Statuses = new HashSet<string>(new[] {
             "plan_required","plan_mismatch","start","end","success","error","exception","omnix_error","failed","cancelled","selected",
             "verified","incomplete","blocked","allowed","shown","accepted","declined","write","read",
@@ -57,7 +58,14 @@ namespace OMNIX.Core.Logging
             "ambiguous","ambiguous_unverified","uncertain","unverified",
             "unknown_outcome","no_verified_progress","final_before_readback",
             "model_tools_not_verified","cancelled","invalid_path","built",
-            "export_diagnostics","export_recipes","warning_continued","auto_continue","auto_plan_failed","success","failed","stale"
+            "export_diagnostics","export_recipes","warning_continued","auto_continue","auto_plan_failed","success","failed","stale",
+            // PageSetup particles + ledger transitions + imperfections:
+            "snapshot","attempted","applied","readback_verified","readback_mismatch",
+            "snapshot_failed","rollback_attempted","rollback_verified","rollback_failed",
+            "submitted","before_write_accepted","before_write_rejected","applying",
+            "applied_verified","applied_needs_repair","verified_step","needs_repair",
+            "check_passed","check_failed","check_error","observed","gate_pass",
+            "gate_reject","gate_auto_loaded","gate_auto_continue","loaded","resumed"
         }, StringComparer.Ordinal);
         public static JObject Analyze(IEnumerable<JObject> input)
         {
@@ -89,7 +97,7 @@ namespace OMNIX.Core.Logging
                     else if(e["errorCode"]!=null || new[]{"error","exception","omnix_error","failed","blocked","not_shown","verification_failed","apply_failed","final_verify_failed","incomplete_visible","plan_submit_failed_visible"}.Contains(status)) code="recorded_failure";
                     else if(name=="ui_dispatcher_gap") code="ui_delay_observed";
                     else if(name=="write_verification" && status=="incomplete") code="result_not_verified";
-                    else if(name=="page_setup") code="page_setup_warning_continued";
+                    else if(name=="page_setup" && new[]{"warning_continued","apply_failed","readback_mismatch","rollback_failed","snapshot_failed"}.Contains(status)) code="page_setup_warning_continued";
                     else if(name=="execution_plan_reject") code="execution_plan_rejected";
                     else if(name=="tool_protocol_reject") code="tool_protocol_rejected";
                     else if((long?)e["elapsedMs"]>=15000 && name!="request_complete" && name!="request_abort") code="long_stage_observed";
@@ -128,7 +136,9 @@ namespace OMNIX.Core.Logging
         private static JObject Finding(string code,JObject e,string evidence)
         {
             var o=new JObject();o["code"]=code;o["evidence"]=evidence;o["event"]=e["event"];
-            foreach(string key in new[]{"tool","capability","skill","mode","outcome","category","host","tsUtc","elapsedMs","errorCode","processId","hresult","critical","stage","sheet","range","property","provider","rootCause","phase","step","target","successfulWrites","failedWrites","verified","hresultHex","exceptionType"}) if(e[key]!=null) o[key]=e[key].DeepClone();
+            // "model" is deliberately absent: model IDs are never
+            // exported (see Clean/limitations), even in findings.
+            foreach(string key in new[]{"tool","capability","skill","mode","outcome","category","host","tsUtc","elapsedMs","errorCode","processId","hresult","critical","stage","sheet","range","property","provider","rootCause","phase","step","target","successfulWrites","failedWrites","verified","hresultHex","exceptionType","valueKind","expected","observed","before","explicit","activityId","transition","fromState","toState","stepId","stepIndex","stepCount","attempt","checkKind","checkKinds","checkCount","provenance","aspect","surface"}) if(e[key]!=null) o[key]=e[key].DeepClone();
             return o;
         }
         private static JObject Clean(JObject raw)
@@ -147,29 +157,33 @@ namespace OMNIX.Core.Logging
                 if(raw[key]!=null && raw[key].Type==JTokenType.Integer && long.TryParse(raw[key].ToString(),out n) && n>=0) e[key]=n;
             }
             if(raw["host"]!=null && raw["host"].Type==JTokenType.String && new[]{"Excel","Word","PowerPoint"}.Contains((string)raw["host"])) e["host"]=raw["host"].DeepClone();
-            if(raw["tool"]!=null && raw["tool"].Type==JTokenType.String && (ToolNames.IsWhitelisted((string)raw["tool"]) || new[]{"cell_value","formula","heading","table","no_errors","format","text","paragraph_style","table_count","table_content","paragraph_format","slide_count","shape_bounds","text_alignment"}.Contains((string)raw["tool"]))) e["tool"]=raw["tool"].DeepClone();
+            if(raw["tool"]!=null && raw["tool"].Type==JTokenType.String && (ToolNames.IsWhitelisted((string)raw["tool"]) || new[]{"cell_value","formula","heading","table","no_errors","format","text","paragraph_style","table_count","table_content","paragraph_format","slide_count","shape_bounds","text_alignment","page_setup"}.Contains((string)raw["tool"]))) e["tool"]=raw["tool"].DeepClone();
             if(raw["status"]!=null && raw["status"].Type==JTokenType.String && Statuses.Contains((string)raw["status"])) e["status"]=raw["status"].DeepClone();
             // Structured particles: ids/enums only, pattern-validated.
             if(raw["capability"]!=null && raw["capability"].Type==JTokenType.String && Regex.IsMatch((string)raw["capability"],@"\A[a-z0-9_]+\.[a-z0-9_]+\z")) e["capability"]=raw["capability"].DeepClone();
             if(raw["skill"]!=null && raw["skill"].Type==JTokenType.String && Regex.IsMatch((string)raw["skill"],@"\A[a-z0-9][a-z0-9+\-]*\z")) e["skill"]=raw["skill"].DeepClone();
             if(raw["mode"]!=null && raw["mode"].Type==JTokenType.String && new[]{"plan","ask","edit","agent"}.Contains((string)raw["mode"])) e["mode"]=raw["mode"].DeepClone();
             if(raw["outcome"]!=null && raw["outcome"].Type==JTokenType.String && new[]{"success","failure","ambiguous","other"}.Contains((string)raw["outcome"])) e["outcome"]=raw["outcome"].DeepClone();
-            if(raw["category"]!=null && raw["category"].Type==JTokenType.String && new[]{"install","uninstall","startup","ribbon","pane","ui","activity","settings","provider","model","skill","plan","confirmation","stage","reveal","verify","undo","performance","tool","formula","export","chat","error","request","general"}.Contains((string)raw["category"])) e["category"]=raw["category"].DeepClone();
+            if(raw["category"]!=null && raw["category"].Type==JTokenType.String && new[]{"install","uninstall","startup","ribbon","pane","ui","activity","settings","provider","model","skill","plan","confirmation","stage","reveal","verify","undo","performance","tool","formula","export","chat","error","request","general","imperfection"}.Contains((string)raw["category"])) e["category"]=raw["category"].DeepClone();
             int hr;
             if(raw["hresult"]!=null && raw["hresult"].Type==JTokenType.Integer && int.TryParse(raw["hresult"].ToString(),out hr)) e["hresult"]=hr;
-            foreach(string key in new[]{"stage","sheet","range","property","rootCause","phase","step","target","hresultHex","exceptionType"})
+            foreach(string key in new[]{"stage","sheet","range","property","rootCause","phase","step","target","hresultHex","exceptionType","valueKind","expected","observed","before","transition","fromState","toState","stepId","checkKind","checkKinds","provenance","aspect","surface"})
                 if(raw[key]!=null && raw[key].Type==JTokenType.String && Regex.IsMatch((string)raw[key],@"\A[A-Za-z0-9_\-\.\+/:$!]{1,100}\z")) e[key]=raw[key].DeepClone();
             // Model ID is never exported (see limitations): a
             // token-shaped secret placed in "model" must not leak
             // through the sanitized report. It stays in the
             // internal BugMonitor/journal structured fields only.
-            foreach(string key in new[]{"successfulWrites","failedWrites"})
+            foreach(string key in new[]{"successfulWrites","failedWrites","activityId","stepIndex","stepCount","attempt","checkCount"})
             {
                 long n;
-                if(raw[key]!=null && raw[key].Type==JTokenType.Integer && long.TryParse(raw[key].ToString(),out n) && n>=0 && n<=1000000) e[key]=n;
+                if(raw[key]!=null && long.TryParse(raw[key].ToString(),out n) && n>=0 && n<=100000000) e[key]=n;
             }
             if(raw["critical"]!=null && raw["critical"].Type==JTokenType.Boolean) e["critical"]=raw["critical"].DeepClone();
-            if(raw["verified"]!=null && raw["verified"].Type==JTokenType.Boolean) e["verified"]=raw["verified"].DeepClone();
+            foreach(string key in new[]{"verified","explicit"})
+            {
+                bool b;
+                if(raw[key]!=null && bool.TryParse(raw[key].ToString(),out b)) e[key]=b;
+            }
             ErrorCode error;
             if(raw["errorCode"]!=null && raw["errorCode"].Type==JTokenType.String && Enum.TryParse((string)raw["errorCode"],out error) && Enum.IsDefined(typeof(ErrorCode),error)) e["errorCode"]=error.ToString();
             return e;

@@ -152,6 +152,7 @@
     <Compile Include="Agent\Database\LearningService.cs" />
     <Compile Include="Agent\Database\RecipeAdvisor.cs" />
     <Compile Include="Agent\Database\FormulaCatalog.cs" />
+    <Compile Include="Agent\Database\NumberToWords.cs" />
     <Compile Include="Agent\Database\CellCitation.cs" />
     <Compile Include="Agent\Database\FormulaExplainer.cs" />
     <Compile Include="Agent\Database\ExcelAnalysis.cs" />
@@ -184,6 +185,7 @@
     <Compile Include="AiGateway\ProviderPresets.cs" />
     <Compile Include="AiGateway\ProviderRegistry.cs" />
     <Compile Include="AiGateway\Resilience.cs" />
+    <Compile Include="AiGateway\RepairTurnBudget.cs" />
     <Compile Include="Context\ClipboardGuard.cs" />
     <Compile Include="Context\ContextModels.cs" />
     <Compile Include="Context\CrossAppHandoff.cs" />
@@ -203,11 +205,14 @@
     <Compile Include="ContextLimiter\ContextLimiter.cs" />
     <Compile Include="Errors\ErrorCode.cs" />
     <Compile Include="Errors\OmnixErrors.cs" />
+    <Compile Include="Localization\LanguageTag.cs" />
     <Compile Include="Localization\ActivityLabels.cs" />
     <Compile Include="Localization\Strings.cs" />
     <Compile Include="Localization\BidiText.cs" />
     <Compile Include="Localization\TextDirection.cs" />
     <Compile Include="Logging\BugMonitor.cs" />
+    <Compile Include="Logging\MonitorParticles.cs" />
+    <Compile Include="Logging\ActivityMonitorGuard.cs" />
     <Compile Include="Logging\MonitorIntelligence.cs" />
     <Compile Include="Logging\BugMonitorAudit.cs" />
     <Compile Include="Logging\Logger.cs" />
@@ -225,8 +230,10 @@
     <Compile Include="Settings\SettingsMerge.cs" />
     <Compile Include="Settings\DpapiSettingsProtector.cs" />
     <Compile Include="Storage\ChatStorage.cs" />
+    <Compile Include="Storage\DocKeySanitizer.cs" />
     <Compile Include="Theming\ThemeManager.cs" />
     <Compile Include="Tools\ToolExecutor.cs" />
+    <Compile Include="Tools\ExcelPureLogic.cs" />
     <Compile Include="Tools\ExcelTableBuilder.cs" />
     <Compile Include="Tools\ExcelCellBatch.cs" />
     <Compile Include="Tools\CitationNavigator.cs" />
@@ -269,6 +276,7 @@
     <Compile Include="Ui\OfficeUi.cs" />
     <Compile Include="AiGateway\Adapters\CompatiblePresetAdapter.cs" />
     <Compile Include="Util\Utils.cs" />
+    <Compile Include="Util\TextImport.cs" />
     <Compile Include="Reference\OfficeReference.cs" />
   </ItemGroup>
   <ItemGroup>

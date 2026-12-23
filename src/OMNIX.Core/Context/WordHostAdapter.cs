@@ -698,14 +698,20 @@ namespace OMNIX.Core.Context
                 // style/format of the before paragraph are not captured
                 // (documented snapshot subset).
                 var root = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(argumentsJson ?? "{}");
-                string capability = ((string)root["capability"] ?? "").Trim().ToLowerInvariant();
+                string capability = Convert.ToString(root["capability"])
+                    .Trim().ToLowerInvariant();
                 var args = root["args"] as Newtonsoft.Json.Linq.JObject;
                 if (capability == "paragraph.write")
                 {
                     var doc = CapabilityArgs.ActiveWordDocument(_app);
-                    int index = args != null && args["paragraph"] != null
-                        ? (int)args["paragraph"] : 0;
-                    string after = args != null ? (string)args["text"] : null;
+                    // Parse, don't cast: the engines accept a numeric
+                    // string paragraph, and a cast here silently
+                    // dropped the journal snapshot for that shape.
+                    int index = 0;
+                    if (args != null)
+                        int.TryParse(Convert.ToString(args["paragraph"]),
+                            out index);
+                    string after = StringArg(args, "text");
                     if (doc != null && index >= 1 && after != null)
                     {
                         if (index <= doc.Paragraphs.Count)
@@ -775,11 +781,11 @@ namespace OMNIX.Core.Context
                     // text; revert resolves the same header/footer (a
                     // main-story offset would overwrite body text).
                     var doc = CapabilityArgs.ActiveWordDocument(_app);
-                    string after = (string)args["text"] ?? "";
+                    string after = StringArg(args, "text");
                     var section = _app.Selection.Sections[1];
                     var target = doc == null ? null :
                         WordReviewCom.HeaderFooter(doc, section.Index, story);
-                    if (target != null)
+                    if (target != null && after != null)
                     {
                         string before = WordReviewCom.TrimStoryText(
                             target.Range.Text ?? "");
@@ -842,6 +848,46 @@ namespace OMNIX.Core.Context
             return token != null && bool.TryParse(token.ToString(), out value) && value;
         }
 
+        /// <summary>String token only, else null (no snapshot): a cast
+        /// or ToString would journal JSON/number text the apply never
+        /// wrote, and the revert guard would then never match.</summary>
+        private static string StringArg(
+            Newtonsoft.Json.Linq.JObject args, string key)
+        {
+            var token = args == null ? null : args[key];
+            return token != null &&
+                token.Type == Newtonsoft.Json.Linq.JTokenType.String
+                ? (string)token : null;
+        }
+
+        /// <summary>Word round-trips paragraph breaks as \r whatever
+        /// line ending was written, so a multi-line after-text guard
+        /// compared ordinally against the model argument (\n) always
+        /// claimed the text had changed and Reject never worked.</summary>
+        internal static string NormalizeWordText(string text)
+        {
+            return (text ?? "").Replace("\r\n", "\r").Replace("\n", "\r");
+        }
+
+        /// <summary>Model text must stay plain text: no C0 controls
+        /// other than tab/line breaks (field/cell marks are document
+        /// structure, not text) and no bidi-override spoofing — the
+        /// Word analogue of the Excel formula-injection guard.</summary>
+        private static void RejectTextInjection(string text, string toolName)
+        {
+            foreach (char c in text ?? "")
+            {
+                if (c == '\t' || c == '\r' || c == '\n') continue;
+                if (char.IsControl(c) ||
+                    (c >= '\u202A' && c <= '\u202E') ||
+                    (c >= '\u2066' && c <= '\u2069') || c == '\uFEFF')
+                    throw new OmnixException(ErrorCode.CORE_ERROR,
+                        "Replacement text must be plain text (no control " +
+                        "or bidi-override characters).", toolName,
+                        "Remove invisible control characters and retry.");
+            }
+        }
+
         /// <summary>Undo journal revert for Word rewrites: restore the before
         /// text only if the after text is still exactly in place, so a later
         /// user edit is never silently overwritten.</summary>
@@ -872,21 +918,43 @@ namespace OMNIX.Core.Context
             {
                 var doc = CapabilityArgs.ActiveWordDocument(_app);
                 if (doc == null) { error = "No active Word document."; return false; }
-                string after = snapshot.AfterText ?? "";
+                string after = NormalizeWordText(snapshot.AfterText);
+                if (snapshot.WordStart < 0 ||
+                    snapshot.WordStart + after.Length > doc.Content.End)
+                {
+                    error = "The rewritten text has changed since OMNIX applied it; not reverting.";
+                    return false;
+                }
                 var range = doc.Range(snapshot.WordStart, snapshot.WordStart + after.Length);
-                string current = (range.Text ?? "").TrimEnd('\r', '\a');
+                string current = NormalizeWordText(range.Text)
+                    .TrimEnd('\r', '\a');
                 if (!string.Equals(current, after.TrimEnd('\r', '\a'), StringComparison.Ordinal))
                 {
                     error = "The rewritten text has changed since OMNIX applied it; not reverting.";
                     return false;
                 }
+                string before = NormalizeWordText(snapshot.BeforeText);
                 Word.UndoRecord undo = null;
                 try
                 {
                     try { undo = _app.UndoRecord; if (undo != null) undo.StartCustomRecord("OMNIX journal revert"); } catch { undo = null; }
-                    range.Text = snapshot.BeforeText ?? "";
+                    range.Text = before;
                 }
                 finally { if (undo != null) { try { undo.EndCustomRecord(); } catch { } } }
+                // Read back: a silent no-op restore must not report
+                // success and close the journal entry.
+                var landed = doc.Range(snapshot.WordStart,
+                    Math.Min(doc.Content.End,
+                        snapshot.WordStart + before.Length));
+                if (!string.Equals(
+                        NormalizeWordText(landed.Text)
+                            .TrimEnd('\r', '\a'),
+                        before.TrimEnd('\r', '\a'),
+                        StringComparison.Ordinal))
+                {
+                    error = "Journal revert read-back verification failed; inspect the document before retrying.";
+                    return false;
+                }
                 try { range.Select(); } catch { }
                 return true;
             }
@@ -911,8 +979,9 @@ namespace OMNIX.Core.Context
                     return false;
                 }
                 string current = WordReviewCom.TrimStoryText(target.Range.Text ?? "");
-                if (!string.Equals(current,
-                        WordReviewCom.TrimStoryText(snapshot.AfterText),
+                if (!string.Equals(NormalizeWordText(current),
+                        NormalizeWordText(WordReviewCom.TrimStoryText(
+                            snapshot.AfterText)),
                         StringComparison.Ordinal))
                 {
                     error = "The " + snapshot.WordStory +
@@ -934,6 +1003,17 @@ namespace OMNIX.Core.Context
                     target.Range.Text = snapshot.BeforeText ?? "";
                 }
                 finally { if (undo != null) { try { undo.EndCustomRecord(); } catch { } } }
+                if (!string.Equals(
+                        NormalizeWordText(WordReviewCom.TrimStoryText(
+                            target.Range.Text ?? "")),
+                        NormalizeWordText(WordReviewCom.TrimStoryText(
+                            snapshot.BeforeText)),
+                        StringComparison.Ordinal))
+                {
+                    error = "Journal revert read-back verification failed; inspect the " +
+                        snapshot.WordStory + " before retrying.";
+                    return false;
+                }
                 return true;
             }
             catch (Exception ex) { error = ex.Message; return false; }
@@ -1052,6 +1132,19 @@ namespace OMNIX.Core.Context
             {
                 ToolName = toolName,
                 Title = "Word — rewrite selected text",
+                TitleFa = "Word — بازنویسی متن انتخاب‌شده",
+                SummaryEn = "Rewrite the selected text in Word",
+                SummaryFa = "بازنویسی متن انتخاب‌شده در Word",
+                DetailsEn = "Before: selected characters: " + selectedChars +
+                            Environment.NewLine + TextUtil.Truncate(before, PreviewChars) +
+                            "\nAfter — exact changes: replacement characters: " + after.Length +
+                            Environment.NewLine + TextUtil.Truncate(after, PreviewChars),
+                DetailsFa = "قبل: نویسه‌های انتخاب‌شده: " +
+                            Localization.BidiText.LocalizeDigits(selectedChars.ToString(), true) +
+                            Environment.NewLine + TextUtil.Truncate(before, PreviewChars) +
+                            "\nبعد — تغییرات دقیق: نویسه‌های جایگزین: " +
+                            Localization.BidiText.LocalizeDigits(after.Length.ToString(), true) +
+                            Environment.NewLine + TextUtil.Truncate(after, PreviewChars),
                 Before = "Selected characters: " + selectedChars + Environment.NewLine +
                          TextUtil.Truncate(before, PreviewChars) +
                          (selectedChars > PreviewChars ? Environment.NewLine + "…[preview truncated; mutation remains bounded to the selected range]" : ""),
@@ -1075,7 +1168,11 @@ namespace OMNIX.Core.Context
                     WordStart = sel.Start,
                     BeforeText = beforeFull,
                     AfterText = after,
-                    Truncated = beforeFull.Length > 20000 || after.Length > 20000
+                    // WordStart is a main-story offset: a header/
+                    // footer/footnote selection cannot be reverted
+                    // through doc.Range, so offer no revert there.
+                    Truncated = beforeFull.Length > 20000 || after.Length > 20000 ||
+                        sel.Range.StoryType != Word.WdStoryType.wdMainTextStory
                 }
             };
         }
@@ -1111,6 +1208,9 @@ namespace OMNIX.Core.Context
                 _pendingRewriteDocument = null;
             }
 
+            int rewriteStart = sel.Start;
+            bool mainStory = sel.Range.StoryType ==
+                Word.WdStoryType.wdMainTextStory;
             Word.UndoRecord undo = null;
             try
             {
@@ -1125,6 +1225,25 @@ namespace OMNIX.Core.Context
                     try { undo.EndCustomRecord(); } catch { }
                 }
             }
+            // Read back exactly what landed (line endings normalized):
+            // a protected/partial write must fail loudly, not log
+            // success.
+            var writtenDoc = CapabilityArgs.ActiveWordDocument(_app);
+            string expected = NormalizeWordText(newText);
+            string landed = mainStory ? "" : expected;
+            if (mainStory && writtenDoc != null)
+            {
+                int end = Math.Min(writtenDoc.Content.End,
+                    rewriteStart + expected.Length);
+                if (end >= rewriteStart)
+                    landed = NormalizeWordText(
+                        writtenDoc.Range(rewriteStart, end).Text);
+            }
+            if (!string.Equals(landed.TrimEnd('\r', '\a'),
+                    expected.TrimEnd('\r', '\a'),
+                    StringComparison.Ordinal))
+                throw new InvalidOperationException(
+                    "Rewrite read-back verification failed; inspect the document before retrying.");
             Logging.Logger.Install("Word write tool applied: rewrite_selected_text (replacement chars=" + newText.Length + ")");
         }
 
@@ -1152,7 +1271,20 @@ namespace OMNIX.Core.Context
 
         private static string RequireBoundedReplacement(ToolArguments args, string toolName)
         {
-            string text = args.Get("text", args.Get("value", "")) ?? "";
+            // String token only: ToolArguments.Get stringifies any
+            // JSON value, so {"text":{...}} would insert JSON into
+            // the document.
+            var token = args.Token("text") ?? args.Token("value");
+            if (token != null &&
+                token.Type != Newtonsoft.Json.Linq.JTokenType.Null &&
+                token.Type != Newtonsoft.Json.Linq.JTokenType.String)
+                throw new OmnixException(ErrorCode.CORE_ERROR,
+                    "Replacement text must be a string.", toolName,
+                    "Send text as a JSON string.");
+            string text = token == null ||
+                token.Type == Newtonsoft.Json.Linq.JTokenType.Null
+                ? "" : (string)token;
+            RejectTextInjection(text, toolName);
             if (text.Length > MaxRewriteReplacementChars)
                 throw new OmnixException(ErrorCode.CORE_ERROR,
                     "Replacement text is too large for one AI-approved rewrite.",

@@ -14,6 +14,7 @@ namespace OMNIX.Core.Localization
     {
         private const string Lri = "\u2066"; // LEFT-TO-RIGHT ISOLATE
         private const string Rli = "\u2067"; // RIGHT-TO-LEFT ISOLATE
+        private const string Fsi = "\u2068"; // FIRST STRONG ISOLATE
         private const string Pdi = "\u2069"; // POP DIRECTIONAL ISOLATE
 
         // Latin/digit runs incl. inner separators: "GPT-4o", "16.0.17928",
@@ -23,8 +24,19 @@ namespace OMNIX.Core.Localization
         // ("word.", "users'") stays outside the isolate — and a grouped
         // number is ONE isolate, never "1" + "," + "000" fragments that
         // reorder around the neutral comma in RTL text.
+        // A multi-word English phrase is ONE run: isolating each word
+        // separately lays the isolates out right-to-left in an RTL
+        // paragraph, so "Waiting for model" would read "model for
+        // Waiting". Words join across single spaces/tabs only (never a
+        // newline), and non-ASCII Latin letters (café, naïve) stay in
+        // the run instead of splitting it. Formula/sheet operators
+        // (<> ; ! ^ | [ ] { }) are separators inside a run too:
+        // without them "A1>5" split around a neutral ">" and rendered
+        // as "5>A1" in Persian text.
+        private const string LtrWord =
+            @"[$\-{\[]?[A-Za-z0-9\u00C0-\u024F]+(?:[-_.,/\\:=+*()@%#?&~$'’<>;!^|\[\]{}]+[A-Za-z0-9\u00C0-\u024F]+)*[%$)\]}]?";
         private static readonly Regex LtrRun = new Regex(
-            @"[$-]?[A-Za-z0-9]+(?:[-_.,/\\:=+*()@%#?&~$'’]+[A-Za-z0-9]+)*[%$)]?",
+            LtrWord + @"(?:[ \t]+" + LtrWord + @")*",
             RegexOptions.Compiled);
         // Persian runs, anchored on STRONG RTL letters at both ends (same
         // ranges as TextDirection.IsStrongRtl): a lone "؟", "،" or "۱۲۳"
@@ -59,12 +71,21 @@ namespace OMNIX.Core.Localization
         {
             if (string.IsNullOrEmpty(text)) return text ?? "";
             var sb = new StringBuilder(text.Length);
-            foreach (char c in text)
+            for (int i = 0; i < text.Length; i++)
             {
+                char c = text[i];
                 if (c == '\u200C' || c == '\u200D') { sb.Append(c); continue; }
-                if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) ==
+                // (string, index) overload: the char overload reports
+                // Surrogate for supplementary-plane format characters
+                // (tag chars U+E0000-E007F, shorthand controls), so
+                // invisible tag text survived the strip.
+                if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(text, i) ==
                     System.Globalization.UnicodeCategory.Format)
+                {
+                    if (char.IsHighSurrogate(c) && i + 1 < text.Length &&
+                        char.IsLowSurrogate(text[i + 1])) i++;
                     continue;
+                }
                 sb.Append(c);
             }
             return sb.ToString();
@@ -103,6 +124,7 @@ namespace OMNIX.Core.Localization
             if (string.IsNullOrEmpty(text)) return text ?? "";
             if (text.IndexOf(Lri, StringComparison.Ordinal) < 0 &&
                 text.IndexOf(Rli, StringComparison.Ordinal) < 0 &&
+                text.IndexOf(Fsi, StringComparison.Ordinal) < 0 &&
                 text.IndexOf(Pdi, StringComparison.Ordinal) < 0)
                 return run.Replace(text, m => WrapRun(m.Value, open));
 
@@ -128,12 +150,14 @@ namespace OMNIX.Core.Localization
                 while (i < text.Length)
                 {
                     char c = text[i];
-                    if (c == Lri[0] || c == Rli[0]) depth++;
+                    if (c == Lri[0] || c == Rli[0] || c == Fsi[0]) depth++;
                     else if (c == Pdi[0] && --depth == 0) { i++; break; }
                     i++;
                 }
                 result.Append(text.Substring(start, i - start));
-                if (depth > 0) result.Append(Pdi); // close the unterminated isolate
+                // Close EVERY unterminated level: one PDI for nested
+                // isolates still leaks the outer direction onwards.
+                for (int d = 0; d < depth; d++) result.Append(Pdi);
                 pos = i;
             }
             return result.ToString();
@@ -142,7 +166,7 @@ namespace OMNIX.Core.Localization
         private static int NextIsolateMark(string text, int pos)
         {
             int best = -1;
-            foreach (string mark in new[] { Lri, Rli, Pdi })
+            foreach (string mark in new[] { Lri, Rli, Fsi, Pdi })
             {
                 int found = text.IndexOf(mark, pos, StringComparison.Ordinal);
                 if (found >= 0 && (best < 0 || found < best)) best = found;

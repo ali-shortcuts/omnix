@@ -16,7 +16,6 @@
 
     <!-- === Chat === -->
     <sys:String x:Key="S.Chat.Send">ارسال</sys:String>
-    <sys:String x:Key="S.Chat.Stop">برای توقف Ctrl+C را بزنید</sys:String>
     <sys:String x:Key="S.Chat.Stopping">در حال توقف…</sys:String>
     <sys:String x:Key="S.Chat.SendHint">Enter برای ارسال، Shift+Enter برای خط جدید</sys:String>
     <sys:String x:Key="S.Chat.NewChat">گفت‌وگوی جدید</sys:String>
@@ -80,6 +79,8 @@
     <sys:String x:Key="S.Chat.Copied">در حافظه کپی شد</sys:String>
     <sys:String x:Key="S.Chat.RetryEmpty">هنوز چیزی برای تلاش دوباره نیست</sys:String>
     <sys:String x:Key="S.Chat.Cleared">گفت‌وگو پاک شد</sys:String>
+    <sys:String x:Key="S.Chat.SaveFailed">ذخیرهٔ گفت‌وگوی فعلی ناموفق بود؛ گفت‌وگو نگه داشته شد تا از بین نرود. دوباره کوشش کنید.</sys:String>
+    <sys:String x:Key="S.Chat.DeleteFailed">حذف گفت‌وگو ناموفق بود؛ گفت‌وگو ممکن است دوباره در «همهٔ گفت‌وگوها» دیده شود. دوباره کوشش کنید.</sys:String>
     <sys:String x:Key="S.Chat.NewSession">گفت‌وگوی جدید شروع شد</sys:String>
 
     <!-- === Privacy === -->
@@ -96,7 +97,7 @@
     <sys:String x:Key="S.Settings.HideApiKey">پنهان‌کردن کلید API</sys:String>
     <sys:String x:Key="S.Settings.GetApiKey">دریافت کلید API</sys:String>
     <sys:String x:Key="S.Settings.LocalStatus">وضعیت هوش مصنوعی محلی</sys:String>
-    <sys:String x:Key="S.Settings.ProbeNow">بررسی کنونی</sys:String>
+    <sys:String x:Key="S.Settings.ProbeNow">اکنون بررسی کنید</sys:String>
     <sys:String x:Key="S.Settings.Available">در دسترس</sys:String>
     <sys:String x:Key="S.Settings.NotAvailable">در دسترس نیست</sys:String>
     <sys:String x:Key="S.Settings.Privacy.CloudAllowed">ابری مجاز است</sys:String>
@@ -108,10 +109,13 @@
     <sys:String x:Key="S.Settings.HistoryLimits">محدودیت تاریخچهٔ گفت‌وگو</sys:String>
     <sys:String x:Key="S.Settings.History.Messages">حداکثر پیام‌ها</sys:String>
     <sys:String x:Key="S.Settings.History.Days">حداکثر عمر (روز)</sys:String>
-    <sys:String x:Key="S.Settings.PreferLocal">در صورت دسترسی، هوش مصنوعی محلی را ترجیح بده</sys:String>
+    <sys:String x:Key="S.Settings.PreferLocal">اگر هوش مصنوعی محلی در دسترس بود، آن را ترجیح بدهید</sys:String>
     <sys:String x:Key="S.Settings.CustomProvider">ارائه‌دهندهٔ سفارشی (سازگار با OpenAI)</sys:String>
     <sys:String x:Key="S.Settings.CustomName">نام</sys:String>
     <sys:String x:Key="S.Settings.CustomBaseUrl">آدرس پایه (URL)</sys:String>
+    <sys:String x:Key="S.Settings.ApiType.OpenAI">سازگار با OpenAI</sys:String>
+    <sys:String x:Key="S.Settings.ApiType.Anthropic">سازگار با Anthropic</sys:String>
+    <sys:String x:Key="S.Settings.ApiType.Gemini">سازگار با Gemini</sys:String>
     <sys:String x:Key="S.Settings.Saved">تنظیمات ذخیره شد</sys:String>
 
     <!-- === Tools === -->
@@ -123,7 +127,7 @@
     <!-- === Errors === -->
     <sys:String x:Key="Err.Network">خطای شبکه هنگام تماس با ارائه‌دهندهٔ هوش مصنوعی. درخواست به مقصد نرسید.</sys:String>
     <sys:String x:Key="Err.NetworkFix">بررسی کنید آدرس مقصد درست باشد، شبکهٔ شما اجازه دهد و سرور محلی هوش مصنوعی (اگر استفاده می‌شود) در حال اجرا باشد.</sys:String>
-    <sys:String x:Key="Err.Timeout">ارائه‌دهندهٔ هوش مصنوعی به‌موقع پاسخ نداد و درخواست زمان‌بر شد.</sys:String>
+    <sys:String x:Key="Err.Timeout">ارائه‌دهندهٔ هوش مصنوعی به‌موقع پاسخ نداد و مهلت درخواست تمام شد.</sys:String>
     <sys:String x:Key="Err.TimeoutFix">دوباره تلاش کنید یا مدل/ارائه‌دهندهٔ سریع‌تری انتخاب کنید.</sys:String>
     <sys:String x:Key="Err.Auth">احراز هویت ناموفق بود — ارائه‌دهنده کلید API را رد کرد.</sys:String>
     <sys:String x:Key="Err.AuthFix">تنظیمات را باز کنید، کلید API این ارائه‌دهنده را دوباره وارد کنید و اتصال را آزمایش کنید.</sys:String>
@@ -138,21 +142,22 @@
     <sys:String x:Key="Err.TechnicalDetails">جزئیات فنی:</sys:String>
     <sys:String x:Key="Err.SuggestedFix">راه‌حل پیشنهادی:</sys:String>
     <sys:String x:Key="Err.VisionNotSupported">این ارائه‌دهنده/مدل از تحلیل تصویر پشتیبانی نمی‌کند. در تنظیمات ارائه‌دهنده‌ای با قابلیت Vision (برای نمونه Gemini) انتخاب کنید.</sys:String>
-    <sys:String x:Key="Err.PaymentRequired">اعتبار پرووایدر تمام شده است (HTTP 402).</sys:String>
-    <sys:String x:Key="Err.PaymentRequiredFix">این پرووایدر را شارژ کنید یا در تنظیمات پرووایدر رایگان دیگری (Kilo، Z.ai، Groq) انتخاب کنید.</sys:String>
+    <sys:String x:Key="Err.PaymentRequired">اعتبار ارائه‌دهنده تمام شده است (HTTP 402).</sys:String>
+    <sys:String x:Key="Err.PaymentRequiredFix">این ارائه‌دهنده را شارژ کنید یا در تنظیمات ارائه‌دهنده رایگان دیگری (Kilo، Z.ai، Groq) انتخاب کنید.</sys:String>
     <sys:String x:Key="Err.RateLimit">سقف استفاده پر شده است (HTTP 429) — سهمیهٔ رایگان فعلی تمام شده.</sys:String>
-    <sys:String x:Key="Err.RateLimitFix">کمی صبر کنید یا در تنظیمات پرووایدر/مدل رایگان دیگری انتخاب کنید.</sys:String>
+    <sys:String x:Key="Err.RateLimitFix">کمی صبر کنید یا در تنظیمات ارائه‌دهنده/مدل رایگان دیگری انتخاب کنید.</sys:String>
 
     <!-- === About (exact, fixed content — spec Section 8) === -->
     <sys:String x:Key="S.About.Title">ساختهٔ آقای علی</sys:String>
+    <sys:String x:Key="S.About.Email">ایمیل</sys:String>
+    <sys:String x:Key="S.About.TelegramChannel">کانال تلگرام</sys:String>
     <sys:String x:Key="S.About.GitHub">گیت‌هاب (GitHub)</sys:String>
     <sys:String x:Key="S.About.Text">ساخته و توسعه‌یافته توسط آقای علی، توسعه‌دهندهٔ مستقلی که ابزارهای دیجیتالی کاربردی، راه‌حل‌های خودکارسازی و پروژه‌های مفید می‌سازد. برای به‌روزرسانی‌ها، پروژه‌های جدید و محتوای مفید، کانال‌های پایین را دنبال کنید. راهنما: برای توقف درخواست در حال اجرا Ctrl+C را بزنید.</sys:String>
 
     <!-- === Installer / misc === -->
     <sys:String x:Key="S.Misc.Version">نسخه</sys:String>
-    <sys:String x:Key="S.System">سیستم</sys:String>
     <sys:String x:Key="S.Learning.Title">یادگیری و حافظه</sys:String>
-    <sys:String x:Key="S.Learning.Explain">دستورهای ساخت (فقط ساختار جدول‌ها — بدون نام و داده) در همین کامپیوتر ذخیره می‌شوند. هیچ‌چیز آپلود نمی‌شود مگر خودتان اشتراک بگذارید.</sys:String>
+    <sys:String x:Key="S.Learning.Explain">دستورهای ساخت (فقط ساختار جدول‌ها — بدون نام و داده) در همین کمپیوتر ذخیره می‌شوند. هیچ‌چیز آپلود نمی‌شود مگر خودتان اشتراک بگذارید.</sys:String>
     <sys:String x:Key="S.Learning.Status">دستورهای ذخیره‌شده: {0} · نسخهٔ دانش: {1}</sys:String>
     <sys:String x:Key="S.Learning.Update">به‌روزرسانی دانش</sys:String>
     <sys:String x:Key="S.Learning.Share">اشتراک‌گذاری دستور ساخت (فقط ساختار)</sys:String>
@@ -173,7 +178,7 @@
     <sys:String x:Key="S.Learning.Paused">یادگیری متوقف شد — تا ازسرگیری، هیچ‌چیز ثبت یا استفاده نمی‌شود.</sys:String>
     <sys:String x:Key="S.Learning.Resumed">یادگیری از سر گرفته شد.</sys:String>
     <sys:String x:Key="S.Learning.DeleteMemory">حذف دستورهای ذخیره‌شده</sys:String>
-    <sys:String x:Key="S.Learning.Deleted">دستورهای ذخیره‌شده از این کامپیوتر حذف شدند.</sys:String>
+    <sys:String x:Key="S.Learning.Deleted">دستورهای ذخیره‌شده از این کمپیوتر حذف شدند.</sys:String>
     <sys:String x:Key="S.Security.EndpointEmpty">نشانی سرور سفارشی تنظیم نشده است. آن را در تنظیمات وارد کنید.</sys:String>
     <sys:String x:Key="S.Security.EndpointInvalid">نشانی سرور سفارشی باید یک نشانی کامل http:// یا https:// باشد.</sys:String>
     <sys:String x:Key="S.Security.EndpointMetadata">آن نشانی متعلق به متادیتای ابری/شبکهٔ محلی خاص است و برای ایمنی مسدود شده. نشانی سرور هوش مصنوعی خود را وارد کنید.</sys:String>
@@ -195,7 +200,7 @@
     <sys:String x:Key="S.Chat.Collapsed">بسته</sys:String>
     <sys:String x:Key="S.Chat.JumpToBottom">پایین</sys:String>
     <sys:String x:Key="S.Chat.ShowEarlier">پیام‌های قبلی</sys:String>
-    <sys:String x:Key="S.Settings.Endpoint">نشانی سرور</sys:String>
+    <sys:String x:Key="S.Settings.Endpoint">نوع API</sys:String>
     <sys:String x:Key="S.Settings.AccountId">شناسهٔ حساب</sys:String>
     <sys:String x:Key="S.Settings.DetectModels">شناسایی مدل‌ها</sys:String>
     <sys:String x:Key="S.Settings.ExactModelId">شناسهٔ دقیق مدل</sys:String>
@@ -235,6 +240,7 @@
     <sys:String x:Key="S.Settings.BlockedLink">پیوند تأییدنشدهٔ ارائه‌دهنده مسدود شد؛ صفحه‌ای باز نشد.</sys:String>
     <sys:String x:Key="S.Settings.OpenPageFailed">صفحهٔ رسمی ارائه‌دهنده باز نشد: {0}</sys:String>
     <sys:String x:Key="S.Settings.ModelsFound">{0} مدل</sys:String>
+    <sys:String x:Key="S.Settings.ModelFound">۱ مدل</sys:String>
     <sys:String x:Key="S.Settings.DiscoveryTimeout">یافتن مدل‌ها زمان‌بر شد؛ شناسهٔ مدل‌تان حفظ شد.</sys:String>
     <sys:String x:Key="S.Settings.LoadingModelsFailed">بارگذاری مدل‌ها ناموفق: {0}</sys:String>
     <sys:String x:Key="S.Settings.SelectModelFirst">نخست مدل‌ها را شناسایی کنید یا شناسهٔ مدلی انتخاب/بنویسید.</sys:String>
@@ -246,7 +252,7 @@
     <sys:String x:Key="S.Chat.ImportTooLong">متن ترکیبی از ۶۵٬۵۳۶ نویسه بیشتر است؛ چیزی حذف نشد.</sys:String>
     <sys:String x:Key="S.Chat.ImportUnreadable">این فایل متنی خوانده نشد؛ از متن UTF-8 استفاده کنید.</sys:String>
     <sys:String x:Key="S.Chat.MessageTooLong">پیام از ۶۵٬۵۳۶ نویسه بیشتر است؛ پیش‌نویس‌تان حفظ شد، آن را تقسیم کنید.</sys:String>
-    <sys:String x:Key="S.Chat.CopyFailed">کپی گفتگو ناموفق بود؛ دوباره کوشش کنید.</sys:String>
+    <sys:String x:Key="S.Chat.CopyFailed">کپی گفت‌وگو ناموفق بود؛ دوباره کوشش کنید.</sys:String>
     <sys:String x:Key="S.Chat.NoCaptureView">نمای قابل‌عکس‌برداری از Office در دسترس نیست.</sys:String>
     <sys:String x:Key="S.Chat.CaptureFailed">عکس‌برداری ناموفق بود</sys:String>
     <sys:String x:Key="S.Chat.UploadFailed">بارگذاری ناموفق بود</sys:String>
@@ -281,11 +287,8 @@
     <sys:String x:Key="S.Dialog.Details">جزئیات دقیق</sys:String>
     <sys:String x:Key="S.Dialog.SafeNewSheets">فقط شیت‌های جدید — داده‌های موجود دست‌نخورده می‌مانند. بعداً می‌توانید این ساخت را برگردانید.</sys:String>
     <sys:String x:Key="S.Dialog.ResultTitle">نتیجهٔ ساخت</sys:String>
-    <sys:String x:Key="S.About.SystemFailed">شناسایی سیستم ناموفق بود</sys:String>
-    <sys:String x:Key="S.About.NoRecentErrors">خطای تازه‌ای نیست ✅</sys:String>
-    <sys:String x:Key="S.About.RecentErrors">آخرین خطاها: {0}</sys:String>
     <sys:String x:Key="S.About.PreparingReport">در حال ساخت گزارش…</sys:String>
-    <sys:String x:Key="S.About.ReportSaved">گزارش ذخیره شد؛ {0} مسیر اجرا.</sys:String>
+    <sys:String x:Key="S.About.ReportSaved">گزارش ذخیره شد؛ {0} درخواست ثبت‌شده.</sys:String>
     <sys:String x:Key="S.Execution.Phase.Waiting">انتظار مدل</sys:String>
     <sys:String x:Key="S.Activity.Context">زمینه</sys:String>
     <sys:String x:Key="S.Activity.Skill">مهارت</sys:String>
@@ -321,7 +324,7 @@
     <sys:String x:Key="S.Execution.Lesson.Verified">همهٔ معیارهای ثبت‌شدهٔ طرح در این بررسی موفق شدند.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Complete">این ابزار پایان یافت؛ تکمیل کل درخواست جدا بررسی می‌شود.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Waiting">OMNIX منتظر پاسخ مدل انتخاب‌شده است.</sys:String>
-    <sys:String x:Key="S.Execution.Lesson.Processing">OMNIX درخواست، skill و مقصد دقیق Office را آماده می‌کند.</sys:String>
+    <sys:String x:Key="S.Execution.Lesson.Processing">OMNIX درخواست، مهارت و مقصد دقیق Office را آماده می‌کند.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Failed">این مرحله به‌صورت امن متوقف شد؛ پیش از تلاش دوباره علت ثبت‌شده را بررسی کنید.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Cancelled">این مرحله لغو شد؛ کار تکمیل و بررسی‌شده حفظ می‌شود.</sys:String>
     <sys:String x:Key="S.Chat.Interrupted">[قطع شد — پیش از کوشش دوباره، تغییرات اعمال‌شده را بررسی کنید.]</sys:String>

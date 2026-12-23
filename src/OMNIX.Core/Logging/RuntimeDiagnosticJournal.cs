@@ -175,6 +175,81 @@ namespace OMNIX.Core.Logging
                 detail, exception != null ? (int?)exception.HResult : null);
         }
 
+        /// <summary>One PageSetup particle (snapshot / attempted /
+        /// applied / readback_verified / readback_mismatch /
+        /// apply_failed / rollback_* / verified): exact property,
+        /// typed value kind, expected/observed/before values, sheet,
+        /// range, capability, explicit-vs-cosmetic, HRESULT and root
+        /// cause. Emitted by PageSetupGuard for every property.</summary>
+        public static void PageSetupParticle(string tool, string stage,
+            string sheet, string range, string capability,
+            bool explicitRequest, string property, string valueKind,
+            string status, string detail, Exception exception)
+        {
+            string full = "stage=" + SafeToken(stage, 80) +
+                ";sheet=" + SafeToken(sheet, 80) +
+                ";range=" + SafeToken(range, 80) +
+                ";property=" + SafeToken(property, 80) +
+                ";valueKind=" + SafeToken(valueKind, 20) +
+                ";explicit=" + explicitRequest +
+                (string.IsNullOrEmpty(capability) ? ""
+                    : ";capability=" + SafeToken(capability, 100)) +
+                (string.IsNullOrEmpty(detail) ? "" : ";" + detail) +
+                (exception == null ? ""
+                    : ";exceptionType=" + exception.GetType().Name +
+                      ";hresultHex=0x" +
+                      exception.HResult.ToString("X8"));
+            WriteEvent("page_setup", tool, status, null, null, full,
+                exception != null ? (int?)exception.HResult : null);
+        }
+
+        /// <summary>Skill/plan transition ledger particle: every state
+        /// change with step identity and check provenance in detail
+        /// (stepId/stepIndex/stepCount/tool/capability/checkKinds/
+        /// checkCount/provenance/fromState/toState/attempt). Domain
+        /// is "plan" or "skill"; event plan_transition /
+        /// skill_transition, always critical.</summary>
+        public static void Transition(string domain, string transition,
+            string tool, string detail)
+        {
+            string d = SafeToken(domain, 20) ?? "plan";
+            Event(d + "_transition", tool,
+                SafeToken(transition, 60) ?? "transition",
+                null, null,
+                "transition=" + (SafeToken(transition, 60) ??
+                    "transition") +
+                (string.IsNullOrEmpty(detail) ? "" : ";" + detail));
+        }
+
+        /// <summary>Non-bug imperfection particle (Ali: monitor also
+        /// records colour/style/layout/wording imperfections, not
+        /// only bugs): aspect + surface + expected/observed tokens.
+        /// Warning severity so summaries surface it; never a failure
+        /// outcome by itself.</summary>
+        public static void Imperfection(string aspect, string surface,
+            string expected, string observed, string detail)
+        {
+            Event("imperfection", null, "observed", null, null,
+                "aspect=" + (SafeToken(aspect, 40) ?? "other") +
+                ";surface=" + (SafeToken(surface, 80) ?? "unknown") +
+                ";expected=" + (SafeToken(expected, 100) ?? "unknown") +
+                ";observed=" + (SafeToken(observed, 100) ?? "unknown") +
+                ";rootCause=imperfection_" +
+                    (SafeToken(aspect, 40) ?? "other") +
+                (string.IsNullOrEmpty(detail) ? "" : ";" + detail));
+        }
+
+        private static long _activitySeq;
+
+        /// <summary>Monotonic activity identity: the emitted particle
+        /// and the rendered/not-shown particle carry the same
+        /// activityId, so emission can be correlated with what
+        /// actually reached the screen, line by line.</summary>
+        public static long NextActivityId()
+        {
+            return Interlocked.Increment(ref _activitySeq);
+        }
+
         /// <summary>Record one user-interface action (click/selection).
         /// Action is a stable token (send, stop, tab_settings, ...);
         /// detail carries metadata only (mode, provider id, counts) —
@@ -260,6 +335,14 @@ namespace OMNIX.Core.Logging
             Event("activity_display", null, status, null, null, detail);
         }
 
+        public static void ActivityDisplay(long activityId,
+            string status, string detail)
+        {
+            Event("activity_display", null, status, null, null,
+                "activityId=" + activityId +
+                (string.IsNullOrEmpty(detail) ? "" : ";" + detail));
+        }
+
         /// <summary>Full chat text particle (temporary debugging, Ali):
         /// one user message or one model reply, start to end, with the
         /// selected provider/model identity from the trace state.
@@ -308,8 +391,8 @@ namespace OMNIX.Core.Logging
                 bool truncated = redacted.Length > maxChars;
                 string recorded = truncated
                     ? redacted.Substring(0, maxChars) : redacted;
-                DateTime utc = DateTime.UtcNow;
                 long seq = Interlocked.Increment(ref _sequence);
+                DateTime utc = BugMonitor.MonotonicUtcNow();
                 var o = new JObject
                 {
                     ["seq"] = seq,
@@ -409,8 +492,8 @@ namespace OMNIX.Core.Logging
                     ? Math.Max(0, elapsedMs.Value) : 0;
                 string summary = SummaryOf(category, safeEvent, safeStatus,
                     safeTool, durationMs, errorCode, hresult);
-                DateTime utc = DateTime.UtcNow;
                 long seq = Interlocked.Increment(ref _sequence);
+                DateTime utc = BugMonitor.MonotonicUtcNow();
 
                 var o = new JObject
                 {
@@ -523,6 +606,10 @@ namespace OMNIX.Core.Logging
                 s == "ask_blocked_write" || s == "no_valid_answer" ||
                 s == "provider_error" || s == "tripped" ||
                 s == "warn_blocked" || s == "privacy_blocked" ||
+                s == "readback_mismatch" || s == "apply_failed" ||
+                s == "snapshot_failed" || s == "rollback_failed" ||
+                s == "needs_repair" || s == "check_failed" ||
+                s == "check_error" || s == "observed" ||
                 IsAmbiguousStatus(s) || s == "unknown_operation";
         }
 
@@ -551,6 +638,8 @@ namespace OMNIX.Core.Logging
                 s == "verified" || s == "built" || s == "saved" ||
                 s == "exported" || s == "journalled" || s == "pass" ||
                 s == "shown" || s == "loaded" || s == "loaded_composition" ||
+                s == "readback_verified" || s == "rollback_verified" ||
+                s == "applied" || s == "check_passed" ||
                 s.StartsWith("auto_loaded", StringComparison.Ordinal);
         }
 
@@ -564,6 +653,7 @@ namespace OMNIX.Core.Logging
             if (IsAmbiguousStatus(s) ||
                 d.IndexOf("outcome=ambiguous", StringComparison.Ordinal) >= 0)
                 return "ambiguous";
+            if (s == "observed") return "other"; // imperfection
             if (IsFailureStatus(s)) return "failure";
             if (IsSuccessStatus(s))
             {
@@ -583,30 +673,77 @@ namespace OMNIX.Core.Logging
         /// from the detail tokens callers already emit (capability=,
         /// skill=, mode=), so summaries count them without parsing
         /// free text. Skill may be a "+"-joined ordered list.</summary>
+        internal static readonly string[] StructuredFields = new[]
+        {
+            "stage", "sheet", "range", "property", "provider",
+            "model", "rootCause", "phase", "step", "target",
+            "successfulWrites", "failedWrites", "verified",
+            "hresultHex", "exceptionType",
+            // PageSetup particles, transition ledger, activity
+            // correlation, imperfections:
+            "valueKind", "expected", "observed", "before", "explicit",
+            "continued", "properties", "activityId", "generation",
+            "lines", "kind", "transition", "fromState", "toState",
+            "stepId", "stepIndex", "stepCount", "attempt",
+            "checkKind", "checkKinds", "checkCount", "provenance",
+            "aspect", "surface", "reason", "version", "rejections",
+            "stepMs", "totalMs", "click", "suppressedRepeats"
+        };
+
+        internal static bool IsNumericField(string field)
+        {
+            return field != null && NumericFields.Contains(field);
+        }
+
+        private static readonly System.Collections.Generic.HashSet<string>
+            NumericFields =
+            new System.Collections.Generic.HashSet<string>(new[]
+            {
+                "successfulWrites", "failedWrites", "properties",
+                "activityId", "generation", "lines", "stepIndex",
+                "stepCount", "attempt", "checkCount", "rejections",
+                "stepMs", "totalMs", "click", "suppressedRepeats"
+            });
+
         internal static void AddStructuredFields(JObject o, string tool,
             string detail)
         {
             if (o == null) return;
-            string capability = ExtractDetailToken(detail, "capability");
+            var tokens = ParseDetailTokens(detail);
+            string capability;
+            tokens.TryGetValue("capability", out capability);
             if (!string.IsNullOrEmpty(capability))
                 o["capability"] = SafeToken(capability, 100);
-            string skill = ExtractDetailToken(detail, "skill");
+            string skill;
+            tokens.TryGetValue("skill", out skill);
             if (!string.IsNullOrEmpty(skill))
                 o["skill"] = SafeToken(skill, 160);
-            string mode = ExtractDetailToken(detail, "mode");
+            string mode;
+            tokens.TryGetValue("mode", out mode);
             if (!string.IsNullOrEmpty(mode))
                 o["mode"] = SafeToken(mode.ToLowerInvariant(), 32);
-            foreach (string field in new[]
+            foreach (string field in StructuredFields)
             {
-                "stage", "sheet", "range", "property", "provider",
-                "model", "rootCause", "phase", "step", "target",
-                "successfulWrites", "failedWrites", "verified",
-                "hresultHex", "exceptionType"
-            })
-            {
-                string value = ExtractDetailToken(detail, field);
-                if (!string.IsNullOrEmpty(value) && o[field] == null)
-                    o[field] = SafeToken(value, field == "model" ? 160 : 100);
+                string value;
+                tokens.TryGetValue(field, out value);
+                if (string.IsNullOrEmpty(value) || o[field] != null)
+                    continue;
+                // Typed where the meaning is typed: verified/explicit
+                // booleans and counts/ids numbers, so consumers never
+                // parse "True"/"3" strings (DiagnosticReport's bool/
+                // int checks silently dropped the string forms).
+                bool boolValue;
+                long longValue;
+                if ((field == "verified" || field == "explicit" ||
+                     field == "continued") &&
+                    bool.TryParse(value, out boolValue))
+                    o[field] = boolValue;
+                else if (NumericFields.Contains(field) &&
+                    long.TryParse(value, out longValue))
+                    o[field] = longValue;
+                else
+                    o[field] = SafeToken(value,
+                        field == "model" ? 160 : 100);
             }
             string evName = (string)o["event"] ?? "";
             string evStatus = (string)o["status"] ?? "";
@@ -617,7 +754,60 @@ namespace OMNIX.Core.Logging
                 evName.IndexOf("write_", StringComparison.Ordinal) >= 0 ||
                 evName.IndexOf("skill_gate", StringComparison.Ordinal) >= 0 ||
                 evName.IndexOf("execution_plan", StringComparison.Ordinal) >= 0 ||
+                evName.IndexOf("_transition", StringComparison.Ordinal) >= 0 ||
+                evName.IndexOf("postcondition", StringComparison.Ordinal) >= 0 ||
+                evName == "imperfection" ||
                 IsFailureStatus(evStatus);
+        }
+
+        /// <summary>Single-pass detail token map (first value per
+        /// key wins, same boundary/charset rules as
+        /// ExtractDetailToken). Structured-field extraction used to
+        /// rescan the detail once per field; with the expanded field
+        /// set that measurably slowed every recorded event.</summary>
+        internal static System.Collections.Generic.Dictionary<string,string>
+            ParseDetailTokens(string detail)
+        {
+            var map = new System.Collections.Generic
+                .Dictionary<string,string>(
+                    StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrEmpty(detail)) return map;
+            int i = 0;
+            while (i < detail.Length)
+            {
+                int eq = detail.IndexOf('=', i);
+                if (eq < 0) break;
+                int keyStart = eq;
+                while (keyStart > 0 &&
+                       (char.IsLetterOrDigit(detail[keyStart - 1]) ||
+                        detail[keyStart - 1] == '_'))
+                    keyStart--;
+                int valueEnd = eq + 1;
+                while (valueEnd < detail.Length &&
+                       (char.IsLetterOrDigit(detail[valueEnd]) ||
+                        detail[valueEnd] == '_' ||
+                        detail[valueEnd] == '-' ||
+                        detail[valueEnd] == '.' ||
+                        detail[valueEnd] == '+' ||
+                        detail[valueEnd] == '/' ||
+                        detail[valueEnd] == ':' ||
+                        detail[valueEnd] == '$' ||
+                        detail[valueEnd] == '!'))
+                    valueEnd++;
+                if (keyStart < eq && valueEnd > eq + 1 &&
+                    (keyStart == 0 || detail[keyStart - 1] == ';' ||
+                     detail[keyStart - 1] == ' ' ||
+                     detail[keyStart - 1] == ','))
+                {
+                    string key = detail.Substring(keyStart,
+                        eq - keyStart);
+                    if (!map.ContainsKey(key))
+                        map[key] = detail.Substring(eq + 1,
+                            valueEnd - eq - 1);
+                }
+                i = Math.Max(valueEnd, eq + 1);
+            }
+            return map;
         }
 
         internal static string ExtractDetailToken(string detail, string key)
@@ -719,6 +909,7 @@ namespace OMNIX.Core.Logging
                 e.StartsWith("detect_models", StringComparison.Ordinal) ||
                 e.StartsWith("test_models", StringComparison.Ordinal)) return "model";
             if (e.StartsWith("skill", StringComparison.Ordinal)) return "skill";
+            if (e.StartsWith("imperfection", StringComparison.Ordinal)) return "imperfection";
             if (e.StartsWith("plan", StringComparison.Ordinal) ||
                 e.StartsWith("execution_plan", StringComparison.Ordinal) ||
                 e.StartsWith("task_segment", StringComparison.Ordinal) ||

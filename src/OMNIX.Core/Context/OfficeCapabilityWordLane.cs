@@ -246,12 +246,35 @@ namespace OMNIX.Core.Context
                 case "footer.even_page":
                 {
                     var section = sel.Sections[1];
-                    section.PageSetup.OddAndEvenPagesHeaderFooter = -1;
+                    var setup = section.PageSetup;
                     var target = id == "header.even_page"
                         ? section.Headers[Word.WdHeaderFooterIndex.wdHeaderFooterEvenPages]
                         : section.Footers[Word.WdHeaderFooterIndex.wdHeaderFooterEvenPages];
-                    string text = CapabilityArgs.S(a, "text", "");
-                    target.Range.Text = text;
+                    // CleanField is what the preview showed (trimmed,
+                    // control/bidi-free); apply exactly that text.
+                    string text = WordLane.CleanField(
+                        CapabilityArgs.S(a, "text", ""), "text", 2000,
+                        false);
+                    OMNIX.Core.Logging.PageSetupGuard.Execute(
+                        "execute_office_capability", "page_setup",
+                        "section1", "unknown", id, true, new[]
+                        {
+                            new OMNIX.Core.Logging.PageSetupSpec(
+                                "OddAndEvenPagesHeaderFooter",
+                                OMNIX.Core.Logging.PageSetupValue.Int, -1,
+                                () => setup.OddAndEvenPagesHeaderFooter,
+                                v => setup.OddAndEvenPagesHeaderFooter =
+                                    Convert.ToInt32(v)),
+                            new OMNIX.Core.Logging.PageSetupSpec(
+                                id == "header.even_page"
+                                    ? "EvenPageHeaderText"
+                                    : "EvenPageFooterText",
+                                OMNIX.Core.Logging.PageSetupValue.Text,
+                                text,
+                                () => target.Range.Text,
+                                v => target.Range.Text =
+                                    Convert.ToString(v))
+                        });
                     string landed = WordReviewCom.TrimStoryText(
                         target.Range.Text ?? "");
                     if (!string.Equals(landed,
@@ -272,10 +295,24 @@ namespace OMNIX.Core.Context
                     if (sel.End <= sel.Start)
                         throw new ArgumentException(
                             "Select the text to link first.");
-                    int before = sel.Range.Hyperlinks.Count;
                     doc.Hyperlinks.Add(sel.Range, "", bookmark,
                         Type.Missing, Type.Missing);
-                    if (sel.Range.Hyperlinks.Count <= before)
+                    // Verify the link target, not a count increase:
+                    // re-linking an already-linked selection replaces
+                    // the hyperlink (count unchanged) and must not
+                    // false-fail, and a count increase alone would not
+                    // prove it points at this bookmark.
+                    bool landed = false;
+                    foreach (Word.Hyperlink link in
+                             sel.Range.Hyperlinks)
+                    {
+                        string sub = null;
+                        try { sub = link.SubAddress; } catch { }
+                        if (string.Equals(sub, bookmark,
+                                StringComparison.OrdinalIgnoreCase))
+                        { landed = true; break; }
+                    }
+                    if (!landed)
                         throw new InvalidOperationException(
                             "Bookmark hyperlink read-back verification failed.");
                     return true;
@@ -307,7 +344,9 @@ namespace OMNIX.Core.Context
                 {
                     var control = RequireSingleContentControl(doc,
                         CapabilityArgs.S(a, "titleOrTag", ""));
-                    string text = CapabilityArgs.S(a, "text", "");
+                    string text = WordLane.CleanField(
+                        CapabilityArgs.S(a, "text", ""), "text", 4000,
+                        false);
                     control.Range.Text = text;
                     string landed = (control.Range.Text ?? "")
                         .TrimEnd('\r', '\a');
@@ -419,6 +458,16 @@ namespace OMNIX.Core.Context
                 (style.Font.Bold != 0) != CapabilityArgs.B(a, "bold"))
                 throw new InvalidOperationException(
                     "Style bold read-back verification failed.");
+            if (color.Length > 0 &&
+                style.Font.Color !=
+                    (Word.WdColor)CapabilityArgs.ColorOle(color))
+                throw new InvalidOperationException(
+                    "Style color read-back verification failed.");
+            if (a["spaceAfter"] != null &&
+                Math.Abs(style.ParagraphFormat.SpaceAfter -
+                    CapabilityArgs.D(a, "spaceAfter", 6, 0, 500)) > 0.01)
+                throw new InvalidOperationException(
+                    "Style space-after read-back verification failed.");
         }
 
         private static Word.ContentControl RequireSingleContentControl(
@@ -482,10 +531,14 @@ namespace OMNIX.Core.Context
             var expected = plan.Persian
                 ? Word.WdReadingOrder.wdReadingOrderRtl
                 : Word.WdReadingOrder.wdReadingOrderLtr;
-            if (sel.Paragraphs[1].Format.ReadingOrder != expected)
-                throw new InvalidOperationException(
-                    "Direction read-back verification failed; inspect " +
-                    "the selected paragraphs before retrying.");
+            // Every selected paragraph, not just the first: a
+            // selection spanning table cells/sections can land the
+            // direction on paragraph 1 and miss the rest.
+            for (int i = 1; i <= sel.Paragraphs.Count; i++)
+                if (sel.Paragraphs[i].Format.ReadingOrder != expected)
+                    throw new InvalidOperationException(
+                        "Direction read-back verification failed; inspect " +
+                        "the selected paragraphs before retrying.");
         }
 
         private static void ApplyTemplate(Word.Document doc,

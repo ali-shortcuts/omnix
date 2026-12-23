@@ -133,8 +133,16 @@ namespace OMNIX.Core.Errors
             Logging.Logger.Error("error", "Error in " + context, ex);
             try
             {
+                // Persian UI: right-aligned RTL reading order, or the
+                // fa message (with embedded English technical details)
+                // renders left-aligned with scrambled line order.
+                bool fa = Strings.IsPersian(Strings.CurrentLanguage);
                 System.Windows.MessageBox.Show(Format(ex), "OMNIX — " + context,
-                    System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+                    System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning,
+                    System.Windows.MessageBoxResult.OK,
+                    fa ? System.Windows.MessageBoxOptions.RightAlign |
+                         System.Windows.MessageBoxOptions.RtlReading
+                       : System.Windows.MessageBoxOptions.None);
             }
             catch
             {

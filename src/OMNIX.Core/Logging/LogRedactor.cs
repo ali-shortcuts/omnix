@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -44,7 +45,9 @@ namespace OMNIX.Core.Logging
             // optional-separator form matched "skill_loaded_waiting_
             // build" (sk+ill_...) and redacted real monitor statuses
             // and chat words. AIza keys have no separator.
-            new Regex(@"\b(sk|gsk|xai|hf|nvapi|csk)[-_][A-Za-z0-9\-_]{10,}\b", RegexOptions.Compiled),
+            new Regex(@"\b(sk|gsk|xai|hf|nvapi|csk|pplx|r8)[-_][A-Za-z0-9\-_]{10,}\b", RegexOptions.Compiled),
+            // Fireworks fw_..., Voyage pa-... bare key shapes.
+            new Regex(@"\b(fw|pa)[-_][A-Za-z0-9\-_]{16,}\b", RegexOptions.Compiled),
             new Regex(@"\bAIza[A-Za-z0-9\-_]{10,}\b", RegexOptions.Compiled),
             // key=value / "api_key": "value" / password / secret / token assignments
             new Regex(@"(?i)(?<![A-Za-z0-9])((?:[A-Za-z0-9]{1,32}[_-]){0,8}(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|session[_-]?id|private[_-]?key|secret[_-]?key|access[_-]?key|password|passwd|secret|token)(?:[_-][A-Za-z0-9]{1,32}){0,8})\b(\s*""?\s*[:=]\s*""?)[^\s"",}]{4,}", RegexOptions.Compiled),
@@ -70,10 +73,10 @@ namespace OMNIX.Core.Logging
             // Path part bounded (2048): unbounded, repeated https://a
             // segments with no '?'/'#' rescan to end-of-text per attempt
             // (quadratic); export redaction strips whole URLs regardless.
-            new Regex(@"(https?://[^\s""'?]{1,2048})\?[^\s""']+", RegexOptions.Compiled),
+            new Regex(@"((?:https?|wss?)://[^\s""'?]{1,2048})\?[^\s""']+", RegexOptions.Compiled),
             // URL fragments carry OAuth-style tokens (#access_token=...):
             // same treatment as query strings in local logs.
-            new Regex(@"(https?://[^\s""'#]{1,2048})#[^\s""']+", RegexOptions.Compiled),
+            new Regex(@"((?:https?|wss?)://[^\s""'#]{1,2048})#[^\s""']+", RegexOptions.Compiled),
             // Email addresses (provider errors often echo the account email);
             // RFC-bounded parts: unbounded, a dotted token with no '@'
             // (a.a.a...) backtracks quadratically from every \b.
@@ -91,6 +94,14 @@ namespace OMNIX.Core.Logging
             // Dotted id.secret keys (Z.ai shape: 32 hex + "." + secret):
             // each half alone is under the opaque-token floor below.
             new Regex(@"\b[0-9a-fA-F]{32}\.[A-Za-z0-9\-_]{8,}\b", RegexOptions.Compiled),
+            // Keyword + space + value (no ':'/'='): "api key AbCd...",
+            // "password is hunter2...", "Authorization AbCd...",
+            // "x-api-key AbCd..." -- bare keys in prose/chat. Value must carry a
+            // digit (or be 20+ mixed-case) so prose like "token generation"
+            // or "secret question" is not mangled in chat/monitor text.
+            new Regex(@"(?i)\b(api[_\- ]?key|access[_\- ]?token|auth[_\- ]?token|secret|password|passwd|token|x-api-key|x-goog-api-key|authorization)(\s+(?:is\s+)?)(?:(?=[A-Za-z0-9\-_\./+=]*\d)[A-Za-z0-9\-_\./+=]{8,}|(?=[A-Za-z0-9\-_\./+=]*[a-z])(?=[A-Za-z0-9\-_\./+=]*[A-Z])[A-Za-z0-9\-_\./+=]{20,})", RegexOptions.Compiled),
+            // Persian/Dari phrasing: "کلید من AbCd... است" / "رمز AbCd..."
+            new Regex(@"(کلید|رمز|پسورد)(\s+(?:من\s+)?)(?:(?=[A-Za-z0-9\-_\./+=]*\d)[A-Za-z0-9\-_\./+=]{8,}|(?=[A-Za-z0-9\-_\./+=]*[a-z])(?=[A-Za-z0-9\-_\./+=]*[A-Z])[A-Za-z0-9\-_\./+=]{20,})", RegexOptions.Compiled),
             // Long opaque tokens (40+ chars of base64/hex-ish) not part of words
             new Regex(@"\b[A-Za-z0-9+/=_-]{40,}\b", RegexOptions.Compiled),
         };
@@ -101,6 +112,7 @@ namespace OMNIX.Core.Logging
             "$1$2<redacted>$3",
             "$1$2<redacted>",
             "<redacted-jwt>",
+            "<redacted-key>",
             "<redacted-key>",
             "<redacted-key>",
             "<redacted-key>",
@@ -124,13 +136,162 @@ namespace OMNIX.Core.Logging
             "$1$2<redacted>",
             "<redacted-private-key>",
             "<redacted-key>",
+            "$1$2<redacted>",
+            "$1$2<redacted>",
             "<redacted-token>",
         };
+
+        // Known secrets: pattern redaction alone cannot catch a bare
+        // unprefixed key (32-char Mistral-style, UUID-style, custom token)
+        // pasted into chat, which full-chat monitor recording would export
+        // in clear. SettingsManager registers every stored provider key
+        // here; exact occurrences (and URL-encoded forms) are removed
+        // before the pattern passes, at every sink that redacts.
+        private static readonly object KnownGate = new object();
+        private static readonly System.Collections.Generic.HashSet<string>
+            KnownSecrets = new System.Collections.Generic.HashSet<string>(
+                StringComparer.Ordinal);
+        // Registration order for bounded eviction. The old cap simply
+        // stopped registering at 512 entries: after enough key rotations
+        // in one long Office session the CURRENT key was never
+        // registered and a bare paste of it reached logs/monitor in
+        // clear. Now the oldest entries evict; re-registering (every
+        // settings load/save does) refreshes an entry's position, so a
+        // key still in use cannot age out.
+        private static readonly System.Collections.Generic.LinkedList<string>
+            KnownSecretOrder = new System.Collections.Generic.LinkedList<string>();
+        private static readonly System.Collections.Generic.Dictionary<
+            string, System.Collections.Generic.LinkedListNode<string>>
+            KnownSecretNodes = new System.Collections.Generic.Dictionary<
+                string, System.Collections.Generic.LinkedListNode<string>>(
+                StringComparer.Ordinal);
+        internal const int MaxKnownSecrets = 512;
+
+        public static void RegisterKnownSecret(string secret)
+        {
+            if (string.IsNullOrEmpty(secret)) return;
+            string s = secret.Trim();
+            if (s.Length < 8) return; // too short: would redact common words
+            lock (KnownGate)
+            {
+                RegisterKnownSecretLocked(s);
+                try
+                {
+                    string encoded = Uri.EscapeDataString(s);
+                    if (encoded != s)
+                    {
+                        RegisterKnownSecretLocked(encoded);
+                        // Percent-encoding hex case varies by producer:
+                        // lower only the %XX hex digits, never the
+                        // secret's own letters (the old whole-string
+                        // lowercase registered a different string and
+                        // missed the real mixed-case encoding).
+                        var variant = new StringBuilder(encoded.Length);
+                        for (int i = 0; i < encoded.Length; i++)
+                        {
+                            if (encoded[i] == '%' && i + 2 < encoded.Length)
+                            {
+                                variant.Append('%');
+                                variant.Append(char.ToLowerInvariant(encoded[i + 1]));
+                                variant.Append(char.ToLowerInvariant(encoded[i + 2]));
+                                i += 2;
+                            }
+                            else variant.Append(encoded[i]);
+                        }
+                        RegisterKnownSecretLocked(variant.ToString());
+                    }
+                }
+                catch { }
+            }
+        }
+
+        // Caller holds KnownGate.
+        private static void RegisterKnownSecretLocked(string secret)
+        {
+            System.Collections.Generic.LinkedListNode<string> node;
+            if (KnownSecretNodes.TryGetValue(secret, out node))
+            {
+                KnownSecretOrder.Remove(node);
+                KnownSecretOrder.AddLast(node);
+                return;
+            }
+            KnownSecrets.Add(secret);
+            KnownSecretNodes[secret] = KnownSecretOrder.AddLast(secret);
+            while (KnownSecrets.Count > MaxKnownSecrets)
+            {
+                string oldest = KnownSecretOrder.First.Value;
+                KnownSecretOrder.RemoveFirst();
+                KnownSecretNodes.Remove(oldest);
+                KnownSecrets.Remove(oldest);
+                KnownSplitPatterns.Remove(oldest);
+            }
+        }
+
+        private static readonly System.Collections.Generic.Dictionary<
+            string, Regex> KnownSplitPatterns =
+            new System.Collections.Generic.Dictionary<string, Regex>(
+                StringComparer.Ordinal);
+
+        internal static void ClearKnownSecretsForTests()
+        {
+            lock (KnownGate)
+            {
+                KnownSecrets.Clear();
+                KnownSecretOrder.Clear();
+                KnownSecretNodes.Clear();
+                KnownSplitPatterns.Clear();
+            }
+        }
+
+        private static string RedactKnownSecrets(string text)
+        {
+            string[] secrets;
+            lock (KnownGate)
+            {
+                if (KnownSecrets.Count == 0) return text;
+                secrets = new string[KnownSecrets.Count];
+                KnownSecrets.CopyTo(secrets);
+            }
+            // Longest first so a key containing another registered value
+            // is removed whole, not in pieces.
+            Array.Sort(secrets, (a, b) => b.Length.CompareTo(a.Length));
+            string result = text;
+            foreach (string secret in secrets)
+                if (result.IndexOf(secret, StringComparison.Ordinal) >= 0)
+                    result = result.Replace(secret, "<redacted-key>");
+            // Whitespace-split paste (key wrapped across lines/spaces in
+            // chat) defeats exact match; literal-char regex with bounded
+            // gaps catches it. Bounded secret/text sizes keep this cheap
+            // and linear (no nested quantifiers over the secret itself).
+            if (result.Length <= 262144)
+                foreach (string secret in secrets)
+                {
+                    if (secret.Length > 128) continue;
+                    Regex split;
+                    lock (KnownGate)
+                    {
+                        if (!KnownSplitPatterns.TryGetValue(secret, out split))
+                        {
+                            var sb = new System.Text.StringBuilder();
+                            foreach (char c in secret)
+                            {
+                                if (sb.Length > 0) sb.Append(@"\s{0,2}");
+                                sb.Append(Regex.Escape(c.ToString()));
+                            }
+                            split = new Regex(sb.ToString(),
+                                RegexOptions.Compiled);
+                            KnownSplitPatterns[secret] = split;
+                        }
+                    }
+                    result = split.Replace(result, "<redacted-key>");
+                }
+            return result;
+        }
 
         public static string Redact(string text)
         {
             if (string.IsNullOrEmpty(text)) return text ?? "";
-            string result = text;
+            string result = RedactKnownSecrets(text);
             for (int i = 0; i < Patterns.Length; i++)
                 result = Patterns[i].Replace(result, Replacements[i]);
             return result;
@@ -167,6 +328,10 @@ namespace OMNIX.Core.Logging
             @"\b[A-Za-z]:[\\/][^\s""'<>]*", RegexOptions.Compiled);
         private static readonly Regex BareIpv4Pattern = new Regex(
             @"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b", RegexOptions.Compiled);
+        // Bare/bracketed IPv6 (LAN endpoint in an error): require "::"
+        // so clock times (21:09:44) are never eaten.
+        private static readonly Regex BareIpv6Pattern = new Regex(
+            @"\[?[0-9a-fA-F:]*::[0-9a-fA-F:]+\]?(?::\d{1,5})?", RegexOptions.Compiled);
 
         public static string RedactForExport(string text)
         {
@@ -174,7 +339,8 @@ namespace OMNIX.Core.Logging
             // URLs first (whole), then the bare forms that appear outside
             // URLs; email-first would eat user:pass@host and leave the
             // path/port behind.
-            string result = EscapedUrlPattern.Replace(text, "$1://<redacted>");
+            string result = EscapedUrlPattern.Replace(
+                RedactKnownSecrets(text), "$1://<redacted>");
             result = UrlPattern.Replace(result, "$1://<redacted>");
             result = ProtocolRelativeUrlPattern.Replace(result, "//<redacted>");
             result = BareHostPattern.Replace(result, "www.<redacted>");
@@ -182,6 +348,7 @@ namespace OMNIX.Core.Logging
             result = EmailPattern.Replace(result, "<redacted-email>");
             result = DrivePathPattern.Replace(result, "<redacted-path>");
             result = BareIpv4Pattern.Replace(result, "<redacted-ip>");
+            result = BareIpv6Pattern.Replace(result, "<redacted-ip>");
             return Redact(result);
         }
 
@@ -191,7 +358,7 @@ namespace OMNIX.Core.Logging
         public static string StructuredError(string host, string officeVersion, string operation,
             string errorType, int hresult, string message, string stack)
         {
-            DateTime utc = DateTime.UtcNow;
+            DateTime utc = BugMonitor.MonotonicUtcNow();
             string cleanMessage = Clean(message, 500);
             var obj = new Newtonsoft.Json.Linq.JObject
             {
@@ -221,7 +388,10 @@ namespace OMNIX.Core.Logging
             // Bound before redaction (see BugMonitor.CleanText): never run
             // the regex passes over megabytes to keep a few hundred chars.
             string raw = (value ?? "").Trim();
-            int bound = max + 4096;
+            // Headroom must exceed the longest registered secret (4096
+            // chars, 3x percent-encoded) or a secret straddling the cut
+            // survives in clear in the kept prefix.
+            int bound = max + 16384;
             if (raw.Length > bound) raw = raw.Substring(0, bound);
             return Truncate(RedactForExport(raw), max);
         }
@@ -261,6 +431,17 @@ namespace OMNIX.Core.Logging
         private const int MutexWaitMs = 100;
 
         private static readonly object MutexGate = new object();
+        // Speed lane: every journal/activity event appends twice
+        // (jsonl + journey) on the caller's thread, and each append
+        // used to pay Directory.CreateDirectory + a FileInfo
+        // rotation stat. Cache created dirs and stat for rotation
+        // only every 64 appends per path (first append always
+        // checks; ~32 KB overshoot on a 5 MB cap is immaterial).
+        private static readonly HashSet<string> KnownDirs =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, int> AppendsSinceRotateCheck =
+            new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private const int RotateCheckEveryAppends = 64;
         private static Mutex _mutex;
         private static string _mutexName;
         private static bool _mutexUnavailable;
@@ -283,12 +464,40 @@ namespace OMNIX.Core.Logging
             try
             {
                 string dir = Path.GetDirectoryName(Path.GetFullPath(path));
-                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    bool known;
+                    lock (MutexGate)
+                    {
+                        // Stream names are caller-controlled; the caches
+                        // must not grow with every distinct name forever.
+                        if (KnownDirs.Count > 256) KnownDirs.Clear();
+                        if (AppendsSinceRotateCheck.Count > 256)
+                            AppendsSinceRotateCheck.Clear();
+                        known = KnownDirs.Contains(dir);
+                    }
+                    if (!known)
+                    {
+                        Directory.CreateDirectory(dir);
+                        lock (MutexGate) KnownDirs.Add(dir);
+                    }
+                }
                 acquired = AcquireCrossProcessMutex(dir);
                 // Rotate only while holding the cross-process mutex (or when
                 // mutexes are unavailable and the caller serializes in-process);
                 // a timed-out waiter appends without rotating.
-                if (acquired || _mutexUnavailable) RotateIfNeeded(path);
+                if (acquired || _mutexUnavailable)
+                {
+                    bool check;
+                    lock (MutexGate)
+                    {
+                        int since;
+                        check = !AppendsSinceRotateCheck.TryGetValue(path, out since) ||
+                            since >= RotateCheckEveryAppends;
+                        AppendsSinceRotateCheck[path] = check ? 0 : since + 1;
+                    }
+                    if (check) RotateIfNeeded(path);
+                }
                 for (int attempt = 1; attempt <= MaxAppendAttempts; attempt++)
                 {
                     try
@@ -299,6 +508,10 @@ namespace OMNIX.Core.Logging
                     catch (UnauthorizedAccessException) { /* read-only folder/file */ }
                     if (attempt < MaxAppendAttempts) Thread.Sleep(attempt * 15);
                 }
+                // Append failed (dir deleted, disk full): forget the
+                // cached dir so the next append recreates it.
+                if (!string.IsNullOrEmpty(dir))
+                    lock (MutexGate) KnownDirs.Remove(dir);
                 return false;
             }
             catch
@@ -337,6 +550,20 @@ namespace OMNIX.Core.Logging
                     TryMove(LogRedactor.BackupName(path, i),
                             LogRedactor.BackupName(path, i + 1));
                 TryMove(path, LogRedactor.BackupName(path, 1));
+                // A locked/undeletable backup (.1 held by a reader, AV)
+                // used to stall the whole chain: every later rotation
+                // failed the same way and the log grew without bound.
+                // Diagnostics are expendable; disk is not. Truncate in
+                // place so the cap always holds.
+                if (File.Exists(path) &&
+                    LogRedactor.ShouldRotate(new FileInfo(path).Length))
+                {
+                    using (var stream = new FileStream(path, FileMode.Create,
+                        FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+                    {
+                        stream.SetLength(0);
+                    }
+                }
             }
             catch
             {
@@ -351,7 +578,13 @@ namespace OMNIX.Core.Logging
 
         private static void TryMove(string from, string to)
         {
-            try { if (File.Exists(from) && !File.Exists(to)) File.Move(from, to); } catch { }
+            try
+            {
+                if (!File.Exists(from)) return;
+                if (File.Exists(to)) TryDelete(to);
+                if (!File.Exists(to)) File.Move(from, to);
+            }
+            catch { }
         }
 
         private static bool AcquireCrossProcessMutex(string dir)

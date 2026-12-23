@@ -6,6 +6,114 @@ using System.Threading;
 namespace OMNIX.Core.Logging
 {
     /// <summary>
+    /// Absolute per-user data roots. Environment.GetFolderPath can return
+    /// an empty string when the Windows profile/AppData redirection is
+    /// broken; Path.Combine("", "OMNIX") is then RELATIVE, so settings,
+    /// logs, history and learning would be created under Office's current
+    /// directory (often the user's Documents folder), split per launch
+    /// folder, and survive uninstall because no sweep knows that path.
+    /// Resolution therefore falls back special-folder -> environment
+    /// variable -> %USERPROFILE%\AppData\... -> temp -> install folder,
+    /// and never returns a relative path. The temp/install fallbacks are
+    /// both inside trees the uninstaller already sweeps completely.
+    /// </summary>
+    public static class OmnixDataPaths
+    {
+        public static string LocalOmnixDir
+        {
+            get
+            {
+                return Join(ResolveAppData(
+                    SafeSpecialFolder(Environment.SpecialFolder.LocalApplicationData),
+                    SafeEnv("LOCALAPPDATA"), SafeEnv("USERPROFILE"),
+                    "Local", null), "OMNIX");
+            }
+        }
+
+        public static string RoamingOmnixDir
+        {
+            get
+            {
+                // Roaming unavailable: local OMNIX tree (swept on
+                // uninstall) beats a relative path under Office's cwd.
+                return Join(ResolveAppData(
+                    SafeSpecialFolder(Environment.SpecialFolder.ApplicationData),
+                    SafeEnv("APPDATA"), SafeEnv("USERPROFILE"),
+                    "Roaming", LocalOmnixDir), "OMNIX");
+            }
+        }
+
+        private static string SafeSpecialFolder(Environment.SpecialFolder folder)
+        {
+            try { return Environment.GetFolderPath(folder); }
+            catch { return null; }
+        }
+
+        private static string SafeEnv(string name)
+        {
+            try { return Environment.GetEnvironmentVariable(name); }
+            catch { return null; }
+        }
+
+        /// <summary>Pure resolution core (unit-tested): first rooted
+        /// candidate wins; <paramref name="lastResort"/> is an already
+        /// absolute OMNIX directory or null.</summary>
+        internal static string ResolveAppData(string specialFolder,
+            string envValue, string userProfile, string appDataLeaf,
+            string lastResort)
+        {
+            if (IsRooted(specialFolder)) return specialFolder.Trim();
+            if (IsRooted(envValue)) return envValue.Trim();
+            if (IsRooted(userProfile))
+                return Join(Join(userProfile.Trim(), "AppData"), appDataLeaf);
+            if (IsRooted(lastResort))
+            {
+                // lastResort already ends in \OMNIX; strip it so the
+                // caller's Join(..., "OMNIX") does not double it.
+                string trimmed = lastResort.Trim().TrimEnd('\\', '/');
+                if (trimmed.EndsWith("OMNIX", StringComparison.OrdinalIgnoreCase))
+                    return trimmed.Substring(0, trimmed.Length - "OMNIX".Length)
+                        .TrimEnd('\\', '/');
+                return trimmed;
+            }
+            string temp = null;
+            try { temp = Path.GetTempPath(); } catch { }
+            if (IsRooted(temp)) return temp.Trim();
+            try
+            {
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                if (IsRooted(baseDir)) return baseDir.Trim();
+            }
+            catch { }
+            // Practically unreachable on Windows; still absolute.
+            return Path.DirectorySeparatorChar.ToString();
+        }
+
+        internal static bool IsRooted(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            string p = path.Trim().Trim('"');
+            if (Path.IsPathRooted(p)) return true;
+            // Windows forms must count as rooted even when this code is
+            // unit-tested on a non-Windows OS.
+            if (p.Length >= 3 && char.IsLetter(p[0]) && p[1] == ':' &&
+                (p[2] == '\\' || p[2] == '/')) return true;
+            if (p.StartsWith("\\\\", StringComparison.Ordinal)) return true;
+            return false;
+        }
+
+        internal static string Join(string baseDir, string leaf)
+        {
+            if (string.IsNullOrEmpty(baseDir)) return leaf;
+            // Keep Windows-style bases Windows-style (tests on Linux and
+            // UNC/drive bases alike); Path.Combine would mix separators.
+            if (baseDir.IndexOf('\\') >= 0 || baseDir.EndsWith(":", StringComparison.Ordinal))
+                return baseDir.TrimEnd('\\', '/') + "\\" + leaf;
+            return Path.Combine(baseDir, leaf);
+        }
+    }
+
+    /// <summary>
     /// Layer 9 (Diagnostics): local file logger.
     /// Logs live in %LOCALAPPDATA%\OMNIX\logs\*.log and rotate at ~5 MB.
     /// NEVER log API keys or protected document content (Ironclad Rule 6).
@@ -31,10 +139,7 @@ namespace OMNIX.Core.Logging
             get
             {
                 if (_baseDir == null)
-                {
-                    string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                    _baseDir = Path.Combine(localAppData, "OMNIX");
-                }
+                    _baseDir = OmnixDataPaths.LocalOmnixDir;
                 return _baseDir;
             }
         }
@@ -162,6 +267,21 @@ namespace OMNIX.Core.Logging
                 : text.Substring(0, MaxLogLineChars) + "...[truncated]";
         }
 
+        /// <summary>Redact, then cap. Capping first (the old order) cut
+        /// the text at MaxLogLineChars before redaction: a registered
+        /// secret straddling that cut no longer matched whole, and its
+        /// kept prefix reached the log in clear. Redact a bounded
+        /// headroom window instead (headroom exceeds the longest
+        /// registered secret, percent-encoded), then cap the result.</summary>
+        internal static string RedactCapped(string text)
+        {
+            if (text == null) return "";
+            string window = text.Length <= MaxLogLineChars + 16384
+                ? text
+                : text.Substring(0, MaxLogLineChars + 16384);
+            return Cap(LogRedactor.Redact(window));
+        }
+
         private static string SafeStreamName(string streamName)
         {
             var sb = new StringBuilder();
@@ -178,13 +298,13 @@ namespace OMNIX.Core.Logging
         {
             try
             {
-                DateTime utc = DateTime.UtcNow;
+                DateTime utc = BugMonitor.MonotonicUtcNow();
                 var line = new StringBuilder();
                 line.Append(BugMonitor.FormatUtc(utc))
                     .Append(" local=").Append(BugMonitor.FormatLocal(utc))
                     .Append(" [").Append(Thread.CurrentThread.ManagedThreadId)
                     .Append("] ")
-                    .Append(LogRedactor.Redact(Cap(message))).Append(Environment.NewLine);
+                    .Append(RedactCapped(message)).Append(Environment.NewLine);
                 lock (Gate)
                     LogFileWriter.TryAppend(Path.Combine(LogsDir, SafeStreamName(streamName) + ".log"),
                         line.ToString());
@@ -195,13 +315,24 @@ namespace OMNIX.Core.Logging
             }
         }
 
+        // Rich chat particles are up to 32000 chars of text plus
+        // envelope; the old 20000-char Cap sliced the JSON mid-string
+        // and appended "...[truncated]", so runtime-events.jsonl
+        // silently held invalid JSON exactly for the longest (most
+        // diagnostic) events. Oversize now becomes a valid marker.
+        internal const int MaxJsonLineChars = 65536;
+
         private static void WriteRawJsonLine(string streamName, string json)
         {
             try
             {
+                string line = json ?? "{}";
+                if (line.Length > MaxJsonLineChars)
+                    line = "{\"truncated\":true,\"originalChars\":" +
+                        line.Length + "}";
                 lock (Gate)
                     LogFileWriter.TryAppend(Path.Combine(LogsDir, SafeStreamName(streamName) + ".jsonl"),
-                        LogRedactor.Redact(Cap(json ?? "{}")) + Environment.NewLine);
+                        RedactCapped(line) + Environment.NewLine);
             }
             catch
             {

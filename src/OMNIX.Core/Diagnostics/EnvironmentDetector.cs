@@ -15,15 +15,24 @@ namespace OMNIX.Core.Diagnostics
     {
         private static readonly object Gate = new object();
         private static EnvironmentInfo _cached;
+        private static DateTime _cachedAtUtc;
+        // Re-probe periodically: add-in disabled/enabled, Office or
+        // runtime installed, or a transient probe failure during the
+        // session must not freeze readiness until Office restarts.
+        private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(10);
 
         public static EnvironmentInfo Detect(string currentHost)
         {
             lock (Gate)
             {
-                if (_cached != null)
+                if (_cached != null &&
+                    DateTime.UtcNow - _cachedAtUtc < CacheTtl)
                 {
-                    if (!string.IsNullOrEmpty(currentHost)) _cached.CurrentHost = currentHost;
-                    return _cached;
+                    // Copy, never the shared mutable instance.
+                    var hit = _cached.Clone();
+                    if (!string.IsNullOrEmpty(currentHost))
+                        hit.CurrentHost = currentHost;
+                    return hit;
                 }
                 var info = new EnvironmentInfo { CurrentHost = currentHost ?? "" };
                 try { ProbeOffice(info); } catch (Exception ex) { Logger.Error("diagnostics", "Office probe failed", ex); }
@@ -31,13 +40,14 @@ namespace OMNIX.Core.Diagnostics
                 try { ProbeRuntimes(info); } catch (Exception ex) { Logger.Error("diagnostics", "Runtime probe failed", ex); }
                 try { ProbeAddinRegistration(info); } catch (Exception ex) { Logger.Error("diagnostics", "Add-in probe failed", ex); }
                 _cached = info;
+                _cachedAtUtc = DateTime.UtcNow;
                 Logger.Startup("Environment: " + info.SystemCard(false) +
                     " | Word=" + info.WordInstalled + " Excel=" + info.ExcelInstalled +
                     " PowerPoint=" + info.PowerPointInstalled +
                     " OfficeRaw=" + info.OfficeVersionRaw + " Platform=" + info.OfficePlatform +
                     " WinBuild=" + info.WindowsBuild + " DotNet48=" + info.DotNet48OrLater +
                     " VSTO=" + info.VstoRuntimePresent);
-                return info;
+                return info.Clone();
             }
         }
 
@@ -95,7 +105,9 @@ namespace OMNIX.Core.Diagnostics
                 HklmString(c2r, "VersionToReport") ??
                 HklmString(c2r, "ClientVersionToReport"), 32);
             string products = HklmString(c2r, "ProductReleaseIds") ?? "";
-            info.OfficeProduct = products.Length > 80 ? products.Substring(0, 80) : products;
+            // 80 chars could cut a later O365/2024 token off a long
+            // id list and misclassify the release family.
+            info.OfficeProduct = products.Length > 512 ? products.Substring(0, 512) : products;
             // App Paths: which hosts are actually installed (any install type).
             info.ExcelInstalled = AppPathExists("EXCEL.EXE");
             info.WordInstalled = AppPathExists("WINWORD.EXE");
@@ -127,21 +139,55 @@ namespace OMNIX.Core.Diagnostics
 
         private static bool AppPathExists(string exe)
         {
+            // Guarded per source: an unguarded HKCU throw aborted
+            // ProbeOffice and skipped the MSI/platform fallbacks.
             string subKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + exe;
-            string path = HklmString(subKey, null);
-            if (path != null && File.Exists(path.Trim('"'))) return true;
-            using (var key = Registry.CurrentUser.OpenSubKey(subKey))
+            try
             {
-                return key != null && key.GetValue(null) is string userPath &&
-                    userPath.Length > 0 && File.Exists(userPath.Trim('"'));
+                string path = HklmString(subKey, null);
+                if (path != null && File.Exists(NormalizeAppPath(path)))
+                    return true;
             }
+            catch { }
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(subKey))
+                {
+                    return key != null && key.GetValue(null) is string userPath &&
+                        userPath.Length > 0 &&
+                        File.Exists(NormalizeAppPath(userPath));
+                }
+            }
+            catch { return false; }
+        }
+
+        // App Paths values may be quoted, carry trailing arguments,
+        // or contain unexpanded %ProgramFiles% variables.
+        private static string NormalizeAppPath(string path)
+        {
+            string p = Environment.ExpandEnvironmentVariables(
+                (path ?? "").Trim());
+            if (p.StartsWith("\""))
+            {
+                int end = p.IndexOf('"', 1);
+                if (end > 1) p = p.Substring(1, end - 1);
+            }
+            else
+            {
+                int exe = p.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+                if (exe >= 0) p = p.Substring(0, exe + 4);
+            }
+            return p.Trim().Trim('"');
         }
 
         private static void ProbeWindows(EnvironmentInfo info)
         {
             const string winKey = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
             int build;
-            if (int.TryParse(HklmString(winKey, "CurrentBuildNumber") ?? "", out build))
+            if (int.TryParse(HklmString(winKey, "CurrentBuildNumber") ?? "",
+                    System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out build) && build > 0)
                 info.WindowsBuild = build;
             info.WindowsDisplay = Cap(HklmString(winKey, "DisplayVersion"), 16);
             if (info.WindowsBuild == 0)
@@ -178,8 +224,11 @@ namespace OMNIX.Core.Diagnostics
             if (!info.VstoRuntimePresent)
             {
                 string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles);
-                info.VstoRuntimePresent = Directory.Exists(
-                    Path.Combine(programFiles, "Microsoft Shared", "VSTO", "10.0"));
+                // Empty base would make a relative path checked
+                // against Office's working directory.
+                info.VstoRuntimePresent = programFiles.Length > 0 &&
+                    Directory.Exists(Path.Combine(programFiles,
+                        "Microsoft Shared", "VSTO", "10.0"));
             }
         }
 

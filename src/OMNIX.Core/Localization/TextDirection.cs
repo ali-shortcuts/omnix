@@ -17,8 +17,11 @@ namespace OMNIX.Core.Localization
     /// </summary>
     public static class TextDirection
     {
+        // Closed fence, or an unclosed one still streaming in (to the
+        // end of the text): a Persian answer opening with a code block
+        // must not flip LTR until the closing fence arrives.
         private static readonly Regex FencedCode = new Regex(
-            "```.*?```", RegexOptions.Compiled | RegexOptions.Singleline);
+            "```.*?(?:```|$)", RegexOptions.Compiled | RegexOptions.Singleline);
         private static readonly Regex InlineCode = new Regex(
             "`[^`]*`", RegexOptions.Compiled);
         // Linear-time URL/e-mail removal. The previous pattern
@@ -35,8 +38,8 @@ namespace OMNIX.Core.Localization
         // (RFC local-part/domain maxima), so every attempt is bounded
         // and the whole scan is O(n).
         private static readonly Regex UrlOrEmail = new Regex(
-            @"(?<![^\s(\[<""'])(?:(?:https?://|www\.)\S+|[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]\S*)",
-            RegexOptions.Compiled);
+            @"(?<![^\s(\[<""'*])(?:(?:https?://|www\.)\S+|[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]\S*)",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         /// <summary>True for a strong RTL letter (Persian/Arabic script,
         /// excluding digits, punctuation and combining marks).</summary>
@@ -103,8 +106,8 @@ namespace OMNIX.Core.Localization
             if (prose.IndexOf('`') >= 0)
                 prose = InlineCode.Replace(FencedCode.Replace(prose, " "), " ");
             if (prose.IndexOf('@') >= 0
-                || prose.IndexOf("http", StringComparison.Ordinal) >= 0
-                || prose.IndexOf("www.", StringComparison.Ordinal) >= 0)
+                || prose.IndexOf("http", StringComparison.OrdinalIgnoreCase) >= 0
+                || prose.IndexOf("www.", StringComparison.OrdinalIgnoreCase) >= 0)
                 prose = UrlOrEmail.Replace(prose, " ");
             int rtl = 0, ltr = 0;
             int limit = Math.Min(prose.Length, 2000);

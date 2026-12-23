@@ -24,7 +24,6 @@
 
     <!-- === Chat === -->
     <sys:String x:Key="S.Chat.Send">Send</sys:String>
-    <sys:String x:Key="S.Chat.Stop">Press Ctrl+C to stop</sys:String>
     <sys:String x:Key="S.Chat.Stopping">Stopping…</sys:String>
     <sys:String x:Key="S.Chat.SendHint">Enter to send, Shift+Enter for a new line</sys:String>
     <sys:String x:Key="S.Chat.NewChat">New Chat</sys:String>
@@ -88,6 +87,8 @@
     <sys:String x:Key="S.Chat.Copied">Copied to clipboard</sys:String>
     <sys:String x:Key="S.Chat.RetryEmpty">Nothing to retry yet</sys:String>
     <sys:String x:Key="S.Chat.Cleared">Conversation cleared</sys:String>
+    <sys:String x:Key="S.Chat.SaveFailed">Could not save the current chat, so it was kept open to avoid losing it. Please try again.</sys:String>
+    <sys:String x:Key="S.Chat.DeleteFailed">Could not delete the chat; it may reappear in All chats. Please try again.</sys:String>
     <sys:String x:Key="S.Chat.NewSession">New conversation started</sys:String>
 
     <!-- === Privacy === -->
@@ -120,6 +121,9 @@
     <sys:String x:Key="S.Settings.CustomProvider">Custom provider (OpenAI-compatible)</sys:String>
     <sys:String x:Key="S.Settings.CustomName">Name</sys:String>
     <sys:String x:Key="S.Settings.CustomBaseUrl">Base URL</sys:String>
+    <sys:String x:Key="S.Settings.ApiType.OpenAI">OpenAI-compatible</sys:String>
+    <sys:String x:Key="S.Settings.ApiType.Anthropic">Anthropic-compatible</sys:String>
+    <sys:String x:Key="S.Settings.ApiType.Gemini">Gemini-compatible</sys:String>
     <sys:String x:Key="S.Settings.Saved">Settings saved</sys:String>
 
     <!-- === Tools === -->
@@ -153,12 +157,13 @@
 
     <!-- === About (exact, fixed content — spec Section 8) === -->
     <sys:String x:Key="S.About.Title">Powered by Mr Ali</sys:String>
+    <sys:String x:Key="S.About.Email">Email</sys:String>
+    <sys:String x:Key="S.About.TelegramChannel">Telegram Channel</sys:String>
     <sys:String x:Key="S.About.GitHub">GitHub</sys:String>
     <sys:String x:Key="S.About.Text">Created and developed by Mr Ali, an independent developer building practical digital tools, automation solutions, and useful projects. Follow the channels below for updates, new projects, and useful content. Guide: press Ctrl+C to stop a running request.</sys:String>
 
     <!-- === Installer / misc === -->
     <sys:String x:Key="S.Misc.Version">Version</sys:String>
-    <sys:String x:Key="S.System">System</sys:String>
     <sys:String x:Key="S.Learning.Title">Learning &amp; memory</sys:String>
     <sys:String x:Key="S.Learning.Explain">Build recipes (table structure only — no names or data) are saved on this PC. Nothing is uploaded unless you share it yourself.</sys:String>
     <sys:String x:Key="S.Learning.Status">Saved recipes: {0} · Knowledge version: {1}</sys:String>
@@ -202,7 +207,7 @@
     <sys:String x:Key="S.Chat.Collapsed">Collapsed</sys:String>
     <sys:String x:Key="S.Chat.JumpToBottom">Bottom</sys:String>
     <sys:String x:Key="S.Chat.ShowEarlier">Earlier messages</sys:String>
-    <sys:String x:Key="S.Settings.Endpoint">Endpoint</sys:String>
+    <sys:String x:Key="S.Settings.Endpoint">API type</sys:String>
     <sys:String x:Key="S.Settings.AccountId">Account ID</sys:String>
     <sys:String x:Key="S.Settings.DetectModels">Detect models</sys:String>
     <sys:String x:Key="S.Settings.ExactModelId">Exact model ID</sys:String>
@@ -235,6 +240,7 @@
     <sys:String x:Key="S.Settings.BlockedLink">Blocked an unverified provider link. No page was opened.</sys:String>
     <sys:String x:Key="S.Settings.OpenPageFailed">Could not open the provider's official page: {0}</sys:String>
     <sys:String x:Key="S.Settings.ModelsFound">{0} models</sys:String>
+    <sys:String x:Key="S.Settings.ModelFound">1 model</sys:String>
     <sys:String x:Key="S.Settings.DiscoveryTimeout">Model discovery timed out. Your model ID was kept.</sys:String>
     <sys:String x:Key="S.Settings.LoadingModelsFailed">Loading models failed: {0}</sys:String>
     <sys:String x:Key="S.Settings.SelectModelFirst">Detect models first, or select/type a model ID.</sys:String>
@@ -250,7 +256,7 @@
     <sys:String x:Key="S.Chat.NoCaptureView">No capturable Office view is available.</sys:String>
     <sys:String x:Key="S.Chat.CaptureFailed">Capture failed</sys:String>
     <sys:String x:Key="S.Chat.UploadFailed">Upload failed</sys:String>
-    <sys:String x:Key="S.Chat.MoreRows">… {0} more rows</sys:String>
+    <sys:String x:Key="S.Chat.MoreRows">… more rows: {0}</sys:String>
     <sys:String x:Key="S.Privacy.Cancel">Cancel</sys:String>
     <sys:String x:Key="S.Privacy.AllowOnce">Allow once</sys:String>
     <sys:String x:Key="S.Tools.UndoSheet">To reverse this, delete the new worksheet. Ctrl+Z is not guaranteed.</sys:String>
@@ -281,11 +287,8 @@
     <sys:String x:Key="S.Dialog.Details">Exact details</sys:String>
     <sys:String x:Key="S.Dialog.SafeNewSheets">New sheets only — existing data stays untouched. You can undo this build afterwards.</sys:String>
     <sys:String x:Key="S.Dialog.ResultTitle">Build result</sys:String>
-    <sys:String x:Key="S.About.SystemFailed">System detection failed</sys:String>
-    <sys:String x:Key="S.About.NoRecentErrors">No recent errors ✅</sys:String>
-    <sys:String x:Key="S.About.RecentErrors">Recent errors: {0}</sys:String>
     <sys:String x:Key="S.About.PreparingReport">Preparing report…</sys:String>
-    <sys:String x:Key="S.About.ReportSaved">Report saved: {0} traces.</sys:String>
+    <sys:String x:Key="S.About.ReportSaved">Report saved. Traces: {0}.</sys:String>
     <sys:String x:Key="S.Execution.Phase.Waiting">Waiting for model</sys:String>
     <sys:String x:Key="S.Activity.Context">Context</sys:String>
     <sys:String x:Key="S.Activity.Skill">Skill</sys:String>

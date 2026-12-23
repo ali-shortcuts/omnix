@@ -6,6 +6,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using Newtonsoft.Json.Linq;
 using OMNIX.Core.Security;
+using OMNIX.Core.Logging;
 using Excel = Microsoft.Office.Interop.Excel;
 using Word = Microsoft.Office.Interop.Word;
 using Ppt = Microsoft.Office.Interop.PowerPoint;
@@ -55,6 +56,21 @@ namespace OMNIX.Core.Context
             if (lengthBytes <= 0) throw new ArgumentException("Picture file is empty: " + path);
             if (lengthBytes > MaxPictureBytes)
                 throw new ArgumentException("Picture file is " + lengthBytes + " bytes; the limit is " + MaxPictureBytes + " bytes (20 MB).");
+            // Content must match the extension (renamed non-images and
+            // active/external-reference SVG never reach an Office parser),
+            // and a symlink/junction must not redirect the read outside
+            // the path the user confirmed.
+            var info = new FileInfo(path);
+            if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new ArgumentException("Picture path is a link/junction; use the real local file path.");
+            byte[] head = new byte[PictureContentPolicy.HeadBytes];
+            int read;
+            using (var stream = new FileStream(path, FileMode.Open,
+                       FileAccess.Read, FileShare.Read))
+                read = stream.Read(head, 0, head.Length);
+            if (read < head.Length) Array.Resize(ref head, read);
+            string contentError = PictureContentPolicy.Validate(path, head);
+            if (contentError != null) throw new ArgumentException(contentError);
         }
 
         public sealed class ChartSeriesSpec
@@ -79,7 +95,7 @@ namespace OMNIX.Core.Context
             if (type != "column" && type != "bar" && type != "line" && type != "pie" && type != "area")
                 throw new ArgumentException("type must be column, bar, line, pie or area.");
             string title = CapabilityArgs.S(a, "title", "").Trim();
-            if (title.Length > 200) throw new ArgumentException("title must be at most 200 characters.");
+            if (title.Length > 200 || title.Any(char.IsControl)) throw new ArgumentException("title must be at most 200 characters with no control characters.");
 
             var cats = a["categories"] as JArray;
             if (cats == null || cats.Count < 1 || cats.Count > MaxChartCategories)
@@ -88,7 +104,7 @@ namespace OMNIX.Core.Context
             for (int i = 0; i < cats.Count; i++)
             {
                 categories[i] = (cats[i] == null ? "" : cats[i].ToString()).Trim();
-                if (categories[i].Length == 0 || categories[i].Length > 80)
+                if (categories[i].Length == 0 || categories[i].Length > 80 || categories[i].Any(char.IsControl))
                     throw new ArgumentException("Each category label must be 1..80 characters.");
             }
 
@@ -105,7 +121,7 @@ namespace OMNIX.Core.Context
                 var item = seriesArray[i] as JObject;
                 if (item == null) throw new ArgumentException("Each series must be an object {name, values}.");
                 string name = CapabilityArgs.S(item, "name", "").Trim();
-                if (name.Length == 0 || name.Length > 80)
+                if (name.Length == 0 || name.Length > 80 || name.Any(char.IsControl))
                     throw new ArgumentException("Each series name must be 1..80 characters.");
                 if (!names.Add(name)) throw new ArgumentException("Duplicate series name: " + name);
                 var values = item["values"] as JArray;
@@ -115,7 +131,7 @@ namespace OMNIX.Core.Context
                 for (int j = 0; j < values.Count; j++)
                 {
                     double v;
-                    if (!double.TryParse(values[j].ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out v)
+                    if (!HostGuards.TryParseDoubleArg(values[j].ToString(), out v)
                         || double.IsNaN(v) || double.IsInfinity(v))
                         throw new ArgumentException("Series '" + name + "' value " + (j + 1) + " is not a finite number.");
                     numbers[j] = v;
@@ -164,8 +180,9 @@ namespace OMNIX.Core.Context
         public static PivotSpec ValidatePivot(JObject a)
         {
             string name = CapabilityArgs.S(a, "name", "").Trim();
-            if (name.Length == 0 || name.Length > 255 || name.IndexOfAny(new[] { '[', ']', '\'', '!' }) >= 0)
-                throw new ArgumentException("name is required (max 255 characters, no [ ] ' !).");
+            if (name.Length == 0 || name.Length > 255 || name.IndexOfAny(new[] { '[', ']', '\'', '!' }) >= 0 ||
+                name.Any(char.IsControl))
+                throw new ArgumentException("name is required (max 255 characters, no [ ] ' ! or control characters).");
             var rows = FieldList(a, "rowFields");
             var cols = FieldList(a, "columnFields");
             var filters = FieldList(a, "filterFields");
@@ -243,6 +260,7 @@ namespace OMNIX.Core.Context
             string n = (name ?? "").Trim();
             if (required && n.Length == 0) throw new ArgumentException("name is required.");
             if (n.Length > 255) throw new ArgumentException("name must be at most 255 characters.");
+            if (n.Any(char.IsControl)) throw new ArgumentException("name contains control characters.");
             return n;
         }
     }
@@ -382,7 +400,7 @@ namespace OMNIX.Core.Context
             if (wb == null) throw new InvalidOperationException("No active workbook.");
             Func<Excel.Worksheet> sheet = () =>
             {
-                string n = CapabilityArgs.S(a, "sheet", "");
+                string n = CapabilityArgs.S(a, "sheet", "").Trim();
                 var ws = string.IsNullOrWhiteSpace(n) ? app.ActiveSheet as Excel.Worksheet
                                                        : wb.Worksheets[n] as Excel.Worksheet;
                 if (ws == null) throw new InvalidOperationException("Worksheet not found.");
@@ -443,11 +461,30 @@ namespace OMNIX.Core.Context
                         default: throw new ArgumentException("paper must be a4, a3, a5, letter, legal or tabloid.");
                     }
                     var setup = ws.PageSetup;
-                    setup.PaperSize = size;
-                    if (a["printGridlines"] != null) setup.PrintGridlines = CapabilityArgs.B(a, "printGridlines");
-                    if (a["printHeadings"] != null) setup.PrintHeadings = CapabilityArgs.B(a, "printHeadings");
-                    if (setup.PaperSize != size)
-                        throw new InvalidOperationException("Paper size read-back verification failed.");
+                    var specs = new List<PageSetupSpec>
+                    {
+                        new PageSetupSpec("PaperSize",
+                            PageSetupValue.Enum, size,
+                            () => setup.PaperSize,
+                            v => setup.PaperSize =
+                                (Excel.XlPaperSize)v)
+                    };
+                    if (a["printGridlines"] != null)
+                        specs.Add(new PageSetupSpec("PrintGridlines",
+                            PageSetupValue.Bool,
+                            CapabilityArgs.B(a, "printGridlines"),
+                            () => setup.PrintGridlines,
+                            v => setup.PrintGridlines =
+                                Convert.ToBoolean(v)));
+                    if (a["printHeadings"] != null)
+                        specs.Add(new PageSetupSpec("PrintHeadings",
+                            PageSetupValue.Bool,
+                            CapabilityArgs.B(a, "printHeadings"),
+                            () => setup.PrintHeadings,
+                            v => setup.PrintHeadings =
+                                Convert.ToBoolean(v)));
+                    PageSetupGuard.Execute("execute_office_capability",
+                        "page_setup", ws.Name, "unknown", id, true, specs);
                     return true;
                 }
                 default: return false;
