@@ -863,11 +863,17 @@ _src_cs = {str(_p.relative_to(ROOT)): _read(_p)
            for _p in _walk("src", {".cs"})}
 _src_all = "\n".join(_src_cs.values())
 _xaml_names = {}
+import xml.etree.ElementTree as _ET
 for _p in _walk("src", {".xaml"}):
-    for _m in re.finditer(r'<([\w:]+)[^>]*?\s(?:x:Name|Name)="(\w+)"',
-                          _read(_p)):
-        _xaml_names.setdefault(_m.group(2), set()).add(
-            _m.group(1).split(":")[-1])
+    try:
+        _root = _ET.parse(_p).getroot()
+    except Exception:
+        continue
+    for _el in _root.iter():
+        _tag = _el.tag.split("}")[-1].split(":")[-1]
+        for _k, _v in _el.attrib.items():
+            if _k.split("}")[-1].split(":")[-1] == "Name" and _v:
+                _xaml_names.setdefault(_v, set()).add(_tag)
 _code_names = set(re.findall(r'\bName\s*=\s*"([^"]+)"', _src_all))
 _en_values = set(re.findall(
     r'x:Key="[^"]+">([^<]*)<',

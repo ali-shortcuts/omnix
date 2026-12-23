@@ -26,7 +26,7 @@ namespace OMNIX.Core.Ui
             {
                 try
                 {
-                    return Settings.SettingsManager.Instance
+                    return global::OMNIX.Core.Settings.SettingsManager.Instance
                         .Settings.UiLanguage;
                 }
                 catch { return "en"; }
