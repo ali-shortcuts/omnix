@@ -199,6 +199,11 @@ internal static class BughuntMon1107Tests
             string exported = LogRedactor.RedactForExport(
                 "POST api.internal.corp:8443/v1/chat?k=canary failed " +
                 "C:\\Users\\Ali\\My Documents\\SecretPlan.xlsx");
+            check(!exported.Contains("api.internal"),
+                "mon1107 diag: bare endpoint redacted [" + exported + "]");
+            check(!exported.Contains("SecretPlan") &&
+                  !exported.Contains("My Documents"),
+                "mon1107 diag: spaced path redacted [" + exported + "]");
             check(!exported.Contains("api.internal") &&
                   !exported.Contains("SecretPlan") &&
                   !exported.Contains("My Documents"),

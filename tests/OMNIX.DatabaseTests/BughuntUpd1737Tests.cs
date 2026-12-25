@@ -22,12 +22,12 @@ public static class BughuntUpd1737Tests
     private static string Asset(string name, string url)
     {
         return "{\"name\":\"" + name +
-            "\",\"browser_download_url\":\"" + url + "\"}";
+            "\",\"state\":\"uploaded\",\"browser_download_url\":\"" + url + "\"}";
     }
 
     private static string Json(string extra, params string[] assets)
     {
-        return "{\"tag_name\":\"v0.3\"," + extra +
+        return "{\"tag_name\":\"v0.3\",\"draft\":false,\"prerelease\":false," + extra +
             "\"html_url\":\"https://github.com/ali-shortcuts/omnix" +
             "/releases/tag/v0.3\",\"assets\":[" +
             string.Join(",", assets) + "]}";

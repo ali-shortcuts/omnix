@@ -136,7 +136,7 @@ internal static class ChatHistoryTests
               && storage.Contains("DeleteLegacyMirrorIfMatchesLocked")
               && storage.Contains("return !File.Exists(path)"),
             "history-delete: delete/clear verify removal incl. legacy mirror");
-        check(controller.Contains("bool deleted = _historyStore.DeleteSession(_docKey, sessionId)")
+        check(controller.Contains("bool sessionDeleted = _historyStore.DeleteSession(_docKey, sessionId)")
               && controller.Contains("if (!_historyStore.ClearSessions(_docKey))")
               && controller.Contains("ShowHistoryDeleteFailed"),
             "history-delete: UI keeps chat and reports failure when delete fails");

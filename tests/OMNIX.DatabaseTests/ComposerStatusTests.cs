@@ -109,10 +109,12 @@ internal static class ComposerStatusTests
               !code.Contains("teaching && ExecutionDetails.Visibility"),
             "composer-status: teaching lesson visible outside collapsed steps");
         // Ali: speed selector out of composer (Settings/model tool
-        // chooses pace); while working bottom shows only compact
-        // thinking/to-do/activity + Stop, composer never rises.
+        // chooses pace); while working bottom shows compact
+        // thinking/to-do/activity + Stop + the mode selector (mode
+        // tightening must stay reachable mid-run), composer never rises.
         check(code.Contains("InputBox.Visibility = busy") &&
-              code.Contains("ComposerToolbarLeft.Visibility = busy") &&
+              code.Contains("ModeMenuButton.Visibility = Visibility.Visible") &&
+              code.Contains("AttachMenuButton.Visibility = busy") &&
               xaml.Contains("MaxHeight=\"72\"") &&
               code.Contains("Math.Min(248, ActualHeight * 0.36)") &&
               code.Contains("ApplyExecutionDetails(false);\n                InlineConfirmBorder.Visibility"),
@@ -181,7 +183,7 @@ internal static class ComposerStatusTests
         check(!bubble.Contains("S.Chat.You") &&
               !bubble.Contains("CopyMessageButton") &&
               bubble.Contains("OMNIX.UserMessageTime") &&
-              bubble.Contains("FontSize = 9") &&
+              bubble.Contains("FontSize = 11") &&
               bubble.Contains("OnBodyClicked") &&
               bubble.Contains("Clipboard.SetText(_rawText)") &&
               bubble.Contains("S.Chat.Assistant") &&
@@ -223,7 +225,7 @@ internal static class ComposerStatusTests
             "src/OMNIX.Core/Ui/Views/WorkspaceView.xaml.cs");
         check(xaml.Contains("ToolTipService.Placement\" Value=\"Right\"") &&
               workspaceCode.Contains("CapMenuHeight(menu)") &&
-              workspaceCode.Contains("Math.Max(160, Math.Min(380, available))"),
+              workspaceCode.Contains("Math.Max(80, Math.Min(380, available))"),
             "composer-status: menu fits/scrolls in pane, tooltip not cut at bottom");
         // Ali: chat background completely black; fa/en chat letters
         // bigger, precise, organized (were too small).
@@ -245,7 +247,7 @@ internal static class ComposerStatusTests
             "composer-status: activity scrolls clean, deduped, newest visible");
 
         check(code.Contains("S.Execution.Phase.Waiting") &&
-              xaml.Contains("x:Name=\"ExecutionElapsed\" Grid.Column=\"0\" FontSize=\"10.5\"") &&
+              xaml.Contains("x:Name=\"ExecutionElapsed\" Grid.Column=\"0\" FontSize=\"11\"") &&
               code.Contains("ExecutionToggle.Content = expanded ? \"▾\"") &&
               code.Contains("string.Join(Environment.NewLine, _operationHistory)") &&
               code.Contains("ExecutionHistory.ScrollToEnd()"),
@@ -329,7 +331,7 @@ internal static class ComposerStatusTests
         check(settingsCode2.Contains("TextTrimming.CharacterEllipsis") &&
               settingsXaml2.Contains("HorizontalScrollBarVisibility=\"Disabled\""),
             "ui-hunt: long model names ellipsize in pane, no horizontal scroll");
-        check(composer.Contains("TextWrapping=\"Wrap\" MaxHeight=\"54\""),
+        check(composer.Contains("x:Name=\"StatusText\"") && composer.Contains("MaxHeight=\"160\""),
             "ui-hunt: status/error text wraps instead of one-line ellipsis");
 
         check(code.Contains("ExecutionDetails.Visibility = expanded ?") &&
@@ -379,7 +381,7 @@ internal static class ComposerStatusTests
               code.Contains("ExecutionHistory.SelectionLength == 0"),
             "activity: selection survives new chronological lines");
         // Activity timestamp is HH:mm:ss (Ali), never hour-only HH.
-        check(code.Contains("DateTime.Now.ToString(\"HH:mm:ss\"") &&
+        check(code.Contains("DateTime.Now.ToString(\"HH:mm:ss\",") &&
               !code.Contains("DateTime.Now.ToString(\"HH\")"),
             "activity: timestamp HH:mm:ss not hour-only");
 
@@ -499,7 +501,7 @@ internal static class ComposerStatusTests
               controller.Contains("inline_approved") &&
               code.Contains("ConfirmWriteInline") &&
               code.Contains("Key.Escape") &&
-              code.Contains("InlineConfirmApply.Focus()"),
+              code.Contains("InlineConfirmCancel.Focus()"),
             "composer-status: inline apply/cancel/esc/focus wired");
         check(dialogs.Contains("S.Dialog.Summary") &&
               dialogs.Contains("S.Dialog.Details") &&

@@ -198,8 +198,9 @@ internal static class BughuntUi0037Tests
             "ui0037: model count excludes typed undiscovered model");
         check(settings.Contains("TryGetValue(_displayedProviderId ?? \"\", out model)"),
             "ui0037: settings loads displayed provider model");
-        check(settings.Contains("\"settings_pending_save\", \"saved\"") &&
-              settings.Contains("\"settings_pending_save\", \"failed\""),
+        check(settings.Contains("FlushPendingSave()") &&
+              settings.Contains("saved_key_rejected") &&
+              settings.Contains("\"settings_pending_save\", \"key_rejected\""),
             "ui0037: tab-leave settings save records outcome particle");
         check(settings.Contains("\"settings_api_key_changed\""),
             "ui0037: api key rotation records value-free particle");

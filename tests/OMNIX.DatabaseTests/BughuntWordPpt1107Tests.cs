@@ -255,7 +255,7 @@ internal static class BughuntWordPpt1107Tests
             check(wordAdapter.IndexOf(
                     "TryParseIntArg(args.Get(\"paragraph\"",
                     StringComparison.Ordinal) >= 0 &&
-                pptAdapter.IndexOf("TryParseIntArg(raw, out index)",
+                pptAdapter.IndexOf("TryParseIntArg(raw.Trim(), out v)",
                     StringComparison.Ordinal) >= 0,
                 "wp1107: paragraph/shape resolvers accept Persian digits");
         }

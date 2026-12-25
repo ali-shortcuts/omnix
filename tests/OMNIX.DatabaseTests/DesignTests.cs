@@ -107,8 +107,12 @@ internal static class DesignTests
             "design format: gold grams decimal");
         Eq(DesignSystem.PercentFormat, DesignSystem.NumberFormatFor(en, Field("rate", "Rate %", "number")),
             "design format: percent");
-        Eq(DesignSystem.IntegerFormat, DesignSystem.NumberFormatFor(en, Field("qty", "Qty", "number")),
+        Eq(DesignSystem.IntegerFormat, DesignSystem.NumberFormatFor(en, Field("score", "Score", "number")),
             "design format: plain number integer");
+        // Quantities can be fractional (2.5 kg stock): qty keeps
+        // decimals instead of rounding the display to a whole unit.
+        Eq(DesignSystem.DecimalFormat, DesignSystem.NumberFormatFor(en, Field("qty", "Qty", "number")),
+            "design format: qty quantity decimal");
         Eq("@", DesignSystem.NumberFormatFor(fa, Field("phone", "تلفن", "phone")),
             "design format: phone text");
         Eq("@", DesignSystem.NumberFormatFor(fa, Field("d", "تاریخ", "jalali-date")),

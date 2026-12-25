@@ -179,10 +179,16 @@ public static class BughuntNet1737Tests
                   "{\"capability\":\"page.header_footer_sides\"}"),
             "net1737: document-wide capability siblings confirm in Full");
 
-        // ---- SSE: event: spacing tolerance as event separator ----
+        // ---- SSE: spaced event: field recognized, same-event ----
+        // Spec (net0837/net0937): an event: line between data: lines
+        // belongs to the SAME event; only blank/completeness
+        // dispatches. Spacing tolerance must still recognize it.
         var spaced = ReadSse(
-            "data: {\"a\":\nevent : message\ndata: {\"b\":2}\n\n");
-        check(spaced.Count == 2 && spaced[1] == "{\"b\":2}",
-            "net1737: spaced event field separates pending event");
+            "data: {\"a\":\nevent : message\ndata: 1}\n\n" +
+            "data: [DONE]\n");
+        check(spaced.Count == 2 &&
+              spaced[0].Replace("\n", "") == "{\"a\":1}" &&
+              spaced[1] == "[DONE]",
+            "net1737: spaced event field recognized, no half dispatch");
     }
 }
