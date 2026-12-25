@@ -495,6 +495,22 @@ def check_code(lines, label):
         if text.lstrip().startswith("["):
             fail("[%s] %s: line starts with '[' inside [Code] "
                  "(ISCC section-tag trap): %s" % (label, where, text.strip()))
+    # Duplicate routine headers: a spliced-in function header left
+    # without its begin (RunSetupPowerShell declared, then
+    # OmnixMsgBox spliced in, then RunSetupPowerShell again) made
+    # ISCC fail "'BEGIN' expected" at the second routine. Pascal
+    # Script here has no overloads/forwards, so a repeated routine
+    # name is always a splice.
+    seen_routines = {}
+    for where, text in code:
+        m = re.match(r"\s*(?:function|procedure)\s+(\w+)", text, re.I)
+        if m:
+            name = m.group(1).lower()
+            if name in seen_routines:
+                fail("[%s] %s: duplicate routine %s (first at %s); "
+                     "spliced header without begin?"
+                     % (label, where, m.group(1), seen_routines[name]))
+            seen_routines[name] = where
     stripped = strip_code(code)
     flat = "\n".join(t for _, t in stripped)
     wheres = [w for w, _ in stripped]

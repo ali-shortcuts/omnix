@@ -1381,8 +1381,15 @@ class WorkspaceStartupRegression {
                 Check(Thread.CurrentThread.ManagedThreadId==owner,"Gateway continuation left Office STA");
             };
             var task=(Task)runner.Invoke(null,new object[]{Dispatcher.CurrentDispatcher,work});
+            // 30s inner bound (phase budget is 90s): the gateway
+            // prologue (skill auto-load, context, journal) runs
+            // synchronously on the STA before the provider round,
+            // and on a loaded runner that cold path alone exceeded
+            // the old 5s deadline -- the task then completed, but
+            // the deadline check fired first. Responsiveness is
+            // still proven by ticks>=2 + transport off the STA.
             var deadline=Stopwatch.StartNew();
-            while(!task.IsCompleted && deadline.ElapsedMilliseconds<5000) {
+            while(!task.IsCompleted && deadline.ElapsedMilliseconds<30000) {
                 PumpBriefly();
             }
             Check(task.IsCompleted,"Responsive gateway timed out"); WaitPumpedTask(task,10000,"responsive gateway");

@@ -590,8 +590,6 @@ end;
   bound). The wrapper starts the real helper as a child, forwards
   its output/exit code, and kills the whole tree on timeout
   (exit 124). }
-function RunSetupPowerShell(const Params: String; var ResultCode: Integer): Boolean;
-var Wrapper, Encoded: String;
 { /SILENT alone does NOT suppress SuppressibleMsgBox (that needs
   /SUPPRESSMSGBOXES too): unattended installs hung on Retry/Cancel
   with Office open. Silent means silent here: return the caller's
