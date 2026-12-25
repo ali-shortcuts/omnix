@@ -316,9 +316,27 @@ function Stage-ValidatedArtifacts {
     $sourceCommit = ''
     $sourceDirty = $true
     try {
-        $candidate = (& git -C $root rev-parse HEAD 2>$null | Select-Object -First 1)
-        if ($LASTEXITCODE -eq 0 -and [string]$candidate -match '^[0-9a-fA-F]{40}$') {
-            $sourceCommit = ([string]$candidate).Trim().ToLowerInvariant()
+        # Direct capture + 40-hex shape as proof (no Select-Object
+        # pipeline / $LASTEXITCODE gate: that form resolved ''
+        # under EAP='Stop' in package.ps1 on the CI runner).
+        # package.ps1 Resolve-OmnixHeadCommit mirrors this, with
+        # the same OMNIX_SOURCE_SHA/GITHUB_SHA CI fallback.
+        $candidate = & git -C $root rev-parse HEAD 2>$null
+        foreach ($line in @($candidate)) {
+            $text = ([string]$line).Trim().ToLowerInvariant()
+            if ($text -match '^[0-9a-f]{40}$') { $sourceCommit = $text; break }
+        }
+        if ($sourceCommit -eq '') {
+            foreach ($envName in @('OMNIX_SOURCE_SHA', 'GITHUB_SHA')) {
+                $value = [Environment]::GetEnvironmentVariable($envName)
+                if (-not [string]::IsNullOrWhiteSpace($value) -and
+                    $value.Trim() -match '^[0-9a-fA-F]{40}$') {
+                    $sourceCommit = $value.Trim().ToLowerInvariant()
+                    break
+                }
+            }
+        }
+        if ($sourceCommit -ne '') {
             $porcelain = @(& git -C $root status --porcelain --untracked-files=no 2>$null)
             $sourceDirty = ($LASTEXITCODE -ne 0 -or $porcelain.Count -gt 0)
         }

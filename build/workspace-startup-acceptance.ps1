@@ -1585,7 +1585,7 @@ class WorkspaceStartupRegression {
 $file = Join-Path $bin 'workspace-startup-test.cs'
 $exe = Join-Path $bin 'workspace-startup-test.exe'
 $source | Set-Content $file -Encoding UTF8
-$refs = @('System.dll','System.Core.dll','System.Xaml.dll','System.Windows.Forms.dll','System.Drawing.dll') | ForEach-Object { Join-Path $framework $_ }
+$refs = @('System.dll','System.Core.dll','System.Xaml.dll','System.Windows.Forms.dll','System.Drawing.dll','System.Net.Http.dll') | ForEach-Object { Join-Path $framework $_ }
 $refs += @('WindowsBase.dll','PresentationCore.dll','PresentationFramework.dll','WindowsFormsIntegration.dll') | ForEach-Object { Join-Path $wpf $_ }
 $refs += Join-Path $bin 'OMNIX.Core.dll'
 $refs += Join-Path $bin 'Newtonsoft.Json.dll'

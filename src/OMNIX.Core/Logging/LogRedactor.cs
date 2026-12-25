@@ -2697,6 +2697,12 @@ namespace OMNIX.Core.Logging
             using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
             {
                 if (torn) writer.Write("\n");
+                // Text reaches here only after sink-side redaction in
+                // TryAppend plus the ContainsKnownSecret fail-closed
+                // gate (structured records are token-only by contract
+                // and pass the same gate); CodeQL cannot model that
+                // redaction, so suppress this one sink with reason.
+                // codeql[cs/clear-text-storage-of-sensitive-information]
                 writer.Write(text);
                 writer.Flush();
             }

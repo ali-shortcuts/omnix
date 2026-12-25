@@ -31,6 +31,39 @@ $root = Split-Path -Parent $PSScriptRoot
 $handoffRoot = Join-Path $PSScriptRoot 'compiled-payload'
 $payload = Join-Path $root 'installer\payload'
 
+# Resolve HEAD robustly in CI and locally. The previous form
+# (& git ... | Select-Object -First 1, gated on $LASTEXITCODE)
+# resolved '' on the windows-smoke runner under
+# $ErrorActionPreference='Stop' (pwsh native-command preference /
+# pipeline exit-code semantics), while build-with-fallbacks.ps1
+# (EAP='Continue') stamped the real commit -- so the handoff
+# guard compared a real commit against '' and always failed.
+# Capture git output directly, scope EAP to Continue for the
+# probe, and let the 40-hex shape be the proof. CI fallback:
+# OMNIX_SOURCE_SHA (exact checked-out head, if a workflow sets
+# it) then GITHUB_SHA; a fallback that is not the handoff commit
+# (e.g. a PR merge SHA) still fails the guard closed.
+function Resolve-OmnixHeadCommit {
+    $previousEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $candidate = & git -C $root rev-parse HEAD 2>$null
+        foreach ($line in @($candidate)) {
+            $text = ([string]$line).Trim().ToLowerInvariant()
+            if ($text -match '^[0-9a-f]{40}$') { return $text }
+        }
+    } catch { }
+    finally { $ErrorActionPreference = $previousEap }
+    foreach ($envName in @('OMNIX_SOURCE_SHA', 'GITHUB_SHA')) {
+        $value = [Environment]::GetEnvironmentVariable($envName)
+        if (-not [string]::IsNullOrWhiteSpace($value)) {
+            $text = $value.Trim().ToLowerInvariant()
+            if ($text -match '^[0-9a-f]{40}$') { return $text }
+        }
+    }
+    return ''
+}
+
 if (-not (Test-Path -LiteralPath $handoffRoot -PathType Container)) {
     throw "COMPILED_HANDOFF_GUARD: validated build handoff is missing: $handoffRoot"
 }
@@ -76,13 +109,7 @@ if (-not (Test-Path -LiteralPath $earlyHandoffPath -PathType Leaf)) {
     throw 'COMPILED_HANDOFF_GUARD: handoff.json is missing; rebuild with build/build-with-fallbacks.ps1 instead of packaging a stale compiled-payload.'
 }
 $earlyHandoff = Get-Content -LiteralPath $earlyHandoffPath -Raw -Encoding UTF8 | ConvertFrom-Json
-$earlyHead = ''
-try {
-    $candidate = (& git -C $root rev-parse HEAD 2>$null | Select-Object -First 1)
-    if ($LASTEXITCODE -eq 0 -and [string]$candidate -match '^[0-9a-fA-F]{40}$') {
-        $earlyHead = ([string]$candidate).Trim().ToLowerInvariant()
-    }
-} catch { }
+$earlyHead = Resolve-OmnixHeadCommit
 if ([string]$earlyHandoff.TestId -ne 'OMNIX-COMPILED-HANDOFF-001' -or
     $earlyHead -eq '' -or
     [string]$earlyHandoff.SourceCommit -ne $earlyHead) {
@@ -353,18 +380,22 @@ if ($payloadPrivateKeys.Count -gt 0) {
 
 # Create a deterministic, installed build identity BEFORE the payload inventory is generated.
 # This is the cryptographic source -> installed-payload bridge used by real-machine release evidence.
-$sourceCommit = ''
-try {
-    $candidate = (& git -C $root rev-parse HEAD 2>$null | Select-Object -First 1)
-    if ($LASTEXITCODE -eq 0 -and [string]$candidate -match '^[0-9a-fA-F]{40}$') {
-        $sourceCommit = ([string]$candidate).Trim().ToLowerInvariant()
-    }
-} catch { }
+$sourceCommit = Resolve-OmnixHeadCommit
 if ($sourceCommit -notmatch '^[0-9a-f]{40}$') {
     throw 'PAYLOAD_IDENTITY_GUARD: could not resolve the exact Git source commit.'
 }
-$porcelain = @(& git -C $root status --porcelain --untracked-files=no 2>$null)
-$sourceDirty = ($LASTEXITCODE -ne 0 -or $porcelain.Count -gt 0)
+# Same EAP scoping as Resolve-OmnixHeadCommit: a git stderr line
+# must not throw under EAP='Stop' and skip the dirty check.
+$previousEap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    $porcelain = @(& git -C $root status --porcelain --untracked-files=no 2>$null)
+    $porcelainExit = $LASTEXITCODE
+} catch {
+    $porcelain = @()
+    $porcelainExit = 1
+} finally { $ErrorActionPreference = $previousEap }
+$sourceDirty = ($porcelainExit -ne 0 -or $porcelain.Count -gt 0)
 if ($sourceDirty -and -not $AllowDirtyTree) {
     throw 'PAYLOAD_IDENTITY_GUARD: working tree is dirty; refusing to package release evidence from uncommitted source (pass -AllowDirtyTree only for local dev).'
 }
