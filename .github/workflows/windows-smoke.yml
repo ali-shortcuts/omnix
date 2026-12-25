@@ -52,18 +52,14 @@ on:
     branches: [main]
   pull_request:
     branches: [ main ]
-    paths:
-      - 'installer/**'
-      - 'build/**'
-      - 'src/**/*.csproj'
-      - '.github/workflows/windows-smoke.yml'
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: windows-smoke-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   SOLUTION: OMNIX.sln
@@ -73,8 +69,41 @@ env:
   OMNIX_APP_ID: '{D5F28A04-617E-4C29-8F5D-A014E8C6B537}'
 
 jobs:
+  changes:
+    name: Detect code changes (docs-only skip)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ github.event_name != 'pull_request' || steps.filter.outputs.code == 'true' }}
+    steps:
+      - name: Path filter (PR only; main/dispatch always run)
+        id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            code:
+              - 'src/**'
+              - 'tests/**'
+              - 'build/**'
+              - 'installer/**'
+              - 'tools/**'
+              - '.github/workflows/**'
+              - '**/*.cs'
+              - '**/*.xaml'
+              - '**/*.csproj'
+              - '**/*.sln'
+              - '**/*.props'
+              - '**/*.targets'
+              - '**/*.config'
+              - '**/*.ps1'
+              - '**/*.py'
+              - '**/*.iss'
+              - '**/*.json'
   windows-smoke:
     name: Build + installer lifecycle smoke (windows-2022, no Office)
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: windows-2022
     timeout-minutes: 60
 
@@ -83,7 +112,17 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
 
+      - name: Cache NuGet packages (free speed)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.nuget/packages
+            packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/packages.config', '**/*.csproj', '**/*.props', '**/packages.lock.json') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
       - name: Resolve exact tested source commit and smoke paths
         id: source
         shell: pwsh

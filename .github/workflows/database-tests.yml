@@ -1,6 +1,10 @@
 # Deterministic database-engine tests (pure logic, no Office required).
 # The Windows build/package remains in build.yml; real Office behaviour
 # still requires the real-machine gates (issue #53).
+# Sharded across 8 ubuntu machines (OMNIX_SHARD=i/8 in
+# tests/OMNIX.DatabaseTests/Program.cs) + 1 gates machine + 1 summary
+# machine. Peak concurrency with the other push workflows + CodeQL
+# stays <= 20.
 name: database-tests
 
 on:
@@ -12,31 +16,54 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: database-tests-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  database-tests:
-    name: Database engine tests (ubuntu, net8)
+  changes:
+    name: Detect code changes (docs-only skip)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
+    outputs:
+      code: ${{ github.event_name != 'pull_request' || steps.filter.outputs.code == 'true' }}
+    steps:
+      - name: Path filter (PR only; main/dispatch always run)
+        id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            code:
+              - 'src/**'
+              - 'tests/**'
+              - 'build/**'
+              - 'installer/**'
+              - 'tools/**'
+              - '.github/workflows/**'
+              - '**/*.cs'
+              - '**/*.xaml'
+              - '**/*.csproj'
+              - '**/*.sln'
+              - '**/*.props'
+              - '**/*.targets'
+              - '**/*.config'
+              - '**/*.ps1'
+              - '**/*.py'
+              - '**/*.iss'
+              - '**/*.json'
+  gates:
+    name: Python gates (ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout exact source commit
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-      - name: Cache NuGet packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/*.props') }}
-          restore-keys: nuget-${{ runner.os }}-
-      - name: Setup .NET 8
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: 8.0.x
+          fetch-depth: 1
       - name: Localization gate (fa/en parity, no hard-coded UI strings)
         run: python3 build/check-localization.py
       - name: UI contrast gate (WCAG text/border ratios, Light + Dark)
@@ -51,12 +78,101 @@ jobs:
         run: python3 build/check-docs-counts.py
       - name: Stale registration cleanup preflight gate (mutation-tested)
         run: python3 build/check-registration-cleanup.py --self-test
-      - name: Run database engine tests
+
+  shard:
+    name: Database tests shard ${{ matrix.shard }}/8 (ubuntu, net8)
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    env:
+      OMNIX_SHARD: ${{ matrix.shard }}/8
+    steps:
+      - name: Checkout exact source commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/*.props', '**/packages.lock.json', '**/packages.config') }}
+          restore-keys: nuget-${{ runner.os }}-
+      - name: Cache obj intermediates (per shard)
+        uses: actions/cache@v4
+        with:
+          path: tests/OMNIX.DatabaseTests/obj
+          key: obj-${{ runner.os }}-shard${{ matrix.shard }}-${{ hashFiles('tests/OMNIX.DatabaseTests/*.csproj', 'src/**/*.cs') }}
+          restore-keys: |
+            obj-${{ runner.os }}-shard${{ matrix.shard }}-
+            obj-${{ runner.os }}-
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 8.0.x
+      - name: Run database engine tests (shard ${{ matrix.shard }}/8)
         run: |
           set -o pipefail
-          dotnet run --project tests/OMNIX.DatabaseTests/OMNIX.DatabaseTests.csproj -c Release | tee test-output.log
-      # always(): a red suite step must not skip this gate and hide
-      # stale docs behind the test failure.
-      - name: Docs test total vs actual suite count
-        if: ${{ always() && hashFiles('test-output.log') != '' }}
-        run: python3 build/check-docs-counts.py --test-log test-output.log
+          dotnet run --project tests/OMNIX.DatabaseTests/OMNIX.DatabaseTests.csproj -c Release -p:UseSharedCompilation=true -p:BuildInParallel=true | tee test-output-shard-${{ matrix.shard }}.log
+      - name: Upload shard results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: database-tests-shard-${{ matrix.shard }}
+          path: test-output-shard-${{ matrix.shard }}.log
+          if-no-files-found: error
+          retention-days: 7
+
+  summary:
+    name: Database tests summary (all shards)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [changes, gates, shard]
+    if: always()
+    steps:
+      - name: Checkout exact source commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
+      - name: Download shard results
+        if: needs.shard.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: database-tests-shard-*
+          merge-multiple: true
+      - name: Aggregate shard totals and verify docs count
+        if: needs.shard.result == 'success'
+        run: |
+          set -euo pipefail
+          ls test-output-shard-*.log
+          test "$(ls test-output-shard-*.log | wc -l)" -eq 8
+          # check-docs-counts.py uses re.search (first match), so
+          # test-output.log must contain ONLY the aggregated total line.
+          grep -h '^== .* passed, .* failed ==$' test-output-shard-*.log
+          python3 - <<'PY'
+          import glob, re, sys
+          passed = failed = 0
+          for path in sorted(glob.glob('test-output-shard-*.log')):
+              lines = [l for l in open(path, encoding='utf-8', errors='replace')
+                       if re.match(r'^== \d+ passed, \d+ failed ==$', l.strip())]
+              if len(lines) != 1:
+                  sys.exit(f'{path}: expected exactly 1 summary line, got {len(lines)}')
+              p, f = re.match(r'^== (\d+) passed, (\d+) failed ==$', lines[0].strip()).groups()
+              passed += int(p); failed += int(f)
+          print(f'== {passed} passed, {failed} failed ==')
+          with open('test-output.log', 'w', encoding='utf-8') as fh:
+              fh.write(f'== {passed} passed, {failed} failed ==\n')
+          sys.exit(1 if failed else 0)
+          PY
+          python3 build/check-docs-counts.py --test-log test-output.log
+      - name: Fail if any needed job failed
+        if: needs.gates.result != 'success' || (needs.shard.result != 'success' && needs.shard.result != 'skipped')
+        run: |
+          echo "gates=${{ needs.gates.result }} shard=${{ needs.shard.result }}"
+          exit 1
