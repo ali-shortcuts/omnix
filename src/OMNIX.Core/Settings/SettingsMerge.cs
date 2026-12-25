@@ -118,9 +118,13 @@ namespace OMNIX.Core.Settings
         private static JArray MergeStringSet(JArray baseState,
             JArray current, JArray remote)
         {
-            var baseSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var currentSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var remoteSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // Ordinal: model ids are case-sensitive on several
+            // providers ("Qwen/..." vs "qwen/..." are different
+            // models); case-folding collapsed both kept models into
+            // one and let a removal of one delete the other.
+            var baseSet = new HashSet<string>(StringComparer.Ordinal);
+            var currentSet = new HashSet<string>(StringComparer.Ordinal);
+            var remoteSet = new HashSet<string>(StringComparer.Ordinal);
             foreach (var pair in new[]
             {
                 new KeyValuePair<JArray, HashSet<string>>(baseState, baseSet),
@@ -136,7 +140,7 @@ namespace OMNIX.Core.Settings
                 }
             }
             var result = new JArray();
-            var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var added = new HashSet<string>(StringComparer.Ordinal);
             foreach (JToken item in current)
             {
                 string value = (string)item;
@@ -211,9 +215,13 @@ namespace OMNIX.Core.Settings
         }
         /// <summary>
         /// API-key merge (plaintext dictionaries; ciphertext is never merged
-        /// because DPAPI re-protection changes the blob every save). A local
-        /// deletion always wins — a revoked key must not be resurrected by a
-        /// stale host. A remote deletion wins over a locally untouched key.
+        /// because DPAPI re-protection changes the blob every save). A
+        /// deletion on EITHER side wins over a change on the other — a
+        /// revoked key must not be resurrected by a stale host, and a
+        /// queued snapshot captured before another host cleared the key
+        /// must not resurrect it by flushing its older rotation after
+        /// the clear. (Addition where base had no key is not a deletion
+        /// race and is kept.)
         /// </summary>
         public static Dictionary<string, string> MergeKeys(
             IDictionary<string, string> baseState,
@@ -234,11 +242,124 @@ namespace OMNIX.Core.Settings
                 string winner;
                 if (c == b) winner = r;              // untouched locally (incl. both absent)
                 else if (r == b) winner = c;         // untouched remotely
-                else if (c == null) winner = null;   // local delete beats remote change
-                else winner = c;                     // both changed: local explicit value
+                else if (c == null || r == null) winner = null; // delete beats change, either side
+                else winner = c;                     // both rotated: local explicit value
                 if (winner != null) result[name] = winner;
             }
             return result;
+        }
+
+        /// <summary>Queued-save safety overlay. A queued snapshot is
+        /// captured up to ~400ms before it flushes; a safety tightening
+        /// made live AFTER the snapshot (privacy to LocalOnly, mode to
+        /// Ask, vision to No, monitor opt-out) was kept in memory by
+        /// the effective-state merge but the older loosened snapshot
+        /// still landed on disk, where another host (or a crash +
+        /// restart) resurrected it. Overlay: when live differs from
+        /// the snapshot on a safety field, the disk result takes the
+        /// MORE RESTRICTIVE of live vs merged. Loosenings made after
+        /// the snapshot are NOT written early. Returns field names
+        /// overlaid (values never reported).</summary>
+        public static List<string> ApplyLiveSafetyOverlay(
+            JObject snapshot, JObject live, JObject merged)
+        {
+            var overlaid = new List<string>();
+            if (snapshot == null || live == null || merged == null)
+                return overlaid;
+            string[] fields =
+            {
+                "Privacy", "AgentMode", "VisionOverride",
+                "MonitorFullChatText", "PreferLocalWhenAvailable",
+                "ConfirmEveryWrite",
+                // Exposure caps: a just-lowered cap must reach disk
+                // with the queued flush, not resurrect on restart.
+                "ContextMaxChars", "ContextMaxTokens",
+                "ContextMaxCells", "HistoryMaxMessages",
+                "HistoryMaxAgeDays"
+            };
+            foreach (string field in fields)
+            {
+                JToken snap = Get(snapshot, field);
+                JToken liveValue = Get(live, field);
+                if (DeepEqual(snap, liveValue)) continue;
+                JToken mergedValue = Get(merged, field);
+                JToken winner;
+                if (field == "AgentMode")
+                {
+                    // Mode merge is explicit-choice, not restrictive:
+                    // only a live TIGHTENING vs the snapshot overlays.
+                    int liveRank = AgentModeWriteRank(liveValue);
+                    int snapRank = AgentModeWriteRank(snap);
+                    if (liveRank >= snapRank) continue;
+                    // ...and only when live is also tighter than
+                    // what the merge already produced: another host
+                    // may have tightened further (Ask) than this
+                    // host's post-snapshot Plan, and overlaying Plan
+                    // silently loosened that Ask on disk.
+                    if (liveRank >= AgentModeWriteRank(mergedValue))
+                        continue;
+                    winner = Clone(liveValue);
+                }
+                else
+                {
+                    int restrictive;
+                    if (!TryMostRestrictive(field, liveValue, mergedValue,
+                            out restrictive))
+                        continue;
+                    bool booleanField = field == "MonitorFullChatText" ||
+                        field == "PreferLocalWhenAvailable" ||
+                        field == "ConfirmEveryWrite";
+                    winner = booleanField
+                        ? (JToken)new JValue(restrictive != 0)
+                        : new JValue(restrictive);
+                }
+                if (!DeepEqual(winner, mergedValue))
+                {
+                    merged[field] = winner;
+                    overlaid.Add(field);
+                }
+            }
+            // Pending loosenings: cancelling a pending Plan->Full /
+            // privacy loosening after the snapshot (live cleared it)
+            // must win over the queued snapshot on disk, or a crash
+            // resurrects a loosening the user just revoked.
+            foreach (string field in new[]
+                     {
+                         "PendingAgentMode", "PendingAgentModeFrom",
+                         "PendingPrivacy", "PendingPrivacyFrom"
+                     })
+            {
+                JToken snap = Get(snapshot, field);
+                JToken liveValue = Get(live, field);
+                if (DeepEqual(snap, liveValue)) continue;
+                bool liveCleared = liveValue == null ||
+                    liveValue.Type == JTokenType.Null ||
+                    (liveValue.Type == JTokenType.String &&
+                        string.IsNullOrWhiteSpace((string)liveValue));
+                bool snapSet = snap != null &&
+                    snap.Type != JTokenType.Null &&
+                    !(snap.Type == JTokenType.String &&
+                        string.IsNullOrWhiteSpace((string)snap));
+                if (!liveCleared || !snapSet) continue;
+                JToken winner = liveValue == null
+                    ? (JToken)new JValue((string)null)
+                    : Clone(liveValue);
+                if (!DeepEqual(winner, Get(merged, field)))
+                {
+                    merged[field] = winner;
+                    overlaid.Add(field);
+                }
+            }
+            return overlaid;
+        }
+
+        private static int AgentModeWriteRank(JToken token)
+        {
+            int value;
+            if (!TryInt(token, out value) &&
+                !TryEnumName("AgentMode", token, out value))
+                return 1; // unknown reads as Plan, never Full
+            return value == 1 ? 0 : value == 2 ? 2 : 1; // Ask<Plan<Edit
         }
 
         /// <summary>Top-level field names whose values differ (for change
@@ -416,8 +537,17 @@ namespace OMNIX.Core.Settings
         {
             value = 0;
             if (token == null || token.Type != JTokenType.Integer) return false;
-            value = token.Value<int>();
-            return true;
+            // A hand-edited/corrupt huge integer (beyond Int32/Int64)
+            // made Value<int>() throw OverflowException out of the
+            // merge, crashing the save instead of falling back.
+            try
+            {
+                long raw = token.Value<long>();
+                if (raw < int.MinValue || raw > int.MaxValue) return false;
+                value = (int)raw;
+                return true;
+            }
+            catch { return false; }
         }
 
         private static void CollectNames(JObject obj, List<string> names, HashSet<string> seen)

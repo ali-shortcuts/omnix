@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using OMNIX.Core.Agent.Database;
@@ -62,7 +63,127 @@ namespace OMNIX.Core.Tools
         /// <summary>Delete the shape this change created (textbox, shape,
         /// table, line, connector, duplicate, picture, chart), identified
         /// by the stable shape id stamped after apply.</summary>
-        PowerPointCreatedShape = 12
+        PowerPointCreatedShape = 12,
+        /// <summary>Recreate a deleted Word bookmark at its captured
+        /// range, only while the bookmark is still absent and the
+        /// whole main-story text still hashes to the capture-time
+        /// text (deleting a bookmark changes no text, so any later
+        /// edit refuses instead of re-anchoring at stale offsets).</summary>
+        WordBookmark = 13,
+        /// <summary>Restore an Excel worksheet shape's text
+        /// (shape.text), identified by sheet + stable shape id and
+        /// guarded by the exact after-text. Its args carry no cell
+        /// address, so the range snapshot never captured it and
+        /// Reject was silently unavailable.</summary>
+        ExcelShapeText = 14
+    }
+
+    /// <summary>Excel range capabilities whose whole effect is the
+    /// destination cells' values, so a cell snapshot can honestly
+    /// revert them. Anything else (sort, merge, delete rows…)
+    /// snapshots as truncated evidence, never a partial restore
+    /// reported as success.</summary>
+    public static class JournalSnapshotPolicy
+    {
+        private static readonly HashSet<string> ExcelRangeReversibleIds =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "range.clear_contents",
+                "range.fill_down", "range.fill_right",
+                "range.fill_up", "range.fill_left",
+                "range.fill_blanks", "range.fill_series",
+                "range.find_replace",
+                "range.copy_values",
+                "range.change_case", "range.trim_text",
+                "range.normalize_digits"
+            };
+
+        public static bool ExcelRangeReversible(string capabilityId)
+        {
+            return capabilityId != null &&
+                   ExcelRangeReversibleIds.Contains(capabilityId.Trim());
+        }
+    }
+
+    /// <summary>One shared pure target resolution for the Excel journal
+    /// snapshot, mirroring the capability engine's parsing exactly:
+    /// capability trimmed/lowercased, args wrapper required (flattened
+    /// root args are NOT executed by the engine), sheet trimmed and
+    /// number-coerced, addresses digit-normalized (Persian/Arabic),
+    /// destination honoured only for capabilities that actually write
+    /// one (a stray destinationAddress on fill_down must not retarget
+    /// the snapshot/guard away from the filled range).</summary>
+    public sealed class ExcelJournalTarget
+    {
+        public string Capability;
+        public string Sheet;
+        public string Address;
+        public string SourceSheet;
+        public string SourceAddress;
+        public string NewSheetName;
+
+        private static readonly HashSet<string> DestinationIds =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "range.copy", "range.copy_values", "range.transpose",
+                "pivot.create"
+            };
+
+        private static string Text(JObject a, string key)
+        {
+            var t = a == null ? null : a[key];
+            if (t == null || t.Type == JTokenType.Null) return null;
+            if (t.Type == JTokenType.Object || t.Type == JTokenType.Array)
+                return null;
+            return t.ToString();
+        }
+
+        private static string AddressOf(JObject a, params string[] keys)
+        {
+            foreach (string key in keys)
+            {
+                string raw = Text(a, key);
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                string ad = OMNIX.Core.Context.HostGuards
+                    .NormalizeNumericText(raw.Trim());
+                return OMNIX.Core.Context.HostGuards
+                    .IsUnqualifiedRangeAddress(ad) ? ad : null;
+            }
+            return null;
+        }
+
+        public static ExcelJournalTarget Resolve(JObject root)
+        {
+            var target = new ExcelJournalTarget();
+            if (root == null) return target;
+            target.Capability = (Text(root, "capability") ?? "")
+                .Trim().ToLowerInvariant();
+            var a = root["args"] as JObject;
+            if (a == null) return target;
+            if (target.Capability == "worksheet.add")
+            {
+                string name = Text(a, "name");
+                target.NewSheetName = string.IsNullOrWhiteSpace(name)
+                    ? null : name.Trim();
+                return target;
+            }
+            bool destination = DestinationIds.Contains(target.Capability);
+            target.SourceSheet = (Text(a, "sheet") ?? "").Trim();
+            target.SourceAddress = AddressOf(a, "address", "range");
+            if (destination)
+            {
+                target.Address = AddressOf(a, "destinationAddress");
+                string ds = Text(a, "destinationSheet");
+                target.Sheet = string.IsNullOrWhiteSpace(ds)
+                    ? target.SourceSheet : ds.Trim();
+            }
+            else
+            {
+                target.Address = target.SourceAddress;
+                target.Sheet = target.SourceSheet;
+            }
+            return target;
+        }
     }
 
     /// <summary>Captured PowerPoint shape state. Tri-state fields use
@@ -80,6 +201,7 @@ namespace OMNIX.Core.Tools
         public string FillColorOle, LineColorOle, FontColorOle;
         public double FillTransparency = -1, LineWeight = -1;
         public string FontName;
+        public string FontNameComplexScript; // Persian/Arabic runs
         public double FontSize = -1;
         public int Bold = -1, Italic = -1, Alignment = -1, AutoSize = -1;
         public double MarginLeft = -1, MarginRight = -1;
@@ -166,8 +288,21 @@ namespace OMNIX.Core.Tools
         public JournalRevertKind Kind;
         public string Sheet;                       // ExcelRange
         public string Address;                     // ExcelRange, A1
-        public List<JournalCellSnapshot> Cells;    // ExcelRange
+        public List<JournalCellSnapshot> Cells;    // ExcelRange before-cells
+        /// <summary>ExcelRange after-cells stamped after apply (or
+        /// derived from the previewed args): Reject verifies the live
+        /// cells still match the after-state (or the untouched
+        /// before-state) before restoring, so a later user edit is
+        /// never silently erased. Null = legacy entry.</summary>
+        public List<JournalCellSnapshot> AfterCells;
         public List<string> Sheets;                // ExcelNewSheets
+        /// <summary>Hidden defined-name markers stamped into the
+        /// workbook when each created sheet was made, parallel to
+        /// Sheets. Name-only identity let Reject delete a user's own
+        /// sheet recreated under a created name; the marker's
+        /// RefersTo follows renames and dies (#REF!) on delete, so a
+        /// recreated sheet never carries it. Null = legacy entry.</summary>
+        public List<string> SheetMarkers;
         public int WordStart;                      // WordRangeText, char offset
         public string BeforeText;                  // Word/PowerPoint text kinds
         public string AfterText;                   // WordRangeText guard
@@ -178,7 +313,26 @@ namespace OMNIX.Core.Tools
         public int TableRow;                       // PowerPointShapeText, 0 = shape text
         public int TableColumn;
         public int WordSectionIndex;               // WordHeaderFooterText, 1-based at capture
+        // WordRangeText paragraph before-format (paragraph.write also
+        // restyles: style/font/alignment/spacing). Without these the
+        // revert restored text into the NEW format and claimed success.
+        public bool HasWordParaState;
+        public string WordParaStyle;
+        public int WordParaAlignment;              // WdParagraphAlignment
+        public int WordParaReadingOrder;           // WdReadingOrder
+        public double WordParaSpaceAfter;
+        public double WordParaLineSpacing;
+        public int WordParaLineSpacingRule;        // WdLineSpacing
+        public double WordParaFontSize;
+        public int WordParaFontBold;               // -1/0, other = mixed/unknown
+        public string WordParaFontName;
+        public int WordParaFontColorOle;           // WdColor value
         public string WordStory;                   // WordHeaderFooterText story name
+        public string WordAnchorBefore;            // WordRangeText surrounding anchor
+        public string WordAnchorAfter;
+        public int WordHeaderLinkToPrevious = -1;  // -1 unknown (legacy), 0/1 captured
+        public bool HasWordParaSpaceBefore;
+        public double WordParaSpaceBefore;
         public List<int> WordOccurrences;          // WordFindReplace, starts in after-text
         public string WordGuardHash;               // WordFindReplace, SHA-256 of after-text
         public int WordGuardLength;                // WordFindReplace, after-text length
@@ -191,9 +345,142 @@ namespace OMNIX.Core.Tools
         public JournalPptSlideState SlideBefore;   // PowerPointSlideState
         public JournalPptSlideState SlideAfter;    // expected after-state guard
         public List<int> ExistingShapeIds;         // PowerPointCreatedShape, at preview
+        public string BookmarkName;                // WordBookmark
+        public int WordEnd;                        // WordBookmark range end
         /// <summary>True when the target exceeded the capture cap: the entry is
         /// journalled for review but must not offer a partial revert.</summary>
         public bool Truncated;
+
+        /// <summary>Deterministic hidden defined-name marker for a
+        /// sheet OMNIX creates (see SheetMarkers).</summary>
+        public static string SheetMarkerName(string sheetName)
+        {
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(
+                    (sheetName ?? "").Trim().ToLowerInvariant()));
+                var sb = new StringBuilder("__OMNIX_CREATED_");
+                for (int i = 0; i < 8; i++) sb.Append(hash[i].ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
+        public static List<string> SheetMarkersFor(List<string> sheets)
+        {
+            return sheets == null ? null
+                : sheets.Select(SheetMarkerName).ToList();
+        }
+
+        /// <summary>True when a defined-name RefersTo points at exactly
+        /// this sheet (='Data'!$A$1 / =Data!$A$1, '' unquoted). The old
+        /// substring check matched sheet Data inside 'Data2'!$A$1, so
+        /// Reject could delete a user sheet after a rename.</summary>
+        public static bool MarkerRefersToSheet(string refersTo, string sheetName)
+        {
+            if (string.IsNullOrEmpty(refersTo) ||
+                string.IsNullOrEmpty(sheetName)) return false;
+            string r = refersTo.Trim();
+            if (r.StartsWith("=", StringComparison.Ordinal))
+                r = r.Substring(1);
+            if (r.IndexOf("#REF", StringComparison.OrdinalIgnoreCase) >= 0)
+                return false;
+            string name;
+            if (r.StartsWith("'", StringComparison.Ordinal))
+            {
+                var sb = new StringBuilder();
+                int i = 1;
+                bool closed = false;
+                while (i < r.Length)
+                {
+                    if (r[i] == '\'')
+                    {
+                        if (i + 1 < r.Length && r[i + 1] == '\'')
+                        { sb.Append('\''); i += 2; continue; }
+                        closed = true;
+                        break;
+                    }
+                    sb.Append(r[i]);
+                    i++;
+                }
+                if (!closed) return false;
+                name = sb.ToString();
+            }
+            else
+            {
+                int bang = r.IndexOf('!');
+                if (bang <= 0) return false;
+                name = r.Substring(0, bang);
+            }
+            return string.Equals(name, sheetName,
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>ExcelRange revert guard: every live cell must
+        /// still equal the stamped after-cell (the change landed) or
+        /// the before-cell (it never landed / was already undone by
+        /// hand). Anything else is a later user edit Reject must not
+        /// erase. Legacy entries without after-cells keep the old
+        /// unconditional restore (returns true).</summary>
+        public static bool ExcelRangeGuardAllows(
+            List<JournalCellSnapshot> before,
+            List<JournalCellSnapshot> after,
+            List<JournalCellSnapshot> live)
+        {
+            if (after == null || after.Count == 0) return true;
+            if (before == null || live == null) return false;
+            foreach (var afterCell in after)
+            {
+                if (afterCell == null) return false;
+                var liveCell = live.FirstOrDefault(c => c != null &&
+                    c.Row == afterCell.Row && c.Col == afterCell.Col);
+                if (liveCell == null) return false;
+                if (SameCell(liveCell, afterCell)) continue;
+                var beforeCell = before.FirstOrDefault(c => c != null &&
+                    c.Row == afterCell.Row && c.Col == afterCell.Col);
+                if (beforeCell == null || !SameCell(liveCell, beforeCell))
+                    return false;
+            }
+            return true;
+        }
+
+        private static bool SameCell(JournalCellSnapshot a,
+            JournalCellSnapshot b)
+        {
+            if (!string.Equals(a.Kind ?? "", b.Kind ?? "",
+                    StringComparison.OrdinalIgnoreCase)) return false;
+            // Style is part of the after-state: a highlight_range
+            // change leaves the value untouched, so a value-only
+            // guard let Reject restore the before-style over a later
+            // user restyle. Captured style must match exactly
+            // (unknown sentinels included).
+            if (!string.Equals(a.NumberFormat ?? "", b.NumberFormat ?? "",
+                    StringComparison.Ordinal) ||
+                !string.Equals(a.FontName ?? "", b.FontName ?? "",
+                    StringComparison.OrdinalIgnoreCase) ||
+                a.FontSize != b.FontSize || a.Bold != b.Bold ||
+                a.Italic != b.Italic ||
+                !string.Equals(a.FontColorOle ?? "", b.FontColorOle ?? "",
+                    StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(a.FillColorOle ?? "", b.FillColorOle ?? "",
+                    StringComparison.OrdinalIgnoreCase))
+                return false;
+            string av = a.Value ?? "", bv = b.Value ?? "";
+            if (string.Equals(a.Kind, "number",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                double x, y;
+                if (double.TryParse(av,
+                        System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        out x) &&
+                    double.TryParse(bv,
+                        System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        out y))
+                    return x == y;
+            }
+            return string.Equals(av, bv, StringComparison.Ordinal);
+        }
 
         /// <summary>The snapshot to store when the apply FAILED part-way.
         /// A failed apply may have mutated nothing (validation threw
@@ -219,12 +506,19 @@ namespace OMNIX.Core.Tools
             var copy = new JournalSnapshot
             {
                 Kind = Kind, Sheet = Sheet, Address = Address,
-                Cells = Cells, Sheets = Sheets, WordStart = WordStart,
+                Cells = Cells, AfterCells = AfterCells,
+                Sheets = Sheets, SheetMarkers = SheetMarkers,
+                WordStart = WordStart,
                 BeforeText = BeforeText, AfterText = AfterText,
                 SlideIndex = SlideIndex, SlideId = SlideId,
                 ShapeName = ShapeName, ShapeId = ShapeId,
                 TableRow = TableRow, TableColumn = TableColumn,
                 WordSectionIndex = WordSectionIndex, WordStory = WordStory,
+                WordAnchorBefore = WordAnchorBefore,
+                WordAnchorAfter = WordAnchorAfter,
+                WordHeaderLinkToPrevious = WordHeaderLinkToPrevious,
+                HasWordParaSpaceBefore = HasWordParaSpaceBefore,
+                WordParaSpaceBefore = WordParaSpaceBefore,
                 WordOccurrences = WordOccurrences,
                 WordGuardHash = WordGuardHash, WordGuardLength = WordGuardLength,
                 CapabilityId = CapabilityId, ChangedFields = ChangedFields,
@@ -232,16 +526,35 @@ namespace OMNIX.Core.Tools
                 TableBefore = TableBefore, TableAfter = TableAfter,
                 SlideBefore = SlideBefore, SlideAfter = SlideAfter,
                 ExistingShapeIds = ExistingShapeIds,
+                BookmarkName = BookmarkName, WordEnd = WordEnd,
+                HasWordParaState = HasWordParaState,
+                WordParaStyle = WordParaStyle,
+                WordParaAlignment = WordParaAlignment,
+                WordParaReadingOrder = WordParaReadingOrder,
+                WordParaSpaceAfter = WordParaSpaceAfter,
+                WordParaLineSpacing = WordParaLineSpacing,
+                WordParaLineSpacingRule = WordParaLineSpacingRule,
+                WordParaFontSize = WordParaFontSize,
+                WordParaFontBold = WordParaFontBold,
+                WordParaFontName = WordParaFontName,
+                WordParaFontColorOle = WordParaFontColorOle,
                 Truncated = Truncated
             };
             switch (Kind)
             {
                 case JournalRevertKind.ExcelRange:
+                    // Without stamped after-cells a partial apply
+                    // cannot prove what landed: restoring before-cells
+                    // could erase edits the user made after the
+                    // failure. Evidence only then.
+                    if (AfterCells == null || AfterCells.Count == 0)
+                        copy.Truncated = true;
                     break;
                 case JournalRevertKind.WordRangeText:
                 case JournalRevertKind.WordHeaderFooterText:
                 case JournalRevertKind.PowerPointNotesText:
                 case JournalRevertKind.PowerPointShapeText:
+                case JournalRevertKind.ExcelShapeText:
                     if (AfterText == null) copy.Truncated = true;
                     break;
                 case JournalRevertKind.WordFindReplace:
@@ -277,11 +590,21 @@ namespace OMNIX.Core.Tools
                         ChangedFields == null || ChangedFields.Count == 0)
                         copy.Truncated = true;
                     break;
+                case JournalRevertKind.WordBookmark:
+                    // Safe after a partial failure: if the delete
+                    // never landed the bookmark still exists and the
+                    // revert refuses; if it landed, the guard hash
+                    // proves the text is exactly as captured.
+                    if (string.IsNullOrEmpty(BookmarkName) ||
+                        string.IsNullOrEmpty(WordGuardHash) ||
+                        WordEnd < WordStart)
+                        copy.Truncated = true;
+                    break;
                 case JournalRevertKind.PowerPointCreatedShape:
                     // Same rule as a new slide: only the shape id stamped
                     // from the object this apply actually created is safe
                     // to delete after a partial failure.
-                    if (ShapeId == 0) copy.Truncated = true;
+                    if (ShapeId == 0 || SlideId == 0) copy.Truncated = true;
                     break;
                 default:
                     copy.Truncated = true;
@@ -362,8 +685,77 @@ namespace OMNIX.Core.Tools
         {
             get
             {
-                return Snapshot != null && !Snapshot.Truncated &&
-                       Snapshot.Kind != JournalRevertKind.None;
+                if (Snapshot == null || Snapshot.Truncated) return false;
+                // Payload completeness: a snapshot missing the data its
+                // revert needs (legacy/corrupt/hand-edited journal) must
+                // not offer Reject — adapters would either no-op and
+                // report success (empty ExcelRange cells) or write
+                // without a guard (Word/PowerPoint text with no
+                // AfterText to verify against).
+                var s = Snapshot;
+                switch (s.Kind)
+                {
+                    case JournalRevertKind.ExcelRange:
+                        return !string.IsNullOrEmpty(s.Sheet) &&
+                               s.Cells != null && s.Cells.Count > 0 &&
+                               s.Cells.All(c => c != null);
+                    case JournalRevertKind.ExcelNewSheets:
+                        return s.Sheets != null && s.Sheets.Count > 0 &&
+                               s.Sheets.All(n => !string.IsNullOrEmpty(n));
+                    case JournalRevertKind.WordRangeText:
+                    case JournalRevertKind.WordHeaderFooterText:
+                        return s.BeforeText != null && s.AfterText != null;
+                    case JournalRevertKind.PowerPointNotesText:
+                        // Index fallback reverts the wrong slide after
+                        // an insert/delete; only the stamped stable id
+                        // proves identity (same rule as new-slide).
+                        return s.BeforeText != null && s.AfterText != null &&
+                               s.SlideId != 0;
+                    case JournalRevertKind.PowerPointShapeText:
+                        return s.BeforeText != null && s.AfterText != null &&
+                               s.SlideId != 0 && s.ShapeId != 0;
+                    case JournalRevertKind.ExcelShapeText:
+                        // Name-only identity could restore text into a
+                        // recreated shape; the stable id proves it.
+                        return s.BeforeText != null && s.AfterText != null &&
+                               !string.IsNullOrEmpty(s.Sheet) &&
+                               !string.IsNullOrEmpty(s.ShapeName) &&
+                               s.ShapeId != 0;
+                    case JournalRevertKind.WordFindReplace:
+                        return s.BeforeText != null && s.AfterText != null &&
+                               s.WordOccurrences != null &&
+                               s.WordOccurrences.Count > 0 &&
+                               !string.IsNullOrEmpty(s.WordGuardHash);
+                    case JournalRevertKind.PowerPointNewSlide:
+                        // Index/title fallback can match a slide OMNIX
+                        // did not create; only the stamped stable id
+                        // proves identity.
+                        return s.SlideId != 0;
+                    case JournalRevertKind.PowerPointShapeState:
+                        return s.ShapeBefore != null && s.ShapeAfter != null &&
+                               s.ChangedFields != null &&
+                               s.ChangedFields.Count > 0 &&
+                               s.SlideId != 0 && s.ShapeId != 0;
+                    case JournalRevertKind.PowerPointTableState:
+                        return s.TableBefore != null && s.TableAfter != null &&
+                               s.SlideId != 0 && s.ShapeId != 0;
+                    case JournalRevertKind.PowerPointSlideState:
+                        return s.SlideBefore != null && s.SlideAfter != null &&
+                               s.ChangedFields != null &&
+                               s.ChangedFields.Count > 0 &&
+                               s.SlideId != 0;
+                    case JournalRevertKind.PowerPointCreatedShape:
+                        // Shape ids are slide-local: without the stable
+                        // slide id an index fallback can delete a shape
+                        // on the wrong slide after an insert.
+                        return s.ShapeId != 0 && s.SlideId != 0;
+                    case JournalRevertKind.WordBookmark:
+                        return !string.IsNullOrEmpty(s.BookmarkName) &&
+                               !string.IsNullOrEmpty(s.WordGuardHash) &&
+                               s.WordEnd >= s.WordStart;
+                    default:
+                        return false;
+                }
             }
         }
 
@@ -418,7 +810,7 @@ namespace OMNIX.Core.Tools
         {
             var target = new Target();
             JObject root;
-            try { root = JObject.Parse(argumentsJson ?? "{}"); }
+            try { root = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(argumentsJson ?? "{}"); }
             catch { return target; }
             JObject args = root;
             string capability = null;
@@ -675,8 +1067,63 @@ namespace OMNIX.Core.Tools
         private static ChangeJournalStore _default;
 
         private readonly string _path;
+        // Set when the on-disk file exists but cannot be read as
+        // a journal (corrupt/oversize/DPAPI/plaintext-on-Windows):
+        // the next save quarantines it instead of silently
+        // replacing the whole history with one entry.
+        private bool _quarantinePending;
 
         public ChangeJournalStore(string path) { _path = path; }
+
+        // Excel/Word/PowerPoint share one journal file but not
+        // this process Gate: whole-file read-modify-write without
+        // a cross-process mutex lost the other host's entry (or
+        // resurrected a rejected one) while both reported true.
+        internal static string MutexNameFor(string path)
+        {
+            string normalized = path ?? "";
+            try
+            {
+                if (normalized.StartsWith("\\\\?\\",
+                        StringComparison.Ordinal))
+                    normalized = normalized.Substring(4);
+                if (normalized.Length > 0)
+                    normalized = Path.GetFullPath(normalized);
+            }
+            catch { }
+            uint hash = 2166136261u;
+            foreach (char ch in normalized.ToLowerInvariant())
+            { hash ^= ch; hash *= 16777619u; }
+            return "Local\\OMNIX-Journal-" +
+                hash.ToString("x8",
+                    System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        // Null = timeout/unavailable: caller must NOT save
+        // unlocked. Abandoned = previous holder died; the load
+        // below quarantines a torn file if it left one.
+        private Mutex AcquireCrossProcessMutex()
+        {
+            Mutex mutex = null;
+            try
+            {
+                mutex = new Mutex(false, MutexNameFor(_path));
+                bool acquired;
+                try { acquired = mutex.WaitOne(5000); }
+                catch (AbandonedMutexException) { acquired = true; }
+                if (acquired) return mutex;
+            }
+            catch { }
+            if (mutex != null) try { mutex.Dispose(); } catch { }
+            return null;
+        }
+
+        private static void ReleaseCrossProcessMutex(Mutex mutex)
+        {
+            if (mutex == null) return;
+            try { mutex.ReleaseMutex(); } catch { }
+            try { mutex.Dispose(); } catch { }
+        }
 
         public static ChangeJournalStore Default
         {
@@ -723,19 +1170,36 @@ namespace OMNIX.Core.Tools
             entry.TargetLabel = Cap(entry.TargetLabel, 300);
             entry.PartialFailure = Cap(entry.PartialFailure, 500);
             entry.RevertError = Cap(entry.RevertError, 500);
-            if (entry.Citations != null && entry.Citations.Count > 60)
-                entry.Citations = entry.Citations.Take(60).ToList();
+            entry.Id = Cap(entry.Id, 128);
+            entry.Host = Cap(entry.Host, 40);
+            entry.ToolName = Cap(entry.ToolName, 100);
+            entry.CapabilityId = Cap(entry.CapabilityId, 100);
+            if (entry.Citations != null)
+            {
+                if (entry.Citations.Count > 60)
+                    entry.Citations = entry.Citations.Take(60).ToList();
+                foreach (var citation in entry.Citations)
+                    if (citation != null)
+                    {
+                        citation.Sheet = Cap(citation.Sheet, 100);
+                        citation.Address = Cap(citation.Address, 100);
+                        citation.Label = Cap(citation.Label, 400);
+                        citation.Explanation = Cap(citation.Explanation, 2000);
+                    }
+            }
             var snapshot = entry.Snapshot;
             if (snapshot != null)
             {
-                if (snapshot.Cells != null)
+                // AfterCells capped exactly like Cells: uncapped, one
+                // entry evicted the whole journal and then made the
+                // file unloadable (>16 MB load cap).
+                foreach (var cellList in new[]
+                         { snapshot.Cells, snapshot.AfterCells })
                 {
-                    if (snapshot.Cells.Count > MaxSnapshotCells)
-                    {
+                    if (cellList == null) continue;
+                    if (cellList.Count > MaxSnapshotCells)
                         snapshot.Truncated = true;
-                        snapshot.Cells = snapshot.Cells.Take(MaxSnapshotCells).ToList();
-                    }
-                    foreach (var cell in snapshot.Cells)
+                    foreach (var cell in cellList.Take(MaxSnapshotCells))
                         if (cell != null)
                         {
                             // A capped cell value is a partial snapshot:
@@ -747,6 +1211,13 @@ namespace OMNIX.Core.Tools
                             cell.Value = Cap(cell.Value, MaxCellValueChars);
                         }
                 }
+                if (snapshot.Cells != null &&
+                    snapshot.Cells.Count > MaxSnapshotCells)
+                    snapshot.Cells = snapshot.Cells.Take(MaxSnapshotCells).ToList();
+                if (snapshot.AfterCells != null &&
+                    snapshot.AfterCells.Count > MaxSnapshotCells)
+                    snapshot.AfterCells = snapshot.AfterCells
+                        .Take(MaxSnapshotCells).ToList();
                 if ((snapshot.BeforeText != null && snapshot.BeforeText.Length > 20000) ||
                     (snapshot.AfterText != null && snapshot.AfterText.Length > 20000))
                     snapshot.Truncated = true;
@@ -765,19 +1236,63 @@ namespace OMNIX.Core.Tools
                         .Take(WordReview.MaxSnapshotMatches).ToList();
                 }
                 snapshot.WordStory = Cap(snapshot.WordStory, 40);
+                if (snapshot.BookmarkName != null &&
+                    snapshot.BookmarkName.Length > 40)
+                    snapshot.Truncated = true;
+                snapshot.BookmarkName = Cap(snapshot.BookmarkName, 40);
+                if ((snapshot.WordAnchorBefore != null &&
+                     snapshot.WordAnchorBefore.Length > WordReview.AnchorChars) ||
+                    (snapshot.WordAnchorAfter != null &&
+                     snapshot.WordAnchorAfter.Length > WordReview.AnchorChars))
+                    snapshot.Truncated = true;
+                snapshot.WordAnchorBefore = Cap(snapshot.WordAnchorBefore,
+                    WordReview.AnchorChars);
+                snapshot.WordAnchorAfter = Cap(snapshot.WordAnchorAfter,
+                    WordReview.AnchorChars);
                 snapshot.WordGuardHash = Cap(snapshot.WordGuardHash, 128);
                 // PowerPoint state snapshots: an over-cap table (cells or
                 // total text) is evidence only, never a partial restore.
                 foreach (var table in new[] { snapshot.TableBefore, snapshot.TableAfter })
                 {
                     if (table == null) continue;
-                    if ((table.RowHeights != null && table.RowHeights.Count > 400) ||
-                        (table.ColumnWidths != null && table.ColumnWidths.Count > 400))
+                    // Caps flagged Truncated but never trimmed:
+                    // one huge table evicted every other entry
+                    // in SaveLocked and could write far past
+                    // MaxFileBytes (next load then wiped it).
+                    if (table.RowHeights != null &&
+                        table.RowHeights.Count > 400)
+                    {
                         snapshot.Truncated = true;
+                        table.RowHeights =
+                            table.RowHeights.Take(400).ToList();
+                    }
+                    if (table.ColumnWidths != null &&
+                        table.ColumnWidths.Count > 400)
+                    {
+                        snapshot.Truncated = true;
+                        table.ColumnWidths =
+                            table.ColumnWidths.Take(400).ToList();
+                    }
                     if (table.CellTexts == null) continue;
                     if (table.CellTexts.Count > 400 ||
                         table.CellTexts.Sum(t => t == null ? 0 : t.Length) > 20000)
+                    {
                         snapshot.Truncated = true;
+                        var keptTexts = new List<string>();
+                        int keptChars = 0;
+                        foreach (string text in table.CellTexts)
+                        {
+                            if (keptTexts.Count >= 400) break;
+                            string capped = Cap(text, 20000);
+                            if (keptChars + (capped == null
+                                    ? 0 : capped.Length) > 20000)
+                                break;
+                            keptTexts.Add(capped);
+                            keptChars += capped == null
+                                ? 0 : capped.Length;
+                        }
+                        table.CellTexts = keptTexts;
+                    }
                 }
                 if (snapshot.ExistingShapeIds != null &&
                     snapshot.ExistingShapeIds.Count > 2000)
@@ -788,7 +1303,114 @@ namespace OMNIX.Core.Tools
                 }
                 if (snapshot.ChangedFields != null &&
                     snapshot.ChangedFields.Count > 32)
+                {
                     snapshot.Truncated = true;
+                    snapshot.ChangedFields =
+                        snapshot.ChangedFields.Take(32).ToList();
+                }
+                // Every other snapshot string is capped too: alt text,
+                // hyperlinks, footer/chart text, font names and number
+                // formats escaped the caps, so one huge string could
+                // bloat the journal file until SaveLocked dropped other
+                // entries — and a capped value must never be restored
+                // as if it were the original, so over-cap disables
+                // Reject exactly like an over-cap cell value.
+                Func<string, int, string> capSnapshot = (text, max) =>
+                {
+                    if (text != null && text.Length > max)
+                        snapshot.Truncated = true;
+                    return Cap(text, max);
+                };
+                snapshot.Sheet = capSnapshot(snapshot.Sheet, 100);
+                snapshot.Address = capSnapshot(snapshot.Address, 100);
+                snapshot.ShapeName = capSnapshot(snapshot.ShapeName, 400);
+                snapshot.CapabilityId = capSnapshot(snapshot.CapabilityId, 100);
+                if (snapshot.Sheets != null)
+                    snapshot.Sheets = snapshot.Sheets
+                        .Select(n => capSnapshot(n, 100)).ToList();
+                if (snapshot.ChangedFields != null)
+                    snapshot.ChangedFields = snapshot.ChangedFields
+                        .Select(n => capSnapshot(n, 100)).ToList();
+                if (snapshot.SheetMarkers != null)
+                {
+                    if (snapshot.SheetMarkers.Count > 40)
+                    {
+                        snapshot.Truncated = true;
+                        snapshot.SheetMarkers =
+                            snapshot.SheetMarkers.Take(40).ToList();
+                    }
+                    snapshot.SheetMarkers = snapshot.SheetMarkers
+                        .Select(n => capSnapshot(n, 200)).ToList();
+                }
+                snapshot.WordParaStyle =
+                    capSnapshot(snapshot.WordParaStyle, 400);
+                snapshot.WordParaFontName =
+                    capSnapshot(snapshot.WordParaFontName, 400);
+                foreach (var cellList in new[]
+                         { snapshot.Cells, snapshot.AfterCells })
+                    if (cellList != null)
+                    foreach (var cell in cellList)
+                        if (cell != null)
+                        {
+                            cell.Kind = capSnapshot(cell.Kind, 20);
+                            cell.NumberFormat =
+                                capSnapshot(cell.NumberFormat, 400);
+                            cell.FontName = capSnapshot(cell.FontName, 400);
+                            cell.FontColorOle =
+                                capSnapshot(cell.FontColorOle, 50);
+                            cell.FillColorOle =
+                                capSnapshot(cell.FillColorOle, 50);
+                        }
+                foreach (var shape in new[]
+                             { snapshot.ShapeBefore, snapshot.ShapeAfter })
+                {
+                    if (shape == null) continue;
+                    shape.Name = capSnapshot(shape.Name, 400);
+                    shape.FillColorOle = capSnapshot(shape.FillColorOle, 50);
+                    shape.LineColorOle = capSnapshot(shape.LineColorOle, 50);
+                    shape.FontColorOle = capSnapshot(shape.FontColorOle, 50);
+                    shape.FontName = capSnapshot(shape.FontName, 400);
+                    shape.FontNameComplexScript =
+                        capSnapshot(shape.FontNameComplexScript, 400);
+                    shape.HyperlinkAddress =
+                        capSnapshot(shape.HyperlinkAddress, 4000);
+                    shape.AlternativeText =
+                        capSnapshot(shape.AlternativeText, 4000);
+                    shape.ChartTitle = capSnapshot(shape.ChartTitle, 4000);
+                }
+                foreach (var slide in new[]
+                             { snapshot.SlideBefore, snapshot.SlideAfter })
+                {
+                    if (slide == null) continue;
+                    slide.LayoutName = capSnapshot(slide.LayoutName, 400);
+                    slide.DesignName = capSnapshot(slide.DesignName, 400);
+                    slide.BackgroundColorOle =
+                        capSnapshot(slide.BackgroundColorOle, 50);
+                    slide.FooterText = capSnapshot(slide.FooterText, 4000);
+                }
+                foreach (var table in new[]
+                             { snapshot.TableBefore, snapshot.TableAfter })
+                {
+                    if (table == null || table.CellTexts == null) continue;
+                    // Trim, not just flag: an untrimmed 75x75 table
+                    // persisted ~22M chars and evicted the journal.
+                    table.CellTexts = table.CellTexts.Take(400)
+                        .Select(t => capSnapshot(t, 4000)).ToList();
+                    int cellChars = 0;
+                    table.CellTexts = table.CellTexts.TakeWhile(t =>
+                    {
+                        cellChars += t == null ? 0 : t.Length;
+                        return cellChars <= 20000;
+                    }).ToList();
+                    if (table.RowHeights != null &&
+                        table.RowHeights.Count > 400)
+                        table.RowHeights =
+                            table.RowHeights.Take(400).ToList();
+                    if (table.ColumnWidths != null &&
+                        table.ColumnWidths.Count > 400)
+                        table.ColumnWidths =
+                            table.ColumnWidths.Take(400).ToList();
+                }
             }
             return entry;
         }
@@ -801,14 +1423,27 @@ namespace OMNIX.Core.Tools
             if (entry == null) return false;
             lock (Gate)
             {
+                Mutex mutex = AcquireCrossProcessMutex();
+                if (mutex == null) return false;
                 try
                 {
                     var entries = LoadLocked();
-                    entries.Add(Prepare(entry));
-                    SaveLocked(ApplyCaps(entries, DateTime.UtcNow));
-                    return true;
+                    Prepare(entry);
+                    // Retried append (ambiguous false) duplicated
+                    // the id; UpdateState then updated only the
+                    // first copy and Reject was offered twice.
+                    int existing = entries.FindIndex(
+                        e => e.Id == entry.Id);
+                    if (existing >= 0) entries[existing] = entry;
+                    else entries.Add(entry);
+                    var kept = ApplyCaps(entries, DateTime.UtcNow);
+                    SaveLocked(kept);
+                    // A capped-out entry (future/aged/evicted)
+                    // was reported persisted when it was not.
+                    return kept.Any(e => e.Id == entry.Id);
                 }
                 catch { return false; }
+                finally { ReleaseCrossProcessMutex(mutex); }
             }
         }
 
@@ -818,16 +1453,20 @@ namespace OMNIX.Core.Tools
             if (entry == null || string.IsNullOrEmpty(entry.Id)) return false;
             lock (Gate)
             {
+                Mutex mutex = AcquireCrossProcessMutex();
+                if (mutex == null) return false;
                 try
                 {
                     var entries = LoadLocked();
                     int index = entries.FindIndex(e => e.Id == entry.Id);
                     if (index < 0) entries.Add(Prepare(entry));
                     else entries[index] = Prepare(entry);
-                    SaveLocked(ApplyCaps(entries, DateTime.UtcNow));
-                    return true;
+                    var kept = ApplyCaps(entries, DateTime.UtcNow);
+                    SaveLocked(kept);
+                    return kept.Any(e => e.Id == entry.Id);
                 }
                 catch { return false; }
+                finally { ReleaseCrossProcessMutex(mutex); }
             }
         }
 
@@ -835,8 +1474,13 @@ namespace OMNIX.Core.Tools
         {
             lock (Gate)
             {
+                // Consistent snapshot: reading mid-Replace in
+                // another host could quarantine a healthy file.
+                Mutex mutex = AcquireCrossProcessMutex();
+                if (mutex == null) return new List<JournalEntry>();
                 try { return ApplyCaps(LoadLocked(), DateTime.UtcNow); }
                 catch { return new List<JournalEntry>(); }
+                finally { ReleaseCrossProcessMutex(mutex); }
             }
         }
 
@@ -863,28 +1507,53 @@ namespace OMNIX.Core.Tools
 
         private List<JournalEntry> LoadLocked()
         {
-            if (!File.Exists(_path)) return new List<JournalEntry>();
+            if (!File.Exists(_path))
+            { _quarantinePending = false; return new List<JournalEntry>(); }
             // Bounded read: a corrupt/foreign huge file must not OOM the
             // add-in on every append. Saves cap at MaxFileBytes, so
             // anything far beyond that is not a journal we wrote.
             if (new FileInfo(_path).Length > MaxFileBytes * 4)
+            {
+                _quarantinePending = true;
                 return new List<JournalEntry>();
+            }
             byte[] raw = File.ReadAllBytes(_path);
-            if (raw.Length == 0) return new List<JournalEntry>();
+            if (raw.Length == 0)
+            { _quarantinePending = false; return new List<JournalEntry>(); }
             string json;
             if (StartsWith(raw, Magic))
             {
                 byte[] plain = Dpapi.Unprotect(raw.Skip(Magic.Length).ToArray());
-                if (plain == null) return new List<JournalEntry>();
+                if (plain == null)
+                {
+                    _quarantinePending = true;
+                    return new List<JournalEntry>();
+                }
                 json = Encoding.UTF8.GetString(plain);
             }
             else if (Dpapi.IsWindows)
                 // Save refuses plaintext on Windows; Load must too, or a
                 // planted plaintext journal (fake entries offering to
                 // delete sheets/slides on Reject) bypasses DPAPI entirely.
+            {
+                _quarantinePending = true;
                 return new List<JournalEntry>();
+            }
             else json = Encoding.UTF8.GetString(raw);
-            var entries = JsonConvert.DeserializeObject<List<JournalEntry>>(json);
+            List<JournalEntry> entries;
+            try
+            {
+                entries = JsonConvert.DeserializeObject<
+                    List<JournalEntry>>(json);
+            }
+            catch
+            {
+                _quarantinePending = true;
+                return new List<JournalEntry>();
+            }
+            // A later healthy file (another host repaired it)
+            // must not be quarantined by a stale flag.
+            _quarantinePending = false;
             return entries ?? new List<JournalEntry>();
         }
 
@@ -912,6 +1581,20 @@ namespace OMNIX.Core.Tools
 
             string dir = Path.GetDirectoryName(_path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            if (_quarantinePending && File.Exists(_path))
+            {
+                // Preserve the unreadable history for diagnosis
+                // instead of destroying it with this save.
+                // If the move fails, abort: clearing the flag
+                // and Replace-ing destroyed the corrupt history
+                // the quarantine exists to preserve.
+                File.Move(_path, _path + ".corrupt-" +
+                    DateTime.UtcNow.ToString(
+                        "yyyyMMddHHmmss") + "-" +
+                    Guid.NewGuid().ToString("N")
+                        .Substring(0, 8));
+                _quarantinePending = false;
+            }
             string tmp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllBytes(tmp, payload);
             if (File.Exists(_path)) File.Replace(tmp, _path, null);

@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace OMNIX.Core.Ui
@@ -41,20 +42,10 @@ namespace OMNIX.Core.Ui
         /// (Word/Excel/PowerPoint panes in one process).</summary>
         public static string KeyFor(string language, string hostName)
         {
-            string raw = (language ?? "").Trim();
-            // Same tag forms Strings.Normalize accepts (fa/prs/per with
-            // - or _ suffixes), so the cache key can never split one
-            // Persian UI into two entries.
-            string lang = string.Equals(raw, "fa", StringComparison.OrdinalIgnoreCase) ||
-                          raw.StartsWith("fa-", StringComparison.OrdinalIgnoreCase) ||
-                          raw.StartsWith("fa_", StringComparison.OrdinalIgnoreCase) ||
-                          string.Equals(raw, "prs", StringComparison.OrdinalIgnoreCase) ||
-                          raw.StartsWith("prs-", StringComparison.OrdinalIgnoreCase) ||
-                          raw.StartsWith("prs_", StringComparison.OrdinalIgnoreCase) ||
-                          string.Equals(raw, "per", StringComparison.OrdinalIgnoreCase) ||
-                          raw.StartsWith("per-", StringComparison.OrdinalIgnoreCase) ||
-                          raw.StartsWith("per_", StringComparison.OrdinalIgnoreCase)
-                ? "fa" : "en";
+            // One source of truth (LanguageTag): dari/farsi/
+            // persian and native spellings must not split the
+            // cache from the UI language they render as.
+            string lang = Localization.LanguageTag.Normalize(language);
             return lang + "|" + (hostName ?? "").Trim().ToLowerInvariant();
         }
 
@@ -103,8 +94,10 @@ namespace OMNIX.Core.Ui
                 // see the same failure when they await.
                 placeholder.Task.ContinueWith(
                     t => { var observed = t.Exception; },
+                    CancellationToken.None,
                     TaskContinuationOptions.OnlyOnFaulted |
-                    TaskContinuationOptions.ExecuteSynchronously);
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
             }
             return AwaitAndStore(key, loader, placeholder, generation);
         }

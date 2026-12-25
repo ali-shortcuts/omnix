@@ -9,7 +9,7 @@ namespace OMNIX.Core.Theming
 {
     /// <summary>
     /// Light / Dark / System theme manager. System follows the Windows "Apps use light/dark"
-    /// personalization setting (polled with a lightweight timer — no extra framework dependency).
+    /// personalization setting (SystemEvents.UserPreferenceChanged, no polling).
     /// Windows High Contrast overrides all three: the user's forced palette
     /// (SystemColors) wins over OMNIX colours in every pane and dialog.
     /// Theme dictionaries are attached per view (never to Application.Current) so OMNIX cannot
@@ -20,8 +20,15 @@ namespace OMNIX.Core.Theming
         private static readonly ThemeManager _instance = new ThemeManager();
         public static ThemeManager Instance { get { return _instance; } }
 
-        private System.Windows.Threading.DispatcherTimer _pollTimer;
+        private bool _systemEventsWired;
         private string _lastEffectiveTheme;
+        // Bounded self-heal: a failed dictionary load used to wedge
+        // the pane in the old theme forever (applied state was
+        // recorded before success, so the poll never retried).
+        // Clearing the marker lets the 5s poll retry, capped so a
+        // permanently broken dictionary cannot error-spam forever.
+        private string _failedThemeUri;
+        private int _themeApplyFailures;
 
         public event Action ThemeChanged;
 
@@ -96,10 +103,19 @@ namespace OMNIX.Core.Theming
                         view.Resources.MergedDictionaries.RemoveAt(i);
                 }
                 view.Resources.MergedDictionaries.Add(dict);
+                _failedThemeUri = null;
+                _themeApplyFailures = 0;
             }
             catch (Exception ex)
             {
                 Logger.Error("ui", "Failed to apply theme " + uri, ex);
+                if (_failedThemeUri != uri)
+                {
+                    _failedThemeUri = uri;
+                    _themeApplyFailures = 0;
+                }
+                if (++_themeApplyFailures <= 3)
+                    _lastEffectiveTheme = null; // poll retries
             }
         }
 
@@ -129,33 +145,37 @@ namespace OMNIX.Core.Theming
 
         private void EnsurePolling()
         {
-            // The timer lives on the dispatcher that first applied a
-            // theme; if that pane's dispatcher shut down, the timer is
-            // dead and must be recreated on the next pane instead of
-            // silently never following Windows again.
-            if (_pollTimer != null &&
-                (_pollTimer.Dispatcher.HasShutdownStarted ||
-                 _pollTimer.Dispatcher.HasShutdownFinished))
-            {
-                try { _pollTimer.Stop(); } catch { }
-                _pollTimer = null;
-            }
-            if (_pollTimer != null) return;
-            _pollTimer = new System.Windows.Threading.DispatcherTimer();
-            _pollTimer.Interval = TimeSpan.FromSeconds(5);
+            // Event-driven, not a forever 5s registry poll: Windows
+            // raises UserPreferenceChanged for light/dark (General)
+            // and High Contrast (Accessibility) flips. The singleton
+            // lives for the Office process, so one subscription is
+            // the whole cost; the event fires only on a real flip.
+            if (_systemEventsWired) return;
+            _systemEventsWired = true;
             _lastEffectiveTheme = EffectiveThemeUri;
-            _pollTimer.Tick += delegate
+            try
             {
-                // High Contrast can flip in any theme mode; the Windows
-                // light/dark preference only matters in System mode, but
-                // EffectiveThemeUri already encodes both, and the event
-                // fires only on an actual flip (no 5s flicker/churn).
-                string effective = EffectiveThemeUri;
-                if (effective == _lastEffectiveTheme) return;
-                _lastEffectiveTheme = effective;
-                RaiseThemeChanged();
-            };
-            _pollTimer.Start();
+                SystemEvents.UserPreferenceChanged +=
+                    OnUserPreferenceChanged;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("ui",
+                    "Theme system-events subscription failed", ex);
+            }
+        }
+
+        private void OnUserPreferenceChanged(object sender,
+            UserPreferenceChangedEventArgs e)
+        {
+            if (e.Category != UserPreferenceCategory.General &&
+                e.Category != UserPreferenceCategory.Accessibility &&
+                e.Category != UserPreferenceCategory.Color)
+                return;
+            string effective = EffectiveThemeUri;
+            if (effective == _lastEffectiveTheme) return;
+            _lastEffectiveTheme = effective;
+            RaiseThemeChanged();
         }
     }
 }

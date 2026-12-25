@@ -280,7 +280,14 @@ namespace OMNIX.Core.Tools
                 (entry.Description ?? string.Empty) + " " +
                 (entry.DescriptionFa ?? string.Empty) + " " +
                 (entry.Arguments ?? string.Empty) + " " +
-                NormalizeHost(entry.Host));
+                NormalizeHost(entry.Host) + " " +
+                // The labels the user actually sees: in fa the group
+                // header reads اکسل · شیت, so searching those words
+                // must match even when no description contains them
+                // (and the English labels keep matching in fa too).
+                LocalizedHost(entry.Host, "fa") + " " +
+                LocalizedCategory(entry.Category, "fa") + " " +
+                LocalizedCategory(entry.Category, "en"));
             // Every word must match ("add sheet" finds worksheet.add),
             // not only the whole phrase as one substring.
             foreach (string token in q.Split(' '))
@@ -302,9 +309,23 @@ namespace OMNIX.Core.Tools
             foreach (char raw in text)
             {
                 char c = raw;
-                if (c == '\u064A' || c == '\u0649') c = '\u06CC';
+                if (c == '\u064A' || c == '\u0649' || c == '\u0626')
+                    c = '\u06CC';
                 else if (c == '\u0643') c = '\u06A9';
                 else if (c == '\u0629') c = '\u0647';
+                else if (c == '\u0622' || c == '\u0623' ||
+                         c == '\u0625' || c == '\u0671') c = '\u0627';
+                else if (c == '\u0624') c = '\u0648';
+                // Arabic-Indic and Persian digits fold to Latin, so
+                // ۱۲ / ١٢ / 12 are one query.
+                else if (c >= '\u0660' && c <= '\u0669')
+                    c = (char)('0' + (c - '\u0660'));
+                else if (c >= '\u06F0' && c <= '\u06F9')
+                    c = (char)('0' + (c - '\u06F0'));
+                // Tatweel and vowel marks carry no search meaning.
+                else if (c == '\u0640' ||
+                         (c >= '\u064B' && c <= '\u0652') ||
+                         c == '\u0670') continue;
                 else if (c == '\u200C' || c == '\u200D')
                     c = ' ';
                 // '.'/'-' stay: "x.one" is one exact id token, not

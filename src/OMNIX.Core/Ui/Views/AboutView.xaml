@@ -35,11 +35,19 @@
                             </Grid>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter TargetName="bd" Property="Opacity" Value="0.8" />
+                                    <Setter TargetName="bd" Property="Opacity" Value="0.92" />
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter TargetName="bd" Property="Opacity" Value="0.45" />
+                                    <Setter Property="Cursor" Value="Arrow" />
                                 </Trigger>
                                 <Trigger Property="IsKeyboardFocused" Value="True">
                                     <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource B.Foreground}" />
                                     <Setter TargetName="focusRing" Property="Visibility" Value="Visible" />
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter TargetName="bd" Property="Opacity" Value="0.45" />
+                                    <Setter Property="Cursor" Value="Arrow" />
                                 </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
@@ -68,7 +76,7 @@
                             </Grid>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter TargetName="bd" Property="Opacity" Value="0.85" />
+                                    <Setter TargetName="bd" Property="Opacity" Value="0.92" />
                                 </Trigger>
                                 <Trigger Property="IsKeyboardFocused" Value="True">
                                     <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource B.Foreground}" />
@@ -83,6 +91,16 @@
                     </Setter.Value>
                 </Setter>
             </Style>
+            <!-- Social icon gap on the text side in both directions:
+                 a physical right margin touches the text in RTL. -->
+            <Style x:Key="LinkIcon" TargetType="Path">
+                <Setter Property="Margin" Value="0,0,10,0" />
+                <Style.Triggers>
+                    <Trigger Property="FlowDirection" Value="RightToLeft">
+                        <Setter Property="Margin" Value="10,0,0,0" />
+                    </Trigger>
+                </Style.Triggers>
+            </Style>
             <Style x:Key="LinkName" TargetType="TextBlock">
                 <Setter Property="FontSize" Value="12" />
                 <Setter Property="FontWeight" Value="SemiBold" />
@@ -90,7 +108,9 @@
             </Style>
             <Style x:Key="LinkHandle" TargetType="TextBlock">
                 <Setter Property="FlowDirection" Value="LeftToRight" />
-                <Setter Property="FontSize" Value="10.5" />
+                <Setter Property="TextAlignment" Value="Left" />
+                <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+                <Setter Property="FontSize" Value="11" />
                 <Setter Property="Foreground" Value="{DynamicResource B.ForegroundDim}" />
             </Style>
         </ResourceDictionary>
@@ -101,7 +121,7 @@
 
             <TextBlock Text="OMNIX" FontSize="20" FontWeight="Bold"
                        Foreground="{DynamicResource B.Accent}" />
-            <TextBlock x:Name="VersionText" Text="v0.2" FontSize="11"
+            <TextBlock x:Name="VersionText" Text="" FontSize="11"
                        Foreground="{DynamicResource B.ForegroundDim}" Margin="0,0,0,10" />
 
 
@@ -116,8 +136,8 @@
                                FlowDirection="LeftToRight" TextAlignment="Left"
                                Foreground="{DynamicResource B.Foreground}" Margin="0,0,0,6" />
                     <Button x:Name="DiagnosticsButton" Content="{DynamicResource S.BugMonitor.Export}" Click="ExportDiagnostics" Style="{StaticResource AboutButton}" Margin="0,0,0,6" />
-                    <Button Content="{DynamicResource S.BugMonitor.CopyPath}" Click="CopyBugFilePath" Style="{StaticResource AboutButton}" Margin="0,0,0,6" />
-                    <Button Content="{DynamicResource S.BugMonitor.OpenFolder}" Click="OpenBugFileFolder" Style="{StaticResource AboutButton}" />
+                    <Button x:Name="CopyBugPathButton" Content="{DynamicResource S.BugMonitor.CopyPath}" Click="CopyBugFilePath" Style="{StaticResource AboutButton}" Margin="0,0,0,6" />
+                    <Button x:Name="OpenBugFolderButton" Content="{DynamicResource S.BugMonitor.OpenFolder}" Click="OpenBugFileFolder" Style="{StaticResource AboutButton}" />
                     <TextBlock x:Name="DiagnosticsStatus" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Margin="0,6,0,0"
                                Foreground="{DynamicResource B.ForegroundDim}" />
                 </StackPanel>
@@ -157,7 +177,7 @@
             <Button Style="{StaticResource LinkCard}" Tag="Email" AutomationProperties.Name="{DynamicResource S.About.Email}" Click="Open_Email">
                 <StackPanel Orientation="Horizontal">
                     <Path Width="18" Height="18" Fill="{DynamicResource B.Accent}"
-                          Data="{StaticResource IconGeometry.Gmail}" Stretch="Uniform" Margin="0,0,10,0" />
+                          Data="{StaticResource IconGeometry.Gmail}" Stretch="Uniform" Margin="5,0,5,0" />
                     <StackPanel>
                         <TextBlock Text="{DynamicResource S.About.Email}" Style="{StaticResource LinkName}" />
                         <TextBlock Text="Ali.hekmati2026@gmail.com" Style="{StaticResource LinkHandle}" />
@@ -168,7 +188,7 @@
             <Button Style="{StaticResource LinkCard}" Tag="Telegram" AutomationProperties.Name="Telegram" Click="Open_Telegram">
                 <StackPanel Orientation="Horizontal">
                     <Path Width="18" Height="18" Fill="{DynamicResource B.Accent}"
-                          Data="{StaticResource IconGeometry.Telegram}" Stretch="Uniform" Margin="0,0,10,0" />
+                          Data="{StaticResource IconGeometry.Telegram}" Stretch="Uniform" Margin="5,0,5,0" />
                     <StackPanel>
                         <TextBlock Text="Telegram" Style="{StaticResource LinkName}" />
                         <TextBlock Text="@Ali_silent0" Style="{StaticResource LinkHandle}" />
@@ -179,7 +199,7 @@
             <Button Style="{StaticResource LinkCard}" Tag="TelegramChannel" AutomationProperties.Name="{DynamicResource S.About.TelegramChannel}" Click="Open_TelegramChannel">
                 <StackPanel Orientation="Horizontal">
                     <Path Width="18" Height="18" Fill="{DynamicResource B.Accent}"
-                          Data="{StaticResource IconGeometry.TelegramChannel}" Stretch="Uniform" Margin="0,0,10,0" />
+                          Data="{StaticResource IconGeometry.TelegramChannel}" Stretch="Uniform" Margin="5,0,5,0" />
                     <StackPanel>
                         <TextBlock Text="{DynamicResource S.About.TelegramChannel}" Style="{StaticResource LinkName}" />
                         <TextBlock Text="@Ali_shortcuts" Style="{StaticResource LinkHandle}" />
@@ -190,7 +210,7 @@
             <Button Style="{StaticResource LinkCard}" Tag="Facebook" AutomationProperties.Name="Facebook" Click="Open_Facebook">
                 <StackPanel Orientation="Horizontal">
                     <Path Width="18" Height="18" Fill="{DynamicResource B.Accent}"
-                          Data="{StaticResource IconGeometry.Facebook}" Stretch="Uniform" Margin="0,0,10,0" />
+                          Data="{StaticResource IconGeometry.Facebook}" Stretch="Uniform" Margin="5,0,5,0" />
                     <StackPanel>
                         <TextBlock Text="Facebook" Style="{StaticResource LinkName}" />
                         <TextBlock Text="AliShortcuts" Style="{StaticResource LinkHandle}" />
@@ -201,7 +221,7 @@
             <Button Style="{StaticResource LinkCard}" Tag="TikTok" AutomationProperties.Name="TikTok" Click="Open_TikTok">
                 <StackPanel Orientation="Horizontal">
                     <Path Width="18" Height="18" Fill="{DynamicResource B.Accent}"
-                          Data="{StaticResource IconGeometry.TikTok}" Stretch="Uniform" Margin="0,0,10,0" />
+                          Data="{StaticResource IconGeometry.TikTok}" Stretch="Uniform" Margin="5,0,5,0" />
                     <StackPanel>
                         <TextBlock Text="TikTok" Style="{StaticResource LinkName}" />
                         <TextBlock Text="@ali_shortcuts" Style="{StaticResource LinkHandle}" />
@@ -212,7 +232,7 @@
             <Button Style="{StaticResource LinkCard}" Tag="Instagram" AutomationProperties.Name="Instagram" Click="Open_Instagram">
                 <StackPanel Orientation="Horizontal">
                     <Path Width="18" Height="18" Fill="{DynamicResource B.Accent}"
-                          Data="{StaticResource IconGeometry.Instagram}" Stretch="Uniform" Margin="0,0,10,0" />
+                          Data="{StaticResource IconGeometry.Instagram}" Stretch="Uniform" Margin="5,0,5,0" />
                     <StackPanel>
                         <TextBlock Text="Instagram" Style="{StaticResource LinkName}" />
                         <TextBlock Text="@ali_shortcuts" Style="{StaticResource LinkHandle}" />
@@ -223,7 +243,7 @@
             <Button Style="{StaticResource LinkCard}" Tag="YouTube" AutomationProperties.Name="YouTube" Click="Open_YouTube">
                 <StackPanel Orientation="Horizontal">
                     <Path Width="18" Height="18" Fill="{DynamicResource B.Accent}"
-                          Data="{StaticResource IconGeometry.YouTube}" Stretch="Uniform" Margin="0,0,10,0" />
+                          Data="{StaticResource IconGeometry.YouTube}" Stretch="Uniform" Margin="5,0,5,0" />
                     <StackPanel>
                         <TextBlock Text="YouTube" Style="{StaticResource LinkName}" />
                         <TextBlock Text="@Ali_Shortcuts" Style="{StaticResource LinkHandle}" />
@@ -234,7 +254,7 @@
             <Button Style="{StaticResource LinkCard}" Tag="GitHub" AutomationProperties.Name="{DynamicResource S.About.GitHub}" Click="Open_GitHub">
                 <StackPanel Orientation="Horizontal">
                     <Path Width="18" Height="18" Fill="{DynamicResource B.Accent}"
-                          Data="{StaticResource IconGeometry.GitHub}" Stretch="Uniform" Margin="0,0,10,0" />
+                          Data="{StaticResource IconGeometry.GitHub}" Stretch="Uniform" Margin="5,0,5,0" />
                     <StackPanel>
                         <TextBlock Text="{DynamicResource S.About.GitHub}" Style="{StaticResource LinkName}" />
                         <TextBlock Text="ali-shortcuts" Style="{StaticResource LinkHandle}" />
@@ -242,6 +262,9 @@
                 </StackPanel>
             </Button>
 
+            <TextBlock x:Name="LinkStatus" AutomationProperties.LiveSetting="Polite"
+                       TextWrapping="Wrap" Margin="0,8,0,0" FontSize="12"
+                       Foreground="{DynamicResource B.Danger}" />
         </StackPanel>
     </ScrollViewer>
 </UserControl>

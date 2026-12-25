@@ -20,6 +20,7 @@ namespace OMNIX.Core.Tools
         public int End;
         public string Story;       // main|primaryheader|... or null
         public string Text;        // revision range text (may be capped by caller)
+        public string TextHash;    // hash of the FULL range text, chunked by caller
     }
 
     /// <summary>One read of the document's tracked changes for the pane
@@ -95,7 +96,10 @@ namespace OMNIX.Core.Tools
                 if (c == '\r' || c == '\n') sb.Append('¶');
                 else if (c == '\t') sb.Append(' ');
                 else if (c == '\a') sb.Append('¤'); // table cell mark
-                else if (!char.IsControl(c)) sb.Append(c);
+                else if (c == '\u200C' || c == '\u200D') sb.Append(c);
+                else if (!char.IsControl(c) &&
+                    CharUnicodeInfo.GetUnicodeCategory(c) !=
+                        UnicodeCategory.Format) sb.Append(c);
                 if (sb.Length > maxChars) break;
             }
             string value = sb.ToString();
@@ -167,15 +171,24 @@ namespace OMNIX.Core.Tools
         public static string RevisionKey(WordRevisionInfo revision)
         {
             if (revision == null) return "";
-            string material = string.Join("|", new[]
+            // Length-prefixed parts: a plain "|" join let author/type
+            // values containing "|" collide two different revisions
+            // onto one identity key.
+            var parts = new[]
             {
                 revision.Type ?? "", (revision.Author ?? "").Trim(),
                 revision.DateText ?? "", revision.Story ?? "main",
                 revision.Start.ToString(CultureInfo.InvariantCulture),
                 revision.End.ToString(CultureInfo.InvariantCulture),
-                GuardHash(revision.Text ?? "")
-            });
-            return GuardHash(material).Substring(0, 16);
+                // Full-text hash when the caller computed one: Text
+                // is capped at 400 chars for display, so two
+                // revisions differing only after char 400 shared a
+                // key and the guard accepted the wrong revision.
+                revision.TextHash ?? GuardHash(revision.Text ?? "")
+            };
+            string material = string.Join("|", parts.Select(p =>
+                p.Length.ToString(CultureInfo.InvariantCulture) + ":" + p));
+            return GuardHash(material).Substring(0, 32);
         }
 
         /// <summary>True when <paramref name="expectedKey"/> is absent
@@ -269,6 +282,68 @@ namespace OMNIX.Core.Tools
             }
         }
 
+        /// <summary>The exact header/footer text apply will land.
+        /// ALL six stories go through WordLane.CleanField (trimmed,
+        /// 2000-char cap, control/bidi-free): primary/first-page
+        /// used to land verbatim, so unlimited length and bidi-
+        /// override spoofing that even-page refuses entered the
+        /// header, and preview showed only its first 600 chars.
+        /// Preview and the journal AfterText must store THIS text.</summary>
+        public static string AppliedHeaderFooterText(string capability,
+            string text)
+        {
+            return WordLane.CleanField(text ?? "", "text", 2000, false);
+        }
+
+        /// <summary>Surrounding-text anchor for a WordRangeText
+        /// revert: up to 64 chars either side of the target range in
+        /// the BEFORE document. The after-text alone cannot prove
+        /// identity — an identical user paragraph shifted onto the
+        /// stored offset (or any offset, when after-text is empty)
+        /// passed the guard and Reject clobbered the user's text.</summary>
+        public const int AnchorChars = 64;
+
+        public static void CaptureAnchors(string documentText, int start,
+            int length, out string anchorBefore, out string anchorAfter)
+        {
+            string text = documentText ?? "";
+            int from = Math.Max(0, Math.Min(start, text.Length));
+            int beforeFrom = Math.Max(0, from - AnchorChars);
+            anchorBefore = text.Substring(beforeFrom, from - beforeFrom);
+            int afterFrom = Math.Min(text.Length,
+                Math.Max(from, from + Math.Max(0, length)));
+            anchorAfter = text.Substring(afterFrom,
+                Math.Min(AnchorChars, text.Length - afterFrom));
+        }
+
+        /// <summary>True when the live document still carries the
+        /// captured anchors around [start, start+afterLength). A
+        /// null anchor is a legacy entry: identity is unprovable
+        /// for an empty after-text, so that refuses; a non-empty
+        /// exact after-text keeps the legacy guard.</summary>
+        public static bool AnchorMatches(string documentText, int start,
+            string afterText, string anchorBefore, string anchorAfter)
+        {
+            string text = documentText ?? "";
+            string after = afterText ?? "";
+            if (anchorBefore == null && anchorAfter == null)
+                return after.Length > 0;
+            if (start < 0 || start + after.Length > text.Length)
+                return false;
+            string before = anchorBefore ?? "";
+            if (start < before.Length ||
+                !string.Equals(text.Substring(start - before.Length,
+                        before.Length), before, StringComparison.Ordinal))
+                return false;
+            string following = anchorAfter ?? "";
+            int afterEnd = start + after.Length;
+            if (afterEnd + following.Length > text.Length ||
+                !string.Equals(text.Substring(afterEnd, following.Length),
+                    following, StringComparison.Ordinal))
+                return false;
+            return true;
+        }
+
         public sealed class FindReplacePlan
         {
             public int MatchCount;
@@ -337,6 +412,7 @@ namespace OMNIX.Core.Tools
             // >500-match non-reversible reason was even computed.
             var beforePositions = new List<int>();
             int cursor = 0;
+            bool casingVariant = false;
             while (cursor <= beforeText.Length - find.Length)
             {
                 int hit = beforeText.IndexOf(find, cursor, comparison);
@@ -348,6 +424,13 @@ namespace OMNIX.Core.Tools
                 }
                 if (beforePositions.Count <= MaxSnapshotMatches)
                     beforePositions.Add(hit);
+                // Reject writes the literal find string back at every
+                // occurrence: a case-insensitive match whose casing
+                // differs (Cat/CAT for find=cat) would be destroyed.
+                if (!matchCase && !string.Equals(
+                        beforeText.Substring(hit, find.Length), find,
+                        StringComparison.Ordinal))
+                    casingVariant = true;
                 plan.MatchCount++;
                 cursor = hit + find.Length;
             }
@@ -368,6 +451,9 @@ namespace OMNIX.Core.Tools
                 after.Append(beforeText, from, beforeText.Length - from);
                 plan.AfterText = after.ToString();
             }
+            if (reason == null && casingVariant)
+                reason = "case-insensitive matches have differing casing " +
+                    "that Reject cannot restore exactly";
             if (reason == null && plan.MatchCount == 0)
                 reason = "no matches (nothing would change)";
             if (reason == null && plan.MatchCount > MaxSnapshotMatches)
@@ -389,10 +475,35 @@ namespace OMNIX.Core.Tools
 
         private static bool IsWholeWord(string text, int start, int length)
         {
-            if (start > 0 && IsWordChar(text[start - 1])) return false;
+            // Code-point aware: an astral letter (surrogate pair)
+            // beside the match is part of the word; its halves alone
+            // are neither letter nor mark, so char checks read them
+            // as boundaries and matched inside a word.
+            if (start > 0)
+            {
+                int before = start - 1;
+                if (char.IsLowSurrogate(text[before]) && before > 0 &&
+                    char.IsHighSurrogate(text[before - 1])) before--;
+                if (IsWordChar(text, before)) return false;
+            }
             int end = start + length;
-            if (end < text.Length && IsWordChar(text[end])) return false;
+            if (end < text.Length && IsWordChar(text, end)) return false;
             return true;
+        }
+
+        private static bool IsWordChar(string text, int index)
+        {
+            UnicodeCategory category =
+                CharUnicodeInfo.GetUnicodeCategory(text, index);
+            return category == UnicodeCategory.UppercaseLetter ||
+                   category == UnicodeCategory.LowercaseLetter ||
+                   category == UnicodeCategory.TitlecaseLetter ||
+                   category == UnicodeCategory.ModifierLetter ||
+                   category == UnicodeCategory.OtherLetter ||
+                   category == UnicodeCategory.DecimalDigitNumber ||
+                   category == UnicodeCategory.LetterNumber ||
+                   category == UnicodeCategory.OtherNumber ||
+                   IsWordChar(text[index]);
         }
 
         private static bool IsWordChar(char c)
@@ -411,6 +522,40 @@ namespace OMNIX.Core.Tools
         /// <summary>SHA-256 hex of a text, the find/replace revert guard:
         /// the current main-story text must hash to the expected after-text
         /// before any occurrence is touched.</summary>
+        /// <summary>SHA-256 over text fed in chunks (UTF-16LE code
+        /// units, so a chunk boundary inside a surrogate pair still
+        /// hashes exactly like the whole). Lets the COM reader hash
+        /// a huge revision range in bounded slices instead of
+        /// materializing it or keying only its first 400 chars.</summary>
+        public static string HashTextChunks(
+            IEnumerable<string> chunks)
+        {
+            using (var sha = SHA256.Create())
+            {
+                if (chunks != null)
+                    foreach (string chunk in chunks)
+                    {
+                        // Manual UTF-16LE code units: Encoding.Unicode
+                        // replaces a lone surrogate half at a chunk
+                        // boundary with U+FFFD, changing the hash.
+                        string text = chunk ?? "";
+                        byte[] bytes = new byte[text.Length * 2];
+                        for (int i = 0; i < text.Length; i++)
+                        {
+                            bytes[i * 2] = (byte)text[i];
+                            bytes[i * 2 + 1] = (byte)(text[i] >> 8);
+                        }
+                        sha.TransformBlock(bytes, 0, bytes.Length,
+                            null, 0);
+                    }
+                sha.TransformFinalBlock(new byte[0], 0, 0);
+                var sb = new StringBuilder(sha.Hash.Length * 2);
+                foreach (byte b in sha.Hash)
+                    sb.Append(b.ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
         public static string GuardHash(string text)
         {
             using (var sha = SHA256.Create())

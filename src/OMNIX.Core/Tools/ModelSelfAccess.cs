@@ -73,6 +73,8 @@ namespace OMNIX.Core.Tools
                 ["model"] = CurrentModel(settings),
                 ["pendingProviderId"] = settings.PendingProviderId ?? "",
                 ["pendingModel"] = settings.PendingModel ?? "",
+                ["pendingAgentMode"] = settings.PendingAgentMode ?? "",
+                ["pendingPrivacy"] = settings.PendingPrivacy ?? "",
                 ["language"] = settings.UiLanguage ?? "en",
                 ["agentMode"] = AgentModePolicy.DisplayName(settings.AgentMode, false),
                 ["speed"] = SpeedName(settings.ExecutionStepDelayMs),
@@ -161,7 +163,7 @@ namespace OMNIX.Core.Tools
             error = null;
             settings = settings ?? OmnixSettings.CreateDefaults();
             JObject root;
-            try { root = JObject.Parse(argumentsJson ?? "{}"); }
+            try { root = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(argumentsJson ?? "{}"); }
             catch { error = "update_omnix_settings arguments must be one JSON object."; return null; }
             var changes = root["changes"] as JObject ?? root;
             var change = new Change();
@@ -223,10 +225,15 @@ namespace OMNIX.Core.Tools
                             AgentModePolicy.Parse(change.AgentMode), false);
                         string modeNameFa = AgentModePolicy.DisplayName(
                             AgentModePolicy.Parse(change.AgentMode), true);
-                        AddLine(change, "Mode: " +
+                        bool modeLoosens = AgentModePolicy.WriteRank(
+                                AgentModePolicy.Parse(change.AgentMode)) >
+                            AgentModePolicy.WriteRank(settings.AgentMode);
+                        AddLine(change, "Mode" +
+                            (modeLoosens ? " (next request)" : "") + ": " +
                             AgentModePolicy.DisplayName(settings.AgentMode, false) +
                             " → " + modeName,
-                            "حالت: " + AgentModePolicy.DisplayName(
+                            "حالت" + (modeLoosens ? " (درخواست بعدی)" : "") +
+                            ": " + AgentModePolicy.DisplayName(
                                 settings.AgentMode, true) + " ← " + modeNameFa);
                         break;
                     case "speed":
@@ -248,8 +255,16 @@ namespace OMNIX.Core.Tools
                             "LocalOnly", "CloudAllowed", "AskBeforeSending");
                         if (change.Privacy == null)
                         { error = "privacy must be LocalOnly, CloudAllowed or AskBeforeSending."; return null; }
-                        AddLine(change, "Privacy: " + settings.Privacy + " → " + change.Privacy,
-                            "حریم خصوصی: " + change.Privacy);
+                        bool privacyLoosens = PrivacyLooseness(
+                                (PrivacyMode)Enum.Parse(typeof(PrivacyMode),
+                                    change.Privacy)) >
+                            PrivacyLooseness(settings.Privacy);
+                        AddLine(change, "Privacy" +
+                            (privacyLoosens ? " (next request)" : "") + ": " +
+                            settings.Privacy + " → " + change.Privacy,
+                            "حریم خصوصی" +
+                            (privacyLoosens ? " (درخواست بعدی)" : "") +
+                            ": " + change.Privacy);
                         break;
                     case "teachingMode":
                         if (property.Value.Type != JTokenType.Boolean)
@@ -311,7 +326,10 @@ namespace OMNIX.Core.Tools
 
         private static bool ValidModel(string value)
         {
-            return !string.IsNullOrWhiteSpace(value) && value.Length <= 200 &&
+            // 512 = ProviderProtocol.MaxModelIdChars / settings cap:
+            // a 201-512 char catalog id was accepted into pending
+            // state, then silently dropped at apply time.
+            return !string.IsNullOrWhiteSpace(value) && value.Length <= 512 &&
                    !value.Any(char.IsControl);
         }
 
@@ -327,19 +345,66 @@ namespace OMNIX.Core.Tools
             {
                 // Never switch provider/model mid-request or mid-write:
                 // AiGateway applies pending at the next request start.
+                // A model-only change after a pending provider switch
+                // belongs to the PENDING provider: resetting to the
+                // selected provider leaked the model onto the wrong
+                // provider. A provider-only change clears any pending
+                // model (it was chosen for the previous provider).
                 settings.PendingProviderId = change.ProviderId ??
-                    settings.SelectedProviderId;
+                    (!string.IsNullOrWhiteSpace(settings.PendingProviderId)
+                        ? settings.PendingProviderId
+                        : settings.SelectedProviderId);
                 settings.PendingModel = change.Model;
+                settings.PendingProviderFrom = settings.SelectedProviderId;
+                string fromModel;
+                settings.PendingModelFrom =
+                    settings.SelectedProviderId != null &&
+                    settings.Models.TryGetValue(
+                        settings.SelectedProviderId, out fromModel)
+                        ? fromModel : null;
             }
             if (change.Language != null) settings.UiLanguage = change.Language;
             if (change.AgentMode != null)
-                settings.AgentMode = AgentModePolicy.Parse(change.AgentMode);
+            {
+                AgentMode targetMode = AgentModePolicy.Parse(change.AgentMode);
+                if (AgentModePolicy.WriteRank(targetMode) >
+                    AgentModePolicy.WriteRank(settings.AgentMode))
+                {
+                    // Loosening defers to next request (like provider):
+                    // applying now would auto-apply this request's
+                    // later writes / unblock tools the user started
+                    // this request without.
+                    settings.PendingAgentMode = targetMode.ToString();
+                    settings.PendingAgentModeFrom = settings.AgentMode.ToString();
+                }
+                else
+                {
+                    settings.AgentMode = targetMode;
+                    settings.PendingAgentMode = null;
+                    settings.PendingAgentModeFrom = null;
+                }
+            }
             if (change.Speed != null)
                 settings.ExecutionStepDelayMs = SpeedDelay(change.Speed);
             if (change.Theme != null)
                 settings.Theme = (ThemeMode)Enum.Parse(typeof(ThemeMode), change.Theme);
             if (change.Privacy != null)
-                settings.Privacy = (PrivacyMode)Enum.Parse(typeof(PrivacyMode), change.Privacy);
+            {
+                PrivacyMode targetPrivacy = (PrivacyMode)Enum.Parse(
+                    typeof(PrivacyMode), change.Privacy);
+                if (PrivacyLooseness(targetPrivacy) >
+                    PrivacyLooseness(settings.Privacy))
+                {
+                    settings.PendingPrivacy = targetPrivacy.ToString();
+                    settings.PendingPrivacyFrom = settings.Privacy.ToString();
+                }
+                else
+                {
+                    settings.Privacy = targetPrivacy;
+                    settings.PendingPrivacy = null;
+                    settings.PendingPrivacyFrom = null;
+                }
+            }
             if (change.TeachingMode.HasValue)
                 settings.ExecutionTeachingMode = change.TeachingMode.Value;
             if (change.VisionOverride != null)
@@ -351,18 +416,105 @@ namespace OMNIX.Core.Tools
             settings.ClampLimits();
         }
 
-        /// <summary>Apply a confirmed pending provider/model at request
-        /// start. Returns true when settings changed (caller saves).</summary>
+        /// <summary>Cloud-send looseness: LocalOnly (never send) &lt;
+        /// AskBeforeSending &lt; CloudAllowed. Enum numeric order is
+        /// NOT this order, never compare PrivacyMode numerically.</summary>
+        public static int PrivacyLooseness(PrivacyMode mode)
+        {
+            if (mode == PrivacyMode.CloudAllowed) return 2;
+            if (mode == PrivacyMode.AskBeforeSending) return 1;
+            return 0; // LocalOnly
+        }
+
+        /// <summary>Apply confirmed pending provider/model and deferred
+        /// mode/privacy loosening at request start. A pending loosening
+        /// whose From state no longer matches (user changed mode/privacy
+        /// meanwhile) is dropped, never overriding the newer choice.
+        /// Returns true when settings changed (caller saves).</summary>
         public static bool ApplyPending(OmnixSettings settings)
         {
             if (settings == null ||
                 (string.IsNullOrWhiteSpace(settings.PendingProviderId) &&
-                 string.IsNullOrWhiteSpace(settings.PendingModel)))
+                 string.IsNullOrWhiteSpace(settings.PendingModel) &&
+                 string.IsNullOrWhiteSpace(settings.PendingAgentMode) &&
+                 string.IsNullOrWhiteSpace(settings.PendingPrivacy)))
                 return false;
+            if (!string.IsNullOrWhiteSpace(settings.PendingAgentMode))
+            {
+                if (string.Equals(settings.PendingAgentModeFrom,
+                        settings.AgentMode.ToString(),
+                        StringComparison.OrdinalIgnoreCase))
+                    settings.AgentMode = AgentModePolicy.Parse(
+                        settings.PendingAgentMode);
+                settings.PendingAgentMode = null;
+                settings.PendingAgentModeFrom = null;
+            }
+            if (!string.IsNullOrWhiteSpace(settings.PendingPrivacy))
+            {
+                // Exact names only: Enum.TryParse accepts "1", which
+                // would turn a hand-edited numeric pending value into
+                // CloudAllowed loosening.
+                string pendingName = Canonical(settings.PendingPrivacy.Trim(),
+                    "LocalOnly", "CloudAllowed", "AskBeforeSending");
+                if (pendingName != null &&
+                    string.Equals(settings.PendingPrivacyFrom,
+                        settings.Privacy.ToString(),
+                        StringComparison.OrdinalIgnoreCase))
+                    settings.Privacy = (PrivacyMode)Enum.Parse(
+                        typeof(PrivacyMode), pendingName);
+                settings.PendingPrivacy = null;
+                settings.PendingPrivacyFrom = null;
+            }
+            // A newer manual provider/model selection (chat menu,
+            // another host) wins over the pending switch confirmed
+            // from the old selection: drop it instead of silently
+            // switching back. Legacy pending without From applies.
+            bool pendingStale = false;
+            if (!string.IsNullOrWhiteSpace(settings.PendingProviderFrom) &&
+                !string.Equals(settings.PendingProviderFrom,
+                    settings.SelectedProviderId,
+                    StringComparison.OrdinalIgnoreCase))
+                pendingStale = true;
+            if (!pendingStale &&
+                !string.IsNullOrWhiteSpace(settings.PendingModelFrom) &&
+                settings.SelectedProviderId != null)
+            {
+                string currentModel = null;
+                if (settings.Models != null)
+                    settings.Models.TryGetValue(
+                        settings.SelectedProviderId, out currentModel);
+                if (!string.Equals(settings.PendingModelFrom,
+                        currentModel, StringComparison.Ordinal))
+                    pendingStale = true;
+            }
+            if (pendingStale)
+            {
+                settings.PendingProviderId = null;
+                settings.PendingModel = null;
+            }
             string provider = ProviderIds.FirstOrDefault(id => string.Equals(
                 id, settings.PendingProviderId, StringComparison.OrdinalIgnoreCase));
+            if (!string.IsNullOrWhiteSpace(settings.PendingProviderId) &&
+                provider == null)
+            {
+                // Stale/unknown pending provider (removed, renamed or
+                // hand-edited): drop the whole pending switch. Applying
+                // only its model landed that model on the CURRENT
+                // provider — a cross-assignment the user never chose.
+                settings.PendingProviderId = null;
+                settings.PendingModel = null;
+                return true;
+            }
             if (provider != null) settings.SelectedProviderId = provider;
-            if (ValidModel(settings.PendingModel) &&
+            // A pending model belongs to its pending provider: when
+            // that provider id is invalid/removed, the model must be
+            // dropped with it, not written onto whatever provider is
+            // currently selected (selected model stays). A model-only
+            // pending (no provider id) still targets the selection.
+            bool pendingProviderInvalid =
+                !string.IsNullOrWhiteSpace(settings.PendingProviderId) &&
+                provider == null;
+            if (!pendingProviderInvalid && ValidModel(settings.PendingModel) &&
                 !string.IsNullOrWhiteSpace(settings.SelectedProviderId))
             {
                 if (settings.Models == null)
@@ -380,6 +532,8 @@ namespace OMNIX.Core.Tools
             }
             settings.PendingProviderId = null;
             settings.PendingModel = null;
+            settings.PendingProviderFrom = null;
+            settings.PendingModelFrom = null;
             return true;
         }
     }

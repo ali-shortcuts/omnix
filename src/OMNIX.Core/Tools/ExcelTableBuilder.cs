@@ -140,7 +140,9 @@ namespace OMNIX.Core.Tools
                 JournalSnapshot = new JournalSnapshot
                 {
                     Kind = JournalRevertKind.ExcelNewSheets,
-                    Sheets = new List<string> { resolved }
+                    Sheets = new List<string> { resolved },
+                    SheetMarkers = JournalSnapshot.SheetMarkersFor(
+                        new List<string> { resolved })
                 }
             };
         }
@@ -165,6 +167,10 @@ namespace OMNIX.Core.Tools
                 app.EnableEvents = false;
                 created = (Excel.Worksheet)wb.Worksheets.Add(After: wb.Sheets[wb.Sheets.Count]);
                 created.Name = sheetName;
+                // Identity marker so a later Reject deletes only the
+                // sheet OMNIX created, never a user sheet recreated
+                // under the same name.
+                Context.ExcelChangeSnapshot.StampSheetMarker(wb, sheetName);
 
                 int headerRow = HeaderRow(plan);
                 string title = (string)plan["title"];

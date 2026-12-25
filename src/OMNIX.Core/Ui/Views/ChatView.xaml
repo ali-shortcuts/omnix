@@ -44,7 +44,7 @@
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="bd" Property="Opacity" Value="0.85" />
+                                <Setter TargetName="bd" Property="Opacity" Value="0.92" />
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
                                 <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource B.Foreground}" />
@@ -59,6 +59,49 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <!-- Tools card: real Button (not a focusable Border) so UIA
+             exposes the Invoke pattern + button role and Space/Enter
+             are native (ui2207; same pattern as About LinkCard). -->
+        <Style x:Key="ToolCardStyle" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource B.Background}" />
+            <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="9,6" />
+            <Setter Property="Margin" Value="2,3" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                        <Border x:Name="bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="9" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                        </Border>
+                        <Border x:Name="focusRing" BorderBrush="{DynamicResource B.AccentForeground}" BorderThickness="2" CornerRadius="7" Margin="2" IsHitTestVisible="False" Visibility="Collapsed" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Opacity" Value="0.9" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource B.Foreground}" />
+                                <Setter TargetName="bd" Property="BorderThickness" Value="2" />
+                                <Setter TargetName="focusRing" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="bd" Property="Opacity" Value="0.45" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <!-- Primary send action: accent fill, slightly larger than the mini buttons. -->
         <Style x:Key="SendButtonStyle" TargetType="Button" BasedOn="{StaticResource MiniButton}">
             <Setter Property="Background" Value="{DynamicResource B.Accent}" />
@@ -67,7 +110,7 @@
             <Setter Property="FontSize" Value="12.5" />
             <Setter Property="FontWeight" Value="Bold" />
             <Setter Property="Padding" Value="6,3" />
-                    <Setter Property="MinHeight" Value="22" />
+                    <Setter Property="MinHeight" Value="24" />
         </Style>
         <!-- Ask/Plan/Edit segmented selector: three always-visible radio
              buttons, NO dropdown popup. The old ComboBox stayed locked on
@@ -90,6 +133,7 @@
                     <ControlTemplate TargetType="RadioButton">
                         <Grid>
                         <Border x:Name="bd" Background="{TemplateBinding Background}"
+                                BorderBrush="Transparent" BorderThickness="2"
                                 CornerRadius="4" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
@@ -102,9 +146,16 @@
                                 <Setter Property="FontWeight" Value="Bold" />
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="bd" Property="Opacity" Value="0.85" />
+                                <Setter TargetName="bd" Property="Opacity" Value="0.92" />
                             </Trigger>
+                            <!-- Dual ring like MiniButton: the inner
+                                 AccentForeground ring alone is invisible
+                                 on the unchecked transparent segment in
+                                 one theme; the outer Foreground border
+                                 carries focus there, the inner ring on
+                                 the accent-filled checked segment. -->
                             <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource B.Foreground}" />
                                 <Setter TargetName="focusRing" Property="Visibility" Value="Visible" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
@@ -160,7 +211,7 @@
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Padding" Value="8,3" />
-            <Setter Property="MinHeight" Value="22" />
+            <Setter Property="MinHeight" Value="24" />
             <!-- Tooltip beside the item, never below it: a bottom
                  tooltip is cut off when the menu reaches the pane
                  bottom (Ali photo). -->
@@ -178,7 +229,7 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="14" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock x:Name="check" Text="✓" FontSize="10"
+                                    <TextBlock x:Name="check" Text="✓" FontSize="11"
                                                Foreground="{TemplateBinding Foreground}"
                                                Visibility="Collapsed"
                                                VerticalAlignment="Center" />
@@ -190,7 +241,7 @@
                                                       TextElement.Foreground="{TemplateBinding Foreground}"
                                                       VerticalAlignment="Center" />
                                     <TextBlock x:Name="arrow" Grid.Column="2" Text="▸"
-                                               FontSize="10" Visibility="Collapsed"
+                                               FontSize="11" Visibility="Collapsed"
                                                Foreground="{TemplateBinding Foreground}"
                                                HorizontalAlignment="Right"
                                                VerticalAlignment="Center" />
@@ -236,6 +287,10 @@
                             </Trigger>
                             <Trigger Property="FlowDirection" Value="RightToLeft">
                                 <Setter TargetName="arrow" Property="Text" Value="◂" />
+                                <!-- Submenu must open toward the arrow:
+                                     Placement is physical, so RTL opens
+                                     Left, not over the parent menu. -->
+                                <Setter TargetName="PART_Popup" Property="Placement" Value="Left" />
                             </Trigger>
                             <Trigger Property="IsHighlighted" Value="True">
                                 <Setter TargetName="bd" Property="Background" Value="{DynamicResource B.Accent}" />
@@ -264,7 +319,7 @@
                     <Setter Property="Background" Value="Transparent" />
                     <Setter Property="FontSize" Value="12" />
                     <Setter Property="Padding" Value="6,3" />
-                    <Setter Property="MinHeight" Value="22" />
+                    <Setter Property="MinHeight" Value="24" />
                     <Style.Triggers><Trigger Property="IsHighlighted" Value="True">
                         <Setter Property="Background" Value="{DynamicResource B.Accent}" />
                         <Setter Property="Foreground" Value="{DynamicResource B.AccentForeground}" />
@@ -306,7 +361,7 @@
             <MenuItem x:Name="NewChatButton" Header="{DynamicResource S.Chat.NewChat}" Click="OnNewChat" AutomationProperties.AutomationId="OMNIX.NewChatButton" />
             <MenuItem x:Name="CopyButton" Header="{DynamicResource S.Chat.CopyAll}" Click="OnCopy" AutomationProperties.AutomationId="OMNIX.CopyButton" />
             <MenuItem Header="{DynamicResource S.Chat.MessageCards}" Click="OnTranscript" />
-            <MenuItem Header="{DynamicResource S.Chat.ImportTxt}" Click="OnImportText" />
+            <MenuItem x:Name="ImportTextMenuItem" Header="{DynamicResource S.Chat.ImportTxt}" Click="OnImportText" AutomationProperties.AutomationId="OMNIX.ImportTextButton" />
             <MenuItem x:Name="ClearButton" Header="{DynamicResource S.Chat.Clear}" Click="OnClear" AutomationProperties.AutomationId="OMNIX.ClearButton" />
             <MenuItem x:Name="RetryButton" Header="{DynamicResource S.Chat.Retry}" Click="OnRetry" AutomationProperties.AutomationId="OMNIX.RetryButton" />
             <Separator />
@@ -348,7 +403,7 @@
                     <Setter Property="Background" Value="Transparent" />
                     <Setter Property="FontSize" Value="12" />
                     <Setter Property="Padding" Value="6,3" />
-                    <Setter Property="MinHeight" Value="22" />
+                    <Setter Property="MinHeight" Value="24" />
                     <Style.Triggers><Trigger Property="IsHighlighted" Value="True">
                         <Setter Property="Background" Value="{DynamicResource B.Accent}" />
                         <Setter Property="Foreground" Value="{DynamicResource B.AccentForeground}" />
@@ -399,7 +454,7 @@
                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                          Background="{DynamicResource B.Background}" Foreground="{DynamicResource B.Foreground}"
                          BorderThickness="0" Padding="10,6" FontSize="15.5"
-                         SelectionBrush="#007AFF" SelectionTextBrush="White" SelectionOpacity="0.85"
+                         SelectionBrush="{DynamicResource B.Accent}" SelectionTextBrush="{DynamicResource B.AccentForeground}" SelectionOpacity="0.85"
                          AutomationProperties.AutomationId="OMNIX.ConversationBody" AutomationProperties.Name="{DynamicResource S.A11y.Conversation}">
                 <FlowDocument PagePadding="0" ColumnWidth="Infinity" FontFamily="Arial, Tahoma" FontSize="15.5" LineHeight="27" />
             </RichTextBox>
@@ -423,7 +478,7 @@
                         <Ellipse x:Name="KernelCore" Canvas.Left="73" Canvas.Top="73"
                                  Width="24" Height="24"
                                  Fill="{DynamicResource B.Accent}" />
-                        <Ellipse x:Name="KernelNode" Width="13" Height="13"
+                        <Ellipse x:Name="KernelNode" Canvas.Left="138.5" Canvas.Top="78.5" Width="13" Height="13"
                                  Fill="{DynamicResource B.Foreground}" />
                     </Canvas>
                     <Border HorizontalAlignment="Center" Margin="0,10,0,0"
@@ -470,7 +525,7 @@
                                    FontSize="15" FontWeight="Bold"
                                    Foreground="{DynamicResource B.Foreground}"
                                    VerticalAlignment="Center" />
-                        <TextBlock x:Name="ToolsCount" Grid.Column="1" FontSize="11.5"
+                        <TextBlock x:Name="ToolsCount" Grid.Column="1" FontSize="11.5" AutomationProperties.LiveSetting="Polite"
                                    Foreground="{DynamicResource B.ForegroundDim}"
                                    VerticalAlignment="Center" Margin="8,0" />
                         <Button x:Name="ToolsCloseButton" Grid.Column="2"
@@ -478,7 +533,8 @@
                                 MinWidth="24" MinHeight="24"
                                 Click="OnToolsClose"
                                 AutomationProperties.AutomationId="OMNIX.ToolsCloseButton"
-                                AutomationProperties.Name="{DynamicResource S.Tools.Title}" />
+                                AutomationProperties.Name="{DynamicResource S.A11y.CloseTools}"
+                                ToolTip="{DynamicResource S.A11y.CloseTools}" />
                     </Grid>
                     <TextBox x:Name="ToolsSearch" Grid.Row="1" Margin="0,7,0,7"
                              FontSize="13" Padding="8,4"
@@ -486,12 +542,12 @@
                              Foreground="{DynamicResource B.Foreground}"
                              CaretBrush="{DynamicResource B.Foreground}"
                              BorderBrush="{DynamicResource B.Border}" BorderThickness="1"
-                             SelectionBrush="#007AFF" SelectionTextBrush="White"
+                             SelectionBrush="{DynamicResource B.Accent}" SelectionTextBrush="{DynamicResource B.AccentForeground}"
                              ToolTip="{DynamicResource S.Tools.Search}"
                              TextChanged="OnToolsSearchChanged"
                              AutomationProperties.AutomationId="OMNIX.ToolsSearch"
                              AutomationProperties.Name="{DynamicResource S.Tools.Search}" />
-                    <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"
+                    <ScrollViewer x:Name="ToolsScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled">
                         <StackPanel x:Name="ToolsPanel" />
                     </ScrollViewer>
@@ -522,16 +578,16 @@
                         <Button x:Name="ReviewRefreshButton" Grid.Column="1"
                                 Style="{StaticResource MiniButton}"
                                 Content="{DynamicResource S.Review.Refresh}"
-                                Margin="6,0,0,0" Padding="7,2" Click="OnReviewRefresh"
+                                Margin="3,0,3,0" Padding="7,2" Click="OnReviewRefresh"
                                 AutomationProperties.AutomationId="OMNIX.ReviewRefreshButton"
                                 AutomationProperties.Name="{DynamicResource S.Review.Refresh}" />
                         <Button x:Name="ReviewCloseButton" Grid.Column="2"
                                 Style="{StaticResource MiniButton}" Content="✕"
-                                MinWidth="24" MinHeight="24" Margin="4,0,0,0"
-                                ToolTip="{DynamicResource S.Review.Button}"
+                                MinWidth="24" MinHeight="24" Margin="2,0,2,0"
+                                ToolTip="{DynamicResource S.A11y.CloseReview}"
                                 Click="OnReviewClose"
                                 AutomationProperties.AutomationId="OMNIX.ReviewCloseButton"
-                                AutomationProperties.Name="{DynamicResource S.Review.Button}" />
+                                AutomationProperties.Name="{DynamicResource S.A11y.CloseReview}" />
                     </Grid>
                     <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled" Margin="0,4,0,0">
@@ -542,7 +598,7 @@
             </Border>
             <Button x:Name="JumpToBottomButton" Style="{StaticResource JumpButtonStyle}"
                     Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                    Margin="0,0,8,8" Click="OnJumpToBottom"
+                    Margin="8,0,8,8" Click="OnJumpToBottom"
                     AutomationProperties.AutomationId="OMNIX.JumpToBottomButton" />
         </Grid>
 
@@ -555,7 +611,7 @@
                        AutomationProperties.Name="{DynamicResource S.Chat.AttachedImage}"
                        AutomationProperties.AutomationId="OMNIX.PendingImage" />
                 <TextBlock x:Name="PendingImageLabel" Text="{DynamicResource S.Chat.AttachedImage}"
-                           FontSize="10.5" VerticalAlignment="Center" Margin="6,0,6,0"
+                           FontSize="11" VerticalAlignment="Center" Margin="6,0,6,0"
                            Foreground="{DynamicResource B.ForegroundDim}" />
                 <Button x:Name="RemovePendingImage" Style="{StaticResource MiniButton}"
                         AutomationProperties.AutomationId="OMNIX.RemovePendingImageButton"
@@ -608,10 +664,10 @@
                              Foreground="{DynamicResource B.Foreground}"
                              CaretBrush="{DynamicResource B.Foreground}"
                              BorderThickness="0"
-                             AcceptsReturn="True" TextWrapping="Wrap"
+                             AcceptsReturn="True" TextWrapping="Wrap" MaxLength="65536"
                              FontSize="15.5" MinHeight="30" MaxHeight="72" VerticalScrollBarVisibility="Auto"
                              VerticalContentAlignment="Top" Padding="10,6,10,1"
-                             SelectionBrush="#007AFF" SelectionTextBrush="White" SelectionOpacity="0.85"
+                             SelectionBrush="{DynamicResource B.Accent}" SelectionTextBrush="{DynamicResource B.AccentForeground}" SelectionOpacity="0.85"
                              PreviewKeyDown="OnInputKeyDown" TextChanged="OnInputTextChanged" />
                     <!-- Status line (errors / confirmations): inside the composer frame only -->
                     <Border x:Name="StatusBorder" Grid.Row="0" Grid.RowSpan="7" Panel.ZIndex="5" VerticalAlignment="Top" Visibility="Collapsed" Padding="8,2" Margin="4,3,4,0" CornerRadius="6" Background="{DynamicResource B.Surface}" BorderBrush="{DynamicResource B.Border}" BorderThickness="1">
@@ -620,10 +676,12 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock x:Name="StatusText" Grid.Column="0" FontSize="12" TextWrapping="Wrap" MaxHeight="54" VerticalAlignment="Center"
+                            <ScrollViewer Grid.Column="0" MaxHeight="160" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <TextBlock x:Name="StatusText" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"
                                        AutomationProperties.AutomationId="OMNIX.StatusText"
                                        AutomationProperties.LiveSetting="Polite"
                                        Foreground="{DynamicResource B.Danger}" />
+                            </ScrollViewer>
                             <Button x:Name="StatusClose" Grid.Column="1" Style="{StaticResource MiniButton}"
                                     AutomationProperties.AutomationId="OMNIX.StatusCloseButton"
                                     AutomationProperties.Name="{DynamicResource S.A11y.DismissStatus}"
@@ -635,15 +693,15 @@
                              labelled Steps toggle. Build pace lives in
                              Settings / the model settings tool, never here.
                          Stop stays visible in the toolbar below. -->
-                    <Grid x:Name="ComposerStatusRow" Grid.Row="2" Visibility="Collapsed" Margin="4,0,2,0">
+                    <Grid x:Name="ComposerStatusRow" Grid.Row="2" Visibility="Collapsed" Margin="3,0,3,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="ExecutionElapsed" Grid.Column="0" FontSize="10.5"
+                        <TextBlock x:Name="ExecutionElapsed" Grid.Column="0" FontSize="11"
                                    Foreground="{DynamicResource B.ForegroundDim}"
-                                   VerticalAlignment="Center" Margin="0,0,4,0"
+                                   VerticalAlignment="Center" Margin="2,0,2,0"
                                    AutomationProperties.AutomationId="OMNIX.ExecutionElapsed"
                                    AutomationProperties.LiveSetting="Off" />
                         <TextBlock x:Name="ExecutionText" Grid.Column="1" FontFamily="Arial, Tahoma" FontSize="11.5" FontWeight="Bold"
@@ -652,7 +710,7 @@
                                    AutomationProperties.AutomationId="OMNIX.ExecutionStatus"
                                    AutomationProperties.LiveSetting="Polite" />
                         <Button x:Name="ExecutionToggle" Grid.Column="2" Style="{StaticResource MiniButton}"
-                                MinHeight="16" Padding="3,0" FontSize="11" Margin="2,0,0,0"
+                                MinHeight="16" Padding="3,0" FontSize="11" Margin="1,0,1,0"
                                 ToolTip="{DynamicResource S.Chat.Steps}" Click="OnExecutionToggle"
                                 AutomationProperties.AutomationId="OMNIX.ExecutionToggle"
                                 AutomationProperties.Name="{DynamicResource S.Chat.Steps}" />
@@ -663,7 +721,7 @@
                     <Border x:Name="ExecutionDetails" Grid.Row="4" Visibility="Collapsed" Margin="0,1,0,1" Padding="0" CornerRadius="0" BorderThickness="0,1,0,1" BorderBrush="{DynamicResource B.Border}" Background="{DynamicResource B.Background}">
                       <StackPanel>
                         <TextBox x:Name="ExecutionHistory" IsReadOnly="True" TextWrapping="Wrap" HorizontalScrollBarVisibility="Disabled"
-                                 MaxHeight="120" VerticalScrollBarVisibility="Auto" FontFamily="Arial, Tahoma" FontSize="11.5" Padding="4,1" Block.LineHeight="16" SelectionBrush="#007AFF" SelectionTextBrush="White" SelectionOpacity="0.85" VerticalContentAlignment="Top"
+                                 MaxHeight="120" VerticalScrollBarVisibility="Auto" FontFamily="Arial, Tahoma" FontSize="11.5" Padding="4,1" Block.LineHeight="16" SelectionBrush="{DynamicResource B.Accent}" SelectionTextBrush="{DynamicResource B.AccentForeground}" SelectionOpacity="0.85" VerticalContentAlignment="Top"
                                  Background="Transparent" Foreground="{DynamicResource B.Foreground}"
                                  BorderThickness="0" AutomationProperties.AutomationId="OMNIX.ExecutionHistory" AutomationProperties.Name="{DynamicResource S.A11y.ExecutionHistory}" />
                       </StackPanel>
@@ -680,22 +738,25 @@
                             AutomationProperties.Name="{DynamicResource S.Tools.ConfirmTitle}">
                         <StackPanel>
                             <TextBlock x:Name="InlineConfirmTitle" FontSize="12" FontWeight="Bold"
-                                       TextWrapping="Wrap" Foreground="{DynamicResource B.Foreground}"
+                                       TextWrapping="Wrap" MaxHeight="36" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource B.Foreground}"
                                        AutomationProperties.LiveSetting="Polite" />
-                            <TextBlock x:Name="InlineConfirmSummary" FontSize="11.5" TextWrapping="Wrap"
+                            <!-- Capped: a long model summary grew the composer
+                                 over the whole chat; exact text stays in Details. -->
+                            <TextBlock x:Name="InlineConfirmSummary" FontSize="11.5" TextWrapping="Wrap" MaxHeight="72" TextTrimming="CharacterEllipsis"
                                        Foreground="{DynamicResource B.Foreground}" Margin="0,3,0,0"
                                        AutomationProperties.AutomationId="OMNIX.InlineConfirmSummary" />
-                            <TextBlock x:Name="InlineConfirmUndo" FontSize="10.5" TextWrapping="Wrap"
+                            <TextBlock x:Name="InlineConfirmUndo" FontSize="11" TextWrapping="Wrap" MaxHeight="34" TextTrimming="CharacterEllipsis"
                                        Foreground="{DynamicResource B.ForegroundDim}" Margin="0,3,0,0" />
                             <Expander x:Name="InlineConfirmDetailsExpander" Header="{DynamicResource S.Dialog.Details}"
                                       FontSize="11" Foreground="{DynamicResource B.ForegroundDim}" Margin="0,4,0,0">
                                 <TextBox x:Name="InlineConfirmDetails" IsReadOnly="True" TextWrapping="Wrap"
-                                         MaxHeight="72" VerticalScrollBarVisibility="Auto" FontSize="10.5"
+                                         MaxHeight="72" VerticalScrollBarVisibility="Auto" FontSize="11"
+                                         SelectionBrush="{DynamicResource B.Accent}" SelectionTextBrush="{DynamicResource B.AccentForeground}" SelectionOpacity="1"
                                          Background="Transparent" Foreground="{DynamicResource B.Foreground}"
                                          BorderThickness="0"
                                          AutomationProperties.AutomationId="OMNIX.InlineConfirmDetails" />
                             </Expander>
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
+                            <StackPanel x:Name="InlineConfirmButtons" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
                                 <Button x:Name="InlineConfirmCancel" Style="{StaticResource MiniButton}"
                                         Content="{DynamicResource S.Tools.ConfirmCancel}"
                                         MinWidth="72" MinHeight="28" Padding="10,3" Click="OnInlineConfirmCancel"
@@ -703,7 +764,7 @@
                                         AutomationProperties.Name="{DynamicResource S.Tools.ConfirmCancel}" />
                                 <Button x:Name="InlineConfirmApply" Style="{StaticResource SendButtonStyle}"
                                         Content="{DynamicResource S.Tools.ConfirmApply}"
-                                        MinWidth="84" MinHeight="28" Padding="12,3" Margin="6,0,0,0" Click="OnInlineConfirmApply"
+                                        MinWidth="84" MinHeight="28" Padding="12,3" Margin="3,0,3,0" Click="OnInlineConfirmApply"
                                         AutomationProperties.AutomationId="OMNIX.InlineConfirmApply"
                                         AutomationProperties.Name="{DynamicResource S.Tools.ConfirmApply}" />
                             </StackPanel>
@@ -729,18 +790,18 @@
                                  Smaller than the other composer buttons;
                                  smooth text: normal weight (never bold/
                                  dark), full foreground, ideal formatting. -->
-                            <Button x:Name="ModeMenuButton" Style="{StaticResource MiniButton}" Margin="3,0,0,0"
+                            <Button x:Name="ModeMenuButton" Style="{StaticResource MiniButton}" Margin="2,0,2,0"
                                     AutomationProperties.AutomationId="OMNIX.AgentMode"
                                     AutomationProperties.Name="{DynamicResource S.A11y.Mode}"
                                     ToolTip="{DynamicResource S.Mode.Tip}"
                                     Click="OnModeMenu" Padding="4,0" MinWidth="0" MinHeight="18" Height="18"
-                                    FontSize="10.5" FontWeight="Normal"
+                                    FontSize="11" FontWeight="Normal"
                                     Foreground="{DynamicResource B.Foreground}"
                                     TextOptions.TextFormattingMode="Ideal"
                                     TextOptions.TextRenderingMode="Grayscale" />
                             <!-- Select model: saved/kept models from Settings;
                                  choosing one makes it the active model. -->
-                            <Button x:Name="ModelMenuButton" Style="{StaticResource MiniButton}" Margin="4,0,0,0"
+                            <Button x:Name="ModelMenuButton" Style="{StaticResource MiniButton}" Margin="2,0,2,0"
                                     AutomationProperties.AutomationId="OMNIX.SelectModel"
                                     AutomationProperties.Name="{DynamicResource S.Settings.Models}"
                                     ToolTip="{DynamicResource S.Settings.Models}"
@@ -773,9 +834,9 @@
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <TextBlock Grid.Column="0" Text="{DynamicResource S.Chat.ContextSee}"
-                           FontSize="10" Foreground="{DynamicResource B.ForegroundDim}"
-                           VerticalAlignment="Center" Margin="0,0,5,0" />
-                <TextBlock x:Name="ContextText" Grid.Column="1" Text="—" FontSize="10"
+                           FontSize="11" Foreground="{DynamicResource B.ForegroundDim}"
+                           VerticalAlignment="Center" Margin="3,0,3,0" />
+                <TextBlock x:Name="ContextText" Grid.Column="1" Text="—" FontSize="11"
                            AutomationProperties.AutomationId="OMNIX.ContextText"
                            Foreground="{DynamicResource B.ForegroundDim}" TextTrimming="CharacterEllipsis"
                            VerticalAlignment="Center" />

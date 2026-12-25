@@ -13,6 +13,7 @@ namespace OMNIX.Core.Tools
     {
         public static int StyleId(string role)
         {
+            role=(role??"").Trim().ToLowerInvariant();
             // WdBuiltinStyle values (wdStyleTitle/Heading1/BodyText),
             // literals so pure validation compiles without COM.
             if(role=="title") return -63;
@@ -41,20 +42,34 @@ namespace OMNIX.Core.Tools
             }
             return false;
         }
+        // Persian digits / integral floats accepted, like every
+        // other Word capability (models emit Persian digits and 2.0).
+        public static int ParagraphIndex(JObject a)
+        {
+            var token=a==null?null:a["paragraph"];
+            double value;
+            if(token==null || token.Type==JTokenType.Null ||
+                !double.TryParse(OMNIX.Core.Context.HostGuards
+                    .NormalizeNumericText(token.ToString().Trim()),
+                    System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out value) || value!=Math.Floor(value) ||
+                value<1 || value>10000)
+                throw new ArgumentException("An exact paragraph index between 1 and 10000 is required.");
+            return (int)value;
+        }
         public static void Validate(JObject a)
         {
-            if(a==null || a["paragraph"]==null || a["paragraph"].Type!=JTokenType.Integer ||
-                (int)a["paragraph"]<1 || (int)a["paragraph"]>10000)
-                throw new ArgumentException("An exact paragraph index between 1 and 10000 is required.");
+            ParagraphIndex(a);
             if(a["text"]==null || a["text"].Type!=JTokenType.String || string.IsNullOrWhiteSpace((string)a["text"]) ||
-                ((string)a["text"]).Length>4000 || ((string)a["text"]).Any(char.IsControl) ||
+                ((string)a["text"]).Length>4000 || ((string)a["text"]).Any(c => char.IsControl(c) && c != '\t') ||
                 HasSpoofingOrBrokenText((string)a["text"]))
                 throw new ArgumentException("text must be one nonempty paragraph of at most 4000 characters without control characters.");
             if(a["expectedBefore"]==null || a["expectedBefore"].Type!=JTokenType.String || ((string)a["expectedBefore"]).Length>4000)
                 throw new ArgumentException("expectedBefore must contain the exact inspected paragraph text (empty for a new paragraph).");
             StyleId(a["role"]!=null&&a["role"].Type==JTokenType.String?(string)a["role"]:null);
             foreach(string name in new[]{"rtl","requireBlankDocument"})
-                if(a[name]!=null && a[name].Type!=JTokenType.Boolean) throw new ArgumentException(name+" must be boolean.");
+                if(a[name]!=null && a[name].Type!=JTokenType.Null && a[name].Type!=JTokenType.Boolean) throw new ArgumentException(name+" must be boolean.");
         }
 #if !OMNIX_PURE_TEST
         public static void Prepare(Word.Document doc,JObject a)
@@ -65,7 +80,7 @@ namespace OMNIX.Core.Tools
             if((bool?)a["requireBlankDocument"]==true &&
                 (doc.Content.End-doc.Content.Start>1 || doc.Content.Text!="\r" || doc.Tables.Count!=0 || doc.Shapes.Count!=0 || doc.InlineShapes.Count!=0))
                 throw new InvalidOperationException("This template requires an empty main document. Existing content was retained; inspect and edit it instead.");
-            int index=(int)a["paragraph"], count=doc.Paragraphs.Count;
+            int index=ParagraphIndex(a), count=doc.Paragraphs.Count;
             if(index>count+1) throw new ArgumentException("Paragraph gaps are not allowed; inspect the document before appending.");
             if(index==count+1)
             {
@@ -85,7 +100,7 @@ namespace OMNIX.Core.Tools
         public static void Apply(Word.Application app,JObject a)
         {
             var doc=app.ActiveDocument; Prepare(doc,a);
-            int index=(int)a["paragraph"]; string text=(string)a["text"], role=(string)a["role"];
+            int index=ParagraphIndex(a); string text=(string)a["text"], role=((string)a["role"]).Trim().ToLowerInvariant();
             Word.UndoRecord undo=null;
             try
             {
@@ -100,8 +115,11 @@ namespace OMNIX.Core.Tools
                 // scale, theme colours, font, alignment, line spacing.
                 var plan=Agent.Database.DesignSystem.Word.PlanFor(role,rtl);
                 range.Font.Size=plan.FontSize;
+                range.Font.SizeBi=plan.FontSize;
                 range.Font.Bold=plan.Bold?-1:0;
+                range.Font.BoldBi=plan.Bold?-1:0;
                 range.Font.Name=plan.FontName;
+                range.Font.NameBi=plan.FontName;
                 range.Font.Color=(Word.WdColor)Agent.Database.DesignSystem.OleColor(plan.FontColor);
                 paragraph.Format.ReadingOrder=rtl?Word.WdReadingOrder.wdReadingOrderRtl:Word.WdReadingOrder.wdReadingOrderLtr;
                 paragraph.Format.Alignment=plan.Alignment=="center"?Word.WdParagraphAlignment.wdAlignParagraphCenter:

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Automation;
 using System.Windows.Media;
 using System.Windows.Threading;
 using OMNIX.Core.Logging;
@@ -35,24 +36,46 @@ namespace OMNIX.Core.Ui
                 // must re-sync instead of staying stale/static.
                 Loaded += (sender, args) => UpdateEmptyHero();
                 IsVisibleChanged += (sender, args) => UpdateEmptyHero();
+                ToolsBorder.PreviewKeyDown += OnToolsPreviewKeyDown;
             }
-            bool empty = _allTurns.Count == 0 && !TranscriptVisible &&
-                IsVisible;
+            // Every empty new chat carries the Preview badge (Ali),
+            // including the plain-transcript view: gating on
+            // the old transcript gate hid the badge there.
+            bool empty = _allTurns.Count == 0 && IsVisible;
             EmptyHero.Visibility = empty
                 ? Visibility.Visible : Visibility.Collapsed;
             if (empty) StartKernelAnimation();
             else StopKernelAnimation();
         }
 
+        /// <summary>Windows "Show animations" (ClientAreaAnimation):
+        /// off means reduced motion — the kernel stays a still mark
+        /// and scroll glides become instant jumps. Checked live, so
+        /// toggling the OS setting needs no pane restart.</summary>
+        internal static bool MotionAllowed()
+        {
+            try { return SystemParameters.ClientAreaAnimation; }
+            catch { return true; }
+        }
+
         private void StartKernelAnimation()
         {
+            if (!MotionAllowed()) { StopKernelAnimation(); return; }
             if (_kernelTimer != null) return;
+            // Reduced motion: Windows "animation effects" off means
+            // the hero stays still (badge/text still show).
+            try
+            {
+                if (!SystemParameters.ClientAreaAnimation) return;
+            }
+            catch { }
             _kernelTimer = new DispatcherTimer
             {
                 Interval = TimeSpan.FromMilliseconds(60)
             };
             _kernelTimer.Tick += (sender, args) =>
             {
+                if (!MotionAllowed()) { StopKernelAnimation(); return; }
                 if (!IsVisible ||
                     EmptyHero.Visibility != Visibility.Visible)
                     return;
@@ -78,17 +101,44 @@ namespace OMNIX.Core.Ui
             _kernelTimer = null;
         }
 
+        private IInputElement _toolsReturnFocus;
+
         private void OnMenuTools(object sender, RoutedEventArgs e)
         {
             RuntimeDiagnosticJournal.Ui("on_tools");
+            _toolsReturnFocus = Keyboard.FocusedElement;
             ToolsBorder.Visibility = Visibility.Visible;
             RenderTools();
+            ToolsScroll.ScrollToTop();
             ToolsSearch.Focus();
+            ToolsSearch.SelectAll();
+        }
+
+        private void CloseTools(bool returnFocus)
+        {
+            ToolsBorder.Visibility = Visibility.Collapsed;
+            if (_toolsSearchTimer != null) _toolsSearchTimer.Stop();
+            if (returnFocus && _toolsReturnFocus != null)
+                _toolsReturnFocus.Focus();
+            else if (returnFocus)
+                InputBox.Focus();
+            _toolsReturnFocus = null;
         }
 
         private void OnToolsClose(object sender, RoutedEventArgs e)
         {
-            ToolsBorder.Visibility = Visibility.Collapsed;
+            CloseTools(returnFocus: true);
+        }
+
+        /// <summary>Esc closes Tools from anywhere inside it (search
+        /// box, cards, close button) and returns focus to where the
+        /// user was. Wired once from UpdateEmptyHero's hook setup.</summary>
+        private void OnToolsPreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key != Key.Escape ||
+                ToolsBorder.Visibility != Visibility.Visible) return;
+            e.Handled = true;
+            CloseTools(returnFocus: true);
         }
 
         private void OnToolsSearchChanged(object sender,
@@ -107,7 +157,12 @@ namespace OMNIX.Core.Ui
                 {
                     _toolsSearchTimer.Stop();
                     if (ToolsBorder.Visibility == Visibility.Visible)
+                    {
                         RenderTools();
+                        // New result set starts at the top; keeping
+                        // the old offset hid the first matches.
+                        ToolsScroll.ScrollToTop();
+                    }
                 };
             }
             _toolsSearchTimer.Stop();
@@ -190,7 +245,11 @@ namespace OMNIX.Core.Ui
                 {
                     CornerRadius = new CornerRadius(7),
                     Padding = new Thickness(7, 2, 7, 2),
-                    Margin = new Thickness(0, 0, 7, 0)
+                    // Physical margins do not flip with FlowDirection:
+                    // the gap belongs on the trailing side.
+                    Margin = Localization.Strings.IsPersian(lang)
+                        ? new Thickness(7, 0, 0, 0)
+                        : new Thickness(0, 0, 7, 0)
                 };
                 icon.SetResourceReference(
                     Border.BackgroundProperty, "B.Accent");
@@ -225,18 +284,36 @@ namespace OMNIX.Core.Ui
                 {
                     if (rendered >= 140) break;
                     rendered++;
-                    var card = new Border
+                    // Real Button: keyboard Tab/Enter/Space + screen
+                    // reader role/name. A mouse-only Border card was
+                    // unreachable without a pointer.
+                    var card = new Button
                     {
-                        CornerRadius = new CornerRadius(9),
                         BorderThickness = new Thickness(1),
                         Padding = new Thickness(9, 6, 9, 6),
                         Margin = new Thickness(2, 3, 2, 3),
-                        Cursor = System.Windows.Input.Cursors.Hand
+                        Cursor = Cursors.Hand,
+                        Focusable = true,
+                        IsTabStop = true,
+                        HorizontalContentAlignment =
+                            HorizontalAlignment.Stretch,
+                        VerticalContentAlignment =
+                            VerticalAlignment.Center
                     };
+                    card.Style = FindResource("ToolCardStyle") as Style;
                     card.SetResourceReference(
-                        Border.BackgroundProperty, "B.Background");
+                        Control.BackgroundProperty, "B.Background");
                     card.SetResourceReference(
-                        Border.BorderBrushProperty, "B.Border");
+                        Control.BorderBrushProperty, "B.Border");
+                    card.SetResourceReference(
+                        Control.ForegroundProperty, "B.Foreground");
+                    AutomationProperties.SetName(card,
+                        entry.Id + ". " + entry.DisplayDescription(lang));
+                    AutomationProperties.SetAutomationId(card,
+                        "OMNIX.ToolCard." + entry.Id);
+                    AutomationProperties.SetHelpText(card,
+                        string.Format(Localization.Strings.T(
+                            "S.Tools.UsePrompt", lang), entry.Id).Trim());
                     var stack = new StackPanel();
                     var idText = new TextBlock
                     {
@@ -275,11 +352,11 @@ namespace OMNIX.Core.Ui
                             "B.ForegroundDim");
                         stack.Children.Add(argsText);
                     }
-                    card.Child = stack;
+                    card.Content = stack;
                     string capturedId = entry.Id;
-                    card.MouseLeftButtonUp += (sender, args) =>
+                    Action activate = () =>
                     {
-                        ToolsBorder.Visibility = Visibility.Collapsed;
+                        CloseTools(false);
                         string prompt = string.Format(
                             Localization.Strings.T(
                                 "S.Tools.UsePrompt", UiLanguage),
@@ -292,6 +369,7 @@ namespace OMNIX.Core.Ui
                         InputBox.CaretIndex = InputBox.Text.Length;
                         InputBox.Focus();
                     };
+                    card.Click += (sender, args) => activate();
                     ToolsPanel.Children.Add(card);
                 }
                 if (rendered >= 140) break;

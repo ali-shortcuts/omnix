@@ -248,6 +248,27 @@ namespace OMNIX.Core.Tools
             return AgentMode.Edit;
         }
 
+        /// <summary>Write-freedom rank: Ask (no tools) &lt; Plan
+        /// (preview + confirmation) &lt; Edit/Full access. The enum
+        /// values are NOT in this order (Plan=0, Ask=1, Edit=2), so
+        /// never compare modes numerically.</summary>
+        public static int WriteRank(AgentMode mode)
+        {
+            if (mode == AgentMode.Ask) return 0;
+            if (mode == AgentMode.Edit) return 2;
+            return 1; // Plan
+        }
+
+        /// <summary>True when switching from one mode to another
+        /// reduces write freedom (Edit-&gt;Plan/Ask, Plan-&gt;Ask).
+        /// A tightening mid-request must take effect on the next
+        /// write/stage; loosening never retroactively authorizes
+        /// anything by itself.</summary>
+        public static bool IsTightened(AgentMode from, AgentMode to)
+        {
+            return WriteRank(to) < WriteRank(from);
+        }
+
         public static bool IsToolBlocked(AgentMode mode, string toolName)
         {
             return mode == AgentMode.Ask &&
@@ -428,6 +449,11 @@ namespace OMNIX.Core.Tools
                 "name.define", "name.delete", "table.delete",
                 "chart.delete", "note.delete", "shape.delete",
                 "slide.delete", "bookmark.delete", "comment.delete_all",
+                // bookmark.add replaces (deletes) a same-name bookmark;
+                // single comment/footnote/endnote deletes are equally
+                // irreversible. All confirm even in Edit.
+                "bookmark.add", "comment.delete_one", "footnote.delete",
+                "endnote.delete",
                 "content_control.delete", "table.delete_row", "table.delete_column",
                 "review.accept_all", "review.reject_all", "review.accept_selection",
                 "review.reject_selection", "review.accept_one", "review.reject_one",
@@ -444,6 +470,9 @@ namespace OMNIX.Core.Tools
                 "range.merge", "range.unmerge", "table.merge_cells",
                 "table.resize", "range.hide_rows", "range.hide_columns",
                 "slide.layout", "presentation.size", "page.header_footer",
+                // Executable equivalents of listed twins: layout by
+                // name, document-wide page size, hide slide.
+                "slide.layout_by_name", "page.size", "slide.hidden",
                 // Expanded Excel catalog (ExcelCapabilityPlan HighRisk):
                 // overwriting transforms, row insertion/deletion, hiding
                 // filters, calculated-column overwrite, protection and
@@ -456,7 +485,31 @@ namespace OMNIX.Core.Tools
                 "filter.remove", "table.calculated_column",
                 "name.define_sheet", "protection.allow_edit",
                 "protection.allow_edit_delete", "calc.mode",
-                "print_titles.clear"
+                "print_titles.clear",
+                // Hide/overwrite/external Word+PPT ops confirm too
+                // (worksheet.visibility and notes.clear already did),
+                // plus document-wide / hiding / structural siblings
+                // that auto-applied in Full access (net0837): section
+                // page setup and header/footer modes, style rewrite,
+                // row/column insertion, ungrouping, worksheet
+                // move/rename/copy, row-hiding filters, print
+                // area/titles overwrites.
+                "slide.hidden", "shape.visible", "notes.set",
+                "hyperlink.add", "bookmark.add", "table.split_cell",
+                "shape.group", "shape.ungroup", "slide.move",
+                "header.even_page", "footer.even_page",
+                "page.odd_even_headers", "page.first_page_different",
+                "page.size", "page.margins", "page.orientation",
+                "page.scale", "page.fit", "page.columns",
+                "style.modify", "range.insert_rows",
+                "range.insert_columns", "outline.ungroup_rows",
+                "outline.ungroup_columns", "worksheet.move",
+                "worksheet.rename", "worksheet.copy", "name.visible",
+                "note.visible", "filter.apply",
+                "filter.by_color", "filter.custom", "filter.top_items",
+                "selection.case", "print_area.set",
+                "print_titles.rows", "print_titles.columns",
+                "shape.text"
             };
 
         public static bool IsHighRisk(string toolName, string argumentsJson)
@@ -472,7 +525,7 @@ namespace OMNIX.Core.Tools
             bool hasPassword = false;
             try
             {
-                var root = JObject.Parse(argumentsJson ?? "{}");
+                var root = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(argumentsJson ?? "{}");
                 var token = root["capability"];
                 if (token != null && token.Type == JTokenType.String)
                     capability = ((string)token).Trim().ToLowerInvariant();
@@ -560,7 +613,7 @@ namespace OMNIX.Core.Tools
     /// and the pure tests. A model-authored plan is capped at 36 steps
     /// (12 initial + appends) so a weak model cannot queue an unbounded
     /// job; a deterministically compiled plan (database engine) may run
-    /// to 160 stages because code authored every step. A Stop
+    /// to 240 stages because code authored every step. A Stop
     /// checkpoint must therefore resume up to the compiled bound: the
     /// old resume path re-imposed the 36-step model bound (and the
     /// 60,000-char model-plan size cap), so every interrupted database
@@ -570,10 +623,10 @@ namespace OMNIX.Core.Tools
     {
         public const int MaxInitialModelSteps = 12;
         public const int MaxModelPlanSteps = 36;
-        public const int MaxCompiledPlanSteps = 160;
+        public const int MaxCompiledPlanSteps = 240;
         public const int MaxCheckpointSteps = MaxCompiledPlanSteps;
         public const int MaxModelPlanChars = 60000;
-        public const int MaxCheckpointChars = 250000;
+        public const int MaxCheckpointChars = 400000;
 
         public static bool IsResumableStepCount(int steps)
         {
@@ -1070,7 +1123,7 @@ namespace OMNIX.Core.Tools
                 {
                     string specText = args.Get("spec", "");
                     if (!string.IsNullOrWhiteSpace(specText))
-                        spec = JObject.Parse(specText);
+                        spec = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(specText);
                 }
                 if (spec == null) return false;
                 if (IsComposeValue(spec["compose"]) ||
@@ -2066,7 +2119,9 @@ namespace OMNIX.Core.Tools
             {
                 "?", "؟", "چطور", "چگونه", "چیست", "چرا", "توضیح",
                 "how do", "how to", "how can", "what is", "explain",
-                "do not", "don't", "dont ", "نساز", "ننویس", "اضافه نکن",
+                "do not", "don't", "dont ", "never ", "not add",
+                "not insert", "not create", "not write", "not delete",
+                "نساز", "ننویس", "اضافه نکن",
                 "حذف نکن", "تغییر نده", "هیچ تغییری", "فقط بررسی",
                 "فقط بخوان", "read only", "review only"
             };
@@ -2098,16 +2153,30 @@ namespace OMNIX.Core.Tools
         {
             string t = Norm(text);
             if (Reject(t)) return null;
+            // Norm is length-preserving, so match indices map back to
+            // the trimmed original: quoted captures slice the ORIGINAL
+            // text, keeping ZWNJ (می‌شود) that Norm turned into a
+            // space for matching.
+            string original = (text ?? "").Trim();
             string h = (host ?? "").Trim();
             if (string.Equals(h, "Excel", StringComparison.OrdinalIgnoreCase))
-                return ExcelRoute(t, activeSheet);
+                return ExcelRoute(t, original, activeSheet);
             if (string.Equals(h, "PowerPoint",
                     StringComparison.OrdinalIgnoreCase))
-                return PowerPointRoute(t, currentSlide);
+                return PowerPointRoute(t, original, currentSlide);
             return null;
         }
 
-        private static RoutedIntent ExcelRoute(string t, string sheet)
+        private static string OriginalSlice(string original,
+            System.Text.RegularExpressions.Group group)
+        {
+            if (original == null || group.Index + group.Length >
+                    original.Length)
+                return group.Value;
+            return original.Substring(group.Index, group.Length);
+        }
+
+        private static RoutedIntent ExcelRoute(string t, string original, string sheet)
         {
             if (string.IsNullOrWhiteSpace(sheet)) return null;
             var rx = System.Text.RegularExpressions.RegexOptions.IgnoreCase;
@@ -2152,14 +2221,14 @@ namespace OMNIX.Core.Tools
                 @"(?:write|put|enter|type)\s+" + Quoted +
                 @"\s+(?:in|into|to)\s+(?:cell\s+)?(" + Cell + @")", rx);
             if (m.Success)
-            { value = m.Groups[1].Value; address = m.Groups[2].Value; }
+            { value = OriginalSlice(original, m.Groups[1]); address = m.Groups[2].Value; }
             if (value == null)
             {
                 m = System.Text.RegularExpressions.Regex.Match(t,
                     @"در\s+(?:سلول\s+)?(" + Cell + @")\s+" + Quoted +
                     @"\s+بنویس", rx);
                 if (m.Success)
-                { address = m.Groups[1].Value; value = m.Groups[2].Value; }
+                { address = m.Groups[1].Value; value = OriginalSlice(original, m.Groups[2]); }
             }
             if (value == null)
             {
@@ -2167,7 +2236,7 @@ namespace OMNIX.Core.Tools
                     @"در\s+(?:سلول\s+)?(" + Cell + @")\s+بنویس\s*:?\s*" +
                     Quoted, rx);
                 if (m.Success)
-                { address = m.Groups[1].Value; value = m.Groups[2].Value; }
+                { address = m.Groups[1].Value; value = OriginalSlice(original, m.Groups[2]); }
             }
             if (value == null)
             {
@@ -2263,7 +2332,7 @@ namespace OMNIX.Core.Tools
         }
 
         private static RoutedIntent PowerPointRoute(string t,
-            int currentSlide)
+            string original, int currentSlide)
         {
             var rx = System.Text.RegularExpressions.RegexOptions.IgnoreCase;
             var m = System.Text.RegularExpressions.Regex.Match(t,
@@ -2279,7 +2348,8 @@ namespace OMNIX.Core.Tools
                     @"\s+(?:اضافه کن|بساز|ایجاد کن)", rx);
             if (m.Success)
             {
-                var args = new JObject { ["title"] = m.Groups[1].Value };
+                string title = OriginalSlice(original, m.Groups[1]);
+                var args = new JObject { ["title"] = title };
                 // Exact insertion index: after the current slide when
                 // known (plan coverage requires it), else append = 1
                 // only when the deck position is truly unknown is wrong,
@@ -2287,8 +2357,8 @@ namespace OMNIX.Core.Tools
                 if (currentSlide < 1) return null;
                 args["index"] = currentSlide + 1;
                 return Route(ToolNames.InsertSlide, args, "Home",
-                    "New slide \"" + m.Groups[1].Value + "\"",
-                    "اسلاید جدید «" + m.Groups[1].Value + "»");
+                    "New slide \"" + title + "\"",
+                    "اسلاید جدید «" + title + "»");
             }
             m = System.Text.RegularExpressions.Regex.Match(t,
                 @"(?:add\s+)?speaker\s+notes?\s+(?:to|for)\s+slide\s+" +
@@ -2307,7 +2377,7 @@ namespace OMNIX.Core.Tools
                     new JObject
                     {
                         ["slide"] = slide,
-                        ["notes"] = m.Groups[2].Value
+                        ["notes"] = OriginalSlice(original, m.Groups[2])
                     },
                     "View", "Speaker notes on slide " + slide,
                     "یادداشت سخنران اسلاید " + slide);
@@ -2756,15 +2826,28 @@ namespace OMNIX.Core.Tools
 
         public string Get(string key, string fallback)
         {
-            var token = _obj[key];
-            if (token == null) return fallback;
+            var token = Token(key);
+            // Explicit JSON null means omitted (nullable-schema models
+            // emit it); token.ToString() is "" and lost the fallback.
+            if (token == null || token.Type == JTokenType.Null)
+                return fallback;
             string s = token.ToString();
             return s ?? fallback;
         }
 
         public JToken Token(string key)
         {
-            return _obj[key];
+            // Tool names are normalized case-insensitively; argument
+            // keys must be too, or {"Value":"x"} reads as a missing
+            // value and write_to_cell clears the cell. Exact-case
+            // key wins on collision.
+            var exact = _obj[key];
+            if (exact != null) return exact;
+            foreach (var prop in _obj.Properties())
+                if (string.Equals(prop.Name, key,
+                        StringComparison.OrdinalIgnoreCase))
+                    return prop.Value;
+            return null;
         }
     }
 
@@ -3092,7 +3175,13 @@ namespace OMNIX.Core.Tools
             }
             JToken argument = obj["args"] ?? obj["arguments"] ??
                 obj["parameters"] ?? obj["input"] ?? obj["params"];
-            if (argument == null)
+            bool argumentEmpty = argument == null ||
+                argument.Type == JTokenType.Null ||
+                (argument is JObject &&
+                    ((JObject)argument).Count == 0) ||
+                (argument.Type == JTokenType.String &&
+                    string.IsNullOrWhiteSpace((string)argument));
+            if (argumentEmpty)
             {
                 // Flattened weak-model shape:
                 // {"tool":"write_to_cell","sheet":"S","address":"A1"}
@@ -3100,10 +3189,14 @@ namespace OMNIX.Core.Tools
                 // discarding them looped on preview errors.
                 var flat = new JObject();
                 foreach (var prop in obj.Properties())
-                    if (!new[]{"tool","name","function","tool_name","toolName"}
+                    if (!new[]{"tool","name","function","tool_name","toolName",
+                            "args","arguments","parameters","input","params"}
                             .Contains(prop.Name))
                         flat[prop.Name] = prop.Value.DeepClone();
-                argument = flat;
+                // args:null/{}/"" beside flattened fields must not
+                // discard them; with no flat fields the empty
+                // argument stands as {} below.
+                if (flat.Count > 0) argument = flat;
             }
             // Match native wrapper decoding: some providers JSON-encode
             // args as a string. Decode one layer only; the Gateway
@@ -3152,7 +3245,7 @@ namespace OMNIX.Core.Tools
         private static JObject TryParseObject(string text)
         {
             if (string.IsNullOrWhiteSpace(text)) return null;
-            try { return JObject.Parse(text); }
+            try { return OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(text); }
             catch { return null; }
         }
 
@@ -3487,7 +3580,7 @@ namespace OMNIX.Core.Tools
                         raw = raw.Substring(9, raw.Length - 12).Trim();
                     if (key.Length == 0) continue;
                     JToken value;
-                    try { value = JToken.Parse(RepairJson(raw)); }
+                    try { value = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseTokenBounded(RepairJson(raw)); }
                     catch { value = new JValue(raw); }
                     args[key] = value;
                 }

@@ -39,15 +39,21 @@ namespace OMNIX.Core.Ui
             value = 0;
             if (string.IsNullOrWhiteSpace(text)) return false;
             string t = text.Trim();
-            var chars = new char[t.Length];
+            var chars = new System.Text.StringBuilder(t.Length);
             for (int i = 0; i < t.Length; i++)
             {
                 char c = t[i];
                 if (c >= '\u06F0' && c <= '\u06F9') c = (char)('0' + (c - '\u06F0'));
                 else if (c >= '\u0660' && c <= '\u0669') c = (char)('0' + (c - '\u0660'));
-                chars[i] = c;
+                // Thousands separators as typed in fa/en
+                // ("۱٬۰۰۰", "1,000", "1 000") are grouping, not
+                // garbage that resets the limit to the fallback.
+                else if (c == '\u066C' || c == ',' || c == ' ' ||
+                         c == '\u00A0' || c == '\u2009')
+                    continue;
+                chars.Append(c);
             }
-            return int.TryParse(new string(chars), out value);
+            return int.TryParse(chars.ToString(), out value);
         }
 
         /// <summary>Execution delay to persist from the Settings controls.
@@ -72,6 +78,10 @@ namespace OMNIX.Core.Ui
             bool teachingMode, int sliderValue, int currentDelayMs,
             bool sliderUntouchedSinceLoad)
         {
+            // Clamp both inputs: a hand-edited settings value or a
+            // tool-set delay must not persist an absurd pace.
+            sliderValue = Math.Max(0, Math.Min(5000, sliderValue));
+            currentDelayMs = Math.Max(0, Math.Min(5000, currentDelayMs));
             int delay = visibleSteps ? sliderValue : 0;
             if (visibleSteps && sliderUntouchedSinceLoad &&
                 currentDelayMs > 0)
@@ -100,7 +110,10 @@ namespace OMNIX.Core.Ui
                     (c >= 'A' && c <= 'Z') ||
                     (c >= '0' && c <= '9') ||
                     c == '.' || c == '-' || c == '_' || c == '/' ||
-                    c == ':' || c == '+';
+                    // '@' leads every Cloudflare Workers AI model id
+                    // (@cf/meta/...); without it those models were
+                    // always "<invalid>" in the bug monitor.
+                    c == ':' || c == '+' || c == '@';
                 if (!ok) return "<invalid>";
             }
             // Known API-key prefixes are never model ids, however short
@@ -112,7 +125,8 @@ namespace OMNIX.Core.Ui
                          "sk-", "sk_", "gsk_", "xai-", "hf_", "nvapi-",
                          "csk-", "pplx-", "r8_", "fw_", "pa-", "aiza",
                          "aq.", "ghp_", "gho_", "ghu_", "ghs_", "ghr_",
-                         "github_pat_", "xoxb-", "xoxp-", "akia", "asia"
+                         "github_pat_", "xoxb-", "xoxp-", "akia", "asia",
+                         "ya29.", "glpat-", "eyj"
                      })
                 if (lower.StartsWith(prefix, StringComparison.Ordinal))
                     return "<invalid>";
@@ -122,13 +136,13 @@ namespace OMNIX.Core.Ui
             // mixed case joined only by '-'). Judge by segment shape:
             // a key is random chunks (upper+lower+digit in one chunk,
             // or several long lower+digit chunks, or a UUID); a model
-            // id is word/number segments. Id structure ('/', ':',
-            // '.', '+') still passes outright.
-            if (v.Length >= 32 &&
-                v.IndexOfAny(new[] { '/', ':', '.', '+' }) < 0)
+            // id is word/number segments. Separators do NOT exempt a
+            // token: a JWT or ya29.* OAuth token contains '.'/'-'
+            // and previously passed verbatim.
+            if (v.Length >= 32)
             {
                 if (IsUuidShape(v)) return "<invalid>";
-                string[] segments = v.Split('-', '_');
+                string[] segments = v.Split('-', '_', '/', ':', '.', '+', '@');
                 int randomChunks = 0, lowerDigitChunks = 0;
                 foreach (string segment in segments)
                 {
@@ -175,7 +189,15 @@ namespace OMNIX.Core.Ui
         public static string NormalizeBusinessLocale(string text)
         {
             string t = (text ?? "").Trim();
-            return t.Length == 0 ? DefaultBusinessLocale : t;
+            if (t.Length == 0) return DefaultBusinessLocale;
+            // Bounded: this string is persisted and injected into
+            // prompts; an unbounded paste bloats both. Never split
+            // a surrogate pair at the cap: a lone surrogate would
+            // persist and inject as a broken character.
+            if (t.Length <= 200) return t;
+            int cut = 200;
+            if (char.IsHighSurrogate(t[cut - 1])) cut--;
+            return t.Substring(0, cut);
         }
     }
 }
