@@ -55,5 +55,8 @@ jobs:
         run: |
           set -o pipefail
           dotnet run --project tests/OMNIX.DatabaseTests/OMNIX.DatabaseTests.csproj -c Release | tee test-output.log
+      # always(): a red suite step must not skip this gate and hide
+      # stale docs behind the test failure.
       - name: Docs test total vs actual suite count
+        if: ${{ always() && hashFiles('test-output.log') != '' }}
         run: python3 build/check-docs-counts.py --test-log test-output.log

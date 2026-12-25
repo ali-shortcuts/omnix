@@ -252,6 +252,8 @@ jobs:
             @{ Name = 'Lite';    Defines = @("/DMyAppVersion=$ver", "/DVstoSha256=$vstoSha256"); Log = 'build\artifact\inno-compile.log' },
             @{ Name = 'Offline'; Defines = @("/DMyAppVersion=$ver", '/DOfflineBundle');         Log = 'build\artifact\inno-compile-offline.log' }
           )
+          # No stale unsigned artifact may survive into this run's evidence.
+          Remove-Item -LiteralPath "installer\Output\OMNIX-Setup-$ver-Lite.exe","installer\Output\OMNIX-Setup-$ver-Offline.exe" -Force -ErrorAction SilentlyContinue
           foreach ($variant in $variants) {
             $defines = $variant.Defines
             $compilerOutput = & $iscc @defines "installer/installer.iss" 2>&1
