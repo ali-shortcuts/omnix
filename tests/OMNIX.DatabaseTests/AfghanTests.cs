@@ -61,13 +61,13 @@ internal static class AfghanTests
             "afghan fuel types پترول/دیزل/گاز");
         _eq("موجودی دفتری (لیتر/کیلو)", fuel.Entity("tanks").Field("book_stock").Label,
             "afghan fuel stock heading has unit");
-        _eq(6500.0, Eval(fuel, "tanks", "book_stock", 0), "afghan fuel book stock opening+received-sold");
+        _eq(5630.0, Eval(fuel, "tanks", "book_stock", 0), "afghan fuel book stock opening+received-sold"); // 1000 + 5000 خرید - 370 فروش (db0137 derived)
         _eq(-50.0, Eval(fuel, "tanks", "variance", 0), "afghan fuel tank variance dip-book");
         Check(fuel.Summary.Metrics.Any(m => m.Aggregate == "sumif" && m.Criteria == "پترول"),
             "afghan fuel summary sumif پترول");
         _eq(24500.0, Eval(fuel, "daily_sales", "total", 0), "afghan fuel daily total");
         _eq("{total}-{cash}", fuel.Entity("daily_sales").Field("credit").Formula, "afghan fuel daily قرضی formula"); // 24500-20000
-        _eq(350.0, Eval(fuel, "pumps", "meter_sold", 0), "afghan fuel meter sold");
+        _eq(370.0, Eval(fuel, "pumps", "meter_sold", 0), "afghan fuel meter sold");
         _eq("{total}-{paid}", fuel.Entity("credit_sales").Field("balance").Formula, "afghan fuel قرض باقی‌مانده formula");
         _eq(310000.0, Eval(fuel, "purchases", "total", 0), "afghan fuel purchase total");
         Check(fuel.Summary.Metrics.Count == 14, "afghan fuel summary metrics");
@@ -82,7 +82,7 @@ internal static class AfghanTests
             .Contains("۲۱ عیار (کویتی/عربی)"), "afghan gold Kuwaiti 21k choice");
         Check(gold.Entities.SelectMany(e => e.Fields)
             .Where(f => f.Type == "formula")
-            .All(f => !f.Formula.Contains("purity")), "afghan gold no double purity");
+            .All(f => f.Formula == null || !f.Formula.Contains("purity")), "afghan gold no double purity"); // aggregate sale_count has no formula text (db0137)
         _eq(5.0, Eval(gold, "items", "net_weight", 0), "afghan gold وزن خالص after سنگ");
         _eq(20000.0, Eval(gold, "sales", "gold_price", 0), "afghan gold price = weight x rate once");
         _eq("{gold_price}+{making_total}", gold.Entity("sales").Field("total").Formula, "afghan gold total + اجرت ساخت formula"); // 20000+1500

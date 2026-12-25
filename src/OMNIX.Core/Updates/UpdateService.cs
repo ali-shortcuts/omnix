@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Net;
 using System.Security.Cryptography;
+using System.Threading;
 using System.Text;
 using Newtonsoft.Json.Linq;
 using OMNIX.Core.Logging;
@@ -27,7 +28,10 @@ namespace OMNIX.Core.Updates
         MalformedResponse,
         MissingAsset,
         ChecksumMismatch,
-        DownloadError
+        DownloadError,
+        // The user cancelled (banner close): the transfer itself was
+        // aborted, not merely ignored after it finished.
+        Cancelled
     }
 
     /// <summary>
@@ -252,6 +256,33 @@ namespace OMNIX.Core.Updates
     }
 
     /// <summary>
+    /// One installer-download progress sample. Percent/TotalBytes are
+    /// null when the server sent no usable Content-Length (chunked or
+    /// compressed responses): the UI must then show bytes-so-far as an
+    /// indeterminate download, never invent a percent or freeze at a
+    /// bare "Downloading…" with no sign of life.
+    /// </summary>
+    public struct UpdateDownloadProgress
+    {
+        public UpdateDownloadProgress(long bytesReceived,
+            long? totalBytes, int? percent)
+        {
+            BytesReceived = bytesReceived;
+            TotalBytes = totalBytes;
+            Percent = percent;
+        }
+
+        public long BytesReceived { get; private set; }
+        public long? TotalBytes { get; private set; }
+        /// <summary>Whole percent 0-100, or null when indeterminate.</summary>
+        public int? Percent { get; private set; }
+        public bool IsIndeterminate
+        {
+            get { return !Percent.HasValue; }
+        }
+    }
+
+    /// <summary>
     /// "Check for updates" against the public GitHub releases of
     /// ali-shortcuts/omnix. All decision logic is pure and takes injected
     /// fetch/download delegates, so it is fully testable with no network;
@@ -273,6 +304,14 @@ namespace OMNIX.Core.Updates
 
         private const int TimeoutMilliseconds = 15000;
         private const int DownloadReadTimeoutMilliseconds = 30000;
+        // Whole-download deadline: ReadWriteTimeout alone only bounds one
+        // read, so a slow-drip server (a byte every 29s) could hold the
+        // update busy forever. 5 minutes is generous for a ~3 MB Lite.
+        private static readonly TimeSpan DownloadDeadline =
+            TimeSpan.FromMinutes(5);
+        private const int MaxRedirects = 5;
+        private const int JsonTotalTimeoutMilliseconds = 60000;
+        private const int InstallerTotalTimeoutMilliseconds = 300000;
 
         private static readonly string[] AllowedHosts =
         {
@@ -312,14 +351,17 @@ namespace OMNIX.Core.Updates
             catch (Exception ex)
             {
                 return CheckFailure(UpdateStatus.MalformedResponse, null,
-                    "Release response is not valid JSON: " + ex.Message);
+                    "Release response is not valid JSON: " + ex.Message, ex);
             }
 
             // "latest" excludes these, but never trust a body that says
             // otherwise: a draft/prerelease must not become an update.
-            if (BoolValue(root["draft"]) || BoolValue(root["prerelease"]))
+            // Fail closed on shape too: GitHub always sends both as
+            // booleans, so a missing/wrong-typed value is malformed.
+            if (!IsExplicitFalse(root["draft"]) ||
+                !IsExplicitFalse(root["prerelease"]))
                 return CheckFailure(UpdateStatus.MalformedResponse, null,
-                    "Release is a draft or prerelease; refusing it.");
+                    "Release is a draft/prerelease or omits that state; refusing it.");
             string tag = StringValue(root["tag_name"]);
             UpdateVersion version;
             if (!UpdateVersion.TryParse(tag, out version))
@@ -327,6 +369,18 @@ namespace OMNIX.Core.Updates
                     "Release tag is not a two-number version: " +
                     (string.IsNullOrEmpty(tag) ? "(missing)" : tag));
 
+            // Feature-flag manifest piggyback (optional): a
+            // "featureFlags" object in the release payload feeds the
+            // kill-switch/canary registry with no extra request.
+            // Absent/malformed = fail-open defaults; never blocks
+            // the update check itself.
+            try
+            {
+                var flags = root["featureFlags"] as JObject;
+                Settings.FeatureFlagGate.SetRemoteManifest(
+                    flags != null ? flags.ToString() : null);
+            }
+            catch { }
             JArray assets = root["assets"] as JArray;
             if (assets == null)
                 return CheckFailure(UpdateStatus.MalformedResponse, null,
@@ -345,8 +399,9 @@ namespace OMNIX.Core.Updates
                 string name = StringValue(asset["name"]);
                 string url = StringValue(asset["browser_download_url"]);
                 string state = StringValue(asset["state"]);
-                if (state != null &&
-                    !string.Equals(state, "uploaded",
+                // Fail closed: only an asset GitHub reports as fully
+                // "uploaded" counts; missing/other states do not.
+                if (!string.Equals(state, "uploaded",
                         StringComparison.OrdinalIgnoreCase))
                     continue;
                 if (string.IsNullOrEmpty(name))
@@ -403,10 +458,10 @@ namespace OMNIX.Core.Updates
             return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
         }
 
-        private static bool BoolValue(JToken token)
+        private static bool IsExplicitFalse(JToken token)
         {
             return token != null && token.Type == JTokenType.Boolean &&
-                   (bool)token;
+                   !(bool)token;
         }
 
         /// <summary>Exact installer file name for a version.</summary>
@@ -459,9 +514,10 @@ namespace OMNIX.Core.Updates
         }
 
         private static UpdateCheckResult CheckFailure(UpdateStatus status,
-            UpdateVersion? currentVersion, string message)
+            UpdateVersion? currentVersion, string message,
+            Exception exception = null)
         {
-            RecordUpdateFailure("update_check", status, message, null);
+            RecordUpdateFailure("update_check", status, message, exception);
             return new UpdateCheckResult(status, currentVersion, null, message);
         }
 
@@ -509,7 +565,7 @@ namespace OMNIX.Core.Updates
             catch (Exception ex)
             {
                 return CheckFailure(UpdateStatus.NetworkError, currentVersion,
-                    "Could not reach GitHub: " + ex.Message);
+                    "Could not reach GitHub: " + ex.Message, ex);
             }
 
             UpdateCheckResult parsed = ParseLatestReleaseJson(json);
@@ -548,7 +604,14 @@ namespace OMNIX.Core.Updates
         /// <summary>Real-network check; see the injected overload.</summary>
         public static UpdateCheckResult CheckForUpdate(UpdateVersion currentVersion)
         {
-            return CheckForUpdate(currentVersion, url => FetchLatestReleaseJson());
+            return CheckForUpdate(currentVersion, CancellationToken.None);
+        }
+
+        public static UpdateCheckResult CheckForUpdate(
+            UpdateVersion currentVersion, CancellationToken cancellation)
+        {
+            return CheckForUpdate(currentVersion,
+                url => FetchLatestReleaseJson(cancellation));
         }
 
         // ----------------------------------------------------------------
@@ -679,6 +742,23 @@ namespace OMNIX.Core.Updates
             UpdateReleaseInfo release, Func<string, byte[]> download,
             int maxInstallerBytes, int maxChecksumBytes)
         {
+            return DownloadAndVerify(release, download,
+                maxInstallerBytes, maxChecksumBytes,
+                CancellationToken.None);
+        }
+
+        /// <summary>
+        /// Cancellable form: the token is honoured before the checksum
+        /// fetch, between the two fetches (cancelling during SHA256SUMS
+        /// never starts the installer transfer) and after the installer
+        /// fetch, and a downloader that aborts on the token surfaces as
+        /// <see cref="UpdateStatus.Cancelled"/>, never DownloadError.
+        /// </summary>
+        public static UpdateDownloadResult DownloadAndVerify(
+            UpdateReleaseInfo release, Func<string, byte[]> download,
+            int maxInstallerBytes, int maxChecksumBytes,
+            CancellationToken cancellationToken)
+        {
             if (release == null)
                 return DownloadFailure(UpdateStatus.MissingAsset, null, null,
                     null, "No release was supplied.");
@@ -702,6 +782,9 @@ namespace OMNIX.Core.Updates
                 !(string.Equals(release.Tag, release.Version.ToString(),
                       StringComparison.Ordinal) ||
                   string.Equals(release.Tag,
+                      "V" + release.Version.ToPlainString(),
+                      StringComparison.Ordinal) ||
+                  string.Equals(release.Tag,
                       release.Version.ToPlainString(),
                       StringComparison.Ordinal)) ||
                 !IsReleaseAssetUrl(release.LiteAssetUrl, release.Tag,
@@ -716,16 +799,23 @@ namespace OMNIX.Core.Updates
                 return DownloadFailure(UpdateStatus.DownloadError, release,
                     null, null, "Invalid download size limits.");
 
+            if (cancellationToken.IsCancellationRequested)
+                return DownloadCancelled(release, null);
             byte[] sumsBytes;
             try
             {
                 sumsBytes = download(release.ChecksumAssetUrl);
             }
+            catch (OperationCanceledException)
+                when (cancellationToken.IsCancellationRequested)
+            {
+                return DownloadCancelled(release, null);
+            }
             catch (Exception ex)
             {
                 return DownloadFailure(UpdateStatus.DownloadError, release,
                     null, null, "Could not download " + ChecksumAssetName +
-                    ": " + ex.Message);
+                    ": " + ex.Message, ex);
             }
             if (sumsBytes == null || sumsBytes.Length == 0)
                 return DownloadFailure(UpdateStatus.DownloadError, release,
@@ -743,16 +833,23 @@ namespace OMNIX.Core.Updates
                     release.LiteAssetName + "; refusing to download " +
                     "unverified bytes.");
 
+            if (cancellationToken.IsCancellationRequested)
+                return DownloadCancelled(release, expected);
             byte[] installer;
             try
             {
                 installer = download(release.LiteAssetUrl);
             }
+            catch (OperationCanceledException)
+                when (cancellationToken.IsCancellationRequested)
+            {
+                return DownloadCancelled(release, expected);
+            }
             catch (Exception ex)
             {
                 return DownloadFailure(UpdateStatus.DownloadError, release,
                     expected, null, "Could not download " +
-                    release.LiteAssetName + ": " + ex.Message);
+                    release.LiteAssetName + ": " + ex.Message, ex);
             }
             if (installer == null || installer.Length == 0)
                 return DownloadFailure(UpdateStatus.DownloadError, release,
@@ -764,6 +861,8 @@ namespace OMNIX.Core.Updates
                     " is implausibly large (" + installer.Length +
                     " bytes, cap " + maxInstallerBytes + ").");
 
+            if (cancellationToken.IsCancellationRequested)
+                return DownloadCancelled(release, expected);
             string actual = ComputeSha256Hex(installer);
             if (!VerifySha256(installer, expected))
                 return DownloadFailure(UpdateStatus.ChecksumMismatch, release,
@@ -781,18 +880,96 @@ namespace OMNIX.Core.Updates
         public static UpdateDownloadResult DownloadAndVerify(
             UpdateReleaseInfo release)
         {
+            return DownloadAndVerify(release, CancellationToken.None,
+                (Action<UpdateDownloadProgress>)null);
+        }
+
+        /// <summary>
+        /// Real-network cancellable download + verify. Cancelling aborts
+        /// the in-flight HTTP request (not just the launch afterwards),
+        /// so bandwidth, the busy flag and the cross-pane update mutex
+        /// are released promptly. <paramref name="installerProgress"/>
+        /// receives whole percents (0-100) of the installer body when
+        /// the server reports a length; it runs on the download thread.
+        /// </summary>
+        public static UpdateDownloadResult DownloadAndVerify(
+            UpdateReleaseInfo release, CancellationToken cancellationToken)
+        {
+            return DownloadAndVerify(release, cancellationToken,
+                (Action<UpdateDownloadProgress>)null);
+        }
+
+        public static UpdateDownloadResult DownloadAndVerify(
+            UpdateReleaseInfo release,
+            CancellationToken cancellationToken,
+            Action<int> installerProgress)
+        {
+            return DownloadAndVerify(release, cancellationToken,
+                installerProgress == null
+                    ? (Action<UpdateDownloadProgress>)null
+                    : progress =>
+                    {
+                        if (progress.Percent.HasValue)
+                            installerProgress(progress.Percent.Value);
+                    });
+        }
+
+        /// <summary>
+        /// Same, with full progress samples: indeterminate
+        /// (bytes-so-far, no percent) when the server reports no
+        /// Content-Length, so the banner still moves.
+        /// </summary>
+        public static UpdateDownloadResult DownloadAndVerify(
+            UpdateReleaseInfo release,
+            CancellationToken cancellationToken,
+            Action<UpdateDownloadProgress> installerProgress)
+        {
             return DownloadAndVerify(release,
                 url => DownloadBytes(url,
                     url == (release == null ? null : release.ChecksumAssetUrl)
                         ? DefaultMaxChecksumBytes
-                        : DefaultMaxInstallerBytes));
+                        : DefaultMaxInstallerBytes,
+                    cancellationToken,
+                    url == (release == null ? null : release.ChecksumAssetUrl)
+                        ? null : installerProgress),
+                DefaultMaxInstallerBytes, DefaultMaxChecksumBytes,
+                cancellationToken);
+        }
+
+        /// <summary>
+        /// Builds one progress sample. A missing/non-positive
+        /// Content-Length (HttpWebResponse reports -1) is
+        /// indeterminate; a length smaller than the bytes already read
+        /// (lying/truncated header) clamps to 100, never over.
+        /// </summary>
+        public static UpdateDownloadProgress CreateProgress(
+            long bytesReceived, long contentLength)
+        {
+            long bytes = bytesReceived < 0 ? 0 : bytesReceived;
+            if (contentLength <= 0)
+                return new UpdateDownloadProgress(bytes, null, null);
+            int percent = (int)Math.Min(100,
+                bytes * 100 / contentLength);
+            return new UpdateDownloadProgress(bytes, contentLength,
+                percent);
+        }
+
+        // User cancellation is not a failure: no failure record here
+        // (the UI records the cancel itself), bytes always discarded.
+        private static UpdateDownloadResult DownloadCancelled(
+            UpdateReleaseInfo release, string expected)
+        {
+            return new UpdateDownloadResult(UpdateStatus.Cancelled,
+                release, null, expected, null,
+                "Update download cancelled by the user; the transfer " +
+                "was aborted and nothing was run.");
         }
 
         private static UpdateDownloadResult DownloadFailure(UpdateStatus status,
             UpdateReleaseInfo release, string expected, string actual,
-            string message)
+            string message, Exception exception = null)
         {
-            RecordUpdateFailure("update_download", status, message, null);
+            RecordUpdateFailure("update_download", status, message, exception);
             return new UpdateDownloadResult(status, release, null,
                 expected, actual, message);
         }
@@ -830,25 +1007,114 @@ namespace OMNIX.Core.Updates
         /// </summary>
         public static string FetchLatestReleaseJson()
         {
+            return FetchLatestReleaseJson(CancellationToken.None);
+        }
+
+        public static string FetchLatestReleaseJson(
+            CancellationToken cancellation)
+        {
             byte[] bytes = DownloadBytesCore(LatestReleaseApiUrl,
-                DefaultMaxReleaseJsonBytes, "application/vnd.github+json");
+                DefaultMaxReleaseJsonBytes, "application/vnd.github+json",
+                cancellation, JsonTotalTimeoutMilliseconds, null);
             return Encoding.UTF8.GetString(bytes);
         }
 
         /// <summary>
-        /// Bounded GET of an allowlisted https URL. HttpWebRequest follows
-        /// redirects (GitHub asset URLs redirect to the release-assets
-        /// host); the final ResponseUri is re-validated against the same
-        /// allowlist, and the checksum check in DownloadAndVerify is the
-        /// final guard over whatever bytes arrive. Throws on any failure.
+        /// Resolves one redirect hop: the absolute target only when it is
+        /// itself an allowlisted https GitHub URL, else null. Every hop is
+        /// validated (auto-redirect would silently traverse intermediate
+        /// hosts and only the final URI could be checked).
         /// </summary>
+        public static string ResolveRedirectUrl(string currentUrl,
+            string location)
+        {
+            Uri current, target;
+            if (string.IsNullOrWhiteSpace(location) ||
+                !Uri.TryCreate(currentUrl, UriKind.Absolute, out current) ||
+                !Uri.TryCreate(current, location.Trim(), out target))
+                return null;
+            return IsAllowedDownloadUrl(target.AbsoluteUri)
+                ? target.AbsoluteUri : null;
+        }
+
+        /// <summary>True when the whole-download deadline has passed.</summary>
+        public static bool IsDownloadDeadlineExceeded(DateTime startUtc,
+            DateTime nowUtc, TimeSpan limit)
+        {
+            return limit > TimeSpan.Zero && nowUtc - startUtc > limit;
+        }
+
+        /// <summary>
+        /// Bounded GET of an allowlisted https URL. Redirects are followed
+        /// manually (GitHub asset URLs redirect to the release-assets
+        /// host) with every hop re-validated against the allowlist, a
+        /// whole-download deadline bounds slow-drip servers, and the
+        /// checksum check in DownloadAndVerify is the final guard over
+        /// whatever bytes arrive. Throws on any failure.
+        /// </summary>
+        public static bool IsRedirectStatus(int statusCode)
+        {
+            return statusCode == 301 || statusCode == 302 ||
+                   statusCode == 303 || statusCode == 307 ||
+                   statusCode == 308;
+        }
+
+        public static bool TryResolveRedirect(string currentUrl,
+            string location, out string nextUrl)
+        {
+            nextUrl = ResolveRedirectUrl(currentUrl, location);
+            return nextUrl != null;
+        }
+
         public static byte[] DownloadBytes(string url, int maxBytes)
         {
-            return DownloadBytesCore(url, maxBytes, "*/*");
+            return DownloadBytes(url, maxBytes, CancellationToken.None,
+                (Action<UpdateDownloadProgress>)null);
+        }
+
+        public static byte[] DownloadBytes(string url, int maxBytes,
+            CancellationToken cancellation)
+        {
+            return DownloadBytes(url, maxBytes, cancellation,
+                (Action<UpdateDownloadProgress>)null);
+        }
+
+        /// <summary>
+        /// Cancellable bounded GET: cancelling aborts the live request
+        /// and any in-progress body read, surfacing as
+        /// <see cref="OperationCanceledException"/>. Progress reports
+        /// whole percents when Content-Length is known.
+        /// </summary>
+        public static byte[] DownloadBytes(string url, int maxBytes,
+            CancellationToken cancellationToken, Action<int> progress)
+        {
+            return DownloadBytes(url, maxBytes, cancellationToken,
+                progress == null
+                    ? (Action<UpdateDownloadProgress>)null
+                    : sample =>
+                    {
+                        if (sample.Percent.HasValue)
+                            progress(sample.Percent.Value);
+                    });
+        }
+
+        /// <summary>
+        /// Same, with full progress samples (indeterminate
+        /// bytes-so-far when Content-Length is missing).
+        /// </summary>
+        public static byte[] DownloadBytes(string url, int maxBytes,
+            CancellationToken cancellationToken,
+            Action<UpdateDownloadProgress> progress)
+        {
+            return DownloadBytesCore(url, maxBytes, "*/*",
+                cancellationToken, InstallerTotalTimeoutMilliseconds,
+                progress);
         }
 
         private static byte[] DownloadBytesCore(string url, int maxBytes,
-            string accept)
+            string accept, CancellationToken cancellationToken,
+            int totalTimeoutMilliseconds,
+            Action<UpdateDownloadProgress> progress)
         {
             if (maxBytes <= 0)
                 throw new ArgumentOutOfRangeException("maxBytes");
@@ -857,49 +1123,159 @@ namespace OMNIX.Core.Updates
                     "Refusing to download from a non-GitHub URL: " + url);
 
             EnsureTls();
-            var request = (HttpWebRequest)WebRequest.Create(url.Trim());
-            request.Method = "GET";
-            request.UserAgent = "OMNIX";
-            request.Accept = accept;
-            request.Timeout = TimeoutMilliseconds;
-            request.ReadWriteTimeout = DownloadReadTimeoutMilliseconds;
-            request.AllowAutoRedirect = true;
-            request.MaximumAutomaticRedirections = 5;
-
-            using (var response = (HttpWebResponse)request.GetResponse())
+            DateTime startedUtc = DateTime.UtcNow;
+            TimeSpan totalBudget = TimeSpan.FromMilliseconds(
+                totalTimeoutMilliseconds);
+            string current = url.Trim();
+            for (int hop = 0; hop <= MaxRedirects; hop++)
             {
-                if (response.StatusCode != HttpStatusCode.OK)
-                    throw new InvalidOperationException(
-                        "GitHub answered HTTP " + (int)response.StatusCode +
-                        " for " + url);
-                if (response.ResponseUri == null ||
-                    !IsAllowedDownloadUrl(response.ResponseUri.AbsoluteUri))
-                    throw new InvalidOperationException(
-                        "Download redirected to a non-GitHub host: " +
-                        (response.ResponseUri == null
-                            ? "(unknown)"
-                            : response.ResponseUri.Host));
-                if (response.ContentLength > maxBytes)
-                    throw new InvalidOperationException(
-                        "Download is implausibly large (" +
-                        response.ContentLength + " bytes, cap " + maxBytes +
-                        "): " + url);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (IsDownloadDeadlineExceeded(startedUtc, DateTime.UtcNow,
+                        totalBudget))
+                    throw new TimeoutException(
+                        "Download exceeded the " +
+                        (int)totalBudget.TotalMinutes +
+                        "-minute deadline: " + url);
+                var request = (HttpWebRequest)WebRequest.Create(current);
+                request.Method = "GET";
+                request.UserAgent = "OMNIX";
+                request.Accept = accept;
+                request.Timeout = TimeoutMilliseconds;
+                request.ReadWriteTimeout = DownloadReadTimeoutMilliseconds;
+                request.AllowAutoRedirect = false;
 
-                using (Stream stream = response.GetResponseStream())
-                using (var buffer = new MemoryStream())
+                // Abort() is the only way to stop a blocking
+                // GetResponse()/Read() on .NET Framework: without this
+                // registration a "cancelled" download kept transferring
+                // (and held the update mutex) until it finished.
+                using (cancellationToken.Register(() =>
                 {
-                    var chunk = new byte[81920];
-                    int read;
-                    while ((read = stream.Read(chunk, 0, chunk.Length)) > 0)
+                    try { request.Abort(); } catch { }
+                }))
+                using (var response = GetResponseOrCancelled(request,
+                    cancellationToken))
+                {
+                    int code = (int)response.StatusCode;
+                    if (code == 301 || code == 302 || code == 303 ||
+                        code == 307 || code == 308)
                     {
-                        if (buffer.Length + read > maxBytes)
+                        string next = ResolveRedirectUrl(current,
+                            response.Headers["Location"]);
+                        if (next == null)
                             throw new InvalidOperationException(
-                                "Download exceeded the " + maxBytes +
-                                "-byte cap: " + url);
-                        buffer.Write(chunk, 0, read);
+                                "Download redirected to a non-GitHub host: " +
+                                url);
+                        if (hop == MaxRedirects)
+                            throw new InvalidOperationException(
+                                "Too many redirects downloading: " + url);
+                        current = next;
+                        continue;
                     }
-                    return buffer.ToArray();
+                    if (response.StatusCode != HttpStatusCode.OK)
+                        throw new InvalidOperationException(
+                            "GitHub answered HTTP " + code + " for " + url);
+                    if (response.ResponseUri == null ||
+                        !IsAllowedDownloadUrl(response.ResponseUri.AbsoluteUri))
+                        throw new InvalidOperationException(
+                            "Download ended on a non-GitHub host: " +
+                            (response.ResponseUri == null
+                                ? "(unknown)"
+                                : response.ResponseUri.Host));
+                    if (response.ContentLength > maxBytes)
+                        throw new InvalidOperationException(
+                            "Download is implausibly large (" +
+                            response.ContentLength + " bytes, cap " +
+                            maxBytes + "): " + url);
+
+                    using (Stream stream = response.GetResponseStream())
+                    using (var buffer = new MemoryStream())
+                    {
+                        var chunk = new byte[81920];
+                        int read;
+                        long lastReportedBytes = -1;
+                        int lastPercent = -1;
+                        // First sample before any body byte: an
+                        // indeterminate banner shows "0.0 MB so far"
+                        // at once instead of looking frozen while the
+                        // server prepares a chunked response.
+                        ReportProgress(progress,
+                            CreateProgress(0, response.ContentLength),
+                            ref lastReportedBytes, ref lastPercent,
+                            force: true);
+                        while ((read = ReadOrCancelled(stream, chunk,
+                                   cancellationToken)) > 0)
+                        {
+                            cancellationToken
+                                .ThrowIfCancellationRequested();
+                            if (IsDownloadDeadlineExceeded(startedUtc,
+                                    DateTime.UtcNow, totalBudget))
+                                throw new TimeoutException(
+                                    "Download exceeded the " +
+                                    (int)totalBudget.TotalMinutes +
+                                    "-minute deadline: " + url);
+                            if (buffer.Length + read > maxBytes)
+                                throw new InvalidOperationException(
+                                    "Download exceeded the " + maxBytes +
+                                    "-byte cap: " + url);
+                            buffer.Write(chunk, 0, read);
+                            // Determinate: percent changes only.
+                            // Indeterminate (no Content-Length):
+                            // bytes-so-far, throttled to 64 KB steps
+                            // so the banner visibly moves without a
+                            // dispatcher flood.
+                            ReportProgress(progress,
+                                CreateProgress(buffer.Length,
+                                    response.ContentLength),
+                                ref lastReportedBytes, ref lastPercent,
+                                force: false);
+                        }
+                        return buffer.ToArray();
+                    }
                 }
+            }
+            throw new InvalidOperationException(
+                "Too many redirects downloading: " + url);
+        }
+
+        private static void ReportProgress(
+            Action<UpdateDownloadProgress> progress,
+            UpdateDownloadProgress sample,
+            ref long lastReportedBytes, ref int lastPercent, bool force)
+        {
+            if (progress == null) return;
+            bool due = force ||
+                (sample.Percent.HasValue
+                    ? sample.Percent.Value != lastPercent
+                    : sample.BytesReceived - lastReportedBytes >= 65536);
+            if (!due) return;
+            lastReportedBytes = sample.BytesReceived;
+            if (sample.Percent.HasValue)
+                lastPercent = sample.Percent.Value;
+            try { progress(sample); }
+            catch { /* UI sink never breaks the transfer */ }
+        }
+
+        private static HttpWebResponse GetResponseOrCancelled(
+            HttpWebRequest request, CancellationToken cancellationToken)
+        {
+            try { return (HttpWebResponse)request.GetResponse(); }
+            catch (WebException) when (
+                cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
+        }
+
+        private static int ReadOrCancelled(Stream stream, byte[] chunk,
+            CancellationToken cancellationToken)
+        {
+            try { return stream.Read(chunk, 0, chunk.Length); }
+            catch (Exception ex) when (
+                cancellationToken.IsCancellationRequested &&
+                (ex is IOException || ex is WebException ||
+                 ex is ObjectDisposedException))
+            {
+                throw new OperationCanceledException(cancellationToken);
             }
         }
 

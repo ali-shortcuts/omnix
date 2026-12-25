@@ -92,7 +92,7 @@ internal static class BughuntAgent0037Tests
             }
         }.RunAsync(new List<CompiledStage> { Stage("s2", "format_range") })
             .GetAwaiter().GetResult();
-        check(verifyBoom.Outcome == StageRunOutcome.ApplyFailed &&
+        check(verifyBoom.Outcome == StageRunOutcome.VerificationFailed &&
               verifyBoom.Completed == 0 && verifyBoom.Applied == 1,
             "agent0037: verify failure reports applied-but-unverified stage");
         var nullStage = new StageRunner { Apply = stage => { } }
@@ -189,8 +189,10 @@ internal static class BughuntAgent0037Tests
 
         // --- Source contracts: RequireAddress mixed forms ---
         string capPlan = Source("src/OMNIX.Core/Context/ExcelCapabilityPlan.cs");
-        check(capPlan.Contains("bool wholeColumn") &&
-              capPlan.Contains("if (wholeColumn || wholeRow) return 0;"),
-            "agent0037: RequireAddress only swallows whole row/column forms");
+        // db0607: whole-column/row and oversized addresses passed
+        // preview and threw at Apply (10,000-cell cap); RequireAddress
+        // now enforces the same bounded ParseAddress as Apply.
+        check(capPlan.Contains("return ParseAddress(raw, key).Columns;"),
+            "agent0037: RequireAddress enforces bounded range like Apply");
     }
 }

@@ -193,16 +193,20 @@ internal static class BugMonitorTests
                       ((string)richEv["chatText"]).Length,
                 "bug: recordedChars matches stored redacted text");
 
-            // Monotonic event clock: a backwards wall-clock step can
-            // never make a later event's tsUtc decrease.
+            // Monotonic event clock: a future wall jump must not
+            // poison the clock and freeze later timestamps at
+            // that future instant; a backwards step never makes
+            // tsUtc decrease.
+            DateTime before = DateTime.UtcNow;
             DateTime t1 = BugMonitor.ClampMonotonicUtc(
-                DateTime.UtcNow.AddHours(2));
+                before.AddHours(2));
             DateTime t2 = BugMonitor.ClampMonotonicUtc(
-                DateTime.UtcNow.AddHours(-2));
-            check(t2 == t1,
-                "bug: backwards clock clamped to last timestamp");
-            check(BugMonitor.ClampMonotonicUtc(t1.AddSeconds(1)) ==
-                  t1.AddSeconds(1),
+                before.AddHours(-2));
+            check(t1 < before.AddMinutes(5) && t2 >= t1 &&
+                  t2 < before.AddMinutes(5),
+                "bug: future clock jump does not freeze monotonic clock");
+            check(BugMonitor.ClampMonotonicUtc(
+                      DateTime.UtcNow.AddSeconds(30)) >= t2,
                 "bug: forward clock passes through monotonic clamp");
 
             // Category inference coverage.

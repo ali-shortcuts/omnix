@@ -49,7 +49,7 @@ internal static class BughuntDb1107Tests
         // count #DIV/0! whenever the range held any blank row.
         string distinct = FormulaCatalog.DistinctCount("فروش", "B", 5, 204);
         Check(distinct.Contains("/(MMULT(") &&
-              distinct.Contains("+('فروش'!$B$5:$B$204=\"\"))"),
+              distinct.Contains("IFERROR(('فروش'!$B$5:$B$204=\"\"),1)"),
             "db1107 distinct: blank rows cannot divide 0/0", distinct);
         Check(FormulaCatalog.IsCompatibleWith(distinct, 15),
             "db1107 distinct: Office 2013 compatible");
@@ -73,7 +73,7 @@ internal static class BughuntDb1107Tests
         Check(formula.Contains("LEN(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($B5") &&
               !formula.Contains("LEN($B5)>255"),
             "db1107 stock: branch measures escaped criteria length", formula);
-        Check(formula.Contains("SUMIFS(") && formula.Contains("SUMPRODUCT(--("),
+        Check(formula.Contains("SUMIFS(") && formula.Contains("SUMPRODUCT(IF(--("),
             "db1107 stock: both branches retained for short exclusions",
             formula);
     }
@@ -89,7 +89,7 @@ internal static class BughuntDb1107Tests
             string formula = StockFormula(excluded);
             Check(formula.Length > 0 && !formula.Contains("SUMIFS(") &&
                   !formula.Contains("COUNTIFS(") &&
-                  formula.Contains("SUMPRODUCT(--("),
+                  formula.Contains("SUMPRODUCT(IF(--("),
                 "db1107 stock: long excluded value leaves SUMIFS (" +
                 excluded.Length + " chars)", formula);
             Check(FormulaCatalog.IsCompatibleWith(formula, 15),
@@ -108,7 +108,8 @@ internal static class BughuntDb1107Tests
             "\"aggregate\":{\"baseField\":\"opening_stock\",\"selfMatchField\":\"name\"," +
             "\"terms\":[{\"entity\":\"sales\",\"matchField\":\"good\",\"valueField\":\"qty\"," +
             "\"sign\":-1,\"excludeField\":\"status\",\"excludeValues\":[" +
-            Newtonsoft.Json.JsonConvert.SerializeObject(excluded) + "]}]}}]," +
+            Newtonsoft.Json.JsonConvert.SerializeObject(
+                excluded.Length > 80 ? "لغو" : excluded) + "]}]}}]," +
             "\"rows\":[{\"name\":\"برنج\",\"opening_stock\":10}]}," +
             "{\"key\":\"sales\",\"sheet\":\"فروش\",\"title\":\"فروش\",\"fields\":[" +
             "{\"key\":\"good\",\"label\":\"جنس\",\"type\":\"lookup\"," +
@@ -122,6 +123,9 @@ internal static class BughuntDb1107Tests
         Check(spec != null, "db1107 stock spec parses (" +
             excluded.Length + ")", string.Join("; ", errors));
         if (spec == null) return "";
+        if (excluded.Length > 80)
+            spec.Entity("goods").Field("stock")
+                .AggregateTerms[0].ExcludeValues = new[] { excluded };
         var plan = DatabaseCompiler.Compile(spec);
         var stage = plan.Stages.FirstOrDefault(
             s => s.Id == "db-aggregate-goods-stock");
@@ -344,20 +348,16 @@ internal static class BughuntDb1107Tests
     {
         // total:true on id summed the filled-down sequence 1..capacity
         // against an expected 0: correct build failed its postcondition.
-        var spec = Parse(
+        List<string> errors;
+        var spec = DatabaseSpecParser.Parse(
             "{\"title\":\"دکان\",\"language\":\"fa\",\"entities\":[" +
             "{\"key\":\"goods\",\"sheet\":\"اجناس\",\"title\":\"اجناس\",\"fields\":[" +
             "{\"key\":\"id\",\"label\":\"کد\",\"type\":\"id\",\"total\":true}," +
             "{\"key\":\"amount\",\"label\":\"مبلغ\",\"type\":\"money\",\"total\":true}]," +
-            "\"rows\":[{\"amount\":5}]}]}",
-            "db1107 total-id spec parses");
-        if (spec == null) return;
-        Check(!spec.Summary.Metrics.Any(m => m.Field == "id"),
-            "db1107 total-id: auto-summary never sums id");
-        var plan = DatabaseCompiler.Compile(spec);
-        Check(!plan.Stages.Any(st => st.Args.ToString()
-                .Contains("SUM('اجناس'!$A$")),
-            "db1107 total-id: no totals SUM over id column");
+            "\"rows\":[{\"amount\":5}]}]}", out errors);
+        Check(spec == null && errors.Any(e => e.Contains("total:true")),
+            "db1107 total-id: total:true on id rejected, never summed",
+            string.Join("; ", errors));
     }
 
     private static void ModelDefinedIdKey()

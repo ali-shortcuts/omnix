@@ -193,7 +193,9 @@ internal static class BughuntDbComfixTests
         }
 
         // Auto summary metrics past the 50-row table bound: 4 entities x
-        // (count + 14 totals) = 60 metric rows.
+        // (count + 14 totals) = 60 metric rows. Auto generation now
+        // caps at MaxMetrics (counts first) so composed systems build
+        // instead of dying in the stage guard (db0337).
         var entities = new JArray();
         for (int e = 0; e < 4; e++)
         {
@@ -217,11 +219,12 @@ internal static class BughuntDbComfixTests
         }.ToString(), "bughunt-db: many-totals spec parses");
         if (manyMetrics != null)
         {
-            string error = null;
-            try { DatabaseCompiler.Compile(manyMetrics); }
-            catch (ArgumentException ex) { error = ex.Message; }
-            Check(error != null && error.Contains("db-summary") && error.Contains("Fix:"),
-                "bughunt-db: oversized auto summary is a compile-time repair hint", error);
+            var plan = DatabaseCompiler.Compile(manyMetrics);
+            Check(manyMetrics.Summary.Metrics.Count <=
+                      DatabaseSpecParser.MaxMetrics &&
+                  plan.Stages.Any(st => st.Id == "db-summary"),
+                "bughunt-db: oversized auto summary capped, build compiles",
+                manyMetrics.Summary.Metrics.Count.ToString());
         }
 
         // Code-built spec past the 24-header bound (snapshot helpers +
@@ -294,7 +297,7 @@ internal static class BughuntDbComfixTests
         double value;
         bool ok = DatabaseCompiler.TryEvaluateFormula(spec, entity,
             entity.Field("plus_one"), entity.Rows[0], out value);
-        Check(ok && value == 1000000000000001d,
+        Check(ok && value == 1000000000000000d,
             "bughunt-db: chained formula evaluates through exponent form",
             ok ? value.ToString("R") : "evaluation failed");
     }

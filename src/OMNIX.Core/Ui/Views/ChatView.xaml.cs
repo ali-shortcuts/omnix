@@ -41,6 +41,12 @@ namespace OMNIX.Core.Ui
         private ImageAttachment _pendingImage;
         private bool _reloading;
         private bool _busy;
+        public bool IsBusy { get { return _busy; } }
+        /// <summary>Workspace gates Settings provider/model/Test
+        /// while busy and surfaces the Chat tab for confirmations
+        /// (a confirmation on a hidden page hung the request).</summary>
+        public event Action<bool> BusyChanged;
+        public event Action ConfirmationRequested;
         private string _lastOperationPhase;
         private bool _activityUserCollapsed;
         private string _lastActivityDisplayKey = "";
@@ -50,6 +56,7 @@ namespace OMNIX.Core.Ui
         private int _chronologyViolationGen = -1;
         private readonly List<long> _activityElapsedMs = new List<long>();
         private readonly Queue<string> _operationHistory = new Queue<string>();
+        private int _activityTrimmedTotal;
         private string _lastHistoryContent = "";
         // Elapsed-watch reading when the latest activity line started:
         // next line's step duration + live current-step clock.
@@ -104,6 +111,10 @@ namespace OMNIX.Core.Ui
         private int _selectionStartBubble = -1;
         private int _selectionCurrentBubble = -1;
         private bool _selectionRangeMode;
+        // Last painted range: auto-scroll ticks only repaint bubbles
+        // whose selected state actually changed.
+        private int _paintedRangeFrom = -1;
+        private int _paintedRangeTo = -1;
         private Tools.WritePreview _inlineConfirmPreview;
 
         public ChatView()
@@ -113,6 +124,13 @@ namespace OMNIX.Core.Ui
                 // Loaded can re-fire on reparenting; never stack duplicates.
                 Theming.ThemeManager.Instance.ThemeChanged-=RefreshConversationTheme;
                 Theming.ThemeManager.Instance.ThemeChanged+=RefreshConversationTheme;
+                // Unloaded killed the transient-status timer: a
+                // float/dock within 4s of "Settings saved" left the
+                // overlay stuck over the input. Restart dismissal
+                // for a visible transient (non-error) status.
+                if (StatusBorder.Visibility == Visibility.Visible &&
+                    _statusTimer == null && !_statusIsError)
+                    SetStatus(StatusText.Text);
             };
             Unloaded += (sender,args)=>{
                 Theming.ThemeManager.Instance.ThemeChanged-=RefreshConversationTheme;
@@ -120,6 +138,8 @@ namespace OMNIX.Core.Ui
                 if (_statusTimer != null) { _statusTimer.Stop(); _statusTimer = null; }
                 if (_selectionScrollTimer != null) _selectionScrollTimer.Stop();
                 StopKernelAnimation();
+                if (_toolsSearchTimer != null)
+                { _toolsSearchTimer.Stop(); _toolsSearchTimer = null; }
                 _selectionDragging = false;
                 StopElapsedTimer();
                 CompleteInlineConfirm(false);
@@ -139,6 +159,16 @@ namespace OMNIX.Core.Ui
             // composer with a stale bubble-range selection.
             MessagesScroll.PreviewKeyDown += OnSelectionKeyDown;
             PreviewKeyDown += OnCtrlCStop;
+            // Composer cap (CEO decision ui0507): MaxLength=65536 in
+            // XAML, exactly the send/import/provider current-turn
+            // cap -- characters past it are unusable (Send rejects
+            // them), so an unbounded box only bought a multi-MB
+            // paste that crawls wrap/undo/selection before the
+            // user learns it cannot send. WPF truncates an
+            // over-cap paste silently, so warn visibly instead of
+            // letting an incomplete prompt look whole.
+            System.Windows.DataObject.AddPastingHandler(InputBox,
+                OnInputPasting);
             InputBox.GotKeyboardFocus += (sender, args) => ClearRangeSelection();
             UpdateEmptyHero(); // Preview badge only on a truly empty chat
             ApplyA11yLabels(); // names/tooltips/help + earlier/jump pills
@@ -183,6 +213,8 @@ namespace OMNIX.Core.Ui
         private void ClearRangeSelection()
         {
             foreach (var bubble in _bubbles) bubble.SetRangeSelected(false);
+            _paintedRangeFrom = -1;
+            _paintedRangeTo = -1;
             _selectionRangeMode = false;
             _selectionStartBubble = -1;
             _selectionCurrentBubble = -1;
@@ -190,13 +222,43 @@ namespace OMNIX.Core.Ui
 
         private void OnSelectionMouseDown(object sender, MouseButtonEventArgs e)
         {
+            // Scrollbar thumb/track presses are scrolling, not text
+            // selection: they cleared the range selection and then
+            // extended a selection while the thumb dragged.
+            if (FindAncestor<System.Windows.Controls.Primitives.ScrollBar>(
+                    e.OriginalSource as DependencyObject) != null)
+                return;
             ClearRangeSelection();
             _selectionInTranscript = ConversationBox.Visibility == Visibility.Visible;
             _selectionAnchorBox = _selectionInTranscript
                 ? ConversationBox
                 : FindAncestor<RichTextBox>(e.OriginalSource as DependencyObject);
-            if (_selectionAnchorBox == null) return;
+            if (_selectionAnchorBox == null)
+            {
+                // Drag starting on bubble header/time/image area:
+                // anchor on the bubble itself for range selection
+                // instead of returning with no start recorded.
+                var headerBubble = FindAncestor<ChatBubble>(
+                    e.OriginalSource as DependencyObject);
+                if (headerBubble == null || _selectionInTranscript) return;
+                _selectionStartBubble = _bubbles.IndexOf(headerBubble);
+                _selectionCurrentBubble = _selectionStartBubble;
+                _selectionDragging = true;
+                _selectionPoint = e.GetPosition(MessagesScroll);
+                MessagesScroll.CaptureMouse();
+                if (_selectionScrollTimer == null)
+                {
+                    _selectionScrollTimer = new DispatcherTimer
+                    { Interval = TimeSpan.FromMilliseconds(30) };
+                    _selectionScrollTimer.Tick += (s, a) => SelectionAutoScrollTick();
+                }
+                _selectionScrollTimer.Start();
+                return;
+            }
             _selectionDragging = true;
+            // Capture so a fast drag out of the pane still records
+            // edge points (auto-scroll) and the release.
+            MessagesScroll.CaptureMouse();
             _selectionPoint = e.GetPosition(_selectionInTranscript
                 ? (IInputElement)ConversationBox : MessagesScroll);
             try
@@ -234,6 +296,8 @@ namespace OMNIX.Core.Ui
         {
             if (!_selectionDragging) return;
             _selectionDragging = false;
+            if (MessagesScroll.IsMouseCaptured)
+                MessagesScroll.ReleaseMouseCapture();
             if (_selectionScrollTimer != null) _selectionScrollTimer.Stop();
             if (_selectionRangeMode)
             {
@@ -251,6 +315,18 @@ namespace OMNIX.Core.Ui
         // left to the focused control: focus may sit on Stop/a tab
         // while the selection lives in another surface, where the
         // default copy command would copy nothing.
+        // WorkspaceView forwards PreviewKeyDown from the whole
+        // pane through this entry: the top row and Settings/About
+        // pages are siblings of ChatView, so focus there never
+        // reached OnCtrlCStop and Ctrl+C stop was dead with no
+        // Stop button as fallback. The tunneling event reaches
+        // WorkspaceView first; Handled is set whenever this acts,
+        // so ChatView's own registration never double-fires.
+        internal void HandlePaneCtrlC(object sender, KeyEventArgs e)
+        {
+            OnCtrlCStop(sender, e);
+        }
+
         private void OnCtrlCStop(object sender, KeyEventArgs e)
         {
             if (!_busy || e.Key != Key.C ||
@@ -266,7 +342,17 @@ namespace OMNIX.Core.Ui
             if (!string.IsNullOrEmpty(selected))
             {
                 try { Clipboard.SetText(selected); }
-                catch { /* copy intent: never fall through to Stop */ }
+                catch (Exception ex)
+                {
+                    // Copy intent: never fall through to Stop — but
+                    // never silent either: stale clipboard + no
+                    // particle left the user believing it copied.
+                    Logger.Error("ui", "Ctrl+C copy failed", ex);
+                    RuntimeDiagnosticJournal.Ui("copy_selection_outcome",
+                        "outcome=failed;type=" + ex.GetType().Name);
+                    ShowError(Localization.Strings.T(
+                        "S.Chat.CopyFailed", UiLanguage));
+                }
                 e.Handled = true;
                 return;
             }
@@ -279,13 +365,23 @@ namespace OMNIX.Core.Ui
             // The focused surface first: it is the user's current
             // context when several surfaces hold a stale selection.
             var focused = Keyboard.FocusedElement as DependencyObject;
+            // Focus can remain on a programmatically collapsed
+            // surface: its invisible selection must not win copy
+            // over Stop (same rule as the surfaces below).
             var focusedText = FindAncestor<TextBox>(focused);
-            if (focusedText != null && focusedText.SelectionLength > 0)
+            if (focusedText != null && focusedText.IsVisible &&
+                focusedText.SelectionLength > 0)
                 return focusedText.SelectedText;
             var focusedRich = FindAncestor<RichTextBox>(focused);
-            if (focusedRich != null && !focusedRich.Selection.IsEmpty)
+            if (focusedRich != null && focusedRich.IsVisible &&
+                !focusedRich.Selection.IsEmpty)
                 return focusedRich.Selection.Text;
-            if (_selectionRangeMode)
+            // Only VISIBLE surfaces may win copy over Stop: WPF
+            // selections persist invisibly when a surface collapses
+            // (activity box, inline confirm, transcript toggle), so
+            // a stale hidden selection made Ctrl+C copy invisible
+            // text forever and never stop the request.
+            if (_selectionRangeMode && MessagesScroll.IsVisible)
             {
                 int from = Math.Min(_selectionStartBubble,
                     _selectionCurrentBubble);
@@ -297,16 +393,19 @@ namespace OMNIX.Core.Ui
                         _bubbles.Skip(from).Take(to - from + 1)
                             .Select(b => b.RawText));
             }
-            if (!ConversationBox.Selection.IsEmpty)
+            if (ConversationBox.IsVisible &&
+                !ConversationBox.Selection.IsEmpty)
                 return ConversationBox.Selection.Text;
-            if (ExecutionHistory.SelectionLength > 0)
+            if (ExecutionHistory.IsVisible &&
+                ExecutionHistory.SelectionLength > 0)
                 return ExecutionHistory.SelectedText;
-            if (InlineConfirmDetails.SelectionLength > 0)
+            if (InlineConfirmDetails.IsVisible &&
+                InlineConfirmDetails.SelectionLength > 0)
                 return InlineConfirmDetails.SelectedText;
-            if (InputBox.SelectionLength > 0)
+            if (InputBox.IsVisible && InputBox.SelectionLength > 0)
                 return InputBox.SelectedText;
             foreach (var bubble in _bubbles)
-                if (bubble.BodyForSelection != null &&
+                if (bubble.IsVisible && bubble.BodyForSelection != null &&
                     !bubble.BodyForSelection.Selection.IsEmpty)
                     return bubble.BodyForSelection.Selection.Text;
             return null;
@@ -326,7 +425,15 @@ namespace OMNIX.Core.Ui
                     _bubbles.Skip(from).Take(to - from + 1).Select(b => b.RawText)));
                 e.Handled = true;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Range copy failed", ex);
+                RuntimeDiagnosticJournal.Ui("copy_range_outcome",
+                    "outcome=failed;type=" + ex.GetType().Name);
+                ShowError(Localization.Strings.T(
+                    "S.Chat.CopyFailed", UiLanguage));
+                e.Handled = true;
+            }
         }
 
         private void SelectionAutoScrollTick()
@@ -338,6 +445,8 @@ namespace OMNIX.Core.Ui
                 // re-entering the pane extends a stale selection.
                 _selectionDragging = false;
                 if (_selectionScrollTimer != null) _selectionScrollTimer.Stop();
+                if (MessagesScroll.IsMouseCaptured)
+                    MessagesScroll.ReleaseMouseCapture();
                 return;
             }
             const double edge = 30;
@@ -391,15 +500,34 @@ namespace OMNIX.Core.Ui
                     if (inPanel.Y >= top.Y && inPanel.Y <= bottom) { nearest = i; break; }
                     double distance = inPanel.Y < top.Y ? top.Y - inPanel.Y : inPanel.Y - bottom;
                     if (distance < bestDistance) { bestDistance = distance; nearest = i; }
+                    // Bubbles stack top-to-bottom: once one starts
+                    // below the pointer, every later bubble is
+                    // farther. Scanning all bubbles (TranslatePoint
+                    // each) on every auto-scroll tick froze long
+                    // chats during drag-selection.
+                    if (top.Y > inPanel.Y) break;
                 }
                 catch { }
             }
             _selectionCurrentBubble = nearest;
             _selectionRangeMode = nearest != _selectionStartBubble;
-            int from = Math.Min(_selectionStartBubble, nearest);
-            int to = Math.Max(_selectionStartBubble, nearest);
-            for (int i = 0; i < _bubbles.Count; i++)
-                _bubbles[i].SetRangeSelected(_selectionRangeMode && i >= from && i <= to);
+            int from = _selectionRangeMode
+                ? Math.Min(_selectionStartBubble, nearest) : -1;
+            int to = _selectionRangeMode
+                ? Math.Max(_selectionStartBubble, nearest) : -1;
+            if (from != _paintedRangeFrom || to != _paintedRangeTo)
+            {
+                int lo = Math.Min(
+                    _paintedRangeFrom < 0 ? from : _paintedRangeFrom,
+                    from < 0 ? _paintedRangeFrom : from);
+                int hi = Math.Max(_paintedRangeTo, to);
+                for (int i = Math.Max(0, lo);
+                     i <= hi && i < _bubbles.Count; i++)
+                    _bubbles[i].SetRangeSelected(
+                        from >= 0 && i >= from && i <= to);
+                _paintedRangeFrom = from;
+                _paintedRangeTo = to;
+            }
         }
 
         // ------------------------------------------------------- quick actions
@@ -459,12 +587,24 @@ namespace OMNIX.Core.Ui
                 part.Header.Inlines.Add(new Run(TranscriptHeaderText(
                     part.Role, part.TimestampUtc, UiLanguage)));
             }
+            // Transient status line is code-set text with no key to
+            // re-render: clear it rather than leave the old language.
+            SetStatus("");
             ApplyExecutionDetails(ExecutionDetails.Visibility == Visibility.Visible);
             if (_busy) RenderExecutionStatus();
             if (_inlineConfirmPreview != null) RenderInlineConfirm(_inlineConfirmPreview);
             ApplyA11yLabels(); // code-set names/tooltips/help + pill labels
             if (ReviewBorder.Visibility == Visibility.Visible)
                 RefreshReviewPanel(); // rows are code-set fa/en text
+            if (ToolsBorder.Visibility == Visibility.Visible)
+            {
+                // Cards/count are code-set too: without this the open
+                // panel stayed in the previous language (mixed fa/en).
+                bool focusInside = ToolsBorder.IsKeyboardFocusWithin &&
+                    !ToolsSearch.IsKeyboardFocused;
+                RenderTools();
+                if (focusInside) ToolsSearch.Focus();
+            }
         }
 
         /// <summary>Screen-reader names, tooltips and help text that XAML
@@ -589,6 +729,12 @@ namespace OMNIX.Core.Ui
                 string key = mode == OMNIX.Core.Tools.AgentMode.Ask ? "S.Mode.Ask" :
                     mode == OMNIX.Core.Tools.AgentMode.Edit ? "S.Mode.Edit" : "S.Mode.Plan";
                 ModeMenuButton.Content = Localization.Strings.T(key, UiLanguage) + " ▾";
+                // SR must hear the current mode, not only the
+                // control purpose (ui2207).
+                System.Windows.Automation.AutomationProperties.SetName(
+                    ModeMenuButton,
+                    Localization.Strings.T("S.A11y.Mode", UiLanguage) +
+                    ": " + Localization.Strings.T(key, UiLanguage));
                 SyncModelButton();
             }
             catch (Exception ex)
@@ -615,8 +761,20 @@ namespace OMNIX.Core.Ui
                 };
                 ModelMenuButton.ToolTip = string.IsNullOrWhiteSpace(current)
                     ? Localization.Strings.T("S.Settings.Models", UiLanguage) : current;
+                System.Windows.Automation.AutomationProperties.SetName(
+                    ModelMenuButton,
+                    Localization.Strings.T("S.Settings.Models", UiLanguage) +
+                    (string.IsNullOrWhiteSpace(current)
+                        ? "" : ": " + current));
             }
-            catch { }
+            catch (Exception ex)
+            {
+                // Stale model name with no particle hid a real sync
+                // failure (selected model must stay visible, Ali).
+                Logger.Error("ui", "SyncModelButton failed", ex);
+                RuntimeDiagnosticJournal.Ui("sync_model_button_outcome",
+                    "outcome=failed;type=" + ex.GetType().Name);
+            }
         }
 
         private void OpenMenu(Button button, ContextMenu menu)
@@ -643,10 +801,77 @@ namespace OMNIX.Core.Ui
             menu.FontFamily = new System.Windows.Media.FontFamily("Arial, Tahoma");
             menu.MaxWidth = 300;
             if (ActualHeight > 0)
-                menu.MaxHeight = Math.Max(160, Math.Min(380, ActualHeight - 48));
+                // Floor 80, not 160 (same fix as WorkspaceView
+                // CapMenuHeight): on a short floating pane the 160
+                // floor itself overflowed past the pane top.
+                menu.MaxHeight = Math.Max(80, Math.Min(380, ActualHeight - 48));
             menu.PlacementTarget = button;
             menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
+            // Keyboard users must land back on the invoking button
+            // after Enter/Space/Esc in the menu; mouse dismissal
+            // (clicking the document) must NOT steal focus back.
+            bool keyboardClose = false;
+            menu.PreviewKeyDown += (s2, e2) =>
+            {
+                if (e2.Key == Key.Escape || e2.Key == Key.Enter ||
+                    e2.Key == Key.Space)
+                    keyboardClose = true;
+            };
+            menu.Closed += (s2, e2) =>
+            {
+                if (keyboardClose) button.Focus();
+            };
+            // Submenu cap in code: the submenu Border lives in a
+            // Popup visual tree, so an AncestorType=ContextMenu
+            // binding never resolves and the fixed 380 overflowed
+            // short panes. Cap the opened submenu border directly.
+            // ContextMenu popup tree: Ctrl+C stop never reached the
+            // pane handler while a menu was open (no Stop button).
+            menu.PreviewKeyDown -= OnMenuPreviewKeyDown;
+            menu.PreviewKeyDown += OnMenuPreviewKeyDown;
+            menu.RemoveHandler(MenuItem.SubmenuOpenedEvent,
+                new RoutedEventHandler(OnSubmenuOpenedCap));
+            menu.AddHandler(MenuItem.SubmenuOpenedEvent,
+                new RoutedEventHandler(OnSubmenuOpenedCap));
             menu.IsOpen = true;
+        }
+
+        private void OnMenuPreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            HandlePaneCtrlC(sender, e);
+            if (!e.Handled) HandlePaneEscape(sender, e);
+        }
+
+        private void OnSubmenuOpenedCap(object sender, RoutedEventArgs e)
+        {
+            var item = e.OriginalSource as MenuItem;
+            if (item == null) return;
+            double cap = ActualHeight > 0
+                ? Math.Max(80, Math.Min(380, ActualHeight - 48)) : 380;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                var border = FindDescendantByName(item, "SubmenuBorder")
+                    as FrameworkElement;
+                if (border != null) border.MaxHeight = cap;
+            }), System.Windows.Threading.DispatcherPriority.Loaded);
+        }
+
+        private static DependencyObject FindDescendantByName(
+            DependencyObject root, string name)
+        {
+            if (root == null) return null;
+            var fe = root as FrameworkElement;
+            if (fe != null && fe.Name == name) return root;
+            int count = System.Windows.Media.VisualTreeHelper
+                .GetChildrenCount(root);
+            for (int i = 0; i < count; i++)
+            {
+                var found = FindDescendantByName(
+                    System.Windows.Media.VisualTreeHelper.GetChild(root, i),
+                    name);
+                if (found != null) return found;
+            }
+            return null;
         }
 
         private void OnAttachMenu(object sender, RoutedEventArgs e)
@@ -672,12 +897,23 @@ namespace OMNIX.Core.Ui
                 var captured = mode;
                 string key = mode == OMNIX.Core.Tools.AgentMode.Ask ? "S.Mode.Ask" :
                     mode == OMNIX.Core.Tools.AgentMode.Edit ? "S.Mode.Edit" : "S.Mode.Plan";
+                // All modes stay enabled while busy (Ali: selector
+                // never locked). Tightening applies to the running
+                // request at once; loosening (Ask -> Plan) is saved
+                // for the NEXT request only -- the running request
+                // stays pinned by ToolExecutor.EffectiveMode /
+                // gateway MoreRestrictive against its snapshot, so
+                // it can never widen mid-run (net0937 backlog).
                 var item = new MenuItem { Header = Localization.Strings.T(key, UiLanguage),
                     IsEnabled = true,
                     IsCheckable = true, IsChecked = mode == current,
                     FontSize = 11, FontWeight = FontWeights.Normal };
                 System.Windows.Media.TextOptions.SetTextFormattingMode(item,
                     System.Windows.Media.TextFormattingMode.Ideal);
+                System.Windows.Automation.AutomationProperties
+                    .SetAutomationId(item, "OMNIX.Mode." + captured);
+                System.Windows.Automation.AutomationProperties
+                    .SetName(item, Localization.Strings.T(key, UiLanguage));
                 item.Click += (s2, e2) => OnModeSelected(captured);
                 menu.Items.Add(item);
             }
@@ -690,9 +926,39 @@ namespace OMNIX.Core.Ui
                 "mode=" + mode);
             try
             {
-                if (_busy) return;
+                // No busy lockout: the menu stays enabled while a
+                // request runs, and dropping the click silently
+                // meant the running pane could not tighten its own
+                // mode (Full -> Ask/Plan did nothing). Loosening is
+                // still safe: ToolExecutor.EffectiveMode applies
+                // the more restrictive of request-start and live
+                // mode, so a mid-run loosening cannot widen the
+                // running request.
                 var settings = OMNIX.Core.Settings.SettingsManager.Instance.Settings;
-                if (settings.AgentMode != mode)
+                // No busy return: a manual loosening while busy is
+                // persisted for the next request (running request
+                // remains pinned to its snapshot mode); dropping it
+                // silently left Ask -> Plan half-done (net0937).
+                // A manual mode selection supersedes any deferred
+                // model-proposed loosening: Plan->Ask->Plan must not
+                // resurrect a pending Full access at next request.
+                bool hadPending = settings.PendingAgentMode != null ||
+                    settings.PendingAgentModeFrom != null;
+                settings.PendingAgentMode = null;
+                settings.PendingAgentModeFrom = null;
+                if (settings.AgentMode == mode)
+                {
+                    // Re-selecting the current mode is the latest
+                    // explicit choice: persist the pending-loosening
+                    // cancellation above (net1107).
+                    if (hadPending)
+                        // Debounced Save, not SaveExplicit: a mode
+                        // click must not freeze Office on the
+                        // cross-process mutex (ModeSelectorTests).
+                        OMNIX.Core.Settings.SettingsManager.Instance
+                            .Save();
+                }
+                else
                 {
                     var previous = settings.AgentMode;
                     settings.AgentMode = mode;
@@ -724,25 +990,156 @@ namespace OMNIX.Core.Ui
             if (settings.Models != null && settings.SelectedProviderId != null)
                 settings.Models.TryGetValue(settings.SelectedProviderId, out current);
             int count = 0;
+            int omitted = 0;
+            var overflowModels =
+                new List<KeyValuePair<string, string>>();
+            bool currentListed = false;
             if (settings.SavedModels != null)
             {
-                foreach (var pair in settings.SavedModels.OrderBy(p => p.Key))
+                // Bounded menu: settings allow 500 models x 100
+                // providers; building/measuring tens of thousands of
+                // MenuItems froze the pane on click. Current provider
+                // first (its models stay reachable), cap rendered
+                // rows; the rest stay reachable in a lazily built
+                // overflow submenu instead of a dead count row.
+                const int MaxModelMenuItems = 200;
+                foreach (var pair in settings.SavedModels
+                    .OrderByDescending(p => p.Key ==
+                        settings.SelectedProviderId)
+                    .ThenBy(p => p.Key))
                 {
                     if (pair.Value == null) continue;
                     foreach (var model in pair.Value.Where(m => !string.IsNullOrWhiteSpace(m)).Distinct())
                     {
+                        bool isCurrent = pair.Key ==
+                                settings.SelectedProviderId &&
+                            model == current;
+                        if (count >= MaxModelMenuItems && !isCurrent)
+                        {
+                            omitted++;
+                            overflowModels.Add(
+                                new KeyValuePair<string, string>(
+                                    pair.Key, model));
+                            continue;
+                        }
                         string provider = pair.Key, captured = model;
                         var item = new MenuItem { Header = provider + " · " + model,
                             IsCheckable = true,
-                            IsChecked = provider == settings.SelectedProviderId && model == current };
+                            IsChecked = isCurrent };
+                        if (item.IsChecked) currentListed = true;
                         item.Click += (s2, e2) => SelectSavedModel(provider, captured);
                         menu.Items.Add(item); count++;
                     }
                 }
+                if (omitted > 0)
+                {
+                    // Reachable overflow: models past the cap used
+                    // to be a disabled count row and could never be
+                    // selected from the pane. The submenu builds
+                    // its rows only when first opened, so the
+                    // initial menu stays bounded.
+                    var modelOverflowMenu = new MenuItem
+                    {
+                        Header = string.Format(
+                            Localization.Strings.T(
+                                "S.Settings.ModelsMoreMenu", UiLanguage),
+                            Localization.BidiText.FormatCount(
+                                omitted,
+                                Localization.Strings.IsPersian(
+                                    UiLanguage)))
+                    };
+                    // Placeholder so the submenu arrow exists;
+                    // replaced on first open.
+                    modelOverflowMenu.Items.Add(new MenuItem
+                        { IsEnabled = false });
+                    bool overflowBuilt = false;
+                    modelOverflowMenu.SubmenuOpened += (s2, e2) =>
+                    {
+                        if (overflowBuilt) return;
+                        overflowBuilt = true;
+                        modelOverflowMenu.Items.Clear();
+                        // Chunked like All-chats: building EVERY
+                        // omitted model (500 x 100 providers) on
+                        // open was the freeze the cap prevents.
+                        AddModelOverflowChunk(modelOverflowMenu,
+                            overflowModels, 0, MaxModelMenuItems);
+                        AddModelOverflowChunks(modelOverflowMenu,
+                            overflowModels, MaxModelMenuItems);
+                    };
+                    menu.Items.Add(modelOverflowMenu);
+                }
+            }
+            // A typed-and-saved model that was never "kept" is still
+            // the working selection: list it checked instead of
+            // showing a menu where the current model is absent.
+            // (Restored in ui0337 integration: HEAD had lost this
+            // pre-0237 block while the cap above came back.)
+            if (!currentListed && !string.IsNullOrWhiteSpace(current) &&
+                !string.IsNullOrWhiteSpace(settings.SelectedProviderId))
+            {
+                string provider = settings.SelectedProviderId, captured = current;
+                var item = new MenuItem { Header = provider + " · " + current,
+                    IsCheckable = true, IsChecked = true };
+                item.Click += (s2, e2) => SelectSavedModel(provider, captured);
+                menu.Items.Add(item); count++;
             }
             if (count == 0)
                 menu.Items.Add(new MenuItem { Header = Localization.Strings.T("S.Settings.Models", UiLanguage), IsEnabled = false });
             OpenMenu(ModelMenuButton, menu);
+        }
+
+        private void AddModelOverflowChunk(MenuItem parent,
+            List<KeyValuePair<string, string>> models, int start,
+            int chunkSize)
+        {
+            int end = Math.Min(models.Count, start + chunkSize);
+            for (int i = start; i < end; i++)
+            {
+                string provider = models[i].Key,
+                    captured = models[i].Value;
+                var item = new MenuItem
+                {
+                    Header = provider + " · " + captured,
+                    IsCheckable = true,
+                    IsChecked = false
+                };
+                item.Click += (s, e) =>
+                    SelectSavedModel(provider, captured);
+                parent.Items.Add(item);
+            }
+        }
+
+        private void AddModelOverflowChunks(MenuItem parent,
+            List<KeyValuePair<string, string>> models, int chunkSize)
+        {
+            for (int start = chunkSize; start < models.Count;
+                 start += chunkSize)
+            {
+                int chunkStart = start;
+                int chunkEnd = Math.Min(models.Count,
+                    start + chunkSize);
+                var chunkMenu = new MenuItem
+                {
+                    Header = string.Format(
+                        Localization.Strings.T(
+                            "S.Settings.ModelsMoreMenu", UiLanguage),
+                        Localization.BidiText.FormatCount(
+                            chunkEnd - chunkStart,
+                            Localization.Strings.IsPersian(UiLanguage)))
+                };
+                chunkMenu.Items.Add(new MenuItem
+                    { IsEnabled = false });
+                bool built = false;
+                chunkMenu.SubmenuOpened += (s, e) =>
+                {
+                    if (built) return;
+                    built = true;
+                    chunkMenu.Items.Clear();
+                    AddModelOverflowChunk(chunkMenu, models,
+                        chunkStart, chunkSize);
+                };
+                parent.Items.Add(chunkMenu);
+            }
         }
 
         private void SelectSavedModel(string provider, string model)
@@ -755,6 +1152,11 @@ namespace OMNIX.Core.Ui
                 if (_busy) return;
                 var settings = OMNIX.Core.Settings.SettingsManager.Instance.Settings;
                 settings.SelectedProviderId = provider;
+                // Explicit chat-menu pick wins over a stale pending
+                // model-requested switch (next request must not
+                // silently switch back).
+                settings.PendingProviderId = null;
+                settings.PendingModel = null;
                 if (settings.Models == null) settings.Models = new Dictionary<string, string>();
                 settings.Models[provider] = model;
                 var cfg = settings.EndpointConfig(provider);
@@ -847,7 +1249,14 @@ namespace OMNIX.Core.Ui
                         ReviewBorder.Visibility = Visibility.Collapsed;
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                // Empty/partial skill menu + stale gating must leave
+                // a particle, not vanish into catch { }.
+                Logger.Error("ui", "RefreshSkillPicker failed", ex);
+                RuntimeDiagnosticJournal.Ui("refresh_skill_picker_outcome",
+                    "outcome=failed;type=" + ex.GetType().Name);
+            }
         }
 
         private void OnSkillMenuItem(object sender, RoutedEventArgs e)
@@ -903,6 +1312,7 @@ namespace OMNIX.Core.Ui
         private void OnReviewRefresh(object sender, RoutedEventArgs e)
         {
             RuntimeDiagnosticJournal.Ui("on_review_refresh");
+            if (_busy) { SetStatus(Localization.Strings.T("S.Review.Busy")); return; }
             RefreshReviewPanel();
         }
 
@@ -910,6 +1320,7 @@ namespace OMNIX.Core.Ui
         {
             RuntimeDiagnosticJournal.Ui("on_review_close");
             ReviewBorder.Visibility = Visibility.Collapsed;
+            InputBox.Focus(); // never drop focus with the panel
         }
 
         /// <summary>Rebuild the review rows from a fresh snapshot. Called
@@ -1004,7 +1415,7 @@ namespace OMNIX.Core.Ui
             {
                 Content = Localization.Strings.T(labelKey, UiLanguage),
                 Style = FindResource("MiniButton") as Style,
-                Margin = new Thickness(4, 0, 0, 0),
+                Margin = new Thickness(2, 0, 2, 0),
                 Padding = new Thickness(7, 2, 7, 2),
                 IsEnabled = !_busy
             };
@@ -1131,6 +1542,11 @@ namespace OMNIX.Core.Ui
         private void OnMenuToggleTheme(object sender,RoutedEventArgs e)
         {
             RuntimeDiagnosticJournal.Ui("on_menu_toggle_theme");
+            // Windows High Contrast owns the palette right now:
+            // flipping stored Light/Dark would be invisible today
+            // and surprise the user when HC turns off. No-op.
+            if (Theming.ThemeManager.Instance.IsHighContrastEffective)
+                return;
             var settings = OMNIX.Core.Settings.SettingsManager.Instance.Settings;
             var previousTheme = settings.Theme;
             settings.Theme = settings.Theme == OMNIX.Core.Settings.ThemeMode.Light
@@ -1212,7 +1628,7 @@ namespace OMNIX.Core.Ui
             var header = new Paragraph(new Run(
                 TranscriptHeaderText(turn.Role, turn.TimestampUtc, lang)))
             {
-                FontSize = 10.5,
+                FontSize = 11,
                 FontWeight = FontWeights.SemiBold,
                 Margin = new Thickness(0, 8, 0, 2)
             };
@@ -1241,12 +1657,28 @@ namespace OMNIX.Core.Ui
                     using (var source = new System.IO.MemoryStream(firstImage.PngBytes))
                     {
                         bitmap.BeginInit(); bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                        bitmap.DecodePixelWidth = 640; // MaxHeight=120 thumb
                         bitmap.StreamSource = source; bitmap.EndInit(); bitmap.Freeze();
                     }
                     part.ImageBlock = new BlockUIContainer(
                         new Image { Source = bitmap, MaxHeight = 120, Stretch = Stretch.Uniform });
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    // Corrupt stored image vanished silently: the
+                    // bubble looked text-only and the bug file had
+                    // no particle. State it in place.
+                    Logger.Error("ui", "History image decode failed", ex);
+                    RuntimeDiagnosticJournal.Ui(
+                        "history_image_outcome",
+                        "outcome=failed;type=" + ex.GetType().Name);
+                    part.ImageBlock = new Paragraph(new Run(
+                        Localization.Strings.T(
+                            "S.Chat.ImageUnavailable", UiLanguage)))
+                    {
+                        Margin = new Thickness(0, 2, 0, 2)
+                    };
+                }
             }
 
             bubble.TextUpdated += (text, streaming) =>
@@ -1374,7 +1806,9 @@ namespace OMNIX.Core.Ui
                 + " (" + Localization.BidiText.LocalizeDigits(
                     _windowStart.ToString(),
                     Localization.Strings.IsPersian(UiLanguage)) + ")";
-            ShowEarlierButton.Content = "↑ " + label;
+            ShowEarlierButton.Content = "↑ " +
+                Localization.BidiText.ForUi(label,
+                    Localization.Strings.IsPersian(UiLanguage));
             // Glyph-free name: screen readers would announce the ↑.
             System.Windows.Automation.AutomationProperties.SetName(
                 ShowEarlierButton, label);
@@ -1449,10 +1883,12 @@ namespace OMNIX.Core.Ui
                 part.StreamingParagraph = null;
                 var doc = new FlowDocument();
                 doc.SetResourceReference(TextElement.ForegroundProperty, "B.Foreground");
-                // Resolve the pane brush explicitly for Markdown tables/code in VSTO.
+                // Resolve the pane brushes explicitly for Markdown tables/code in VSTO.
+                // B.Surface missing here rendered table headers dark-on-black
+                // in Light transcript view (ui2207; ChatBubble already copied it).
                 doc.Foreground = (TryFindResource("B.Foreground") as Brush ?? Brushes.Black);
                 doc.LineHeight = ChatBubble.BodyLineHeight;
-                foreach (string key in new[]{"B.Foreground","B.ForegroundDim","B.Border","B.Accent","B.Link","B.CodeBackground","B.CodeKeyword","B.CodeString","B.CodeComment","B.CodeNumber"})
+                foreach (string key in new[]{"B.Foreground","B.ForegroundDim","B.Border","B.Accent","B.AccentForeground","B.Surface","B.Danger","B.Success","B.Link","B.CodeBackground","B.CodeKeyword","B.CodeString","B.CodeComment","B.CodeNumber"})
                 {
                     var brush = TryFindResource(key) as Brush;
                     if (brush != null) doc.Resources[key] = brush;
@@ -1518,6 +1954,10 @@ namespace OMNIX.Core.Ui
                         Localization.Strings.IsPersian(UiLanguage))
                     : "");
             if (show) JumpToBottomButton.Content = "↓";
+            JumpToBottomButton.HorizontalAlignment =
+                Localization.Strings.IsPersian(UiLanguage)
+                    ? HorizontalAlignment.Left
+                    : HorizontalAlignment.Right;
             JumpToBottomButton.ToolTip = label;
             // Glyph-free name (set even while hidden, so a language
             // switch relabels it before it next appears): screen
@@ -1562,9 +2002,14 @@ namespace OMNIX.Core.Ui
         private void OnJumpToBottom(object sender, RoutedEventArgs e)
         {
             RuntimeDiagnosticJournal.Ui("on_jump_to_bottom");
+            if (_jumpTimer != null) { _jumpTimer.Stop(); _jumpTimer = null; }
+            if (!MotionAllowed())
+            {
+                ScrollActiveToBottom(); // reduced motion: instant
+                return;
+            }
             // Short eased glide instead of a jarring teleport; retargets each tick
             // so streaming growth during the glide is still landed on.
-            if (_jumpTimer != null) { _jumpTimer.Stop(); _jumpTimer = null; }
             var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
             _jumpTimer = timer;
             timer.Tick += (s, args) =>
@@ -1607,9 +2052,13 @@ namespace OMNIX.Core.Ui
         private void ApplyComposerMaxHeight()
         {
             if (ActualHeight <= 100) return;
-            ComposerFrame.MaxHeight = _busy
+            // Floors capped by the pane itself: on a 160px floating
+            // pane the 210 busy floor alone exceeded the pane and
+            // inline-confirm Apply/Cancel clipped unreachable.
+            double cap = Math.Max(80, ActualHeight - 40);
+            ComposerFrame.MaxHeight = Math.Min(cap, _busy
                 ? Math.Max(210, Math.Min(248, ActualHeight * 0.36))
-                : Math.Max(150, ActualHeight * 0.38);
+                : Math.Max(150, ActualHeight * 0.38));
         }
 
         private void ApplyBubbleWidth(ChatBubble bubble)
@@ -1689,6 +2138,9 @@ namespace OMNIX.Core.Ui
             ExecutionLesson.Text = ""; ExecutionLesson.Visibility = Visibility.Collapsed;
             if (busy && !wasBusy)
             {
+                // A stale error/status from the previous request
+                // must not overlay this request's composer.
+                SetStatus("");
                 // A Stop pressed while idle (or left over from a
                 // request that never reached SetBusy(false)) must not
                 // inflate this request's stop_latency particle.
@@ -1704,6 +2156,7 @@ namespace OMNIX.Core.Ui
                 _executionProviderLabel = "";
                 _operationHistory.Clear();
                 _activityElapsedMs.Clear();
+                _activityTrimmedTotal = 0;
                 _lastHistoryContent = "";
                 _lastStepStartElapsed = TimeSpan.Zero;
                 _hasStepStart = false;
@@ -1746,12 +2199,18 @@ namespace OMNIX.Core.Ui
             // stays reachable), back on Send when the request ends.
             if (busy && sendFocused) ExecutionToggle.Focus();
             if (!busy && statusFocused) SendButton.Focus();
-            // While working the bottom frame shows ONLY the compact
-            // thinking/to-do/activity summary + Stop: input and
-            // attach/mode controls collapse (draft preserved) so the
-            // composer never rises or eats chat space.
+            // While working the bottom frame shows the compact
+            // thinking/to-do/activity summary + Stop, and the MODE
+            // selector stays visible: collapsing the whole toolbar
+            // hid Ask/Plan/Full exactly when tightening mid-run
+            // (Full -> Plan/Ask) must be reachable from this pane.
+            // Attach/model collapse (draft preserved); mode is the
+            // one small control that remains.
             InputBox.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
-            ComposerToolbarLeft.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
+            ComposerToolbarLeft.Visibility = Visibility.Visible;
+            AttachMenuButton.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
+            ModelMenuButton.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
+            ModeMenuButton.Visibility = Visibility.Visible;
             if (busy)
             {
                 foreach (var item in TemplatesMenu.Items.OfType<MenuItem>())
@@ -1759,9 +2218,13 @@ namespace OMNIX.Core.Ui
             }
             else RefreshQuickActions();
             foreach (var item in ActionsMenu.Items.OfType<MenuItem>())
-                if (new[]{"NewChatButton","ClearButton","RetryButton","AllChatsMenuItem"}.Contains(item.Name)) item.IsEnabled = !busy;
+                if (new[]{"NewChatButton","ClearButton","RetryButton","AllChatsMenuItem","ImportTextMenuItem"}.Contains(item.Name)) item.IsEnabled = !busy;
+            // Review Refresh re-reads Word tracked changes on the
+            // UI thread; never while the agent is writing.
+            ReviewRefreshButton.IsEnabled = !busy;
             if (busy && _pinned) QueueScrollToBottom();
             else if (!busy && wasBusy) ScrollToAssistantAnswerStart();
+            if (busy != wasBusy && BusyChanged != null) BusyChanged(busy);
         }
 
         private void ScrollToAssistantAnswerStart()
@@ -1887,8 +2350,11 @@ namespace OMNIX.Core.Ui
             if (!_busy || generation != _executionGeneration) return;
             string label = (providerName ?? "").Trim();
             string m = (model ?? "").Trim();
-            if (m.Length > 48) m = m.Substring(0, 48) + "…";
-            if (label.Length > 32) label = label.Substring(0, 32) + "…";
+            if (m.Length > 48)
+                m = m.Substring(0, char.IsHighSurrogate(m[47]) ? 47 : 48) + "…";
+            if (label.Length > 32)
+                label = label.Substring(0,
+                    char.IsHighSurrogate(label[31]) ? 31 : 32) + "…";
             _executionProviderLabel = label.Length == 0 ? m
                 : m.Length == 0 ? label : label + " · " + m;
             RenderExecutionStatus();
@@ -2020,7 +2486,14 @@ namespace OMNIX.Core.Ui
             // real steps, and content-only dedupe collapsed them
             // into one line (precise live display, Ali).
             string rawOperation = _executionOperation;
-            if (!string.IsNullOrEmpty(rawOperation) &&
+            if (IsTerminalExecutionPhase(phase) &&
+                string.IsNullOrEmpty(operation))
+                // Terminal report with no operation of its own:
+                // reusing the last tool/stage label appended a stale
+                // line that read as still-running (net0937 backlog).
+                // The terminal phase itself is the line.
+                rawOperation = phase;
+            else if (!string.IsNullOrEmpty(rawOperation) &&
                 (phase == "inspect" || phase == "preview" ||
                  phase == "complete" || phase == "failed" ||
                  phase == "cancelled" || phase == "visual" ||
@@ -2033,7 +2506,22 @@ namespace OMNIX.Core.Ui
                     rawOperation, UiLanguage,
                     key => Localization.Strings.T(key, UiLanguage))
                 : ExecutionText.Text;
-            string historyKey = (phase ?? "") + "|" + content;
+            // One line per real change: operation text carrying a
+            // newline forged extra chronological lines, and bidi
+            // overrides could reverse a tool/sheet target. Flatten
+            // and strip before dedupe/render.
+            content = Localization.BidiText.StripSpoofingControls(
+                (content ?? "").Replace("\r", " ").Replace("\n", " "));
+            // Dedupe on the RAW operation, not the localized line:
+            // a fa/en switch mid-request changed the localized
+            // content, so the next heartbeat of the same step
+            // appended a duplicate chronological line and reset
+            // the step timer.
+            string historyKey = (phase ?? "") + "|" +
+                (!string.IsNullOrEmpty(rawOperation) &&
+                 rawOperation != "request"
+                    ? rawOperation.Replace("\r", " ").Replace("\n", " ")
+                    : "waiting-header");
             long stepMs = 0, totalMs = 0;
             // Terminal phase with no operation: content is the
             // (empty) header — never enqueue a blank timestamp line.
@@ -2085,6 +2573,7 @@ namespace OMNIX.Core.Ui
                 while (_operationHistory.Count > 400)
                 {
                     _operationHistory.Dequeue();
+                    _activityTrimmedTotal++;
                     if (_activityElapsedMs.Count > 0)
                         _activityElapsedMs.RemoveAt(0);
                 }
@@ -2101,7 +2590,22 @@ namespace OMNIX.Core.Ui
                      ExecutionHistory.VerticalOffset +
                          ExecutionHistory.ViewportHeight >=
                          ExecutionHistory.ExtentHeight - PinThreshold);
-                ExecutionHistory.Text = string.Join(Environment.NewLine, _operationHistory);
+                // Trimmed lines were counted only in the journal;
+                // the visible history looked complete. Announce
+                // the trim at the top (oldest position, keeping
+                // chronological order).
+                string activityText =
+                    string.Join(Environment.NewLine, _operationHistory);
+                if (_activityTrimmedTotal > 0)
+                    activityText = string.Format(
+                        Localization.Strings.T(
+                            "S.Activity.Trimmed", UiLanguage),
+                        Localization.BidiText.FormatCount(
+                            _activityTrimmedTotal,
+                            Localization.Strings.IsPersian(
+                                UiLanguage))) +
+                        Environment.NewLine + activityText;
+                ExecutionHistory.Text = activityText;
                 if (!activityTrimmed && activitySelectionLength > 0 &&
                     activitySelectionStart + activitySelectionLength <=
                         ExecutionHistory.Text.Length)
@@ -2137,6 +2641,7 @@ namespace OMNIX.Core.Ui
                     "shown",
                     "phase=" + phase +
                     ";lines=" + _operationHistory.Count +
+                    ";trimmed=" + _activityTrimmedTotal +
                     ";detailsVisible=" +
                         (ExecutionDetails.Visibility == Visibility.Visible) +
                     ";statusRowVisible=" +
@@ -2175,11 +2680,15 @@ namespace OMNIX.Core.Ui
                 // composer stays compact and never rises over chat.
                 ApplyExecutionDetails(false);
                 InlineConfirmBorder.Visibility = Visibility.Visible;
+                if (ConfirmationRequested != null) ConfirmationRequested();
                 _lastOperationPhase = "confirmation_wait";
                 _executionOperation = preview.ToolName ?? "";
                 ComposerStatusRow.Visibility = Visibility.Visible;
                 RenderExecutionStatus();
-                InlineConfirmApply.Focus();
+                // Safe choice focused, like every modal dialog
+                // (ui2207): a reflexive Enter/Space must cancel,
+                // never approve an unread write.
+                InlineConfirmCancel.Focus();
                 if (_pinned) QueueScrollToBottom();
             };
             if (Dispatcher.CheckAccess()) show();
@@ -2256,6 +2765,11 @@ namespace OMNIX.Core.Ui
                 Localization.Strings.T("S.Tools.ConfirmApply", lang);
             InlineConfirmCancel.Content =
                 Localization.Strings.T("S.Tools.ConfirmCancel", lang);
+            // End side is Right in LTR, Left in RTL (physical
+            // alignment in XAML kept the buttons on the start side
+            // of a Persian pane, away from the reading end).
+            InlineConfirmButtons.HorizontalAlignment = persian
+                ? HorizontalAlignment.Left : HorizontalAlignment.Right;
         }
 
         private void CompleteInlineConfirm(bool confirmed)
@@ -2263,8 +2777,27 @@ namespace OMNIX.Core.Ui
             var tcs = _inlineConfirmTcs;
             _inlineConfirmTcs = null;
             _inlineConfirmPreview = null;
+            // Focus must not die with the collapsed confirm border
+            // (Apply/Cancel/Esc all land here): busy -> activity
+            // toggle, idle -> composer. Queued: at request end
+            // SetBusy(false) has not restored InputBox yet.
+            bool focusWithin = InlineConfirmBorder.IsKeyboardFocusWithin;
             InlineConfirmBorder.Visibility = Visibility.Collapsed;
             if (_busy && !_activityUserCollapsed) ApplyExecutionDetails(true);
+            if (focusWithin && !Dispatcher.HasShutdownStarted)
+            {
+                try
+                {
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (_busy) ExecutionToggle.Focus();
+                        else if (InputBox.Visibility ==
+                                 Visibility.Visible)
+                            InputBox.Focus();
+                    }));
+                }
+                catch { }
+            }
             if (tcs != null) tcs.TrySetResult(confirmed);
         }
 
@@ -2280,12 +2813,41 @@ namespace OMNIX.Core.Ui
             CompleteInlineConfirm(false);
         }
 
+        // WorkspaceView forwards pane-wide PreviewKeyDown here:
+        // inline confirm can appear while focus sits on Settings/
+        // About/top row, where ChatView never saw Escape and the
+        // executor waited for timeout (Ctrl+C stop is pane-wide
+        // for the same reason).
+        internal void HandlePaneEscape(object sender, KeyEventArgs e)
+        {
+            OnPreviewKeyDown(e);
+        }
+
         protected override void OnPreviewKeyDown(KeyEventArgs e)
         {
             if (e.Key == Key.Escape && _inlineConfirmTcs != null)
             {
                 RuntimeDiagnosticJournal.Ui("on_inline_confirm_escape");
                 CompleteInlineConfirm(false);
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == Key.Escape &&
+                ToolsBorder.Visibility == Visibility.Visible &&
+                IsKeyboardFocusWithin)
+            {
+                RuntimeDiagnosticJournal.Ui("on_tools_escape");
+                CloseTools(true);
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == Key.Escape &&
+                ReviewBorder.Visibility == Visibility.Visible &&
+                IsKeyboardFocusWithin)
+            {
+                RuntimeDiagnosticJournal.Ui("on_review_escape");
+                ReviewBorder.Visibility = Visibility.Collapsed;
+                InputBox.Focus();
                 e.Handled = true;
                 return;
             }
@@ -2332,12 +2894,25 @@ namespace OMNIX.Core.Ui
             ContextText.ToolTip = ContextText.Text;
         }
 
+        private bool _statusIsError;
+
+        // Status text is often provider/error data: strip bidi
+        // spoofing controls and isolate mixed fa/en runs, exactly
+        // like activity lines; raw text rendered reversed/spoofed.
+        private string StatusDisplayText(string message)
+        {
+            return Localization.BidiText.ForUi(
+                Localization.BidiText.StripSpoofingControls(message ?? ""),
+                Localization.Strings.IsPersian(UiLanguage));
+        }
+
         public void SetStatus(string message)
         {
+            _statusIsError = false;
             System.Windows.Automation.AutomationProperties.SetLiveSetting(
                 StatusText, System.Windows.Automation.AutomationLiveSetting.Polite);
-            StatusText.Text = message ?? "";
-            StatusText.ToolTip = string.IsNullOrEmpty(message) ? null : message;
+            StatusText.Text = StatusDisplayText(message);
+            StatusText.ToolTip = string.IsNullOrEmpty(message) ? null : StatusText.Text;
             StatusText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
             // Overlay inside the composer frame (no layout row): the
             // composer/chat must not jump up for "Settings saved".
@@ -2350,8 +2925,12 @@ namespace OMNIX.Core.Ui
                 _statusTimer.Tick += (s, e) =>
                 {
                     if (_statusTimer != null) { _statusTimer.Stop(); _statusTimer = null; }
+                    // Collapsing a focused close button drops focus
+                    // out of the pane (ui2207): land in the composer.
+                    bool statusHadFocus = StatusBorder.IsKeyboardFocusWithin;
                     StatusBorder.Visibility = Visibility.Collapsed;
                     StatusText.Text = "";
+                    if (statusHadFocus) InputBox.Focus();
                 };
                 _statusTimer.Start();
             }
@@ -2362,9 +2941,10 @@ namespace OMNIX.Core.Ui
             if (string.IsNullOrEmpty(message)) { SetStatus(""); return; }
             System.Windows.Automation.AutomationProperties.SetLiveSetting(
                 StatusText, System.Windows.Automation.AutomationLiveSetting.Assertive);
+            _statusIsError = true;
             if (_statusTimer != null) { _statusTimer.Stop(); _statusTimer = null; }
-            StatusText.Text = message;
-            StatusText.ToolTip = message;
+            StatusText.Text = StatusDisplayText(message);
+            StatusText.ToolTip = StatusText.Text;
             StatusText.SetResourceReference(TextBlock.ForegroundProperty, "B.Danger");
             StatusBorder.Visibility = Visibility.Visible;
             if (_pinned) QueueScrollToBottom();
@@ -2395,6 +2975,9 @@ namespace OMNIX.Core.Ui
                     {
                         bmp.BeginInit();
                         bmp.CacheOption = BitmapCacheOption.OnLoad;
+                        // 56x40 preview: never decode a 24 MP image
+                        // full-size (~96 MB) for a thumbnail.
+                        bmp.DecodePixelWidth = 112;
                         bmp.StreamSource = ms;
                         bmp.EndInit();
                     }
@@ -2415,6 +2998,9 @@ namespace OMNIX.Core.Ui
             }
             else
             {
+                // Release the decoded bitmap, not just the border:
+                // the retained thumbnail outlived remove/send.
+                PendingImage.Source = null;
                 PendingImageBorder.Visibility = Visibility.Collapsed;
             }
             if (_pinned) QueueScrollToBottom();
@@ -2455,6 +3041,123 @@ namespace OMNIX.Core.Ui
         }
 
 
+        // Menu-safe chat title: strip bidi spoofing (the delete
+        // confirmation names this text), cap length surrogate-safe
+        // so one huge first message cannot widen/freeze the menu.
+        private static string MenuChatTitle(string title, string untitled)
+        {
+            string t = Localization.BidiText.StripSpoofingControls(
+                string.IsNullOrWhiteSpace(title) ? untitled : title.Trim());
+            if (t.Length > 120)
+                t = t.Substring(0,
+                    char.IsHighSurrogate(t[119]) ? 119 : 120) + "…";
+            return t;
+        }
+
+        // One chunk of chat menu rows (open or delete) appended to
+        // parent; sessions[start..start+count) in stored order.
+        private void AddChatMenuChunk(MenuItem parent,
+            List<Storage.ChatSession> sessions, int start, int count,
+            bool deleteMode)
+        {
+            bool persianMenu = Localization.Strings.IsPersian(UiLanguage);
+            string untitled = Localization.Strings.T(
+                "S.Chat.Untitled", UiLanguage);
+            foreach (var session in sessions.Skip(start).Take(count))
+            {
+                string title = MenuChatTitle(session.Title, untitled);
+                // Invariant Gregorian stamp (a fa-IR Windows locale
+                // would otherwise render a Jalali year), digits in
+                // the UI language, title bidi-isolated from the date.
+                // Same disambiguation in the delete list: duplicate
+                // titles (derived from first messages) were
+                // indistinguishable and the confirmation named
+                // nothing.
+                string when = Localization.BidiText.LocalizeDigits(
+                    session.UpdatedUtc.ToLocalTime().ToString(
+                        "yyyy-MM-dd HH:mm",
+                        System.Globalization.CultureInfo.InvariantCulture),
+                    persianMenu);
+                string header = Localization.BidiText.ForUi(title, persianMenu) +
+                                "  \u00b7  " + when;
+                var item = new MenuItem
+                {
+                    Header = header,
+                    Tag = session.Id,
+                    IsChecked = _controller != null &&
+                                session.Id == _controller.CurrentSessionId,
+                    ToolTip = Localization.BidiText.ForUi(title, persianMenu)
+                };
+                if (deleteMode)
+                {
+                    item.Click += (s2, e2) =>
+                    {
+                        RuntimeDiagnosticJournal.Ui("on_delete_chat");
+                        if (_controller == null || _busy) return;
+                        // Destructive: confirm like Clear/ClearAll
+                        // (a single stray click used to delete a
+                        // chat), naming the exact chat.
+                        if (!Dialogs.OmnixDialogs.ConfirmDestructive(
+                            "S.Chat.DeleteChat", "S.Chat.DeleteChat",
+                            header)) return;
+                        _controller.DeleteChat(
+                            (string)((MenuItem)s2).Tag);
+                    };
+                }
+                else
+                {
+                    item.Click += (s2, e2) =>
+                    {
+                        RuntimeDiagnosticJournal.Ui("on_open_chat");
+                        if (_controller != null)
+                            _controller.OpenChat(
+                                (string)((MenuItem)s2).Tag);
+                    };
+                }
+                parent.Items.Add(item);
+            }
+        }
+
+        // Chats past the first chunk: one submenu per chunk,
+        // labelled with its 1-based range, rows built only when
+        // first opened so the initial menu stays bounded.
+        private void AddChatOverflowChunks(MenuItem parent,
+            List<Storage.ChatSession> sessions, int chunkSize,
+            bool deleteMode)
+        {
+            bool persianMenu = Localization.Strings.IsPersian(UiLanguage);
+            for (int start = chunkSize; start < sessions.Count;
+                 start += chunkSize)
+            {
+                int chunkStart = start;
+                int chunkEnd = Math.Min(sessions.Count,
+                    start + chunkSize);
+                var chunkMenu = new MenuItem
+                {
+                    Header = string.Format(
+                        Localization.Strings.T(
+                            "S.Chat.ChatsMoreMenu", UiLanguage),
+                        Localization.BidiText.FormatCount(
+                            chunkStart + 1, persianMenu),
+                        Localization.BidiText.FormatCount(
+                            chunkEnd, persianMenu))
+                };
+                // Placeholder so the submenu arrow exists;
+                // replaced on first open.
+                chunkMenu.Items.Add(new MenuItem { IsEnabled = false });
+                bool built = false;
+                chunkMenu.SubmenuOpened += (s2, e2) =>
+                {
+                    if (built) return;
+                    built = true;
+                    chunkMenu.Items.Clear();
+                    AddChatMenuChunk(chunkMenu, sessions, chunkStart,
+                        chunkSize, deleteMode);
+                };
+                parent.Items.Add(chunkMenu);
+            }
+        }
+
         private void OnAllChatsOpened(object sender, RoutedEventArgs e)
         {
             // AllChatsMenuItem lives in the resource ContextMenu, so
@@ -2468,6 +3171,18 @@ namespace OMNIX.Core.Ui
             var sessions = _controller != null
                 ? _controller.ChatSessions()
                 : new System.Collections.Generic.List<Storage.ChatSession>();
+            if (sessions == null)
+            {
+                // Load failure is not an empty history (see
+                // WorkspaceController.ChatSessions).
+                allChats.Items.Add(new MenuItem
+                {
+                    Header = Localization.Strings.T(
+                        "S.Chat.LoadFailed", UiLanguage),
+                    IsEnabled = false
+                });
+                return;
+            }
             if (sessions.Count == 0)
             {
                 allChats.Items.Add(new MenuItem
@@ -2477,56 +3192,26 @@ namespace OMNIX.Core.Ui
                 });
                 return;
             }
-            foreach (var session in sessions)
-            {
-                string title = string.IsNullOrWhiteSpace(session.Title)
-                    ? Localization.Strings.T("S.Chat.Untitled", UiLanguage) : session.Title;
-                // Invariant Gregorian stamp (a fa-IR Windows locale
-                // would otherwise render a Jalali year), digits in
-                // the UI language, title bidi-isolated from the date.
-                bool persianMenu = Localization.Strings.IsPersian(UiLanguage);
-                string when = Localization.BidiText.LocalizeDigits(
-                    session.UpdatedUtc.ToLocalTime().ToString(
-                        "yyyy-MM-dd HH:mm",
-                        System.Globalization.CultureInfo.InvariantCulture),
-                    persianMenu);
-                var item = new MenuItem
-                {
-                    Header = Localization.BidiText.ForUi(title, persianMenu) +
-                             "  ·  " + when,
-                    Tag = session.Id,
-                    IsChecked = _controller != null && session.Id == _controller.CurrentSessionId,
-                    ToolTip = title
-                };
-                item.Click += (s2, e2) =>
-                {
-                    RuntimeDiagnosticJournal.Ui("on_open_chat");
-                    if (_controller != null) _controller.OpenChat((string)((MenuItem)s2).Tag);
-                };
-                allChats.Items.Add(item);
-            }
+            // Bounded menus (open + delete): thousands of stored
+            // chats built thousands of MenuItems twice and froze
+            // the pane. First chunk renders now; later chunks are
+            // lazily built submenus, so chats past the cap stay
+            // reachable for open AND delete instead of a dead
+            // count row.
+            const int MaxChatMenuItems = 200;
+            AddChatMenuChunk(allChats, sessions, 0,
+                MaxChatMenuItems, false);
+            AddChatOverflowChunks(allChats, sessions,
+                MaxChatMenuItems, false);
             allChats.Items.Add(new Separator());
             var deleteMenu = new MenuItem
             {
                 Header = Localization.Strings.T("S.Chat.DeleteChat", UiLanguage)
             };
-            foreach (var session in sessions)
-            {
-                string title = string.IsNullOrWhiteSpace(session.Title)
-                    ? Localization.Strings.T("S.Chat.Untitled", UiLanguage) : session.Title;
-                var del = new MenuItem { Header = title, Tag = session.Id };
-                del.Click += (s2, e2) =>
-                {
-                    RuntimeDiagnosticJournal.Ui("on_delete_chat");
-                    if (_controller == null || _busy) return;
-                    // Destructive: confirm like Clear/ClearAll (a
-                    // single stray click used to delete a chat).
-                    if (!Dialogs.OmnixDialogs.ConfirmDestructive(
-                            "S.Chat.DeleteChat", "S.Chat.DeleteChat")) return;
-                    _controller.DeleteChat((string)((MenuItem)s2).Tag);
-                };
-                deleteMenu.Items.Add(del);
-            }
+            AddChatMenuChunk(deleteMenu, sessions, 0,
+                MaxChatMenuItems, true);
+            AddChatOverflowChunks(deleteMenu, sessions,
+                MaxChatMenuItems, true);
             allChats.Items.Add(deleteMenu);
             var clearAll = new MenuItem
             {
@@ -2573,6 +3258,10 @@ namespace OMNIX.Core.Ui
         private void OnImportText(object sender, RoutedEventArgs e)
         {
             RuntimeDiagnosticJournal.Ui("on_import_text");
+            // Busy: InputBox is collapsed; importing appended
+            // invisible text and Focus() on a collapsed element
+            // lost keyboard focus for the running request.
+            if (_busy) { SetStatus(Localization.Strings.T("S.Review.Busy")); return; }
             var picker = new Microsoft.Win32.OpenFileDialog { Title = Localization.Strings.T("S.Chat.ImportTxt", UiLanguage), Filter = Localization.Strings.T("S.Chat.TextFiles", UiLanguage) + " (*.txt)|*.txt", Multiselect = false };
             if (picker.ShowDialog() != true)
             {
@@ -2698,13 +3387,28 @@ namespace OMNIX.Core.Ui
             }
         }
 
+        private void OnInputPasting(object sender,
+            System.Windows.DataObjectPastingEventArgs e)
+        {
+            try
+            {
+                string pasted = e.DataObject.GetData(
+                    System.Windows.DataFormats.UnicodeText) as string;
+                if (pasted != null && InputBox.Text.Length +
+                        pasted.Length > 65536)
+                    ShowError(Localization.Strings.T(
+                        "S.Chat.MessageTooLong"));
+            }
+            catch { /* clipboard shape probe must never break paste */ }
+        }
+
         private void OnInputTextChanged(object sender, TextChangedEventArgs e)
         {
             // Draft direction follows its first strong character, so typing English
             // in a Persian UI (or Persian in an English UI) aligns naturally.
             // Strong letters only: Persian digits/punctuation alone must
             // not flip the draft; no strong letter = inherit UI language.
-            bool? rtl = Localization.TextDirection.FirstStrongIsRtl(InputBox.Text);
+            bool? rtl = Localization.TextDirection.FirstStrongIsRtlProse(InputBox.Text);
             if (rtl.HasValue)
                 InputBox.FlowDirection = rtl.Value
                     ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;

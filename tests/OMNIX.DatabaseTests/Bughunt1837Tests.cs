@@ -48,11 +48,11 @@ public static class Bughunt1837Tests
 
         string monitor = ReadSource("src/OMNIX.Core/Logging/BugMonitor.cs");
         check(monitor.Contains("Transient lock/IO errors are NOT corruption") &&
-              monitor.Contains("ageMs < 10000"),
+              monitor.Contains("ageMs < 30000"),
             "1837: file lock keeps history; debounce has max age");
         string journal = ReadSource(
             "src/OMNIX.Core/Logging/RuntimeDiagnosticJournal.cs");
-        check(journal.Contains("status == \"deterministic_build\" ? \"info\""),
+        check(journal.Contains("== \"deterministic_build\" ? \"info\""),
             "1837: deterministic_build not recorded as warning/failure");
         string gateway = ReadSource("src/OMNIX.Core/AiGateway/AiGateway.cs");
         check(gateway.Contains("SalvagedTruncated write") &&

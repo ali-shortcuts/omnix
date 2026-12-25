@@ -182,6 +182,11 @@ namespace OMNIX.Core.Util
         public static string Normalize(string text)
         {
             if (string.IsNullOrWhiteSpace(text)) return null;
+            // Grouping chars (space/_/٬) were stripped anywhere, so
+            // "1 2" guessed 12, "- 5" guessed -5 and "_5" guessed 5.
+            // A grouping separator is only legal between digit
+            // groups of thousands shape (1-3 digits, then 3s).
+            if (!ValidGrouping(text.Trim())) return null;
             var sb = new StringBuilder(text.Length);
             foreach (char raw in text.Trim())
             {
@@ -232,6 +237,65 @@ namespace OMNIX.Core.Util
             return sign + body + (exponent == null ? "" : "e" + exponent);
         }
 
+        private static bool IsGroupingChar(char c)
+        {
+            return c == '\u066C' || c == ' ' || c == '\u00A0' ||
+                   c == '\u202F' || c == '\u200C' || c == '_';
+        }
+
+        private static bool IsDigitLike(char c)
+        {
+            return (c >= '0' && c <= '9') ||
+                   (c >= '\u06F0' && c <= '\u06F9') ||
+                   (c >= '\u0660' && c <= '\u0669') ||
+                   (c >= '\uFF10' && c <= '\uFF19');
+        }
+
+        private static bool ValidGrouping(string text)
+        {
+            bool any = false;
+            foreach (char c in text) if (IsGroupingChar(c)) any = true;
+            if (!any) return true;
+            var segments = new System.Collections.Generic.List<string>();
+            var current = new StringBuilder();
+            foreach (char c in text)
+            {
+                if (IsGroupingChar(c))
+                {
+                    segments.Add(current.ToString());
+                    current.Length = 0;
+                }
+                else current.Append(c);
+            }
+            segments.Add(current.ToString());
+            for (int i = 0; i < segments.Count; i++)
+            {
+                string seg = segments[i];
+                if (i == 0 && seg.Length > 0 &&
+                    (seg[0] == '-' || seg[0] == '+' ||
+                     seg[0] == '\u2212' || seg[0] == '\uFF0D' ||
+                     seg[0] == '\uFF0B'))
+                    seg = seg.Substring(1);
+                // Last segment may carry decimal/exponent tail.
+                if (i == segments.Count - 1)
+                {
+                    int cut = seg.Length;
+                    for (int j = 0; j < seg.Length; j++)
+                        if (!IsDigitLike(seg[j])) { cut = j; break; }
+                    seg = seg.Substring(0, cut);
+                }
+                if (seg.Length == 0) return false;
+                foreach (char c in seg)
+                    if (!IsDigitLike(c)) return false;
+                if (i == 0)
+                {
+                    if (seg.Length > 3) return false;
+                }
+                else if (seg.Length != 3) return false;
+            }
+            return true;
+        }
+
         private static bool AllDigits(string s)
         {
             foreach (char c in s)
@@ -253,13 +317,26 @@ namespace OMNIX.Core.Util
                     ? '.' : ',';
                 char groupSep = decimalSep == '.' ? ',' : '.';
                 if (CountOf(m, decimalSep) != 1) return null;
-                string flat = m.Replace(groupSep.ToString(), "");
-                return flat.Replace(decimalSep, '.');
+                // Validate group shapes: "1,.5" and "1,2.3" guessed
+                // 1.5/12.3 by stripping the grouping separator.
+                int at = m.IndexOf(decimalSep);
+                string intPart = m.Substring(0, at);
+                string fracPart = m.Substring(at + 1);
+                if (intPart.Length == 0 || !AllDigits(fracPart))
+                    return null;
+                string[] groups = intPart.Split(groupSep);
+                if (groups[0].Length == 0 || groups[0].Length > 3 ||
+                    !AllDigits(groups[0])) return null;
+                for (int i = 1; i < groups.Length; i++)
+                    if (groups[i].Length != 3 || !AllDigits(groups[i]))
+                        return null;
+                return string.Join("", groups) + "." + fracPart;
             }
             if (commas == 1)
             {
                 int at = m.IndexOf(',');
                 string head = m.Substring(0, at), tail = m.Substring(at + 1);
+                if (head.Length == 0 || tail.Length == 0) return null;
                 // "12,500" groups; "0,500" and "1234,500" cannot.
                 bool groups = tail.Length == 3 && head.Length >= 1 &&
                     head.Length <= 3 && head[0] != '0';

@@ -97,8 +97,12 @@ internal static class ActivityMonitorGuardTests
             "guard: no switch dialog / MessageBox in controller");
         string monitor = File.ReadAllText(Path.Combine(root,
             "src/OMNIX.Core/Logging/BugMonitor.cs"));
-        check(!monitor.Contains("return \"unknown\"") &&
-              monitor.Contains("_cachedBuildStamp"),
+        int stampAt = monitor.IndexOf("private static string BuildStamp()",
+            StringComparison.Ordinal);
+        string stampSegment = stampAt < 0 ? "" : monitor.Substring(
+            stampAt, Math.Min(2000, monitor.Length - stampAt));
+        check(stampSegment.Contains("_cachedBuildStamp") &&
+              !stampSegment.Contains("return \"unknown\""),
             "guard: buildStamp never collapses to unknown, cached");
         string training = File.ReadAllText(Path.Combine(root,
             "docs/monitor-training-vsto-pitfalls.jsonl"));

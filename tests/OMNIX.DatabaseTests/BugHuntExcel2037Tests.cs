@@ -147,7 +147,7 @@ internal static class BugHuntExcel2037Tests
             "engine validates feature args in Prepare/Apply");
         Check(extensions.Contains("ExcelCapabilityPlan.ValidateFeatureArgs(id,a)"),
             "extensions validate feature args at Apply");
-        Check(engine.Contains("try{co.Delete();}catch{} throw;"),
+        Check(engine.Contains("try { co.Delete(); } catch { } throw;"),
             "chart.create rolls back partial chart");
         Check(excel.Contains("Check the target name BEFORE duplicating"),
             "shape.duplicate checks name before duplicating");

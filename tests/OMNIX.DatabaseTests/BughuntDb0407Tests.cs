@@ -83,8 +83,10 @@ internal static class BughuntDb0407Tests
             "db0407 criteria: escaped-overflow criteria use equality");
 
         string sumIf = FormulaCatalog.SumIf("S", "A", "B", 5, 204, long300);
-        Check(sumIf.StartsWith("=SUMPRODUCT(--(") && sumIf.EndsWith("$B$5:$B$204)"),
-            "db0407 criteria: long SUMIF -> SUMPRODUCT comma form", sumIf.Substring(0, 60));
+        Check(sumIf.StartsWith("=SUMPRODUCT(IF(--(IFERROR((") &&
+              sumIf.EndsWith("$B$5:$B$204,0))"),
+            "db0407 criteria: long SUMIF -> SUMPRODUCT IF form (error-safe)",
+            sumIf.Substring(0, 60));
 
         var criteria = new List<KeyValuePair<string, string>>
         {
@@ -92,14 +94,14 @@ internal static class BughuntDb0407Tests
             new KeyValuePair<string, string>("K", "<>لغو")
         };
         string sumIfs = FormulaCatalog.SumIfs("S", "B", 5, 204, criteria);
-        Check(sumIfs.StartsWith("=SUMPRODUCT((") && !sumIfs.Contains("SUMIFS(") &&
+        Check(sumIfs.StartsWith("=SUMPRODUCT(IF((") && !sumIfs.Contains("SUMIFS(") &&
               sumIfs.Contains("<>\"لغو\"") && NoLiteralOver255(sumIfs),
             "db0407 criteria: long SUMIFS keeps لغو exclusion", sumIfs.Substring(0, 80));
         string countIfs = FormulaCatalog.CountIfs("S", 5, 204, criteria);
         Check(countIfs.StartsWith("=SUMPRODUCT((") && !countIfs.Contains("COUNTIFS("),
             "db0407 criteria: long COUNTIFS -> SUMPRODUCT");
         string local = FormulaCatalog.SumIfsLocal("B", 5, 204, criteria);
-        Check(local.StartsWith("=SUMPRODUCT((") && !local.Contains("'S'"),
+        Check(local.StartsWith("=SUMPRODUCT(IF((") && !local.Contains("'S'"),
             "db0407 criteria: long local SUMIFS -> SUMPRODUCT");
         string average = FormulaCatalog.AverageIfs("S", "B", 5, 204, criteria);
         Check(!average.Contains("AVERAGEIFS(") && average.Contains("/SUMPRODUCT(ISNUMBER(") &&
@@ -163,7 +165,7 @@ internal static class BughuntDb0407Tests
         Check(distinct.Contains("MMULT(") && distinct.Contains("TRANSPOSE(") &&
               !distinct.Contains("COUNTIF("),
             "db0407 distinct: equality/MMULT form, no COUNTIF", distinct);
-        Check(distinct.Contains("<>\"\")/(MMULT") &&
+        Check(distinct.Contains("<>\"\"),0)/(MMULT") &&
               distinct.Contains("*(TRANSPOSE("),
             "db0407 distinct: blanks excluded from numerator and denominator");
         Check(FormulaCatalog.IsCompatibleWith(distinct, 15),
@@ -183,7 +185,7 @@ internal static class BughuntDb0407Tests
         string lookup = FormulaCatalog.LookupValue("$C5", "اجناس", "B", "E", 5, 204);
         Check(lookup.Contains("AND(ISTEXT($C5),LEN(SUBSTITUTE(") &&
               lookup.Contains(">255)") &&
-              lookup.Contains("MATCH(1,INDEX(--("),
+              lookup.Contains("MATCH(1,INDEX(IFERROR(--("),
             "db0407 long key: lookup branches past 255 chars", lookup);
         Check(lookup.Contains("MATCH(IF(ISTEXT($C5),SUBSTITUTE("),
             "db0407 long key: normal INDEX/MATCH path retained");
@@ -216,8 +218,10 @@ internal static class BughuntDb0407Tests
         var plan = DatabaseCompiler.Compile(spec);
         var stage = plan.Stages.FirstOrDefault(s => s.Id == "db-aggregate-goods-stock");
         string formula = stage != null ? (string)stage.Args["formula"] : "";
+        // db0607: "=" exact-match prefix counts toward the 255 cap,
+        // so the long-key branch threshold is >254, not >255.
         Check(formula.Contains("LEN(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($B5") &&
-              formula.Contains(">255),SUMPRODUCT(--(") &&
+              formula.Contains(">254)") && formula.Contains("SUMPRODUCT(IF(--(") &&
               formula.Contains("<>\"لغو\"") && formula.Contains("SUMIFS("),
             "db0407 long key: stock aggregate branches, لغو excluded both ways",
             formula);

@@ -37,17 +37,21 @@
                                 BorderThickness="{TemplateBinding BorderThickness}"
                                 CornerRadius="8" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
-                                              RecognizesAccessKey="True" />
+                                              RecognizesAccessKey="False" />
                         </Border>
                         <Border x:Name="focusRing" BorderBrush="{DynamicResource B.AccentForeground}" BorderThickness="2" CornerRadius="6" Margin="2" IsHitTestVisible="False" Visibility="Collapsed" />
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="bd" Property="Opacity" Value="0.85" />
+                                <Setter TargetName="bd" Property="Opacity" Value="0.92" />
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource B.Foreground}" /><Setter TargetName="bd" Property="BorderThickness" Value="2" /><Setter TargetName="focusRing" Property="Visibility" Value="Visible" /></Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="bd" Property="Opacity" Value="0.7" />
+                                <Setter TargetName="bd" Property="Opacity" Value="0.9" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="bd" Property="Opacity" Value="0.45" />
+                                <Setter Property="Cursor" Value="Arrow" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -61,9 +65,9 @@
             <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CaretBrush" Value="{DynamicResource B.Foreground}" />
-            <Setter Property="SelectionBrush" Value="#007AFF" />
-            <Setter Property="SelectionTextBrush" Value="White" />
-            <Setter Property="SelectionOpacity" Value="0.85" />
+            <Setter Property="SelectionBrush" Value="{DynamicResource B.Selection}" />
+            <Setter Property="SelectionTextBrush" Value="{DynamicResource B.SelectionForeground}" />
+            <Setter Property="SelectionOpacity" Value="0.9" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="Padding" Value="4,3" />
             <Style.Triggers>
@@ -116,6 +120,10 @@
                                 </MultiTrigger.Conditions>
                                 <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
                             </MultiTrigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="bd" Property="Opacity" Value="0.45" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -145,9 +153,10 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <RadioButton x:Name="TabChat" Style="{StaticResource TabToggle}"
+                <RadioButton x:Name="TabChat" Style="{StaticResource TabToggle}" IsTabStop="True"
                              GroupName="OmnixTabs" VerticalAlignment="Center"
-                             Content="{DynamicResource S.Tab.Chat}" Checked="ShowChat" />
+                             Content="{DynamicResource S.Tab.Chat}" Checked="ShowChat"
+                             AutomationProperties.AutomationId="OMNIX.ChatTab" AutomationProperties.Name="{DynamicResource S.Tab.Chat}" />
                 <!-- Templates: ONE short top tab beside Chat holding
                      every ready-made action; opens a menu, not a page. -->
                 <Button x:Name="TemplatesButton" Grid.Column="1" Style="{StaticResource OmnixButton}"
@@ -157,27 +166,32 @@
                         AutomationProperties.Name="{DynamicResource S.Tab.Templates}">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Text="{DynamicResource S.Tab.Templates}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="▾" Margin="4,0,0,0" VerticalAlignment="Center" />
+                        <TextBlock Text="▾" Margin="2,0,2,0" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
-                <RadioButton x:Name="TabSettings" Grid.Column="2" Style="{StaticResource TabToggle}" Margin="2,0,0,0" VerticalAlignment="Center"
-                             GroupName="OmnixTabs" Content="{DynamicResource S.Tab.Settings}" Checked="ShowSettings" />
+                <RadioButton x:Name="TabSettings" Grid.Column="2" Style="{StaticResource TabToggle}" Margin="1,0,1,0" VerticalAlignment="Center"
+                             GroupName="OmnixTabs" Content="{DynamicResource S.Tab.Settings}" Checked="ShowSettings"
+                             AutomationProperties.AutomationId="OMNIX.SettingsTab" AutomationProperties.Name="{DynamicResource S.Tab.Settings}" />
                 <RadioButton x:Name="TabAbout" Visibility="Collapsed" Style="{StaticResource TabToggle}"
+                             AutomationProperties.AutomationId="OMNIX.AboutTab"
+                             AutomationProperties.Name="{DynamicResource S.Tab.About}"
                              GroupName="OmnixTabs" Content="{DynamicResource S.Tab.About}" Checked="ShowAbout" />
-                <RadioButton x:Name="TabLearn" Visibility="Collapsed" Style="{StaticResource TabToggle}" GroupName="OmnixTabs" Content="{DynamicResource S.Tab.Learn}" Checked="ShowLearn" />
+                <RadioButton x:Name="TabLearn" Visibility="Collapsed" Style="{StaticResource TabToggle}" GroupName="OmnixTabs" Content="{DynamicResource S.Tab.Learn}" Checked="ShowLearn"
+                             AutomationProperties.AutomationId="OMNIX.LearnTab"
+                             AutomationProperties.Name="{DynamicResource S.Tab.Learn}" />
                 <!-- Update check lives at the top, compact beside the
                      menu; it becomes an accent badge naming the new
                      version when one exists. The exact
                      Chat|Templates|Settings|menu order is unchanged. -->
                 <Button x:Name="UpdateButton" Grid.Column="3" Content="⬆"
                         FontFamily="Segoe UI Symbol" Style="{StaticResource OmnixButton}"
-                        Click="OnUpdateButton" Margin="2,0,0,0" Padding="5,0"
+                        Click="OnUpdateButton" Margin="1,0,1,0" Padding="5,0"
                         MinHeight="20" FontSize="12.5" VerticalAlignment="Center"
                         ToolTip="{DynamicResource S.Update.Menu}"
                         AutomationProperties.AutomationId="OMNIX.UpdateButton"
                         AutomationProperties.Name="{DynamicResource S.Update.Menu}" />
                 <Button x:Name="WorkspaceMenuButton" Grid.Column="4" Content="☰" FontFamily="Segoe UI Symbol" Style="{StaticResource OmnixButton}"
-                        Click="OpenWorkspaceMenu" Margin="2,0,0,0" Padding="5,0" MinHeight="20" FontSize="12.5" VerticalAlignment="Center" ToolTip="{DynamicResource S.Menu}"
+                        Click="OpenWorkspaceMenu" Margin="1,0,1,0" Padding="5,0" MinHeight="20" FontSize="12.5" VerticalAlignment="Center" ToolTip="{DynamicResource S.Menu}"
                         AutomationProperties.AutomationId="OMNIX.WorkspaceMenu" AutomationProperties.Name="{DynamicResource S.Menu}" />
             </Grid>
         </Border>
@@ -203,16 +217,17 @@
                 <Button x:Name="UpdateNowButton" Grid.Column="1"
                         Style="{StaticResource OmnixButton}"
                         Content="{DynamicResource S.Update.Now}"
-                        Visibility="Collapsed" Margin="6,0,0,0" Padding="8,1"
+                        Visibility="Collapsed" Margin="3,0,3,0" Padding="8,1"
                         MinHeight="22" Click="OnUpdateNow"
                         AutomationProperties.AutomationId="OMNIX.UpdateNowButton"
                         AutomationProperties.Name="{DynamicResource S.Update.Now}" />
                 <Button x:Name="UpdateBannerClose" Grid.Column="2"
                         Style="{StaticResource OmnixButton}" Content="✕"
-                        Margin="4,0,0,0" Padding="5,0" MinHeight="22"
+                        Margin="2,0,2,0" Padding="5,0" MinHeight="22"
                         Click="OnUpdateBannerClose"
                         AutomationProperties.AutomationId="OMNIX.UpdateBannerClose"
-                        AutomationProperties.Name="{DynamicResource S.Update.Menu}" />
+                        ToolTip="{DynamicResource S.A11y.CloseUpdate}"
+                        AutomationProperties.Name="{DynamicResource S.A11y.CloseUpdate}" />
             </Grid>
         </Border>
 
@@ -232,19 +247,20 @@
                             <ComboBoxItem Content="Excel" /><ComboBoxItem Content="Word" /><ComboBoxItem Content="PowerPoint" />
                         </ComboBox>
                         <ComboBox x:Name="ReferenceLanguage" AutomationProperties.Name="{DynamicResource S.A11y.ReferenceLanguage}" Style="{StaticResource OmnixCombo}" Grid.Column="1" SelectedIndex="0"
-                                  SelectionChanged="ReferenceChanged" Margin="6,0,0,0" MinWidth="82">
+                                  SelectionChanged="ReferenceChanged" Margin="3,0,3,0" MinWidth="82">
                             <ComboBoxItem Content="English" Tag="en" />
                             <ComboBoxItem Content="فارسی" Tag="fa" />
                         </ComboBox>
                     </Grid>
-                    <TextBox x:Name="ReferenceQuery" AutomationProperties.Name="{DynamicResource S.Reference.SearchFunction}" Style="{StaticResource ReferenceInput}" TextChanged="ReferenceChanged" ToolTip="{DynamicResource S.Reference.SearchTopic}" AutomationProperties.HelpText="{DynamicResource S.Reference.SearchTopic}" Margin="0,6" />
+                    <TextBox x:Name="ReferenceQuery" AutomationProperties.Name="{DynamicResource S.Reference.SearchFunction}" Style="{StaticResource ReferenceInput}" MaxLength="200" TextChanged="ReferenceChanged" ToolTip="{DynamicResource S.Reference.SearchTopic}" AutomationProperties.HelpText="{DynamicResource S.Reference.SearchTopic}" Margin="0,6" />
                     <WrapPanel>
                         <Button x:Name="ReferencePreviousButton" Content="{DynamicResource S.Previous}" Click="ReferencePrevious" Style="{StaticResource OmnixButton}" AutomationProperties.AutomationId="OMNIX.ReferencePrevious" />
                         <Button x:Name="ReferenceNextButton" Content="{DynamicResource S.Next}" Click="ReferenceNext" Margin="6,0" Style="{StaticResource OmnixButton}" AutomationProperties.AutomationId="OMNIX.ReferenceNext" />
                     </WrapPanel>
                 </StackPanel>
                 <TextBox x:Name="ReferenceText" AutomationProperties.Name="{DynamicResource S.A11y.ReferenceResults}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
-                         Background="{DynamicResource B.Background}" Foreground="{DynamicResource B.Foreground}" BorderThickness="0" />
+                         Background="{DynamicResource B.Background}" Foreground="{DynamicResource B.Foreground}" BorderThickness="0"
+                         SelectionBrush="{DynamicResource B.Accent}" SelectionTextBrush="{DynamicResource B.AccentForeground}" SelectionOpacity="1" />
             </DockPanel>
             <!-- Lazy: AboutView (17 KB BAML + system-card/learning loads) is built on first show. -->
             <ContentControl x:Name="AboutPage" Visibility="Collapsed" />

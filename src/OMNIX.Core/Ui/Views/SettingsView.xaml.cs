@@ -35,6 +35,11 @@ namespace OMNIX.Core.Ui
         // from the NEW stored key, so a comparison resurrects a key
         // the other host rotated/deleted.
         private bool _apiKeyDirty;
+        // net1107 name for the same edit-time fact; kept in lockstep
+        // with _apiKeyDirty so external-refresh dirty checks read
+        // the touched flag, never a post-reload comparison.
+        private bool _apiKeyTouched;
+        private bool _apiKeySawNonEmptyEdit;
         private string _displayedProviderId;
         // Key value last loaded into the box from storage. Dirty checks
         // compare against THIS, never against current storage: callers
@@ -49,14 +54,26 @@ namespace OMNIX.Core.Ui
         private EventHandler _testResultVisibilityHandler;
         private bool _testResultWatching;
         private CancellationTokenSource _providerOperation;
+        private System.Windows.Threading.DispatcherTimer
+            _renderModelListTimer;
         private readonly List<string> _discoveredModels = new List<string>();
         private readonly Dictionary<string, ModelVerificationResult> _modelVerification =
             new Dictionary<string, ModelVerificationResult>(StringComparer.Ordinal);
         // Last test summary counts, so a fa/en switch re-renders the
         // "x/y Working" line instead of leaving it in the old language.
         private int? _lastTestWorking;
+        private int _lastTestDetected;
         private int _lastTestTotal;
         private int _lastTestTextOnly;
+        private int _lastTestNotTested;
+        private int _lastTestNotProbed;
+        private int _lastTestCached;
+        // Rendered model rows cap; grows only on explicit
+        // Show-more, resets when the displayed provider changes
+        // so a grown cap never makes another provider's list
+        // render thousands of rows unasked.
+        private int _modelRenderCap = 500;
+        private string _modelRenderCapProvider;
 
         // Only Get API Key pages open from Settings; every host below is
         // an official key/console page for a preset provider.
@@ -98,12 +115,47 @@ namespace OMNIX.Core.Ui
             {
                 UnwatchTestResult();
                 CancelProviderOperation();
+                // Eye-revealed key must not sit in the plain box
+                // while Settings is hidden (visual tree/automation
+                // still expose it, and a later show flashed it
+                // before reload). Sync back to the masked box —
+                // the typed edit and dirty flag survive — then
+                // clear and collapse the plain box.
+                if (_apiKeyVisible)
+                {
+                    _syncingApiKey = true;
+                    try
+                    {
+                        ApiKeyBox.Password = ApiKeyPlainBox.Text;
+                        ApiKeyPlainBox.Text = "";
+                        ApiKeyPlainBox.Visibility = Visibility.Collapsed;
+                        ApiKeyBox.Visibility = Visibility.Visible;
+                        ApiKeyEyeButton.IsChecked = false;
+                        _apiKeyVisible = false;
+                        UpdateApiKeyEyeLabel();
+                    }
+                    finally { _syncingApiKey = false; }
+                }
+                MaskApiKey();
+            };
+            // Leaving the Settings tab (or hiding the pane) must not
+            // leave a revealed key in plain text for the next viewer
+            // of the screen / a screenshot (ui2207): re-mask on hide.
+            IsVisibleChanged += (sender, args) =>
+            {
+                if (!IsVisible) MaskApiKey();
             };
             ApiKeyBox.PasswordChanged += (sender, args) =>
             {
                 if (!_syncingApiKey)
                 {
-                    if (!_loading) _apiKeyDirty = true;
+                    if (!_loading)
+                    {
+                        _apiKeyDirty = true;
+                        _apiKeyTouched = true;
+                        if ((ApiKeyBox.Password ?? "").Trim().Length > 0)
+                            _apiKeySawNonEmptyEdit = true;
+                    }
                     InvalidateVerification();
                 }
             };
@@ -111,7 +163,13 @@ namespace OMNIX.Core.Ui
             {
                 if (!_syncingApiKey)
                 {
-                    if (!_loading) _apiKeyDirty = true;
+                    if (!_loading)
+                    {
+                        _apiKeyDirty = true;
+                        _apiKeyTouched = true;
+                        if ((ApiKeyPlainBox.Text ?? "").Trim().Length > 0)
+                            _apiKeySawNonEmptyEdit = true;
+                    }
                     InvalidateVerification();
                 }
             };
@@ -127,11 +185,20 @@ namespace OMNIX.Core.Ui
             // Detach an old operation before it can publish queued results into the new form.
             CancelProviderOperation();
             string current = EffectiveModelId;
+            _catalogFingerprint = null;
             _discoveredModels.Clear();
             _modelVerification.Clear();
+            ClearModelSearch();
             VerifiedModelsPanel.Children.Clear();
             ModelVerificationScroll.Visibility = Visibility.Collapsed;
             TestResultText.Text = ""; // stale "x/y Working" must not survive
+            _lastTestWorking = null;
+            _lastTestDetected = 0;
+            _lastTestTotal = 0;
+            _lastTestTextOnly = 0;
+            _lastTestNotTested = 0;
+            _lastTestNotProbed = 0;
+            _lastTestCached = 0;
             RefreshModelOptions(current);
         }
 
@@ -156,8 +223,17 @@ namespace OMNIX.Core.Ui
                 ApiKeyBox.Visibility = Visibility.Visible;
                 ApiKeyBox.Password = SettingsManager.Instance.GetApiKey(providerId) ?? "";
                 _apiKeyDirty = false;
+                _apiKeyTouched = false;
+                _apiKeySawNonEmptyEdit = false;
                 _loadedApiKey = ApiKeyBox.Password;
                 UpdateApiKeyEyeLabel();
+                if (SettingsManager.Instance.HasPreservedKey(providerId))
+                {
+                    TestResultText.Text = Localization.Strings.T(
+                        "S.Settings.KeyUndecryptable");
+                    TestResultText.SetResourceReference(
+                        TextBlock.ForegroundProperty, "B.Danger");
+                }
             }
             finally { _syncingApiKey = false; }
         }
@@ -169,6 +245,25 @@ namespace OMNIX.Core.Ui
             ApiKeyEyeButton.ToolTip = Localization.Strings.T(key);
             System.Windows.Automation.AutomationProperties.SetName(
                 ApiKeyEyeButton, Localization.Strings.T(key));
+        }
+
+        /// <summary>Re-mask a revealed key without losing an unsaved
+        /// edit and without stealing focus (tab switch / pane hide).</summary>
+        private void MaskApiKey()
+        {
+            if (!_apiKeyVisible) return;
+            _syncingApiKey = true;
+            try
+            {
+                ApiKeyBox.Password = ApiKeyPlainBox.Text;
+                ApiKeyPlainBox.Text = "";
+                ApiKeyPlainBox.Visibility = Visibility.Collapsed;
+                ApiKeyBox.Visibility = Visibility.Visible;
+                ApiKeyEyeButton.IsChecked = false;
+                _apiKeyVisible = false;
+                UpdateApiKeyEyeLabel();
+            }
+            finally { _syncingApiKey = false; }
         }
 
         private void OnApiKeyEyeClick(object sender, RoutedEventArgs e)
@@ -185,8 +280,9 @@ namespace OMNIX.Core.Ui
                     ApiKeyBox.Visibility = Visibility.Collapsed;
                     ApiKeyPlainBox.Visibility = Visibility.Visible;
                     _apiKeyVisible = true;
-                    ApiKeyPlainBox.Focus();
-                    ApiKeyPlainBox.CaretIndex = ApiKeyPlainBox.Text.Length;
+                    // Focus stays on the eye toggle (ui2207): moving
+                    // it into the field made a second Space insert a
+                    // space into the key instead of re-hiding it.
                 }
                 else
                 {
@@ -195,8 +291,28 @@ namespace OMNIX.Core.Ui
                     ApiKeyPlainBox.Visibility = Visibility.Collapsed;
                     ApiKeyBox.Visibility = Visibility.Visible;
                     _apiKeyVisible = false;
-                    ApiKeyBox.Focus();
                 }
+                UpdateApiKeyEyeLabel();
+            }
+            finally { _syncingApiKey = false; }
+        }
+
+        /// <summary>Re-mask a revealed key when leaving Settings or
+        /// closing the pane: the plain box otherwise stayed filled
+        /// in the collapsed view, and reopening the pane on the
+        /// Settings tab showed the key with no eye click.</summary>
+        public void MaskApiKey()
+        {
+            if (!_apiKeyVisible) return;
+            _syncingApiKey = true;
+            try
+            {
+                ApiKeyBox.Password = ApiKeyPlainBox.Text;
+                ApiKeyPlainBox.Text = "";
+                ApiKeyPlainBox.Visibility = Visibility.Collapsed;
+                ApiKeyBox.Visibility = Visibility.Visible;
+                ApiKeyEyeButton.IsChecked = false;
+                _apiKeyVisible = false;
                 UpdateApiKeyEyeLabel();
             }
             finally { _syncingApiKey = false; }
@@ -242,9 +358,51 @@ namespace OMNIX.Core.Ui
             if (_apiKeyDirty &&
                 (!string.Equals(key, (_loadedApiKey ?? "").Trim(),
                     StringComparison.Ordinal) ||
-                 (key.Length == 0 && stored.Length > 0)))
+                 (key.Length == 0 && stored.Length > 0) ||
+                 // Preserved undecryptable key: stored/loaded/box
+                 // are all empty, so the comparisons above never
+                 // fired and the UI had NO path to clear it. But an
+                 // untouched (or merely focused) empty box must
+                 // never wipe it forever (net0937 backlog): require
+                 // a deliberate typed-then-cleared sequence.
+                 (key.Length == 0 && _apiKeySawNonEmptyEdit &&
+                  SettingsManager.Instance.HasPreservedProtectedKey(
+                      _displayedProviderId))))
             {
                 SettingsManager.Instance.SetApiKey(_displayedProviderId, key);
+                // A rejected key / failed save must not be reported
+                // as changed/saved: verify the stored value matches
+                // and the save actually landed before claiming it.
+                string storedNow = SettingsManager.Instance
+                    .GetApiKey(_displayedProviderId) ?? "";
+                if (!SettingsManager.Instance.LastSaveSucceeded ||
+                    !string.Equals(storedNow, key, StringComparison.Ordinal))
+                {
+                    RuntimeDiagnosticJournal.Settings(
+                        "settings_api_key_changed", "failed", null,
+                        "provider=" + SettingsInput.SafeMonitorToken(
+                            _displayedProviderId));
+                    TestResultText.Text =
+                        Localization.Strings.T("S.Settings.SaveFailed");
+                    return false; // still dirty: user can retry
+                }
+                if (!SettingsManager.Instance.LastSaveSucceeded)
+                {
+                    // Disk failure was reported as success: loaded
+                    // value advanced, dirty cleared, journal claimed
+                    // rotation, and the key silently reverted on
+                    // restart. Keep the edit dirty so a retry
+                    // re-persists, and report failure honestly.
+                    TestResultText.SetResourceReference(
+                        TextBlock.ForegroundProperty, "B.Danger");
+                    TestResultText.Text =
+                        Localization.Strings.T("S.Settings.SaveFailed");
+                    RuntimeDiagnosticJournal.Settings(
+                        "settings_api_key_changed", "save_failed", null,
+                        "provider=" + SettingsInput.SafeMonitorToken(
+                            _displayedProviderId));
+                    return false;
+                }
                 _loadedApiKey = key;
                 // Value-free evidence that the credential rotated
                 // (the key itself never enters the monitor).
@@ -253,22 +411,97 @@ namespace OMNIX.Core.Ui
                     key.Length == 0 ? "cleared" : "changed", null,
                     "provider=" + SettingsInput.SafeMonitorToken(
                         _displayedProviderId));
-                // Credential rotation invalidates vision evidence for
-                // custom endpoints (the Save-time comparison could
-                // never see the change: LostFocus persisted it first).
-                var cfg = SettingsManager.Instance.Settings
-                    .EndpointConfig(_displayedProviderId);
-                if (cfg != null) cfg.SupportsVision = null;
+                InvalidateVisionForKeyRotation(_displayedProviderId);
             }
             _apiKeyDirty = false;
+            _apiKeyTouched = false;
             return true;
+        }
+
+        // Credential rotation invalidates vision evidence measured
+        // under the old key — for the endpoint that key belongs to
+        // only. EndpointConfig returns the Custom config for every
+        // non-AgentRouter id, so rotating a preset key used to null
+        // the Custom endpoint's evidence; and the mutation after
+        // SetApiKey's save was never persisted, so a restart
+        // resurrected evidence measured under the old key.
+        private void InvalidateVisionForKeyRotation(string providerId)
+        {
+            // TryEndpointConfig: EndpointConfig(preset) returns the
+            // Custom config, so a preset key rotation wiped the
+            // Custom endpoint's vision evidence.
+            var cfg = SettingsManager.Instance.Settings
+                .TryEndpointConfig(providerId);
+            if (cfg == null || cfg.SupportsVision == null) return;
+            cfg.SupportsVision = null;
+            SettingsManager.Instance.SaveExplicit();
         }
 
         private void OnApiKeyLostFocus(object sender, RoutedEventArgs e)
         {
-            PersistApiKey();
+            // No persist on LostFocus: clicking Test/Detect/eye
+            // moves focus first, so a trial key meant only to probe
+            // (or merely reveal) was saved even if testing failed.
+            // Explicit Save / provider switch commits (PersistApiKey
+            // callers there); Detect/Test use displayed values.
             var info = ProviderCombo.SelectedItem as ProviderInfo;
             if (info != null) UpdateProviderUi(info);
+        }
+
+        /// <summary>While a chat request runs, provider/model/key/
+        /// Test/Detect are gated: the gateway resolves the selected
+        /// provider per call, so a mid-request switch would change
+        /// the model under the running request (Ali: selected model
+        /// stays). Language/theme/general stay available.</summary>
+        // ONE busy state from two flags: chat-busy and provider-
+        // operation-busy previously wrote the same IsEnabled set
+        // independently, so whichever ended first re-enabled
+        // provider/model/key controls under the other. The gated
+        // set is the union, plus Save/Cloudflare/vision/privacy/
+        // prefer-local, which Save persists and the gateway
+        // resolves per call (mid-request retargeting).
+        private bool _chatBusy;
+        private bool _providerBusy;
+        // Local probe is a third writer: it disabled only its own
+        // button, so Test/Load/Save ran concurrently with it and
+        // its finally re-enabled controls under a provider op.
+        private bool _probeBusy;
+
+        public void SetChatBusy(bool busy)
+        {
+            _chatBusy = busy;
+            ApplySettingsBusy();
+        }
+
+        private void ApplySettingsBusy()
+        {
+            bool enabled = !_chatBusy && !_providerBusy && !_probeBusy;
+            ProviderCombo.IsEnabled = enabled;
+            ApiKeyBox.IsEnabled = enabled;
+            ApiKeyPlainBox.IsEnabled = enabled;
+            // Eye stays enabled while busy: a revealed key must
+            // always be re-maskable (test can run 600 s).
+            ApiKeyEyeButton.IsEnabled = true;
+            ModelCombo.IsEnabled = enabled;
+            ManualModelBox.IsEnabled = enabled;
+            LoadModelsButton.IsEnabled = enabled;
+            TestModelsButton.IsEnabled = enabled;
+            CustomProviderSection.IsEnabled = enabled;
+            VerifiedModelsPanel.IsEnabled = enabled;
+            SaveButton.IsEnabled = enabled;
+            GetApiKeyButton.IsEnabled = enabled;
+            ProbeButton.IsEnabled = enabled;
+            CloudflareAccountBox.IsEnabled = enabled;
+            CustomNameBox.IsEnabled = enabled;
+            CustomBaseUrlBox.IsEnabled = enabled;
+            CustomApiTypeCombo.IsEnabled = enabled;
+            VisionCombo.IsEnabled = enabled;
+            PreferLocalCheck.IsEnabled = enabled;
+            PrivacyLocalOnly.IsEnabled = enabled;
+            PrivacyCloudAllowed.IsEnabled = enabled;
+            PrivacyAsk.IsEnabled = enabled;
+            CancelTestButton.Visibility = _providerBusy
+                ? Visibility.Visible : Visibility.Collapsed;
         }
 
         public void Initialize(WorkspaceController controller)
@@ -276,10 +509,38 @@ namespace OMNIX.Core.Ui
             _controller = controller;
         }
 
+        // Reload guard with honest outcome: a throwing reload (locked /
+        // corrupt settings file) previously vanished into catch { }
+        // and callers saved stale controls over the other host while
+        // the bug file recorded success. Returns false on failure
+        // (particle emitted); save paths must abort then.
+        private bool TryReloadSettings(string operation,
+            out bool remoteChanged)
+        {
+            remoteChanged = false;
+            try
+            {
+                remoteChanged =
+                    SettingsManager.Instance.ReloadIfChanged();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Settings reload failed (" +
+                    operation + ")", ex);
+                RuntimeDiagnosticJournal.Settings(
+                    "settings_reload", "failed", null,
+                    "operation=" + operation +
+                    ";type=" + ex.GetType().Name);
+                return false;
+            }
+        }
+
         public void OnShown()
         {
             // Pick up another host's changes even if the watcher missed one.
-            try { SettingsManager.Instance.ReloadIfChanged(); } catch { }
+            bool remoteChanged;
+            TryReloadSettings("on_shown", out remoteChanged);
             if (!_loading) LoadFromSettings();
         }
 
@@ -292,19 +553,54 @@ namespace OMNIX.Core.Ui
             string typedKey = CurrentApiKey;
             bool wasVisible = _apiKeyVisible;
             string providerBefore = _displayedProviderId;
-            // Only an actual unsaved edit is preserved (tracked at
-            // edit time): comparing against the stored key here is
-            // post-reload, so the merely-displayed old key differs
-            // from the other host's rotated/deleted key and would be
-            // restored — then re-saved, resurrecting it. Restoring
-            // after a remote provider switch would also cross-assign.
-            bool keyDirty = _apiKeyDirty && providerBefore != null &&
+            // Only an unsaved edit is preserved: restoring a key that
+            // merely equalled the old stored value resurrects a key
+            // the other host rotated/deleted, and restoring it after
+            // a remote provider switch cross-assigns it to the new
+            // provider.
+            // Dirty means the USER edited the box. Comparing the
+            // typed key against the post-reload stored key read an
+            // untouched box as dirty after another host rotated/
+            // deleted the key, resurrecting the revoked key on the
+            // next Save/LostFocus.
+            bool keyDirty = _apiKeyTouched && _apiKeyDirty && providerBefore != null &&
                 !string.Equals((typedKey ?? "").Trim(),
                     (_loadedApiKey ?? "").Trim(),
                     StringComparison.Ordinal);
+            string loadedKeyBefore = _loadedApiKey ?? "";
+            var endpointBefore = providerBefore != null
+                ? SettingsManager.Instance.Settings.EndpointConfig(providerBefore)
+                : null;
+            string endpointBeforeText = endpointBefore != null
+                ? (endpointBefore.BaseUrl ?? "") + "|" + (endpointBefore.ApiType ?? "")
+                : "";
             LoadFromSettings();
-            // Another host may have rotated key/provider: stale
-            // "Working" results from before must not survive.
+            // Another host may have rotated key/provider/endpoint:
+            // stale "Working" rows from before must not survive just
+            // because the provider id stayed the same (keepCatalog).
+            var endpointAfter = _displayedProviderId != null
+                ? SettingsManager.Instance.Settings.EndpointConfig(_displayedProviderId)
+                : null;
+            string endpointAfterText = endpointAfter != null
+                ? (endpointAfter.BaseUrl ?? "") + "|" + (endpointAfter.ApiType ?? "")
+                : "";
+            bool credentialRotated =
+                string.Equals(providerBefore, _displayedProviderId,
+                    StringComparison.Ordinal) &&
+                (!string.Equals(loadedKeyBefore.Trim(),
+                     (_loadedApiKey ?? "").Trim(), StringComparison.Ordinal) ||
+                 !string.Equals(endpointBeforeText, endpointAfterText,
+                     StringComparison.Ordinal));
+            if (credentialRotated)
+            {
+                _discoveredModels.Clear();
+                _modelVerification.Clear();
+                _lastTestWorking = null;
+                _lastTestTotal = 0;
+                _lastTestTextOnly = 0;
+                VerifiedModelsPanel.Children.Clear();
+                ModelVerificationScroll.Visibility = Visibility.Collapsed;
+            }
             TestResultText.Text = "";
             if (!keyDirty || !string.Equals(providerBefore,
                     _displayedProviderId, StringComparison.Ordinal))
@@ -325,21 +621,33 @@ namespace OMNIX.Core.Ui
                 }
                 else ApiKeyBox.Password = typedKey ?? "";
                 _apiKeyDirty = true; // still an unsaved edit
+                _apiKeyTouched = true;
                 UpdateApiKeyEyeLabel();
             }
             finally { _syncingApiKey = false; }
+            // Restored unsaved edit: LoadFromSettings reset the
+            // touched flag; without re-marking, a later external
+            // refresh would treat it as untouched and drop it.
+            _apiKeyTouched = true;
         }
 
         /// <summary>Compatibility entry point used by WorkspaceView when
         /// another host/process changed settings.</summary>
         public void ApplyExternalSettings()
         {
-            try { SettingsManager.Instance.ReloadIfChanged(); } catch { }
+            bool remoteChanged;
+            bool reloaded = TryReloadSettings(
+                "external_applied", out remoteChanged);
             RefreshFromExternalChange();
             RefreshLanguage();
+            // Success only when the reload actually succeeded: the
+            // unconditional success particle affirmed the opposite of
+            // a failed reload in the sendable bug file.
             RuntimeDiagnosticJournal.Settings(
-                "settings_external_applied", "success", null,
-                "provider=" + (_displayedProviderId ?? ""));
+                "settings_external_applied",
+                reloaded ? "success" : "failed", null,
+                "provider=" + SettingsInput.SafeMonitorToken(
+                    _displayedProviderId));
         }
 
         /// <summary>Select a provider preset by id (or the currently
@@ -352,7 +660,25 @@ namespace OMNIX.Core.Ui
             var registry = _controller != null ? _controller.GatewayRegistry : null;
             var provider = registry != null ? registry.Get(id) : null;
             if (provider == null) return;
-            SaveDisplayedProviderFields();
+            // A preset switch is a provider switch: an in-flight
+            // Detect/Test for the OLD provider must stop now, or its
+            // late results publish into the new provider's list and
+            // can be kept/saved under the wrong provider id (the
+            // completion guard only checks the operation identity,
+            // which a preset switch previously left untouched).
+            CancelProviderOperation();
+            bool keyOk = SaveDisplayedProviderFields();
+            _discoveredModels.Clear();
+            _modelVerification.Clear();
+            ClearModelSearch();
+            ModelVerificationScroll.Visibility = Visibility.Collapsed;
+            VerifiedModelsPanel.Children.Clear();
+            _lastTestWorking = null;
+            _lastTestTotal = 0;
+            _lastTestTextOnly = 0;
+            _lastTestNotTested = 0;
+            _lastTestNotProbed = 0;
+            _lastTestCached = 0;
             var settings = SettingsManager.Instance.Settings;
             settings.SelectedProviderId = provider.Info.Id;
             settings.PendingProviderId = null;
@@ -371,10 +697,25 @@ namespace OMNIX.Core.Ui
             ModelCombo.Text = settings.Models != null &&
                 settings.Models.TryGetValue(provider.Info.Id, out storedModel)
                 ? storedModel : "";
+            var presetEndpoint = settings.EndpointConfig(provider.Info.Id);
+            CustomNameBox.Text = presetEndpoint != null ? presetEndpoint.Name : "";
+            CustomBaseUrlBox.Text = presetEndpoint != null ? presetEndpoint.BaseUrl : "";
+            CustomApiTypeCombo.SelectedIndex = presetEndpoint != null &&
+                presetEndpoint.ApiType == "Anthropic" ? 1
+                : presetEndpoint != null && presetEndpoint.ApiType == "Gemini" ? 2 : 0;
+            CloudflareAccountBox.Text = settings.CloudflareAccountId ?? "";
             LoadStoredApiKey(provider.Info.Id);
             RefreshModelOptions(ModelCombo.Text);
             SettingsManager.Instance.QueueSave();
             UpdateProviderUi(provider.Info);
+            // A rejected (unacceptable) key for the previous provider
+            // must be reported, not silently dropped by the switch:
+            // PersistApiKey's message was overwritten by the switch.
+            TestResultText.SetResourceReference(
+                TextBlock.ForegroundProperty,
+                keyOk ? "B.ForegroundDim" : "B.Danger");
+            TestResultText.Text = keyOk ? ""
+                : Localization.Strings.T("S.Settings.SaveFailed");
             RuntimeDiagnosticJournal.Settings(
                 "settings_provider_preset_applied", "success", null,
                 "provider=" + provider.Info.Id);
@@ -397,7 +738,7 @@ namespace OMNIX.Core.Ui
             else ApiKeyBox.Focus();
             RuntimeDiagnosticJournal.Settings(
                 "settings_api_key_focused", "success", null,
-                "provider=" + (_displayedProviderId ?? ""));
+                "provider=" + SettingsInput.SafeMonitorToken(_displayedProviderId));
         }
 
         public void MarkConnectionTestSuccess(string detail = null)
@@ -408,7 +749,7 @@ namespace OMNIX.Core.Ui
                 ? Localization.Strings.T("S.Settings.ModelState.Working") : detail;
             RuntimeDiagnosticJournal.Settings(
                 "settings_connection_test", "success", null,
-                "provider=" + (_displayedProviderId ?? ""));
+                "provider=" + SettingsInput.SafeMonitorToken(_displayedProviderId));
         }
 
         public void MarkConnectionTestFailure(string detail = null)
@@ -419,7 +760,7 @@ namespace OMNIX.Core.Ui
                 ? Localization.Strings.T("S.Settings.ModelState.Failed") : detail;
             RuntimeDiagnosticJournal.Settings(
                 "settings_connection_test", "failed", null,
-                "provider=" + (_displayedProviderId ?? ""));
+                "provider=" + SettingsInput.SafeMonitorToken(_displayedProviderId));
         }
 
         public void MarkConnectionTestStale(string detail = null)
@@ -429,7 +770,7 @@ namespace OMNIX.Core.Ui
             TestResultText.Text = detail ?? "";
             RuntimeDiagnosticJournal.Settings(
                 "settings_connection_test", "stale", null,
-                "provider=" + (_displayedProviderId ?? ""));
+                "provider=" + SettingsInput.SafeMonitorToken(_displayedProviderId));
         }
 
         /// <summary>fa/en switch while Settings is visible: code-set status
@@ -448,6 +789,13 @@ namespace OMNIX.Core.Ui
                     .Select(i => IsCustomModelItem(i) ? CustomModelLabel : i).ToList();
                 ModelCombo.Text = IsCustomModelItem(text) ? CustomModelLabel : text;
             }
+            // Indent follows the reading start side; physical
+            // margins do not flip with FlowDirection.
+            MonitorFullChatNote.Margin =
+                Localization.Strings.IsPersian(
+                    Localization.Strings.CurrentLanguage)
+                    ? new Thickness(0, 2, 24, 6)
+                    : new Thickness(24, 2, 0, 6);
             UpdateLocalStatusText();
             UpdateStepDelayValue();
             UpdateApiKeyEyeLabel(); // code-set tooltip/name follows fa/en
@@ -468,6 +816,11 @@ namespace OMNIX.Core.Ui
             if (_lastTestWorking.HasValue &&
                 !string.IsNullOrEmpty(TestResultText.Text))
                 RenderTestSummary();
+            else if (!string.IsNullOrEmpty(TestResultText.Text))
+                // Transient code-set status (models found, errors)
+                // has no key/args to re-render; leaving it showed
+                // the previous language inside the switched pane.
+                _lastTestWorking = null; TestResultText.Text = "";
         }
 
         private void RenderTestSummary()
@@ -479,7 +832,116 @@ namespace OMNIX.Core.Ui
                 (_lastTestTextOnly > 0
                     ? " · " + _lastTestTextOnly + " " + Localization.Strings.T(
                         "S.Settings.ModelState.TextOnly")
+                    : "") +
+                // The bounded pipeline tests at most 100 models; the
+                // summary must not read as if every detected model
+                // was tested when the cap cut the rest.
+                (_lastTestNotTested > 0
+                    ? " · " + string.Format(Localization.Strings.T(
+                        "S.Settings.ModelsNotTested"), _lastTestNotTested)
+                    : "") +
+                // Blocked/cancelled-before-probe and cached rows
+                // are not fresh individual verdicts; say so.
+                (_lastTestNotProbed > 0
+                    ? " · " + string.Format(Localization.Strings.T(
+                        "S.Settings.ModelsNotProbed"), _lastTestNotProbed)
+                    : "") +
+                (_lastTestCached > 0
+                    ? " · " + string.Format(Localization.Strings.T(
+                        "S.Settings.ModelsCached"), _lastTestCached)
+                    : "") +
+                // Test cap: untested models must not vanish
+                // silently behind an "x/100 Working" summary.
+                (_lastTestDetected > _lastTestTotal
+                    ? " · " + string.Format(Localization.Strings.T(
+                        "S.Settings.TestedFirstOf"),
+                        _lastTestTotal, _lastTestDetected)
                     : ""));
+        }
+
+        // Hash-only identity of the credential set a catalog was
+        // measured with; the key itself never leaves this comparison.
+        // One canonical identity for both fingerprint paths:
+        // transient preset credentials carry null BaseUrl/ApiType
+        // while the stored path read the Custom endpoint's, so
+        // keep-catalog almost never matched for presets. Only
+        // custom/agentrouter endpoints (and the Cloudflare account
+        // / local ports) contribute URL/type/account; path case is
+        // significant (tenant segments) and is preserved.
+        private static string CanonicalCatalogBaseUrl(string providerId,
+            string baseUrl, string account)
+        {
+            string id = (providerId ?? "").Trim().ToLowerInvariant();
+            string raw;
+            switch (id)
+            {
+                case "custom":
+                case "agentrouter":
+                    raw = (baseUrl ?? "").Trim();
+                    break;
+                case "cloudflare":
+                    raw = "https://api.cloudflare.com/client/v4/accounts/" +
+                        (account ?? "").Trim() + "/ai/v1";
+                    break;
+                case "ollama": raw = "http://localhost:11434"; break;
+                case "lmstudio": raw = "http://localhost:1234/v1"; break;
+                default: return "";
+            }
+            Uri uri;
+            if (Uri.TryCreate(raw, UriKind.Absolute, out uri) &&
+                !string.IsNullOrEmpty(uri.Host))
+                return uri.Scheme.ToLowerInvariant() + "://" +
+                    uri.Host.ToLowerInvariant() +
+                    (uri.IsDefaultPort ? "" : ":" + uri.Port) +
+                    uri.AbsolutePath.TrimEnd('/');
+            return raw.TrimEnd('/');
+        }
+
+        private static string CatalogFingerprint(string providerId,
+            string baseUrl, string apiType, string account, string key)
+        {
+            string id = (providerId ?? "").Trim().ToLowerInvariant();
+            bool endpointProvider = id == "custom" || id == "agentrouter";
+            string canonicalType = !endpointProvider ? ""
+                : string.IsNullOrWhiteSpace(apiType) ? "openai"
+                : apiType.Trim().ToLowerInvariant();
+            string payload = string.Join("|", new[]
+            {
+                id,
+                CanonicalCatalogBaseUrl(id, baseUrl, account),
+                canonicalType,
+                id == "cloudflare"
+                    ? (account ?? "").Trim().ToLowerInvariant() : "",
+                key ?? ""
+            });
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                return Convert.ToBase64String(sha.ComputeHash(
+                    System.Text.Encoding.UTF8.GetBytes(payload)));
+        }
+
+        private string StoredCatalogFingerprint(string providerId)
+        {
+            var settings = SettingsManager.Instance.Settings;
+            var endpoint = settings.EndpointConfig(providerId);
+            string baseUrl = endpoint != null ? endpoint.BaseUrl : "";
+            string apiType = endpoint != null ? endpoint.ApiType : "";
+            if (providerId == "cloudflare")
+                baseUrl = "https://api.cloudflare.com/client/v4/accounts/" +
+                    (settings.CloudflareAccountId ?? "").Trim() + "/ai/v1";
+            if (providerId == "ollama") baseUrl = "http://localhost:11434";
+            if (providerId == "lmstudio") baseUrl = "http://localhost:1234/v1";
+            return CatalogFingerprint(providerId, baseUrl, apiType,
+                settings.CloudflareAccountId,
+                SettingsManager.Instance.GetApiKey(providerId) ?? "");
+        }
+
+        private string TransientCatalogFingerprint(ProviderInfo info,
+            ProviderCredentials credentials)
+        {
+            return CatalogFingerprint(info.Id, credentials.BaseUrl,
+                credentials.ApiType,
+                CloudflareAccountBox.Text.Trim(),
+                credentials.ApiKey ?? "");
         }
 
         private static bool PersianUi
@@ -521,43 +983,53 @@ namespace OMNIX.Core.Ui
         private static string ModelStateLabel(ModelVerificationState state)
         {
             if (state == ModelVerificationState.Unknown) return "";
-            string key;
+            string stateKey;
             switch (state)
             {
-                case ModelVerificationState.Working: key = "S.Settings.ModelState.Working"; break;
-                case ModelVerificationState.TextOnly: key = "S.Settings.ModelState.TextOnly"; break;
-                case ModelVerificationState.AccessDenied: key = "S.Settings.ModelState.AccessDenied"; break;
-                case ModelVerificationState.PaymentRequired: key = "S.Settings.ModelState.PaymentRequired"; break;
-                case ModelVerificationState.NotFoundOrUnavailable: key = "S.Settings.ModelState.NotFound"; break;
-                case ModelVerificationState.RateLimited: key = "S.Settings.ModelState.RateLimited"; break;
-                case ModelVerificationState.TimedOut: key = "S.Settings.ModelState.TimedOut"; break;
-                case ModelVerificationState.NetworkFailed: key = "S.Settings.ModelState.NetworkFailed"; break;
-                case ModelVerificationState.Incompatible: key = "S.Settings.ModelState.Incompatible"; break;
-                case ModelVerificationState.PrivacyBlocked: key = "S.Settings.ModelState.PrivacyBlocked"; break;
-                case ModelVerificationState.Testing: key = "S.Settings.ModelState.Testing"; break;
-                case ModelVerificationState.Cancelled: key = "S.Settings.ModelState.Cancelled"; break;
-                default: key = "S.Settings.ModelState.Failed"; break;
+                case ModelVerificationState.Working: stateKey = "S.Settings.ModelState.Working"; break;
+                case ModelVerificationState.TextOnly: stateKey = "S.Settings.ModelState.TextOnly"; break;
+                case ModelVerificationState.AccessDenied: stateKey = "S.Settings.ModelState.AccessDenied"; break;
+                case ModelVerificationState.PaymentRequired: stateKey = "S.Settings.ModelState.PaymentRequired"; break;
+                case ModelVerificationState.NotFoundOrUnavailable: stateKey = "S.Settings.ModelState.NotFound"; break;
+                case ModelVerificationState.RateLimited: stateKey = "S.Settings.ModelState.RateLimited"; break;
+                case ModelVerificationState.TimedOut: stateKey = "S.Settings.ModelState.TimedOut"; break;
+                case ModelVerificationState.NetworkFailed: stateKey = "S.Settings.ModelState.NetworkFailed"; break;
+                case ModelVerificationState.Incompatible: stateKey = "S.Settings.ModelState.Incompatible"; break;
+                case ModelVerificationState.PrivacyBlocked: stateKey = "S.Settings.ModelState.PrivacyBlocked"; break;
+                case ModelVerificationState.Testing: stateKey = "S.Settings.ModelState.Testing"; break;
+                case ModelVerificationState.Cancelled: stateKey = "S.Settings.ModelState.Cancelled"; break;
+                default: stateKey = "S.Settings.ModelState.Failed"; break;
             }
-            return Localization.Strings.T(key);
+            string label = Localization.Strings.T(stateKey);
+            // Final non-working rows read "Not working · <reason>"
+            // (Ali: working/not-working after Test must be plain);
+            // Working/TextOnly/Testing/Cancelled keep their own label.
+            if (state != ModelVerificationState.Working &&
+                state != ModelVerificationState.TextOnly &&
+                state != ModelVerificationState.Testing &&
+                state != ModelVerificationState.Cancelled)
+                label = Localization.Strings.T(
+                    "S.Settings.ModelState.NotWorking") + " · " + label;
+            return label;
         }
 
         // Connection state in the UI language: the raw enum name
         // (AuthenticationFailed, ...) leaked English into the fa pane.
         private static string ConnectionStateLabel(ConnectionTestState state)
         {
-            string key;
+            string connKey;
             switch (state)
             {
-                case ConnectionTestState.PaymentRequired: key = "S.Settings.ModelState.PaymentRequired"; break;
-                case ConnectionTestState.RateLimited: key = "S.Settings.ModelState.RateLimited"; break;
-                case ConnectionTestState.TimedOut: key = "S.Settings.ModelState.TimedOut"; break;
-                case ConnectionTestState.NetworkFailed: key = "S.Settings.ModelState.NetworkFailed"; break;
-                case ConnectionTestState.PrivacyBlocked: key = "S.Settings.ModelState.PrivacyBlocked"; break;
-                case ConnectionTestState.AuthenticationFailed: key = "S.Settings.ModelState.AccessDenied"; break;
-                case ConnectionTestState.CatalogUnavailable: key = "S.Settings.ModelState.NotFound"; break;
-                default: key = "S.Settings.ModelState.Failed"; break;
+                case ConnectionTestState.PaymentRequired: connKey = "S.Settings.ModelState.PaymentRequired"; break;
+                case ConnectionTestState.RateLimited: connKey = "S.Settings.ModelState.RateLimited"; break;
+                case ConnectionTestState.TimedOut: connKey = "S.Settings.ModelState.TimedOut"; break;
+                case ConnectionTestState.NetworkFailed: connKey = "S.Settings.ModelState.NetworkFailed"; break;
+                case ConnectionTestState.PrivacyBlocked: connKey = "S.Settings.ModelState.PrivacyBlocked"; break;
+                case ConnectionTestState.AuthenticationFailed: connKey = "S.Settings.ModelState.AccessDenied"; break;
+                case ConnectionTestState.CatalogUnavailable: connKey = "S.Settings.ModelState.NotFound"; break;
+                default: connKey = "S.Settings.ModelState.Failed"; break;
             }
-            return Localization.Strings.T(key);
+            return Localization.Strings.T(connKey);
         }
 
         private static string ModelRowStateText(ModelVerificationResult result)
@@ -590,22 +1062,83 @@ namespace OMNIX.Core.Ui
                 // Detected models + working/not-working results survive
                 // a tab switch for the same provider (OnShown used to
                 // wipe them, forcing a re-detect/re-test every visit);
-                // a provider change still clears them.
+                // a provider change still clears them. So does an
+                // EXTERNAL credential/endpoint rotation for the same
+                // provider (another host rotated the key or Base URL
+                // while this page was hidden/visible): the Working
+                // rows were measured under the old tuple and must
+                // not survive as if current.
+                var ownedCfg = settings.TryEndpointConfig(_displayedProviderId);
+                bool credentialRotated =
+                    previousProviderId != null &&
+                    string.Equals(previousProviderId, _displayedProviderId,
+                        StringComparison.Ordinal) &&
+                    _loadedOnce &&
+                    (!string.Equals(_loadedApiKey ?? "",
+                        SettingsManager.Instance.GetApiKey(
+                            _displayedProviderId) ?? "",
+                        StringComparison.Ordinal) ||
+                     (ownedCfg != null &&
+                      (!string.Equals(CustomBaseUrlBox.Text ?? "",
+                           ownedCfg.BaseUrl ?? "",
+                           StringComparison.Ordinal) ||
+                       CustomApiTypeCombo.SelectedIndex !=
+                           (ownedCfg.ApiType == "Anthropic" ? 1 :
+                            ownedCfg.ApiType == "Gemini" ? 2 : 0))) ||
+                     (_displayedProviderId == "cloudflare" &&
+                      !string.Equals(CloudflareAccountBox.Text ?? "",
+                          settings.CloudflareAccountId ?? "",
+                          StringComparison.Ordinal)));
                 bool keepCatalog = previousProviderId != null &&
                     string.Equals(previousProviderId, _displayedProviderId,
                         StringComparison.Ordinal) &&
+                    !credentialRotated &&
                     _modelVerification.Count > 0;
                 if (!keepCatalog)
                 {
+                    _catalogFingerprint = null;
                     _discoveredModels.Clear();
                     _modelVerification.Clear();
+                    ClearModelSearch();
                     ModelVerificationScroll.Visibility = Visibility.Collapsed;
                     VerifiedModelsPanel.Children.Clear();
+                    _lastTestWorking = null;
+                    _lastTestTotal = 0;
+                    _lastTestTextOnly = 0;
+                    _lastTestNotTested = 0;
+                    _lastTestNotProbed = 0;
+                    _lastTestCached = 0;
+            _lastTestNotProbed = 0;
+            _lastTestCached = 0;
                 }
                 CloudflareAccountBox.Text = settings.CloudflareAccountId ?? "";
                 VisibleStepsCheck.IsChecked = settings.ExecutionStepDelayMs > 0;
                 TeachingModeCheck.IsChecked = settings.ExecutionTeachingMode;
                 MonitorFullChatCheck.IsChecked = settings.MonitorFullChatTextEnabled;
+                // Feature-flag kill switches: missing override = ON.
+                // Show the LOCAL switch only: reflecting a remote
+                // disable here would persist it as a local OFF on
+                // the next save, outliving the remote emergency.
+                FlagDeterministicBuildCheck.IsChecked =
+                    LocalFlagEnabled(settings,
+                        FeatureFlag.DeterministicBuild);
+                FlagDualMonitorExportCheck.IsChecked =
+                    LocalFlagEnabled(settings,
+                        FeatureFlag.DualMonitorExport);
+                FlagAutoUpdateInstallCheck.IsChecked =
+                    LocalFlagEnabled(settings,
+                        FeatureFlag.AutoUpdateInstall);
+                FlagRemoteDisabledNote.Visibility =
+                    FeatureFlagGate.IsRemotelyDisabled(
+                        FeatureFlag.DeterministicBuild) ||
+                    FeatureFlagGate.IsRemotelyDisabled(
+                        FeatureFlag.DualMonitorExport) ||
+                    FeatureFlagGate.IsRemotelyDisabled(
+                        FeatureFlag.AutoUpdateInstall)
+                        ? Visibility.Visible : Visibility.Collapsed;
+                UpdateChannelCombo.SelectedIndex =
+                    string.Equals(settings.UpdateChannelName, "canary",
+                        StringComparison.OrdinalIgnoreCase) ? 1 : 0;
                 VisionCombo.SelectedIndex = Math.Max(0, Math.Min(2, (int)settings.VisionOverride));
                 LanguageCombo.SelectedIndex = Localization.Strings.IsPersian(settings.UiLanguage) ? 1 : 0;
                 StepDelaySlider.Value = settings.ExecutionStepDelayMs > 0 ? settings.ExecutionStepDelayMs : 350;
@@ -624,7 +1157,7 @@ namespace OMNIX.Core.Ui
                     ProviderCombo.SelectedItem = selected.Info;
                     UpdateProviderUi(selected.Info);
                     TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
-                    TestResultText.Text = "";
+                    _lastTestWorking = null; TestResultText.Text = "";
                 }
 
                 string model;
@@ -646,8 +1179,8 @@ namespace OMNIX.Core.Ui
 
                 ThemeCombo.SelectedIndex = Math.Max(0, Math.Min(2, (int)settings.Theme));
                 PreferLocalCheck.IsChecked = settings.PreferLocalWhenAvailable;
-                MaxMessagesBox.Text = settings.HistoryMaxMessages.ToString();
-                MaxDaysBox.Text = settings.HistoryMaxAgeDays.ToString();
+                MaxMessagesBox.Text = UiDigits(settings.HistoryMaxMessages.ToString());
+                MaxDaysBox.Text = UiDigits(settings.HistoryMaxAgeDays.ToString());
 
                 RefreshModelOptions(ModelCombo.Text);
                 UpdateLocalStatusText();
@@ -668,12 +1201,48 @@ namespace OMNIX.Core.Ui
         public void SavePendingEdits()
         {
             if (_loading || !_loadedOnce) return;
+            // Same remote-change guard as explicit Save: controls
+            // loaded before another host saved are stale, and a
+            // silent tab-leave save would clobber that host's
+            // provider/privacy/key changes. OnShown refreshes.
+            bool remoteChanged;
+            if (!TryReloadSettings("pending_save", out remoteChanged))
+            {
+                // Stale controls + unknown remote state: saving now
+                // could clobber the other host. Abort; OnShown
+                // retries the reload and refreshes.
+                RuntimeDiagnosticJournal.Settings(
+                    "settings_pending_save", "reload_failed",
+                    null, null);
+                return;
+            }
+            if (remoteChanged)
+            {
+                RuntimeDiagnosticJournal.Settings(
+                    "settings_pending_save", "remote_changed",
+                    null, null);
+                return;
+            }
             long timer = RuntimeDiagnosticJournal.StartTimer();
             try
             {
-                SaveProviderFields();
+                bool keyOk = SaveProviderFields();
+                if (!keyOk)
+                    // Tab-leave save is silent in the UI, but a
+                    // rejected key must still reach the bug monitor
+                    // (value-free) instead of vanishing.
+                    RuntimeDiagnosticJournal.Settings(
+                        "settings_pending_save", "key_rejected", null,
+                        "provider=" + SettingsInput.SafeMonitorToken(
+                            _displayedProviderId));
                 SaveGeneralFields();
                 SettingsManager.Instance.QueueSave();
+                // Journal the outcome only after the write lands:
+                // QueueSave is debounced/async, so recording
+                // "saved" here claimed success for a save that
+                // could still fail (mutex, corrupt/future file).
+                SettingsManager.Instance.FlushPendingSave();
+                bool saveOk = SettingsManager.Instance.LastSaveSucceeded;
                 // Re-mask: a revealed key must not stay in plain text
                 // in the collapsed Settings tree after leaving the tab.
                 if (_apiKeyVisible) LoadStoredApiKey(_displayedProviderId);
@@ -683,7 +1252,9 @@ namespace OMNIX.Core.Ui
                 // only, never typed text or keys.
                 var s = SettingsManager.Instance.Settings;
                 RuntimeDiagnosticJournal.Settings(
-                    "settings_pending_save", "saved",
+                    "settings_pending_save",
+                    !saveOk ? "failed"
+                        : keyOk ? "saved" : "saved_key_rejected",
                     RuntimeDiagnosticJournal.ElapsedMs(timer),
                     "provider=" + SettingsInput.SafeMonitorToken(
                         _displayedProviderId) +
@@ -800,10 +1371,10 @@ namespace OMNIX.Core.Ui
                 !string.IsNullOrEmpty(_displayedProviderId))
             {
                 var settings = SettingsManager.Instance.Settings;
-                string stored = null;
+                string storedModel = null;
                 if (settings.Models != null)
-                    settings.Models.TryGetValue(_displayedProviderId, out stored);
-                if (!string.Equals(stored, picked, StringComparison.Ordinal))
+                    settings.Models.TryGetValue(_displayedProviderId, out storedModel);
+                if (!string.Equals(storedModel, picked, StringComparison.Ordinal))
                     RememberModel(picked, true, true);
             }
         }
@@ -817,7 +1388,11 @@ namespace OMNIX.Core.Ui
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
                     if (ProviderCombo.Items.Count == 0) return;
-                    var item = ProviderCombo.ItemContainerGenerator.ContainerFromIndex(0) as FrameworkElement;
+                    // Open at the SELECTED provider, not item 0: with
+                    // many providers the current one was off-screen.
+                    int index = ProviderCombo.SelectedIndex;
+                    if (index < 0) index = 0;
+                    var item = ProviderCombo.ItemContainerGenerator.ContainerFromIndex(index) as FrameworkElement;
                     if (item != null) item.BringIntoView();
                 }));
             }
@@ -836,9 +1411,16 @@ namespace OMNIX.Core.Ui
             CancelProviderOperation();
             _discoveredModels.Clear();
             _modelVerification.Clear();
+            ClearModelSearch();
             ModelVerificationScroll.Visibility = Visibility.Collapsed;
             VerifiedModelsPanel.Children.Clear();
-            SaveDisplayedProviderFields();
+            _lastTestWorking = null;
+            _lastTestTotal = 0;
+            _lastTestTextOnly = 0;
+            _lastTestNotTested = 0;
+            _lastTestNotProbed = 0;
+            _lastTestCached = 0;
+            bool keyOk = SaveDisplayedProviderFields();
             var settings = SettingsManager.Instance.Settings;
             _displayedProviderId = info.Id;
             var endpoint = settings.EndpointConfig(info.Id);
@@ -865,28 +1447,20 @@ namespace OMNIX.Core.Ui
             RefreshModelOptions(ModelCombo.Text);
             LoadStoredApiKey(info.Id);
             UpdateProviderUi(info);
-            TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
-            TestResultText.Text = "";
+            // Report a rejected key for the previous provider instead
+            // of erasing PersistApiKey's failure message here; either
+            // way the stale working summary must not re-render.
+            _lastTestWorking = null;
+            TestResultText.SetResourceReference(TextBlock.ForegroundProperty,
+                keyOk ? "B.ForegroundDim" : "B.Danger");
+            TestResultText.Text = keyOk ? ""
+                : Localization.Strings.T("S.Settings.SaveFailed");
         }
 
         private void SetProviderOperationBusy(bool busy)
         {
-            ProviderCombo.IsEnabled = !busy;
-            SaveButton.IsEnabled = !busy;
-            GetApiKeyButton.IsEnabled = !busy;
-            ProbeButton.IsEnabled = !busy;
-            LoadModelsButton.IsEnabled = !busy;
-            TestModelsButton.IsEnabled = !busy;
-            CancelTestButton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
-            CloudflareAccountBox.IsEnabled = !busy;
-            ModelCombo.IsEnabled = !busy;
-            ManualModelBox.IsEnabled = !busy;
-            ApiKeyBox.IsEnabled = !busy;
-            ApiKeyPlainBox.IsEnabled = !busy;
-            ApiKeyEyeButton.IsEnabled = !busy;
-            CustomNameBox.IsEnabled = !busy;
-            CustomBaseUrlBox.IsEnabled = !busy;
-            CustomApiTypeCombo.IsEnabled = !busy;
+            _providerBusy = busy;
+            ApplySettingsBusy();
         }
 
         private void CancelProviderOperation()
@@ -942,6 +1516,8 @@ namespace OMNIX.Core.Ui
                         (uri != null ? uri.Host : "<unparseable>"), null);
                     TestResultText.Text = Localization.Strings.T("S.Settings.BlockedLink");
                     TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.Danger");
+                    RuntimeDiagnosticJournal.Ui("open_official_page_outcome",
+                        "outcome=blocked");
                     return;
                 }
 
@@ -951,12 +1527,18 @@ namespace OMNIX.Core.Ui
                     UseShellExecute = true
                 })) { /* disposing the handle does not kill the browser */ }
                 Logger.Gateway("Opened verified official " + purpose + " for provider=" + providerId + " host=" + uri.Host);
+                RuntimeDiagnosticJournal.Ui("open_official_page_outcome",
+                    "outcome=opened;host=" + uri.Host);
             }
             catch (Exception ex)
             {
                 Logger.Error("ui", "Failed to open official provider link", ex);
+                // Type only: ex.Message is OS English (and can
+                // embed the full URL) in a Persian pane.
                 TestResultText.Text = string.Format(Localization.Strings.T("S.Settings.OpenPageFailed"),
-                    Localization.BidiText.ForUi(ex.Message, PersianUi));
+                    ex.GetType().Name);
+                RuntimeDiagnosticJournal.Ui("open_official_page_outcome",
+                    "outcome=failed;type=" + ex.GetType().Name);
                 TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.Danger");
             }
         }
@@ -994,8 +1576,11 @@ namespace OMNIX.Core.Ui
                     string account = CloudflareAccountBox.Text.Trim();
                     if (!System.Text.RegularExpressions.Regex.IsMatch(
                             account, "^[a-fA-F0-9]{32}$"))
+                        // Details are shown in the pane: localized,
+                        // never a hardcoded English sentence in fa.
                         throw OmnixException.Model(
-                            "Enter your Cloudflare account ID (32 hexadecimal characters).");
+                            Localization.Strings.T(
+                                "S.Settings.CloudflareAccountId"));
                     credentials.BaseUrl =
                         "https://api.cloudflare.com/client/v4/accounts/" +
                         account + "/ai/v1";
@@ -1014,6 +1599,9 @@ namespace OMNIX.Core.Ui
                     credentials.ApiKey = (CurrentApiKey ?? "").Trim();
                     break;
             }
+            // A typed-but-unsaved key is still a secret: register it
+            // so an echoed copy in any log/monitor surface redacts.
+            Logging.LogRedactor.RegisterKnownSecret(credentials.ApiKey);
             return credentials;
         }
 
@@ -1021,27 +1609,64 @@ namespace OMNIX.Core.Ui
         // populate Models and list every model name below it. When the
         // endpoint lists nothing, say so honestly and keep the typed model
         // testable/selectable instead of pretending a catalog exists.
+        // AskBeforeSending covers Detect/Test too: they send the API
+        // key (and a synthetic probe) to the cloud provider. The
+        // click alone is not the privacy confirmation the mode
+        // promises. Local/loopback providers never prompt.
+        private bool ConfirmProviderContact(ProviderInfo info)
+        {
+            if (info == null) return false;
+            if (SettingsManager.Instance.Settings.Privacy !=
+                    PrivacyMode.AskBeforeSending)
+                return true;
+            if (info.Kind == ProviderKind.Local) return true;
+            if ((info.Id == "custom" || info.Id == "agentrouter") &&
+                AiGateway.Adapters.CustomOpenAiCompatibleAdapter
+                    .IsLoopbackEndpoint(CustomBaseUrlBox.Text))
+                return true;
+            var result = OmnixDialogs.ConfirmCloudSend(
+                info.DisplayName ?? info.Id, null,
+                "S.Privacy.ProbeConfirmText");
+            bool allowed = result != null && result.Item1;
+            RuntimeDiagnosticJournal.Settings(
+                "settings_provider_contact",
+                allowed ? "approved" : "declined", null,
+                "provider=" + SettingsInput.SafeMonitorToken(info.Id));
+            if (!allowed)
+            {
+                TestResultText.Text =
+                    Localization.Strings.T("S.Privacy.ProbeDeclined");
+                TestResultText.SetResourceReference(
+                    TextBlock.ForegroundProperty, "B.Danger");
+            }
+            return allowed;
+        }
+
         private async Task OnLoadModelsCore()
         {
             var gateway = Gateway;
             if (gateway == null) return;
             var info = ProviderCombo.SelectedItem as ProviderInfo;
             if (info == null) return;
+            if (!ConfirmProviderContact(info)) return;
 
             TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
-            TestResultText.Text = "";
+            _lastTestWorking = null; TestResultText.Text = "";
             // Transient probe of the displayed fields: nothing is
             // committed to settings before (or by) the result.
             string current = EffectiveModelId;
             var operation = BeginProviderOperation(25);
             try
             {
+                var detectCredentials = BuildTransientCredentials(info);
                 var connection = await ProviderDiagnostics.DetectModelsAsync(
-                    info.Id, BuildTransientCredentials(info), operation.Token);
+                    info.Id, detectCredentials, operation.Token);
                 if (!ReferenceEquals(_providerOperation, operation)) return;
 
                 if (connection.State == ConnectionTestState.Connected)
                 {
+                    _catalogFingerprint = TransientCatalogFingerprint(
+                        info, detectCredentials);
                     _discoveredModels.Clear();
                     _discoveredModels.AddRange(connection.DiscoveredModels);
                     _modelVerification.Clear();
@@ -1054,7 +1679,7 @@ namespace OMNIX.Core.Ui
                             ModelId = current,
                             State = ModelVerificationState.Unknown
                         };
-                    RefreshModelOptions(current);
+                    RefreshModelOptions(EffectiveModelId);
                     RenderModelList();
                     TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.Success");
                     // "33 models" style (Ali), but never "1 models".
@@ -1066,12 +1691,24 @@ namespace OMNIX.Core.Ui
                         .Distinct(StringComparer.Ordinal).Count();
                     TestResultText.Text = discoveredCount == 1
                         ? Localization.Strings.T("S.Settings.ModelFound")
-                        : UiDigits(string.Format(
+                        : string.Format(
                             Localization.Strings.T("S.Settings.ModelsFound"),
-                            discoveredCount));
+                            Localization.BidiText.FormatCount(
+                                discoveredCount, PersianUi));
                     return;
                 }
 
+                if (!connection.ListingUnsupported)
+                {
+                    // Auth/payment/rate/network failure: prior
+                    // discovered/Working rows were measured under
+                    // credentials that just failed; keeping them
+                    // selectable presented a stale catalog as live.
+                    _catalogFingerprint = null;
+                    _discoveredModels.Clear();
+                    _modelVerification.Clear();
+                    _lastTestWorking = null;
+                }
                 // Listing unsupported / empty / rejected: keep typed model.
                 if (!string.IsNullOrWhiteSpace(current) &&
                     !_modelVerification.ContainsKey(current))
@@ -1083,11 +1720,14 @@ namespace OMNIX.Core.Ui
                     };
                     RenderModelList();
                 }
-                RefreshModelOptions(current);
+                RefreshModelOptions(EffectiveModelId);
                 TestResultText.SetResourceReference(TextBlock.ForegroundProperty,
                     connection.ListingUnsupported ? "B.ForegroundDim" : "B.Danger");
+                // Empty/unsupported catalog is said honestly, never
+                // blank: a silent Detect read as "nothing happened"
+                // and the typed model stays testable/selectable.
                 TestResultText.Text = connection.ListingUnsupported
-                    ? ""
+                    ? Localization.Strings.T("S.Settings.NoModelsListed")
                     : string.Format(
                         Localization.Strings.T("S.Settings.LoadingModelsFailed"),
                         connection.HttpStatus.HasValue
@@ -1099,16 +1739,32 @@ namespace OMNIX.Core.Ui
                 if (ReferenceEquals(_providerOperation, operation))
                     TestResultText.Text = Localization.Strings.T("S.Settings.DiscoveryTimeout");
             }
+            catch (OmnixException ex)
+            {
+                // Localized validation detail (e.g. Cloudflare account
+                // id shape), like Test: the generic catch below showed
+                // only the exception type name.
+                Logger.Error("ui", "LoadModels failed", ex);
+                if (ReferenceEquals(_providerOperation, operation))
+                {
+                    TestResultText.Text = ErrorPresenter.Format(ex);
+                    TestResultText.SetResourceReference(
+                        TextBlock.ForegroundProperty, "B.Danger");
+                }
+            }
             catch (Exception ex)
             {
                 Logger.Error("ui", "LoadModels failed", ex);
                 if (ReferenceEquals(_providerOperation, operation))
                     TestResultText.Text = string.Format(Localization.Strings.T("S.Settings.LoadingModelsFailed"),
-                    Localization.BidiText.ForUi(ex.Message, PersianUi));
+                    ex.GetType().Name);
             }
             finally
             {
                 EndProviderOperation(operation);
+                // Rows render disabled while an operation runs;
+                // re-render so they are selectable again afterwards.
+                RenderModelList();
             }
         }
 
@@ -1132,6 +1788,7 @@ namespace OMNIX.Core.Ui
             var info = ProviderCombo.SelectedItem as ProviderInfo;
             if (info == null) return;
 
+            if (!ConfirmProviderContact(info)) return;
             string selected = EffectiveModelId;
             if (_discoveredModels.Count == 0 && string.IsNullOrWhiteSpace(selected))
             {
@@ -1146,7 +1803,7 @@ namespace OMNIX.Core.Ui
             // Bounded pipeline: at most 100 models, 3 at a time, 15 s each.
             var operation = BeginProviderOperation(600);
             TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
-            TestResultText.Text = "";
+            _lastTestWorking = null; TestResultText.Text = "";
 
             try
             {
@@ -1169,16 +1826,20 @@ namespace OMNIX.Core.Ui
                                 foreach (string id in connection.DiscoveredModels)
                                     if (!_discoveredModels.Contains(id))
                                         _discoveredModels.Add(id);
+                                // Keep the whole catalog browsable:
+                                // only candidates flip to Testing,
+                                // models past the test cap stay as
+                                // Unknown rows instead of vanishing.
+                                var mergedRows =
+                                    ModelTestPipeline.MergeTestRows(
+                                        _modelVerification,
+                                        _discoveredModels, candidates);
                                 _modelVerification.Clear();
-                                foreach (string id in candidates)
-                                    _modelVerification[id] = new ModelVerificationResult
-                                    {
-                                        ModelId = id,
-                                        State = ModelVerificationState.Testing
-                                    };
-                                RefreshModelOptions(selected);
+                                foreach (var row in mergedRows)
+                                    _modelVerification[row.Key] = row.Value;
+                                RefreshModelOptions(EffectiveModelId);
                                 RenderModelList();
-                                TestResultText.Text = "";
+                                _lastTestWorking = null; TestResultText.Text = "";
                             }));
                         }
                         catch (InvalidOperationException) { }
@@ -1193,7 +1854,11 @@ namespace OMNIX.Core.Ui
                             {
                                 if (!ReferenceEquals(_providerOperation, operation)) return;
                                 _modelVerification[result.ModelId] = result;
-                                RenderModelList();
+                                // Coalesce: rebuilding up to 500 rows
+                                // per result made a 100-model test
+                                // O(n^2) row constructions on the UI
+                                // thread. Final render stays immediate.
+                                ScheduleRenderModelList();
                             }));
                         }
                         catch (InvalidOperationException) { }
@@ -1201,6 +1866,8 @@ namespace OMNIX.Core.Ui
                     operation.Token);
 
                 if (!ReferenceEquals(_providerOperation, operation)) return;
+                _catalogFingerprint = TransientCatalogFingerprint(
+                    info, credentials);
                 foreach (var result in run.Results) _modelVerification[result.ModelId] = result;
                 RenderModelList();
 
@@ -1208,13 +1875,21 @@ namespace OMNIX.Core.Ui
                 int textOnly = run.Results.Count(x => x.State == ModelVerificationState.TextOnly);
                 _lastTestWorking = working;
                 _lastTestTotal = run.Results.Count;
+                _lastTestDetected = run.Truncated
+                    ? run.DetectedCount : 0;
                 _lastTestTextOnly = textOnly;
+                _lastTestNotTested = run.UntestedCount;
+                _lastTestNotProbed = run.NotProbedCount;
+                _lastTestCached = run.CachedCount;
                 RenderTestSummary();
                 TestResultText.SetResourceReference(TextBlock.ForegroundProperty,
                     working > 0 ? "B.Success" :
                     textOnly > 0 || run.Cancelled ? "B.ForegroundDim" : "B.Danger");
                 // Selection preserved exactly; user picks a working model.
-                RefreshModelOptions(selected);
+                // A row selected DURING the run wins over the pre-test
+                // capture: refreshing with the stale capture reverted
+                // the display (and a later Save wrote the old model).
+                RefreshModelOptions(EffectiveModelId);
             }
             catch (Exception ex) when (!(ex is OperationCanceledException))
             {
@@ -1229,7 +1904,7 @@ namespace OMNIX.Core.Ui
             {
                 if (ReferenceEquals(_providerOperation, operation))
                 {
-                    TestResultText.Text = "";
+                    _lastTestWorking = null; TestResultText.Text = "";
                     TestResultText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
                     RenderModelList();
                 }
@@ -1237,6 +1912,7 @@ namespace OMNIX.Core.Ui
             finally
             {
                 EndProviderOperation(operation);
+                RenderModelList();
             }
         }
 
@@ -1273,14 +1949,65 @@ namespace OMNIX.Core.Ui
             finally { _syncingModel = false; }
         }
 
+        private void ClearModelSearch()
+        {
+            // A query typed for one provider/catalog must not
+            // silently filter the next provider's list to empty.
+            if (ModelSearchBox != null && ModelSearchBox.Text.Length > 0)
+                ModelSearchBox.Text = "";
+            if (ModelSearchBox != null)
+                ModelSearchBox.Visibility = Visibility.Collapsed;
+        }
+
+        private void OnModelSearchChanged(object sender,
+            TextChangedEventArgs e)
+        {
+            // Filter-then-cap lives in VisibleModelRows; typing
+            // re-renders the bounded page from the full catalog.
+            RenderModelList();
+        }
+
+        // Per-result renders during a model test rebuilt the whole
+        // list for every result; coalesce bursts into one render.
+        private void ScheduleRenderModelList()
+        {
+            if (_renderModelListTimer == null)
+            {
+                _renderModelListTimer =
+                    new System.Windows.Threading.DispatcherTimer
+                    {
+                        Interval = TimeSpan.FromMilliseconds(250)
+                    };
+                _renderModelListTimer.Tick += (sender, args) =>
+                {
+                    _renderModelListTimer.Stop();
+                    RenderModelList();
+                };
+            }
+            _renderModelListTimer.Stop();
+            _renderModelListTimer.Start();
+        }
+
         private void RenderModelList()
         {
-            var ordered = _modelVerification.Values
-                .OrderByDescending(x => x.Working)
-                .ThenBy(x => x.ModelId, StringComparer.OrdinalIgnoreCase)
-                .ToList();
+            if (_modelRenderCapProvider != _displayedProviderId)
+            {
+                _modelRenderCapProvider = _displayedProviderId;
+                _modelRenderCap = 500;
+            }
+            var settingsForRows = SettingsManager.Instance.Settings;
+            List<string> keptForRows;
+            if (settingsForRows.SavedModels == null ||
+                !settingsForRows.SavedModels.TryGetValue(
+                    _displayedProviderId ?? "", out keptForRows))
+                keptForRows = new List<string>();
+            int hiddenCount;
+            var ordered = ModelTestPipeline.VisibleModelRows(
+                _modelVerification.Values,
+                ModelSearchBox == null ? "" : ModelSearchBox.Text,
+                EffectiveModelId, keptForRows, _modelRenderCap, out hiddenCount);
             VerifiedModelsPanel.Children.Clear();
-            foreach (var result in ordered.Where(x => !string.IsNullOrEmpty(x.ModelId)).Take(500))
+            foreach (var result in ordered)
             {
                 var captured = result;
                 bool selectable = result.Working ||
@@ -1292,7 +2019,11 @@ namespace OMNIX.Core.Ui
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 var nameColumn = new StackPanel { Orientation = Orientation.Vertical };
-                var keep = new CheckBox { VerticalAlignment = VerticalAlignment.Center, IsEnabled = true,
+                // Rows are not selectable/keepable while Detect/Test
+                // runs: a mid-test selection was committed to settings
+                // then visually reverted when the run finished.
+                bool operationRunning = _providerOperation != null;
+                var keep = new CheckBox { VerticalAlignment = VerticalAlignment.Center, IsEnabled = !operationRunning,
                     MinHeight = 24, MinWidth = 24,
                     ToolTip = Localization.Strings.T("S.Settings.KeepModel"), Margin = new Thickness(3, 0, 3, 0) };
                 System.Windows.Automation.AutomationProperties.SetName(keep,
@@ -1301,7 +2032,8 @@ namespace OMNIX.Core.Ui
                 List<string> saved;
                 keep.IsChecked = settings.SavedModels != null &&
                     settings.SavedModels.TryGetValue(_displayedProviderId ?? "", out saved) && saved.Contains(result.ModelId);
-                keep.IsEnabled = !finalNotWorking || keep.IsChecked == true;
+                keep.IsEnabled = !operationRunning &&
+                    (!finalNotWorking || keep.IsChecked == true);
                 keep.Checked += (sender, args) =>
                 {
                     RuntimeDiagnosticJournal.Settings("settings_model_keep",
@@ -1316,7 +2048,7 @@ namespace OMNIX.Core.Ui
                         SettingsInput.SafeMonitorToken(captured.ModelId));
                     RememberModel(captured.ModelId, false);
                 };
-                var select = new Button { IsEnabled = selectable,
+                var select = new Button { IsEnabled = selectable && !operationRunning,
                     ToolTip = result.ModelId,
                     Content = new TextBlock { Text = result.ModelId,
                         TextTrimming = TextTrimming.CharacterEllipsis,
@@ -1368,7 +2100,70 @@ namespace OMNIX.Core.Ui
                 row.Children.Add(nameColumn);
                 VerifiedModelsPanel.Children.Add(row);
             }
-            ModelVerificationScroll.Visibility = ordered.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            // Honest display cap: filtered rows past the page exist
+            // but are not rendered; say how many are hidden instead
+            // of silently truncating, and offer Show-more so rows
+            // past the cap stay reachable for keep/select. Search
+            // reaches every row.
+            if (hiddenCount > 0)
+            {
+                var more = new TextBlock
+                {
+                    Text = string.Format(
+                        Localization.Strings.T(
+                            "S.Settings.MoreModelsNotShown"),
+                        Localization.BidiText.FormatCount(
+                            hiddenCount, PersianUi)),
+                    Margin = new Thickness(7, 4, 7, 4),
+                    FontSize = 12.5
+                };
+                more.SetResourceReference(TextBlock.ForegroundProperty,
+                    "B.ForegroundDim");
+                VerifiedModelsPanel.Children.Add(more);
+                int showNext = Math.Min(500, hiddenCount);
+                string showLabel = string.Format(
+                    Localization.Strings.T(
+                        "S.Settings.ModelsShowMore"),
+                    Localization.BidiText.FormatCount(
+                        showNext, PersianUi));
+                var showMore = new Button
+                {
+                    Content = showLabel,
+                    Margin = new Thickness(7, 2, 7, 6),
+                    Padding = new Thickness(10, 4, 10, 4),
+                    HorizontalAlignment = HorizontalAlignment.Left
+                };
+                System.Windows.Automation.AutomationProperties
+                    .SetName(showMore, showLabel);
+                showMore.Click += (sender, args) =>
+                {
+                    RuntimeDiagnosticJournal.Settings(
+                        "settings_models_show_more", "shown", null,
+                        "cap=" + (_modelRenderCap + 500));
+                    _modelRenderCap += 500;
+                    RenderModelList();
+                };
+                VerifiedModelsPanel.Children.Add(showMore);
+            }
+            bool hasCatalog = _modelVerification.Count > 0;
+            if (hasCatalog && ordered.Count == 0)
+            {
+                var none = new TextBlock
+                {
+                    Text = Localization.Strings.T(
+                        "S.Settings.NoModelsMatchSearch"),
+                    Margin = new Thickness(7, 4, 7, 4),
+                    FontSize = 12.5
+                };
+                none.SetResourceReference(TextBlock.ForegroundProperty,
+                    "B.ForegroundDim");
+                VerifiedModelsPanel.Children.Add(none);
+            }
+            ModelVerificationScroll.Visibility = hasCatalog
+                ? Visibility.Visible : Visibility.Collapsed;
+            if (ModelSearchBox != null)
+                ModelSearchBox.Visibility = hasCatalog
+                    ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private void RememberModel(string model, bool keep, bool select = false)
@@ -1380,8 +2175,38 @@ namespace OMNIX.Core.Ui
             List<string> models;
             if (!settings.SavedModels.TryGetValue(_displayedProviderId, out models))
                 settings.SavedModels[_displayedProviderId] = models = new List<string>();
-            if (keep && !models.Contains(model)) models.Add(model);
-            if (!keep) models.Remove(model);
+            // Kept-list cap is enforced on save (ClampLimits); the
+            // 501st keep used to append here, show checked, then be
+            // silently dropped by that save. Refuse it honestly
+            // with the same constant. Case-insensitive membership
+            // matches NormalizeSavedModels, which would otherwise
+            // drop a case-variant duplicate just as silently.
+            bool alreadyKept = models.Any(m => string.Equals(m, model,
+                StringComparison.OrdinalIgnoreCase));
+            bool refusedKeep = false;
+            if (keep && !alreadyKept &&
+                models.Count >= OmnixSettings.MaxSavedModelsPerProvider)
+            {
+                TestResultText.Text = UiDigits(string.Format(
+                    Localization.Strings.T("S.Settings.KeptModelsFull"),
+                    OmnixSettings.MaxSavedModelsPerProvider));
+                TestResultText.SetResourceReference(
+                    TextBlock.ForegroundProperty, "B.Danger");
+                if (!select)
+                {
+                    RenderModelList(); // uncheck the refused row
+                    return;
+                }
+                // Explicit select still commits below (never
+                // auto-switch, never block the user's pick); only
+                // keeping is refused, and the message says so.
+                refusedKeep = true;
+            }
+            if (keep && !alreadyKept && !refusedKeep &&
+                models.Count < OmnixSettings.MaxSavedModelsPerProvider)
+                models.Add(model);
+            if (!keep) models.RemoveAll(m => string.Equals(m, model,
+                StringComparison.OrdinalIgnoreCase));
             string current = EffectiveModelId;
             if (select) current = model;
             // No automatic model switching (Ali): keeping a model
@@ -1403,6 +2228,19 @@ namespace OMNIX.Core.Ui
             // clears it instead of silently substituting another.
             if (select)
             {
+                // Commit the displayed key/endpoint/account the model
+                // was tested with BEFORE selecting it: previously only
+                // provider/model committed, so chat silently used the
+                // old saved host/key with the new model. A failed key
+                // persist aborts the selection.
+                if (!SaveDisplayedProviderFields())
+                {
+                    TestResultText.Text = Localization.Strings.T(
+                        "S.Settings.SaveFailed");
+                    TestResultText.SetResourceReference(
+                        TextBlock.ForegroundProperty, "B.Danger");
+                    return;
+                }
                 current = model;
                 settings.Models[_displayedProviderId] = model;
                 settings.PendingProviderId = null;
@@ -1411,7 +2249,17 @@ namespace OMNIX.Core.Ui
                 var customConfig = settings.EndpointConfig(_displayedProviderId);
                 if (customConfig != null && (_displayedProviderId == "custom" ||
                         _displayedProviderId == "agentrouter"))
+                {
+                    if (!string.Equals(customConfig.Model, model,
+                            StringComparison.Ordinal))
+                        customConfig.SupportsVision = null;
                     customConfig.Model = model;
+                }
+                // The committed credentials are now the catalog's
+                // measured set; keep its fingerprint in sync.
+                if (_catalogFingerprint != null)
+                    _catalogFingerprint =
+                        StoredCatalogFingerprint(_displayedProviderId);
             }
             else if (!keep && string.Equals(storedSelected, model,
                          StringComparison.Ordinal))
@@ -1421,6 +2269,8 @@ namespace OMNIX.Core.Ui
             }
             SettingsManager.Instance.QueueSave();
             RefreshModelOptions(current);
+            // Checkbox must not claim kept when keeping was refused.
+            if (refusedKeep) RenderModelList();
         }
 
         private async void OnProbeLocal(object sender, RoutedEventArgs e)
@@ -1434,8 +2284,9 @@ namespace OMNIX.Core.Ui
         {
             var gateway = Gateway;
             if (gateway == null) return;
-            if (!ProbeButton.IsEnabled) return; // queued double-click
-            ProbeButton.IsEnabled = false;
+            if (_probeBusy || _chatBusy || _providerBusy) return;
+            _probeBusy = true;
+            ApplySettingsBusy();
             LocalStatusText.Text = Localization.Strings.T("S.Settings.ProbingLocal");
             var probeWatch = Stopwatch.StartNew();
             RuntimeDiagnosticJournal.Settings("probe_local", "start", null, null);
@@ -1456,7 +2307,7 @@ namespace OMNIX.Core.Ui
                 }
                 UpdateLocalStatusText();
             }
-            finally { ProbeButton.IsEnabled = true; }
+            finally { _probeBusy = false; ApplySettingsBusy(); }
         }
 
         private void OnLanguageChanged(object sender, SelectionChangedEventArgs e)
@@ -1518,7 +2369,7 @@ namespace OMNIX.Core.Ui
                     };
             }
             RenderModelList();
-            TestResultText.Text = "";
+            _lastTestWorking = null; TestResultText.Text = "";
         }
 
         private void OnSave(object sender, RoutedEventArgs e)
@@ -1528,8 +2379,15 @@ namespace OMNIX.Core.Ui
             // controls are stale: refresh them (event handler) and let the
             // user review/re-apply instead of silently clobbering the
             // other host's provider/privacy/key changes.
-            bool remoteChanged = false;
-            try { remoteChanged = SettingsManager.Instance.ReloadIfChanged(); } catch { }
+            bool remoteChanged;
+            if (!TryReloadSettings("save", out remoteChanged))
+            {
+                RuntimeDiagnosticJournal.Settings("settings_save",
+                    "reload_failed", null, null);
+                TestResultText.Text = Localization.Strings.T(
+                    "S.Settings.SaveFailed");
+                return;
+            }
             if (remoteChanged)
             {
                 RuntimeDiagnosticJournal.Settings("settings_save",
@@ -1550,7 +2408,7 @@ namespace OMNIX.Core.Ui
             {
                 RuntimeDiagnosticJournal.Settings("settings_save",
                     "failed", null,
-                    "provider=" + (_displayedProviderId ?? ""));
+                    "provider=" + SettingsInput.SafeMonitorToken(_displayedProviderId));
                 TestResultText.Text = Localization.Strings.T("S.Settings.SaveFailed");
                 return;
             }
@@ -1575,7 +2433,20 @@ namespace OMNIX.Core.Ui
             var settings = SettingsManager.Instance.Settings;
 
             bool keyOk = SaveDisplayedProviderFields();
+            if (!keyOk)
+            {
+                // Rejected key: nothing from this save commits.
+                // Previously provider/model were written to disk
+                // under the "Save failed" message.
+                return false;
+            }
             if (info != null) settings.SelectedProviderId = info.Id;
+            // An explicit Settings save of the displayed provider/
+            // model wins over a stale pending model-requested switch:
+            // without this, the next chat request silently overrode
+            // the choice the user had just saved here.
+            settings.PendingProviderId = null;
+            settings.PendingModel = null;
             SettingsManager.Instance.Save();
             return keyOk;
         }
@@ -1583,6 +2454,17 @@ namespace OMNIX.Core.Ui
         private bool SaveDisplayedProviderFields()
         {
             if (string.IsNullOrEmpty(_displayedProviderId)) return true;
+            // Validate the typed key BEFORE mutating any setting:
+            // a rejected key must not leave the new endpoint/model
+            // committed under a failure message.
+            if (!_loading &&
+                !SettingsManager.IsApiKeyAcceptable(
+                    (CurrentApiKey ?? "").Trim()))
+            {
+                TestResultText.Text =
+                    Localization.Strings.T("S.Settings.SaveFailed");
+                return false;
+            }
             var settings = SettingsManager.Instance.Settings;
 
             var customConfig = settings.EndpointConfig(_displayedProviderId);
@@ -1608,6 +2490,24 @@ namespace OMNIX.Core.Ui
             return PersistApiKey();
         }
 
+        private static bool LocalFlagEnabled(OmnixSettings settings,
+            FeatureFlag flag)
+        {
+            bool value;
+            return settings == null ||
+                settings.FeatureFlagOverrides == null ||
+                !settings.FeatureFlagOverrides.TryGetValue(
+                    FeatureFlagRegistry.Key(flag), out value) || value;
+        }
+
+        private static void SetFlagOverride(OmnixSettings settings,
+            FeatureFlag flag, bool enabled)
+        {
+            string key = FeatureFlagRegistry.Key(flag);
+            if (enabled) settings.FeatureFlagOverrides.Remove(key);
+            else settings.FeatureFlagOverrides[key] = false;
+        }
+
         private void SaveGeneralFields()
         {
             var settings = SettingsManager.Instance.Settings;
@@ -1616,9 +2516,30 @@ namespace OMNIX.Core.Ui
             if (PrivacyLocalOnly.IsChecked == true) settings.Privacy = PrivacyMode.LocalOnly;
             else if (PrivacyCloudAllowed.IsChecked == true) settings.Privacy = PrivacyMode.CloudAllowed;
             else settings.Privacy = PrivacyMode.AskBeforeSending;
+            // Manual privacy choice supersedes a deferred
+            // model-proposed loosening (round-trip resurrection).
+            settings.PendingPrivacy = null;
+            settings.PendingPrivacyFrom = null;
 
             settings.ExecutionTeachingMode = TeachingModeCheck.IsChecked == true;
             settings.MonitorFullChatText = MonitorFullChatCheck.IsChecked == true;
+            // Kill switches: store only explicit OFF (and explicit ON
+            // only where it overrides a remote disable is left to the
+            // registry precedence; a checked box = no local override,
+            // so defaults/remote rules apply unchanged).
+            if (settings.FeatureFlagOverrides == null)
+                settings.FeatureFlagOverrides =
+                    new Dictionary<string, bool>(
+                        StringComparer.OrdinalIgnoreCase);
+            SetFlagOverride(settings, FeatureFlag.DeterministicBuild,
+                FlagDeterministicBuildCheck.IsChecked == true);
+            SetFlagOverride(settings, FeatureFlag.DualMonitorExport,
+                FlagDualMonitorExportCheck.IsChecked == true);
+            SetFlagOverride(settings, FeatureFlag.AutoUpdateInstall,
+                FlagAutoUpdateInstallCheck.IsChecked == true);
+            settings.UpdateChannelName =
+                UpdateChannelCombo.SelectedIndex == 1
+                    ? "canary" : "stable";
             settings.ExecutionStepDelayMs = SettingsInput.ExecutionDelayForSave(
                 VisibleStepsCheck.IsChecked == true, settings.ExecutionTeachingMode,
                 (int)StepDelaySlider.Value, settings.ExecutionStepDelayMs,

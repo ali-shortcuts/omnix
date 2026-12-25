@@ -137,7 +137,7 @@ internal static class BughuntExcelFix2Tests
             "excelfix2: EnableEvents restore guarded and journaled");
         string caps = Source(
             "src/OMNIX.Core/Context/OfficeCapabilityExtensions.cs");
-        check(caps.Contains("ExcelSerialDate.ToSerial(") &&
+        check(caps.Contains("ExcelCapabilityPlan.ExcelSerial(") &&
               !caps.Contains("ParseValidationDate(a,\"min\",\"2000-01-01\").ToOADate()"),
             "excelfix2: validation date bounds use Excel serial helper");
         string batch = Source("src/OMNIX.Core/Tools/ExcelCellBatch.cs");

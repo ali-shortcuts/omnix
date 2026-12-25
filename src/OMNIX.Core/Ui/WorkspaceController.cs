@@ -104,6 +104,20 @@ namespace OMNIX.Core.Ui
                 TrimTurnsLocked();
             }
         }
+        // Debounced history persistence: Persist used to encrypt +
+        // rewrite the whole history (mirror AND session) on the UI
+        // thread at up to five points per request. Now the snapshot
+        // is captured at call time and written once, off the UI
+        // thread, 600 ms after the last call (latest wins).
+        // Delete/clear bumps the generation under the same gate the
+        // flush holds while saving, so a pending write can never
+        // resurrect a deleted chat.
+        private readonly object _persistGate = new object();
+        private Timer _persistTimer;
+        private int _persistGeneration;
+        private string _pendingPersistKey;
+        private List<ChatTurn> _pendingPersistTurns;
+        private ChatSession _pendingPersistSession;
         private string _docKey = "unnamed";
         private string _currentSessionId;
         private DateTime _currentSessionCreatedUtc;
@@ -201,6 +215,23 @@ namespace OMNIX.Core.Ui
             AttachPendingJournal(bubble);
         }
 
+        // Document controls (journal accept/reject, citation
+        // navigation) must not run under a busy request: reverting
+        // a previous change or moving the selection while the
+        // agent concurrently writes/reads the document corrupts
+        // both. Same rule the Word review panel already follows.
+        private bool DocumentControlsBusy()
+        {
+            if (!_busy) return false;
+            try
+            {
+                View.Chat.SetStatus(Localization.Strings.T("S.Review.Busy"));
+            }
+            catch { }
+            RuntimeDiagnosticJournal.Ui("document_controls_busy_blocked");
+            return true;
+        }
+
         private void AttachPendingJournal(ChatBubble bubble)
         {
             List<Tools.JournalEntry> entries;
@@ -215,6 +246,7 @@ namespace OMNIX.Core.Ui
             bubble.SetJournalEntries(entries, persian,
                 entry =>
                 {
+                    if (DocumentControlsBusy()) return;
                     // Accept = keep the change; record the decision.
                     try
                     {
@@ -229,6 +261,9 @@ namespace OMNIX.Core.Ui
                 },
                 entry =>
                 {
+                    // Busy: leave the entry undecided (no MarkRejected)
+                    // so the buttons stay enabled for after the request.
+                    if (DocumentControlsBusy()) return false;
                     // Reject = revert exactly this change from its snapshot.
                     string error = null;
                     bool reverted = false;
@@ -248,6 +283,7 @@ namespace OMNIX.Core.Ui
                 },
                 citation =>
                 {
+                    if (DocumentControlsBusy()) return;
                     try
                     {
                         bool navigated = CitationNavigator.TryNavigate(
@@ -273,6 +309,7 @@ namespace OMNIX.Core.Ui
                 SettingsManager.Instance.Settings.UiLanguage);
             bubble.SetCitations(citations, persian, citation =>
             {
+                if (DocumentControlsBusy()) return;
                 // Chip clicks run on the Office UI thread, as TryNavigate requires.
                 try
                 {
@@ -431,7 +468,9 @@ namespace OMNIX.Core.Ui
                 // cannot turn the scan quadratic, and excerpts never split
                 // a surrogate pair.
                 string needle = (query ?? string.Empty).Trim();
-                if (needle.Length > 500) needle = needle.Substring(0, 500);
+                if (needle.Length > 500)
+                    needle = needle.Substring(0,
+                        char.IsHighSurrogate(needle[499]) ? 499 : 500);
                 var matches = TurnsSnapshot().Where(t => t != null && !string.IsNullOrEmpty(t.Text) &&
                     (needle.Length == 0 || t.Text.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0)).ToList();
                 var recent = matches.Skip(Math.Max(0, matches.Count - 10));
@@ -439,7 +478,7 @@ namespace OMNIX.Core.Ui
                     "; showing at most 10 most recent matches, 1200 characters each.\n" +
                     string.Join("\n\n", recent.Select(t => t.Role + ": " + Excerpt(t.Text, 1200)));
             };
-            _toolExecutor.WriteConfirmation = async preview =>
+            _toolExecutor.WriteConfirmation = async (preview, requestToken) =>
             {
                 // Ask/Plan/Edit governs whether confirmation is required;
                 // presentation: safe new-sheet/routine writes confirm
@@ -454,7 +493,11 @@ namespace OMNIX.Core.Ui
                         null, null, "mode=" + mode.ToString().ToLowerInvariant());
                     return mode == AgentMode.Edit;
                 }
-                var token = _cts != null ? _cts.Token : CancellationToken.None;
+                // The REQUEST's token (from the executor), not
+                // whatever _cts points at when the preview renders:
+                // Stop must cancel this confirmation, and a later
+                // request's token must never govern it.
+                var token = requestToken;
                 if (ConfirmationPresentation.UseInlineComposer(preview))
                 {
                     RuntimeDiagnosticJournal.Event("write_confirmation", preview.ToolName,
@@ -468,17 +511,19 @@ namespace OMNIX.Core.Ui
                 }
                 RuntimeDiagnosticJournal.Event("write_confirmation", preview.ToolName,
                     "modal_shown", null, null, null);
-                return await RunOnUiThread(() => OmnixDialogs.ConfirmWritePreview(preview))
+                return await RunOnUiThread(() =>
+                    OmnixDialogs.ConfirmWritePreview(preview, token, StopStreaming))
                     .ConfigureAwait(true);
             };
 
             // This callback now belongs only to THIS workspace's PrivacyGate, so "remember for this
             // session" cannot silently approve a different document window.
-            _gateway.Privacy.CloudConfirmationCallback = providerName =>
+            _gateway.Privacy.CloudConfirmationCallback = (providerName, requestToken) =>
                 RunOnUiThread(() =>
                 {
                     var ctx = _adapter.ReadContext();
-                    return OmnixDialogs.ConfirmCloudSend(providerName, ContextDisplayText(ctx));
+                    return OmnixDialogs.ConfirmCloudSend(providerName,
+                        ContextDisplayText(ctx), requestToken, StopStreaming);
                 });
 
             View = new WorkspaceView(this);
@@ -510,6 +555,8 @@ namespace OMNIX.Core.Ui
             // handler does not re-enter ApplyLanguage for the same switch.
             _appliedLanguage = lang;
             Localization.Strings.SetCurrentLanguage(lang);
+            try
+            {
             var dictionaries = View.Resources.MergedDictionaries;
             // Remove by identity of content, not instance: DictionaryFor
             // returns a fresh DispatcherObject per call (thread affinity),
@@ -537,6 +584,20 @@ namespace OMNIX.Core.Ui
             View.RefreshReferenceLanguage(lang); // Learn/Reference follows unless pinned
             if (View.About != null) View.About.RefreshLanguage(); // cached card re-keys by language
             if (View.Settings != null) View.Settings.RefreshLanguage(); // code-set status text
+            View.RefreshUpdateLanguage(); // update badge + banner are code-set too
+            }
+            catch (Exception ex)
+            {
+                // Half-applied switch must not wedge: clearing the
+                // applied marker lets the next settings/language
+                // event re-apply instead of the guards treating the
+                // new language as already live while the dictionary
+                // and FlowDirection still show the old one.
+                _appliedLanguage = null;
+                Logger.Error("ui", "ApplyLanguage failed", ex);
+                RuntimeDiagnosticJournal.Ui("apply_language_outcome",
+                    "outcome=failed;type=" + ex.GetType().Name);
+            }
         }
 
         /// <summary>Feed host/selection into the quick-action chips. Called from
@@ -688,12 +749,26 @@ namespace OMNIX.Core.Ui
 
         public void OnPaneClosing()
         {
+            FlushPendingPersist();
             CancelActiveRequest();
+            // Pane hide (CustomTaskPane VisibleChanged in every host)
+            // reaches only this method, never View.OnPaneClosing:
+            // without this call pending Settings edits were unsaved,
+            // ChatPage.CancelPending never ran, and an update
+            // download finished hidden and launched Setup (ui2107).
+            // View.OnPaneClosing is idempotent, so the host-dispose
+            // path calling it again is safe.
+            try { if (View != null) View.OnPaneClosing(); }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "View pane-closing failed", ex);
+            }
         }
 
         public void Dispose()
         {
             if (_disposed) return;
+            FlushPendingPersist();
             _disposed = true;
             Interlocked.Increment(ref _documentScopeVersion);
 
@@ -739,6 +814,12 @@ namespace OMNIX.Core.Ui
                 if (e.HasField("Theme"))
                     Theming.ThemeManager.Instance.NotifySettingsChanged();
                 if (e.HasField("AgentMode") || e.HasField("ExecutionStepDelayMs"))
+                    View.Chat.RefreshModeSpeedBoxes();
+                // Model/provider picked in Settings (or another host)
+                // must show on the composer button immediately (Ali:
+                // selected model stays visible), not after a request.
+                if (e.HasField("Models") || e.HasField("SavedModels") ||
+                    e.HasField("SelectedProviderId"))
                     View.Chat.RefreshModeSpeedBoxes();
                 // A provider/endpoint/privacy/key change in another host
                 // invalidates this window's remembered cloud consent.
@@ -1115,7 +1196,10 @@ namespace OMNIX.Core.Ui
                 return;
             }
 
-            string terminalPhase = "failed";
+            // Null until the outcome is known: defaulting to
+            // "failed" recorded failed against a successful
+            // trace when dispose/flush/scope raced completion.
+            string terminalPhase = null;
             try
             {
                 var checkpointKey = requestDocKey + "|execution-plan";
@@ -1153,6 +1237,11 @@ namespace OMNIX.Core.Ui
                     _toolExecutor,
                     ct).ConfigureAwait(true);
 
+                // Gateway success is authoritative from here:
+                // a dispose/flush/scope race after completion
+                // must not rewrite it as failed/cancelled.
+                terminalPhase = _toolExecutor.Execution.Required &&
+                    !_toolExecutor.Execution.Complete ? "incomplete" : "complete";
                 lock (deltaGate) { acceptDeltas = false; }
                 streamTimer.Stop();
                 flushDeltas();
@@ -1171,8 +1260,6 @@ namespace OMNIX.Core.Ui
                     sb.Append(response.Text);
                 }
 
-                terminalPhase = _toolExecutor.Execution.Required &&
-                    !_toolExecutor.Execution.Complete ? "incomplete" : "complete";
                 assistantTurn.Text = sb.Length > 0 ? sb.ToString() : Localization.Strings.T("S.Chat.EmptyResponse");
                 bubble.ReplaceText(assistantTurn.Text);
                 AttachPendingCitations(bubble);
@@ -1181,7 +1268,7 @@ namespace OMNIX.Core.Ui
             }
             catch (OperationCanceledException)
             {
-                terminalPhase = "cancelled";
+                if (terminalPhase == null) terminalPhase = "cancelled";
                 if (_disposed) return;
                 if (!ValidateCurrentOfficeDocumentScope(requestDocKey, requestScopeVersion))
                 {
@@ -1212,7 +1299,8 @@ namespace OMNIX.Core.Ui
             }
             catch (OmnixException ex)
             {
-                terminalPhase = ex.Code == ErrorCode.TIMEOUT ? "timeout" : "failed";
+                if (terminalPhase == null)
+                    terminalPhase = ex.Code == ErrorCode.TIMEOUT ? "timeout" : "failed";
                 if (_disposed) return;
                 if (!ValidateCurrentOfficeDocumentScope(requestDocKey, requestScopeVersion))
                 {
@@ -1235,6 +1323,7 @@ Localization.Strings.T("S.Chat.Interrupted");
             }
             catch (Exception ex)
             {
+                if (terminalPhase == null) terminalPhase = "failed";
                 Logger.Error("ui", "SendMessage failed", ex);
                 if (_disposed) return;
                 if (!ValidateCurrentOfficeDocumentScope(requestDocKey, requestScopeVersion))
@@ -1276,6 +1365,7 @@ Localization.Strings.T("S.Chat.Interrupted");
                 // Terminal phase first (tracker/monitor/history), then
                 // SetBusy(false) erases waiting/provider/elapsed from
                 // the composer for every outcome and host/mode.
+                if (terminalPhase == null) terminalPhase = "failed";
                 try { _toolExecutor.ReportRequestPhase(terminalPhase, "request_end"); } catch { }
                 if (!_disposed)
                 {
@@ -1315,10 +1405,19 @@ Localization.Strings.T("S.Chat.Interrupted");
             View.Chat.SetStatus(Localization.Strings.T("S.Chat.NewSession"));
         }
 
+        // Null (not empty) on load failure: the All-chats menu used
+        // to show "No saved chats yet" for a corrupt/locked history
+        // file, and the failure left no monitor record at all.
         public List<ChatSession> ChatSessions()
         {
             try { return _historyStore.LoadSessions(_docKey); }
-            catch { return new List<ChatSession>(); }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Chat sessions load failed", ex);
+                RuntimeDiagnosticJournal.Ui("all_chats_load_outcome",
+                    "outcome=failed;type=" + ex.GetType().Name);
+                return null;
+            }
         }
 
         public string CurrentSessionId { get { return _currentSessionId; } }
@@ -1327,10 +1426,20 @@ Localization.Strings.T("S.Chat.Interrupted");
         {
             if (_disposed || _busy || Volatile.Read(ref _sendPending) != 0
                 || string.IsNullOrWhiteSpace(sessionId)) return;
+            // Already-current chat: no persist/load/reload cycle.
+            if (sessionId == _currentSessionId) return;
             // Never switch away from a chat that could not be saved first.
             if (!PersistCurrentSession()) { ShowHistorySaveFailed(); return; }
-            var session = ChatSessions().FirstOrDefault(x => x.Id == sessionId);
-            if (session == null) return;
+            var sessions = ChatSessions();
+            var session = sessions == null ? null
+                : sessions.FirstOrDefault(x => x.Id == sessionId);
+            if (session == null)
+            {
+                if (sessions != null)
+                    RuntimeDiagnosticJournal.Ui("on_open_chat_outcome",
+                        "outcome=missing");
+                return;
+            }
             _pendingHandoffText = null;
             _currentSessionId = session.Id;
             _currentSessionCreatedUtc = session.CreatedUtc;
@@ -1349,27 +1458,30 @@ Localization.Strings.T("S.Chat.Interrupted");
         {
             if (_disposed || _busy || Volatile.Read(ref _sendPending) != 0
                 || string.IsNullOrWhiteSpace(sessionId)) return;
+            CancelPendingPersist();
             bool isCurrent = sessionId == _currentSessionId;
-            // The legacy mirror holds the current chat; deleting the current
-            // chat must remove that copy too or it resurrects on next load.
-            bool deleted = _historyStore.DeleteSession(_docKey, sessionId)
-                && (!isCurrent || _historyStore.Delete(_docKey));
-            if (!deleted) { ShowHistoryDeleteFailed(); return; }
+            // Session first: once it is gone the chat IS deleted.
+            // The old && chain reported failure and kept the pane
+            // open when only the legacy-mirror delete failed, and
+            // the next Persist silently re-saved (resurrected) it.
+            bool sessionDeleted = _historyStore.DeleteSession(_docKey, sessionId);
+            if (!sessionDeleted) { ShowHistoryDeleteFailed(); return; }
+            // The legacy mirror holds the current chat; it must go too
+            // or the chat resurrects if the sessions file is ever lost.
+            bool mirrorDeleted = !isCurrent || _historyStore.Delete(_docKey);
             if (isCurrent)
             {
-                // The legacy single-history file mirrors the current chat;
-                // deleting that chat must remove the mirror too, or it
-                // resurrects if the sessions file is ever lost.
-                _historyStore.Delete(_docKey);
                 _currentSessionId = null;
                 ReplaceTurns(new List<ChatTurn>());
                 View.Chat.ReloadMessages(TurnsSnapshot());
             }
+            if (!mirrorDeleted) ShowHistoryDeleteFailed();
         }
 
         public void ClearAllChats()
         {
             if (_disposed || _busy || Volatile.Read(ref _sendPending) != 0) return;
+            CancelPendingPersist();
             // Clear storage first: on failure keep the current chat open and
             // say so, instead of clearing the pane while chats resurrect.
             if (!_historyStore.ClearSessions(_docKey))
@@ -1380,6 +1492,9 @@ Localization.Strings.T("S.Chat.Interrupted");
             _pendingHandoffText = null;
             _currentSessionId = null;
             ReplaceTurns(new List<ChatTurn>());
+            // Legacy mirror too: ClearAll left it, so the cleared
+            // chats resurrected through the mirror fallback load.
+            _historyStore.Delete(_docKey);
             _historyStore.Delete(_docKey + "|execution-plan");
             _gateway.Privacy.ResetSession();
             View.Chat.ReloadMessages(TurnsSnapshot());
@@ -1390,6 +1505,10 @@ Localization.Strings.T("S.Chat.Interrupted");
         // it open rather than discard it. An empty chat has nothing to lose.
         private bool PersistCurrentSession()
         {
+            // Order the debounced mirror write before this sync
+            // save/switch, or it could land after and overwrite
+            // the mirror with the previous chat's snapshot.
+            FlushPendingPersist();
             var turns = TurnsSnapshot();
             if (turns.Count == 0) return true;
             if (string.IsNullOrWhiteSpace(_currentSessionId))
@@ -1422,6 +1541,7 @@ Localization.Strings.T("S.Chat.Interrupted");
         public void ClearChat()
         {
             if (_disposed || _busy || Volatile.Read(ref _sendPending) != 0) return;
+            CancelPendingPersist();
             // Remove both the session and the legacy mirror of this chat;
             // on failure keep it open instead of letting it resurrect.
             bool deleted = (string.IsNullOrWhiteSpace(_currentSessionId)
@@ -1454,7 +1574,14 @@ Localization.Strings.T("S.Chat.Interrupted");
             string transcript = ConversationText();
             if (string.IsNullOrEmpty(transcript)) return;
             try { Clipboard.SetText(transcript); View.Chat.SetStatus(Localization.Strings.T("S.Chat.Copied")); }
-            catch { View.Chat.ShowError(Localization.Strings.T("S.Chat.CopyFailed")); }
+            catch (Exception ex)
+            {
+                // User saw the error but the bug file had no particle.
+                Logger.Error("ui", "Copy conversation failed", ex);
+                RuntimeDiagnosticJournal.Ui("copy_conversation_outcome",
+                    "outcome=failed;type=" + ex.GetType().Name);
+                View.Chat.ShowError(Localization.Strings.T("S.Chat.CopyFailed"));
+            }
         }
 
         public void RetryLast()
@@ -1535,9 +1662,17 @@ Localization.Strings.T("S.Chat.Interrupted");
             }
             catch (System.IO.InvalidDataException ex)
             {
-                View.Chat.SetStatus(Localization.BidiText.ForUi(ex.Message,
-                    Localization.Strings.IsPersian(
-                        SettingsManager.Instance.Settings.UiLanguage)));
+                // Localized reason by machine code; ex.Message is
+                // English log text, never pane text.
+                string code = ex.Data["OmnixCode"] as string;
+                string key = code == ImageNormalizer.CodeTooLarge
+                    ? "S.Chat.ImageTooLarge"
+                    : code == ImageNormalizer.CodeMissing
+                        ? "S.Chat.ImageMissing" : "S.Chat.ImageInvalid";
+                Logger.Error("ui", "AttachImageFromDisk rejected: " + ex.Message, null);
+                RuntimeDiagnosticJournal.Ui("attach_image_outcome",
+                    "outcome=rejected;code=" + (code ?? "unknown"));
+                View.Chat.SetStatus(Localization.Strings.T(key));
             }
             catch (Exception ex)
             {
@@ -1559,13 +1694,94 @@ Localization.Strings.T("S.Chat.Interrupted");
             // History persistence must never break the chat flow (it is
             // called from setup and from error handlers, where a throw
             // would mask the real outcome or strand the pane busy).
+            // Capture the snapshot now; the encrypted rewrite runs
+            // once, off the UI thread, after a 600 ms quiet window.
             try
             {
-                _historyStore.Save(requestDocKey, TurnsSnapshot());
-                if (string.Equals(requestDocKey, _docKey, StringComparison.OrdinalIgnoreCase))
-                    PersistCurrentSession();
+                var turns = TurnsSnapshot();
+                ChatSession session = null;
+                if (string.Equals(requestDocKey, _docKey,
+                        StringComparison.OrdinalIgnoreCase) &&
+                    turns.Count > 0)
+                {
+                    if (string.IsNullOrWhiteSpace(_currentSessionId))
+                    {
+                        _currentSessionId =
+                            Guid.NewGuid().ToString("N");
+                        _currentSessionCreatedUtc =
+                            turns[0].TimestampUtc;
+                    }
+                    session = ChatHistoryStore.MakeSession(
+                        _currentSessionId, turns);
+                    session.CreatedUtc =
+                        _currentSessionCreatedUtc == default(DateTime)
+                            ? session.CreatedUtc
+                            : _currentSessionCreatedUtc;
+                    session.UpdatedUtc = DateTime.UtcNow;
+                }
+                lock (_persistGate)
+                {
+                    _pendingPersistKey = requestDocKey;
+                    _pendingPersistTurns = turns;
+                    _pendingPersistSession = session;
+                    if (_persistTimer == null)
+                        _persistTimer = new Timer(
+                            state => FlushPendingPersist(),
+                            null, Timeout.Infinite, Timeout.Infinite);
+                    _persistTimer.Change(600, Timeout.Infinite);
+                }
             }
             catch (Exception ex) { Logger.Error("ui", "History persist failed", ex); }
+        }
+
+        private void CancelPendingPersist()
+        {
+            lock (_persistGate)
+            {
+                _persistGeneration++;
+                _pendingPersistKey = null;
+                _pendingPersistTurns = null;
+                _pendingPersistSession = null;
+                if (_persistTimer != null)
+                    _persistTimer.Change(Timeout.Infinite,
+                        Timeout.Infinite);
+            }
+        }
+
+        private void FlushPendingPersist()
+        {
+            string key;
+            List<ChatTurn> turns;
+            ChatSession session;
+            int generation;
+            lock (_persistGate)
+            {
+                key = _pendingPersistKey;
+                turns = _pendingPersistTurns;
+                session = _pendingPersistSession;
+                generation = _persistGeneration;
+                _pendingPersistKey = null;
+                _pendingPersistTurns = null;
+                _pendingPersistSession = null;
+                if (_persistTimer != null)
+                    _persistTimer.Change(Timeout.Infinite,
+                        Timeout.Infinite);
+                if (key == null) return;
+                // Save while holding the gate: a delete/clear either
+                // ran first (generation moved, this write is stale
+                // and skipped) or waits and deletes after us.
+                if (generation != _persistGeneration) return;
+                try
+                {
+                    _historyStore.Save(key, turns);
+                    if (session != null)
+                        _historyStore.SaveSession(key, session);
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error("ui", "History persist failed", ex);
+                }
+            }
         }
 
         private Task<T> RunOnUiThread<T>(Func<T> action)
