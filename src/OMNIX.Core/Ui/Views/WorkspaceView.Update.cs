@@ -104,18 +104,6 @@ namespace OMNIX.Core.Ui
             }
             catch { }
         }
-        private CancellationTokenSource _updateCts;
-        // Banner state so a fa/en switch re-renders it (and the badge)
-        // instead of leaving the previous language standing.
-        private string _bannerKey;
-        private string _bannerVersion;
-        private bool _bannerShowNow;
-
-        // Auto-check throttle shared by every pane in this process AND
-        // persisted across Office hosts (Excel + Word are separate
-        // processes): per-panel in-memory state meant each pane/host
-        // hit the GitHub API on its own schedule.
-
         private string UpdateLanguage
         {
             get
@@ -153,15 +141,6 @@ namespace OMNIX.Core.Ui
             string text = version == null ? string.Empty : version.ToString();
             return Localization.BidiText.ForUi(text,
                 Localization.Strings.IsPersian(lang));
-        }
-
-        private string BannerText(string key, string version, string lang)
-        {
-            string template = Localization.Strings.T(key, lang);
-            // Always format: a null version must not leave a raw
-            // {0} standing in the banner.
-            return string.Format(template,
-                FormatVersion(version ?? string.Empty, lang));
         }
 
         /// <summary>Wire the ☰ menu item + one quiet auto-check.
@@ -210,7 +189,8 @@ namespace OMNIX.Core.Ui
             };
         }
 
-        private void RefreshUpdateLanguage()
+        /// <summary>fa/en switch: badge + visible banner follow.</summary>
+        internal void RefreshUpdateLanguage()
         {
             try
             {
@@ -220,13 +200,10 @@ namespace OMNIX.Core.Ui
                         new Action(RefreshUpdateLanguage));
                     return;
                 }
-                string lang = UpdateLanguage;
                 if (_availableUpdate != null)
-                    ApplyUpdateBadge(_availableUpdate, lang);
-                if (_bannerKey != null &&
-                    UpdateBanner.Visibility == Visibility.Visible)
-                    ShowUpdateBanner(_bannerKey, _bannerVersion,
-                        _bannerShowNow);
+                    ApplyUpdateBadge(_availableUpdate, UpdateLanguage);
+                if (UpdateBanner.Visibility == Visibility.Visible)
+                    RenderUpdateBanner();
             }
             catch { /* language switch must never break the pane */ }
         }
@@ -269,42 +246,28 @@ namespace OMNIX.Core.Ui
             // Closing the banner during a download cancels the install:
             // the installer must not pop up later unasked. The verified
             // release stays offered on the header button for a retry.
-            if (_updateDownloading)
+            CancelUpdateDownload("banner_close");
+            // Closing also cancels a check the banner reports:
+            // a dismissed check must not pop a banner up later.
+            try
             {
-                _updateGeneration++;
-                // Actually stop the transfer, not just the launch:
-                // aborting releases bandwidth, _updateBusy and the
-                // cross-pane mutex so a retry can start at once.
-                try
-                {
-                    if (_updateCts != null) _updateCts.Cancel();
-                }
-                catch { }
-                RecordUpdateUi("update_download", "Cancelled",
-                    "User closed the update banner during download; " +
-                    "installer launch cancelled.");
-                RuntimeDiagnosticJournal.Ui(
-                    "update_download_cancelled_by_banner_close");
+                if (_updateCts != null) _updateCts.Cancel();
             }
-            // Closing the banner cancels the work it reports: a
-            // download the user dismissed must not launch an
-            // installer minutes later.
-            if (_updateCts != null) _updateCts.Cancel();
-            _bannerKey = null;
+            catch { }
+            _updateBannerKey = null;
+            _updateBannerArgs = null;
             UpdateBanner.Visibility = Visibility.Collapsed;
         }
 
+        // Adapter for (key, version, showNow) callers: one banner
+        // state only, so language refresh, banner-close and
+        // WatchSetupExit all see the same banner. version ?? ""
+        // keeps the always-format rule (no raw {0} left standing).
         private void ShowUpdateBanner(string key, string version,
             bool showUpdateNow)
         {
-            _bannerKey = key;
-            _bannerVersion = version;
-            _bannerShowNow = showUpdateNow;
-            UpdateBannerText.Text = BannerText(key, version,
-                UpdateLanguage);
-            UpdateNowButton.Visibility = showUpdateNow
-            CancelUpdateDownload("banner_close");
-            UpdateBanner.Visibility = Visibility.Collapsed;
+            ShowUpdateBanner(key, showUpdateNow,
+                version ?? string.Empty);
         }
 
         /// <summary>
@@ -356,10 +319,21 @@ namespace OMNIX.Core.Ui
             if (_updateBannerKey == null) return;
             string text = Localization.Strings.T(
                 _updateBannerKey, UpdateLanguage);
-            UpdateBannerText.Text = _updateBannerArgs == null ||
-                _updateBannerArgs.Length == 0
-                ? text
-                : string.Format(text, _updateBannerArgs);
+            if (_updateBannerArgs == null ||
+                _updateBannerArgs.Length == 0)
+            {
+                UpdateBannerText.Text = text;
+            }
+            else
+            {
+                // Bidi-isolate versions/paths in Persian text.
+                var formatted = new object[_updateBannerArgs.Length];
+                for (int i = 0; i < formatted.Length; i++)
+                    formatted[i] = FormatVersion(
+                        _updateBannerArgs[i], UpdateLanguage);
+                UpdateBannerText.Text =
+                    string.Format(text, formatted);
+            }
             UpdateNowButton.Visibility = _updateBannerShowNow
                 ? Visibility.Visible : Visibility.Collapsed;
             UpdateBanner.Visibility = Visibility.Visible;
@@ -373,7 +347,7 @@ namespace OMNIX.Core.Ui
                 DateTime last = _sharedLastUpdateCheckUtc;
                 try
                 {
-                    string path = ThrottleFilePath();
+                    string path = UpdateCheckStampPath();
                     if (File.Exists(path))
                     {
                         long ticks;
@@ -393,7 +367,7 @@ namespace OMNIX.Core.Ui
                 _sharedLastUpdateCheckUtc = now;
                 try
                 {
-                    string path = ThrottleFilePath();
+                    string path = UpdateCheckStampPath();
                     Directory.CreateDirectory(Path.GetDirectoryName(path));
                     File.WriteAllText(path, now.Ticks.ToString(
                         System.Globalization.CultureInfo.InvariantCulture));
@@ -401,24 +375,6 @@ namespace OMNIX.Core.Ui
                 catch { /* in-memory slot still claimed */ }
                 return true;
             }
-        }
-
-        private static string ThrottleFilePath()
-        {
-            return Path.Combine(
-                Environment.GetFolderPath(
-                    Environment.SpecialFolder.LocalApplicationData),
-                "OMNIX", "update-last-check.txt");
-        /// <summary>fa/en switch: badge + visible banner follow.</summary>
-        internal void RefreshUpdateLanguage()
-        {
-            if (_availableUpdate != null)
-                UpdateButton.Content = string.Format(
-                    Localization.Strings.T(
-                        "S.Update.Badge", UpdateLanguage),
-                    _availableUpdate.Version);
-            if (UpdateBanner.Visibility == Visibility.Visible)
-                RenderUpdateBanner();
         }
 
         private void CheckForUpdates(bool manual)
@@ -675,7 +631,7 @@ namespace OMNIX.Core.Ui
                                 ? "faulted" : result.Status.ToString()));
                         return;
                     }
-                    setupStarted = LaunchVerifiedInstaller(release, result, lang, generation);
+                    setupStarted = LaunchVerifiedInstaller(release, result, UpdateLanguage, generation);
                     }
                     finally
                     {

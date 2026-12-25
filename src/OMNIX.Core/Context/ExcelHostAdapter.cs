@@ -958,6 +958,7 @@ namespace OMNIX.Core.Context
                             new List<string> { target.NewSheetName })
                     };
                 }
+            }
             catch { /* targeting/snapshot is best-effort; preview still valid */ }
             // shape.text carries no address, so the range snapshot
             // above never captured it: capture sheet + stable shape

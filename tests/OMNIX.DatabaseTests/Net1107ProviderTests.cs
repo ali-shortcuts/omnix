@@ -249,7 +249,15 @@ public static class Net1107ProviderTests
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 cts.Cancel();
                 bool cancelled = false;
-                var finished = Task.WhenAny(task, Task.Delay(5000)).GetAwaiter().GetResult();
+                System.Threading.Tasks.Task finished;
+                using (var delayCts = new CancellationTokenSource())
+                {
+                    var delay = Task.Delay(5000, delayCts.Token);
+                    finished = Task.WhenAny(task, delay).GetAwaiter().GetResult();
+                    // CA2027: cancel the losing delay instead of leaving
+                    // its timer running after the race is decided.
+                    delayCts.Cancel();
+                }
                 if (finished == task)
                 {
                     try { task.GetAwaiter().GetResult(); }

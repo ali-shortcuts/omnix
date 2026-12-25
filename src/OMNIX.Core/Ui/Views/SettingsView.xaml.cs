@@ -247,25 +247,6 @@ namespace OMNIX.Core.Ui
                 ApiKeyEyeButton, Localization.Strings.T(key));
         }
 
-        /// <summary>Re-mask a revealed key without losing an unsaved
-        /// edit and without stealing focus (tab switch / pane hide).</summary>
-        private void MaskApiKey()
-        {
-            if (!_apiKeyVisible) return;
-            _syncingApiKey = true;
-            try
-            {
-                ApiKeyBox.Password = ApiKeyPlainBox.Text;
-                ApiKeyPlainBox.Text = "";
-                ApiKeyPlainBox.Visibility = Visibility.Collapsed;
-                ApiKeyBox.Visibility = Visibility.Visible;
-                ApiKeyEyeButton.IsChecked = false;
-                _apiKeyVisible = false;
-                UpdateApiKeyEyeLabel();
-            }
-            finally { _syncingApiKey = false; }
-        }
-
         private void OnApiKeyEyeClick(object sender, RoutedEventArgs e)
         {
             // Click particle only (shown/hidden); never the key.
@@ -297,8 +278,10 @@ namespace OMNIX.Core.Ui
             finally { _syncingApiKey = false; }
         }
 
-        /// <summary>Re-mask a revealed key when leaving Settings or
-        /// closing the pane: the plain box otherwise stayed filled
+        /// <summary>Re-mask a revealed key without losing an unsaved
+        /// edit and without stealing focus (tab switch / pane hide /
+        /// leaving Settings / closing the pane): the plain box
+        /// otherwise stayed filled
         /// in the collapsed view, and reopening the pane on the
         /// Settings tab showed the key with no eye click.</summary>
         public void MaskApiKey()

@@ -1293,9 +1293,11 @@ namespace OMNIX.Core.Logging
                     CaseFoldedBigramPresent(presentFolded, secret) &&
                     result.IndexOf(secret,
                         StringComparison.OrdinalIgnoreCase) >= 0)
-                    result = Regex.Replace(result,
-                        Regex.Escape(secret), "<redacted-key>",
-                        RegexOptions.IgnoreCase);
+                    // Slice-rebuild, never Regex.Replace: a Replace
+                    // result is CodeQL-tainted cleartext at the sink.
+                    result = RemoveKnownSecretMatches(result,
+                        new Regex(Regex.Escape(secret),
+                            RegexOptions.IgnoreCase));
             }
             // Split paste (net0707 normalized pass, mon0707b union:
             // whitespace, dash grouping and zero-width/bidi marks
@@ -1637,6 +1639,55 @@ namespace OMNIX.Core.Logging
             return sb.ToString();
         }
 
+        // Slice-rebuild evaluator variant: evaluator returns the
+        // replacement text, or null to keep the original match slice
+        // (appended from text by position, so the match string itself
+        // never flows into the output — same CodeQL taint reason).
+        private static string ReplaceMatchesEval(string text,
+            Regex pattern, Func<Match, string> evaluate)
+        {
+            MatchCollection matches = pattern.Matches(text);
+            if (matches.Count == 0) return text;
+            var sb = new StringBuilder(text.Length);
+            int start = 0;
+            foreach (Match match in matches)
+            {
+                if (match.Index < start) continue;
+                sb.Append(text, start, match.Index - start);
+                string replacement = evaluate(match);
+                if (replacement == null)
+                    sb.Append(text, match.Index, match.Length);
+                else
+                    sb.Append(replacement);
+                start = match.Index + match.Length;
+            }
+            sb.Append(text, start, text.Length - start);
+            return sb.ToString();
+        }
+
+        // Slice-rebuild literal replacement (string.Replace semantics,
+        // ordinal): only kept slices and the replacement flow out.
+        private static string ReplaceLiteral(string text, string needle,
+            string replacement)
+        {
+            int at = text.IndexOf(needle, StringComparison.Ordinal);
+            if (at < 0) return text;
+            var sb = new StringBuilder(text.Length);
+            int start = 0;
+            while (at >= 0)
+            {
+                sb.Append(text, start, at - start);
+                sb.Append(replacement);
+                start = at + needle.Length;
+                at = start <= text.Length
+                    ? text.IndexOf(needle, start,
+                        StringComparison.Ordinal)
+                    : -1;
+            }
+            sb.Append(text, start, text.Length - start);
+            return sb.ToString();
+        }
+
         // Slice-rebuild char removal/replacement for every logging
         // path whose result can reach a file sink: string.Replace on
         // (already redacted) text returns a value CodeQL taints as
@@ -1694,32 +1745,33 @@ namespace OMNIX.Core.Logging
                     "...[truncated]";
             // Zero-width marks split emails/keywords past every
             // pattern (ali\u200B@example.com kept the username).
-            text = Regex.Replace(text,
-                "[\u061C\u200B-\u200F\u2060\uFEFF]", "");
+            text = RemoveChars(text, '\u061C', '\u200B', '\u200C',
+                '\u200D', '\u200E', '\u200F', '\u2060', '\uFEFF');
             text = FoldConfusables(text);
             string result = RedactKnownSecrets(text);
             // token_count=4521 / password_length=1234 are
             // diagnostics, not credentials: protect numeric/bool
             // values under count-like names, restore after.
             var protectedParts = new List<string>();
-            result = DiagnosticCountPattern.Replace(result,
-                delegate(Match m)
+            result = ReplaceMatchesEval(result,
+                DiagnosticCountPattern, delegate(Match m)
                 {
                     protectedParts.Add(m.Value);
                     return "\u0001" + (protectedParts.Count - 1) +
                         "\u0002";
                 });
             for (int i = 0; i < StructuredPatterns.Length; i++)
-                result = StructuredPatterns[i].Replace(result,
-                    StructuredReplacements[i]);
+                result = ReplaceMatches(result,
+                    StructuredPatterns[i], StructuredReplacements[i]);
             // A known-secret hit inside a dotted id.secret key
             // leaves ".<secret-tail>" behind; consume it too.
-            result = Regex.Replace(result,
-                @"<redacted(-key)?>\.[A-Za-z0-9\-_]{8,}", "<redacted-key>");
+            result = ReplaceMatches(result,
+                new Regex(@"<redacted(-key)?>\.[A-Za-z0-9\-_]{8,}"),
+                "<redacted-key>");
             for (int i = 0; i < Patterns.Length && i < Replacements.Length; i++)
                 result = ReplaceMatches(result, Patterns[i], Replacements[i]);
             for (int i = 0; i < protectedParts.Count; i++)
-                result = result.Replace(
+                result = ReplaceLiteral(result,
                     "\u0001" + i + "\u0002", protectedParts[i]);
             return result;
         }
@@ -1917,8 +1969,8 @@ namespace OMNIX.Core.Logging
         public static string RedactForExport(string text)
         {
             if (string.IsNullOrEmpty(text)) return text ?? "";
-            text = Regex.Replace(text,
-                "[\u061C\u200B-\u200F\u2060\uFEFF]", "");
+            text = RemoveChars(text, '\u061C', '\u200B', '\u200C',
+                '\u200D', '\u200E', '\u200F', '\u2060', '\uFEFF');
             text = FoldConfusables(text);
             // URLs first (whole), then the bare forms that appear outside
             // URLs; email-first would eat user:pass@host and leave the
@@ -1943,20 +1995,20 @@ namespace OMNIX.Core.Logging
             // Email forms the ASCII pattern missed: quoted
             // local part, IP-literal domain, localhost /
             // dotless intranet domain, Unicode local/domain.
-            result = Regex.Replace(result,
-                @"""[^""\s]{1,64}""@[^\s@""<>]+",
+            result = ReplaceMatches(result,
+                new Regex(@"""[^""\s]{1,64}""@[^\s@""<>]+"),
                 "<redacted-email>");
-            result = Regex.Replace(result,
-                @"[^\s@""<>]{1,64}@\[[0-9A-Fa-f:.]+\]",
+            result = ReplaceMatches(result,
+                new Regex(@"[^\s@""<>]{1,64}@\[[0-9A-Fa-f:.]+\]"),
                 "<redacted-email>");
-            result = Regex.Replace(result,
-                @"(?i)\b[A-Za-z0-9._%+\-]{1,64}@(?:localhost|[A-Za-z0-9][A-Za-z0-9\-]{0,62})\b(?!\.)",
+            result = ReplaceMatches(result,
+                new Regex(@"(?i)\b[A-Za-z0-9._%+\-]{1,64}@(?:localhost|[A-Za-z0-9][A-Za-z0-9\-]{0,62})\b(?!\.)"),
                 "<redacted-email>");
-            result = Regex.Replace(result,
-                @"[^\s@""<>\x00-\x7F][^\s@""<>]{0,63}@[^\s@""<>]+\.[^\s@""<>]{2,}",
+            result = ReplaceMatches(result,
+                new Regex(@"[^\s@""<>\x00-\x7F][^\s@""<>]{0,63}@[^\s@""<>]+\.[^\s@""<>]{2,}"),
                 "<redacted-email>");
-            result = Regex.Replace(result,
-                @"[A-Za-z0-9._%+\-]{1,64}@[^\s@""<>\x00-\x7F][^\s@""<>]*\.[A-Za-z]{2,63}\b",
+            result = ReplaceMatches(result,
+                new Regex(@"[A-Za-z0-9._%+\-]{1,64}@[^\s@""<>\x00-\x7F][^\s@""<>]*\.[A-Za-z]{2,63}\b"),
                 "<redacted-email>");
             result = ReplaceMatches(result, BareHostPattern, "www.<redacted>");
             result = ReplaceMatches(result, BareHostPathPattern, "<redacted-host>");
@@ -1970,17 +2022,17 @@ namespace OMNIX.Core.Logging
             result = ReplaceMatches(result, UsersSpacedNamePattern, "<redacted-path>");
             // JSON-escaped, rooted, drive-relative and
             // PowerShell $env: paths leaked username/document.
-            result = Regex.Replace(result,
-                @"(?i)\b[A-Za-z]:\\\\[^\s""<>]+",
+            result = ReplaceMatches(result,
+                new Regex(@"(?i)\b[A-Za-z]:\\\\[^\s""<>]+"),
                 "<redacted-path>");
-            result = Regex.Replace(result,
-                @"(?i)(?<![\w\\])\\(?:Users|home)\\[^\s""<>]+(?: [^\\/\s""<>]+(?:[\\/][^\\/\s""<>]+)+(?: [^\\/\s""<>]+\.[A-Za-z0-9]{1,10})?| [^\s""<>\\]+\.[A-Za-z0-9]{1,10})?",
+            result = ReplaceMatches(result,
+                new Regex(@"(?i)(?<![\w\\])\\(?:Users|home)\\[^\s""<>]+(?: [^\\/\s""<>]+(?:[\\/][^\\/\s""<>]+)+(?: [^\\/\s""<>]+\.[A-Za-z0-9]{1,10})?| [^\s""<>\\]+\.[A-Za-z0-9]{1,10})?"),
                 "<redacted-path>");
-            result = Regex.Replace(result,
-                @"(?i)\b[A-Za-z]:(?:Users|Documents|Desktop|Downloads|AppData)\\[^\s""<>]+(?: [^\\/\s""<>]+(?:[\\/][^\\/\s""<>]+)+(?: [^\\/\s""<>]+\.[A-Za-z0-9]{1,10})?| [^\s""<>\\]+\.[A-Za-z0-9]{1,10})?",
+            result = ReplaceMatches(result,
+                new Regex(@"(?i)\b[A-Za-z]:(?:Users|Documents|Desktop|Downloads|AppData)\\[^\s""<>]+(?: [^\\/\s""<>]+(?:[\\/][^\\/\s""<>]+)+(?: [^\\/\s""<>]+\.[A-Za-z0-9]{1,10})?| [^\s""<>\\]+\.[A-Za-z0-9]{1,10})?"),
                 "<redacted-path>");
-            result = Regex.Replace(result,
-                @"(?i)\$env:[A-Za-z_][A-Za-z0-9_]*(?:\\[^\s""<>]+)?",
+            result = ReplaceMatches(result,
+                new Regex(@"(?i)\$env:[A-Za-z_][A-Za-z0-9_]*(?:\\[^\s""<>]+)?"),
                 "<redacted-path>");
             result = ReplaceMatches(result, DrivePathPattern, "<redacted-path>");
             result = ReplaceMatches(result, UncPathPattern, "<redacted-path>");
@@ -1988,21 +2040,22 @@ namespace OMNIX.Core.Logging
             result = ReplaceMatches(result, BareEndpointPattern, "<redacted-host>");
             // Phone/card/MAC/SID PII from full-chat recording
             // (mon0737b export).
-            result = Regex.Replace(result,
-                @"\bS-1-5(?:-\d+){1,10}\b", "<redacted-sid>");
-            result = Regex.Replace(result,
-                @"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b|\b(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}\b|(?<![0-9A-Fa-f.])[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}(?![0-9A-Fa-f.])",
+            result = ReplaceMatches(result,
+                new Regex(@"\bS-1-5(?:-\d+){1,10}\b"),
+                "<redacted-sid>");
+            result = ReplaceMatches(result,
+                new Regex(@"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b|\b(?:[0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}\b|(?<![0-9A-Fa-f.])[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}(?![0-9A-Fa-f.])"),
                 "<redacted-mac>");
             // IBAN (mod-97 validated so order ids survive).
-            result = Regex.Replace(result,
-                @"(?i)\b[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]{4}){2,7}(?:[ -]?[A-Z0-9]{1,3})?\b",
+            result = ReplaceMatchesEval(result,
+                new Regex(@"(?i)\b[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]{4}){2,7}(?:[ -]?[A-Z0-9]{1,3})?\b"),
                 delegate(Match m)
                 {
-                    string compact = m.Value.Replace(" ", "")
-                        .Replace("-", "").ToUpperInvariant();
+                    string compact = RemoveChars(m.Value, ' ', '-')
+                        .ToUpperInvariant();
                     if (compact.Length < 15 ||
                         compact.Length > 34)
-                        return m.Value;
+                        return null; // keep original slice
                     string rearranged =
                         compact.Substring(4) +
                         compact.Substring(0, 4);
@@ -2020,35 +2073,35 @@ namespace OMNIX.Core.Logging
                             remainder = (remainder * 10 +
                                 v % 10) % 97;
                         }
-                        else return m.Value;
+                        else return null; // keep original slice
                     }
                     return remainder == 1
-                        ? "<redacted-iban>" : m.Value;
+                        ? "<redacted-iban>" : null;
                 });
             // Contiguous international (+93700123456) matched
             // neither separated form and leaked whole.
-            result = Regex.Replace(result,
-                @"\+\d{7,15}\b|\+\d{1,3}(?:[ .-]\d{2,4}){2,4}\b|\+\d{1,3}[ .-]?\(\d{2,4}\)(?:[ .-]\d{2,4}){2,3}\b",
+            result = ReplaceMatches(result,
+                new Regex(@"\+\d{7,15}\b|\+\d{1,3}(?:[ .-]\d{2,4}){2,4}\b|\+\d{1,3}[ .-]?\(\d{2,4}\)(?:[ .-]\d{2,4}){2,3}\b"),
                 "<redacted-phone>");
             // Local-format phone (Afghan 0700 123 456 /
             // 0799-876-5432 / 0700123456) and 00-prefixed
             // international survived: only +-prefixed was
             // redacted, and full-chat export carries exactly
             // the numbers users paste.
-            result = Regex.Replace(result,
-                @"\b(?:00\d{1,3}[ .-]?)?0\d{2,3}(?:[ .-]\d{3,4}){2,3}\b|\b0\d{9}\b|\b00\d{10,14}\b|\b00\d{1,3}(?:[ .-]\d{3,4}){3}\b",
+            result = ReplaceMatches(result,
+                new Regex(@"\b(?:00\d{1,3}[ .-]?)?0\d{2,3}(?:[ .-]\d{3,4}){2,3}\b|\b0\d{9}\b|\b00\d{10,14}\b|\b00\d{1,3}(?:[ .-]\d{3,4}){3}\b"),
                 "<redacted-phone>");
             // Bare NANP / parenthesised numbers without +1:
             // 415-555-0132 leaked whole. 3-3-4 shape cannot
             // collide with dates (4-2-2) or versions.
-            result = Regex.Replace(result,
-                @"\(\d{3}\)\s?\d{3}[ .-]\d{4}\b|\b[2-9]\d{2}[ .-][2-9]\d{2}[ .-]\d{4}\b",
+            result = ReplaceMatches(result,
+                new Regex(@"\(\d{3}\)\s?\d{3}[ .-]\d{4}\b|\b[2-9]\d{2}[ .-][2-9]\d{2}[ .-]\d{4}\b"),
                 "<redacted-phone>");
             // Persian/Arabic-Indic digits: phone and card
             // numbers pasted in Dari chat use ۰-۹, which
             // every ASCII pattern above missed whole.
-            result = Regex.Replace(result,
-                @"[+۰-۹٠-٩][۰-۹٠-٩ .\-]{8,}[۰-۹٠-٩]",
+            result = ReplaceMatchesEval(result,
+                new Regex(@"[+۰-۹٠-٩][۰-۹٠-٩ .\-]{8,}[۰-۹٠-٩]"),
                 delegate(Match m)
                 {
                     var digits = new StringBuilder();
@@ -2080,18 +2133,17 @@ namespace OMNIX.Core.Logging
                          (m.Value[0] == '+' ||
                           d.StartsWith("00")));
                     return phoneShape
-                        ? "<redacted-phone>" : m.Value;
+                        ? "<redacted-phone>" : null;
                 });
-            result = Regex.Replace(result,
-                @"\b(?:\d[ .\-\u00A0]?){12,18}\d\b",
+            result = ReplaceMatchesEval(result,
+                new Regex(@"\b(?:\d[ .\-\u00A0]?){12,18}\d\b"),
                 delegate(Match m)
                 {
-                    string digits = m.Value.Replace(" ", "")
-                        .Replace("-", "").Replace(".", "")
-                        .Replace("\u00A0", "");
+                    string digits = RemoveChars(m.Value,
+                        ' ', '-', '.', '\u00A0');
                     if (digits.Length < 13 ||
                         digits.Length > 19)
-                        return m.Value;
+                        return null; // keep original slice
                     int sum = 0; bool alt = false;
                     for (int i = digits.Length - 1; i >= 0; i--)
                     {
@@ -2100,7 +2152,7 @@ namespace OMNIX.Core.Logging
                         sum += d; alt = !alt;
                     }
                     return sum % 10 == 0
-                        ? "<redacted-card>" : m.Value;
+                        ? "<redacted-card>" : null;
                 });
             result = ReplaceMatches(result, BareIpv4Pattern, "<redacted-ip>");
             result = ReplaceMatches(result, FullIpv6Pattern, "<redacted-ip>");

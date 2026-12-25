@@ -95,7 +95,7 @@ public static class BughuntUi2207Tests
             "ui2207 installer: DifferentAccountBlock en+fa present");
 
         // --- Revealed API key re-masks on leaving Settings ---
-        check(settings.Contains("private void MaskApiKey()") &&
+        check(settings.Contains("public void MaskApiKey()") &&
               settings.Contains("ApiKeyBox.Password = ApiKeyPlainBox.Text;") &&
               settings.Contains("ApiKeyPlainBox.Text = \"\";"),
             "ui2207 settings: MaskApiKey preserves edit, clears plain box");

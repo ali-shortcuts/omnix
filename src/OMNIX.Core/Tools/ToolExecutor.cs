@@ -2558,7 +2558,6 @@ namespace OMNIX.Core.Tools
                         plan.Stages.Count + ";id=" + stage.Id +
                         ";outcome=" + outcome +
                         ";targetHash=" + TargetHash(stage)),
-,
                 Verify = verifier == null
                     ? (Func<CompiledStage, System.Threading.Tasks.Task<string>>)null
                     : stage => Execution.AfterWriteAsync(verifier, ct, () => EnsureRequestScope(ct))

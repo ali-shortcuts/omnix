@@ -707,6 +707,8 @@ namespace OMNIX.Core.Context
                 case "chart.data_labels":
                     RequireChart(shape);
                     break;
+            }
+        }
 
         /// <summary>Preview with live-target validation. The engine
         /// should call this overload (it has the presentation) so the
