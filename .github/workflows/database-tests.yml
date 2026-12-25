@@ -64,6 +64,12 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 1
+      - name: Setup .NET 8 (Roslyn for C# syntax gate)
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 8.0.x
+      - name: C# syntax gate (Roslyn-parse every .cs file, incl. WPF/COM)
+        run: python3 build/check-csharp-syntax.py
       - name: Localization gate (fa/en parity, no hard-coded UI strings)
         run: python3 build/check-localization.py
       - name: UI contrast gate (WCAG text/border ratios, Light + Dark)
