@@ -61,9 +61,18 @@ public static class RuntimeDiagnosticJournalHarness
         string temp = Path.Combine(Path.GetTempPath(), "omnix-journal-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(temp);
 
-        var field = typeof(Logger).GetField("_baseDir", BindingFlags.Static | BindingFlags.NonPublic);
-        if (field == null) throw new InvalidOperationException("Logger._baseDir field not found.");
-        field.SetValue(null, temp);
+        // Set the base dir through OverrideBaseDir, not the raw
+        // _baseDir field: LogsDir only honours _baseDir when the
+        // _baseDirOverridden flag is also set (otherwise it falls
+        // back to BugMonitor.LogsDir, the real profile folder).
+        // Setting the field alone sent every journal write to the
+        // real logs dir, temp\logs was never created, and the
+        // AppendAllText below threw DirectoryNotFoundException
+        // for temp\logs\runtime-events.jsonl (CI request-budget).
+        var overrideBaseDir = typeof(Logger).GetProperty("OverrideBaseDir",
+            BindingFlags.Static | BindingFlags.NonPublic);
+        if (overrideBaseDir == null) throw new InvalidOperationException("Logger.OverrideBaseDir property not found.");
+        overrideBaseDir.SetValue(null, temp, null);
 
         string marker = "OMNIX_SECRET_" + Guid.NewGuid().ToString("N");
         string fakePrompt = "PROMPT_CONTENT_" + Guid.NewGuid().ToString("N");

@@ -162,8 +162,16 @@ internal static class PlanOrchestrationTests
             "plan-orch: flattened tool args are kept, not discarded to {}");
         var nullArgs = ToolCallParser.Parse(
             "{\"tool\":\"read_selection\",\"args\":null}");
-        check(nullArgs != null && nullArgs.ArgumentsJson == "{}",
-            "plan-orch: args:null means no arguments, not malformed");
+        // Missing args key entirely (fenced weak-model shape) is
+        // the same as args:null; it used to NullReferenceException
+        // in ParseJsonObject (CI workspace-startup Prelude).
+        var missingArgs = ToolCallParser.Parse(
+            "```omnix_tool {\"tool\":\"read_selection\"}```");
+        check(nullArgs != null && nullArgs.ArgumentsJson == "{}" &&
+              missingArgs != null &&
+              missingArgs.Name == "read_selection" &&
+              missingArgs.ArgumentsJson == "{}",
+            "plan-orch: args:null/missing means no arguments, not malformed");
         // PlanRecoveryGatewayRegression root cause: args:[] on a
         // WRITE tool was silently normalized to {}, skipping the
         // gateway protocol-repair turn (JSON OBJECT) and reaching
@@ -175,8 +183,12 @@ internal static class PlanOrchestrationTests
             "plan-orch: write args:[] stays malformed for protocol repair");
         var nullWrite = ToolCallParser.Parse(
             "{\"tool\":\"write_to_cell\",\"args\":null}");
-        check(nullWrite != null && nullWrite.ArgumentsJson == "null",
-            "plan-orch: write args:null stays malformed for protocol repair");
+        var missingWrite = ToolCallParser.Parse(
+            "{\"tool\":\"write_to_cell\"}");
+        check(nullWrite != null && nullWrite.ArgumentsJson == "null" &&
+              missingWrite != null &&
+              missingWrite.ArgumentsJson == "null",
+            "plan-orch: write args:null/missing stays malformed for protocol repair");
         var emptySubmit = ToolCallParser.Parse(
             "{\"tool\":\"submit_execution_plan\",\"args\":[]}");
         check(emptySubmit != null && emptySubmit.ArgumentsJson == "[]",

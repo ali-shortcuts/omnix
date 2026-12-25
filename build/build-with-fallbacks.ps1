@@ -337,8 +337,18 @@ function Stage-ValidatedArtifacts {
             }
         }
         if ($sourceCommit -ne '') {
-            $porcelain = @(& git -C $root status --porcelain --untracked-files=no 2>$null)
-            $sourceDirty = ($LASTEXITCODE -ne 0 -or $porcelain.Count -gt 0)
+            # Identical dirty probe to package.ps1 (keep in sync):
+            # tracked CONTENT vs HEAD, CR-only rewrites ignored,
+            # untracked build output excluded. The porcelain form
+            # stamped this handoff dirty on the windows-smoke
+            # runner after a clean checkout + build, unnamed.
+            $dirtyPaths = @(& git -C $root diff --name-only --ignore-cr-at-eol HEAD -- 2>$null |
+                Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+            $sourceDirty = ($LASTEXITCODE -ne 0 -or $dirtyPaths.Count -gt 0)
+            if ($sourceDirty) {
+                Write-Host ("Dirty tracked paths vs HEAD (git exit $LASTEXITCODE): " +
+                    (@($dirtyPaths | Select-Object -First 20) -join ', '))
+            }
         }
     } catch { }
     # Every handoff file hash, not only Core: package.ps1 must be

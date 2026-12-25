@@ -3208,16 +3208,25 @@ namespace OMNIX.Core.Tools
             // half-specified write reach the plan gate instead
             // (PlanRecoveryGatewayRegression). Keep [] / null verbatim
             // there so validation rejects it and repair runs, exactly
-            // like native transport.
+            // like native transport. A MISSING args key (argument ==
+            // null, no flattened fields either -- e.g. the fenced
+            // {"tool":"read_selection"} weak models emit) is the same
+            // shape as args:null: {} for a read, malformed "null"
+            // for a write/submit. Dereferencing argument.Type here
+            // threw NullReferenceException on that shape (CI
+            // workspace-startup Prelude, Tools.cs:3213).
             string normalizedTool = ToolNames.Normalize(tool);
-            bool emptyArgs = argument.Type == JTokenType.Null ||
+            bool emptyArgs = argument == null ||
+                argument.Type == JTokenType.Null ||
                 (argument is JArray && ((JArray)argument).Count == 0);
             bool argsRequired = ToolNames.IsWriteTool(normalizedTool) ||
                 normalizedTool == ToolNames.SubmitExecutionPlan;
             string args = emptyArgs && !argsRequired
                 ? "{}"
                 : emptyArgs
-                    ? argument.ToString(Formatting.None)
+                    ? (argument == null
+                        ? "null"
+                        : argument.ToString(Formatting.None))
                 : argument.Type == JTokenType.String
                     ? RepairJson((string)argument)
                     : argument.ToString(Formatting.None);

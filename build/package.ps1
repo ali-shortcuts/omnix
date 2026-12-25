@@ -384,20 +384,36 @@ $sourceCommit = Resolve-OmnixHeadCommit
 if ($sourceCommit -notmatch '^[0-9a-f]{40}$') {
     throw 'PAYLOAD_IDENTITY_GUARD: could not resolve the exact Git source commit.'
 }
+# Dirty = tracked CONTENT differs from HEAD. The previous probe
+# (git status --porcelain --untracked-files=no) failed this guard
+# on the windows-smoke runner after a clean checkout + build, with
+# no path named, so the cause was undiagnosable from CI logs.
+# git diff HEAD --ignore-cr-at-eol asks the exact release-evidence
+# question -- is any tracked source content different from the
+# stamped commit -- ignoring CR-only line-ending rewrites (git
+# normalizes those itself under text=auto; they are not a source
+# change). Untracked build output stays excluded, as before.
+# build-with-fallbacks.ps1 stamps handoff SourceDirty with the
+# identical probe so the two guards can never disagree. The throw
+# names the dirty paths (bounded) and the git exit code.
 # Same EAP scoping as Resolve-OmnixHeadCommit: a git stderr line
 # must not throw under EAP='Stop' and skip the dirty check.
 $previousEap = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 try {
-    $porcelain = @(& git -C $root status --porcelain --untracked-files=no 2>$null)
-    $porcelainExit = $LASTEXITCODE
+    $dirtyPaths = @(& git -C $root diff --name-only --ignore-cr-at-eol HEAD -- 2>$null |
+        Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+    $dirtyExit = $LASTEXITCODE
 } catch {
-    $porcelain = @()
-    $porcelainExit = 1
+    $dirtyPaths = @()
+    $dirtyExit = 1
 } finally { $ErrorActionPreference = $previousEap }
-$sourceDirty = ($porcelainExit -ne 0 -or $porcelain.Count -gt 0)
+$sourceDirty = ($dirtyExit -ne 0 -or $dirtyPaths.Count -gt 0)
 if ($sourceDirty -and -not $AllowDirtyTree) {
-    throw 'PAYLOAD_IDENTITY_GUARD: working tree is dirty; refusing to package release evidence from uncommitted source (pass -AllowDirtyTree only for local dev).'
+    $named = @($dirtyPaths | Select-Object -First 20) -join ', '
+    if ($dirtyPaths.Count -gt 20) { $named += " (+$($dirtyPaths.Count - 20) more)" }
+    if (-not $named) { $named = '(no paths; git probe failed)' }
+    throw "PAYLOAD_IDENTITY_GUARD: working tree is dirty (git exit $dirtyExit; tracked content differs from HEAD: $named); refusing to package release evidence from uncommitted source (pass -AllowDirtyTree only for local dev)."
 }
 if ($sourceDirty) {
     Write-Warning 'Working tree is dirty: payload identity is stamped SourceDirty=true and must not be used as release evidence.'
