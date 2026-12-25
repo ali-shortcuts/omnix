@@ -183,7 +183,7 @@ and summary labels too; chained formulas and autoFrom pulls get exact
 postconditions (recursive evaluator); formula-column number formats follow
 the heading unit (فیصدی %, گرام decimals, افغانی label); build_database
 spec retries are capped at 3 per request in code (`SpecRetryBudget`); and
-the compiled-plan stage bound was raised 80 → 160
+the compiled-plan stage bound was raised 80 → 192
 (`DatabaseCompiler.MaxCompiledStages`, mirrored in
 `ExecutionPlan.SubmitCompiled`) — at 80, five shipped templates
 (fuel 113, gold 101, mobile 96, grocery 86, pharmacy 83 stages) compiled fine in tests but were rejected before any write

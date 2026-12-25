@@ -9,8 +9,7 @@ Set-StrictMode -Version Latest
 # %VAR% forms are normalized; empty/undefined-%VAR% fail closed.
 $InstallDir=$InstallDir.Trim().Trim('"').Trim()
 if([string]::IsNullOrWhiteSpace($InstallDir)){throw 'InstallDir is empty; pass the OMNIX installation directory.'}
-$InstallDir=[Environment]::ExpandEnvironmentVariables($InstallDir)
-if($InstallDir -match '(^|[\\/])%[^%\\/]+%'){throw "InstallDir contains an undefined environment variable: $InstallDir"}
+if(-not [IO.Path]::IsPathRooted($InstallDir)){$InstallDir=[Environment]::ExpandEnvironmentVariables($InstallDir);if($InstallDir -match '(^|[\\/])%[^%\\/]+%'){throw "InstallDir contains an undefined environment variable: $InstallDir"}}
 $InstallDir=[IO.Path]::GetFullPath($InstallDir)
 $logRoot=if([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)){Join-Path $InstallDir 'logs'}else{Join-Path $env:LOCALAPPDATA 'OMNIX\logs'}
 [void][IO.Directory]::CreateDirectory($logRoot)
@@ -101,6 +100,35 @@ function Get-ManifestDetail {
     } catch { return ' manifestDetail=unreadable' }
 }
 
+# Identity gate for the deployment installer we are about to execute:
+# the registry InstallerPath candidate was trusted as any rooted path
+# with any file name, so a planted/stale value ran an arbitrary exe
+# as the "Microsoft" installer. The real tool is always
+# <CommonFiles>\Microsoft Shared\VSTO\<ver>\VSTOInstaller.exe on a
+# local drive; anything else (other name/folder, UNC) is rejected
+# and the CommonProgramFiles fallback candidates get the same check.
+function Test-VstoInstallerIdentity {
+    param([string]$Path)
+    if([string]::IsNullOrWhiteSpace($Path)){return $false}
+    if($Path -notmatch '^[A-Za-z]:\\'){return $false}
+    if([IO.Path]::GetFileName($Path) -ne 'VSTOInstaller.exe'){return $false}
+    if($Path.IndexOf('\Microsoft Shared\VSTO\',[StringComparison]::OrdinalIgnoreCase) -lt 0){return $false}
+    # Path shape alone is not identity: the fallback candidates are
+    # built from CommonProgramFiles environment variables, which a
+    # launching process can point at a user-writable folder holding
+    # a planted "...\Microsoft Shared\VSTO\10.0\VSTOInstaller.exe".
+    # The real tool is Authenticode-signed by Microsoft (same check
+    # build.bat applies to nuget.exe and the installer applies to
+    # the downloaded VSTO redistributable); anything else is not
+    # executed. A candidate that fails falls through to the next.
+    try {
+        $signature=Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
+        return ($signature.Status -eq 'Valid' -and
+            $null -ne $signature.SignerCertificate -and
+            $signature.SignerCertificate.Subject -match '(^|,\s*)O=Microsoft Corporation(,|$)')
+    } catch { return $false }
+}
+
 try {
     if(Get-Process EXCEL,WINWORD,POWERPNT -ErrorAction SilentlyContinue){throw 'Close Office before installing add-ins.'}
     # Microsoft's deployment installer owns its trust prompt. Never import a root certificate.
@@ -117,7 +145,7 @@ try {
     foreach($folder in @($env:CommonProgramW6432,$env:CommonProgramFiles,${env:CommonProgramFiles(x86)})) {
         if($folder){$candidates+=(Join-Path $folder 'Microsoft Shared\VSTO\10.0\VSTOInstaller.exe')}
     }
-    $installer=$candidates | Where-Object {Test-Path -LiteralPath $_ -PathType Leaf} | Select-Object -First 1
+    $installer=$candidates | Where-Object {(Test-Path -LiteralPath $_ -PathType Leaf) -and (Test-VstoInstallerIdentity $_)} | Select-Object -First 1
     if(-not $installer){throw 'Microsoft VSTOInstaller.exe was not found. Repair the VSTO Runtime.'}
     $failures=@()
     foreach($officeName in $HostNames.Split(',')) {
@@ -153,7 +181,12 @@ try {
         $outTask=$process.StandardOutput.ReadToEndAsync()
         $errTask=$process.StandardError.ReadToEndAsync()
         if(-not $process.WaitForExit(180000)){
-            try{& "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $process.Id | Out-Null}catch{try{$process.Kill()}catch{}}
+            # SystemDirectory, not $env:SystemRoot (spoofable by the
+            # launching process), and wait for the tree to die: a
+            # dying dfsvc grandchild could write ClickOnce/inclusion
+            # state after uninstall's sweep and verify.
+            try{& (Join-Path ([Environment]::SystemDirectory) 'taskkill.exe') /T /F /PID $process.Id | Out-Null}catch{try{$process.Kill()}catch{}}
+            try{[void]$process.WaitForExit(10000)}catch{}
             throw "Microsoft VSTO deployment for $officeName did not exit within 180 seconds and was stopped (installer=$installer manifest=$manifest). Review its deployment/trust error; security policy was not changed."
         }
         $exitCode=$process.ExitCode
@@ -182,11 +215,13 @@ try {
       }
     }
     if($failures.Count -gt 0){throw ($failures -join ' | ')}
-    if($Uninstall){'Microsoft VSTO deployment removed.' | Set-Content (Join-Path $logRoot 'vsto-deployment.log')}
-    else{'Microsoft VSTO deployment succeeded.' | Set-Content (Join-Path $logRoot 'vsto-deployment.log')}
+    if($Uninstall){'Microsoft VSTO deployment removed.' | Set-Content -LiteralPath (Join-Path $logRoot 'vsto-deployment.log') -Encoding UTF8}
+    else{'Microsoft VSTO deployment succeeded.' | Set-Content -LiteralPath (Join-Path $logRoot 'vsto-deployment.log') -Encoding UTF8}
     exit 0
 }catch {
-    $_.Exception.Message | Set-Content (Join-Path $logRoot 'vsto-deployment.log')
+    # -Encoding UTF8: PS 5.1 Set-Content defaults to ASCII and
+    # mangled non-ASCII paths in the failure message to '?'.
+    $_.Exception.Message | Set-Content -LiteralPath (Join-Path $logRoot 'vsto-deployment.log') -Encoding UTF8
     Write-Error $_ -ErrorAction Continue
     exit 10
 }

@@ -66,6 +66,22 @@ namespace OMNIX.Core.Agent.Database
         /// sheets whose create stage already completed are cited, so a failed
         /// build never claims locations that do not exist yet.
         /// </summary>
+        /// <summary>True when an A1 range address (B5:D204 or B5:B204)
+        /// spans the given column letter.</summary>
+        private static bool AddressCoversColumn(string address, string column)
+        {
+            if (string.IsNullOrEmpty(address) || string.IsNullOrEmpty(column))
+                return false;
+            string[] parts = address.Split(':');
+            Func<string, string> letters = cell =>
+                new string(cell.TakeWhile(char.IsLetter).ToArray());
+            string first = letters(parts[0].Trim().TrimStart('$'));
+            string last = parts.Length > 1
+                ? letters(parts[1].Trim().TrimStart('$')) : first;
+            return string.Compare(first, column, StringComparison.OrdinalIgnoreCase) <= 0 &&
+                   string.Compare(column, last, StringComparison.OrdinalIgnoreCase) <= 0;
+        }
+
         public static List<CellCitation> Build(DatabaseSpec spec, CompiledDatabasePlan plan,
             int completedStages = int.MaxValue)
         {
@@ -74,10 +90,19 @@ namespace OMNIX.Core.Agent.Database
             bool fa = spec.IsPersian;
             int dataEnd = DatabaseCompiler.DataStartRow + spec.Capacity - 1;
 
+            // Long entity/field keys hash-rename stage ids past
+            // 40 chars; match the pre-normalization id too or the
+            // table citation (and its Reject sheet) vanishes.
             bool Created(string stageId)
             {
-                int index = plan.Stages.FindIndex(s => s.Id == stageId);
+                int index = plan.Stages.FindIndex(s =>
+                    s.Id == stageId || s.OriginalId == stageId);
                 return index >= 0 && index < completedStages;
+            }
+            bool Planned(string stageId)
+            {
+                return plan.Stages.Any(s =>
+                    s.Id == stageId || s.OriginalId == stageId);
             }
 
             // Reference-lists sheet (long choice lists such as provinces).
@@ -109,7 +134,7 @@ namespace OMNIX.Core.Agent.Database
                 // Ready range / formula columns are only true once the
                 // freeze / fill stages ran; a build that stopped right
                 // after creating the table must not cite them as ready.
-                bool freezePlanned = plan.Stages.Any(s => s.Id == "db-freeze-" + entity.Key);
+                bool freezePlanned = Planned("db-freeze-" + entity.Key);
                 if (!freezePlanned || Created("db-freeze-" + entity.Key))
                     citations.Add(new CellCitation
                     {
@@ -128,8 +153,23 @@ namespace OMNIX.Core.Agent.Database
                     string fillId = "db-fill-" + entity.Key + "-" + field.Key;
                     string aggregateFillId = "db-aggregate-fill-" +
                         entity.Key + "-" + field.Key;
-                    if ((plan.Stages.Any(s => s.Id == fillId) && !Created(fillId)) ||
-                        (plan.Stages.Any(s => s.Id == aggregateFillId) &&
+                    // Grouped fill: one db-fill stage covers a run of
+                    // contiguous computed columns (id = first field);
+                    // a column is ready only when the stage whose
+                    // address covers it has applied.
+                    string columnLetter = DatabaseCompiler.ColumnLetter(c + 1);
+                    var coveringFill = plan.Stages.FirstOrDefault(s =>
+                        (s.OriginalId ?? s.Id).StartsWith(
+                            "db-fill-" + entity.Key + "-") &&
+                        s.Args != null && s.Args["args"] != null &&
+                        ((string)s.Args["args"]["sheet"]) == entity.Sheet &&
+                        AddressCoversColumn(
+                            (string)s.Args["args"]["address"], columnLetter));
+                    if ((coveringFill != null &&
+                         !Created(coveringFill.OriginalId ??
+                                  coveringFill.Id)) ||
+                        (Planned(fillId) && !Created(fillId)) ||
+                        (Planned(aggregateFillId) &&
                          !Created(aggregateFillId)))
                         continue;
                     string column = DatabaseCompiler.ColumnLetter(c + 1);

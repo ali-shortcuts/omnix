@@ -1,4 +1,4 @@
-﻿# ============================================================================
+# ============================================================================
 # build-with-fallbacks.ps1
 #
 # OMNIX uses Ribbon XML through Office.IRibbonExtensibility in all three Office
@@ -323,14 +323,30 @@ function Stage-ValidatedArtifacts {
             $sourceDirty = ($LASTEXITCODE -ne 0 -or $porcelain.Count -gt 0)
         }
     } catch { }
+    # Every handoff file hash, not only Core: package.ps1 must be
+    # able to prove each staged host DLL/manifest is the exact
+    # file this build produced (a swapped/stale host DLL with an
+    # untouched Core previously got stamped as HEAD identity).
+    $handoffFiles = @(Get-ChildItem -LiteralPath $handoffRoot -Recurse -File |
+        Sort-Object FullName | ForEach-Object {
+            [ordered]@{
+                Host = $_.Directory.Name
+                Name = $_.Name
+                Sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
+            }
+        })
     $handoff = [ordered]@{
         TestId = 'OMNIX-COMPILED-HANDOFF-001'
         SourceCommit = $sourceCommit
         SourceDirty = [bool]$sourceDirty
         Configuration = $Config
         CoreSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $coreMatches[0].FullName).Hash.ToLowerInvariant()
+        ExcelSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath (Get-ChildItem -LiteralPath $handoffRoot -Recurse -File -Filter 'OMNIX.Excel.dll' | Select-Object -First 1).FullName).Hash.ToLowerInvariant()
+        WordSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath (Get-ChildItem -LiteralPath $handoffRoot -Recurse -File -Filter 'OMNIX.Word.dll' | Select-Object -First 1).FullName).Hash.ToLowerInvariant()
+        PowerPointSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath (Get-ChildItem -LiteralPath $handoffRoot -Recurse -File -Filter 'OMNIX.PowerPoint.dll' | Select-Object -First 1).FullName).Hash.ToLowerInvariant()
+        Files = $handoffFiles
     }
-    $handoff | ConvertTo-Json -Depth 4 |
+    $handoff | ConvertTo-Json -Depth 5 |
         Set-Content -LiteralPath (Join-Path $handoffRoot 'handoff.json') -Encoding ASCII
     if ($sourceDirty) {
         Write-Host 'WARNING: working tree is dirty or unresolvable; handoff is stamped SourceDirty=true and must not be used as release evidence.'

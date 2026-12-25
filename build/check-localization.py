@@ -57,10 +57,38 @@ for key in sorted(set(en) | set(fa)):
         continue
     if not en[key].strip() or not fa[key].strip():
         errors.append(f"empty value: {key}")
+    # Bidi/format controls in a table value would visually
+    # reverse UI text; only ZWNJ/ZWJ are legitimate here.
+    for lang, table in (("en", en), ("fa", fa)):
+        bad = [hex(ord(c)) for c in table[key]
+               if ord(c) in range(0x202A, 0x202F)
+               or ord(c) in range(0x2066, 0x2070)
+               or ord(c) in (0x200E, 0x200F, 0xFEFF)]
+        if bad:
+            errors.append(f"{lang} value has bidi controls {bad}: {key}")
+        # Malformed format items crash string.Format at runtime;
+        # parity alone never validated the shape. Escaped {{ }}
+        # are literals, not placeholders.
+        stripped = table[key].replace("{{", "").replace("}}", "")
+        for item in re.findall(r"\{[^}]*\}|[{}]", stripped):
+            if not re.fullmatch(r"\{\d+(,-?\d+)?(:[^}]*)?\}", item):
+                errors.append(
+                    f"{lang} value has malformed placeholder {item!r}: {key}")
     # string.Format placeholders must match, or one language crashes /
     # drops an argument at runtime.
-    if sorted(re.findall(r"\{\d+[^}]*\}", en[key])) != sorted(re.findall(r"\{\d+[^}]*\}", fa[key])):
-        errors.append(f"placeholder mismatch: {key}: en={en[key]!r} fa={fa[key]!r}")
+    # Escaped {{0}} is literal text, not a placeholder: comparing
+    # unstripped made en="{{0}}" vs fa="{0}" compare equal while
+    # fa alone needed a Format argument. Index gaps ({1} only)
+    # crash string.Format with the natural argument count.
+    def placeholders(value):
+        return sorted(re.findall(r"\{(\d+)[^}]*\}",
+                                 value.replace("{{", "").replace("}}", "")))
+    if placeholders(en[key]) != placeholders(fa[key]):
+        errors.append(f"placeholder mismatch (escaped-aware): {key}: en={en[key]!r} fa={fa[key]!r}")
+    for lang, table in (("en", en), ("fa", fa)):
+        idx = sorted({int(i) for i in placeholders(table[key])})
+        if idx and idx != list(range(max(idx) + 1)):
+            errors.append(f"{lang} placeholder index gap {idx}: {key}")
     if key not in IDENTICAL_OK:
         if en[key] == fa[key]:
             errors.append(f"fa identical to en (untranslated?): {key}: {en[key]!r}")
@@ -83,8 +111,14 @@ for key in sorted(set(en) | set(fa)):
     # "{0} models" renders "1 models"; count strings must be
     # plural-neutral, except S.Settings.ModelsFound whose singular
     # S.Settings.ModelFound covers count 1 ("33 models" style is spec).
-    if key != "S.Settings.ModelsFound" and \
-            re.search(r"\{\d+\}\s+[A-Za-z]{3,}s\b", en[key]):
+    if key != "S.Settings.ModelsFound" and (
+            re.search(r"\{\d+\}\s+[A-Za-z]{3,}s\b", en[key]) or
+            # "{0} more chats" evaded the direct-plural check above
+            # and rendered "1 more chats" at exactly cap+1.
+            re.search(r"\{\d+\}\s+more\s+[A-Za-z]{3,}s\b", en[key]) or
+            # "{0} new messages" evaded both forms above.
+            re.search(r"\{\d+\}\s+[A-Za-z]+\s+[A-Za-z]{3,}s\b",
+                      en[key])):
         errors.append(f"en count string not plural-neutral: {key}: {en[key]!r}")
     # User-visible versions are exactly two numbers (v0.2, never v0.2.0).
     for lang, table in (("en", en), ("fa", fa)):
@@ -114,7 +148,7 @@ for view in sorted((ROOT / "src").rglob("*.xaml")):
     except ET.ParseError as ex:
         errors.append(f"{view.name}: not well-formed XML ({ex})")
     text = view.read_text(encoding="utf-8")
-    for attr, value in re.findall(r'(Text|Content|ToolTip|Header|Title)="([^"{]{2,})"', text):
+    for attr, value in re.findall(r'(Text|Content|ToolTip|Header|Title|Watermark|PlaceholderText|StringFormat)\s*=\s*["\']([^"\'{]{2,})["\']', text):
         if value in ALLOW or value.startswith("@") or value.startswith("Created and developed by Mr Ali"):
             continue
         errors.append(f"hard-coded {attr} in {view.name}: {value!r}")
@@ -147,9 +181,17 @@ for source in sorted((ROOT / "src/OMNIX.Core/Ui").rglob("*.cs")):
     for pattern in CODE_PATTERNS:
         for value in pattern.findall(text):
             errors.append(f"hard-coded visible string in {source.name}: {value!r}")
-    for value in re.findall(r'SetName\([^,]+,\s*"([^"]+)"\)', text):
-        errors.append(f"AutomationProperties.SetName not localized in {source.name}: {value!r}")
+    for value in re.findall(r'Set(?:Name|HelpText)\([^,]+,\s*"([^"]+)"\)', text):
+        errors.append(f"AutomationProperties.SetName/SetHelpText not localized in {source.name}: {value!r}")
+    for value in re.findall(r'string\.Format\("([^"]*[A-Za-z]{2,}[^"]*)"', text):
+        errors.append(f"hard-coded string.Format literal in {source.name}: {value!r}")
     ternaries = len(re.findall(r'\?\s*"[^"]*[\u0600-\u06FF][^"]*"\s*:\s*"', text))
+    # En-first ternary (fa ? "Save" : "ذخیره") evaded the fa-first
+    # pattern above; interpolated $"Save {x}" evaded CODE_PATTERNS.
+    ternaries += len(re.findall(
+        r'\?\s*"[A-Za-z][^"]*"\s*:\s*"[^"]*[\u0600-\u06FF]', text))
+    for value in re.findall(r'\$"(?:[A-Za-z]{2,}[^"{}]*)\{', text):
+        errors.append(f"hard-coded interpolated visible string in {source.name}: {value!r}")
     if ternaries:
         errors.append(
             f"{source.name}: {ternaries} fa/en ternary literal(s) bypass the dictionaries")
@@ -160,8 +202,10 @@ for source in sorted((ROOT / "src/OMNIX.Core/Ui").rglob("*.cs")):
 # SetResourceReference and Strings.IsStringsDictionary's probe key included.
 referenced = set()
 for source in sorted((ROOT / "src").rglob("*.cs")):
-    referenced |= set(re.findall(r'"((?:S|Err)\.[A-Za-z0-9_.]+)"',
-                                 source.read_text(encoding="utf-8", errors="ignore")))
+    code = source.read_text(encoding="utf-8", errors="ignore")
+    code = re.sub(r"/\*.*?\*/", "", code, flags=re.S)
+    code = re.sub(r"//.*", "", code)
+    referenced |= set(re.findall(r'"((?:S|Err)\.[A-Za-z0-9_.]+)"', code))
 for view in sorted((ROOT / "src").rglob("*.xaml")):
     referenced |= set(re.findall(r"(?:Dynamic|Static)Resource ((?:S|Err)\.[A-Za-z0-9_.]+)",
                                  view.read_text(encoding="utf-8")))

@@ -45,11 +45,14 @@ if not exist "build\nuget.exe" (
         echo ERROR: nuget.exe download failed.
         exit /b 1
     )
-    powershell -NoProfile -Command "$s=Get-AuthenticodeSignature 'build\nuget.exe'; if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { Remove-Item 'build\nuget.exe' -Force; exit 1 }"
-    if errorlevel 1 (
-        echo ERROR: downloaded nuget.exe failed Microsoft signature verification and was deleted.
-        exit /b 1
-    )
+)
+REM Verify unconditionally: a pre-existing (planted/extracted)
+REM build\nuget.exe previously went straight to restore unverified,
+REM and the subject match was unanchored ("...Corporation Ltd").
+powershell -NoProfile -Command "$s=Get-AuthenticodeSignature 'build\nuget.exe'; if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') { exit 1 }"
+if errorlevel 1 (
+    echo ERROR: build\nuget.exe failed Microsoft signature verification; refusing to execute it.
+    exit /b 1
 )
 "build\nuget.exe" restore OMNIX.sln
 if errorlevel 1 exit /b 1
@@ -74,6 +77,9 @@ if not exist %ISCC% (
     echo Install it from https://jrsoftware.org/isdl.php and re-run to get the single exe.
     exit /b 1
 )
+REM Delete any stale installer first: ISCC success + a pre-existing
+REM exe must never let an old unsigned artifact pass as this build.
+if exist "installer\Output\OMNIX-Setup-0.2-Lite.exe" del /q "installer\Output\OMNIX-Setup-0.2-Lite.exe"
 %ISCC% /DMyAppVersion=0.2 installer\installer.iss
 if errorlevel 1 exit /b 1
 if not exist "installer\Output\OMNIX-Setup-0.2-Lite.exe" (

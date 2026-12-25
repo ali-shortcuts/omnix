@@ -89,7 +89,7 @@ Require $gateway 'ToolProtocolDeltaFilter' 'Gateway must filter internal omnix_t
 Require $gateway '```omnix_tool' 'tool protocol marker must remain explicit and deterministic.'
 Require $gateway 'ToolCallParser.StripProtocolMarkup(response.Text)' 'Gateway must decide whether the held suffix is user-visible only after parsing the response.'
 Require $gateway 'return ONLY one fenced tool block' 'system prompt must tell models not to mix tool protocol with user-facing prose.'
-Require $gateway 'await _privacy.EnsureAllowedAsync(provider)' 'privacy must still execute before cloud/provider SendAsync.'
+Require $gateway 'await _privacy.EnsureAllowedAsync(provider,' 'privacy must still execute before cloud/provider SendAsync.'
 
 # Adaptive provider resilience: provider health is isolated per provider, retry classification is
 # deterministic, open circuits do not get selected, and no Switch provider dialog exists.
@@ -107,12 +107,12 @@ Require $resilience 'IsRetryable(OmnixException ex)' 'retry behavior must be cen
 Require $resilience 'category=provider_unavailable' 'provider outages may be retried.'
 Require $resilience 'provider_response_body=REDACTED' 'unexpected transport errors must not surface provider payload text.'
 Require $gateway 'ProviderHealthTracker _health' 'AI Gateway must own adaptive health state.'
-Require $gateway '_health.IsCircuitOpen(provider.Info.Id, providerCredentials.Model)' 'open circuits must fail fast before a provider send.'
+Require $gateway '_health.IsCircuitOpen(ProviderHealthTracker.HostKey(provider.Info.Id, providerCredentials.BaseUrl), providerCredentials.Model)' 'open circuits must fail fast before a provider send.'
 Require $gateway 'Stopwatch.StartNew()' 'real request latency must feed adaptive health.'
 Require $gateway '_health.RecordSuccess(provider.Info.Id' 'successful calls must recover provider health.'
 Forbid $gateway 'SuggestAlternative' 'Switch provider dialog is removed; selected model stays.'
 Forbid $gateway 'SuggestFailover' 'Switch provider dialog is removed; selected model stays.'
-Require $router 'ThenBy(x => _health != null ? _health.GetRoutingPenalty(x.Info.Id, LocalModel(x.Info.Id)) : 0)' 'local routing must consider live health within compatible candidates.'
+Require $router 'Math.Max(_health.GetRoutingPenalty(x.Info.Id, LocalModel(x.Info.Id)),' 'local routing must consider live health within compatible candidates.'
 Require $router '_health.IsCircuitOpen(provider.Info.Id, LocalModel(provider.Info.Id))' 'local routing must exclude open circuits.'
 Require 'src/OMNIX.Core/OMNIX.Core.csproj' 'AiGateway\ProviderHealth.cs' 'adaptive health source must be part of the compiled Core assembly.'
 Require 'tools/provider-resilience-acceptance.ps1' 'PROVIDER-ADAPTIVE-RESILIENCE-RUNTIME-001' 'adaptive resilience must have compiled runtime acceptance.'

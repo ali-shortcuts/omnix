@@ -21,6 +21,22 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA) -and -not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+    $env:LOCALAPPDATA = Join-Path $env:USERPROFILE 'AppData\Local'
+}
+
+# Serialize install/remove across installer + manual runs.
+$script:taskMutex = New-Object System.Threading.Mutex(
+    $false, 'Local\OMNIX-Maintenance-Task')
+$script:taskMutexHeld = $false
+try { $script:taskMutexHeld = $script:taskMutex.WaitOne(30000) }
+catch [System.Threading.AbandonedMutexException] {
+    $script:taskMutexHeld = $true
+}
+if (-not $script:taskMutexHeld) {
+    Write-Host '{"Pass":false,"Error":"Another OMNIX maintenance-task operation is running."}'
+    exit 1
+}
 
 function Resolve-InstallDir([string]$Dir) {
     # The resolved path is PERSISTED in the scheduled-task action and
@@ -33,8 +49,10 @@ function Resolve-InstallDir([string]$Dir) {
     if ([string]::IsNullOrWhiteSpace($trimmed)) {
         throw 'InstallDir is empty; pass the OMNIX installation directory.'
     }
-    $expanded = [Environment]::ExpandEnvironmentVariables($trimmed)
-    if ($expanded -match '(^|[\\/])%[^%\\/]+%') {
+    $expanded = if ([IO.Path]::IsPathRooted($trimmed)) { $trimmed }
+        else { [Environment]::ExpandEnvironmentVariables($trimmed) }
+    if (-not [IO.Path]::IsPathRooted($trimmed) -and
+        $expanded -match '(^|[\\/])%[^%\\/]+%') {
         throw "InstallDir contains an undefined environment variable: $trimmed"
     }
     [IO.Path]::GetFullPath($expanded)
@@ -95,17 +113,60 @@ try {
     Import-Module ScheduledTasks -ErrorAction Stop
 
     if ($Remove) {
-        $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+        # Absence must be distinguished from query failure: with
+        # SilentlyContinue an access/service error looked exactly
+        # like "task absent" and removal false-passed (exit 0)
+        # while the task remained. Only the not-found error is
+        # absence; anything else fails closed via the catch below.
+        $existing = $null
+        try {
+            $existing = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop
+        } catch {
+            if ($_.FullyQualifiedErrorId -notmatch 'CmdletizationQuery_NotFound' -and
+                $_.Exception.Message -notmatch 'No MSFT_ScheduledTask objects found') {
+                throw
+            }
+        }
         $report.Registered = ($null -ne $existing)
         $report.OwnedByThisInstall = Test-TaskBoundToThisInstall $existing
         $report.ActionBoundToInstalledScanner = $report.OwnedByThisInstall
         if ($null -ne $existing -and $report.OwnedByThisInstall) {
             # Stop a running instance first: unregistering alone lets it
             # finish and re-write registration + logs after the uninstall
-            # sweep, resurrecting residue. Best-effort: not running is fine.
-            try { Stop-ScheduledTask -TaskName $taskName -ErrorAction Stop } catch { }
-            Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop
-            $report.Registered = ($null -ne (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue))
+            # sweep, resurrecting residue. "Not running" is fine; a
+            # stop that fails while it keeps running is not -- poll
+            # with a deadline and fail honestly instead of racing it.
+            try { Stop-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop } catch { }
+            $deadline = [DateTime]::UtcNow.AddSeconds(30)
+            while ([DateTime]::UtcNow -lt $deadline) {
+                $state = $null
+                try {
+                    $state = (Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop).State
+                } catch {
+                    if ($_.FullyQualifiedErrorId -match 'CmdletizationQuery_NotFound' -or
+                        $_.Exception.Message -match 'No MSFT_ScheduledTask objects found') {
+                        $state = $null
+                        break
+                    }
+                    throw
+                }
+                if ([string]$state -ne 'Running') { break }
+                Start-Sleep -Milliseconds 250
+            }
+            if ([string]$state -eq 'Running') {
+                throw 'Maintenance task instance is still running after Stop; refusing to unregister under it.'
+            }
+            Unregister-ScheduledTask -TaskName $taskName -TaskPath '\' -Confirm:$false -ErrorAction Stop
+            $remaining = $null
+            try {
+                $remaining = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop
+            } catch {
+                if ($_.FullyQualifiedErrorId -notmatch 'CmdletizationQuery_NotFound' -and
+                    $_.Exception.Message -notmatch 'No MSFT_ScheduledTask objects found') {
+                    throw
+                }
+            }
+            $report.Registered = ($null -ne $remaining)
             $report.Pass = (-not $report.Registered)
         }
         elseif ($null -ne $existing) {
@@ -130,7 +191,18 @@ try {
         # bound to another installation whose scanner still exists is
         # left alone and reported as failure; a stale task pointing at
         # a deleted scanner is taken over.
-        $existingTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+        # Same absence-vs-error distinction as removal: a query
+        # failure must not look like "no task" and let Register
+        # -Force steal another installation's task.
+        $existingTask = $null
+        try {
+            $existingTask = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop
+        } catch {
+            if ($_.FullyQualifiedErrorId -notmatch 'CmdletizationQuery_NotFound' -and
+                $_.Exception.Message -notmatch 'No MSFT_ScheduledTask objects found') {
+                throw
+            }
+        }
         if ($null -ne $existingTask -and -not (Test-TaskBoundToThisInstall $existingTask)) {
             $otherScanner = Get-TaskScannerPath $existingTask
             if ($otherScanner -and (Test-Path -LiteralPath $otherScanner -PathType Leaf)) {
@@ -139,14 +211,23 @@ try {
             }
         }
 
-        $exe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+        # SystemDirectory, not $env:SystemRoot: the exe path is
+        # persisted in the task and replayed at every logon, so a
+        # spoofed environment at install would plant an arbitrary
+        # powershell.exe there.
+        $exe = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
         # Process-only RemoteSigned, exactly like the installer's own helper
         # launcher: without it the task (and the Start Menu rescan shortcut)
         # is dead on a default Windows client, whose execution policy is
         # Restricted. This changes no persistent policy, and a Group Policy
         # execution-policy setting still takes precedence over it.
+        # Strip trailing backslashes before quoting: a root
+        # InstallDir produced -InstallDir "C:\" -Quiet, where the
+        # backslash-quote swallows -Quiet into the path.
+        $quotedInstallDir = $InstallDir.TrimEnd('\')
+        if ($quotedInstallDir -match '^[A-Za-z]:$') { $quotedInstallDir += '\.' }
         $taskArgs = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "' +
-                $scriptPath + '" -InstallDir "' + $InstallDir + '" -Quiet'
+                $scriptPath + '" -InstallDir "' + $quotedInstallDir + '" -Quiet'
         $action = New-ScheduledTaskAction -Execute $exe -Argument $taskArgs
 
         $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
@@ -155,31 +236,79 @@ try {
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
             -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
 
-        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal `
+        Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Action $action -Trigger $trigger -Principal $principal `
             -Settings $settings -Description 'OMNIX checks supported Excel/Word/PowerPoint registration for the current user after sign-in. No elevation, Trust Center or Office Resiliency changes; process-only RemoteSigned execution policy (Group Policy still wins).' -Force | Out-Null
 
-        $created = Get-ScheduledTask -TaskName $taskName -ErrorAction Stop
+        $created = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop
         $report.Registered = ($null -ne $created)
         $report.OwnedByThisInstall = Test-TaskBoundToThisInstall $created
         $report.ActionBoundToInstalledScanner = $report.OwnedByThisInstall
-        $limited = ([string]$created.Principal.RunLevel -ne 'Highest')
-        # Read-back may be bare username while identity is
-        # DOMAIN\user (or SID): compare bare names too, else a
-        # correctly-scoped task reports currentUser=False.
+        # Exact Limited, not merely "not Highest": an empty/garbled
+        # read-back passed the old inequality. The action executable
+        # must also be the system PowerShell we registered -- the
+        # scanner-path token alone would accept any other exe
+        # carrying the same -File argument.
+        $limited = ([string]$created.Principal.RunLevel -eq 'Limited')
+        # Exactly one action: an extra powershell.exe action with
+        # an arbitrary -Command previously passed beside ours.
+        $executeOk = (@($created.Actions).Count -eq 1 -and
+            [string]::Equals([string]@($created.Actions)[0].Execute, $exe,
+                [StringComparison]::OrdinalIgnoreCase))
+        # Read-back may be bare username, DOMAIN\user or a SID.
+        # Compare exactly what the form allows: a SID against the
+        # current SID, a qualified name against the full identity,
+        # and only a BARE name against the bare current name. The
+        # old bare-name comparison accepted OTHERDOMAIN\sameuser
+        # (a different account) as current-user scoped.
+        $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $testUser = {
+            param([string]$Candidate)
+            if ([string]::IsNullOrWhiteSpace($Candidate)) { return $false }
+            if ($Candidate -match '^S-1-') {
+                return [string]::Equals($Candidate, $currentSid,
+                    [StringComparison]::OrdinalIgnoreCase)
+            }
+            if ($Candidate.Contains('\')) {
+                return [string]::Equals($Candidate, $currentUser,
+                    [StringComparison]::OrdinalIgnoreCase)
+            }
+            return [string]::Equals($Candidate,
+                ($currentUser -split '\\')[-1],
+                [StringComparison]::OrdinalIgnoreCase)
+        }
         $taskUser = [string]$created.Principal.UserId
-        $bareTask = ($taskUser -split '\\')[-1]
-        $bareCurrent = ($currentUser -split '\\')[-1]
-        $currentUserScoped = [string]::Equals($taskUser, $currentUser,
-            [StringComparison]::OrdinalIgnoreCase) -or
-            [string]::Equals($bareTask, $bareCurrent,
-            [StringComparison]::OrdinalIgnoreCase)
+        $currentUserScoped = & $testUser $taskUser
+        # The logon trigger must be THIS user's too, not any
+        # user's logon trigger left on the task.
+        # One predicate: THIS user's logon trigger AND enabled.
+        # Separate any-user/enabled checks certified a task whose
+        # own trigger was disabled beside another user's enabled
+        # one; State Unknown is not healthy either.
         $logonTrigger = (@($created.Triggers | Where-Object {
-            $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger'
+            $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' -and
+            (& $testUser ([string]$_.UserId)) -and [bool]$_.Enabled
+        }).Count -gt 0)
+        $enabled = ([string]$created.State -ne 'Disabled')
+        # A disabled task/trigger is a dead logon repair that
+        # read-back previously certified as healthy; State must
+        # be a live state (Unknown is not healthy either).
+        $enabledOk = (([string]$created.State -in @('Ready','Running','Queued')) -and
+            @($created.Triggers | Where-Object {
+                $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' -and
+                [bool]$_.Enabled
+            }).Count -gt 0)
+        $settingsOk = ([string]$created.Settings.MultipleInstances -eq 'IgnoreNew') -and
+            ([string]$created.Settings.ExecutionTimeLimit -eq 'PT5M')
+        $triggerUserOk = (@($created.Triggers | Where-Object {
+            $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' -and
+            ([string]$_.UserId -eq $currentUser -or
+             ([string]$_.UserId -split '\\')[-1] -eq $bareCurrent)
         }).Count -gt 0)
         $report.Pass = [bool]($report.Registered -and $report.ActionBoundToInstalledScanner -and
-            $limited -and $currentUserScoped -and $logonTrigger)
+            $limited -and $executeOk -and $enabledOk -and $currentUserScoped -and $logonTrigger -and
+            $enabled -and $settingsOk -and $triggerUserOk)
         if (-not $report.Pass) {
-            $report.Error = "Maintenance task read-back verification failed: bound=$($report.ActionBoundToInstalledScanner) limited=$limited currentUser=$currentUserScoped logonTrigger=$logonTrigger."
+            $report.Error = "Maintenance task read-back verification failed: bound=$($report.ActionBoundToInstalledScanner) limited=$limited execute=$executeOk enabledOk=$enabledOk currentUser=$currentUserScoped logonTrigger=$logonTrigger enabled=$enabled settings=$settingsOk triggerUser=$triggerUserOk."
         }
     }
 }
@@ -199,8 +328,20 @@ try {
     $dir = Split-Path -Parent $resolvedReport
     if ($dir) { [void][IO.Directory]::CreateDirectory($dir) }
     $report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $resolvedReport -Encoding UTF8
-} catch { }
+} catch {
+    # A swallowed write left a stale Pass=true report as the
+    # evidence of record. Fail the run instead -- except the
+    # intentional skip when LOCALAPPDATA is unset and no explicit
+    # -ReportPath was given.
+    if (-not [string]::IsNullOrWhiteSpace($ReportPath) -or
+        -not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        [Console]::Error.WriteLine("maintenance task report write failed: $($_.Exception.Message)")
+        $report.Error = "report write failed: $($_.Exception.Message)"
+        $report.Pass = $false
+    }
+}
 
 $report | ConvertTo-Json -Depth 6
+try { $script:taskMutex.ReleaseMutex() } catch { }
 if (-not $report.Pass) { exit 1 }
 exit 0

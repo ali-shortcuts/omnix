@@ -294,13 +294,17 @@ SUPPORT = {
     "expandconstant": (1, {}), "extracttemporaryfile": (1, {}),
     "fileexists": (1, {}), "filesize64": (2, {1: "Int64"}),
     "forcedirectories": (1, {}), "format": (2, {}),
+    # FmtMessage(S, Args): documented Inno support function expanding
+    # %1..%n in CustomMessage text (ui2107 bilingual PrepareToInstall).
+    "fmtmessage": (2, {}),
     "getarraylength": (1, {0: "TArrayOfString"}), "getdatetimestring": (3, {}),
     "getexceptionmessage": (0, {}), "getenv": (1, {}),
     "getwindowsversionex": (1, {0: "TWindowsVersion"}),
     "inttostr": (1, {}),
     "isdotnetinstalled": (2, {}), "length": (1, {}), "log": (1, {}),
     "loadstringfromfile": (2, {1: "AnsiString"}),
-    "lowercase": (1, {}), "msgbox": (3, {}), "ord": (1, {}),
+    "lowercase": (1, {}), "msgbox": (3, {}), "ord": (1, {}), "chr": (1, {}),
+    "getcmdtail": (0, {}),
     "pos": (2, {}),
     "findfirst": (2, {1: "TFindRec"}), "findnext": (1, {0: "TFindRec"}),
     "findclose": (1, {0: "TFindRec"}),
@@ -308,12 +312,16 @@ SUPPORT = {
     "reggetsubkeynames": (3, {2: "TArrayOfString"}),
     "reggetvaluenames": (3, {2: "TArrayOfString"}),
     "regkeyexists": (2, {}),
+    # RegValueExists/StringChangeEx: Inno support functions
+    # (official Pascal Scripting support-functions reference).
+    "regvalueexists": (3, {}),
     "regquerydwordvalue": (4, {3: "Cardinal"}),
     "regquerystringvalue": (4, {3: "String"}),
     "regwritedwordvalue": (4, {}), "regwritestringvalue": (4, {}),
-    "removequotes": (1, {}), "renamefile": (2, {}),
+    "removequotes": (1, {}), "removedir": (1, {}), "paramstr": (1, {}), "renamefile": (2, {}), "raiseexception": (1, {}),
     "savestringtofile": (3, {}), "shellexec": (7, {6: "Integer"}),
     "strtointdef": (2, {}), "stringchange": (3, {0: "String"}),
+    "stringchangeex": (4, {0: "String"}),
     "suppressiblemsgbox": (4, {}), "trim": (1, {}), "uppercase": (1, {}),
 }
 # Forbidden outright: 32-bit FileSize (var Integer) -- line 223 class;
@@ -333,12 +341,16 @@ FORBIDDEN_CALLS = {
 # (a local named High was unproven past the line-840 abort).
 ROPS_SPECIALS = {"high", "low", "sizeof", "succ", "pred", "inc", "dec",
                  "include", "exclude", "chr", "ord", "exit", "result"}
-# ExpandConstant names this script may use (renamed pf32/pf64 aliases
-# are deprecated in Inno 6; commonpf32/commonpf64 are canonical).
+# ExpandConstant names this script may use. {pf32}/{pf64} are the
+# Program Files folders where Microsoft Office lives; {commonpf32}/
+# {commonpf64} are Common Files -- using them for Office detection
+# was dead code that never matched a real install, so they are
+# forbidden here, not canonical (ui1107). {commonprograms} is the
+# all-users Start Menu group swept for known OMNIX shortcuts.
 # NOTE: {appdata} is NOT an Inno constant (ISCC: Unknown constant);
 # the roaming profile constant is {userappdata}.
 ALLOWED_CONSTANTS = {"app", "tmp", "sys", "cmd", "localappdata",
-                     "commonpf32", "commonpf64", "userappdata",
+                     "pf32", "pf64", "userappdata", "commonprograms",
                      "userprograms", "group", "uninstallexe", "userdesktop",
                      "userprofile"}
 KEYWORDS = {"if", "then", "else", "while", "for", "to", "downto", "do",
@@ -705,13 +717,15 @@ def check_uninstall_completeness():
     text = INSTALLER.read_text(encoding="utf-8", errors="replace")
     required = [
         # [UninstallDelete] trees
-        'Name: "{app}"', 'Name: "{localappdata}\\OMNIX"',
-        'Name: "{userappdata}\\OMNIX"', 'Name: "{userprograms}\\OMNIX"',
-        'Name: "{userprofile}\\OMNIX"',
         # usPostUninstall second-chance sweeps
         "RemoveTreeWithRetry(ExpandConstant('{app}'))",
         "RemoveTreeWithRetry(ExpandConstant('{userappdata}') + '\\OMNIX')",
-        "RemoveTreeWithRetry(ExpandConstant('{userprograms}') + '\\OMNIX')",
+        # Start Menu: known OMNIX shortcuts in every group (custom
+        # /GROUP=, per-user, all-users); never a recursive tree
+        # delete that would remove user files in the group (ui1107).
+        "RemoveStartMenuShortcuts(ExpandConstant('{group}'))",
+        "RemoveStartMenuShortcuts(ExpandConstant('{userprograms}') + '\\OMNIX')",
+        "RemoveStartMenuShortcuts(ExpandConstant('{commonprograms}') + '\\OMNIX')",
         "RemoveTreeWithRetry(ExpandConstant('{userprofile}') + '\\OMNIX')",
         "RemoveTreeWithRetry(ExpandConstant('{localappdata}') + '\\OMNIX')",
         "RemoveTreeWithRetry(TempDir + '\\OMNIX')",

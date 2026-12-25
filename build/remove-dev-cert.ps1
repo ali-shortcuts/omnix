@@ -194,7 +194,8 @@ function Remove-ViaCertutil([string]$StoreName, [string]$Thumbprint) {
     # Direct absolute-path invocation, bounded wait, captured output.
     # The thumbprint is validated hex before this point, so it can never
     # smuggle extra arguments; no shell quoting layer is involved at all.
-    $certutil = Join-Path $env:SystemRoot 'System32\certutil.exe'
+    # SystemDirectory, not spoofable $env:SystemRoot.
+    $certutil = Join-Path ([Environment]::SystemDirectory) 'certutil.exe'
     if (-not (Test-Path -LiteralPath $certutil -PathType Leaf)) { return 'certutil-missing' }
     $startInfo = New-Object System.Diagnostics.ProcessStartInfo
     $startInfo.FileName = $certutil
@@ -219,8 +220,10 @@ function Remove-ViaCertutil([string]$StoreName, [string]$Thumbprint) {
 try {
     $InstallDir = $InstallDir.Trim().Trim('"').Trim()
     if ([string]::IsNullOrWhiteSpace($InstallDir)) { throw 'InstallDir is empty.' }
-    $InstallDir = [Environment]::ExpandEnvironmentVariables($InstallDir)
-    if ($InstallDir -match '(^|[\\/])%[^%\\/]+%') { throw "InstallDir contains an undefined environment variable: $InstallDir" }
+    if (-not [IO.Path]::IsPathRooted($InstallDir)) {
+        $InstallDir = [Environment]::ExpandEnvironmentVariables($InstallDir)
+        if ($InstallDir -match '(^|[\\/])%[^%\\/]+%') { throw "InstallDir contains an undefined environment variable: $InstallDir" }
+    }
     $InstallDir = [IO.Path]::GetFullPath($InstallDir)
 
     $markerPath = Join-Path $InstallDir 'dev-cert-thumbprint.txt'

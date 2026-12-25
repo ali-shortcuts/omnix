@@ -195,8 +195,8 @@ check("::error title=WPF harness csc compile" in harness,
 
 # --- quadratic regex sites stay bounded -----------------------------------
 redactor = (ROOT / "src/OMNIX.Core/Logging/LogRedactor.cs").read_text()
-check(redactor.count("[A-Za-z0-9]{1,32}[_-]){0,8}") == 3,
-      "regex: secret-name prefix bounded in all 3 patterns")
+check(redactor.count("[A-Za-z0-9]{1,32}[_-]){0,8}") == 6,
+      "regex: secret-name prefix bounded in all 6 patterns")
 check(redactor.count(r"{1,64}@[A-Za-z0-9.\-]{1,255}") == 2,
       "regex: email parts RFC-bounded in both patterns")
 check("{1,2048})\\?" in redactor and "{1,2048})#" in redactor
@@ -208,7 +208,7 @@ formula = (ROOT / "src/OMNIX.Core/Agent/Database/FormulaCatalog.cs").read_text()
 check("Linear scanner, fail-closed" in formula and "[A-Z0-9" not in formula,
       "regex: Excel function-name scan linear/fail-closed, no unbounded pattern")
 markdown = (ROOT / "src/OMNIX.Core/Ui/Markdown/MarkdownRenderer.cs").read_text()
-check(r"\[([^\[\]]{1,500})\]\(([^)]{1,2048})\)" in markdown,
+check(r'!?\[([^\[\]]{1,500})\]\(([^()\s]{1,2048}(?:\([^()\s]{0,512}\)[^()\s]{0,512}){0,4})(?:\s+""[^""\n]{0,200}"")?\)' in markdown,
       "regex: markdown link pattern bounded, no nested '['")
 direction = (ROOT / "src/OMNIX.Core/Localization/TextDirection.cs").read_text()
 check("[^\\s@]{1,64}@" in direction,
@@ -1078,10 +1078,16 @@ _cs_files = []
 for _base in ("src", "tests"):
     for _p in sorted((ROOT / _base).rglob("*.cs")):
         _raw = _p.read_text(encoding="utf-8-sig", errors="replace")
+        # Comments blank out; literals become a placeholder token so
+        # a trailing string/char argument still counts as an argument
+        # (blanking it dropped the last arg, shifting null checks
+        # onto the wrong parameter: ProviderPinPolicy.Decide).
         _cs_files.append((str(_p.relative_to(ROOT)),
                           _CS_STRIP.sub(
                               lambda m: "".join(
-                                  "\n" if c == "\n" else " "
+                                  "\n" if c == "\n" else
+                                  " " if m.group().startswith("/")
+                                  else "0"
                                   for c in m.group()), _raw)))
 
 

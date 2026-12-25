@@ -118,14 +118,25 @@ def norm_number(text):
 
 # A suite-total claim is a grouped thousands number (8,714 / ۸٬۷۱۴);
 # subset counts like "48 tests" are not suite totals and are ignored.
-GROUPED = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[۰-۹]{1,3}(?:٬[۰-۹]{3})+)"
+# Ungrouped 5+-digit totals (38690 tests) are suite totals too:
+# requiring grouping let that spelling sail past the scanner.
+GROUPED = (r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{5,}"
+           r"|[۰-۹]{1,3}(?:٬[۰-۹]{3})+|[۰-۹]{5,})")
 NUM = r"([0-9][0-9,]*)"
 
 PATTERNS = {
     "tests": [
         rf"(?<![0-9,])({GROUPED})[ \t]+(?:tests|تست)\b",
+        # **36,195** tests / 36,195 automated tests / line-wrapped
+        # claims escaped the plain form.
+        rf"\*\*({GROUPED})\*\*[ \t]+(?:tests|تست)\b",
+        rf"(?<![0-9,])({GROUPED})[ \t]+automated[ \t]+tests\b",
+        rf"(?<![0-9,])({GROUPED})\s+(?:tests|تست)\b",
         rf"automated tests \(({GROUPED})\)",
         rf"\*\*({GROUPED}) passed\b",
+        # Table-row form (playbook snapshot): bare number, no
+        # "tests" word after it -- was a blind spot.
+        rf"Automated tests \| \*?\*?({GROUPED})\b",
     ],
     "caps": [
         rf"(?<![0-9,]){NUM}[ \t]+(?:Office[ \t]+)?"
@@ -134,6 +145,14 @@ PATTERNS = {
         rf"\*\*{NUM}\*\* \([0-9]+ Excel, [0-9]+ Word, [0-9]+ PowerPoint\)",
         rf"registry counts \({NUM} = [0-9]+/[0-9]+/[0-9]+\)",
         rf"of {NUM} host entries\b",
+        # Label-then-number table rows (README/playbook) and the
+        # parenthesised traceability form were blind spots.
+        rf"(?:Office capabilities|Capabilities) \| \*?\*?{NUM}\b",
+        rf"Capability registry unchanged \({NUM}\)",
+        # Persian-digit caps claim (release notes fa section):
+        # the gate was built for fa/en drift but only checked
+        # fa test totals, never fa capability counts.
+        r"([0-9\u06F0-\u06F9][0-9,\u06F0-\u06F9\u066C]*) قابلیت Office",
     ],
     "host_split": [
         r"Excel ([0-9]+)[ \t]*/[ \t]*Word ([0-9]+)[ \t]*/[ \t]*"
@@ -144,6 +163,8 @@ PATTERNS = {
         r"\*\*([0-9]+) PowerPoint\*\*",
         r"Excel: ([0-9]+), Word: ([0-9]+), PowerPoint: ([0-9]+)",
         r"registry counts \([0-9]+ = ([0-9]+)/([0-9]+)/([0-9]+)\)",
+        rf"capabilities \({NUM}/{NUM}/{NUM}\)",
+        r"Excel \u200f?([0-9\u06F0-\u06F9]+)\u060c Word \u200f?([0-9\u06F0-\u06F9]+)\u060c PowerPoint \u200f?([0-9\u06F0-\u06F9]+)",
     ],
     "keys": [
         rf"(?<![0-9,+≤]){NUM}[ \t]+"
@@ -172,6 +193,7 @@ HISTORICAL = {
     # capability counts: competitor baseline, coverage before/after chain
     ("docs/COMPETITOR-RESEARCH.md", "caps", 216): 1,
     ("docs/CAPABILITY-COVERAGE.md", "caps", 202): 1,
+    ("docs/OLD-VS-NEW-AUDIT-2026-12-20.md", "caps", 202): 1,
     ("docs/CAPABILITY-COVERAGE.md", "caps", 216): 1,
     ("docs/CAPABILITY-COVERAGE.md", "host_split", (86, 65, 51)): 1,
     ("docs/CAPABILITY-COVERAGE.md", "host_split", (92, 69, 55)): 1,
@@ -188,6 +210,9 @@ HISTORICAL = {
 # so deleting a claim fails instead of passing silently.
 REQUIRED = {
     ("README.md", "tests"): 2,
+    ("README.md", "caps"): 1,
+    ("docs/ENGINEERING-PLAYBOOK.md", "tests"): 1,
+    ("docs/ENGINEERING-PLAYBOOK.md", "caps"): 1,
     ("docs/RELEASE-NOTES.md", "tests"): 2,  # fa + en, checked below
     ("docs/COMPETITOR-RESEARCH.md", "tests"): 2,
     ("docs/REQUIREMENTS-TRACEABILITY.md", "tests"): 1,
@@ -246,6 +271,12 @@ def scan():
                     claims.append((relative, "hr_split", value[1], raw))
                 else:
                     claims.append((relative, cls, value, raw))
+        # Per-host table rows (README/playbook): label then number.
+        for m in re.finditer(
+                r"\| (Excel|Word|PowerPoint) capabilities \| "
+                r"\*?\*?([0-9]+)", text):
+            claims.append((relative, "host_heading",
+                           (m.group(1), int(m.group(2))), m.group(0)))
         # Per-host headings in the coverage doc: "## Excel (161)".
         for m in re.finditer(r"^## (Excel|Word|PowerPoint) \(([0-9]+)\)",
                              text, re.M):

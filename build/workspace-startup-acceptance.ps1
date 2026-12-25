@@ -848,7 +848,7 @@ class WorkspaceStartupRegression {
             var providers=(List<IProviderAdapter>)typeof(ProviderRegistry).GetField("_providers",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(registry);
             providers.Clear(); providers.Add(provider);
             var host=new ContractHost {AllowWrites=true,Accept=true}; int previews=0;
-            var executor=new ToolExecutor {WriteConfirmation=preview=>{previews++;return Task.FromResult(true);}};
+            var executor=new ToolExecutor {WriteConfirmation = (preview, token) =>{previews++;return Task.FromResult(true);}};
             executor.Execution.Begin("Write one into A1",true);
             executor.Execution.PreviousCheckpoint=new string('x',60000);
             var budgeted=ChatRequestBudgeter.Apply(new ChatRequest {SystemPrompt=executor.Execution.Envelope(),UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write one into A1"}});
@@ -873,7 +873,7 @@ class WorkspaceStartupRegression {
                 providers.Clear(); providers.Add(provider);
                 var gateway=new OMNIX.Core.AiGateway.AiGateway(registry);
                 var host=new ContractHost { AllowWrites=true,Accept=accept };
-                var executor=new ToolExecutor { WriteConfirmation=preview=>Task.FromResult(true) };
+                var executor=new ToolExecutor { WriteConfirmation = (preview, token) =>Task.FromResult(true) };
                 var result=WaitPumped(gateway.ChatAsync(new ChatRequest { UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write one into A1"}},host,part=>{},executor,CancellationToken.None),60000,"gateway round");
                 Check(host.Writes==1,"Contract path repeated or skipped mutation");
                 Check(executor.Execution.Complete==accept,"Gateway ignored native acceptance state");
@@ -913,7 +913,7 @@ class WorkspaceStartupRegression {
                 providers.Clear();providers.Add(provider);
                 var gateway=new OMNIX.Core.AiGateway.AiGateway(registry);
                 var host=new ContractHost {AllowWrites=true,Accept=true};
-                var executor=new ToolExecutor {WriteConfirmation=preview=>Task.FromResult(true)};
+                var executor=new ToolExecutor {WriteConfirmation = (preview, token) =>Task.FromResult(true)};
                 var result=WaitPumped(gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write one into A1"}},host,part=>{},executor,CancellationToken.None),60000,"gateway round");
                 Check(provider.Calls==(progress?26:24),"Segments must continue only with native verified progress: progress="+progress+" calls="+provider.Calls+" expected="+(progress?26:24)+" verified="+executor.Execution.VerifiedStepCount+" writes="+host.Writes+" text="+(result.Text??""));
                 Check(host.Writes==(progress?1:0),"Segment continuation repeated a write: progress="+progress+" writes="+host.Writes+" calls="+provider.Calls);
@@ -971,7 +971,7 @@ class WorkspaceStartupRegression {
             var credentials=gateway.Router.BuildCredentials("custom");
             ModelCapabilityEvidence.Record("custom",credentials,new ModelVerificationResult {ModelId=credentials.Model,State=ModelVerificationState.TextOnly});
             var host=new FakeHost {AllowWrites=true};
-            var executor=new ToolExecutor {WriteConfirmation=preview=>Task.FromResult(true)};
+            var executor=new ToolExecutor {WriteConfirmation = (preview, token) =>Task.FromResult(true)};
             var response=WaitPumped(gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write a table into Excel"}},host,part=>{},executor,CancellationToken.None),60000,"gateway round");
             Check(provider.Calls>=1 && host.Writes==1,"Every-model text protocol did not execute confirmed mutation");
             response=WaitPumped(gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Hello"}},host,part=>{},executor,CancellationToken.None),60000,"gateway round");
@@ -994,7 +994,7 @@ class WorkspaceStartupRegression {
             var gateway=new OMNIX.Core.AiGateway.AiGateway(registry);
             var host=new FakeHost { AllowWrites=true };
             int confirmations=0;
-            var executor=new ToolExecutor { WriteConfirmation=preview=> { confirmations++; return Task.FromResult(true); } };
+            var executor=new ToolExecutor { WriteConfirmation = (preview, token) => { confirmations++; return Task.FromResult(true); } };
             var result=WaitPumped(gateway.ChatAsync(new ChatRequest { UserTurn=new ChatTurn { Role=ChatRole.User,Text="Create a test table" } },
                 host,part=>{},executor,CancellationToken.None),60000,"gateway round");
             Check(provider.Calls==3,"Native tool response did not require read-back before final provider turn");
@@ -1014,7 +1014,7 @@ class WorkspaceStartupRegression {
             providers.Clear(); providers.Add(provider);
             var gateway=new OMNIX.Core.AiGateway.AiGateway(registry);
             var host=new FakeHost { AllowWrites=true }; int confirmations=0;
-            var executor=new ToolExecutor { WriteConfirmation=preview=> { confirmations++; return Task.FromResult(true); } };
+            var executor=new ToolExecutor { WriteConfirmation = (preview, token) => { confirmations++; return Task.FromResult(true); } };
             var result=WaitPumped(gateway.ChatAsync(new ChatRequest { UserTurn=new ChatTurn { Role=ChatRole.User,Text="Write done into A1 in this Excel file" } },host,part=>{},executor,CancellationToken.None),60000,"gateway round");
             Check(confirmations==1 && host.Writes==1,"Verification enforcement repeated or skipped the approved write: confirmations="+confirmations+" writes="+host.Writes+" calls="+provider.Calls+" result="+(result.Text??""));
             Check(provider.Calls==4,"Verification enforcement did not perform bounded repair attempts: calls="+provider.Calls+" writes="+host.Writes+" reads="+host.Reads+" result="+(result.Text??""));
@@ -1033,7 +1033,7 @@ class WorkspaceStartupRegression {
                 providers.Clear(); providers.Add(provider);
                 var gateway=new OMNIX.Core.AiGateway.AiGateway(registry);
                 var host=new FakeHost { AllowWrites=true }; int confirmations=0;
-                var executor=new ToolExecutor { WriteConfirmation=preview=> { confirmations++; return Task.FromResult(!cancel); } };
+                var executor=new ToolExecutor { WriteConfirmation = (preview, token) => { confirmations++; return Task.FromResult(!cancel); } };
                 var result=WaitPumped(gateway.ChatAsync(new ChatRequest { UserTurn=new ChatTurn { Role=ChatRole.User,Text="Create a test table" } },host,part=>{},executor,CancellationToken.None),60000,"gateway round");
                 Check(confirmations==1 && host.Writes==(cancel ? 0 : 1),"Recovery bypassed confirmation or failed to execute approved write: cancel="+cancel+" confirmations="+confirmations+" writes="+host.Writes+" calls="+provider.Calls+" result="+(result.Text??""));
                 Check(provider.Calls==(cancel ? 2 : 4),"Recovery retried cancelled write or skipped required read-back");
@@ -1109,7 +1109,7 @@ class WorkspaceStartupRegression {
         var accessCall = new ToolCall { Name=ToolNames.ReadOfficeAccess, ArgumentsJson="{}" };
         var accessResult = WaitPumped(executor.ExecuteAsync(accessCall,host),30000,"access probe");
         Check(accessResult.Success && accessResult.ContentForModel.Contains("confirmationHandlerAvailable=False") && host.AccessReads==1,"Access probe must disclose missing confirmation handler");
-        executor.WriteConfirmation = preview => Task.FromResult(true);
+        executor.WriteConfirmation = (preview, token) => Task.FromResult(true);
         Check(WaitPumped(executor.ExecuteAsync(accessCall,host),30000,"access probe with confirmation").ContentForModel.Contains("confirmationHandlerAvailable=True"),"Access probe did not reflect available confirmation");
         executor.RequestScopeValidator = () => false;
         try { WaitPumped(executor.ExecuteAsync(accessCall,host),30000,"stale access probe"); throw new Exception("Stale access probe allowed"); } catch(OperationCanceledException) {}

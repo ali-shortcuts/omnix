@@ -139,7 +139,8 @@ namespace OMNIX.Core.Agent.Database
                 "دوسیه", "آرشیف", "archive register"),
             E("gov_payroll", "حاضری و معاش دولتی", null,
                 "معاش دولتی", "حاضری و معاش دولتی", "معاشات دولتی",
-                "حاضری دولتی", "حاضری و معاشات دولتی", "دفتر دولتی", "دفاتر دولتی",
+                "حاضری دولتی", "حاضری و معاشات دولتی", "معاش دفتر دولتی",
+                "حاضری دفتر دولتی", "دفتر دولتی", "دفاتر دولتی",
                 "شعبه دولتی", "ریاست", "وزارت", "بست و قدم", "بست", "قدم",
                 "کارمندان دولتی", "government payroll", "civil service",
                 "ministry office", "directorate"),
@@ -306,7 +307,13 @@ namespace OMNIX.Core.Agent.Database
             {
                 "tangtel", "talaforoshi", "khoraka", "dawakhana", "zargari",
                 "maktab", "dokan", "dukaan", "hazeri", "shifakhana",
-                "restorant", "hotl", "nanwai", "sarafi", "hawala", "imei"
+                "restorant", "hotl", "nanwai", "sarafi", "hawala", "imei",
+                // Documented synonyms ("gold" -> canonical) that Detect
+                // already resolves uniquely; as a template name they
+                // returned null and errored toward the shop fallback.
+                // gold/hospital stay ambiguous by design (existing
+                // contract); these resolve to exactly one template.
+                "attendance", "payroll", "maash", "mobile", "store"
             };
 
         public static string ResolveTemplateName(string name)
