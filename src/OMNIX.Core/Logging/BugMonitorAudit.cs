@@ -11,6 +11,7 @@ using OMNIX.Core.Agent.Database;
 using OMNIX.Core.Diagnostics;
 using OMNIX.Core.Security;
 using OMNIX.Core.Settings;
+using OMNIX.Core.Localization;
 
 namespace OMNIX.Core.Logging
 {
@@ -61,10 +62,17 @@ namespace OMNIX.Core.Logging
         public const int SkillTitleCapChars = 120;
 
         private static readonly object Gate = new object();
-        private static bool _ranThisSession;
+        // Serializes whole audit runs: two concurrent audits used
+        // to interleave findings/records and race _lastReport, so
+        // the export could carry the older run's report over the
+        // newer run's findings (or vice versa).
+        private static readonly object AuditGate = new object();
         private static JObject _lastReport;
         private static readonly Dictionary<string, List<long>> Timings =
             new Dictionary<string, List<long>>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, long>
+            TimingTotals = new Dictionary<string, long>(
+                StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, ProviderStats> Providers =
             new Dictionary<string, ProviderStats>(StringComparer.OrdinalIgnoreCase);
 
@@ -87,17 +95,68 @@ namespace OMNIX.Core.Logging
         /// call from ThisAddIn startup: bounded, offline, never throws.</summary>
         public static bool RunProactiveAudit(EnvironmentInfo env)
         {
-            lock (Gate)
+            // AuditGate first: a concurrent caller must not return
+            // false ("audit failed") while the first run is still
+            // legitimately in progress.
+            lock (AuditGate)
             {
-                if (_ranThisSession) return _lastReport != null;
-                _ranThisSession = true;
+                try
+                {
+                    // Real inputs (nulls skipped areas yet could pass)
+                    // and no one-shot latch: re-running is safe
+                    // (findings dedupe), AuditGate only serializes.
+                    JObject report = Audit(env,
+                        Strings.AllValues("fa"), Strings.AllValues("en"),
+                        CapabilityRows(),
+                        SettingsManager.Instance.Settings, null);
+                    return report != null &&
+                        (bool?)report["findingsRecorded"] != false;
+                }
+                catch { return false; }
             }
+        }
+
+
+        private static List<string[]> CapabilityRows()
+        {
             try
             {
-                JObject report = Audit(env, null, null, null, null, null);
-                return report != null;
+                Type registry = Type.GetType(
+                    "OMNIX.Core.Context.OfficeCapabilityRegistry, " +
+                    typeof(BugMonitorAudit).Assembly.FullName);
+                Type hostType = Type.GetType(
+                    "OMNIX.Core.Context.HostType, " +
+                    typeof(BugMonitorAudit).Assembly.FullName);
+                if (registry == null || hostType == null) return null;
+                var rows = new List<string[]>();
+                foreach (string host in new[]
+                    { "Excel", "Word", "PowerPoint" })
+                {
+                    object hostValue = Enum.Parse(hostType, host);
+                    var caps = registry.GetMethod("ForHost")
+                        .Invoke(null, new[] { hostValue })
+                        as System.Collections.IEnumerable;
+                    if (caps == null) continue;
+                    foreach (object cap in caps)
+                    {
+                        Type t = cap.GetType();
+                        rows.Add(new[]
+                        {
+                            host,
+                            Convert.ToString(t.GetProperty("Id")
+                                .GetValue(cap, null)),
+                            Convert.ToString(t.GetProperty("Category")
+                                .GetValue(cap, null)),
+                            Convert.ToString(t.GetProperty(
+                                "Description").GetValue(cap, null)),
+                            Convert.ToString(t.GetProperty("Arguments")
+                                .GetValue(cap, null))
+                        });
+                    }
+                }
+                return rows.Count > 0 ? rows : null;
             }
-            catch { return false; }
+            catch { return null; }
         }
 
         /// <summary>Record one operation timing; over-budget operations are
@@ -116,6 +175,9 @@ namespace OMNIX.Core.Logging
                     List<long> list;
                     if (!Timings.TryGetValue(op, out list)) { list = new List<long>(); Timings[op] = list; }
                     list.Add(elapsedMs);
+                    long total;
+                    TimingTotals.TryGetValue(op, out total);
+                    TimingTotals[op] = total + 1;
                     if (list.Count > 200) list.RemoveAt(0);
                 }
                 // Every timing is a timestamped monitor event too, not
@@ -182,16 +244,16 @@ namespace OMNIX.Core.Logging
                         "Provider response is very slow.",
                         Evidence("provider", id, "elapsedMs", elapsedMs,
                                  "warnMs", ProviderWarnMs, "httpStatus", httpStatus),
-                        "ارائه‌دهنده یا مدل سریع‌تری انتخاب کنید؛ اتصال اینترنت را بررسی کنید.",
-                        "Pick a faster provider/model; check the connection.");
+                        "اتصال اینترنت و وضعیت ارائه‌دهندهٔ انتخاب‌شده را بررسی کنید.",
+                        "Check the connection and the selected provider status.");
                 if (stats.Count >= 4 && stats.Errors * 2 > stats.Count)
                     Add(findings, "warning", "provider", "provider.high_error_rate",
                         "بیش از نیمی از درخواست‌های این ارائه‌دهنده خطا داده‌اند.",
                         "More than half of this provider's requests failed.",
                         Evidence("provider", id, "count", stats.Count,
                                  "errors", stats.Errors, "lastStatus", httpStatus),
-                        "کلید، مدل و وضعیت ارائه‌دهنده را بررسی کنید یا ارائه‌دهنده را عوض کنید.",
-                        "Check key/model/provider status or switch provider.");
+                        "کلید، مدل و وضعیت ارائه‌دهندهٔ انتخاب‌شده را بررسی کنید.",
+                        "Check key/model/selected provider status.");
                 if (findings.Count > 0) RecordFindings(findings, host, null);
             }
             catch { }
@@ -209,36 +271,100 @@ namespace OMNIX.Core.Logging
             OmnixSettings settings,
             IList<SkillPack> skillPacks)
         {
+            lock (AuditGate)
+                return AuditLocked(env, stringsFa, stringsEn,
+                    capabilities, settings, skillPacks);
+        }
+
+        private static JObject AuditLocked(EnvironmentInfo env,
+            IDictionary<string, string> stringsFa,
+            IDictionary<string, string> stringsEn,
+            IList<string[]> capabilities,
+            OmnixSettings settings,
+            IList<SkillPack> skillPacks)
+        {
             var findings = new List<JObject>();
             int checksRun = 0;
-            checksRun += Run(findings, "design", () => AuditDesign(findings));
-            checksRun += Run(findings, "environment", () => AuditEnvironment(env, findings));
-            checksRun += Run(findings, "disk", () => AuditDisk(findings));
-            checksRun += Run(findings, "version", () => AuditVersion(findings));
-            checksRun += Run(findings, "performance", () => AuditMemory(findings));
+            int checksFailed = 0;
+            var checksSkipped = new List<string>();
+            var checksNoData = new List<string>();
+            // Local helper (C# 7.3): a check that throws still
+            // counts as run, but must also count as FAILED --
+            // before, checksRun rose and overall could read
+            // "pass" over a broken check.
+            Func<string, Action, int> runCounted =
+                delegate(string area, Action check)
+                {
+                    bool failed;
+                    int ran = Run(findings, area, check, out failed);
+                    if (failed) checksFailed++;
+                    return ran;
+                };
+            checksRun += runCounted("design", () => AuditDesign(findings));
+            checksRun += runCounted("environment", () => AuditEnvironment(env, findings));
+            checksRun += runCounted("disk", () => AuditDisk(findings));
+            checksRun += runCounted("version", () => AuditVersion(findings));
+            checksRun += runCounted("performance", () => AuditMemory(findings));
+            // Skipped areas are named, never silently absent:
+            // the proactive path passes null for all three, so
+            // "pass" used to cover checks that never ran.
             if (stringsFa != null || stringsEn != null)
-                checksRun += Run(findings, "localization",
+            {
+                checksRun += runCounted("localization",
                     () => AuditLocalization(stringsFa, stringsEn, findings));
+                // Empty dictionaries examined nothing: counted
+                // run with zero findings read as a clean pass.
+                if ((stringsFa == null || stringsFa.Count == 0) &&
+                    (stringsEn == null || stringsEn.Count == 0))
+                    checksNoData.Add("localization");
+            }
+            else checksSkipped.Add("localization");
             if (capabilities != null)
-                checksRun += Run(findings, "capability",
+                checksRun += runCounted("capability",
                     () => AuditCapabilities(capabilities, findings));
+            else checksSkipped.Add("capability");
             if (settings != null)
-                checksRun += Run(findings, "settings",
+                checksRun += runCounted("settings",
                     () => AuditSettings(settings, findings));
+            else checksSkipped.Add("settings");
             int bundledSkillTexts = -1, unparsedSkillTexts = 0;
             IList<SkillPack> packs = skillPacks;
             if (packs == null)
                 packs = LoadBundledPacks(out bundledSkillTexts,
                     out unparsedSkillTexts);
             IList<SkillPack> packsForAudit = packs;
-            checksRun += Run(findings, "skill", () =>
+            checksRun += runCounted("skill", () =>
                 AuditSkills(packsForAudit, findings));
-            checksRun += Run(findings, "provider", () => AuditProviderStats(findings));
-            checksRun += Run(findings, "performance", () => AuditTimingStats(findings));
+            bool providerHasData = false, timingHasData = false;
+            checksRun += runCounted("provider",
+                () => providerHasData = AuditProviderStats(findings));
+            checksRun += runCounted("performance",
+                () => timingHasData = AuditTimingStats(findings));
+            // No samples yet (the normal startup moment) is
+            // no-data, not evidence of health.
+            if (!providerHasData) checksNoData.Add("provider");
+            if (!timingHasData) checksNoData.Add("performance_timing");
+            if (unparsedSkillTexts > 0)
+                Add(findings, "warning", "skill",
+                    "skill.bundled_unparsed",
+                    "برخی اسکل‌های داخلی خوانا نبودند و بار نشدند.",
+                    "Some bundled skill packs failed to parse and did not load.",
+                    Evidence("unparsed", unparsedSkillTexts,
+                             "bundledTexts", bundledSkillTexts,
+                             "loaded", packs.Count),
+                    "نصاب را دوباره اجرا کنید یا فایل باگ را بفرستید.",
+                    "Re-run the installer or send the bug file.");
 
             string host = env == null ? Logger.HostName : env.CurrentHost;
             string office = env == null ? Logger.OfficeVersion : env.OfficeVersionRaw;
-            RecordFindings(findings, host, office);
+            int findingsDropped;
+            bool findingsRecorded = RecordFindings(findings, host,
+                office, out findingsDropped);
+            // Recorded may mean queued/deferred, not yet written:
+            // say how much is still pending instead of claiming
+            // persisted outright.
+            bool findingsPersisted = findingsRecorded &&
+                findingsDropped == 0;
 
             int errors = 0, warnings = 0, infos = 0;
             foreach (JObject f in findings)
@@ -252,8 +378,26 @@ namespace OMNIX.Core.Logging
             {
                 ["kind"] = "omnix-proactive-audit",
                 ["appVersion"] = "v0.2",
-                ["overall"] = errors > 0 ? "fail" : warnings > 0 ? "warn" : "pass",
+                // "pass" only when everything ran and persisted:
+                // skipped/failed checks or unpersisted findings
+                // downgrade to pass_with_skips / warn, never a
+                // clean pass over unexamined areas.
+                ["overall"] = errors > 0 ? "fail"
+                    : warnings > 0 || checksFailed > 0 ||
+                      !findingsPersisted ? "warn"
+                    : checksSkipped.Count > 0 ||
+                      checksNoData.Count > 0
+                        ? "pass_with_skips" : "pass",
                 ["checksRun"] = checksRun,
+                ["checksFailed"] = checksFailed,
+                ["checksSkipped"] =
+                    new JArray(checksSkipped.ToArray()),
+                ["checksNoData"] =
+                    new JArray(checksNoData.ToArray()),
+                ["findingsPersisted"] = findingsPersisted,
+                ["findingsDropped"] = findingsDropped,
+                ["pendingBatchesAfter"] =
+                    BugMonitor.PendingBatchCount,
                 ["findingCount"] = findings.Count,
                 ["errors"] = errors,
                 ["warnings"] = warnings,
@@ -272,20 +416,41 @@ namespace OMNIX.Core.Logging
                 ["skillInventory"] = SkillInventory(packs,
                     bundledSkillTexts, unparsedSkillTexts)
             };
-            lock (Gate) _lastReport = (JObject)report.DeepClone();
-            BugMonitor.RecordEvent(errors > 0 ? "warning" : "info", "self_check",
+            bool summaryRecorded = BugMonitor.RecordEvent(
+                errors > 0 ? "warning" : "info", "self_check",
                 "proactive_audit",
-                "Proactive audit: checks=" + checksRun + " findings=" + findings.Count +
-                " errors=" + errors + " warnings=" + warnings,
+                "Proactive audit: checks=" + checksRun +
+                " skipped=" + checksSkipped.Count +
+                " noData=" + checksNoData.Count +
+                " failed=" + checksFailed +
+                " findings=" + findings.Count +
+                " errors=" + errors + " warnings=" + warnings +
+                " persisted=" + findingsPersisted,
                 null, host, office, null, true);
+            report["summaryEventRecorded"] = summaryRecorded;
+            if (!summaryRecorded &&
+                ((string)report["overall"] == "pass" ||
+                 (string)report["overall"] == "pass_with_skips"))
+                report["overall"] = "warn";
+            lock (Gate) _lastReport = (JObject)report.DeepClone();
             return report;
         }
 
-        private static int Run(List<JObject> findings, string area, Action check)
+        private static int Run(List<JObject> findings, string area,
+            Action check)
         {
+            bool ignored;
+            return Run(findings, area, check, out ignored);
+        }
+
+        private static int Run(List<JObject> findings, string area,
+            Action check, out bool failed)
+        {
+            failed = false;
             try { check(); }
             catch (Exception ex)
             {
+                failed = true;
                 // A broken check is a monitor bug, recorded as such — it must
                 // never look like an application failure or crash Office.
                 Add(findings, "warning", "monitor", "monitor.check_error",
@@ -382,6 +547,12 @@ namespace OMNIX.Core.Logging
 
         internal static double ContrastRatio(string fgHex, string bgHex)
         {
+            int r, g, b;
+            // Invalid colour is not black: it passed 21:1 against
+            // white and the broken token was never reported.
+            if (!TryParseHex(fgHex, out r, out g, out b) ||
+                !TryParseHex(bgHex, out r, out g, out b))
+                return 0;
             double l1 = Luminance(fgHex), l2 = Luminance(bgHex);
             if (l1 < l2) { double t = l1; l1 = l2; l2 = t; }
             return (l1 + 0.05) / (l2 + 0.05);
@@ -405,6 +576,8 @@ namespace OMNIX.Core.Logging
             r = g = b = 0;
             if (string.IsNullOrEmpty(hex)) return false;
             string h = hex.Trim().TrimStart('#');
+            if (h.Length == 3)
+                h = "" + h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
             if (h.Length != 6) return false;
             return int.TryParse(h.Substring(0, 2), NumberStyles.HexNumber,
                        CultureInfo.InvariantCulture, out r)
@@ -567,9 +740,24 @@ namespace OMNIX.Core.Logging
                         Evidence("sizeKb", new FileInfo(bugFile).Length / 1024),
                         "فایل را برای پشتیبانی بفرستید.", "Send the file to support.");
                 int corrupt = 0;
+                int futureBackups = 0;
                 if (Directory.Exists(dir))
+                {
                     foreach (string f in Directory.GetFiles(dir, BugMonitor.FileName + ".corrupt-*"))
                         corrupt++;
+                    // Future-schema backups were invisible to the
+                    // audit: a downgrade-preserved history looked
+                    // like nothing had happened.
+                    foreach (string f in Directory.GetFiles(dir, BugMonitor.FileName + ".future-schema-*"))
+                        futureBackups++;
+                }
+                if (futureBackups > 0)
+                    Add(findings, "warning", "disk", "disk.future_schema_backup_present",
+                        "فایل باگ نسخهٔ جدیدتر کنار گذاشته شده است؛ تاریخچه‌اش در گزارش نیست.",
+                        "A newer-version bug file was set aside; its history is not in this report.",
+                        Evidence("futureSchemaBackups", futureBackups),
+                        "نسخهٔ برنامه را به‌روز کنید یا فایل پشتیبان را برای پشتیبانی بفرستید.",
+                        "Update the app or send the backup file to support.");
                 if (corrupt > 0)
                     Add(findings, "warning", "disk", "disk.corrupt_bug_file_recovered",
                         "فایل باگ قبلی خراب بوده و کنار گذاشته شده است.",
@@ -577,6 +765,38 @@ namespace OMNIX.Core.Logging
                         Evidence("corruptBackups", corrupt),
                         "اگر تکرار شد، دیسک و آنتی‌ویروس را بررسی کنید.",
                         "If it repeats, check disk and antivirus.");
+                // Log files over the rotation cap: rotation
+                // failure was invisible to the audit (only the
+                // bug file size was checked).
+                if (Directory.Exists(dir))
+                {
+                    int overCap = 0;
+                    long largest = 0;
+                    foreach (string pattern in
+                        new[] { "*.log", "*.jsonl" })
+                        foreach (string f in
+                            Directory.GetFiles(dir, pattern))
+                        {
+                            long len = new FileInfo(f).Length;
+                            if (len > LogRedactor.MaxLogBytes)
+                            {
+                                overCap++;
+                                if (len > largest) largest = len;
+                            }
+                        }
+                    if (overCap > 0)
+                        Add(findings, "warning", "disk",
+                            "disk.log_over_cap",
+                            "برخی فایل‌های لاگ از سقف چرخش بزرگ‌ترند؛ چرخش شکست خورده است.",
+                            "Some log files exceed the rotation cap; rotation is failing.",
+                            Evidence("filesOverCap", overCap,
+                                "largestMb", largest / (1024 * 1024),
+                                "capMb", LogRedactor.MaxLogBytes / (1024 * 1024),
+                                "rotationFailures",
+                                LogFileWriter.RotationFailureCount),
+                            "دیسک و آنتی‌ویروس را بررسی کنید.",
+                            "Check disk and antivirus.");
+                }
                 if (!File.Exists(BugMonitor.InstallEventsPath))
                     Add(findings, "info", "disk", "disk.install_events_missing",
                         "رویدادهای نصب پیدا نشد؛ نصب با نسخهٔ قدیمی انجام شده شاید.",
@@ -597,7 +817,7 @@ namespace OMNIX.Core.Logging
             try
             {
                 Version v = Assembly.GetExecutingAssembly().GetName().Version;
-                if (v != null && (v.Major != 0 || v.Minor != 1))
+                if (v != null && (v.Major != 0 || v.Minor != 2))
                     Add(findings, "warning", "version", "version.assembly_mismatch",
                         "نسخهٔ داخلی برنامه با v0.2 یکی نیست؛ نصب ناقص یا مخلوط است.",
                         "Internal assembly version does not match v0.2; install may be mixed.",
@@ -620,11 +840,14 @@ namespace OMNIX.Core.Logging
             foreach (string k in fa.Keys) keys.Add(k);
             foreach (string k in en.Keys) keys.Add(k);
             int reported = 0;
+            int missingOmitted = 0;
+            int missingTotal = 0;
             foreach (string key in keys)
             {
                 string faVal, enVal;
                 bool hasFa = fa.TryGetValue(key, out faVal) && !string.IsNullOrWhiteSpace(faVal);
                 bool hasEn = en.TryGetValue(key, out enVal) && !string.IsNullOrWhiteSpace(enVal);
+                if (!hasFa || !hasEn) missingTotal++;
                 if ((!hasFa || !hasEn) && reported < 20)
                 {
                     reported++;
@@ -635,7 +858,13 @@ namespace OMNIX.Core.Logging
                         "ترجمهٔ هر دو زبان را کامل کنید.", "Complete both translations.");
                     continue;
                 }
-                if (!hasFa || !hasEn) continue;
+                if (!hasFa || !hasEn)
+                {
+                    // Cap was silent: findings beyond 20 vanished
+                    // uncounted, understating findingCount.
+                    missingOmitted++;
+                    continue;
+                }
                 if (Placeholders(faVal) != Placeholders(enVal))
                     Add(findings, "error", "localization", "i18n.placeholder_mismatch",
                         "جای‌نگهدارهای متن فارسی و انگلیسی یکی نیست؛ ممکن است برنامه خطا دهد.",
@@ -667,6 +896,16 @@ namespace OMNIX.Core.Logging
                         Evidence("key", key),
                         "نویسهٔ جهت‌دهی را حذف کنید.", "Remove the bidi override character.");
             }
+            if (missingTotal > reported)
+                Add(findings, "warning", "localization",
+                    "i18n.missing_translation_capped",
+                    "missing translations omitted by cap",
+                    "Some missing translations were omitted by the report cap.",
+                    Evidence("missingTotal", missingTotal,
+                        "reported", reported,
+                        "omitted", missingTotal - reported),
+                    "Complete both translations.",
+                    "Complete both translations.");
         }
 
         private static string Placeholders(string text)
@@ -681,16 +920,39 @@ namespace OMNIX.Core.Logging
         // Capability completeness (pure input rows).
         // ------------------------------------------------------------------
 
+        private static void AddMissingOmitted(
+            List<JObject> findings, int omitted)
+        {
+            if (omitted <= 0) return;
+            Add(findings, "warning", "localization",
+                "i18n.missing_translation_capped",
+                "ترجمه‌های گمشدهٔ بیشتری هست که در فهرست نیامده‌اند.",
+                "More missing translations exist than were listed.",
+                Evidence("omitted", omitted, "reportedCap", 20),
+                "همهٔ کلیدهای بدون ترجمه را کامل کنید.",
+                "Complete every untranslated key.");
+        }
+
         internal static void AuditCapabilities(IList<string[]> rows, List<JObject> findings)
         {
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            int malformedRows = 0;
             foreach (string[] row in rows ?? new List<string[]>())
             {
-                if (row == null || row.Length < 5) continue;
+                if (row == null || row.Length < 5)
+                {
+                    malformedRows++;
+                    continue;
+                }
                 string host = row[0] ?? "", id = row[1] ?? "";
-                counts[host] = (counts.ContainsKey(host) ? counts[host] : 0) + 1;
-                if (!seen.Add(host + "|" + id))
+                // Only first-seen ids count toward the baseline:
+                // 161 copies of one row inflated Excel to the
+                // baseline and hid the shrunken surface.
+                bool firstSeen = seen.Add(host + "|" + id);
+                if (firstSeen)
+                    counts[host] = (counts.ContainsKey(host) ? counts[host] : 0) + 1;
+                if (!firstSeen)
                     Add(findings, "error", "capability", "capability.duplicate_id",
                         "یک قابلیت دوبار ثبت شده است؛ رفتار نامشخص می‌شود.",
                         "A capability is registered twice; behaviour becomes ambiguous.",
@@ -711,6 +973,14 @@ namespace OMNIX.Core.Logging
                         Evidence("host", host, "id", id),
                         "قالب category.action را نگه دارید.", "Keep the category.action format.");
             }
+            if (malformedRows > 0)
+                Add(findings, "warning", "capability",
+                    "capability.malformed_rows",
+                    "برخی ردیف‌های قابلیت ناقص‌اند و بررسی نشدند.",
+                    "Some capability rows are malformed and were not audited.",
+                    Evidence("malformedRows", malformedRows),
+                    "ردیف‌های ناقص را کامل کنید.",
+                    "Complete the malformed rows.");
             // Baseline completeness: a drop means a surface silently vanished.
             CheckCount(findings, counts, "Excel", ExcelCapabilityBaseline);
             CheckCount(findings, counts, "Word", WordCapabilityBaseline);
@@ -735,13 +1005,47 @@ namespace OMNIX.Core.Logging
         internal static JObject CapabilityCounts(IList<string[]> rows)
         {
             var counts = new JObject();
+            var seen = new HashSet<string>(
+                StringComparer.OrdinalIgnoreCase);
+            int malformed = 0, duplicates = 0;
             foreach (string[] row in rows ?? new List<string[]>())
             {
-                if (row == null || row.Length < 2) continue;
+                // Same malformed definition as AuditCapabilities
+                // (<5): counts said Excel=161/malformed=0 while
+                // findings said surface_shrunk at 160.
+                if (row == null || row.Length < 5)
+                { malformed++; continue; }
+                // Case-split host buckets (Excel/excel)
+                // never reconciled with capabilityBaselines.
                 string host = SafeToken(row[0], 32);
-                counts[host] = ((int?)counts[host] ?? 0) + 1;
+                if (string.Equals(host, "excel",
+                        StringComparison.OrdinalIgnoreCase))
+                    host = "Excel";
+                else if (string.Equals(host, "word",
+                        StringComparison.OrdinalIgnoreCase))
+                    host = "Word";
+                else if (string.Equals(host, "powerpoint",
+                        StringComparison.OrdinalIgnoreCase))
+                    host = "PowerPoint";
+                if (!seen.Add(host + "|" + (row[1] ?? "")))
+                { duplicates++; continue; }
+                // Host named total/malformedRows was counted
+                // then overwritten by reconciliation fields.
+                string hostKey = host == "total" ||
+                    host == "malformedRows" ||
+                    host == "duplicateRows"
+                    ? "host:" + host : host;
+                counts[hostKey] =
+                    ((int?)counts[hostKey] ?? 0) + 1;
             }
-            counts["total"] = rows == null ? 0 : rows.Count;
+            // total reconciles: unique host counts + malformed +
+            // duplicates = every input row, nothing silent.
+            int unique = 0;
+            foreach (JProperty prop in counts.Properties())
+                unique += (int)prop.Value;
+            counts["malformedRows"] = malformed;
+            counts["duplicateRows"] = duplicates;
+            counts["total"] = unique + malformed + duplicates;
             return counts;
         }
 
@@ -894,13 +1198,16 @@ namespace OMNIX.Core.Logging
                     (pack.TitleFa ?? "").Length >= SkillTitleCapChars)
                     titleAtCap++;
             }
+            int nonNullPacks = 0;
+            foreach (SkillPack pack in packs)
+                if (pack != null) nonNullPacks++;
             var inventory = new JObject
             {
-                ["count"] = packs.Count,
+                ["count"] = nonNullPacks,
                 ["byHost"] = byHost,
                 ["ids"] = ids,
-                ["idsTruncated"] = packs.Count > ids.Count,
-                ["idsOmitted"] = Math.Max(0, packs.Count - ids.Count),
+                ["idsTruncated"] = nonNullPacks > ids.Count,
+                ["idsOmitted"] = Math.Max(0, nonNullPacks - ids.Count),
                 ["totalInstructionChars"] = totalChars,
                 ["maxInstructionChars"] = maxChars,
                 ["sliceBudgetChars"] = SkillSliceBudgetChars,
@@ -918,12 +1225,15 @@ namespace OMNIX.Core.Logging
         internal static void AuditSkills(IList<SkillPack> packs, List<JObject> findings)
         {
             packs = packs ?? new List<SkillPack>();
-            if (packs.Count == 0)
+            int nonNullPacks = 0;
+            foreach (SkillPack pack in packs)
+                if (pack != null) nonNullPacks++;
+            if (nonNullPacks == 0)
             {
                 Add(findings, "error", "skill", "skill.no_packs_loaded",
                     "هیچ اسکلی بار نشده است؛ مدل بدون راهنما کار می‌کند.",
                     "No skill packs loaded; the model works without guidance.",
-                    Evidence("count", 0),
+                    Evidence("count", packs.Count),
                     "نصاب را دوباره اجرا کنید.", "Re-run the installer.");
                 return;
             }
@@ -972,8 +1282,9 @@ namespace OMNIX.Core.Logging
                         "دستورها را کامل و دقیق کنید.",
                         "Complete the instructions precisely.");
                 int major, minor;
-                if (!TryParseTwoNumber(pack.Version, out major, out minor) &&
-                    SkillPack.CompareVersions(pack.Version, pack.Version) != 0)
+                // Self-compare was always 0: this finding could
+                // never fire.
+                if (!TryParseTwoNumber(pack.Version, out major, out minor))
                     Add(findings, "info", "skill", "skill.version_unparseable",
                         "نسخهٔ اسکل خوانا نیست.", "Skill version is unparseable.",
                         Evidence("id", id, "version", pack.Version ?? ""),
@@ -1018,7 +1329,20 @@ namespace OMNIX.Core.Logging
             foreach (SkillPack p in packs)
                 if (p != null && string.Equals(p.Id, expectedId, StringComparison.OrdinalIgnoreCase))
                     exists = true;
-            if (!exists) return; // missing pack is reported by count checks
+            if (!exists)
+            {
+                // No count check reports this: removing one probed
+                // pack while others remained passed silently.
+                Add(findings, "warning", "skill",
+                    "skill.missing_expected_pack",
+                    "یک اسکل مورد انتظار نیست؛ مسیریابی آن درخواست ناقص است.",
+                    "An expected skill pack is missing; its requests cannot route correctly.",
+                    Evidence("host", host.ToString(),
+                             "expected", expectedId),
+                    "اسکل حذف‌شده را برگردانید.",
+                    "Restore the missing skill pack.");
+                return;
+            }
             List<SkillPack> selected = SkillSelector.Select(packs, host, request);
             foreach (SkillPack p in selected)
                 if (string.Equals(p.Id, expectedId, StringComparison.OrdinalIgnoreCase)) return;
@@ -1035,9 +1359,11 @@ namespace OMNIX.Core.Logging
             major = minor = 0;
             if (string.IsNullOrEmpty(version)) return false;
             string[] parts = version.Trim().TrimStart('v').Split('.');
-            return parts.Length >= 2 &&
-                   int.TryParse(parts[0], out major) &&
-                   int.TryParse(parts[1], out minor);
+            // Exactly two non-negative numbers (Ali rule):
+            // 1.2.3 and -1.-2 passed the old >=2 check.
+            return parts.Length == 2 &&
+                   int.TryParse(parts[0], out major) && major >= 0 &&
+                   int.TryParse(parts[1], out minor) && minor >= 0;
         }
 
         // ------------------------------------------------------------------
@@ -1065,7 +1391,8 @@ namespace OMNIX.Core.Logging
                     Add(findings, "warning", "table", "table.duplicate_header",
                         "سرستون تکراری هست و گزارش‌گیری را خراب می‌کند.",
                         "Duplicate header breaks reporting.",
-                        Evidence("header", h),
+                        Evidence("headerChars", h.Length,
+                            "headerHash", HeadHash(h)),
                         "سرستون‌ها را یکتا کنید.", "Make headers unique.");
                 foreach (string forbidden in new[]
                     { "بنزین فروشی", "پمپ بنزین", "داروخانه", "رستوران", "بیمارستان",
@@ -1074,7 +1401,9 @@ namespace OMNIX.Core.Logging
                         Add(findings, "warning", "table", "table.forbidden_dari_term",
                             "واژهٔ غیرافغانی در سرستون به‌کار رفته است.",
                             "A non-Afghan term is used in a header.",
-                            Evidence("header", h, "term", forbidden),
+                            Evidence("headerChars", h.Length,
+                                "headerHash", HeadHash(h),
+                                "term", forbidden),
                             "واژهٔ دری افغان را به‌کار ببرید (مثل تانگ تیل، دواخانه).",
                             "Use the Afghan Dari term (e.g. تانگ تیل, دواخانه).");
             }
@@ -1087,10 +1416,15 @@ namespace OMNIX.Core.Logging
                     Add(findings, "info", "formula", "formula.missing_equals",
                         "فرمول بدون علامت مساوی نوشته شده و حساب نمی‌شود.",
                         "Formula written without '=' will not calculate.",
-                        Evidence("formulaHead", Head(f)),
+                        Evidence("formulaChars", f.Length, "formulaHash", HeadHash(f)),
                         "فرمول را با = شروع کنید.", "Start the formula with =.");
-                string upper = f.ToUpperInvariant();
-                if (upper.Contains("SUM(")) hasTotal = true;
+                // Scan outside string literals: "=\"SUM(x)\"" is
+                // text, not a totals formula; substring FPs flagged
+                // risky functions named inside literals/labels.
+                string upper = StripStringLiterals(f)
+                    .ToUpperInvariant();
+                if (Regex.IsMatch(upper, @"(?<![A-Z0-9_.])SUM\s*\("))
+                    hasTotal = true;
                 foreach (string bad in new[]
                     { "WEBSERVICE", "INDIRECT", "OFFSET", "RAND(", "NOW()", "TODAY()",
                       "CUBE", "DDE", "[", "!" })
@@ -1098,7 +1432,13 @@ namespace OMNIX.Core.Logging
                     // '!' alone is a normal sheet reference; only flag it
                     // with an external-workbook bracket, handled by "[".
                     if (bad == "!") continue;
-                    if (upper.Contains(bad))
+                    bool hit = bad == "["
+                        ? upper.Contains("[")
+                        : Regex.IsMatch(upper,
+                            @"(?<![A-Z0-9_.])" +
+                            Regex.Escape(bad.TrimEnd('(')) +
+                            @"\s*\(");
+                    if (hit)
                         Add(findings, bad == "WEBSERVICE" || bad == "[" ? "error" : "warning",
                             "formula", "formula.risky_function",
                             "فرمول از تابع پرخطر یا بیرونی استفاده می‌کند.",
@@ -1117,7 +1457,7 @@ namespace OMNIX.Core.Logging
                     Add(findings, "error", "formula", "formula.rejected_by_safety",
                         "فرمول از بررسی امنیت رد شد.",
                         "Formula was rejected by the safety check.",
-                        Evidence("formulaHead", Head(f)),
+                        Evidence("formulaChars", f.Length, "formulaHash", HeadHash(f)),
                         "فرمول را اصلاح کنید.", "Fix the formula.");
             }
             if (formulas != null && formulas.Count > 0 && !hasTotal)
@@ -1126,6 +1466,37 @@ namespace OMNIX.Core.Logging
                     "No SUM formula exists; the table may lack a totals row.",
                     Evidence("formulaCount", formulas.Count),
                     "ردیف مجموع زنده اضافه کنید.", "Add a live totals row.");
+        }
+
+        private static string StripStringLiterals(string formula)
+        {
+            var sb = new System.Text.StringBuilder();
+            bool inLiteral = false;
+            for (int i = 0; i < (formula ?? "").Length; i++)
+            {
+                char c = formula[i];
+                if (c == '"')
+                {
+                    if (inLiteral && i + 1 < formula.Length &&
+                        formula[i + 1] == '"') { i++; continue; }
+                    inLiteral = !inLiteral;
+                    continue;
+                }
+                if (!inLiteral) sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        private static string HeadHash(string text)
+        {
+            using (var sha = System.Security.Cryptography.SHA256
+                .Create())
+            {
+                byte[] hash = sha.ComputeHash(
+                    System.Text.Encoding.UTF8.GetBytes(text ?? ""));
+                return BitConverter.ToString(hash, 0, 6)
+                    .Replace("-", "").ToLowerInvariant();
+            }
         }
 
         private static string Head(string text)
@@ -1160,13 +1531,15 @@ namespace OMNIX.Core.Logging
             catch { }
         }
 
-        internal static void AuditTimingStats(List<JObject> findings)
+        internal static bool AuditTimingStats(List<JObject> findings)
         {
+            bool hasData = false;
             lock (Gate)
             {
                 foreach (KeyValuePair<string, List<long>> pair in Timings)
                 {
                     if (pair.Value.Count < 3) continue;
+                    hasData = true;
                     var sorted = new List<long>(pair.Value);
                     sorted.Sort();
                     long p95 = sorted[Math.Min(sorted.Count - 1,
@@ -1182,14 +1555,17 @@ namespace OMNIX.Core.Logging
                             "این مسیر را بهینه کنید.", "Optimise this path.");
                 }
             }
+            return hasData;
         }
 
-        internal static void AuditProviderStats(List<JObject> findings)
+        internal static bool AuditProviderStats(List<JObject> findings)
         {
+            bool hasData = false;
             lock (Gate)
             {
                 foreach (KeyValuePair<string, ProviderStats> pair in Providers)
                 {
+                    hasData = true;
                     ProviderStats s = pair.Value;
                     if (s.Count >= 3 && s.MaxMs > ProviderWarnMs)
                         Add(findings, "info", "provider", "provider.latency_history",
@@ -1197,20 +1573,51 @@ namespace OMNIX.Core.Logging
                             "Very slow responses from this provider are on record.",
                             Evidence("provider", pair.Key, "count", s.Count,
                                      "maxMs", s.MaxMs, "errors", s.Errors),
-                            "اگر ادامه یافت ارائه‌دهنده را عوض کنید.",
+                            "اگر ادامه یافت وضعیت ارائه‌دهندهٔ انتخاب‌شده را در تنظیمات بررسی کنید.",
                             "Check the selected provider in Settings if it continues.");
                 }
             }
+            return hasData;
         }
 
         // ------------------------------------------------------------------
         // Finding plumbing: severity, evidence, fa/en hints, dedupe record.
         // ------------------------------------------------------------------
 
+        internal const int MaxFindings = 512;
         internal static void Add(List<JObject> findings, string severity,
             string category, string checkId, string titleFa, string titleEn,
             JObject evidence, string fixFa, string fixEn)
         {
+            // Bounded findings: unbounded lists bloated the report
+            // and the bug document. Overflow folds into one counted
+            // truncation finding.
+            if (findings.Count >= MaxFindings)
+            {
+                foreach (JObject existing in findings)
+                    if ((string)existing["checkId"] ==
+                        "audit.findings_truncated")
+                    {
+                        var ev = existing["evidence"] as JObject;
+                        if (ev != null)
+                            ev["omitted"] =
+                                ((int?)ev["omitted"] ?? 0) + 1;
+                        return;
+                    }
+                findings.Add(new JObject
+                {
+                    ["checkId"] = "audit.findings_truncated",
+                    ["severity"] = "warning",
+                    ["category"] = "monitor",
+                    ["titleFa"] = "یافته‌های ممیزی بیش از حد بود و بخشی حذف شد.",
+                    ["titleEn"] = "Audit findings exceeded the cap; some were omitted.",
+                    ["evidence"] = Evidence("omitted", 1,
+                        "cap", MaxFindings),
+                    ["fixHintFa"] = "گزارش کامل را بفرستید.",
+                    ["fixHintEn"] = "Send the complete report."
+                });
+                return;
+            }
             findings.Add(new JObject
             {
                 ["checkId"] = checkId,
@@ -1247,10 +1654,27 @@ namespace OMNIX.Core.Logging
             return obj;
         }
 
-        private static void RecordFindings(List<JObject> findings, string host, string office)
+        private static bool RecordFindings(List<JObject> findings, string host, string office)
         {
-            // One document rewrite for the whole batch (see BugMonitor).
-            BugMonitor.RecordAuditFindings(findings, host, office);
+            int dropped;
+            return RecordFindings(findings, host, office,
+                out dropped);
+        }
+
+        private static bool RecordFindings(List<JObject> findings,
+            string host, string office, out int dropped)
+        {
+            // One document rewrite for the whole batch (see
+            // BugMonitor). Result returned: callers used to claim
+            // findings recorded even when persistence failed or
+            // findings were dropped before persist.
+            dropped = 0;
+            try
+            {
+                return BugMonitor.RecordAuditFindings(
+                    findings, host, office, out dropped);
+            }
+            catch { return false; }
         }
 
         /// <summary>Session timing/provider aggregates for the sendable
@@ -1268,10 +1692,24 @@ namespace OMNIX.Core.Logging
                     var sorted = new List<long>(pair.Value);
                     sorted.Sort();
                     long sum = 0;
-                    foreach (long v in sorted) sum += v;
+                    foreach (long v in sorted)
+                    {
+                        long clamped = Math.Max(0,
+                            Math.Min(v,
+                                7L * 24 * 3600 * 1000));
+                        sum = sum > long.MaxValue - clamped
+                            ? long.MaxValue : sum + clamped;
+                    }
+                    long totalCount;
+                    TimingTotals.TryGetValue(pair.Key,
+                        out totalCount);
                     operations[pair.Key] = new JObject
                     {
-                        ["count"] = sorted.Count,
+                        ["count"] = totalCount > 0
+                            ? totalCount : sorted.Count,
+                        ["retainedCount"] = sorted.Count,
+                        ["omittedCount"] = Math.Max(0,
+                            totalCount - sorted.Count),
                         ["lastMs"] = pair.Value[pair.Value.Count - 1],
                         ["minMs"] = sorted[0],
                         ["maxMs"] = sorted[sorted.Count - 1],
@@ -1287,8 +1725,10 @@ namespace OMNIX.Core.Logging
                     {
                         ["count"] = st.Count,
                         ["errors"] = st.Errors,
+                        // 6dp: 1/10000 rounded to 0.0 at 3dp
+                        // while errors=1.
                         ["errorRate"] = st.Count == 0 ? 0 :
-                            Math.Round((double)st.Errors / st.Count, 3),
+                            Math.Round((double)st.Errors / st.Count, 6),
                         ["maxMs"] = st.MaxMs,
                         ["lastMs"] = st.LastMs,
                         ["lastStatus"] = st.LastStatus
@@ -1329,9 +1769,9 @@ namespace OMNIX.Core.Logging
         {
             lock (Gate)
             {
-                _ranThisSession = false;
                 _lastReport = null;
                 Timings.Clear();
+                    TimingTotals.Clear();
                 Providers.Clear();
             }
         }

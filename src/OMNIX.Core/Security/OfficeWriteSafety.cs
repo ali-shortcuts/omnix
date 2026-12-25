@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using OMNIX.Core.Diagnostics;
@@ -212,6 +213,38 @@ namespace OMNIX.Core.Security
             "GET.WORKSPACE", "GET.DOCUMENT"
         };
 
+        /// <summary>Word bookmark name rules (Microsoft Learn,
+        /// Bookmarks.Add): at most 40 characters, must begin with a
+        /// letter, then letters/digits/underscore only. Validated
+        /// BEFORE bookmark.add deletes an existing bookmark of the
+        /// same name — an invalid name previously destroyed the old
+        /// bookmark and then threw.</summary>
+        public static string ValidateBookmarkName(string name)
+        {
+            string n = (name ?? "").Trim();
+            if (n.Length == 0 || n.Length > 40 ||
+                !char.IsLetter(n[0]) ||
+                n.Any(c => !char.IsLetterOrDigit(c) && c != '_'))
+                throw new ArgumentException(
+                    "Bookmark name must be 1-40 characters, begin with " +
+                    "a letter, and contain only letters, digits and " +
+                    "underscores.");
+            return n;
+        }
+
+        /// <summary>Custom data-validation formula: Excel caps
+        /// validation Formula1 at 255 characters, far below the cell
+        /// formula limit, so a long check must live in a helper cell
+        /// and the validation formula only read it.</summary>
+        public static string ValidateValidationCustomFormula(string formula)
+        {
+            string f = ValidateExcelFormula(formula);
+            if (f.Length > 255)
+                throw new ArgumentException(
+                    "validation.custom_formula exceeds Excel's 255-character validation limit; put the long check in a helper cell and validate against it (e.g. =X5=TRUE).");
+            return f;
+        }
+
         public static string ValidateExcelFormula(string formula)
         {
             string f = (formula ?? "").Trim();
@@ -360,13 +393,27 @@ namespace OMNIX.Core.Security
             string s = (source ?? "").Trim();
             if (s.Length == 0)
                 throw new ArgumentException("validation.list requires a source: a literal list like \"a,b,c\" or an in-workbook range like =Lists!$A$2:$A$9.");
-            if (s.Length > 1000)
-                throw new ArgumentException("validation.list source exceeds 1000 characters.");
+            // Excel caps validation Formula1 at 255 characters (literal
+            // list or range alike); a longer source passed preview and
+            // deterministically threw at Apply after confirmation.
+            if (s.Length > 255)
+                throw new ArgumentException("validation.list source exceeds Excel's 255-character validation limit; put long lists on a sheet and reference the range.");
             foreach (char ch in s)
                 if (char.IsControl(ch))
                     throw new ArgumentException("validation.list source contains control characters.");
             if (s[0] != '=')
             {
+                // Inline literal lists ride Validation.Add Formula1,
+                // which Microsoft caps at 255 characters; a longer
+                // list threw inside COM mid-apply. Range sources are
+                // the fix (the database compiler already moves long
+                // choice lists to a reference sheet).
+                if (s.Length > 255)
+                    throw new ArgumentException(
+                        "validation.list inline list is " + s.Length +
+                        " characters; Excel caps it at 255. Fix: put the " +
+                        "options in a worksheet range and pass " +
+                        "source=Sheet!$A$2:$A$9 instead.");
                 // Literal list, stored as text. A leading +/@ or a DDE pipe
                 // can be re-interpreted as a formula by Excel.
                 if (s[0] == '+' || s[0] == '@' || s[0] == '-' || s.IndexOf('|') >= 0)
@@ -378,8 +425,42 @@ namespace OMNIX.Core.Security
                 throw new ArgumentException("validation.list source must be a plain in-workbook range or named range, not a function call.");
             // Reuse the external-reference checks (formula must start with =).
             ValidateExcelFormula(s);
-            if (!Regex.IsMatch(code, "^=(('(?:[^']|'')+'|[\\p{L}0-9_ .]+)!)?\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*(:\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*)?$") &&
-                !Regex.IsMatch(code, "^=[\\p{L}_][\\p{L}0-9_.]*$"))
+            // Unquoted sheet names cannot contain spaces or start with a
+            // digit in Excel (=My Sheet!A1, =1403!A1 are parse errors);
+            // quote them (='My Sheet'!$A$1:$A$9). References must also
+            // sit on the grid (XFD1048576), and a named range cannot be
+            // an R1C1/A1 look-alike (R1C1, C, R) — all of these passed
+            // preview and threw inside Validation.Add at Apply.
+            var rangeMatch = Regex.Match(code,
+                "^=(('(?:[^']|'')+'|[\\p{L}_][\\p{L}0-9_.]*)!)?" +
+                "\\$?([A-Za-z]{1,3})\\$?([1-9][0-9]*)" +
+                "(:\\$?([A-Za-z]{1,3})\\$?([1-9][0-9]*))?$");
+            if (rangeMatch.Success)
+            {
+                foreach (int group in new[] { 3, 6 })
+                {
+                    string column = rangeMatch.Groups[group].Value;
+                    string row = rangeMatch.Groups[group + 1].Value;
+                    if (column.Length == 0) continue;
+                    int columnIndex = 0;
+                    foreach (char ch in column.ToUpperInvariant())
+                        columnIndex = columnIndex * 26 + (ch - 'A' + 1);
+                    long rowIndex;
+                    if (columnIndex > 16384 ||
+                        !long.TryParse(row, out rowIndex) ||
+                        rowIndex > 1048576)
+                        throw new ArgumentException("validation.list source range is outside the Excel grid (A1:XFD1048576).");
+                }
+                return s;
+            }
+            string name = code.Substring(1);
+            if (!Regex.IsMatch(code, "^=[\\p{L}_][\\p{L}0-9_.]*$") ||
+                Regex.IsMatch(name, "^[Rr][0-9]+[Cc][0-9]+$") ||
+                string.Equals(name, "R", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "C", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "Print_Area", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "Print_Titles", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "_FilterDatabase", StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("validation.list source must be a literal list, an in-workbook range (=Sheet!$A$2:$A$9) or a named range.");
             return s;
         }
@@ -439,7 +520,8 @@ namespace OMNIX.Core.Security
                 if (s[i] != '^') continue;
                 char next = s[i + 1];
                 if (next == '^') { i++; continue; }
-                if (char.IsLetter(next) || next == '&' || next == '#' ||
+                if (char.IsLetter(next) || char.IsDigit(next) ||
+                    next == '&' || next == '#' || next == '_' ||
                     next == '$' || next == '+' || next == '~' || next == '-')
                     throw new ArgumentException(
                         "text.find_replace " + argName + " must be plain text: Word ^ codes " +

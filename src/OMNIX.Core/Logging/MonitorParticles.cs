@@ -33,6 +33,20 @@ namespace OMNIX.Core.Logging
         public const string Range = "range";
         public const string Text = "text";
         public const string Str = "string";
+        // Excel Zoom is false (fit-to-page) or an exact percent:
+        // Bool matching collapsed 85 and true/100 to the same
+        // value and reported false rollback_verified.
+        public const string Zoom = "zoom";
+
+        // Kind is a closed set; "Text"/" text " fell to the
+        // default branch, where Format returned the full
+        // header text (document content) into the bug file
+        // and Matches lost its trailing-mark trim.
+        public static string NormalizeKind(string kind)
+        {
+            string k = (kind ?? Str).Trim().ToLowerInvariant();
+            return k.Length == 0 ? Str : k;
+        }
 
         /// <summary>Exact typed comparison. Bool accepts Word's -1/0
         /// and Excel Zoom's false; enum compares numeric value; range
@@ -42,24 +56,49 @@ namespace OMNIX.Core.Logging
         public static bool Matches(object expected, object observed,
             string kind, double tolerance)
         {
-            switch (kind ?? Str)
+            switch (NormalizeKind(kind))
             {
                 case Bool:
                     bool e, o;
                     return TryBool(expected, out e) &&
                            TryBool(observed, out o) && e == o;
+                case Zoom:
+                    long ez, oz;
+                    return TryZoom(expected, out ez) &&
+                           TryZoom(observed, out oz) && ez == oz;
                 case Int:
-                case Enum:
                     long ei, oi;
                     return TryInt(expected, out ei) &&
                            TryInt(observed, out oi) && ei == oi;
+                case Enum:
+                    long en, on;
+                    if (TryInt(expected, out en) &&
+                        TryInt(observed, out on))
+                        return en == on;
+                    // String enum name (xlPortrait) validated as
+                    // typed but could never match the read-back
+                    // enum, so a correct sheet always mismatched.
+                    string eName = expected as string;
+                    string oName = observed as string ??
+                        (observed != null &&
+                         observed.GetType().IsEnum
+                            ? observed.ToString() : null);
+                    if (eName == null && expected != null &&
+                        expected.GetType().IsEnum)
+                        eName = expected.ToString();
+                    return eName != null && oName != null &&
+                        string.Equals(eName.Trim(), oName.Trim(),
+                            StringComparison.OrdinalIgnoreCase);
                 case Double:
                     double ed, od;
                     if (!TryDouble(expected, out ed) ||
                         !TryDouble(observed, out od)) return false;
+                    // Absolute tolerance: relative 1% allowed a
+                    // 6pt error on a 612pt page width and called
+                    // readback/rollback verified. Excel margin
+                    // grid rounding is a small absolute delta.
                     double tol = tolerance > 0 ? tolerance : 0.01;
-                    return Math.Abs(ed - od) <=
-                           tol * Math.Max(1.0, Math.Abs(ed));
+                    return Math.Abs(ed - od) <= tol;
                 case Range:
                     return NormalizeRange(expected) ==
                            NormalizeRange(observed);
@@ -83,12 +122,18 @@ namespace OMNIX.Core.Logging
         public static string Format(object value, string kind)
         {
             if (value == null) return "null";
-            switch (kind ?? Str)
+            switch (NormalizeKind(kind))
             {
                 case Bool:
                     bool b;
                     return TryBool(value, out b)
                         ? (b ? "true" : "false") : "unknown";
+                case Zoom:
+                    long z;
+                    return TryZoom(value, out z)
+                        ? (z < 0 ? "false" : z.ToString(
+                            CultureInfo.InvariantCulture))
+                        : "unknown";
                 case Int:
                     long i;
                     return TryInt(value, out i)
@@ -97,7 +142,10 @@ namespace OMNIX.Core.Logging
                 case Enum:
                     long n;
                     string name = value.GetType().IsEnum
-                        ? value.ToString() : "enum";
+                        ? value.ToString()
+                        : value is string &&
+                          ((string)value).Trim().Length > 0
+                            ? ((string)value).Trim() : "enum";
                     return TryInt(value, out n)
                         ? name + ":" + n.ToString(
                             CultureInfo.InvariantCulture)
@@ -131,10 +179,16 @@ namespace OMNIX.Core.Logging
         {
             string s = value == null ? "" : value.ToString().Trim();
             if (s.Length == 0) return "";
-            int bang = s.LastIndexOf('!');
-            if (bang >= 0) s = s.Substring(bang + 1);
-            return LogRedactor.RemoveChars(s, '$', ' ', '\'')
-                .ToUpperInvariant();
+            var parts = s.Split(',');
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string part = parts[i].Trim();
+                int bang = part.LastIndexOf('!');
+                if (bang >= 0) part = part.Substring(bang + 1);
+                parts[i] = LogRedactor.RemoveChars(part, '$', ' ', '\'')
+                    .ToUpperInvariant();
+            }
+            return string.Join(",", parts);
         }
 
         private static bool TryBool(object value, out bool result)
@@ -150,10 +204,49 @@ namespace OMNIX.Core.Logging
             return false;
         }
 
+        private static bool TryZoom(object value, out long result)
+        {
+            if (value is bool) { result = (bool)value ? -1 : -2; return true; }
+            return TryInt(value, out result);
+        }
+
         private static bool TryInt(object value, out long result)
         {
             result = 0;
             if (value == null) return false;
+            // Convert.ToInt64 ROUNDS: fractional COM read-backs
+            // (1.6 for expected 2, 0.6 for true, 85.6 zoom) were
+            // certified readback_verified. Exact typed comparison
+            // requires an integral value.
+            if (value is double || value is float ||
+                value is decimal)
+            {
+                double d = Convert.ToDouble(value,
+                    CultureInfo.InvariantCulture);
+                if (double.IsNaN(d) || double.IsInfinity(d) ||
+                    d != Math.Truncate(d) ||
+                    d < long.MinValue || d > long.MaxValue)
+                    return false;
+                result = (long)d;
+                return true;
+            }
+            string text = value as string;
+            if (text != null)
+            {
+                long parsed;
+                if (long.TryParse(text.Trim(),
+                        NumberStyles.Integer,
+                        CultureInfo.InvariantCulture, out parsed))
+                { result = parsed; return true; }
+                double d;
+                if (double.TryParse(text.Trim(),
+                        NumberStyles.Float,
+                        CultureInfo.InvariantCulture, out d) &&
+                    d == Math.Truncate(d) &&
+                    d >= long.MinValue && d <= long.MaxValue)
+                { result = (long)d; return true; }
+                return false;
+            }
             try
             {
                 result = Convert.ToInt64(value,
@@ -204,10 +297,15 @@ namespace OMNIX.Core.Logging
         public static bool IsTypedValue(string valueKind,
             string valueType, int stringLength)
         {
-            switch (valueKind ?? "")
+            if (string.IsNullOrWhiteSpace(valueKind))
+                return false;
+            switch (PageSetupValue.NormalizeKind(valueKind))
             {
                 case PageSetupValue.Bool:
                     return valueType == "boolean";
+                case PageSetupValue.Zoom:
+                    return valueType == "boolean" ||
+                        valueType == "integer";
                 case PageSetupValue.Int:
                     return valueType == "integer";
                 case PageSetupValue.Double:
@@ -236,6 +334,11 @@ namespace OMNIX.Core.Logging
         public double Tolerance;
         public Func<object> Read;
         public Action<object> Write;
+        // Target identity (sheet/section/slide) the spec belongs
+        // to: evidence previously carried only the caller's
+        // sheet/range strings, so a wrong-target write looked
+        // correctly targeted in the file.
+        public string Target;
 
         public PageSetupSpec(string property, string kind,
             object expected, Func<object> read, Action<object> write)
@@ -246,7 +349,10 @@ namespace OMNIX.Core.Logging
             Func<object> read, Action<object> write)
         {
             Property = property;
-            Kind = kind ?? PageSetupValue.Str;
+            Kind = PageSetupValue.NormalizeKind(kind);
+            // Callers historically declared Zoom as Bool.
+            if (property == "Zoom" && Kind == PageSetupValue.Bool)
+                Kind = PageSetupValue.Zoom;
             Expected = expected;
             Tolerance = tolerance;
             Read = read;
@@ -268,6 +374,8 @@ namespace OMNIX.Core.Logging
             if (specs == null || specs.Count == 0) return true;
             var snapshot = new object[specs.Count];
             var snapshotted = new bool[specs.Count];
+            var applied = new bool[specs.Count];
+            long groupStart = RuntimeDiagnosticJournal.StartTimer();
 
             for (int i = 0; i < specs.Count; i++)
             {
@@ -304,13 +412,17 @@ namespace OMNIX.Core.Logging
                         spec.Expected, spec.Kind) +
                     ";before=" + PageSetupValue.Format(
                         snapshot[i], spec.Kind), null);
+                long writeStart = RuntimeDiagnosticJournal.StartTimer();
                 try
                 {
                     spec.Write(spec.Expected);
+                    applied[i] = true;
                     Particle(tool, stage, sheet, range, capability,
                         explicitRequest, spec, "applied",
                         "expected=" + PageSetupValue.Format(
-                            spec.Expected, spec.Kind), null);
+                            spec.Expected, spec.Kind) +
+                        ";stepMs=" + RuntimeDiagnosticJournal
+                            .ElapsedMs(writeStart), null);
                 }
                 catch (Exception ex)
                 {
@@ -321,7 +433,7 @@ namespace OMNIX.Core.Logging
                         ";rootCause=page_setup_apply_failed", ex);
                     bool rolled = Rollback(tool, stage, sheet, range,
                         capability, explicitRequest, specs, snapshot,
-                        snapshotted);
+                        snapshotted, applied);
                     if (explicitRequest)
                     {
                         if (!rolled)
@@ -377,13 +489,15 @@ namespace OMNIX.Core.Logging
                 RuntimeDiagnosticJournal.PageSetupParticle(tool, stage,
                     sheet, range, capability, explicitRequest,
                     "group", PageSetupValue.Int, "verified",
-                    "properties=" + specs.Count + ";verified=true",
+                    "properties=" + specs.Count + ";verified=true" +
+                    ";totalMs=" + RuntimeDiagnosticJournal
+                        .ElapsedMs(groupStart),
                     null);
                 return true;
             }
             bool rolledBack = Rollback(tool, stage, sheet, range,
                 capability, explicitRequest, specs, snapshot,
-                snapshotted);
+                snapshotted, applied);
             if (explicitRequest)
                 throw new InvalidOperationException(
                     "PageSetup read-back verification failed: " +
@@ -397,12 +511,15 @@ namespace OMNIX.Core.Logging
         private static bool Rollback(string tool, string stage,
             string sheet, string range, string capability,
             bool explicitRequest, IList<PageSetupSpec> specs,
-            object[] snapshot, bool[] snapshotted)
+            object[] snapshot, bool[] snapshotted, bool[] applied)
         {
             bool ok = true;
             for (int i = specs.Count - 1; i >= 0; i--)
             {
-                if (!snapshotted[i]) continue;
+                // Only applied specs roll back: rewriting untouched
+                // properties could itself fail/change state and
+                // falsely report rollback evidence for them.
+                if (!snapshotted[i] || !applied[i]) continue;
                 PageSetupSpec spec = specs[i];
                 Particle(tool, stage, sheet, range, capability,
                     explicitRequest, spec, "rollback_attempted",
@@ -448,9 +565,12 @@ namespace OMNIX.Core.Logging
             bool explicitRequest, PageSetupSpec spec, string status,
             string detail, Exception exception)
         {
+            string withTarget = (string.IsNullOrEmpty(spec.Target)
+                ? "" : "target=" + spec.Target + ";") + detail;
             RuntimeDiagnosticJournal.PageSetupParticle(tool, stage,
                 sheet, range, capability, explicitRequest,
-                spec.Property, spec.Kind, status, detail, exception);
+                spec.Property, spec.Kind, status, withTarget,
+                exception);
         }
     }
 }

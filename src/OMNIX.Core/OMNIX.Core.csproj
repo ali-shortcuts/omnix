@@ -177,6 +177,7 @@
     <Compile Include="AiGateway\Http\SseLineReader.cs" />
     <Compile Include="AiGateway\Models\Models.cs" />
     <Compile Include="AiGateway\PrivacyGate.cs" />
+    <Compile Include="AiGateway\ProviderPinPolicy.cs" />
     <Compile Include="AiGateway\ProviderContracts.cs" />
     <Compile Include="AiGateway\ModelTestPipeline.cs" />
     <Compile Include="AiGateway\ProviderDiagnostics.cs" />
@@ -211,6 +212,8 @@
     <Compile Include="Localization\BidiText.cs" />
     <Compile Include="Localization\TextDirection.cs" />
     <Compile Include="Logging\BugMonitor.cs" />
+    <Compile Include="Logging\ShadowMonitor.cs" />
+    <Compile Include="Logging\DualMonitor.cs" />
     <Compile Include="Logging\MonitorParticles.cs" />
     <Compile Include="Logging\ActivityMonitorGuard.cs" />
     <Compile Include="Logging\MonitorIntelligence.cs" />
@@ -225,6 +228,7 @@
     <Compile Include="Security\UntrustedData.cs" />
     <Compile Include="Security\OfficeWriteSafety.cs" />
     <Compile Include="Security\SecurityPolicy.cs" />
+    <Compile Include="Settings\FeatureFlags.cs" />
     <Compile Include="Settings\OmnixSettings.cs" />
     <Compile Include="Settings\SettingsManager.cs" />
     <Compile Include="Settings\SettingsMerge.cs" />
