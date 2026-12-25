@@ -715,7 +715,7 @@ namespace OMNIX.Core.Logging
                     .Append(" local=").Append(BugMonitor.FormatLocal(utc))
                     .Append(" [").Append(Thread.CurrentThread.ManagedThreadId)
                     .Append("] ")
-                    .Append(RedactCapped(message).Replace("\r", "\\r").Replace("\n", "\\n")).Append(Environment.NewLine);
+                    .Append(LogRedactor.ReplaceLiteral(LogRedactor.ReplaceLiteral(RedactCapped(message), "\r", "\\r"), "\n", "\\n")).Append(Environment.NewLine);
                 bool appended;
                 lock (Gate)
                     appended = LogFileWriter.TryAppend(
@@ -873,10 +873,11 @@ namespace OMNIX.Core.Logging
                 // physical line (fake request_complete) landed in
                 // runtime-events.jsonl. Emit a valid marker with
                 // the redacted text as ONE escaped string field.
-                string text = (exportGrade
+                string text = LogRedactor.ReplaceLiteral(
+                    LogRedactor.ReplaceLiteral(exportGrade
                         ? Logger.RedactCappedExport(line, 4000)
-                        : RedactCapped(line, 4000))
-                    .Replace("\r", "\\r").Replace("\n", "\\n");
+                        : RedactCapped(line, 4000),
+                        "\r", "\\r"), "\n", "\\n");
                 return new JObject
                 {
                     ["event"] = "invalid_json_line",

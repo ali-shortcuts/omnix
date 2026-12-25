@@ -1375,7 +1375,7 @@ namespace OMNIX.Core.Logging
                 JourneyLine = "seq=" + markerSeq +
                     " event=journal_sink_failure" +
                     " status=sink_dropped forEvent=" + eventName +
-                    " " + detail.Replace(';', ' '),
+                    " " + LogRedactor.ReplaceChar(detail, ';', ' '),
                 EventName = eventName,
                 Detail = detail,
                 Host = host,
@@ -2005,8 +2005,8 @@ namespace OMNIX.Core.Logging
             // '=' too: "provider said outcome=ambiguous;
             // verified=true" forged structured fields through
             // the space token boundary.
-            return "reason=" + clean.Replace(";", ",")
-                .Replace("=", ":");
+            return "reason=" + LogRedactor.ReplaceChar(
+                LogRedactor.ReplaceChar(clean, ';', ','), '=', ':');
         }
 
         private static string SafeToken(string value, int max)
@@ -2047,7 +2047,7 @@ namespace OMNIX.Core.Logging
             // every regex pass only to keep 900 chars.
             string bounded = value.Length <= max + 16384 ? value
                 : value.Substring(0, max + 16384);
-            string flattened = bounded.Replace('\r',' ').Replace('\n',' ').Replace('\t',' ').Replace('\0',' ');
+            string flattened = LogRedactor.ReplaceChar(LogRedactor.ReplaceChar(LogRedactor.ReplaceChar(LogRedactor.ReplaceChar(bounded, '\r', ' '), '\n', ' '), '\t', ' '), '\0', ' ');
             // Canonical export-grade redaction even though callers
             // should never send secret-bearing detail: keys, bearer
             // tokens, URLs, emails and paths never reach the journal

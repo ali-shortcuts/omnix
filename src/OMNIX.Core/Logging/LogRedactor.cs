@@ -1667,7 +1667,7 @@ namespace OMNIX.Core.Logging
 
         // Slice-rebuild literal replacement (string.Replace semantics,
         // ordinal): only kept slices and the replacement flow out.
-        private static string ReplaceLiteral(string text, string needle,
+        internal static string ReplaceLiteral(string text, string needle,
             string replacement)
         {
             int at = text.IndexOf(needle, StringComparison.Ordinal);

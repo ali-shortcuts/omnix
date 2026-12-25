@@ -206,8 +206,19 @@ internal static class BughuntUi0707Tests
         string docsGate = Read(root, "build/check-docs-counts.py");
         string workflow = Read(root,
             ".github/workflows/database-tests.yml");
-        check(Has(docsGate, "[0-9]{5,}") &&
-              Has(workflow, "always() && hashFiles('test-output.log')"),
+        // 20-machine form: shards upload their logs with
+        // if: always() and the summary job (also always()) runs
+        // the --test-log docs gate on the aggregated total, so a
+        // red shard still cannot skip the gate. The pre-shard
+        // single-machine form gated the step itself with
+        // always() && hashFiles('test-output.log').
+        bool gateRunsOnRed =
+            Has(workflow, "always() && hashFiles('test-output.log')") ||
+            (Has(workflow, "if: always()") &&
+             Has(workflow, "test-output-shard-") &&
+             Has(workflow,
+                 "check-docs-counts.py --test-log test-output.log"));
+        check(Has(docsGate, "[0-9]{5,}") && gateRunsOnRed,
             "ui0707: docs gate catches ungrouped totals, runs on red");
     }
 }

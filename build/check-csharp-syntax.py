@@ -53,6 +53,200 @@ def find_csc():
     return None, None
 
 
+# --- Missing-using scan -------------------------------------------------
+# The syntax parse above cannot see CS0246 (type not found): a split
+# partial-class file that uses KeyEventArgs without
+# `using System.Windows.Input;` parsed clean locally and only failed
+# the Windows CI build (ChatView.HeroTools.cs, v0.2 round 2). This
+# scan checks a curated map of WPF namespaces to type names: a type
+# used in a strong position (declaration/parameter/new/is/as/typeof/
+# cast/generic/array) or as a static qualifier (Type.Member), in a
+# file that neither imports the namespace nor fully qualifies the
+# use, fails the gate. Weak positions (member names, enum labels,
+# object-initializer names) never fail. Types defined by the project
+# itself are excluded. Verified zero false positives on the tree.
+WPF_TYPES = {
+    "System.Windows": """RoutedEventArgs RoutedEvent DependencyObject
+        DependencyProperty DependencyPropertyChangedEventArgs
+        FrameworkElement UIElement Window Application MessageBox
+        Visibility Thickness CornerRadius GridLength
+        ResourceDictionary Style Setter Trigger DataTemplate
+        ControlTemplate Freezable SizeChangedEventArgs DragEventArgs
+        SystemParameters Clipboard DragDrop HorizontalAlignment
+        VerticalAlignment TextWrapping TextAlignment FontWeights
+        FontStyles FlowDirection""",
+    "System.Windows.Controls": """UserControl Button TextBox TextBlock
+        Grid StackPanel DockPanel Canvas Border ScrollViewer ListBox
+        ListView ComboBox CheckBox RadioButton Label ContentControl
+        ItemsControl TabControl TabItem Menu MenuItem ContextMenu
+        ToolTip ProgressBar Slider Image MediaElement RichTextBox
+        PasswordBox Expander GroupBox Separator Viewbox WrapPanel
+        DataGrid TreeView TreeViewItem HeaderedContentControl
+        AccessText Frame Page InkCanvas DocumentViewer
+        TextChangedEventArgs SelectionChangedEventArgs
+        ScrollChangedEventArgs Orientation Dock ScrollBarVisibility
+        VirtualizingStackPanel""",
+    "System.Windows.Controls.Primitives": """ToggleButton Popup Thumb
+        ScrollBar Selector ButtonBase RangeBase UniformGrid
+        RepeatButton TickBar Track""",
+    "System.Windows.Input": """KeyEventArgs MouseEventArgs
+        MouseButtonEventArgs MouseWheelEventArgs Keyboard Key Cursors
+        IInputElement KeyboardFocusChangedEventArgs
+        TextCompositionEventArgs MouseButton ModifierKeys KeyGesture
+        InputBinding CommandBinding RoutedCommand FocusManager
+        TraversalRequest FocusNavigationDirection Mouse Cursor
+        QueryCursorEventArgs CanExecuteRoutedEventArgs
+        ExecutedRoutedEventArgs""",
+    "System.Windows.Documents": """FlowDocument Paragraph Run Inline
+        Block TextRange TextPointer Hyperlink Span Bold Italic
+        Underline TextElement Adorner AdornerLayer""",
+    "System.Windows.Media": """Brush SolidColorBrush Colors
+        Brushes DrawingContext Visual ImageSource FontFamily
+        Typeface GradientStop LinearGradientBrush RadialGradientBrush
+        Transform ScaleTransform RotateTransform TranslateTransform
+        Geometry PathGeometry EllipseGeometry RectangleGeometry
+        LineGeometry StreamGeometry DrawingGroup RenderOptions
+        TextOptions VisualTreeHelper HitTestResult""",
+    "System.Windows.Media.Imaging": """BitmapImage BitmapSource
+        BitmapFrame PngBitmapEncoder JpegBitmapEncoder
+        RenderTargetBitmap BitmapEncoder BitmapDecoder""",
+    "System.Windows.Media.Animation": """Storyboard DoubleAnimation
+        ColorAnimation Timeline EasingFunctionBase
+        QuadraticEase CubicEase""",
+    "System.Windows.Automation": """AutomationProperties AutomationPeer
+        AutomationElement InvokePattern ValuePattern SelectionPattern
+        ExpandCollapsePattern TogglePattern ScrollPattern""",
+    "System.Windows.Shapes": """Rectangle Ellipse Line Polygon
+        Polyline Shape""",
+    "System.Windows.Threading": """Dispatcher DispatcherTimer
+        DispatcherPriority DispatcherObject DispatcherFrame
+        DispatcherOperation""",
+    "System.Windows.Data": """Binding BindingOperations
+        CollectionViewSource IValueConverter IMultiValueConverter
+        PropertyGroupDescription BindingMode UpdateSourceTrigger""",
+    "System.Windows.Navigation": """NavigationService PageFunction
+        NavigationWindow""",
+    "System.Windows.Interop": """WindowInteropHelper HwndSource
+        ComponentDispatcher InteropBitmap""",
+}
+# Static-qualifier uses that are really inherited members / fields.
+MEDIUM_ALLOW = {"Dispatcher", "Application"}
+
+
+def strip_comments_strings(text):
+    """Blank comments, string and char literals (verbatim-aware),
+    preserving length and newlines."""
+    out = list(text)
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        two = text[i:i + 2]
+        if two == "//":
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            for k in range(i, j):
+                out[k] = " "
+            i = j
+        elif two == "/*":
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            for k in range(i, j):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = j
+        elif c == "@" and text[i + 1:i + 2] == '"':
+            j = i + 2
+            while j < n:
+                if text[j] == '"':
+                    if text[j + 1:j + 2] == '"':
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            for k in range(i, min(j, n)):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = j
+        elif c == '"' or (c == "$" and text[i + 1:i + 2] == '"'):
+            j = i + 1 if c == '"' else i + 2
+            while j < n and text[j] not in '"\n':
+                if text[j] == "\\":
+                    j += 1
+                j += 1
+            j = min(j + 1, n)
+            for k in range(i, j):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = j
+        elif c == "'":
+            j = i + 1
+            while j < n and text[j] not in "'\n":
+                if text[j] == "\\":
+                    j += 1
+                j += 1
+            if j < n and text[j] == "'":
+                j += 1
+                for k in range(i, j):
+                    out[k] = " "
+                i = j
+            else:
+                i += 1
+        else:
+            i += 1
+    return "".join(out)
+
+
+def missing_using_errors(files):
+    type_ns = {}
+    for ns, names in WPF_TYPES.items():
+        for name in names.split():
+            type_ns.setdefault(name, []).append(ns)
+    texts = {}
+    defined = set()
+    for rel in files:
+        raw = (ROOT / rel).read_text(encoding="utf-8", errors="replace")
+        texts[rel] = strip_comments_strings(raw)
+        defined.update(re.findall(
+            r"\b(?:class|struct|enum|interface)\s+(\w+)", texts[rel]))
+    errors = []
+    for rel in files:
+        if not rel.startswith("src/"):
+            continue
+        text = texts[rel]
+        if text.count("{") != text.count("}"):
+            errors.append("%s: stripped brace imbalance (%d/%d); "
+                          "scanner or source is broken"
+                          % (rel, text.count("{"), text.count("}")))
+            continue
+        imported = set(re.findall(
+            r"^\s*using\s+(?:static\s+)?([\w.]+)\s*;",
+            text, re.M))
+        words = set(re.findall(r"\w+", text))
+        for name, namespaces in sorted(type_ns.items()):
+            if name in defined or name not in words:
+                continue
+            if any(ns in imported for ns in namespaces):
+                continue
+            strong = re.search(
+                r"(?<![\w.])(?:new\s+|is\s+|as\s+|typeof\s*\(\s*"
+                r"|<\s*)" + name + r"\b"
+                r"|(?<![\w.])" + name +
+                r"\s*(?:\[\]|\?)?\s+\w+\s*[,)=;{]"
+                r"|(?<![\w.])" + name + r"\s*<", text)
+            medium = None
+            if not strong and name not in MEDIUM_ALLOW:
+                medium = re.search(
+                    r"(?<![\w.])" + name + r"\s*\.\s*\w", text)
+            hit = strong or medium
+            if hit:
+                line = text.count("\n", 0, hit.start()) + 1
+                errors.append(
+                    "%s(%d): %s used without using %s;"
+                    % (rel, line, name, " or ".join(namespaces)))
+    return errors
+
+
 def main():
     files = sorted(
         str(p.relative_to(ROOT))
@@ -84,14 +278,16 @@ def main():
                 if SYNTAX.search(line):
                     tag = define or "plain"
                     errors.append("[%s] %s" % (tag, line.strip()))
+    errors.extend(missing_using_errors(files))
     if errors:
-        print("check-csharp-syntax: %d syntax error(s) in %d files:"
+        print("check-csharp-syntax: %d syntax/using error(s) in %d files:"
               % (len(errors), len(files)))
         for e in sorted(set(errors)):
             print("  " + e)
         return 1
     print("check-csharp-syntax: OK (%d .cs files parsed, plain + "
-          "OMNIX_PURE_TEST, LangVersion 7.3)" % len(files))
+          "OMNIX_PURE_TEST, LangVersion 7.3; missing-using scan clean)"
+          % len(files))
     return 0
 
 
