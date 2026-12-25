@@ -552,7 +552,7 @@ namespace OMNIX.Core.Context
                 {
                     if (sequence[i].Shape != null &&
                         sequence[i].Shape.Id == shape.Id &&
-                        sequence[i].EffectId == effect)
+                        sequence[i].EffectType == effect)
                         throw new InvalidOperationException(
                             "Shape '" + shape.Name + "' already has the " +
                             effect + " animation; refusing to stack a duplicate.");

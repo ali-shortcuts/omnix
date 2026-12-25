@@ -74,6 +74,9 @@ namespace OMNIX.Core.Ui
         // render thousands of rows unasked.
         private int _modelRenderCap = 500;
         private string _modelRenderCapProvider;
+        // Fingerprint of the endpoint/protocol/credential set the
+        // discovered catalog belongs to; null = no valid catalog.
+        private string _catalogFingerprint;
 
         // Only Get API Key pages open from Settings; every host below is
         // an official key/console page for a preset provider.

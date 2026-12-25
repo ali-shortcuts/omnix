@@ -171,12 +171,12 @@ namespace OMNIX.Core.Diagnostics
             // MSI installs: versioned Office keys, newest first.
             if (info.OfficeVersionRaw.Length == 0)
             {
-                foreach (string version in new[] { "16.0", "15.0", "14.0", "12.0" })
+                foreach (string msiVersion in new[] { "16.0", "15.0", "14.0", "12.0" })
                 {
-                    if (HklmString(@"SOFTWARE\Microsoft\Office\" + version +
+                    if (HklmString(@"SOFTWARE\Microsoft\Office\" + msiVersion +
                             @"\Common\InstallRoot", "Path") != null)
                     {
-                        info.OfficeVersionRaw = version;
+                        info.OfficeVersionRaw = msiVersion;
                         if (info.OfficeProvenance == "unknown")
                             info.OfficeProvenance = "msi";
                         break;

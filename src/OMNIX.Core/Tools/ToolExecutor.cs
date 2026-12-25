@@ -1988,7 +1988,7 @@ namespace OMNIX.Core.Tools
                     "confirmation · " + call.Name);
                 try
                 {
-                    reconfirmed = await WriteConfirmation(preview)
+                    reconfirmed = await WriteConfirmation(preview, ct)
                         .ConfigureAwait(true);
                 }
                 catch (OperationCanceledException) { throw; }
@@ -2382,7 +2382,7 @@ namespace OMNIX.Core.Tools
                 confirmed ? "approved" : "cancelled", null, null, null);
             ExitConfirmationWait(ToolNames.BuildDatabase,
                 confirmed &&
-                !ModeTightenedAfterConfirmation(modeBeforeConfirmation));
+                !ModeTightenedAfterConfirmation(modeBeforeDbConfirmation));
             if (confirmed &&
                 ModeTightenedAfterConfirmation(modeBeforeDbConfirmation))
             {

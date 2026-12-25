@@ -145,14 +145,16 @@ internal static class BughuntDb1237Tests
     private static void DirectionLanguageBi()
     {
         // selection.direction/language set only LanguageID; Word
-        // proofing for Dari/Arabic runs uses LanguageIDBi.
+        // proofing for Dari/Arabic runs: LanguageID is the
+        // complex-script language, LanguageIDOther the Latin one
+        // (Word PIA has no Range.LanguageIDBi).
         string lane = Src(
             "src/OMNIX.Core/Context/OfficeCapabilityWordLane.cs");
         string ext = Src(
             "src/OMNIX.Core/Context/OfficeCapabilityExtensions.cs");
-        Check(lane.Contains("sel.Range.LanguageIDBi"),
-            "bughunt-db1237: direction sets LanguageIDBi");
-        Check(ext.Contains("sel.Range.LanguageIDBi"),
-            "bughunt-db1237: selection.language sets LanguageIDBi");
+        Check(lane.Contains("sel.Range.LanguageIDOther"),
+            "bughunt-db1237: direction sets LanguageIDOther");
+        Check(ext.Contains("sel.Range.LanguageIDOther"),
+            "bughunt-db1237: selection.language sets LanguageIDOther");
     }
 }

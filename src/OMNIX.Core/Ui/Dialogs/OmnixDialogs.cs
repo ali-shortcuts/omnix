@@ -331,12 +331,13 @@ namespace OMNIX.Core.Ui.Dialogs
             string textKey = "S.Privacy.ConfirmText")
         {
             return ConfirmCloudSend(providerDisplayName, detailLine,
-                System.Threading.CancellationToken.None, null);
+                System.Threading.CancellationToken.None, null, textKey);
         }
 
         public static Tuple<bool, bool> ConfirmCloudSend(
             string providerDisplayName, string detailLine,
-            System.Threading.CancellationToken ct, Action onStop)
+            System.Threading.CancellationToken ct, Action onStop,
+            string textKey = "S.Privacy.ConfirmText")
         {
             bool allowed = false;
             bool remember = false;

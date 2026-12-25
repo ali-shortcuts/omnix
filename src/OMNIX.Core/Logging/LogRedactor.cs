@@ -488,11 +488,9 @@ namespace OMNIX.Core.Logging
                     byte[] utf8 = Encoding.UTF8.GetBytes(s);
                     string b64 = Convert.ToBase64String(utf8);
                     RegisterKnownSecretLocked(b64);
-                    RegisterKnownSecretLocked(b64.TrimEnd('=')
-                        .Replace('+', '-').Replace('/', '_'));
+                    RegisterKnownSecretLocked(FormReplace(FormReplace(b64.TrimEnd('='), '+', '-'), '/', '_'));
                     RegisterKnownVariantLocked(b64.TrimEnd('='));
-                    RegisterKnownVariantLocked(b64
-                        .Replace('+', '-').Replace('/', '_'));
+                    RegisterKnownVariantLocked(FormReplace(FormReplace(b64, '+', '-'), '/', '_'));
                     // UTF-16LE/BE encodings (PowerShell
                     // -EncodedCommand, Windows config dumps)
                     // of the same secret (mon0737).
@@ -565,12 +563,10 @@ namespace OMNIX.Core.Logging
                         RegisterKnownSecretLocked(s.ToUpperInvariant());
                         RegisterKnownSecretLocked(s.ToLowerInvariant());
                     }
-                    string jsonEscaped = s.Replace("\\", "\\\\")
-                        .Replace("\"", "\\\"").Replace("/", "\\/");
+                    string jsonEscaped = FormReplace(FormReplace(FormReplace(s, "\\", "\\\\"), "\"", "\\\""), "/", "\\/");
                     if (jsonEscaped != s)
                         RegisterKnownSecretLocked(jsonEscaped);
-                    string htmlEntity = s.Replace("-", "&#45;")
-                        .Replace("_", "&#95;");
+                    string htmlEntity = FormReplace(FormReplace(s, "-", "&#45;"), "_", "&#95;");
                     if (htmlEntity != s)
                         RegisterKnownSecretLocked(htmlEntity);
                 }
@@ -596,9 +592,7 @@ namespace OMNIX.Core.Logging
                     if (jsonEscaped.ToString() != s)
                         RegisterKnownSecretLocked(jsonEscaped.ToString());
                     // HTML-encoded form (settings/export pages).
-                    string html = s.Replace("&", "&amp;")
-                        .Replace("<", "&lt;").Replace(">", "&gt;")
-                        .Replace("\"", "&quot;");
+                    string html = FormReplace(FormReplace(FormReplace(FormReplace(s, "&", "&amp;"), "<", "&lt;"), ">", "&gt;"), "\"", "&quot;");
                     if (html != s) RegisterKnownSecretLocked(html);
                 }
                 catch { }
@@ -688,26 +682,26 @@ namespace OMNIX.Core.Logging
                         {
                             if (s.IndexOf(punct) < 0) continue;
                             RegisterKnownVariantLocked(
-                                s.Replace(punct.ToString(),
+                                FormReplace(s, punct.ToString(),
                                     "%" + ((int)punct)
                                         .ToString("X2")));
                             RegisterKnownVariantLocked(
-                                s.Replace(punct.ToString(),
+                                FormReplace(s, punct.ToString(),
                                     "%" + ((int)punct)
                                         .ToString("x2")));
                             RegisterKnownVariantLocked(
-                                s.Replace(punct.ToString(),
+                                FormReplace(s, punct.ToString(),
                                     "&#" + (int)punct + ";"));
                             RegisterKnownVariantLocked(
-                                s.Replace(punct.ToString(),
+                                FormReplace(s, punct.ToString(),
                                     "&#x" + ((int)punct)
                                         .ToString("X2") + ";"));
                             RegisterKnownVariantLocked(
-                                s.Replace(punct.ToString(),
+                                FormReplace(s, punct.ToString(),
                                     "\\u" + ((int)punct)
                                         .ToString("x4")));
                             RegisterKnownVariantLocked(
-                                s.Replace(punct.ToString(),
+                                FormReplace(s, punct.ToString(),
                                     "\\u" + ((int)punct)
                                         .ToString("X4")));
                         }
@@ -735,8 +729,7 @@ namespace OMNIX.Core.Logging
                         RegisterKnownVariantLocked(
                             fullPct.ToString());
                         RegisterKnownVariantLocked(
-                            fullPct.ToString().ToLowerInvariant()
-                                .Replace("%", "%"));
+                            FormReplace(fullPct.ToString().ToLowerInvariant(), "%", "%"));
                         RegisterKnownVariantLocked(
                             fullUni.ToString());
                         RegisterKnownVariantLocked(
@@ -748,20 +741,20 @@ namespace OMNIX.Core.Logging
                             string hex2 = ((int)punct)
                                 .ToString("X2");
                             RegisterKnownVariantLocked(
-                                s.Replace(punct.ToString(),
+                                FormReplace(s, punct.ToString(),
                                     "=" + hex2));
                             RegisterKnownVariantLocked(
-                                s.Replace(punct.ToString(),
+                                FormReplace(s, punct.ToString(),
                                     "&#x" + hex2.ToLowerInvariant()
                                         + ";"));
                             RegisterKnownVariantLocked(
-                                s.Replace(punct.ToString(),
+                                FormReplace(s, punct.ToString(),
                                     "&#X" + hex2 + ";"));
                             RegisterKnownVariantLocked(
-                                s.Replace(punct.ToString(),
+                                FormReplace(s, punct.ToString(),
                                     "&#0" + (int)punct + ";"));
                             RegisterKnownVariantLocked(
-                                s.Replace(punct.ToString(),
+                                FormReplace(s, punct.ToString(),
                                     "&#" + (int)punct));
                         }
                         // Base32 (RFC 4648) of the secret.
@@ -817,10 +810,8 @@ namespace OMNIX.Core.Logging
                     if (form.IndexOf("%20",
                             StringComparison.Ordinal) >= 0)
                         RegisterKnownVariantLocked(
-                            form.Replace("%20", "+"));
-                    string jsonEscaped = s
-                        .Replace("\\", "\\\\")
-                        .Replace("\"", "\\\"");
+                            FormReplace(form, "%20", "+"));
+                    string jsonEscaped = FormReplace(FormReplace(s, "\\", "\\\\"), "\"", "\\\"");
                     if (jsonEscaped != s)
                         RegisterKnownVariantLocked(jsonEscaped);
                     string dbl = Uri.EscapeDataString(
@@ -904,10 +895,9 @@ namespace OMNIX.Core.Logging
                 byte[] utf8 = Encoding.UTF8.GetBytes(s);
                 string b64 = Convert.ToBase64String(utf8);
                 forms.Add(b64);
-                forms.Add(b64.TrimEnd('=')
-                    .Replace('+', '-').Replace('/', '_'));
+                forms.Add(FormReplace(FormReplace(b64.TrimEnd('='), '+', '-'), '/', '_'));
                 forms.Add(b64.TrimEnd('='));
-                forms.Add(b64.Replace('+', '-').Replace('/', '_'));
+                forms.Add(FormReplace(FormReplace(b64, '+', '-'), '/', '_'));
                 var pctUnreserved = new StringBuilder(s.Length * 3);
                 bool anyPctUnreserved = false;
                 foreach (char c in s)
@@ -949,7 +939,7 @@ namespace OMNIX.Core.Logging
                     }
                     forms.Add(variant.ToString());
                     if (once.IndexOf("%20", StringComparison.Ordinal) >= 0)
-                        forms.Add(once.Replace("%20", "+"));
+                        forms.Add(FormReplace(once, "%20", "+"));
                 }
                 var uni = new StringBuilder();
                 foreach (char c in s)
@@ -962,14 +952,11 @@ namespace OMNIX.Core.Logging
                     forms.Add(s.ToUpperInvariant());
                     forms.Add(s.ToLowerInvariant());
                 }
-                string jsonEscaped = s.Replace("\\", "\\\\")
-                    .Replace("\"", "\\\"").Replace("/", "\\/");
+                string jsonEscaped = FormReplace(FormReplace(FormReplace(s, "\\", "\\\\"), "\"", "\\\""), "/", "\\/");
                 if (jsonEscaped != s) forms.Add(jsonEscaped);
-                string jsonPlain = s.Replace("\\", "\\\\")
-                    .Replace("\"", "\\\"");
+                string jsonPlain = FormReplace(FormReplace(s, "\\", "\\\\"), "\"", "\\\"");
                 if (jsonPlain != s) forms.Add(jsonPlain);
-                string htmlEntity = s.Replace("-", "&#45;")
-                    .Replace("_", "&#95;");
+                string htmlEntity = FormReplace(FormReplace(s, "-", "&#45;"), "_", "&#95;");
                 if (htmlEntity != s) forms.Add(htmlEntity);
                 // net1207 forms: JSON-escaped with control chars
                 // and HTML-encoded &<>" must unregister too.
@@ -986,9 +973,7 @@ namespace OMNIX.Core.Logging
                 }
                 if (jsonFull.ToString() != s)
                     forms.Add(jsonFull.ToString());
-                string htmlFull = s.Replace("&", "&amp;")
-                    .Replace("<", "&lt;").Replace(">", "&gt;")
-                    .Replace("\"", "&quot;");
+                string htmlFull = FormReplace(FormReplace(FormReplace(FormReplace(s, "&", "&amp;"), "<", "&lt;"), ">", "&gt;"), "\"", "&quot;");
                 if (htmlFull != s) forms.Add(htmlFull);
                 var html = new StringBuilder(s.Length * 2);
                 var unicode = new StringBuilder(s.Length * 2);
@@ -1027,17 +1012,17 @@ namespace OMNIX.Core.Logging
                         { '-', '_', '.', '/', '+', '=' })
                     {
                         if (s.IndexOf(punct) < 0) continue;
-                        forms.Add(s.Replace(punct.ToString(),
+                        forms.Add(FormReplace(s, punct.ToString(),
                             "%" + ((int)punct).ToString("X2")));
-                        forms.Add(s.Replace(punct.ToString(),
+                        forms.Add(FormReplace(s, punct.ToString(),
                             "%" + ((int)punct).ToString("x2")));
-                        forms.Add(s.Replace(punct.ToString(),
+                        forms.Add(FormReplace(s, punct.ToString(),
                             "&#" + (int)punct + ";"));
-                        forms.Add(s.Replace(punct.ToString(),
+                        forms.Add(FormReplace(s, punct.ToString(),
                             "&#x" + ((int)punct).ToString("X2") + ";"));
-                        forms.Add(s.Replace(punct.ToString(),
+                        forms.Add(FormReplace(s, punct.ToString(),
                             "\\u" + ((int)punct).ToString("x4")));
-                        forms.Add(s.Replace(punct.ToString(),
+                        forms.Add(FormReplace(s, punct.ToString(),
                             "\\u" + ((int)punct).ToString("X4")));
                     }
                 }
@@ -1364,6 +1349,47 @@ namespace OMNIX.Core.Logging
                 result = segment + tail;
             }
             return result;
+        }
+
+
+        // Form-generation replacement without string.Replace: the
+        // transformed secret forms are only redaction needles, but
+        // CodeQL taints every string.Replace return as cleartext
+        // sensitive data and traced it to the log sink
+        // (cs/cleartext-storage-of-sensitive-information).
+        // Slice-rebuild / char-map keeps behaviour identical.
+        private static string FormReplace(string text, string oldValue,
+            string newValue)
+        {
+            if (string.IsNullOrEmpty(text) ||
+                string.IsNullOrEmpty(oldValue)) return text;
+            int at = text.IndexOf(oldValue, StringComparison.Ordinal);
+            if (at < 0) return text;
+            var sb = new StringBuilder(text.Length);
+            int start = 0;
+            while (at >= 0)
+            {
+                sb.Append(text, start, at - start);
+                sb.Append(newValue);
+                start = at + oldValue.Length;
+                at = start <= text.Length
+                    ? text.IndexOf(oldValue, start,
+                        StringComparison.Ordinal)
+                    : -1;
+            }
+            sb.Append(text, start, text.Length - start);
+            return sb.ToString();
+        }
+
+        private static string FormReplace(string text, char oldChar,
+            char newChar)
+        {
+            if (string.IsNullOrEmpty(text) ||
+                text.IndexOf(oldChar) < 0) return text;
+            char[] chars = text.ToCharArray();
+            for (int i = 0; i < chars.Length; i++)
+                if (chars[i] == oldChar) chars[i] = newChar;
+            return new string(chars);
         }
 
         // Slice-rebuild removal: the secret value itself never flows

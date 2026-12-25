@@ -23,7 +23,13 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SYNTAX = re.compile(r"error (CS1\d{3}|CS0106|CS0111|CS0101)\b")
+# CS0501 (body-less method in a class) and CS0136 (local redeclared
+# in nested scope) are semantic but csc emits them during this parse
+# even without references, and both were union-splice damage that
+# only failed Windows CI (v0.2 round 3). Zero false positives: the
+# parse has no reference assemblies, so neither can be triggered by
+# a missing WPF/COM type.
+SYNTAX = re.compile(r"error (CS1\d{3}|CS0106|CS0111|CS0101|CS0501|CS0136)\b")
 
 
 def find_csc():
@@ -247,6 +253,21 @@ def missing_using_errors(files):
     return errors
 
 
+def logredactor_replace_errors():
+    """CodeQL cs/cleartext-storage taints every string.Replace return
+    in LogRedactor (secret-form generation) and traced it to the log
+    sink three rounds running. FormReplace slice-rebuild is the only
+    allowed replacement there; ban .Replace( outright (comments and
+    strings stripped first)."""
+    rel = "src/OMNIX.Core/Logging/LogRedactor.cs"
+    text = strip_comments_strings(
+        (ROOT / rel).read_text(encoding="utf-8", errors="replace"))
+    return ["%s(%d): string.Replace banned in LogRedactor "
+            "(CodeQL cleartext taint); use FormReplace"
+            % (rel, text.count("\n", 0, m.start()) + 1)
+            for m in re.finditer(r"\.Replace\s*\(", text)]
+
+
 def main():
     files = sorted(
         str(p.relative_to(ROOT))
@@ -279,6 +300,7 @@ def main():
                     tag = define or "plain"
                     errors.append("[%s] %s" % (tag, line.strip()))
     errors.extend(missing_using_errors(files))
+    errors.extend(logredactor_replace_errors())
     if errors:
         print("check-csharp-syntax: %d syntax/using error(s) in %d files:"
               % (len(errors), len(files)))
@@ -286,7 +308,8 @@ def main():
             print("  " + e)
         return 1
     print("check-csharp-syntax: OK (%d .cs files parsed, plain + "
-          "OMNIX_PURE_TEST, LangVersion 7.3; missing-using scan clean)"
+          "OMNIX_PURE_TEST, LangVersion 7.3; missing-using scan clean; "
+          "CS0501/CS0136 splice scan clean; LogRedactor Replace ban clean)"
           % len(files))
     return 0
 

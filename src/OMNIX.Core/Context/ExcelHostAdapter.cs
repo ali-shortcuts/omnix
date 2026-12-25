@@ -998,7 +998,7 @@ namespace OMNIX.Core.Context
                             Kind = JournalRevertKind.ExcelShapeText,
                             Sheet = ws.Name,
                             ShapeName = shape.Name,
-                            ShapeId = shape.Id,
+                            ShapeId = shape.ID,
                             BeforeText = before,
                             AfterText = after,
                             Truncated = before.Length > 32767 ||
@@ -1964,7 +1964,7 @@ namespace OMNIX.Core.Context
                     }
                     Excel.Shape shape = null;
                     foreach (Excel.Shape candidate in shapeSheet.Shapes)
-                        if (candidate.Id == snapshot.ShapeId)
+                        if (candidate.ID == snapshot.ShapeId)
                             shape = candidate;
                     if (shape == null || shape.TextFrame2 == null ||
                         shape.TextFrame2.TextRange == null)

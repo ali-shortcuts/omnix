@@ -76,7 +76,7 @@ namespace OMNIX.Core.Ui
             public Section Content;
             public ChatRole Role;
             public DateTime TimestampUtc;
-            public BlockUIContainer ImageBlock;
+            public Block ImageBlock;
             public string Text = "";         // latest raw text
             public string RenderedText;      // what the section currently shows (null = never)
             public Paragraph StreamingParagraph;

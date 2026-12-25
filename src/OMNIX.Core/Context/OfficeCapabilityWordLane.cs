@@ -877,7 +877,10 @@ namespace OMNIX.Core.Context
                 format.Alignment =
                     Word.WdParagraphAlignment.wdAlignParagraphCenter;
             sel.Range.LanguageID = (Word.WdLanguageID)plan.LanguageId;
-            sel.Range.LanguageIDBi = (Word.WdLanguageID)plan.LanguageId;
+            // Word PIA has no Range.LanguageIDBi: in RTL Word,
+            // LanguageID is the complex-script language and
+            // LanguageIDOther the Latin one; set both.
+            sel.Range.LanguageIDOther = (Word.WdLanguageID)plan.LanguageId;
             if (plan.FontName != null)
             {
                 sel.Font.Name = plan.FontName;
