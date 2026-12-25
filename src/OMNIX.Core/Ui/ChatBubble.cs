@@ -155,9 +155,6 @@ namespace OMNIX.Core.Ui
             _timestampUtc = turn.TimestampUtc;
             string lang = UiLanguage;
 
-            // Themed selection (forced-colors Highlight in HC).
-            _body.SetResourceReference(RichTextBox.SelectionBrushProperty, "B.Selection");
-            _body.SetResourceReference(RichTextBox.SelectionTextBrushProperty, "B.SelectionForeground");
             System.Windows.Automation.AutomationProperties.SetAutomationId(
                 this, IsUser ? "OMNIX.UserBubble" : "OMNIX.AssistantBubble");
             System.Windows.Automation.AutomationProperties.SetName(
@@ -297,6 +294,9 @@ namespace OMNIX.Core.Ui
                 _image, Localization.Strings.T("S.Chat.AttachedImage", lang));
             stack.Children.Add(_image);
 
+            // Themed selection (forced-colors Highlight in HC).
+            _body.SetResourceReference(RichTextBox.SelectionBrushProperty, "B.Selection");
+            _body.SetResourceReference(RichTextBox.SelectionTextBrushProperty, "B.SelectionForeground");
             _body.SetResourceReference(Control.ForegroundProperty,
                 IsUser ? "B.BubbleUserForeground" : "B.BubbleAiForeground");
             Child = stack;

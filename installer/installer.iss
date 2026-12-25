@@ -1186,8 +1186,7 @@ begin
   try
     if ProgressMax > 0 then
       WizardForm.StatusLabel.Caption := FmtMessage(
-        CustomMessage('VstoDownloadingProgress'),
-        [IntToStr((Progress * 100) div ProgressMax)]);
+        CustomMessage('VstoDownloadingProgress'), [IntToStr((Progress * 100) div ProgressMax)]);
   except
   end;
 end;
@@ -2266,8 +2265,7 @@ begin
       end;
       if Decision <> 0 then
       begin
-        Result := FmtMessage(CustomMessage('PrepareVstoFailedExit'),
-          [IntToStr(ResultCode)]);
+        Result := FmtMessage(CustomMessage('PrepareVstoFailedExit'), [IntToStr(ResultCode)]);
         exit;
       end;
     end;
@@ -2283,8 +2281,7 @@ begin
     InstallStage('PrepareToInstallComplete');
     InstallLog('PrepareToInstall hosts=[' + HostsSummary() + ']');
   except
-    Result := FmtMessage(CustomMessage('PrepareOfficeDetectFailed'),
-      [GetExceptionMessage]);
+    Result := FmtMessage(CustomMessage('PrepareOfficeDetectFailed'), [GetExceptionMessage]);
     InstallLog('OFFICE_DETECTION_ERROR: ' + GetExceptionMessage);
   end;
 end;
@@ -2315,15 +2312,13 @@ begin
 #else
   Result := CustomMessage('ReadyMemoLite') + NewLine +
 #endif
-            FmtMessage(CustomMessage('ReadyMemoHosts'),
-              [HostsSummary()]) + NewLine +
+            FmtMessage(CustomMessage('ReadyMemoHosts'), [HostsSummary()]) + NewLine +
             CustomMessage('ReadyMemoRegistration') + NewLine;
   if OlderOfficeDetected then
     Result := Result + CustomMessage('CompatOlderOfficeWarning') +
       ' (' + OlderHostsSummary() + ')' + NewLine;
   Result := Result +
-            FmtMessage(CustomMessage('ReadyMemoFolder'),
-              [ExpandConstant('{app}')]) + NewLine + NewLine +
+            FmtMessage(CustomMessage('ReadyMemoFolder'), [ExpandConstant('{app}')]) + NewLine + NewLine +
             CustomMessage('ReadyMemoTask') + NewLine +
             CustomMessage('ReadyMemoModifyOnly') + NewLine;
 end;

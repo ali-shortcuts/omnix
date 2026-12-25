@@ -488,6 +488,13 @@ def check_code(lines, label):
     if not code:
         fail("[%s] no [Code] section after expansion" % label)
         return
+    # ISCC parses any line whose first non-space char is '[' as a
+    # section tag, even inside [Code] (array literal at line start
+    # aborted CI: "Invalid section tag" installer.iss:1190).
+    for where, text in code:
+        if text.lstrip().startswith("["):
+            fail("[%s] %s: line starts with '[' inside [Code] "
+                 "(ISCC section-tag trap): %s" % (label, where, text.strip()))
     stripped = strip_code(code)
     flat = "\n".join(t for _, t in stripped)
     wheres = [w for w, _ in stripped]
