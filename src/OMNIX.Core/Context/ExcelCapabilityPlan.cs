@@ -120,15 +120,15 @@ namespace OMNIX.Core.Context
             E("filter.top_items","Filter",
               "AutoFilter one field to its top N items (or top N percent).",
               "یک فیلد را با پالایهٔ خودکار به N مورد برتر (یا N درصد برتر) محدود کنید.",
-              "sheet,address,field,count,percent=false"),
+              "sheet,address,field,count,percent=false", true),
             E("filter.custom","Filter",
               "AutoFilter one field by one or two numeric comparisons joined with and/or.",
               "یک فیلد را با پالایهٔ خودکار بر اساس یک یا دو مقایسهٔ عددی با «و»/«یا» پالایش کنید.",
-              "sheet,address,field,operator=greaterThan|greaterOrEqual|lessThan|lessOrEqual|equal|notEqual,value,join=and|or(optional),operator2(optional),value2(optional)"),
+              "sheet,address,field,operator=greaterThan|greaterOrEqual|lessThan|lessOrEqual|equal|notEqual,value,join=and|or(optional),operator2(optional),value2(optional)", true),
             E("filter.by_color","Filter",
               "AutoFilter one field to cells filled with an exact color.",
               "یک فیلد را با پالایهٔ خودکار به خانه‌های پرشده با یک رنگ دقیق محدود کنید.",
-              "sheet,address,field,color=#RRGGBB"),
+              "sheet,address,field,color=#RRGGBB", true),
             E("filter.remove","Filter",
               "Remove AutoFilter drop-downs and criteria from the sheet entirely.",
               "پالایهٔ خودکار و معیارهای آن را کاملاً از ورق بردارید.",
@@ -138,15 +138,15 @@ namespace OMNIX.Core.Context
             E("validation.text_length","Data Validation",
               "Validate text length between min and max characters.",
               "درازی متن را میان کمینه و بیشینهٔ نویسه‌ها اعتبارسنجی کنید.",
-              "sheet,address,min,max"),
+              "sheet,address,min,max,ignoreBlank=true"),
             E("validation.time","Data Validation",
               "Validate times between HH:mm min and max.",
               "زمان‌ها را میان کمینه و بیشینهٔ HH:mm اعتبارسنجی کنید.",
-              "sheet,address,min=HH:mm,max=HH:mm"),
+              "sheet,address,min=HH:mm,max=HH:mm,ignoreBlank=true"),
             E("validation.custom_formula","Data Validation",
               "Validate with a custom in-workbook formula (external/web functions refused).",
               "با یک فرمول سفارشی درون کتاب کار اعتبارسنجی کنید (تابع‌های بیرونی/وب رد می‌شوند).",
-              "sheet,address,formula"),
+              "sheet,address,formula,ignoreBlank=true,alertStyle=stop|warning|information"),
             E("validation.alert","Data Validation",
               "Set input prompt and error alert text/style on existing data validation.",
               "متن و سبک پیام ورودی و هشدار خطا را روی اعتبارسنجی موجود تنظیم کنید.",
@@ -212,7 +212,7 @@ namespace OMNIX.Core.Context
             E("name.visible","Names",
               "Show or hide a workbook-level defined name in Name Manager.",
               "یک نام تعریف‌شدهٔ سطح کتاب کار را در مدیر نام‌ها نشان دهید یا پنهان کنید.",
-              "name,visible=true"),
+              "name,visible=true", true),
             E("protection.allow_edit","Protection",
               "Allow editing one range while the sheet is protected (no password).",
               "ویرایش یک محدوده را هنگام محافظت ورق اجازه دهید (بدون گذرواژه).",
@@ -258,7 +258,7 @@ namespace OMNIX.Core.Context
             E("page.scale","Page Layout",
               "Scale the printout to a percentage (clears fit-to-pages).",
               "چاپ را به یک درصد مقیاس کنید (برازش به صفحه‌ها پاک می‌شود).",
-              "sheet,percent=10..400"),
+              "sheet,percent=10..400", true),
             E("page.header_footer_sides","Page Layout",
               "Set left/right header and footer text (center sections are page.header_footer).",
               "متن سربرگ و پابرگ چپ/راست را تنظیم کنید (بخش‌های میانی با page.header_footer است).",
@@ -318,7 +318,7 @@ namespace OMNIX.Core.Context
             E("shape.visible","Shapes",
               "Show or hide a worksheet shape.",
               "یک شکل ورق را نشان دهید یا پنهان کنید.",
-              "sheet,shape,visible=true"),
+              "sheet,shape,visible=true", true),
             E("shape.zorder","Shapes",
               "Move a worksheet shape to front/back or one step forward/backward.",
               "یک شکل ورق را به جلو/عقب یا یک گام جلوتر/عقب‌تر ببرید.",
@@ -338,7 +338,7 @@ namespace OMNIX.Core.Context
             E("note.visible","Notes",
               "Show or hide the legacy note/comment on one cell.",
               "یادداشت/دیدگاه قدیمی یک خانه را نشان دهید یا پنهان کنید.",
-              "sheet,address,visible=true"),
+              "sheet,address,visible=true", true),
 
             // ---- PivotTables ----
             E("pivot.style","PivotTable",
@@ -368,13 +368,23 @@ namespace OMNIX.Core.Context
         public static string S(JObject a, string key, string fallback = "")
         {
             var t = a == null ? null : a[key];
-            return t == null ? fallback : t.ToString();
+            return t == null || t.Type == JTokenType.Null
+                ? fallback : t.ToString();
+        }
+
+        /// <summary>True when present AND not JSON null:
+        /// {"midColor":null} means "not supplied", as S/B/D read
+        /// it — raw null gates validated/applied the fallback.</summary>
+        public static bool Has(JObject a, string key)
+        {
+            var t = a == null ? null : a[key];
+            return t != null && t.Type != JTokenType.Null;
         }
 
         public static bool B(JObject a, string key, bool fallback = false)
         {
             var t = a == null ? null : a[key];
-            if (t == null) return fallback;
+            if (t == null || t.Type == JTokenType.Null) return fallback;
             bool v;
             if (bool.TryParse(t.ToString(), out v)) return v;
             string raw = HostGuards.NormalizeNumericText(t.ToString().Trim());
@@ -756,9 +766,20 @@ namespace OMNIX.Core.Context
         // validator mirrors those Apply defaults exactly and runs in
         // Prepare and again at Apply. Returns false for ids owned
         // elsewhere (catalog, media, Word, PowerPoint).
+        // Explicit JSON null = omitted (top level only; nested spec /
+        // sample-row nulls stay meaningful blanks).
+        public static JObject StripNullArgs(JObject a)
+        {
+            if (a == null) return new JObject();
+            foreach (var prop in a.Properties()
+                         .Where(p => p.Value.Type == JTokenType.Null).ToList())
+                prop.Remove();
+            return a;
+        }
+
         public static bool ValidateFeatureArgs(string id, JObject a)
         {
-            a = a ?? new JObject();
+            a = StripNullArgs(a);
             switch ((id ?? "").Trim().ToLowerInvariant())
             {
                 case "worksheet.add":
@@ -792,17 +813,46 @@ namespace OMNIX.Core.Context
                 case "workbook.unprotect":
                     BoundedText(a, "password", 255);
                     return true;
+                case "range.copy":
+                case "range.copy_values":
+                {
+                    // Destination was uncapped/unvalidated: copying
+                    // A1:B2 to A:A tiles the source across the whole
+                    // destination, overwriting far beyond the preview.
+                    var src = ParseAddress(S(a, "address", ""), "address");
+                    var dst = ParseAddress(
+                        S(a, "destinationAddress", ""),
+                        "destinationAddress");
+                    if (!(dst.Rows == 1 && dst.Columns == 1) &&
+                        (dst.Rows != src.Rows || dst.Columns != src.Columns))
+                        throw new ArgumentException(
+                            "destinationAddress must be one cell or exactly " +
+                            src.Rows + " rows x " + src.Columns +
+                            " columns (the source shape); a larger destination would tile the copy over it.");
+                    return true;
+                }
                 case "validation.list":
                     RequireAddress(a);
+                    B(a, "ignoreBlank", true);
                     OfficeWriteSafety.ValidateValidationListSource(S(a, "source", ""));
                     return true;
                 case "validation.clear":
                     RequireAddress(a);
                     return true;
+                case "range.hide_columns":
+                case "range.hide_rows":
+                    // No preview validation existed: a whole-column
+                    // address (E:E) passed preview and threw inside
+                    // COM at Apply. Same bounded-address rule as
+                    // every other range capability.
+                    RequireAddress(a);
+                    B(a, "hidden", true);
+                    return true;
                 case "validation.whole_number":
                 case "validation.decimal":
                 {
                     RequireAddress(a);
+                    B(a, "ignoreBlank", true);
                     double min = D(a, "min", 0, -1e15, 1e15);
                     double max = D(a, "max", 100, -1e15, 1e15);
                     if (min > max) throw new ArgumentException("min must not exceed max.");
@@ -814,6 +864,7 @@ namespace OMNIX.Core.Context
                 case "validation.date":
                 {
                     RequireAddress(a);
+                    B(a, "ignoreBlank", true);
                     DateTime min = ParseValidationDate(a, "min", "2000-01-01");
                     DateTime max = ParseValidationDate(a, "max", "2100-01-01");
                     if (min > max) throw new ArgumentException("min must not exceed max.");
@@ -903,9 +954,51 @@ namespace OMNIX.Core.Context
                 case "chart.create":
                 {
                     RequireAddress(a);
-                    Choice(a, "type", "column", "column", "bar", "line", "pie");
+                    string chartType = Choice(a, "type", "column",
+                        "column", "bar", "line", "pie");
                     if (S(a, "name", "").Trim().Length > 0) BoundedText(a, "name", 255, true);
                     BoundedText(a, "title", 255);
+                    // Optional selected-fields shape (analysis planner):
+                    // categoryField + valueFields name header columns;
+                    // half a selection would plot the whole range while
+                    // the preview promised the selection.
+                    string category = BoundedText(a, "categoryField", 255)
+                        .Trim();
+                    var valueFields = a["valueFields"] as JArray;
+                    if (Has(a, "valueFields") &&
+                        a["valueFields"].Type != JTokenType.Null &&
+                        valueFields == null)
+                        throw new ArgumentException(
+                            "valueFields must be an array of header names.");
+                    if ((category.Length == 0) != (valueFields == null))
+                        throw new ArgumentException(
+                            "chart.create needs categoryField and valueFields together, or neither.");
+                    if (valueFields != null)
+                    {
+                        if (valueFields.Count == 0 || valueFields.Count > 6)
+                            throw new ArgumentException(
+                                "chart needs 1..6 value fields.");
+                        if (chartType == "pie" && valueFields.Count != 1)
+                            throw new ArgumentException(
+                                "a pie chart takes exactly one value field.");
+                        var seen = new HashSet<string>(
+                            StringComparer.OrdinalIgnoreCase);
+                        foreach (var token in valueFields)
+                        {
+                            string field = token.Type == JTokenType.String
+                                ? token.ToString().Trim() : "";
+                            if (field.Length == 0 || field.Length > 255)
+                                throw new ArgumentException(
+                                    "each chart value field must be a header name of 1..255 characters.");
+                            if (string.Equals(field, category,
+                                    StringComparison.OrdinalIgnoreCase))
+                                throw new ArgumentException(
+                                    "chart categoryField cannot also be a value field.");
+                            if (!seen.Add(field))
+                                throw new ArgumentException(
+                                    "duplicate chart value field: " + field);
+                        }
+                    }
                     return true;
                 }
                 case "chart.delete":
@@ -986,10 +1079,17 @@ namespace OMNIX.Core.Context
                     Choice(a, "type", "rectangle", "rectangle", "ellipse", "roundedRectangle", "arrow");
                     D(a, "left", 50, 0, 10000); D(a, "top", 50, 0, 10000);
                     D(a, "width", 150, 1, 10000); D(a, "height", 80, 1, 10000);
-                    if (a["name"] != null) BoundedText(a, "name", 255, true);
+                    if (Has(a, "name")) BoundedText(a, "name", 255, true);
                     return true;
                 case "shape.text":
                     RequireName(a, "shape");
+                    // Absent/null/non-string text is a forgotten
+                    // argument, not a clear: only an explicit ""
+                    // may erase the shape text.
+                    if (!Has(a, "text") ||
+                        a["text"].Type != JTokenType.String)
+                        throw new ArgumentException(
+                            "text is required (use \"\" to clear the shape text).");
                     BoundedText(a, "text", 32767);
                     return true;
                 case "shape.format":
@@ -998,8 +1098,8 @@ namespace OMNIX.Core.Context
                     bool any = false;
                     foreach (var key in new[] { "fillColor", "lineColor", "fontColor" })
                         if (S(a, key, "").Trim().Length > 0) { Color(a, key, ""); any = true; }
-                    if (a["fontSize"] != null) { D(a, "fontSize", 11, 6, 96); any = true; }
-                    if (a["bold"] != null) { B(a, "bold"); any = true; }
+                    if (Has(a, "fontSize")) { D(a, "fontSize", 11, 6, 96); any = true; }
+                    if (Has(a, "bold")) { B(a, "bold"); any = true; }
                     if (!any)
                         throw new ArgumentException("set at least one of fillColor, lineColor, fontColor, fontSize, bold.");
                     return true;
@@ -1009,35 +1109,17 @@ namespace OMNIX.Core.Context
             }
         }
 
-        /// <summary>Address must be unqualified A1-style (whole row/column
-        /// forms stay legal here, matching CapabilityArgs.RangeAddress).
-        /// Returns the explicit column count when the address is a bounded
-        /// cell range, else 0.</summary>
+        /// <summary>Address must be an explicit bounded A1 range
+        /// within the same 10,000-cell cap every Apply range() helper
+        /// enforces. Whole-column/row forms and oversized ranges used
+        /// to pass preview and deterministically throw at Apply after
+        /// the user confirmed. Returns the column count.</summary>
         private static int RequireAddress(JObject a, string key = "address")
         {
             string raw = HostGuards.NormalizeNumericText(S(a, key, "").Trim());
             if (raw.Length == 0)
                 throw new ArgumentException("Missing " + key + ".");
-            if (!HostGuards.IsUnqualifiedRangeAddress(raw))
-                throw new ArgumentException(key + " must be an unqualified A1-style address on the target sheet (no sheet/workbook qualifier, defined name or multi-area union).");
-            try { return ParseAddress(raw, key, int.MaxValue).Columns; }
-            catch (ArgumentException)
-            {
-                // Only pure whole-column (A:A) / whole-row (1:1)
-                // forms fall through with 0 columns. Mixed forms
-                // ("A1:B", "1:B") also fail ParseAddress but are
-                // not legal Excel addresses at all; swallowing
-                // them let preview approve a write COM rejects.
-                string[] parts = raw.Split(':');
-                bool wholeColumn = parts.Length == 2 &&
-                    parts.All(p => p.Replace("$", "").Length > 0 &&
-                        p.Replace("$", "").All(char.IsLetter));
-                bool wholeRow = parts.Length == 2 &&
-                    parts.All(p => p.Replace("$", "").Length > 0 &&
-                        p.Replace("$", "").All(char.IsDigit));
-                if (wholeColumn || wholeRow) return 0;
-                throw;
-            }
+            return ParseAddress(raw, key).Columns;
         }
 
         /// <summary>Strict ISO date for validation.date. The old
@@ -1055,6 +1137,21 @@ namespace OMNIX.Core.Context
             return value;
         }
 
+        /// <summary>Excel 1900-system serial for a date/time. Serial 1
+        /// is 1900-01-01 and serial 60 is the invented 1900-02-29, so
+        /// DateTime.ToOADate (1899-12-30 epoch) is one higher through
+        /// January/February 1900: validation.date bounds there shifted
+        /// a day (max 1900-02-28 landed on the fake day) and a journal
+        /// snapshot of such a cell reverted one day late. Dates before
+        /// 1900-01-01 have no Excel serial; callers validate first.</summary>
+        public static double ExcelSerial(DateTime value)
+        {
+            double serial = value.ToOADate();
+            if (value >= new DateTime(1900, 1, 1) &&
+                value < new DateTime(1900, 3, 1)) serial -= 1;
+            return serial;
+        }
+
         /// <summary>Validate arguments for one catalog capability and build
         /// the concrete bilingual preview. Throws ArgumentException with a
         /// precise message; called before confirmation and again at Apply.</summary>
@@ -1063,7 +1160,7 @@ namespace OMNIX.Core.Context
             var entry = Find(id);
             if (entry == null)
                 throw new ArgumentException("Unsupported Excel capability: " + id);
-            a = a ?? new JObject();
+            a = StripNullArgs(a);
             string detailEn = "", detailFa = "";
 
             switch (entry.Id)
@@ -1123,7 +1220,7 @@ namespace OMNIX.Core.Context
                     string type = Choice(a, "type", "linear", "linear", "growth");
                     double step = D(a, "step", 1, -1e12, 1e12);
                     if (step == 0) throw new ArgumentException("step must not be zero.");
-                    if (a["stop"] != null) D(a, "stop", 0, -1e15, 1e15);
+                    if (Has(a, "stop")) D(a, "stop", 0, -1e15, 1e15);
                     detailEn = "Fill " + type + " series (step " +
                         step.ToString(CultureInfo.InvariantCulture) + ") into " +
                         SheetLabel(a) + "!" + r.Text + " from its first cell.";
@@ -1313,6 +1410,7 @@ namespace OMNIX.Core.Context
                 case "validation.text_length":
                 {
                     var r = RangeArg(a);
+                    B(a, "ignoreBlank", true);
                     int min = I(a, "min", 0, 0, 32767);
                     int max = I(a, "max", 255, 0, 32767);
                     if (min > max) throw new ArgumentException("min must not exceed max.");
@@ -1325,6 +1423,7 @@ namespace OMNIX.Core.Context
                 case "validation.time":
                 {
                     var r = RangeArg(a);
+                    B(a, "ignoreBlank", true);
                     if (TimeMinFraction(a) > TimeMaxFraction(a))
                         throw new ArgumentException("min time must not exceed max time.");
                     detailEn = "Validate times " + S(a, "min", "") + "-" + S(a, "max", "") +
@@ -1336,7 +1435,18 @@ namespace OMNIX.Core.Context
                 case "validation.custom_formula":
                 {
                     var r = RangeArg(a);
-                    string formula = OfficeWriteSafety.ValidateExcelFormula(S(a, "formula", ""));
+                    B(a, "ignoreBlank", true);
+                    Choice(a, "alertStyle", "stop", "stop", "warning",
+                        "information");
+                    BoundedText(a, "errorTitle", 32);
+                    BoundedText(a, "errorMessage", 255);
+                    // Microsoft caps Validation.Add Formula1 at 255
+                    // characters: a longer custom formula passed every
+                    // OMNIX check and then threw inside COM after the
+                    // existing validation had been deleted. Refuse at
+                    // preview, before confirmation, with the fix
+                    // (helper cell; see ValidateValidationCustomFormula).
+                    string formula = OfficeWriteSafety.ValidateValidationCustomFormula(S(a, "formula", ""));
                     detailEn = "Validate " + SheetLabel(a) + "!" + r.Text + " with formula " + formula + ".";
                     detailFa = "اعتبارسنجی " + SheetLabel(a) + "!" + r.Text + " با فرمول " + formula + ".";
                     break;
@@ -1376,7 +1486,7 @@ namespace OMNIX.Core.Context
                     var r = RangeArg(a);
                     string min = Color(a, "minColor", "#F8696B");
                     string max = Color(a, "maxColor", "#63BE7B");
-                    string mid = a["midColor"] == null ? "" : Color(a, "midColor", "#FFEB84");
+                    string mid = !Has(a, "midColor") ? "" : Color(a, "midColor", "#FFEB84");
                     detailEn = "Apply " + (mid.Length > 0 ? "three" : "two") + "-color scale " +
                         min + (mid.Length > 0 ? " → " + mid : "") + " → " + max + " to " +
                         SheetLabel(a) + "!" + r.Text + ".";
@@ -1454,7 +1564,7 @@ namespace OMNIX.Core.Context
                 case "table.add_column":
                 {
                     RequireName(a, "name");
-                    if (a["columnName"] != null)
+                    if (Has(a, "columnName"))
                     {
                         string columnName = BoundedText(a, "columnName", 255, true);
                         // The name lands in the table header cell; a
@@ -1465,7 +1575,7 @@ namespace OMNIX.Core.Context
                             throw new ArgumentException(
                                 "columnName must not start with =, +, - or @ (Excel would treat it as a formula).");
                     }
-                    if (a["position"] != null) I(a, "position", 1, 1, 16384);
+                    if (Has(a, "position")) I(a, "position", 1, 1, 16384);
                     detailEn = "Add a column to table '" + S(a, "name", "") + "' on " + SheetLabel(a) + ".";
                     detailFa = "افزودن یک ستون به جدول «" + S(a, "name", "") + "» در " + SheetLabel(a) + ".";
                     break;
@@ -1679,8 +1789,8 @@ namespace OMNIX.Core.Context
                     int series = I(a, "series", 1, 1, 255);
                     string type = Choice(a, "type", "linear",
                         "linear", "exponential", "logarithmic", "power", "movingAverage");
-                    if (a["period"] != null) I(a, "period", 2, 2, 100);
-                    if (type == "movingAverage" && a["period"] == null)
+                    if (Has(a, "period")) I(a, "period", 2, 2, 100);
+                    if (type == "movingAverage" && !Has(a, "period"))
                         throw new ArgumentException("movingAverage trendline needs a period of at least 2.");
                     B(a, "displayEquation", false); B(a, "displayRSquared", false);
                     detailEn = "Add " + type + " trendline to series " + series +
@@ -1694,9 +1804,9 @@ namespace OMNIX.Core.Context
                     RequireName(a, "name");
                     int series = I(a, "series", 1, 1, 255);
                     var set = new List<string>();
-                    if (a["fillColor"] != null) { Color(a, "fillColor", ""); set.Add("fillColor"); }
-                    if (a["lineColor"] != null) { Color(a, "lineColor", ""); set.Add("lineColor"); }
-                    if (a["lineWidth"] != null) { D(a, "lineWidth", 1, 0.1, 20); set.Add("lineWidth"); }
+                    if (Has(a, "fillColor")) { Color(a, "fillColor", ""); set.Add("fillColor"); }
+                    if (Has(a, "lineColor")) { Color(a, "lineColor", ""); set.Add("lineColor"); }
+                    if (Has(a, "lineWidth")) { D(a, "lineWidth", 1, 0.1, 20); set.Add("lineWidth"); }
                     if (set.Count == 0)
                         throw new ArgumentException("set at least one of fillColor, lineColor, lineWidth.");
                     detailEn = "Format series " + series + " of chart '" + S(a, "name", "") +
@@ -1710,18 +1820,18 @@ namespace OMNIX.Core.Context
                     RequireName(a, "name");
                     string axis = Choice(a, "axis", "value", "value", "category");
                     bool any = false;
-                    if (a["min"] != null) { D(a, "min", 0, -1e15, 1e15); any = true; }
-                    if (a["max"] != null) { D(a, "max", 0, -1e15, 1e15); any = true; }
-                    if (a["min"] != null && a["max"] != null &&
+                    if (Has(a, "min")) { D(a, "min", 0, -1e15, 1e15); any = true; }
+                    if (Has(a, "max")) { D(a, "max", 0, -1e15, 1e15); any = true; }
+                    if (Has(a, "min") && Has(a, "max") &&
                         D(a, "min", 0, -1e15, 1e15) >= D(a, "max", 0, -1e15, 1e15))
                         throw new ArgumentException("axis min must be below max.");
-                    if (a["majorUnit"] != null)
+                    if (Has(a, "majorUnit"))
                     {
                         if (D(a, "majorUnit", 1, -1e15, 1e15) <= 0)
                             throw new ArgumentException("majorUnit must be positive.");
                         any = true;
                     }
-                    if (a["logScale"] != null) { B(a, "logScale"); any = true; }
+                    if (Has(a, "logScale")) { B(a, "logScale"); any = true; }
                     if (!any)
                         throw new ArgumentException("set at least one of min, max, majorUnit, logScale.");
                     detailEn = "Set " + axis + " axis scale of chart '" + S(a, "name", "") + "'.";
@@ -1740,10 +1850,10 @@ namespace OMNIX.Core.Context
                 case "chart.gap_overlap":
                 {
                     RequireName(a, "name");
-                    if (a["gapWidth"] == null && a["overlap"] == null)
+                    if (!Has(a, "gapWidth") && !Has(a, "overlap"))
                         throw new ArgumentException("set gapWidth and/or overlap.");
-                    if (a["gapWidth"] != null) I(a, "gapWidth", 150, 0, 500);
-                    if (a["overlap"] != null) I(a, "overlap", 0, -100, 100);
+                    if (Has(a, "gapWidth")) I(a, "gapWidth", 150, 0, 500);
+                    if (Has(a, "overlap")) I(a, "overlap", 0, -100, 100);
                     detailEn = "Set gap width/overlap of chart '" + S(a, "name", "") + "'.";
                     detailFa = "تنظیم پهنای فاصله/هم‌پوشانی نمودار «" + S(a, "name", "") + "».";
                     break;
@@ -1797,7 +1907,7 @@ namespace OMNIX.Core.Context
                 case "shape.duplicate":
                 {
                     RequireName(a, "shape");
-                    if (a["newName"] != null) BoundedText(a, "newName", 255, true);
+                    if (Has(a, "newName")) BoundedText(a, "newName", 255, true);
                     detailEn = "Duplicate shape '" + S(a, "shape", "") + "' on " + SheetLabel(a) + ".";
                     detailFa = "تکثیر شکل «" + S(a, "shape", "") + "» در " + SheetLabel(a) + ".";
                     break;

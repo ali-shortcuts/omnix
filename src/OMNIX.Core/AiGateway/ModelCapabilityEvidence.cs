@@ -22,15 +22,45 @@ namespace OMNIX.Core.AiGateway
             // and a TextOnly model was routed as native (or vice versa).
             string payload=JsonConvert.SerializeObject(new[]{
                 (provider??"").Trim().ToLowerInvariant(),
-                (c.BaseUrl??"").Trim().TrimEnd('/'),
-                (c.ApiType??"").Trim().ToLowerInvariant(),
+                NormalizeBaseUrl(c.BaseUrl),
+                CanonicalApiType(c.ApiType),
                 (c.Model??"").Trim(),
                 (c.ApiKey??"").Trim()});
             using(var sha=SHA256.Create()) return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(payload)));
         }
+        // Equivalent endpoint spellings (host case, default port,
+        // trailing slash) are one tuple: unnormalized, measured
+        // TextOnly evidence silently never matched the gateway path.
+        private static string NormalizeBaseUrl(string baseUrl)
+        {
+            string raw=(baseUrl??"").Trim().TrimEnd('/');
+            Uri uri;
+            if(!Uri.TryCreate(raw,UriKind.Absolute,out uri)) return raw;
+            string port=uri.IsDefaultPort ? "" : ":"+uri.Port;
+            return uri.Scheme.ToLowerInvariant()+"://"+
+                uri.Host.ToLowerInvariant()+port+
+                uri.AbsolutePath.TrimEnd('/');
+        }
+
+        // Legacy null/empty ApiType means OpenAI (OmnixSettings);
+        // the probe path always sends "OpenAI", the gateway may
+        // send null for the same endpoint.
+        private static string CanonicalApiType(string apiType)
+        {
+            string value=(apiType??"").Trim().ToLowerInvariant();
+            if(value.Length==0 || value=="openai") return "openai";
+            return value;
+        }
+
         public static void Record(string provider,ProviderCredentials credentials,ModelVerificationResult result)
         {
-            if(result==null || credentials==null || !string.Equals(result.ModelId,credentials.Model,StringComparison.Ordinal)) return;
+            if(result==null || credentials==null || !string.Equals((result.ModelId??"").Trim(),(credentials.Model ?? "").Trim(),StringComparison.Ordinal)) return;
+            // Router substitution: the verdict belongs to the model
+            // that actually answered, not the requested id. Recording
+            // it under the requested id later routed that (untested)
+            // model as verified Working/TextOnly.
+            if(!string.IsNullOrWhiteSpace(result.ActualModelId) &&
+               !string.Equals(result.ActualModelId.Trim(),(credentials.Model ?? "").Trim(),StringComparison.Ordinal)) return;
             string key=Key(provider,credentials);
             lock(Gate)
             {
@@ -45,7 +75,17 @@ namespace OMNIX.Core.AiGateway
                     foreach(var kv in Entries)
                         if(kv.Value.Expires<=DateTime.UtcNow) expired.Add(kv.Key);
                     foreach(string stale in expired) Entries.Remove(stale);
-                    if(Entries.Count>=1000) Entries.Clear();
+                    // Still full: evict oldest-first, never clear
+                    // every fresh verdict for one new entry.
+                    while(Entries.Count>=1000)
+                    {
+                        string oldestKey=null; DateTime oldest=DateTime.MaxValue;
+                        foreach(var kv in Entries)
+                            if(kv.Value.RecordedUtc<oldest)
+                            { oldest=kv.Value.RecordedUtc; oldestKey=kv.Key; }
+                        if(oldestKey==null) break;
+                        Entries.Remove(oldestKey);
+                    }
                 }
                 Entries[key]=new Entry { State=result.State,Expires=DateTime.UtcNow.AddHours(2),TextProtocol=result.Working && result.ToolTransport=="text-fallback",RecordedUtc=DateTime.UtcNow,Summary=result.Summary,ToolTransport=result.ToolTransport,LatencyMs=result.LatencyMs };
             }
@@ -68,6 +108,10 @@ namespace OMNIX.Core.AiGateway
                 if(entry.Expires<=now || now-entry.RecordedUtc>maxAge) return null;
                 if(entry.State!=ModelVerificationState.Working &&
                    entry.State!=ModelVerificationState.TextOnly) return null;
+                // Working evidence must name the verified transport;
+                // a transport-less entry cannot prove tool calling.
+                if(entry.State==ModelVerificationState.Working &&
+                   string.IsNullOrEmpty(entry.ToolTransport)) return null;
                 return new ModelVerificationResult
                 {
                     ModelId=credentials.Model,
@@ -82,6 +126,14 @@ namespace OMNIX.Core.AiGateway
                         " min ago; select the model and test again for a fresh probe.)"
                 };
             }
+        }
+        /// <summary>Drop evidence for one exact tuple: a proven-dead
+        /// key (fresh 401) must not keep serving cached Working
+        /// verdicts to the next run or gateway routing.</summary>
+        public static void Forget(string provider,ProviderCredentials credentials)
+        {
+            string key=Key(provider,credentials); if(key==null) return;
+            lock(Gate) { Entries.Remove(key); }
         }
         public static bool BlocksOfficeActions(string provider,ProviderCredentials credentials)
         {

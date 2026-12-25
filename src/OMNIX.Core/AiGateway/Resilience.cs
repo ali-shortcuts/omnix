@@ -21,7 +21,7 @@ namespace OMNIX.Core.AiGateway
         {
             if (pending == null) throw new ArgumentNullException("pending");
             // Observe a late fault after cancellation without logging private transport payloads.
-            pending.ContinueWith(task => { var observed = task.Exception; }, CancellationToken.None,
+            _ = pending.ContinueWith(task => { var observed = task.Exception; }, CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);
             ct.ThrowIfCancellationRequested();
@@ -44,16 +44,46 @@ namespace OMNIX.Core.AiGateway
         // allowRetry lets the caller veto a resend once partial output was
         // already streamed: retrying then splices/duplicates the answer and
         // burns another counted free-tier attempt.
-        public static async Task<T> ExecuteWithRetryAsync<T>(Func<CancellationToken, Task<T>> action,
+        public static Task<T> ExecuteWithRetryAsync<T>(Func<CancellationToken, Task<T>> action,
             CancellationToken ct, Func<bool> allowRetry)
+        {
+            return ExecuteWithRetryAsync(action, ct, allowRetry, null);
+        }
+
+        /// <summary>onRetry(attemptAboutToStart, failure, delayMs) fires
+        /// BEFORE the backoff wait: a retry the user/monitor cannot see
+        /// looks like a hung first attempt and hides a counted second
+        /// provider request. Callback faults never break the retry.</summary>
+        public static Task<T> ExecuteWithRetryAsync<T>(Func<CancellationToken, Task<T>> action,
+            CancellationToken ct, Func<bool> allowRetry,
+            Action<int, OmnixException, int> onRetry)
+        {
+            return ExecuteWithRetryAsync(action, ct, allowRetry, onRetry, null);
+        }
+
+        /// <summary>onAttemptStart(attempt) fires immediately before
+        /// each action invocation, AFTER any backoff wait: the
+        /// per-attempt first-token clock must start when the attempt
+        /// actually starts, not when onRetry announces the wait
+        /// (a 30s Retry-After otherwise ate 30s of the 90s bound).</summary>
+        public static async Task<T> ExecuteWithRetryAsync<T>(Func<CancellationToken, Task<T>> action,
+            CancellationToken ct, Func<bool> allowRetry,
+            Action<int, OmnixException, int> onRetry,
+            Action<int> onAttemptStart)
         {
             if (action == null) throw new ArgumentNullException("action");
 
             int retryCount = 0;
             int rateLimitRetries = 0;
+            int otherRetries = 0;
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
+                if (onAttemptStart != null)
+                {
+                    try { onAttemptStart(retryCount + 1); }
+                    catch { }
+                }
                 try
                 {
                     return await action(ct).ConfigureAwait(false);
@@ -64,25 +94,44 @@ namespace OMNIX.Core.AiGateway
                 }
                 catch (OmnixException ex)
                 {
-                    if (!IsRetryable(ex) || retryCount >= 2) throw;
+                    if (!IsRetryable(ex)) throw;
                     if (allowRetry != null && !allowRetry()) throw;
                     // A short Retry-After 429 earns exactly one retry, per
                     // ProviderProtocol: a second 429 is quota, not refill.
                     // Counted separately: a network failure first must not
                     // consume the 429's one refill retry (and vice versa).
+                    // The caps are separate too -- a shared retryCount
+                    // ceiling let two pre-send failures eat the refill
+                    // retry before any 429 was seen.
                     bool rateLimit = ProviderProtocol.RateLimitRetryDelayMs(ex.TechnicalDetails) > 0;
                     if (rateLimit && rateLimitRetries >= 1) throw;
-                    if (rateLimit) rateLimitRetries++;
+                    if (!rateLimit && otherRetries >= 2) throw;
+                    if (rateLimit) rateLimitRetries++; else otherRetries++;
                     retryCount++;
-                    await Task.Delay(GetDelayMs(ex, retryCount), ct).ConfigureAwait(false);
+                    int delayMs = GetDelayMs(ex, retryCount);
+                    if (onRetry != null)
+                    {
+                        try { onRetry(retryCount + 1, ex, delayMs); }
+                        catch { }
+                    }
+                    await Task.Delay(delayMs, ct).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
                     // Adapters are expected to normalize transport failures into OmnixException.
-                    // Give an unknown transport failure one defensive retry, then return only the
-                    // exception type in technical diagnostics (exception messages can contain URLs,
-                    // account data or provider payload fragments).
-                    if (retryCount >= 1 || (allowRetry != null && !allowRetry()))
+                    // One defensive retry only for a provably pre-send
+                    // transport failure: an unknown exception (or a
+                    // reset after the provider accepted the request)
+                    // resent here duplicated a counted attempt.
+                    // Only the exception type is surfaced (messages
+                    // can contain URLs, account data or payloads).
+                    bool preSendTransport =
+                        (ex is System.Net.Http.HttpRequestException ||
+                         ex is System.Net.WebException ||
+                         ex is System.Net.Sockets.SocketException) &&
+                        !ProviderProtocol.IsTransportUncertain(ex);
+                    if (!preSendTransport || retryCount >= 1 ||
+                        (allowRetry != null && !allowRetry()))
                         throw OmnixException.Provider("Unexpected transport failure type=" + ex.GetType().Name + "; provider_response_body=REDACTED");
                     retryCount++;
                     await Task.Delay(400, ct).ConfigureAwait(false);
@@ -96,7 +145,24 @@ namespace OMNIX.Core.AiGateway
             // Timeout: never resend the same heavy request — gateway
             // deterministic rescue / exact inline error is faster and honest;
             // the selected model is never switched automatically.
-            if (ex.Code == ErrorCode.NETWORK_ERROR) return true;
+            if (ex.Code == ErrorCode.NETWORK_ERROR)
+            {
+                // Only a provably pre-send failure (DNS/connect/TLS)
+                // may retry; a post-send reset
+                // (transport_phase=uncertain) means the provider may
+                // have generated and billed the turn — never resent.
+                // Fail closed: only an explicit pre_send marker may
+                // retry, matched as an exact detail field (a nested
+                // note= or lookalike value earns no resend), and an
+                // uncertain category/phase vetoes it even then.
+                string networkDetails = ex.TechnicalDetails ?? string.Empty;
+                return ProviderProtocol.HasExactDetailField(networkDetails,
+                        "transport_phase", "pre_send") &&
+                    ProviderProtocol.ProviderCategory(networkDetails) !=
+                        "transport_uncertain" &&
+                    !ProviderProtocol.HasExactDetailField(networkDetails,
+                        "transport_phase", "uncertain");
+            }
             if (ex.Code == ErrorCode.TIMEOUT) return false;
             if (ex.Code != ErrorCode.PROVIDER_ERROR) return false;
 

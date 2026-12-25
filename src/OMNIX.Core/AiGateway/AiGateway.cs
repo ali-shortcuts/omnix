@@ -75,6 +75,47 @@ namespace OMNIX.Core.AiGateway
         /// PNGs are attached to the next tool-result turn so Vision-capable models can inspect them.
         /// Provider health/latency is tracked in-memory without retaining prompts or Office data.
         /// </summary>
+        // Shared terminal state for one request. AsyncLocal trace
+        // mutations inside the async core do NOT flow back to this
+        // wrapper's catch (verified), so the wrapper cannot read
+        // RuntimeDiagnosticJournal.CurrentTraceId there; a shared
+        // holder object set before the core runs and marked by the
+        // terminal helpers below is the reliable signal.
+        private sealed class RequestTerminalState
+        {
+            public bool Begun;
+            public bool Terminal;
+            public string TraceId;
+        }
+
+        private static readonly AsyncLocal<RequestTerminalState>
+            ActiveTerminal = new AsyncLocal<RequestTerminalState>();
+
+        private static void MarkRequestBegun()
+        {
+            var state = ActiveTerminal.Value;
+            if (state == null) return;
+            state.Begun = true;
+            state.TraceId = RuntimeDiagnosticJournal.CurrentTraceId;
+        }
+
+        private static void CompleteRequestTerminal(string status,
+            int successfulWrites, int failedWrites, bool verified)
+        {
+            var state = ActiveTerminal.Value;
+            if (state != null) state.Terminal = true;
+            RuntimeDiagnosticJournal.CompleteRequest(status,
+                successfulWrites, failedWrites, verified);
+        }
+
+        private static void AbandonRequestTerminal(string status,
+            ErrorCode? errorCode)
+        {
+            var state = ActiveTerminal.Value;
+            if (state != null) state.Terminal = true;
+            RuntimeDiagnosticJournal.AbandonRequest(status, errorCode);
+        }
+
         public async Task<ChatResponse> ChatAsync(
             ChatRequest request,
             IHostAdapter hostAdapter,
@@ -82,21 +123,86 @@ namespace OMNIX.Core.AiGateway
             ToolExecutor toolExecutor,
             CancellationToken ct)
         {
-            // Confirmed provider/model switch applies only now, at
-            // request start — never mid-request or mid-write.
+            // Terminal guard: many paths after BeginRequest could
+            // throw unguarded (Resolve/Configure, privacy dialog,
+            // tool execution, verification, resume, skill load,
+            // loop-top Stop) leaving a request_start with no
+            // request_complete/request_abort — the monitor then
+            // showed a request that never ended. Any escape after
+            // BeginRequest with no terminal recorded gets exactly
+            // one abandon particle here (exact trace id in detail;
+            // this catch runs outside the core's trace context).
+            var terminal = new RequestTerminalState();
+            var previous = ActiveTerminal.Value;
+            ActiveTerminal.Value = terminal;
             try
             {
-                if (Tools.ModelSelfAccess.ApplyPending(
+                return await ChatAsyncCore(request, hostAdapter,
+                    onDelta, toolExecutor, ct).ConfigureAwait(true);
+            }
+            catch (OperationCanceledException)
+            {
+                if (terminal.Begun && !terminal.Terminal)
+                {
+                    terminal.Terminal = true;
+                    RuntimeDiagnosticJournal.Event("request_abort",
+                        null, "cancelled", null, null,
+                        "traceId=" + terminal.TraceId +
+                        ";outcome=cancelled;guard=terminal");
+                }
+                throw;
+            }
+            catch (Exception ex)
+            {
+                if (terminal.Begun && !terminal.Terminal)
+                {
+                    terminal.Terminal = true;
+                    var omnix = ex as OmnixException;
+                    RuntimeDiagnosticJournal.Event("request_abort",
+                        null, "exception", null,
+                        omnix != null ? (ErrorCode?)omnix.Code : null,
+                        "traceId=" + terminal.TraceId +
+                        ";type=" + ex.GetType().Name +
+                        ";outcome=failure;guard=terminal");
+                }
+                throw;
+            }
+            finally
+            {
+                ActiveTerminal.Value = previous;
+            }
+        }
+
+        private async Task<ChatResponse> ChatAsyncCore(
+            ChatRequest request,
+            IHostAdapter hostAdapter,
+            Action<string> onDelta,
+            ToolExecutor toolExecutor,
+            CancellationToken ct)
+        {
+            // Confirmed provider/model switch applies only now, at
+            // request start — never mid-request or mid-write, and
+            // never consumed by an already-cancelled request.
+            try
+            {
+                if (!ct.IsCancellationRequested &&
+                    Tools.ModelSelfAccess.ApplyPending(
                         SettingsManager.Instance.Settings))
                 {
                     SettingsManager.Instance.Save();
                     RuntimeDiagnosticJournal.Event("settings_change", null,
-                        "pending_provider_applied", null, null,
-                        "provider=" + SettingsManager.Instance.Settings.SelectedProviderId);
+                        "pending_applied", null, null,
+                        "provider=" + SettingsManager.Instance.Settings.SelectedProviderId +
+                        ";mode=" + SettingsManager.Instance.Settings.AgentMode +
+                        ";privacy=" + SettingsManager.Instance.Settings.Privacy);
                 }
             }
             catch (Exception ex)
-            { Logger.Error("gateway", "Pending provider switch failed", ex); }
+            {
+                Logger.Error("gateway", "Pending provider switch failed", ex);
+                RuntimeDiagnosticJournal.ExceptionEvent("settings_change",
+                    null, "pending_apply_failed", null, ex);
+            }
             var history = new List<ChatTurn>(request.History ?? new List<ChatTurn>());
             ChatTurn current = request.UserTurn;
 
@@ -138,11 +244,56 @@ namespace OMNIX.Core.AiGateway
                     request.UserTurn != null ? request.UserTurn.Text : null);
                 if (redirect != null)
                 {
+                    // Terminal particles too: this return previously
+                    // fired an orphan event with no request trace.
+                    RuntimeDiagnosticJournal.BeginRequest(
+                        hostAdapter != null
+                            ? hostAdapter.HostDisplayName : "none",
+                        false,
+                        request.UserTurn != null &&
+                            request.UserTurn.Text != null
+                            ? request.UserTurn.Text.Length : 0,
+                        request.History != null
+                            ? request.History.Count : 0,
+                        request.HasImages);
+                    MarkRequestBegun();
                     RuntimeDiagnosticJournal.Event("agent_mode", null,
                         "ask_blocked_write", null, null, "mode=ask;redirect=build");
+                    RuntimeDiagnosticJournal.UserVisibleOutcome(
+                        "refusal", redirect, "ask_blocked_write",
+                        "mode=ask");
+                    CompleteRequestTerminal(
+                        "ask_blocked_write", 0, 0, true);
                     return new ChatResponse { Text = redirect };
                 }
             }
+            // Pin provider+model+endpoint+key at REQUEST START, not
+            // first round: deterministic/context phases run before
+            // the loop, and a Settings change in that window used to
+            // swap the provider/model of a request already under
+            // way. A pin failure (privacy/local-only/cloudflare id)
+            // is deferred to the loop so deterministic template
+            // builds that need no provider still run first.
+            IProviderAdapter pinnedProvider = null;
+            ProviderCredentials pinnedCredentials = null;
+            string pinDeferredIdentity = null;
+            Exception pinError = null;
+            try
+            {
+                pinnedProvider = _router.Resolve(
+                    SettingsManager.Instance.Settings.SelectedProviderId,
+                    request.HasImages);
+                var builtAtStart = _router.BuildCredentials(pinnedProvider.Info.Id);
+                pinnedCredentials = builtAtStart == null ? null
+                    : new ProviderCredentials
+                    {
+                        ApiKey = builtAtStart.ApiKey,
+                        Model = builtAtStart.Model,
+                        BaseUrl = builtAtStart.BaseUrl,
+                        ApiType = builtAtStart.ApiType
+                    };
+            }
+            catch (Exception ex) { pinError = ex; }
             var recentUserTexts = history
                 .Where(t => t != null && t.Role == ChatRole.User)
                 .Select(t => t.Text).ToList();
@@ -176,6 +327,7 @@ namespace OMNIX.Core.AiGateway
                 request.UserTurn != null && request.UserTurn.Text != null ? request.UserTurn.Text.Length : 0,
                 request.History != null ? request.History.Count : 0,
                 request.HasImages);
+            MarkRequestBegun();
             // Temporary debugging (Ali, disclosed in Settings, opt-out
             // MonitorFullChatText default ON): full user text start to
             // end in the monitor; secrets redacted in the journal.
@@ -195,7 +347,7 @@ namespace OMNIX.Core.AiGateway
                 RuntimeDiagnosticJournal.Event("task_resume", null, "revalidated", null, null, null);
                 if (toolExecutor.Execution.Complete)
                 {
-                    RuntimeDiagnosticJournal.CompleteRequest("checkpoint_verified", 0, 0, true);
+                    CompleteRequestTerminal("checkpoint_verified", 0, 0, true);
                     return new ChatResponse { Text = "Previous task was re-read and its native acceptance checks passed. No duplicate changes were made." };
                 }
             }
@@ -243,11 +395,19 @@ namespace OMNIX.Core.AiGateway
             }
             string runtimePreflight = "";
 
+            // Mode may have tightened during skill/context load:
+            // deterministic/known-intent/preflight must not write
+            // under a stale Full-access snapshot. The round loop
+            // then ends the request honestly if it became Ask.
+            agentMode = AgentModePolicy.MoreRestrictive(agentMode,
+                SettingsManager.Instance.Settings.AgentMode);
+
             // Deterministic-first for a clear simple known template:
             // no provider wait, no load_skill loop, no timeout — the
             // user sees inline Apply/Cancel immediately and stages
             // build live. Detailed/custom requests use the model.
-            if (mutationRequested && !resumed && hostAdapter != null &&
+            if (mutationRequested && !resumed && agentMode != AgentMode.Ask &&
+                hostAdapter != null &&
                 toolExecutor != null &&
                 DeterministicFallback.ShouldBuildFirst(
                     request.UserTurn != null ? request.UserTurn.Text : null,
@@ -270,6 +430,7 @@ namespace OMNIX.Core.AiGateway
             // truncated dead end. Ambiguous/custom requests return
             // null inside the router and use the model as before.
             if (mutationRequested && !resumed && !askMode &&
+                agentMode != AgentMode.Ask &&
                 hostAdapter != null && toolExecutor != null &&
                 !request.HasImages)
             {
@@ -281,18 +442,21 @@ namespace OMNIX.Core.AiGateway
                 if (routedFirst != null) return routedFirst;
             }
 
-            if (mutationRequested && hostAdapter != null && toolExecutor != null)
+            if (mutationRequested && agentMode != AgentMode.Ask &&
+                hostAdapter != null && toolExecutor != null)
             {
                 long preflightTimer = RuntimeDiagnosticJournal.StartTimer();
                 RuntimeDiagnosticJournal.Event("preflight_start", null, "start", null, null, null);
                 try
                 {
+                    // Stop must interrupt preflight reads too: they
+                    // previously ran with no token at all.
                     var access = await toolExecutor.ExecuteAsync(
                         new ToolCall { Name = ToolNames.ReadOfficeAccess, ArgumentsJson = "{}" },
-                        hostAdapter).ConfigureAwait(true);
+                        hostAdapter, ct).ConfigureAwait(true);
                     var map = await toolExecutor.ExecuteAsync(
                         new ToolCall { Name = ToolNames.ReadDocumentMap, ArgumentsJson = "{\"offset\":0}" },
-                        hostAdapter).ConfigureAwait(true);
+                        hostAdapter, ct).ConfigureAwait(true);
                     accessClarified = true;
                     runtimePreflight =
                         "OMNIX RUNTIME PREFLIGHT (authoritative, measured before provider execution):\n" +
@@ -309,7 +473,7 @@ namespace OMNIX.Core.AiGateway
                 }
                 catch (OperationCanceledException)
                 {
-                    RuntimeDiagnosticJournal.AbandonRequest("cancelled_preflight", null);
+                    AbandonRequestTerminal("cancelled_preflight", null);
                     throw;
                 }
                 catch (Exception ex)
@@ -324,6 +488,17 @@ namespace OMNIX.Core.AiGateway
             }
 
             var taskClock = Stopwatch.StartNew();
+            // User confirmation/privacy reading time is not task
+            // work: subtract wait accumulated during THIS request
+            // only (another pane's dialog must not stretch this
+            // request's cap). The handle rides this async flow;
+            // AsyncLocal changes here do not flow back to the caller.
+            var userWait = UserWaitClock.BeginRequest();
+            Func<TimeSpan> taskElapsed = () =>
+            {
+                TimeSpan elapsed = taskClock.Elapsed - userWait.Total;
+                return elapsed < TimeSpan.Zero ? TimeSpan.Zero : elapsed;
+            };
             // Duplicate-call circuit breaker: counts executed calls only
             // (not-started attempts stay retryable); identical repeats
             // warn once (not executed), recover while 0 writes have
@@ -339,6 +514,15 @@ namespace OMNIX.Core.AiGateway
                 : IntentRouter.SectionHint(hostAdapter.Host.ToString(),
                     request.UserTurn != null ? request.UserTurn.Text : null);
             int segmentProgress = toolExecutor != null ? toolExecutor.Execution.VerifiedStepCount : 0;
+            // Provider+model+key+endpoint pinned at request start
+            // (above); fresh adapter instance ends the shared-
+            // registry Configure race.
+            if (pinnedProvider != null)
+            {
+                pinnedProvider = _router.FreshInstance(
+                    pinnedProvider.Info.Id) ?? pinnedProvider;
+                pinnedProvider.Configure(pinnedCredentials);
+            }
             for (int round = 0; round < MaxProviderToolRounds * MaxProgressSegments; round++)
             {
                 // A deferred-parallel note describes only the round
@@ -347,7 +531,52 @@ namespace OMNIX.Core.AiGateway
                 // "executed only the first…" claim to a later result.
                 deferredToolNote = null;
                 ct.ThrowIfCancellationRequested();
-                if (taskClock.Elapsed >= TimeSpan.FromMinutes(10)) break;
+                // Live mode tightening (tightened to Ask ends the request)
+                // applies to the GATEWAY rounds
+                // too, not only ToolExecutor: switching to Ask
+                // mid-run previously kept offering native/text tools,
+                // repair turns and deterministic rescues for up to
+                // 72 rounds while every tool call was blocked.
+                // Tightening to Plan updates the prompt/confirmation
+                // mode; tightening to Ask ends the request honestly
+                // before another provider call. Loosening never
+                // applies (MoreRestrictive against the snapshot).
+                AgentMode effectiveMode = AgentModePolicy.MoreRestrictive(
+                    agentMode,
+                    SettingsManager.Instance.Settings.AgentMode);
+                if (effectiveMode != agentMode)
+                {
+                    RuntimeDiagnosticJournal.Event("agent_mode", null,
+                        "mode_tightened_mid_request", null, null,
+                        "from=" + agentMode + ";to=" + effectiveMode +
+                        ";round=" + (round + 1));
+                    agentMode = effectiveMode;
+                    if (agentMode == AgentMode.Ask && !askMode)
+                    {
+                        askMode = true;
+                        bool persianMode = ContainsPersian(
+                            request.UserTurn == null ? null : request.UserTurn.Text) ||
+                            Localization.Strings.IsPersian(
+                                SettingsManager.Instance.Settings.UiLanguage);
+                        string modeText = persianMode
+                            ? "حالت در میانهٔ کار به «پرسش» تغییر کرد؛ ادامهٔ کار متوقف شد و تغییر دیگری انجام نمی‌شود." +
+                              (successfulWrites > 0
+                                  ? " تا اینجا " + successfulWrites + " تغییر انجام شده بود."
+                                  : " هیچ تغییری انجام نشده بود.")
+                            : "The mode was switched to Ask mid-request; work stopped here and no further changes will be made." +
+                              (successfulWrites > 0
+                                  ? " " + successfulWrites + " change(s) had already been applied."
+                                  : " No changes had been applied.");
+                        RuntimeDiagnosticJournal.UserVisibleOutcome(
+                            "mode_tightened", modeText, "mode_tightened_ask",
+                            "successfulWrites=" + successfulWrites);
+                        RuntimeDiagnosticJournal.CompleteRequest(
+                            "tightened_to_ask", successfulWrites,
+                            failedWrites, lastWriteVerified);
+                        return new ChatResponse { Text = modeText };
+                    }
+                }
+                if (taskElapsed() >= TimeSpan.FromMinutes(10)) break;
                 if (round > 0 && round % MaxProviderToolRounds == 0)
                 {
                     int progress = toolExecutor != null ? toolExecutor.Execution.VerifiedStepCount : 0;
@@ -417,9 +646,153 @@ namespace OMNIX.Core.AiGateway
                     UseNativeTools = !askMode
                 };
 
-                IProviderAdapter provider = _router.Resolve(SettingsManager.Instance.Settings.SelectedProviderId, req.HasImages);
-                ProviderCredentials providerCredentials = _router.BuildCredentials(provider.Info.Id);
-                provider.Configure(providerCredentials);
+                IProviderAdapter provider;
+                ProviderCredentials providerCredentials;
+                if (pinnedProvider == null)
+                {
+                    // Deferred pin failure from request start
+                    // (privacy/local-only/bad cloudflare id): the
+                    // deterministic phases already had their chance.
+                    if (pinError != null)
+                    {
+                        var pinOmnixEx = pinError as OmnixException;
+                        RuntimeDiagnosticJournal.Event("provider_resolve", null,
+                            "failed", null,
+                            pinOmnixEx != null ? (ErrorCode?)pinOmnixEx.Code : null,
+                            "round=" + (round + 1) + ";type=" +
+                            pinError.GetType().Name + ";selected=" +
+                            SettingsManager.Instance.Settings.SelectedProviderId);
+                        throw pinError;
+                    }
+                    pinnedProvider = _router.Resolve(SettingsManager.Instance.Settings.SelectedProviderId, req.HasImages);
+                    var built = _router.BuildCredentials(pinnedProvider.Info.Id);
+                    pinnedCredentials = built == null ? null : new ProviderCredentials
+                    {
+                        ApiKey = built.ApiKey, Model = built.Model,
+                        BaseUrl = built.BaseUrl, ApiType = built.ApiType
+                    };
+                    provider = pinnedProvider;
+                    providerCredentials = pinnedCredentials;
+                }
+                else
+                {
+                    // Re-resolve ONLY to detect a mid-request change;
+                    // the request-start pin keeps serving (no automatic
+                    // model/provider switching, ever). Selection/model
+                    // change defers to next request; endpoint/key change
+                    // stops before anything else is sent.
+                    IProviderAdapter resolvedProvider = null;
+                    ProviderCredentials resolvedCredentials = null;
+                    try
+                    {
+                        resolvedProvider = _router.Resolve(SettingsManager.Instance.Settings.SelectedProviderId, req.HasImages);
+                        resolvedCredentials = _router.BuildCredentials(resolvedProvider.Info.Id);
+                    }
+                    catch (Exception ex)
+                    {
+                        var omnixEx = ex as OmnixException;
+                        RuntimeDiagnosticJournal.Event("provider_resolve", null,
+                            "failed", null,
+                            omnixEx != null ? (ErrorCode?)omnixEx.Code : null,
+                            "round=" + (round + 1) + ";type=" + ex.GetType().Name +
+                            ";selected=" + SettingsManager.Instance.Settings.SelectedProviderId);
+                        RuntimeDiagnosticJournal.Event("provider_pin", null,
+                            "deferred_unresolvable_selection", null, null,
+                            "round=" + (round + 1) +
+                            ";pinned=" + pinnedProvider.Info.Id);
+                        // net0837: the pin policy below must still
+                        // re-check the pinned provider's CURRENT
+                        // key/endpoint. Serving pinnedCredentials
+                        // unchecked bypassed the key/endpoint stop
+                        // exactly when rotation made Resolve throw,
+                        // and later rounds kept sending with the
+                        // revoked key. Snapshot current identity as
+                        // the "resolved" side for Decide().
+                        resolvedProvider = pinnedProvider;
+                        var currentEndpoint =
+                            pinnedProvider.Info.Id == "custom" ||
+                            pinnedProvider.Info.Id == "agentrouter"
+                                ? SettingsManager.Instance.Settings
+                                    .EndpointConfig(pinnedProvider.Info.Id)
+                                : null;
+                        resolvedCredentials = new ProviderCredentials
+                        {
+                            ApiKey = SettingsManager.Instance
+                                .GetApiKey(pinnedProvider.Info.Id),
+                            Model = pinnedCredentials != null
+                                ? pinnedCredentials.Model : null,
+                            BaseUrl = currentEndpoint != null
+                                ? currentEndpoint.BaseUrl
+                                : pinnedCredentials != null
+                                    ? pinnedCredentials.BaseUrl : null,
+                            ApiType = currentEndpoint != null
+                                ? currentEndpoint.ApiType
+                                : pinnedCredentials != null
+                                    ? pinnedCredentials.ApiType : null
+                        };
+                    }
+                    provider = pinnedProvider;
+                    providerCredentials = pinnedCredentials;
+                    if (resolvedProvider != null)
+                    {
+                        string currentPinnedKey = SettingsManager.Instance
+                            .GetApiKey(pinnedProvider.Info.Id);
+                        bool keyChanged = !string.Equals(
+                            currentPinnedKey ?? "",
+                            pinnedCredentials != null
+                                ? pinnedCredentials.ApiKey ?? "" : "",
+                            StringComparison.Ordinal);
+                        string pinDecision = ProviderPinPolicy.Decide(
+                            pinnedProvider.Info.Id,
+                            pinnedCredentials != null ? pinnedCredentials.Model : null,
+                            pinnedCredentials != null ? pinnedCredentials.BaseUrl : null,
+                            pinnedCredentials != null ? pinnedCredentials.ApiType : null,
+                            keyChanged,
+                            resolvedProvider.Info.Id,
+                            resolvedCredentials != null ? resolvedCredentials.Model : null,
+                            resolvedCredentials != null ? resolvedCredentials.BaseUrl : null,
+                            resolvedCredentials != null ? resolvedCredentials.ApiType : null);
+                        if (pinDecision == ProviderPinPolicy.StopKeyChanged ||
+                            pinDecision == ProviderPinPolicy.StopEndpointChanged)
+                        {
+                            RuntimeDiagnosticJournal.Event("provider_pin", null,
+                                pinDecision, null, null,
+                                "round=" + (round + 1) +
+                                ";pinned=" + pinnedProvider.Info.Id);
+                            string pinStopText = Localization.Strings.IsPersian(
+                                    SettingsManager.Instance.Settings.UiLanguage)
+                                ? "تنظیمات ارائه‌دهنده وسط درخواست تغییر کرد؛ برای اینکه تاریخچه و نتیجهٔ ابزارها به جای اشتباه فرستاده نشود درخواست متوقف شد. دوباره بفرستید تا با تنظیمات جدید ادامه پیدا کند."
+                                : "Provider settings changed mid-request, so the request was stopped before anything else was sent (history/tool results must not go to a changed endpoint or with a changed key). Send again to continue with the new settings.";
+                            RuntimeDiagnosticJournal.UserVisibleOutcome(
+                                "refusal", pinStopText, pinDecision,
+                                "round=" + (round + 1) +
+                                ";successfulWrites=" + successfulWrites +
+                                ";failedWrites=" + failedWrites);
+                            CompleteRequestTerminal(pinDecision,
+                                successfulWrites, failedWrites,
+                                lastWriteVerified);
+                            return new ChatResponse { Text = pinStopText };
+                        }
+                        if (pinDecision ==
+                            ProviderPinPolicy.DeferSelectionChange)
+                        {
+                            string deferredIdentity = resolvedProvider.Info.Id + "|" +
+                                (resolvedCredentials != null
+                                    ? resolvedCredentials.Model ?? "" : "");
+                            if (!string.Equals(deferredIdentity,
+                                    pinDeferredIdentity, StringComparison.Ordinal))
+                            {
+                                pinDeferredIdentity = deferredIdentity;
+                                RuntimeDiagnosticJournal.Event("provider_pin",
+                                    null, "deferred_selection_change", null, null,
+                                    "round=" + (round + 1) +
+                                    ";pinned=" + pinnedProvider.Info.Id +
+                                    ";deferred=" + deferredIdentity);
+                            }
+                        }
+                    }
+                    provider.Configure(providerCredentials);
+                }
                 RuntimeDiagnosticJournal.SetProvider(provider.Info.Id,
                     providerCredentials != null ? providerCredentials.Model : null);
                 if (providerCredentials == null ||
@@ -450,7 +823,7 @@ namespace OMNIX.Core.AiGateway
                     RuntimeDiagnosticJournal.UserVisibleOutcome(
                         "error", noModelText, "no_model_selected",
                         "provider=" + provider.Info.Id + ";model=none");
-                    RuntimeDiagnosticJournal.CompleteRequest(
+                    CompleteRequestTerminal(
                         "no_model_selected", successfulWrites,
                         failedWrites, false);
                     return new ChatResponse { Text = noModelText };
@@ -523,7 +896,7 @@ namespace OMNIX.Core.AiGateway
                         providerCredentials, "vision_not_supported",
                         "error=" + ErrorCode.MODEL_ERROR + " · images=True");
                     RuntimeDiagnosticJournal.Event("provider_guard", null, "vision_not_supported", null, ErrorCode.MODEL_ERROR, null);
-                    RuntimeDiagnosticJournal.AbandonRequest("vision_not_supported", ErrorCode.MODEL_ERROR);
+                    AbandonRequestTerminal("vision_not_supported", ErrorCode.MODEL_ERROR);
                     throw new OmnixException(ErrorCode.MODEL_ERROR,
                         Localization.Strings.T("Err.VisionNotSupported"),
                         "Provider=" + provider.Info.Id + "; model=" + (providerCredentials.Model ?? "?") + "; request has images.",
@@ -534,7 +907,7 @@ namespace OMNIX.Core.AiGateway
                 // model's exhausted quota must not block another model on
                 // the same provider (and a healthy model must not mask a
                 // dead one).
-                if (_health.IsCircuitOpen(provider.Info.Id, providerCredentials.Model))
+                if (_health.IsCircuitOpen(ProviderHealthTracker.HostKey(provider.Info.Id, providerCredentials.BaseUrl), providerCredentials.Model))
                 {
                     RuntimeDiagnosticJournal.Event("provider_guard", null, "circuit_open", null, ErrorCode.PROVIDER_ERROR, null);
                     ReportNoValidAnswer(toolExecutor, provider,
@@ -542,15 +915,16 @@ namespace OMNIX.Core.AiGateway
                         "error=" + ErrorCode.PROVIDER_ERROR +
                         " · retry_after_seconds=" + Math.Max(1,
                             (int)Math.Ceiling(_health.GetRemainingCooldown(
-                                provider.Info.Id,
+                                ProviderHealthTracker.HostKey(provider.Info.Id,
+                                    providerCredentials.BaseUrl),
                                 providerCredentials.Model).TotalSeconds)));
                     var rescuedCircuit = await TryDeterministicTemplateBuildAsync(
                         request, hostAdapter, toolExecutor, agentMode,
                         mutationRequested, writeAttempted,
                         "provider circuit open", ct).ConfigureAwait(true);
                     if (rescuedCircuit != null) return rescuedCircuit;
-                    RuntimeDiagnosticJournal.AbandonRequest("circuit_open", ErrorCode.PROVIDER_ERROR);
-                    TimeSpan remaining = _health.GetRemainingCooldown(provider.Info.Id, providerCredentials.Model);
+                    AbandonRequestTerminal("circuit_open", ErrorCode.PROVIDER_ERROR);
+                    TimeSpan remaining = _health.GetRemainingCooldown(ProviderHealthTracker.HostKey(provider.Info.Id, providerCredentials.BaseUrl), providerCredentials.Model);
                     throw OmnixException.Provider(
                         "Provider=" + provider.Info.Id + "; category=circuit_open; retry_after_seconds=" +
                         Math.Max(1, (int)Math.Ceiling(remaining.TotalSeconds)) +
@@ -558,18 +932,35 @@ namespace OMNIX.Core.AiGateway
                 }
 
                 // This MUST remain before provider.SendAsync. Privacy acceptance locks this ordering.
-                var endpointConfig = (provider.Info.Id == "custom" || provider.Info.Id == "agentrouter")
-                    ? SettingsManager.Instance.Settings.EndpointConfig(provider.Info.Id) : null;
-                string approvalIdentity = provider.Info.Id + "|" + SettingsManager.Instance.Settings.Privacy + "|" +
-                    (endpointConfig != null ? endpointConfig.BaseUrl : "");
+                // Approval identity covers provider+model+endpoint+
+                // dialect+key fingerprint (PrivacyGate.ApprovalIdentity)
+                // and the live privacy mode, so switching to LocalOnly mid-request
+                // re-checks and blocks the
+                // pinned cloud provider instead of switching. The
+                // consent epoch (net0607) keys the per-request cache:
+                // tightening then restoring privacy mid-request cannot
+                // resurrect an approval revoked in between.
+                string approvalIdentity = PrivacyGate.ApprovalIdentity(
+                    provider, providerCredentials) + "|" +
+                    SettingsManager.Instance.Settings.Privacy + "|" +
+                    _privacy.SessionEpoch;
                 if (!approvedProviders.Contains(approvalIdentity))
                 {
                     long privacyTimer = RuntimeDiagnosticJournal.StartTimer();
                     RuntimeDiagnosticJournal.Event("privacy_check", null, "start", null, null, null);
                     try
                     {
-                        await _privacy.EnsureAllowedAsync(provider).ConfigureAwait(true);
-                        approvedProviders.Add(approvalIdentity);
+                        bool cacheableApproval =
+                            await _privacy.EnsureAllowedAsync(provider,
+                            providerCredentials != null
+                                ? providerCredentials.BaseUrl : null,
+                            ct, approvalIdentity).ConfigureAwait(true);
+                        // Allow-once covers this send only: caching
+                        // it here let every later round (new tool
+                        // results/document data) ride the one-send
+                        // approval for the whole request.
+                        if (cacheableApproval)
+                            approvedProviders.Add(approvalIdentity);
                         RuntimeDiagnosticJournal.Event("privacy_check", null, "allowed",
                             RuntimeDiagnosticJournal.ElapsedMs(privacyTimer), null, null);
                     }
@@ -577,7 +968,7 @@ namespace OMNIX.Core.AiGateway
                     {
                         RuntimeDiagnosticJournal.Event("privacy_check", null, "blocked",
                             RuntimeDiagnosticJournal.ElapsedMs(privacyTimer), ex.Code, null);
-                        RuntimeDiagnosticJournal.AbandonRequest("privacy_blocked", ex.Code);
+                        AbandonRequestTerminal("privacy_blocked", ex.Code);
                         throw;
                     }
                 }
@@ -609,31 +1000,100 @@ namespace OMNIX.Core.AiGateway
                     // The continuation (and all Office tools) still resumes on the UI dispatcher.
                     using (var roundCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
                     {
-                        roundCts.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(1, Math.Min(180000, (TimeSpan.FromMinutes(10) - taskClock.Elapsed).TotalMilliseconds))));
+                        roundCts.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(1, Math.Min(180000, (TimeSpan.FromMinutes(10) - taskElapsed()).TotalMilliseconds))));
                         var roundToken = roundCts.Token;
                         int deltasOpen = 1;
-                        // Heartbeat (empty) deltas prove liveness only;
-                        // visible output alone vetoes retry (StreamProgress).
+                        // Keepalive ("") deltas prove liveness only; a
+                        // real chunk (null) or visible output vetoes
+                        // retry (StreamProgress).
                         var progress = new Http.StreamProgress();
+                        // Declared outside the try: the catch
+                        // below reads it (net1107 union fix).
+                        bool watchdogReported = false;
                         try
                         {
                             var pending = Task.Run(() => RetryPolicy.ExecuteWithRetryAsync(
                                 innerCt => provider.SendAsync(req, part => {
-                                    if (progress.Observe(part))
+                                    bool firstVisible = progress.Observe(part);
+                                    // An abandoned round (Stop/timeout)
+                                    // must not report phases into the
+                                    // next request's activity state.
+                                    if (Volatile.Read(ref deltasOpen) != 1 ||
+                                        roundToken.IsCancellationRequested)
+                                        return;
+                                    if (firstVisible)
                                         toolExecutor?.ReportRequestPhase("first_token", "round=" + (round + 1),
                                             "thinking · round " + (round + 1) + " · at=provider · why=streaming_reply");
+                                    else if (!string.IsNullOrEmpty(part) &&
+                                        toolExecutor != null &&
+                                        toolExecutor.PhaseTracker.Phase ==
+                                            "first_token")
+                                        // streaming was a known phase
+                                        // no caller ever reported:
+                                        // the whole reply stayed
+                                        // first_token in history.
+                                        toolExecutor.ReportRequestPhase("streaming", "round=" + (round + 1),
+                                            "thinking · round " + (round + 1) + " · at=provider · why=streaming_reply");
                                     else toolExecutor?.ReportPhaseHeartbeat();
-                                    if (Volatile.Read(ref deltasOpen) == 1 && !roundToken.IsCancellationRequested)
+                                    if (!string.IsNullOrEmpty(part))
                                         visibleDelta.OnDelta(part);
                                 }, innerCt), roundToken,
-                                () => progress.AllowRetry), roundToken);
+                                () => progress.AllowRetry,
+                                (attempt, failure, delayMs) =>
+                                {
+                                    // Backoff is provider-asked
+                                    // waiting: the stall watchdog
+                                    // must not kill the round
+                                    // mid-delay on the previous
+                                    // attempt's clock.
+                                    progress.BeginBackoff(delayMs);
+                                    // Visible retry: monitor particle
+                                    // + activity phase. The fresh
+                                    // per-attempt first-token clock
+                                    // starts in onAttemptStart AFTER
+                                    // the backoff wait, not here.
+                                    // The selected model never
+                                    // changes; this is the same turn
+                                    // resent only because no chunk
+                                    // ever arrived (AllowRetry).
+                                    RuntimeDiagnosticJournal.Event(
+                                        "provider_retry", null,
+                                        "attempt_" + attempt, delayMs,
+                                        failure != null
+                                            ? (ErrorCode?)failure.Code
+                                            : null,
+                                        "round=" + (round + 1) +
+                                        ";attempt=" + attempt +
+                                        ";delayMs=" + delayMs +
+                                        SafeProviderErrorFields(
+                                            failure != null
+                                                ? failure.TechnicalDetails
+                                                : null));
+                                    if (Volatile.Read(ref deltasOpen) == 1 &&
+                                        !roundToken.IsCancellationRequested)
+                                        toolExecutor?.ReportRequestPhase(
+                                            "provider_retry",
+                                            "attempt=" + attempt +
+                                            ";delayMs=" + delayMs,
+                                            "retrying · attempt " +
+                                            attempt +
+                                            " · at=provider · why=transient_failure");
+                                },
+                                attempt => progress.BeginAttempt()),
+                                roundToken);
                             // Slow free models + large tool prompt can
                             // legitimately take >45s to first token
                             // (model works elsewhere, OMNIX timed out).
                             // 90s first token, 75s stream stall, then
                             // deterministic rescue — never a
                             // silent 10-minute wait, never retry timeout.
-                            var firstTokenDeadline = DateTime.UtcNow.AddSeconds(90);
+                            // Per-attempt clock: a retry restarts
+                            // the 90s first-token bound from its own
+                            // start (StreamProgress.BeginAttempt),
+                            // not from round start.
+                            Func<DateTime> firstTokenDeadline = () =>
+                                new DateTime(progress.AttemptStartTicks,
+                                    DateTimeKind.Utc).AddSeconds(90);
                             int heartbeatTicks = 0;
                             while (!pending.IsCompleted)
                             {
@@ -658,7 +1118,10 @@ namespace OMNIX.Core.AiGateway
                                 // round bound hits.
                                 bool firstTokenTimeout =
                                     !progress.SawChunk &&
-                                    DateTime.UtcNow >= firstTokenDeadline;
+                                    !progress.InBackoff &&
+                                    DateTime.UtcNow >= firstTokenDeadline() &&
+                                    DateTime.UtcNow.Ticks - progress.LastChunkTicks >
+                                        TimeSpan.FromSeconds(75).Ticks;
                                 bool streamStalled =
                                     progress.SawChunk &&
                                     DateTime.UtcNow.Ticks - progress.LastChunkTicks >
@@ -682,6 +1145,12 @@ namespace OMNIX.Core.AiGateway
                                             : "stream_stall_75s",
                                         null, ErrorCode.TIMEOUT,
                                         "round=" + (round + 1));
+                                    // Precise timeout already
+                                    // recorded above; the catch
+                                    // below must not re-record a
+                                    // generic provider_round_bound
+                                    // over it.
+                                    watchdogReported = true;
                                     roundCts.Cancel();
                                     break;
                                 }
@@ -691,7 +1160,9 @@ namespace OMNIX.Core.AiGateway
                         catch (OperationCanceledException)
                         {
                             ct.ThrowIfCancellationRequested();
-                            toolExecutor?.ReportRequestPhase("timeout", "provider_round_bound"); throw OmnixException.Timeout("Provider round exceeded its bound (90s first token / 75s stream stall / 180s round); Office changes already applied were retained. Inspect before retrying.");
+                            if (!watchdogReported)
+                                toolExecutor?.ReportRequestPhase("timeout", "provider_round_bound");
+                            throw OmnixException.Timeout("Provider round exceeded its bound (90s first token / 75s stream stall / 180s round); Office changes already applied were retained. Inspect before retrying.");
                         }
                         finally { Interlocked.Exchange(ref deltasOpen, 0); }
                     }
@@ -705,19 +1176,50 @@ namespace OMNIX.Core.AiGateway
                             "Provider=" + provider.Info.Id +
                             "; category=provider_unavailable; finish_reason=error" +
                             "; provider_response_body=REDACTED");
+                    // Unknown terminal reason beside a tool call:
+                    // provider signalled a non-success state OMNIX
+                    // does not understand; never execute the call.
+                    // (Text-only unknown finishes stay visible as-is.)
+                    if (response != null && response.HasToolCalls &&
+                        Http.ProviderProtocol.IsUnknownFinishReason(response.FinishReason))
+                        throw OmnixException.Provider(
+                            "Provider=" + provider.Info.Id +
+                            "; category=provider_unavailable; finish_reason=" +
+                            response.FinishReason +
+                            "; provider_response_body=REDACTED");
                     sw.Stop();
-                    _health.RecordSuccess(provider.Info.Id, providerCredentials.Model, sw.ElapsedMilliseconds);
+                    // Semantic success only: an HTTP-complete but
+                    // null/empty response is not a healthy model —
+                    // recording success reset the circuit and masked
+                    // a dead endpoint behind green health.
+                    bool semanticSuccess = response != null &&
+                        response.FinishReason != Http.ProviderProtocol.FinishContentFilter &&
+                        response.FinishReason != Http.ProviderProtocol.FinishEofUnverified &&
+                        response.FinishReason != Http.ProviderProtocol.FinishPauseTurn &&
+                        response.FinishReason != Http.ProviderProtocol.FinishLength &&
+                        (response.HasToolCalls ||
+                         !string.IsNullOrWhiteSpace(response.Text));
+                    if (semanticSuccess)
+                        _health.RecordSuccess(provider.Info.Id, providerCredentials.Model, sw.ElapsedMilliseconds);
+                    else
+                        _health.RecordFailure(provider.Info.Id, providerCredentials.Model, ErrorCode.PROVIDER_ERROR);
                     // Bug-monitor provider sample (latency only; status 0 =
                     // unknown, never fabricated). Feeds slow/error-rate
                     // findings and the report performance aggregates.
                     BugMonitorAudit.RecordProviderSample(provider.Info.Id,
-                        sw.ElapsedMilliseconds, true,
+                        sw.ElapsedMilliseconds, semanticSuccess,
                         response != null ? response.HttpStatus : 0,
                         Logger.HostName);
+                    // Monitor truth: empty/filtered/EOF-unverified/
+                    // pause-turn replies are provider failures, not
+                    // "success" (success counts contradicted the
+                    // health sample recorded just above).
                     RuntimeDiagnosticJournal.Event("provider_call_end", null,
-                        response != null &&
-                        response.FinishReason == Http.ProviderProtocol.FinishLength
-                            ? "finish_length" : "success",
+                        semanticSuccess ? "success"
+                            : response != null &&
+                              !string.IsNullOrEmpty(response.FinishReason)
+                                ? "finish_" + response.FinishReason
+                                : "empty_response",
                         sw.ElapsedMilliseconds, null,
                         "round=" + (round + 1) +
                         "; http=" + (response != null ? response.HttpStatus : 0) +
@@ -731,7 +1233,7 @@ namespace OMNIX.Core.AiGateway
                 catch (OmnixException ex)
                 {
                     sw.Stop();
-                    _health.RecordFailure(provider.Info.Id, providerCredentials.Model, ex);
+                    _health.RecordFailure(ProviderHealthTracker.HostKey(provider.Info.Id, providerCredentials.BaseUrl), providerCredentials.Model, ex);
                     int errorHttp = 0;
                     var httpMatch = System.Text.RegularExpressions.Regex.Match(
                         ex.TechnicalDetails ?? "", "HTTP=(\\d+)");
@@ -762,7 +1264,7 @@ namespace OMNIX.Core.AiGateway
                         "error", ex.Message, "provider_error",
                         "error=" + ex.Code +
                         SafeProviderErrorFields(ex.TechnicalDetails));
-                    RuntimeDiagnosticJournal.AbandonRequest("provider_error", ex.Code);
+                    AbandonRequestTerminal("provider_error", ex.Code);
                     throw;
                 }
                 catch (OperationCanceledException)
@@ -771,7 +1273,7 @@ namespace OMNIX.Core.AiGateway
                     // User cancellation is not a provider error sample.
                     RuntimeDiagnosticJournal.Event("provider_call_end", null, "cancelled", sw.ElapsedMilliseconds, null,
                         "round=" + (round + 1));
-                    RuntimeDiagnosticJournal.AbandonRequest("cancelled_provider", null);
+                    AbandonRequestTerminal("cancelled_provider", null);
                     throw;
                 }
                 catch (Exception ex)
@@ -783,7 +1285,7 @@ namespace OMNIX.Core.AiGateway
                         providerCredentials, "provider_error",
                         "error=" + ex.GetType().Name);
                     RuntimeDiagnosticJournal.ExceptionEvent("provider_call_end", null, "exception", sw.ElapsedMilliseconds, ex);
-                    RuntimeDiagnosticJournal.AbandonRequest("provider_exception", null);
+                    AbandonRequestTerminal("provider_exception", null);
                     throw;
                 }
 
@@ -832,7 +1334,7 @@ namespace OMNIX.Core.AiGateway
                         if (rescuedNull != null) return rescuedNull;
                         return MutationRuntimeFailure("The selected model/provider returned no executable write tool call. No Office changes were made.");
                     }
-                    RuntimeDiagnosticJournal.CompleteRequest("empty_response", successfulWrites, failedWrites, lastWriteVerified);
+                    CompleteRequestTerminal("empty_response", successfulWrites, failedWrites, lastWriteVerified);
                     if (writeAttempted)
                     {
                         bool nullPersian = ContainsPersian(
@@ -870,6 +1372,13 @@ namespace OMNIX.Core.AiGateway
                            : "empty_text")
                         : "final_text";
 
+                if (response.HasToolCalls)
+                {
+                    // A null entry from a weak adapter crashed the turn
+                    // (NRE) instead of entering bounded handling.
+                    response.ToolCalls = response.ToolCalls
+                        .Where(c => c != null).ToList();
+                }
                 if (response.HasToolCalls)
                 {
                     // Accompanying text is shown, so protocol markup
@@ -953,6 +1462,22 @@ namespace OMNIX.Core.AiGateway
                     RuntimeDiagnosticJournal.Event("provider_response", call != null ? call.Name : null, responseKind, null, null, null);
                 }
 
+                if (askMode && call != null)
+                {
+                    RuntimeDiagnosticJournal.Event("agent_mode", call.Name,
+                        "ask_tool_call_blocked", null, null, "round=" + (round + 1));
+                    string askText = ToolCallParser.StripProtocolMarkup(response.Text);
+                    bool askPersian = ContainsPersian(request.UserTurn == null ? null : request.UserTurn.Text);
+                    string redirect = askPersian
+                        ? "حالت «پرسش» فقط پاسخ می‌دهد و هیچ ابزاری اجرا نمی‌کند. برای اجرا، حالت «برنامه» یا «دسترسی کامل» را انتخاب کنید."
+                        : "Ask mode only answers questions and runs no tools. Switch to Plan or Full access to let OMNIX execute.";
+                    string askFinal = string.IsNullOrWhiteSpace(askText) ? redirect : askText.TrimEnd() + "\n\n" + redirect;
+                    visibleDelta.Complete(true, askFinal);
+                    RuntimeDiagnosticJournal.UserVisibleOutcome("answer", askFinal, "ask_tool_call_blocked", "tool=" + SafeToolName(call.Name));
+                    CompleteRequestTerminal("ask_tool_call_blocked", successfulWrites, failedWrites, lastWriteVerified);
+                    return new ChatResponse { Text = askFinal, Model = response.Model, FinishReason = response.FinishReason };
+                }
+
                 if (contentFiltered && call != null)
                 {
                     // A filtered/refused turn must not execute a tool,
@@ -963,7 +1488,14 @@ namespace OMNIX.Core.AiGateway
                     call = null;
                 }
 
-                if (call != null && (truncatedByLength || call.SalvagedTruncated) &&
+                // A salvaged-truncated text call (missing </invoke>,
+                // cut fence) is truncated exactly like finish=length:
+                // its last parameter was dropped, so a write would
+                // execute half-specified (missing value clears a cell).
+                // (Ask-mode tool blocks already terminated above.)
+                bool truncatedCall = truncatedByLength ||
+                    (call != null && call.SalvagedTruncated);
+                if (truncatedCall && call != null &&
                     !ToolNames.IsWriteTool(call.Name) &&
                     call.Name != ToolNames.SubmitExecutionPlan &&
                     ToolNames.IsWhitelisted(call.Name))
@@ -981,7 +1513,7 @@ namespace OMNIX.Core.AiGateway
 
                 // SalvagedTruncated write (missing closers, finish=stop)
                 // is still a partial write: never auto-apply in Full.
-                if (call != null && (truncatedByLength || call.SalvagedTruncated) &&
+                if (truncatedCall && call != null &&
                     (ToolNames.IsWriteTool(call.Name) ||
                      call.Name == ToolNames.SubmitExecutionPlan ||
                      !ToolNames.IsWhitelisted(call.Name)))
@@ -1040,7 +1572,7 @@ namespace OMNIX.Core.AiGateway
                         (successfulWrites > 0
                             ? " Earlier verified writes remain in the document; inspect before retrying."
                             : " No Office write was applied.") +
-                        " Try a model with a larger output limit.",
+                        " Split the request into smaller parts and try again.",
                         successfulWrites, failedWrites, "output_truncated",
                         "finish=" + response.FinishReason +
                         ";tool=" + SafeToolName(call.Name));
@@ -1144,7 +1676,7 @@ namespace OMNIX.Core.AiGateway
                     toolExecutor?.ReportRequestPhase("tool_repair",
                         "raw_tool_xml_unparsed",
                         "repairing tool call · raw XML");
-                    if (protocolRepairTurns++ < MaxProtocolRepairTurns)
+                    if (RepairTurnBudget.TrySpend(ref protocolRepairTurns, MaxProtocolRepairTurns, ref totalRepairTurns))
                     {
                         history.Add(current);
                         history.Add(new ChatTurn
@@ -1182,11 +1714,27 @@ namespace OMNIX.Core.AiGateway
                             "repairTurns=" + protocolRepairTurns);
                     string strippedRaw = ToolCallParser.StripRawToolXml(
                         response.Text);
+                    string rawXmlText =
+                        string.IsNullOrWhiteSpace(strippedRaw)
+                            ? "The model returned an unreadable tool format and nothing was written. Try again with clearer instructions."
+                            : strippedRaw;
+                    // Terminal particles: this return previously
+                    // ended the request with no complete/outcome.
+                    ReportNoValidAnswer(toolExecutor, provider,
+                        providerCredentials, "raw_tool_xml_unparsed",
+                        "repairTurns=" + protocolRepairTurns +
+                        " · successfulWrites=" + successfulWrites);
+                    RuntimeDiagnosticJournal.UserVisibleOutcome(
+                        "error", rawXmlText, "raw_tool_xml_unparsed",
+                        "repairTurns=" + protocolRepairTurns +
+                        ";successfulWrites=" + successfulWrites +
+                        ";failedWrites=" + failedWrites);
+                    CompleteRequestTerminal(
+                        "raw_tool_xml_unparsed", successfulWrites,
+                        failedWrites, lastWriteVerified);
                     return new ChatResponse
                     {
-                        Text = string.IsNullOrWhiteSpace(strippedRaw)
-                            ? "The model returned an unreadable tool format and nothing was written. Try again or choose another model."
-                            : strippedRaw,
+                        Text = rawXmlText,
                         Model = response.Model,
                         FinishReason = response.FinishReason
                     };
@@ -1250,12 +1798,12 @@ namespace OMNIX.Core.AiGateway
                             " · chars=" + (response.Text == null
                                 ? 0 : response.Text.Length));
                         visibleDelta.Complete(false, null);
-                        RuntimeDiagnosticJournal.CompleteRequest("content_filter",
+                        CompleteRequestTerminal("content_filter",
                             successfulWrites, failedWrites, lastWriteVerified);
                         bool persian = ContainsPersian(request.UserTurn == null ? null : request.UserTurn.Text);
                         string filtered = persian
-                            ? "مدل این درخواست را به‌دلیل محدودیت ایمنی/محتوا پاسخ نداد. درخواست را ساده‌تر یا با مدل/ارائه‌دهنده دیگری دوباره تلاش کنید."
-                            : "The model declined this request (safety/content filter). Rephrase it or try another model/provider.";
+                            ? "مدل این درخواست را به‌دلیل محدودیت ایمنی/محتوا پاسخ نداد. درخواست را ساده‌تر دوباره تلاش کنید."
+                            : "The model declined this request (safety/content filter). Rephrase it and try again.";
                         if (writeSucceeded)
                             filtered += persian
                                 ? " تغییرات قبلی اعمال شده‌اند؛ خلاصهٔ نهایی مسدود شد، سند را بررسی کنید."
@@ -1344,11 +1892,10 @@ namespace OMNIX.Core.AiGateway
                         // bounded repair turn restating the CURRENT
                         // mode. A repeat falls through to the generic
                         // mutation repair / honest failure below.
-                        if (staleAskRepairTurns < MaxStaleAskRepairTurns &&
-                            AgentModePolicy.IsStaleAskRefusal(
-                                response.Text, agentMode))
+                        if (AgentModePolicy.IsStaleAskRefusal(
+                                response.Text, agentMode) &&
+                            RepairTurnBudget.TrySpend(ref staleAskRepairTurns, MaxStaleAskRepairTurns, ref totalRepairTurns))
                         {
-                            staleAskRepairTurns++;
                             Logger.Gateway("Stale-Ask refusal in " +
                                 AgentModePolicy.DisplayName(agentMode, false) +
                                 " mode; restating current mode, repairTurn=" +
@@ -1413,7 +1960,7 @@ namespace OMNIX.Core.AiGateway
                                 ct).ConfigureAwait(true);
                         if (routedTextOnly != null) return routedTextOnly;
                         return MutationRuntimeFailure(
-                            "The selected model/provider did not produce a valid OMNIX write tool call after bounded repair attempts. No Office changes were made. Try a model verified for tool calling.");
+                            "The selected model/provider did not produce a valid OMNIX write tool call after bounded repair attempts. No Office changes were made. Split the request into smaller parts and try again.");
                     }
 
                     if (mutationRequested && writeAttempted && !writeSucceeded)
@@ -1425,7 +1972,7 @@ namespace OMNIX.Core.AiGateway
                         // that stays terminal), escalating to the
                         // text tool protocol on the last turn.
                         if (!writeCancelledByUser &&
-                            failedWriteRepairTurns++ < MaxMutationRepairTurns)
+                            RepairTurnBudget.TrySpend(ref failedWriteRepairTurns, MaxMutationRepairTurns, ref totalRepairTurns))
                         {
                             if (failedWriteRepairTurns >= MaxMutationRepairTurns)
                                 forceTextProtocol = true;
@@ -1508,7 +2055,7 @@ namespace OMNIX.Core.AiGateway
                         string suffix = "\n\nOMNIX runtime verification: " + successfulWrites +
                                         " write operation(s) succeeded and " + failedWrites +
                                         " write operation(s) failed or were cancelled. Treat the task as partially complete unless all requested steps were verified.";
-                        RuntimeDiagnosticJournal.CompleteRequest("partial", successfulWrites, failedWrites, lastWriteVerified);
+                        CompleteRequestTerminal("partial", successfulWrites, failedWrites, lastWriteVerified);
                         return new ChatResponse { Text = ToolCallParser.StripRawToolXml(response.Text) + suffix + TruncationNotice(response, request), Model = response.Model, FinishReason = response.FinishReason };
                     }
 
@@ -1530,12 +2077,12 @@ namespace OMNIX.Core.AiGateway
                         // never shown as the answer.
                         string emptyText = protocolMarkupOnly
                             ? (emptyPersian
-                                ? "مدل فقط نشانه‌گذاری داخلی ابزار برگرداند که قابل اجرا نبود و چیزی نوشته نشد. دوباره تلاش کنید یا مدل دیگری انتخاب کنید."
-                                : "The model returned only internal tool markup that could not be executed, and nothing was written. Try again or choose another model.")
+                                ? "مدل فقط نشانه‌گذاری داخلی ابزار برگرداند که قابل اجرا نبود و چیزی نوشته نشد. با توضیح روشن‌تر دوباره تلاش کنید."
+                                : "The model returned only internal tool markup that could not be executed, and nothing was written. Try again with clearer instructions.")
                             : emptyPersian
-                            ? "مدل پاسخ خالی برگرداند و چیزی نوشته نشد. دوباره تلاش کنید یا مدل دیگری انتخاب کنید."
-                            : "The model returned an empty answer and nothing was written. Try again or choose another model.";
-                        RuntimeDiagnosticJournal.CompleteRequest(
+                            ? "مدل پاسخ خالی برگرداند و چیزی نوشته نشد. با توضیح روشن‌تر دوباره تلاش کنید."
+                            : "The model returned an empty answer and nothing was written. Try again with clearer instructions.";
+                        CompleteRequestTerminal(
                             truncatedByLength ? "output_truncated"
                                 : "empty_response",
                             successfulWrites, failedWrites, false);
@@ -1584,7 +2131,7 @@ namespace OMNIX.Core.AiGateway
                     if (truncatedByLength)
                         response.Text = (response.Text ?? "") + TruncationNotice(response, request);
                     final = response;
-                    RuntimeDiagnosticJournal.CompleteRequest(
+                    CompleteRequestTerminal(
                         failedWrites > 0 ? "partial" : "success",
                         successfulWrites, failedWrites,
                         !mutationRequested || !writeSucceeded || lastWriteVerified);
@@ -1765,7 +2312,7 @@ namespace OMNIX.Core.AiGateway
                         if (rescuedDuplicate != null)
                             return rescuedDuplicate;
                     }
-                    RuntimeDiagnosticJournal.CompleteRequest("runtime_failure",
+                    CompleteRequestTerminal("runtime_failure",
                         successfulWrites, failedWrites, false);
                     string tripText = DuplicateCallBreaker.TripText(
                         call.Name, successfulWrites, failedWrites,
@@ -1818,8 +2365,32 @@ namespace OMNIX.Core.AiGateway
                 {
                     RuntimeDiagnosticJournal.Event("tool_execute_end", call.Name, "cancelled",
                         RuntimeDiagnosticJournal.ElapsedMs(toolTimer), null, null);
-                    RuntimeDiagnosticJournal.AbandonRequest("cancelled_tool", null);
+                    AbandonRequestTerminal("cancelled_tool", null);
                     throw;
+                }
+                if (ct.IsCancellationRequested)
+                {
+                    // Honest Stop bound: a long synchronous COM call
+                    // cannot be interrupted from here (abandoning it
+                    // would let a write land unseen), so Stop takes
+                    // effect at this first checkpoint after it
+                    // returns — the late result is recorded with its
+                    // write counts and never continued into another
+                    // provider round.
+                    RuntimeDiagnosticJournal.Event("tool_execute_end",
+                        call.Name, "cancelled_late_result",
+                        RuntimeDiagnosticJournal.ElapsedMs(toolTimer),
+                        null,
+                        "success=" + (result != null && result.Success) +
+                        ";appliedWrites=" +
+                        (result != null ? result.AppliedWrites : 0) +
+                        ";verifiedWrites=" +
+                        (result != null ? result.VerifiedWrites : 0) +
+                        ";failedWrites=" +
+                        (result != null ? result.FailedWrites : 0));
+                    AbandonRequestTerminal(
+                        "cancelled_tool", null);
+                    ct.ThrowIfCancellationRequested();
                 }
                 if (result != null && (result.AppliedWrites > 0 || result.VerifiedWrites > 0 || result.FailedWrites > 0))
                 {
@@ -1844,6 +2415,11 @@ namespace OMNIX.Core.AiGateway
                             result.VerifiedWrites >= result.AppliedWrites;
                         lastWriteFailure = lastWriteVerified ? null :
                             SafeRuntimeSummary(result.ContentForModel, 900);
+                        if (lastWriteVerified)
+                        {
+                            lastWriteUserTextFa = null;
+                            lastWriteUserTextEn = null;
+                        }
                         if (!lastWriteVerified)
                         {
                             lastWriteUserTextFa = result.UserTextFa;
@@ -1852,12 +2428,18 @@ namespace OMNIX.Core.AiGateway
                     }
                     else if (result.FailedWrites > 0)
                     {
+                        // Latest write failed: an earlier verified
+                        // write must not keep terminal verified=true.
+                        lastWriteVerified = false;
                         lastWriteFailure = SafeRuntimeSummary(result.ContentForModel, 900);
                         lastWriteUserTextFa = result.UserTextFa;
                         lastWriteUserTextEn = result.UserTextEn;
                     }
                     if (result.WriteCancelledByUser)
-                    { failedWrites++; writeCancelledByUser = true; }
+                    {
+                        failedWrites++; writeCancelledByUser = true;
+                        lastWriteVerified = false;
+                    }
                 }
                 else if (result != null && result.WriteCancelledByUser)
                 {
@@ -1867,6 +2449,7 @@ namespace OMNIX.Core.AiGateway
                     writeAttempted = true;
                     failedWrites++;
                     writeCancelledByUser = true;
+                    lastWriteVerified = false;
                     lastWriteFailure = SafeRuntimeSummary(result.ContentForModel, 900);
                 }
                 else if (isWrite && (result == null || !result.WriteNotStarted))
@@ -1884,6 +2467,7 @@ namespace OMNIX.Core.AiGateway
                     else
                     {
                         failedWrites++;
+                        lastWriteVerified = false;
                         lastWriteFailure = SafeRuntimeSummary(result != null ? result.ContentForModel : "No tool result.", 900);
                         lastWriteUserTextFa = result != null ? result.UserTextFa : null;
                         lastWriteUserTextEn = result != null ? result.UserTextEn : null;
@@ -1916,11 +2500,19 @@ namespace OMNIX.Core.AiGateway
                 else
                     duplicateBreaker.NoteOutcome(call.Name,
                         call.ArgumentsJson,
-                        isWrite || (result != null && result.VerifiedWrites > 0),
+                        isWrite || (result != null &&
+                            (result.VerifiedWrites > 0 ||
+                             result.AppliedWrites > 0)),
                         result != null && result.WriteCancelledByUser
                             ? ToolCallOutcome.CancelledByUser
                             : result != null && result.Success
                             ? ToolCallOutcome.ExecutedSuccess
+                            : result != null &&
+                              (result.AppliedWrites > 0 ||
+                               result.VerifiedWrites > 0)
+                            // Failed but writes landed: identical
+                            // retry would duplicate them.
+                            ? ToolCallOutcome.ExecutedAppliedFailure
                             : ToolCallOutcome.ExecutedFailure);
                 // Progress resets repair budgets: malformed turns
                 // separated by executed tools are independent weak-
@@ -1928,7 +2520,24 @@ namespace OMNIX.Core.AiGateway
                 if (result != null)
                 {
                     protocolRepairTurns = 0;
-                    verificationRepairTurns = 0;
+                    // Verification budget refills only on verified
+                    // progress: resetting on ANY result let
+                    // verify_execution_plan (exempt from breaker and
+                    // alignment guard) loop final-text/verify until
+                    // the round cap instead of 2 repair turns.
+                    if (result.VerifiedWrites > 0 ||
+                        (isWrite && result.Success &&
+                         !result.AppliedButUnverified &&
+                         result.AppliedWrites > 0))
+                    {
+                        verificationRepairTurns = 0;
+                        // Plan-required budget refills on verified
+                        // progress too: early rejections, then an
+                        // accepted plan with verified writes, then a
+                        // later phase's plan-required must not trip
+                        // the cumulative cap mid-task.
+                        planRequiredTurns = 0;
+                    }
                 }
                 Logger.Gateway("Tool completed: tool=" + SafeToolName(call.Name) +
                                "; success=" + (result != null && result.Success) +
@@ -1977,13 +2586,16 @@ namespace OMNIX.Core.AiGateway
                     // deterministic/known-intent rescue or an honest
                     // stop — never an unbounded PLAN REQUIRED loop.
                     planRequiredTurns++;
+                    bool planBudgetOk = totalRepairTurns <
+                        RepairTurnBudget.MaxTotalRepairTurns;
+                    if (planBudgetOk) totalRepairTurns++;
                     RuntimeDiagnosticJournal.Event("execution_plan",
                         call.Name, "plan_required_recovery", null, null,
                         "turn=" + planRequiredTurns);
                     toolExecutor?.ReportRequestPhase("execution_plan",
                         "plan_required;turn=" + planRequiredTurns,
                         "plan required · submit_execution_plan");
-                    if (planRequiredTurns > MaxProtocolRepairTurns)
+                    if (planRequiredTurns > MaxProtocolRepairTurns || !planBudgetOk)
                     {
                         var rescuedPlan =
                             await TryDeterministicTemplateBuildAsync(
@@ -2069,7 +2681,7 @@ namespace OMNIX.Core.AiGateway
             if (final == null)
                 final = new ChatResponse { Text = string.Empty };
             // Never return the last internal tool call as if it were a completed user answer.
-            RuntimeDiagnosticJournal.CompleteRequest("bounded_limit", successfulWrites, failedWrites, lastWriteVerified);
+            CompleteRequestTerminal("bounded_limit", successfulWrites, failedWrites, lastWriteVerified);
             string boundedText = "OMNIX stopped at its task budget or because no additional verified progress was made. Work may be incomplete. A saved checkpoint can be resumed with continue; the document will be re-read before any further changes.";
             RuntimeDiagnosticJournal.UserVisibleOutcome(
                 "error", boundedText, "bounded_limit",
@@ -2208,6 +2820,19 @@ namespace OMNIX.Core.AiGateway
             IProviderAdapter provider, ProviderCredentials credentials,
             string why, string evidence)
         {
+            // Monitor particle unconditionally: with no toolExecutor
+            // (headless/Ask paths) circuit-open, vision and provider
+            // failures previously left no no-valid-answer record at
+            // all, only the activity phase that never fired.
+            RuntimeDiagnosticJournal.Event("no_valid_answer", null,
+                why, null, null,
+                "provider=" + (provider != null && provider.Info != null
+                    ? provider.Info.Id : "none") +
+                ";model=" + (credentials != null
+                    ? credentials.Model ?? "none" : "none") +
+                (string.IsNullOrEmpty(evidence)
+                    ? "" : ";evidence=" +
+                        evidence.Replace(" · ", ";")));
             if (toolExecutor == null) return;
             toolExecutor.ReportRequestPhase("no_valid_answer",
                 "provider=" + (provider != null && provider.Info != null
@@ -2313,6 +2938,19 @@ namespace OMNIX.Core.AiGateway
                     };
                 var result = await toolExecutor.ExecuteAsync(
                     routedCall, hostAdapter, ct).ConfigureAwait(true);
+                if (ct.IsCancellationRequested)
+                {
+                    // Stop landed while the route executed (a sync
+                    // COM call cannot be interrupted mid-flight):
+                    // the late result is never presented as a
+                    // completed answer after Stop.
+                    RuntimeDiagnosticJournal.Event("intent_route",
+                        route.Tool, "cancelled_late_result", null, null,
+                        "section=" + route.Section +
+                        ";success=" + (result != null && result.Success) +
+                        ";reason=" + reason);
+                    ct.ThrowIfCancellationRequested();
+                }
                 if (!DeterministicFallback.IsTerminal(result))
                 {
                     RuntimeDiagnosticJournal.Event("intent_route",
@@ -2332,7 +2970,7 @@ namespace OMNIX.Core.AiGateway
                     RuntimeDiagnosticJournal.Event("intent_route",
                         route.Tool, "built", null, null,
                         "section=" + route.Section + ";reason=" + reason);
-                    RuntimeDiagnosticJournal.CompleteRequest(
+                    CompleteRequestTerminal(
                         "intent_route", 1, 0, true);
                     string done = persian
                         ? "انجام شد: " + route.LabelFa +
@@ -2347,7 +2985,7 @@ namespace OMNIX.Core.AiGateway
                 }
                 if (result.WriteCancelledByUser)
                 {
-                    RuntimeDiagnosticJournal.CompleteRequest(
+                    CompleteRequestTerminal(
                         "intent_route_cancelled", 0, 0, false);
                     return new ChatResponse
                     {
@@ -2356,7 +2994,7 @@ namespace OMNIX.Core.AiGateway
                             : "Cancelled at confirmation; nothing was changed."
                     };
                 }
-                RuntimeDiagnosticJournal.CompleteRequest(
+                CompleteRequestTerminal(
                     "intent_route_failed", 0, 1, false);
                 string failure = persian
                     ? (result.UserTextFa ?? "انجام نشد؛ نتیجه قابل تأیید نیست.")
@@ -2367,7 +3005,12 @@ namespace OMNIX.Core.AiGateway
                     "tool=" + route.Tool + ";section=" + route.Section);
                 return new ChatResponse { Text = failure };
             }
-            catch (OperationCanceledException) { throw; }
+            catch (OperationCanceledException)
+            {
+                RuntimeDiagnosticJournal.Event("intent_route", null,
+                    "cancelled", null, null, "reason=" + reason);
+                throw;
+            }
             catch (Exception ex)
             {
                 Logger.Error("gateway",
@@ -2388,6 +3031,19 @@ namespace OMNIX.Core.AiGateway
             try
             {
                 if (toolExecutor == null || hostAdapter == null) return null;
+                // Feature-flag kill switch (default ON): when off, the
+                // deterministic build never starts and the model path
+                // stands, exactly as if no template had matched.
+                if (!FeatureFlagGate.IsEnabled(
+                        SettingsManager.Instance.Settings,
+                        FeatureFlag.DeterministicBuild))
+                {
+                    RuntimeDiagnosticJournal.Event(
+                        "deterministic_fallback",
+                        ToolNames.BuildDatabase, "feature_flag_off",
+                        null, null, "reason=" + reason);
+                    return null;
+                }
                 string text = request != null && request.UserTurn != null
                     ? request.UserTurn.Text : null;
                 bool persianRequest = ContainsPersian(text) ||
@@ -2468,6 +3124,19 @@ namespace OMNIX.Core.AiGateway
                         "template=" + template + ";attempt=2",
                         "build_database · " + template + " · at=database · why=build_locally");
                 }
+                if (ct.IsCancellationRequested)
+                {
+                    RuntimeDiagnosticJournal.Event(
+                        "deterministic_fallback",
+                        ToolNames.BuildDatabase,
+                        "cancelled_late_result", null, null,
+                        "template=" + template +
+                        ";success=" + (result != null && result.Success) +
+                        ";writeNotStarted=" +
+                        (result != null && result.WriteNotStarted) +
+                        ";reason=" + reason);
+                    ct.ThrowIfCancellationRequested();
+                }
                 buildMayHaveApplied = result != null &&
                     !result.WriteNotStarted;
                 if (!DeterministicFallback.IsTerminal(result))
@@ -2517,13 +3186,13 @@ namespace OMNIX.Core.AiGateway
                 }
                 if (result != null && result.WriteCancelledByUser)
                 {
-                    RuntimeDiagnosticJournal.CompleteRequest(
+                    CompleteRequestTerminal(
                         "deterministic_fallback_cancelled", 0, 0, false);
                     return new ChatResponse { Text =
                         (persian ? "ساخت در تأیید لغو شد؛ چیزی ساخته نشد."
                                  : "The build was cancelled at confirmation; nothing was built.") };
                 }
-                RuntimeDiagnosticJournal.CompleteRequest(
+                CompleteRequestTerminal(
                     "deterministic_fallback_failed", 0, 1, false);
                 string causeNote = deterministicFirst ? "" :
                     (persian ? " (علت: " + reason + ")"
@@ -2540,7 +3209,14 @@ namespace OMNIX.Core.AiGateway
                     ? "دیتابیس ساخته نشد؛ ساخت مستقیم نتیجهٔ قابل تأیید نداد."
                     : "The database was NOT built; the direct build returned no verifiable result.") + causeNote };
             }
-            catch (OperationCanceledException) { throw; }
+            catch (OperationCanceledException)
+            {
+                RuntimeDiagnosticJournal.Event("deterministic_fallback",
+                    ToolNames.BuildDatabase, "cancelled", null, null,
+                    "buildMayHaveApplied=" + buildMayHaveApplied +
+                    ";reason=" + reason);
+                throw;
+            }
             catch (Exception ex)
             {
                 Logger.Error("gateway", "Deterministic template fallback failed", ex);
@@ -2549,7 +3225,7 @@ namespace OMNIX.Core.AiGateway
                 // Exception before anything applied: fall through so
                 // the original provider error / model attempt stands.
                 if (!buildMayHaveApplied) return null;
-                RuntimeDiagnosticJournal.CompleteRequest(
+                CompleteRequestTerminal(
                     "deterministic_fallback_failed", 0, 1, false);
                 bool persian = ContainsPersian(request != null && request.UserTurn != null
                     ? request.UserTurn.Text : null);
@@ -2575,7 +3251,7 @@ namespace OMNIX.Core.AiGateway
                     ? "" : ";" + evidence));
             RuntimeDiagnosticJournal.UserVisibleOutcome(
                 "error", message, why, evidence);
-            RuntimeDiagnosticJournal.CompleteRequest("runtime_failure", successfulWrites, failedWrites, false);
+            CompleteRequestTerminal("runtime_failure", successfulWrites, failedWrites, false);
             return new ChatResponse { Text = message, Model = null };
         }
 
@@ -2623,7 +3299,8 @@ namespace OMNIX.Core.AiGateway
             if (call == null) return false;
             string raw = call.ArgumentsJson;
             if (string.IsNullOrWhiteSpace(raw) ||
-                raw == "__MALFORMED_NATIVE_TOOL_ARGUMENTS__")
+                raw == "__MALFORMED_NATIVE_TOOL_ARGUMENTS__" ||
+                raw.Length > 64 * 1024)
                 return false;
             var candidates = new List<string>
             {
@@ -2631,7 +3308,10 @@ namespace OMNIX.Core.AiGateway
             };
             try
             {
-                var token = JToken.Parse(candidates[0]);
+                // Provider-controlled text: bounded-depth parse only.
+                // Plain JToken.Parse on nested brackets stack-overflows
+                // the Office process uncatchably.
+                var token = Http.ProviderProtocol.ParseTokenBounded(candidates[0]);
                 if (token.Type == JTokenType.String)
                     candidates.Add(ToolCallParser.RepairJson(
                         (string)token));
@@ -2951,7 +3631,7 @@ namespace OMNIX.Core.AiGateway
             sb.AppendLine("```");
             sb.AppendLine("SKILL RULE (mandatory): before building a database, table, slide or document, FIRST call load_skill {domain:'<skill id or domain term>'} (e.g. afghan-business, excel-database, تانگ تیل, طلا فروشی, fuel) and follow its checklist and worked examples EXACTLY — copy their headings, formulas, design and Dari terms; do not invent. build_database, create_data_table and insert_slide are blocked until the matching skill is loaded in this request. If OMNIX already auto-loaded a skill in this prompt, follow it and re-call load_skill only if the domain changes. If no template fits the domain, load_skill returns composition primitives (digits): decompose into actors/things/transactions/money/time/status and build_database with spec.compose listing the primitive ids. Simple single-cell edits need no skill.");
             sb.AppendLine(AgentModePolicy.PromptRule(mode));
-            sb.AppendLine("OMNIX SELF-ACCESS: you have governed access to OMNIX itself. list_omnix_tools inspects every tool; read_omnix_settings reads general settings/providers/models/skills (API keys are never exposed, only configured true/false); update_omnix_settings {changes:{...}} changes providerId/model (next request), language, agentMode, speed, theme, privacy, teachingMode, visionOverride, businessLocale or skillId only after user confirmation. Never ask for or attempt to read/change API keys or secrets.");
+            sb.AppendLine("OMNIX SELF-ACCESS: you have governed access to OMNIX itself. list_omnix_tools inspects every tool; read_omnix_settings reads general settings/providers/models/skills (API keys are never exposed, only configured true/false); update_omnix_settings {changes:{...}} changes providerId/model (next request), language, agentMode/privacy (loosening applies next request, tightening immediately), speed, theme, teachingMode, visionOverride, businessLocale or skillId only after user confirmation. Never ask for or attempt to read/change API keys or secrets.");
             sb.AppendLine("Conversation memory: search_conversation {query} searches the saved turns loaded for this document. Recent history is bounded; search earlier decisions when needed. Results are excerpts, not unlimited memory.");
             sb.AppendLine("Reference tool: search_office_reference {host:Excel|Word|PowerPoint,query,offset:0}. Returns educational names/links, not additional execution powers. Use numeric JSON values for numbers when creating tables. Complete requested steps using available tools; do not repeatedly ask for details that can reasonably be inferred. Never claim a write succeeded until its tool result confirms success, and read back changes for verification.");
             sb.AppendLine("Read-only tools: load_skill {domain}, read_selection, read_document, search_document {query,max_results}, capture_current_view_as_image, list_office_capabilities, show_office_tool.");

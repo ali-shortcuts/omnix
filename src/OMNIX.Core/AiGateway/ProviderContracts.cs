@@ -54,6 +54,41 @@ namespace OMNIX.Core.AiGateway
     /// </summary>
     public static class VisionCapability
     {
+        /// <summary>Token-boundary marker match for vision heuristics.
+        /// Raw substring claimed vision for any id merely containing
+        /// the letters ("vl" inside an unrelated name, "vision" inside
+        /// "television", "llama-4" as a prefix of "llama-40"): images
+        /// then went to a text model and failed opaquely. A marker
+        /// counts only when bounded by a non-letter (start/end, - _ /
+        /// . : or a digit, so "qwen2.5vl" and "llama3.2-vision"
+        /// still match while letter-glued lookalikes do not.</summary>
+        public static bool HasMarker(string model, params string[] markers)
+        {
+            if (string.IsNullOrEmpty(model) || markers == null)
+                return false;
+            string m = model.ToLowerInvariant();
+            foreach (string raw in markers)
+            {
+                if (string.IsNullOrEmpty(raw)) continue;
+                string marker = raw.ToLowerInvariant();
+                int at = 0;
+                while (at <= m.Length - marker.Length)
+                {
+                    int hit = m.IndexOf(marker, at,
+                        StringComparison.Ordinal);
+                    if (hit < 0) break;
+                    bool beforeOk = hit == 0 ||
+                        !char.IsLetter(m[hit - 1]);
+                    int end = hit + marker.Length;
+                    bool afterOk = end >= m.Length ||
+                        !char.IsLetterOrDigit(m[end]);
+                    if (beforeOk && afterOk) return true;
+                    at = hit + 1;
+                }
+            }
+            return false;
+        }
+
         public static bool Effective(string providerId, string model,
             bool providerFlagVision, bool providerFlagNoVision)
         {
@@ -65,6 +100,72 @@ namespace OMNIX.Core.AiGateway
                     .SupportsVision;
             }
             catch { return providerFlagVision; }
+        }
+
+        // Catalog vision evidence (OpenRouter/Hugging Face modality
+        // lists) is learned by a throwaway Detect adapter but needed
+        // by the fresh per-request chat adapter: sharing it through
+        // a mutable registry adapter raced concurrent requests.
+        // Keyed by provider + API-key fingerprint, 12-hour expiry —
+        // a rotated key or stale catalog never grants vision.
+        private sealed class CatalogVisionEntry
+        {
+            public DateTime AtUtc;
+            public HashSet<string> Models;
+        }
+
+        private static readonly object CatalogVisionGate = new object();
+        private static readonly Dictionary<string, CatalogVisionEntry>
+            CatalogVision = new Dictionary<string, CatalogVisionEntry>(
+                StringComparer.Ordinal);
+
+        private static string CatalogVisionKey(string providerId,
+            string apiKey)
+        {
+            string fingerprint = "";
+            if (!string.IsNullOrEmpty(apiKey))
+            {
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                {
+                    byte[] hash = sha.ComputeHash(
+                        System.Text.Encoding.UTF8.GetBytes(apiKey));
+                    fingerprint = BitConverter.ToString(hash, 0, 8)
+                        .Replace("-", "");
+                }
+            }
+            return (providerId ?? "") + "|" + fingerprint;
+        }
+
+        public static void RecordCatalogVision(string providerId,
+            string apiKey, IEnumerable<string> visionModels)
+        {
+            if (visionModels == null) return;
+            lock (CatalogVisionGate)
+            {
+                CatalogVision[CatalogVisionKey(providerId, apiKey)] =
+                    new CatalogVisionEntry
+                    {
+                        AtUtc = DateTime.UtcNow,
+                        Models = new HashSet<string>(visionModels,
+                            StringComparer.OrdinalIgnoreCase)
+                    };
+            }
+        }
+
+        public static bool CatalogSaysVision(string providerId,
+            string apiKey, string model)
+        {
+            if (string.IsNullOrEmpty(model)) return false;
+            lock (CatalogVisionGate)
+            {
+                CatalogVisionEntry entry;
+                if (!CatalogVision.TryGetValue(
+                        CatalogVisionKey(providerId, apiKey), out entry))
+                    return false;
+                if (DateTime.UtcNow - entry.AtUtc > TimeSpan.FromHours(12))
+                    return false;
+                return entry.Models.Contains(model);
+            }
         }
     }
 
@@ -132,7 +233,16 @@ namespace OMNIX.Core.AiGateway
                 // exactly what the 408 timeout policy forbids.
                 case 504:
                 case 524:
-                    return OmnixException.Timeout(Diagnostic(provider, statusCode, "provider_timeout"));
+                    // Preserve a Retry-After the timeout carried
+                    // (header or body): the cooldown decision needs
+                    // it even though this request is never resent.
+                    string timeoutDiagnostic = Diagnostic(provider, statusCode, "provider_timeout");
+                    int? timeoutRetryAfter = retryAfterSeconds.HasValue && retryAfterSeconds.Value >= 0
+                        ? Math.Min(retryAfterSeconds.Value, 3600)
+                        : ProviderProtocol.BodyRetryAfterSeconds(detectionBody);
+                    if (timeoutRetryAfter.HasValue)
+                        timeoutDiagnostic += "; retry_after_seconds=" + timeoutRetryAfter.Value;
+                    return OmnixException.Timeout(timeoutDiagnostic);
                 case 409:
                     return OmnixException.Provider(Diagnostic(provider, statusCode, "provider_conflict"));
                 case 413:
@@ -177,7 +287,7 @@ namespace OMNIX.Core.AiGateway
                         // switch scope, so reusing the 429 case's
                         // effectiveRetryAfter here is CS0136.
                         int? unavailableRetryAfter = retryAfterSeconds.HasValue && retryAfterSeconds.Value >= 0
-                            ? retryAfterSeconds
+                            ? Math.Min(retryAfterSeconds.Value, 3600)
                             : ProviderProtocol.BodyRetryAfterSeconds(detectionBody);
                         if (unavailableRetryAfter.HasValue)
                             diagnostic += "; retry_after_seconds=" + unavailableRetryAfter.Value;

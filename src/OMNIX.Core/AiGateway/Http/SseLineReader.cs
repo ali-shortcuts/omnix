@@ -112,7 +112,7 @@ namespace OMNIX.Core.AiGateway.Http
                 UseCookies = false,
                 UseProxy = !ShouldBypassProxy(endpoint)
             };
-            var client = new HttpClient(handler);
+            var client = new HttpClient(handler, disposeHandler: true);
             // HttpClient.Timeout throws on zero/negative; clamp caller values
             // so a corrupt setting can never crash provider construction.
             // Above gateway round bound (180s): gateway watchdog owns
@@ -138,7 +138,19 @@ namespace OMNIX.Core.AiGateway.Http
         private const int MaxPendingChars = 4 * 1024 * 1024;
         private const int MaxErrorBodyChars = 16 * 1024;
 
-        public static IEnumerable<string> ReadDataLines(Stream stream, CancellationToken ct)
+        public static IEnumerable<string> ReadDataLines(Stream stream,
+            CancellationToken ct)
+        {
+            foreach (string line in ReadDataLines(stream, ct, null))
+                yield return line;
+        }
+
+        /// <param name="onHeartbeat">Called for SSE comment keepalives
+        /// (": OPENROUTER PROCESSING") and event/id/retry fields:
+        /// provider liveness that must reset the stall watchdog
+        /// without counting as a data chunk.</param>
+        public static IEnumerable<string> ReadDataLines(Stream stream,
+            CancellationToken ct, Action onHeartbeat)
         {
             if (stream == null) yield break;
             // SSE spec: consecutive data: lines in one event are joined
@@ -148,7 +160,9 @@ namespace OMNIX.Core.AiGateway.Http
             // distinct chunks, so a buffer that already parses as one
             // complete JSON object (or [DONE]) dispatches immediately.
             StringBuilder pending = null;
-            foreach (string line in ReadLines(stream, ct))
+            var balance = new JsonBalance();
+            string pendingEvent = null;
+            foreach (string line in ReadLines(stream, ct, onHeartbeat, false))
             {
                 string data;
                 if (TryParseDataField(line, out data))
@@ -161,34 +175,166 @@ namespace OMNIX.Core.AiGateway.Http
                         pending.Length > 0)
                     {
                         pending.Append('\n');
+                        balance.Append("\n");
                         continue;
                     }
                     if (pending == null) pending = new StringBuilder();
-                    else pending.Append('\n');
+                    else { pending.Append('\n'); balance.Append("\n"); }
                     pending.Append(data);
+                    balance.Append(data);
                     if (pending.Length > MaxPendingChars)
                         throw new InvalidDataException("Provider stream contains an over-sized SSE event.");
-                    string buffered = pending.ToString();
-                    if (IsCompleteData(buffered))
+                    if (balance.IsComplete)
                     {
+                        string buffered = pending.ToString();
                         pending = null;
-                        if (buffered.Trim().Length > 0) yield return buffered.Trim();
+                        balance = new JsonBalance();
+                        string eventName = pendingEvent;
+                        pendingEvent = null;
+                        if (buffered.Trim().Length > 0)
+                            yield return WrapEvent(eventName, buffered.Trim());
+                    }
+                    else if (onHeartbeat != null && data.Length > 0)
+                    {
+                        // A data: line of an incomplete multi-line
+                        // event is protocol liveness (pretty-printed
+                        // JSON / large tool args trickling in): without
+                        // this the stall watchdog killed an actively
+                        // streaming response. Garbage lines still do
+                        // not count (only data: reaches here).
+                        onHeartbeat();
                     }
                 }
-                else if (line.Length == 0 || IsEventField(line))
+                else if (IsEventField(line))
                 {
+                    // The event NAME is protocol: "event: error" with a
+                    // payload lacking type/error fields was read as a
+                    // plain chunk and a partial answer then passed as
+                    // eof_unverified success. Keep the name for the
+                    // event's data. Field order inside an event is
+                    // not fixed (net0837/net0937): an event: line
+                    // between data: lines belongs to the SAME event
+                    // and must not dispatch the half-read payload;
+                    // only a blank line (or completeness) dispatches.
+                    int colon = line.IndexOf(':');
+                    pendingEvent = TrimField(line.Substring(colon + 1));
+                    if (onHeartbeat != null) onHeartbeat();
+                }
+                else if (line.Length == 0)
+                {
+                    // Blank-line keepalives are provider liveness too:
+                    // excluding them tripped the stall watchdog during
+                    // long generations on blank-line-keepalive gateways.
+                    if (onHeartbeat != null)
+                        onHeartbeat();
                     if (pending != null)
                     {
                         string buffered = pending.ToString();
                         pending = null;
-                        if (buffered.Trim().Length > 0) yield return buffered.Trim();
+                        balance = new JsonBalance();
+                        string eventName = pendingEvent;
+                        pendingEvent = null;
+                        if (buffered.Trim().Length > 0)
+                            yield return WrapEvent(eventName, buffered.Trim());
                     }
+                    else pendingEvent = null;
                 }
-                // Comments (": keepalive") and id:/retry: fields neither
-                // dispatch nor disturb a pending event.
+                else if (pending == null && IsBareJsonLine(line))
+                {
+                    // NDJSON dialect on an OpenAI-compatible endpoint
+                    // (bare JSON object per line, no data: prefix):
+                    // silently dropping every line ended the stream
+                    // as a misleading stream_truncated.
+                    yield return line.Trim();
+                }
+                else if (onHeartbeat != null && IsKeepaliveField(line))
+                {
+                    // Comments (": keepalive") and id:/retry: fields
+                    // neither dispatch nor disturb a pending event,
+                    // but they are provider liveness. Any OTHER
+                    // unrecognized line (HTML/proxy garbage drip) must
+                    // NOT reset the watchdog, or a dead endpoint hangs
+                    // until the round bound instead of failing fast.
+                    onHeartbeat();
+                }
             }
             if (pending != null && pending.ToString().Trim().Length > 0)
-                yield return pending.ToString().Trim();
+                yield return WrapEvent(pendingEvent, pending.ToString().Trim());
+        }
+
+        private static bool IsCompleteData(string data)
+        {
+            // Case-insensitive like the tracker: a lowercase [done]
+            // otherwise fell into the JSON-array branch, never parsed,
+            // and merged with the next chunk into one malformed event
+            // (net0607). A JSON array chunk split over data lines
+            // accumulates like an object via JsonBalance.
+            if (string.Equals((data ?? "").Trim(), "[DONE]",
+                    StringComparison.OrdinalIgnoreCase)) return true;
+            var balance = new JsonBalance();
+            balance.Append(data);
+            return balance.IsComplete;
+        }
+
+        private static bool IsBareJsonLine(string line)
+        {
+            string trimmed = (line ?? "").Trim();
+            return string.Equals(trimmed, "[DONE]",
+                       StringComparison.OrdinalIgnoreCase) ||
+                   (trimmed.StartsWith("{", StringComparison.Ordinal) &&
+                    IsCompleteData(trimmed));
+        }
+
+        // Surface the SSE event name the payload may omit: error and
+        // message_stop events whose data lacks a type field still
+        // reach the tracker as what they are. The payload object is
+        // preserved inside "error" so embedded status/Retry-After
+        // extraction keeps working; message text stays redacted
+        // downstream like every provider body.
+        private static string WrapEvent(string eventName, string data)
+        {
+            if (string.IsNullOrEmpty(eventName)) return data;
+            if (string.Equals(eventName, "error",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                // Top-level keys only: a substring search was
+                // defeated by a nested "type"/"error" (metadata),
+                // leaving the tracker no error shape to see and
+                // the partial answer passing as eof_unverified.
+                if (HasTopLevelKey(data, "error") ||
+                    HasTopLevelKey(data, "type"))
+                    return data;
+                return data.StartsWith("{", StringComparison.Ordinal)
+                    ? "{\"type\":\"error\",\"error\":" + data + "}"
+                    : "{\"type\":\"error\"}";
+            }
+            if (string.Equals(eventName, "message_stop",
+                    StringComparison.OrdinalIgnoreCase) &&
+                !HasTopLevelKey(data, "type"))
+                return "{\"type\":\"message_stop\"}";
+            return data;
+        }
+
+        private static bool HasTopLevelKey(string data, string key)
+        {
+            if (string.IsNullOrEmpty(data) ||
+                !data.StartsWith("{", StringComparison.Ordinal))
+                return false;
+            try
+            {
+                var obj = ProviderProtocol.ParseObjectBounded(data);
+                return obj != null && obj[key] != null;
+            }
+            catch { return false; }
+        }
+
+        // Trim() does not remove U+FEFF: a proxy prefix of
+        // whitespace+BOM (" \uFEFFdata: ...") made the field name
+        // "\uFEFFdata" and silently swallowed the first chunk.
+        private static string TrimField(string value)
+        {
+            return value == null ? null
+                : value.Trim(' ', '\t', '\r', '\n', '\uFEFF');
         }
 
         // Field parsing tolerant of gateway spacing ("data:...",
@@ -200,54 +346,144 @@ namespace OMNIX.Core.AiGateway.Http
             if (line == null) return false;
             int colon = line.IndexOf(':');
             if (colon < 0) return false;
-            if (!string.Equals(line.Substring(0, colon).Trim(), "data",
+            if (!string.Equals(TrimField(line.Substring(0, colon)), "data",
                     StringComparison.OrdinalIgnoreCase))
                 return false;
-            data = line.Substring(colon + 1).Trim();
+            data = TrimField(line.Substring(colon + 1));
             return true;
         }
 
         // Same spacing tolerance as data: ("event : message", leading
         // spaces); a strict prefix check merged the next event into a
         // pending incomplete one on such gateways.
+        private static bool IsKeepaliveField(string line)
+        {
+            if (string.IsNullOrWhiteSpace(line)) return false;
+            string s = line.TrimStart();
+            return s.StartsWith(":", StringComparison.Ordinal) ||
+                   s.StartsWith("id:", StringComparison.OrdinalIgnoreCase) ||
+                   s.StartsWith("retry:", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static bool IsEventField(string line)
         {
             if (line == null) return false;
             int colon = line.IndexOf(':');
             return colon >= 0 && string.Equals(
-                line.Substring(0, colon).Trim(), "event",
+                TrimField(line.Substring(0, colon)), "event",
                 StringComparison.OrdinalIgnoreCase);
         }
 
-        private static bool IsCompleteData(string data)
+        // Incremental JSON-object completeness for multi-line SSE
+        // events: brace/bracket depth outside strings, updated per
+        // appended segment (linear total). The old check dispatched
+        // any buffer over 256K as "complete", so a pretty-printed
+        // chunk larger than that was flushed half-written and the
+        // tracker rejected the whole reply as malformed; re-parsing
+        // the growing buffer per line was quadratic. Plain-text /
+        // [DONE] data (not starting with '{') dispatches per line,
+        // exactly as before multi-line support.
+        private sealed class JsonBalance
         {
-            string trimmed = data.Trim();
-            if (trimmed == "[DONE]") return true;
-            // A single huge line was complete-by-construction before
-            // multi-line support; do not pay a second full parse (the
-            // tracker parses again) or risk quadratic re-parsing of a
-            // growing multi-line buffer beyond this bound.
-            if (trimmed.Length > 256 * 1024) return true;
-            // Only an incomplete JSON object accumulates: plain-text
-            // data lines and complete chunks dispatch per line, exactly
-            // as before multi-line support.
-            if (!trimmed.StartsWith("{", StringComparison.Ordinal)) return true;
-            try
+            private int _depth;
+            private bool _inString;
+            private bool _escaped;
+            private bool _started;
+            private bool _plainText;
+
+            public void Append(string segment)
             {
-                ProviderProtocol.ParseObjectBounded(trimmed);
-                return true;
+                if (string.IsNullOrEmpty(segment)) return;
+                if (!_started && !_plainText)
+                {
+                    string trimmed = segment.TrimStart();
+                    if (trimmed.Length == 0) return;
+                    if (trimmed[0] != '{' && trimmed[0] != '[') { _plainText = true; return; }
+                    _started = true;
+                }
+                if (_plainText) return;
+                foreach (char c in segment)
+                {
+                    if (_inString)
+                    {
+                        if (_escaped) _escaped = false;
+                        else if (c == '\\') _escaped = true;
+                        else if (c == '"') _inString = false;
+                        continue;
+                    }
+                    if (c == '"') _inString = true;
+                    else if (c == '{' || c == '[') _depth++;
+                    else if (c == '}' || c == ']') _depth--;
+                }
             }
-            catch { return false; }
+
+            public bool IsComplete
+            {
+                get
+                {
+                    if (_plainText) return true;
+                    // depth<0: unbalanced closer — dispatch now so the
+                    // tracker reports malformed instead of accumulating
+                    // to the pending cap.
+                    return _started && !_inString && _depth <= 0;
+                }
+            }
+        }
+
+        // True when the text is one closed JSON object: braces and
+        // brackets balance outside strings and the outer object
+        // closes exactly at the end (trailing junk after the close
+        // is not one object). Unterminated string = incomplete.
+        private static bool IsBalancedJsonObject(string text)
+        {
+            // Cheap pre-check so a growing multi-line buffer does
+            // not rescan in full after every appended line.
+            if (text.Length == 0 || text[text.Length - 1] != '}')
+                return false;
+            int depth = 0;
+            bool inString = false, escaped = false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (inString)
+                {
+                    if (escaped) escaped = false;
+                    else if (c == '\\') escaped = true;
+                    else if (c == '"') inString = false;
+                    continue;
+                }
+                if (c == '"') inString = true;
+                else if (c == '{' || c == '[') depth++;
+                else if (c == '}' || c == ']')
+                {
+                    depth--;
+                    if (depth < 0) return false;
+                    if (depth == 0)
+                        return text.Substring(i + 1).Trim().Length == 0;
+                }
+            }
+            return false;
         }
 
         /// <summary>Reads NDJSON lines (one JSON object per line — Ollama style).</summary>
         public static IEnumerable<string> ReadNdjsonLines(Stream stream, CancellationToken ct)
         {
+            foreach (string line in ReadNdjsonLines(stream, ct, null))
+                yield return line;
+        }
+
+        public static IEnumerable<string> ReadNdjsonLines(Stream stream,
+            CancellationToken ct, Action onHeartbeat)
+        {
             if (stream == null) yield break;
-            foreach (string line in ReadLines(stream, ct))
+            foreach (string line in ReadLines(stream, ct, onHeartbeat, true))
             {
                 string trimmed = line.Trim();
                 if (trimmed.Length > 0) yield return trimmed;
+                // Blank-line keepalive (same rule as SSE): a completed
+                // empty line is liveness; unterminated whitespace is not.
+                else if (onHeartbeat != null && line.Length == 0)
+                    onHeartbeat();
             }
         }
 
@@ -256,7 +492,8 @@ namespace OMNIX.Core.AiGateway.Http
         // this, so anything larger is a malformed/hostile endpoint.
         private const int MaxTotalChars = 24 * 1024 * 1024;
 
-        private static IEnumerable<string> ReadLines(Stream stream, CancellationToken ct)
+        private static IEnumerable<string> ReadLines(Stream stream,
+            CancellationToken ct, Action onHeartbeat, bool ndjson)
         {
             var bytes = new byte[BufferBytes];
             var chars = new char[Encoding.UTF8.GetMaxCharCount(BufferBytes)];
@@ -303,6 +540,7 @@ namespace OMNIX.Core.AiGateway.Http
 
                 if (read <= 0) break;
 
+                bool chunkHasNonWhitespace = false;
                 int byteIndex = 0;
                 while (byteIndex < read)
                 {
@@ -330,6 +568,10 @@ namespace OMNIX.Core.AiGateway.Http
                         if (chars[0] == '\uFEFF') offset = 1;
                         firstChar = false;
                     }
+                    if (!chunkHasNonWhitespace)
+                        for (int ci = offset; ci < charsUsed; ci++)
+                            if (!char.IsWhiteSpace(chars[ci]))
+                            { chunkHasNonWhitespace = true; break; }
                     if (charsUsed > offset) pending.Append(chars, offset, charsUsed - offset);
                     totalChars += charsUsed;
                     if (pending.Length - start > MaxPendingChars)
@@ -337,6 +579,21 @@ namespace OMNIX.Core.AiGateway.Http
                     if (totalChars > MaxTotalChars)
                         throw new InvalidDataException("Provider stream exceeded the OMNIX safety limit.");
                 }
+
+                // Byte-level liveness: one huge single-line chunk
+                // (big tool arguments) trickling in for >75s never
+                // completed a line, so no heartbeat fired and the
+                // stall watchdog killed a live stream. Bytes count
+                // only while the partial line still looks like
+                // protocol (data:/event:/comment/JSON start), so a
+                // garbage/HTML drip cannot defeat the watchdog.
+                // Whitespace-only chunks never count: a dead endpoint
+                // trickling spaces (before any field, or after
+                // "data:") reset the watchdog forever. Blank-LINE
+                // keepalives still heartbeat at the line layer.
+                if (onHeartbeat != null && chunkHasNonWhitespace &&
+                    PartialLineLooksLikeProtocol(pending, start, ndjson))
+                    onHeartbeat();
 
                 // Extract complete lines scanning only newly arrived text.
                 // Consumed text is dropped by advancing `start`, never by
@@ -364,6 +621,10 @@ namespace OMNIX.Core.AiGateway.Http
                     start = i + 1;
                     scanFrom = start;
                     if (c == '\r') skipLf = true;
+                    // Stop must not keep delivering already-buffered
+                    // lines: the dispose-on-cancel registration does
+                    // not affect the pending buffer.
+                    ct.ThrowIfCancellationRequested();
                     yield return line;
                 }
                 scanFrom = pending.Length;
@@ -401,7 +662,31 @@ namespace OMNIX.Core.AiGateway.Http
             if (pending.Length - start > MaxPendingChars || totalChars > MaxTotalChars)
                 throw new InvalidDataException("Provider stream final line exceeded the safety limit.");
             if (pending.Length > start)
+            {
+                ct.ThrowIfCancellationRequested();
                 yield return pending.ToString(start, pending.Length - start).TrimEnd('\r', '\n');
+            }
+        }
+
+        private static bool PartialLineLooksLikeProtocol(
+            StringBuilder pending, int start, bool ndjson)
+        {
+            int i = start;
+            while (i < pending.Length && (pending[i] == ' ' || pending[i] == '\t')) i++;
+            if (i >= pending.Length) return false; // only spacing: not protocol yet
+            if (ndjson) return pending[i] == '{' || pending[i] == '[';
+            if (pending[i] == ':') return true; // SSE comment keepalive
+            // Spaced field names ("data : ...") are accepted by
+            // TryParseDataField, so they must heartbeat too: compare
+            // with spaces/tabs removed.
+            int take = Math.Min(pending.Length - i, 12);
+            string head = pending.ToString(i, take).ToLowerInvariant()
+                .Replace(" ", "").Replace("\t", "");
+            foreach (string field in new[] { "data:", "event:", "id:", "retry:" })
+                if (field.StartsWith(head, StringComparison.Ordinal) ||
+                    head.StartsWith(field, StringComparison.Ordinal))
+                    return true;
+            return false;
         }
 
         /// <summary>
@@ -435,8 +720,33 @@ namespace OMNIX.Core.AiGateway.Http
         {
             if (content == null) return string.Empty;
             if (maxBytes <= 0) throw new ArgumentOutOfRangeException("maxBytes");
+            ct.ThrowIfCancellationRequested();
 
-            using (var stream = await content.ReadAsStreamAsync().ConfigureAwait(false))
+            // Stop must release a stalled body read immediately, like
+            // the streaming reader: some net48 network streams ignore
+            // the ReadAsync token until bytes arrive, so disposing the
+            // content on cancel is what actually unblocks the read
+            // instead of hanging until the HttpClient timeout.
+            using (ct.Register(() =>
+            {
+                try { content.Dispose(); } catch { }
+            }))
+            {
+            Stream stream;
+            try
+            {
+                stream = await content.ReadAsStreamAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException ||
+                                       ex is ObjectDisposedException)
+            {
+                // Cancel/deadline landing during stream-open is
+                // cancellation, not a transport/invalid-body failure.
+                if (ct.IsCancellationRequested)
+                    throw new OperationCanceledException(ct);
+                throw;
+            }
+            using (stream)
             using (var ms = new MemoryStream())
             {
                 var buffer = new byte[BufferBytes];
@@ -467,6 +777,7 @@ namespace OMNIX.Core.AiGateway.Http
                     throw new InvalidDataException(
                         "Provider response body is not valid UTF-8.");
                 }
+            }
             }
         }
 

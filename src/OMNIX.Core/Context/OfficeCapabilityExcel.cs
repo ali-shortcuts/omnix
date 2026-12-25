@@ -512,7 +512,7 @@ namespace OMNIX.Core.Context
                             "fill_series first cell must contain a number to start the series.");
                     string type = ExcelCapabilityPlan.Choice(a, "type", "linear", "linear", "growth");
                     double step = ExcelCapabilityPlan.D(a, "step", 1, -1e12, 1e12);
-                    double? stop = a["stop"] == null
+                    double? stop = !CapabilityArgs.Has(a, "stop")
                         ? (double?)null
                         : ExcelCapabilityPlan.D(a, "stop", 0, -1e15, 1e15);
                     int count = (int)Math.Max(r.Rows.Count, r.Columns.Count);
@@ -843,16 +843,38 @@ namespace OMNIX.Core.Context
                     else
                     {
                         type = Excel.XlDVType.xlValidateCustom;
-                        formula1 = OMNIX.Core.Security.OfficeWriteSafety.ValidateExcelFormula(
+                        formula1 = OMNIX.Core.Security.OfficeWriteSafety.ValidateValidationCustomFormula(
                             ExcelCapabilityPlan.S(a, "formula", ""));
                     }
+                    bool ignoreBlank =
+                        ExcelCapabilityPlan.B(a, "ignoreBlank", true);
+                    string alertStyle = ExcelCapabilityPlan.Choice(a,
+                        "alertStyle", "stop", "stop", "warning",
+                        "information");
                     ReplaceValidation(r, () =>
                     {
-                        r.Validation.Add(type, Excel.XlDVAlertStyle.xlValidAlertStop,
+                        r.Validation.Add(type,
+                            alertStyle == "warning"
+                                ? Excel.XlDVAlertStyle.xlValidAlertWarning
+                                : alertStyle == "information"
+                                    ? Excel.XlDVAlertStyle.xlValidAlertInformation
+                                    : Excel.XlDVAlertStyle.xlValidAlertStop,
                             Excel.XlFormatConditionOperator.xlBetween, formula1, formula2);
-                        r.Validation.IgnoreBlank = true;
+                        r.Validation.IgnoreBlank = ignoreBlank;
+                        // Optional alert text rides the same stage
+                        // (Jalali/IMEI rules): no second stage needed.
+                        if (a["errorTitle"] != null)
+                            r.Validation.ErrorTitle =
+                                ExcelCapabilityPlan.S(a, "errorTitle", "");
+                        if (a["errorMessage"] != null)
+                            r.Validation.ErrorMessage =
+                                ExcelCapabilityPlan.S(a, "errorMessage", "");
+                        if (a["errorTitle"] != null ||
+                            a["errorMessage"] != null)
+                            r.Validation.ShowError = true;
                     });
-                    Verify((Excel.XlDVType)r.Validation.Type == type, id);
+                    Verify((Excel.XlDVType)r.Validation.Type == type &&
+                           r.Validation.IgnoreBlank == ignoreBlank, id);
                     return true;
                 }
                 case "validation.alert":
@@ -880,10 +902,10 @@ namespace OMNIX.Core.Context
                             ? Type.Missing : (object)validation.Formula1,
                         string.IsNullOrEmpty(validation.Formula2)
                             ? Type.Missing : (object)validation.Formula2);
-                    if (a["inputTitle"] != null) r.Validation.InputTitle = ExcelCapabilityPlan.S(a, "inputTitle", "");
-                    if (a["inputMessage"] != null) r.Validation.InputMessage = ExcelCapabilityPlan.S(a, "inputMessage", "");
-                    if (a["errorTitle"] != null) r.Validation.ErrorTitle = ExcelCapabilityPlan.S(a, "errorTitle", "");
-                    if (a["errorMessage"] != null) r.Validation.ErrorMessage = ExcelCapabilityPlan.S(a, "errorMessage", "");
+                    if (CapabilityArgs.Has(a, "inputTitle")) r.Validation.InputTitle = ExcelCapabilityPlan.S(a, "inputTitle", "");
+                    if (CapabilityArgs.Has(a, "inputMessage")) r.Validation.InputMessage = ExcelCapabilityPlan.S(a, "inputMessage", "");
+                    if (CapabilityArgs.Has(a, "errorTitle")) r.Validation.ErrorTitle = ExcelCapabilityPlan.S(a, "errorTitle", "");
+                    if (CapabilityArgs.Has(a, "errorMessage")) r.Validation.ErrorMessage = ExcelCapabilityPlan.S(a, "errorMessage", "");
                     r.Validation.ShowInput = ExcelCapabilityPlan.B(a, "showInput", true);
                     r.Validation.ShowError = ExcelCapabilityPlan.B(a, "showError", true);
                     Verify((Excel.XlDVAlertStyle)r.Validation.AlertStyle == alertStyle &&
@@ -916,7 +938,7 @@ namespace OMNIX.Core.Context
                     }
                     else if (id == "conditional.color_scale")
                     {
-                        bool three = a["midColor"] != null;
+                        bool three = CapabilityArgs.Has(a, "midColor");
                         var scale = (Excel.ColorScale)r.FormatConditions.AddColorScale(three ? 3 : 2);
                         scale.ColorScaleCriteria[1].FormatColor.Color =
                             CapabilityArgs.ColorOle(ExcelCapabilityPlan.Color(a, "minColor", "#F8696B"));
@@ -975,20 +997,20 @@ namespace OMNIX.Core.Context
                 case "table.display":
                 {
                     var t = table();
-                    if (a["bandedRows"] != null) t.ShowTableStyleRowStripes = ExcelCapabilityPlan.B(a, "bandedRows");
-                    if (a["bandedColumns"] != null) t.ShowTableStyleColumnStripes = ExcelCapabilityPlan.B(a, "bandedColumns");
-                    if (a["headerRow"] != null) t.ShowHeaders = ExcelCapabilityPlan.B(a, "headerRow");
-                    if (a["firstColumn"] != null) t.ShowTableStyleFirstColumn = ExcelCapabilityPlan.B(a, "firstColumn");
-                    if (a["lastColumn"] != null) t.ShowTableStyleLastColumn = ExcelCapabilityPlan.B(a, "lastColumn");
-                    if (a["bandedRows"] != null)
+                    if (CapabilityArgs.Has(a, "bandedRows")) t.ShowTableStyleRowStripes = ExcelCapabilityPlan.B(a, "bandedRows");
+                    if (CapabilityArgs.Has(a, "bandedColumns")) t.ShowTableStyleColumnStripes = ExcelCapabilityPlan.B(a, "bandedColumns");
+                    if (CapabilityArgs.Has(a, "headerRow")) t.ShowHeaders = ExcelCapabilityPlan.B(a, "headerRow");
+                    if (CapabilityArgs.Has(a, "firstColumn")) t.ShowTableStyleFirstColumn = ExcelCapabilityPlan.B(a, "firstColumn");
+                    if (CapabilityArgs.Has(a, "lastColumn")) t.ShowTableStyleLastColumn = ExcelCapabilityPlan.B(a, "lastColumn");
+                    if (CapabilityArgs.Has(a, "bandedRows"))
                         Verify(t.ShowTableStyleRowStripes == ExcelCapabilityPlan.B(a, "bandedRows"), id);
-                    if (a["bandedColumns"] != null)
+                    if (CapabilityArgs.Has(a, "bandedColumns"))
                         Verify(t.ShowTableStyleColumnStripes == ExcelCapabilityPlan.B(a, "bandedColumns"), id);
-                    if (a["headerRow"] != null)
+                    if (CapabilityArgs.Has(a, "headerRow"))
                         Verify(t.ShowHeaders == ExcelCapabilityPlan.B(a, "headerRow"), id);
-                    if (a["firstColumn"] != null)
+                    if (CapabilityArgs.Has(a, "firstColumn"))
                         Verify(t.ShowTableStyleFirstColumn == ExcelCapabilityPlan.B(a, "firstColumn"), id);
-                    if (a["lastColumn"] != null)
+                    if (CapabilityArgs.Has(a, "lastColumn"))
                         Verify(t.ShowTableStyleLastColumn == ExcelCapabilityPlan.B(a, "lastColumn"), id);
                     return true;
                 }
@@ -1027,7 +1049,7 @@ namespace OMNIX.Core.Context
                                 throw new InvalidOperationException(
                                     "Table already has a column named '" + columnName + "'.");
                     int before = t.ListColumns.Count;
-                    Excel.ListColumn column = a["position"] != null
+                    Excel.ListColumn column = CapabilityArgs.Has(a, "position")
                         ? t.ListColumns.Add(ExcelCapabilityPlan.I(a, "position", 1, 1, before + 1))
                         : t.ListColumns.Add();
                     try
@@ -1263,7 +1285,7 @@ namespace OMNIX.Core.Context
                 {
                     var setup = sheet().PageSetup;
                     var specs = new List<PageSetupSpec>();
-                    if (a["leftHeader"] != null)
+                    if (CapabilityArgs.Has(a, "leftHeader"))
                     {
                         string v = OMNIX.Core.Security.OfficeWriteSafety
                             .ValidateExcelHeaderFooterText(
@@ -1273,7 +1295,7 @@ namespace OMNIX.Core.Context
                             () => setup.LeftHeader,
                             x => setup.LeftHeader = Convert.ToString(x)));
                     }
-                    if (a["rightHeader"] != null)
+                    if (CapabilityArgs.Has(a, "rightHeader"))
                     {
                         string v = OMNIX.Core.Security.OfficeWriteSafety
                             .ValidateExcelHeaderFooterText(
@@ -1283,7 +1305,7 @@ namespace OMNIX.Core.Context
                             () => setup.RightHeader,
                             x => setup.RightHeader = Convert.ToString(x)));
                     }
-                    if (a["leftFooter"] != null)
+                    if (CapabilityArgs.Has(a, "leftFooter"))
                     {
                         string v = OMNIX.Core.Security.OfficeWriteSafety
                             .ValidateExcelHeaderFooterText(
@@ -1293,7 +1315,7 @@ namespace OMNIX.Core.Context
                             () => setup.LeftFooter,
                             x => setup.LeftFooter = Convert.ToString(x)));
                     }
-                    if (a["rightFooter"] != null)
+                    if (CapabilityArgs.Has(a, "rightFooter"))
                     {
                         string v = OMNIX.Core.Security.OfficeWriteSafety
                             .ValidateExcelHeaderFooterText(
@@ -1413,7 +1435,7 @@ namespace OMNIX.Core.Context
                             : type == "movingAverage" ? Excel.XlTrendlineType.xlMovingAvg
                             : Excel.XlTrendlineType.xlLinear,
                         Order: Type.Missing,
-                        Period: a["period"] != null
+                        Period: CapabilityArgs.Has(a, "period")
                             ? (object)ExcelCapabilityPlan.I(a, "period", 2, 2, 100)
                             : Type.Missing,
                         Forward: Type.Missing,
@@ -1428,19 +1450,19 @@ namespace OMNIX.Core.Context
                 case "chart.series_format":
                 {
                     var series = ResolveSeries(chartObject().Chart, a);
-                    if (a["fillColor"] != null)
+                    if (CapabilityArgs.Has(a, "fillColor"))
                     {
                         series.Format.Fill.ForeColor.RGB = CapabilityArgs.ColorOle(
                             ExcelCapabilityPlan.Color(a, "fillColor", ""));
                         series.Format.Fill.Solid();
                     }
-                    if (a["lineColor"] != null)
+                    if (CapabilityArgs.Has(a, "lineColor"))
                         series.Format.Line.ForeColor.RGB = CapabilityArgs.ColorOle(
                             ExcelCapabilityPlan.Color(a, "lineColor", ""));
-                    if (a["lineWidth"] != null)
+                    if (CapabilityArgs.Has(a, "lineWidth"))
                         series.Format.Line.Weight =
                             (float)ExcelCapabilityPlan.D(a, "lineWidth", 1, 0.1, 20);
-                    if (a["lineWidth"] != null)
+                    if (CapabilityArgs.Has(a, "lineWidth"))
                         Verify(Math.Abs(series.Format.Line.Weight -
                             ExcelCapabilityPlan.D(a, "lineWidth", 1, 0.1, 20)) < 0.1, id);
                     return true;
@@ -1454,20 +1476,20 @@ namespace OMNIX.Core.Context
                             ? Excel.XlAxisType.xlCategory
                             : Excel.XlAxisType.xlValue,
                         Excel.XlAxisGroup.xlPrimary);
-                    if (a["logScale"] != null)
+                    if (CapabilityArgs.Has(a, "logScale"))
                         axis.ScaleType = ExcelCapabilityPlan.B(a, "logScale")
                             ? Excel.XlScaleType.xlScaleLogarithmic
                             : Excel.XlScaleType.xlScaleLinear;
-                    if (a["min"] != null)
+                    if (CapabilityArgs.Has(a, "min"))
                         axis.MinimumScale = ExcelCapabilityPlan.D(a, "min", 0, -1e15, 1e15);
-                    if (a["max"] != null)
+                    if (CapabilityArgs.Has(a, "max"))
                         axis.MaximumScale = ExcelCapabilityPlan.D(a, "max", 0, -1e15, 1e15);
-                    if (a["majorUnit"] != null)
+                    if (CapabilityArgs.Has(a, "majorUnit"))
                         axis.MajorUnit = ExcelCapabilityPlan.D(a, "majorUnit", 1, 0, 1e15);
-                    if (a["min"] != null)
+                    if (CapabilityArgs.Has(a, "min"))
                         Verify(Math.Abs(axis.MinimumScale -
                             ExcelCapabilityPlan.D(a, "min", 0, -1e15, 1e15)) < 1e-9, id);
-                    if (a["max"] != null)
+                    if (CapabilityArgs.Has(a, "max"))
                         Verify(Math.Abs(axis.MaximumScale -
                             ExcelCapabilityPlan.D(a, "max", 0, -1e15, 1e15)) < 1e-9, id);
                     return true;
@@ -1487,14 +1509,14 @@ namespace OMNIX.Core.Context
                 {
                     var chart = chartObject().Chart;
                     var group = (Excel.ChartGroup)chart.ChartGroups(1);
-                    if (a["gapWidth"] != null)
+                    if (CapabilityArgs.Has(a, "gapWidth"))
                         group.GapWidth = ExcelCapabilityPlan.I(a, "gapWidth", 150, 0, 500);
-                    if (a["overlap"] != null)
+                    if (CapabilityArgs.Has(a, "overlap"))
                         group.Overlap = ExcelCapabilityPlan.I(a, "overlap", 0, -100, 100);
-                    if (a["gapWidth"] != null)
+                    if (CapabilityArgs.Has(a, "gapWidth"))
                         Verify(group.GapWidth ==
                             ExcelCapabilityPlan.I(a, "gapWidth", 150, 0, 500), id);
-                    if (a["overlap"] != null)
+                    if (CapabilityArgs.Has(a, "overlap"))
                         Verify(group.Overlap ==
                             ExcelCapabilityPlan.I(a, "overlap", 0, -100, 100), id);
                     return true;
@@ -1700,7 +1722,7 @@ namespace OMNIX.Core.Context
                             (int)Excel.XlFormatConditionOperator.xlBetween);
                 else if (id == "conditional.color_scale")
                     {
-                        bool three = a["midColor"] != null;
+                        bool three = CapabilityArgs.Has(a, "midColor");
                         var colors = new List<string>
                         {
                             CapabilityArgs.ColorOle(ExcelCapabilityPlan.Color(

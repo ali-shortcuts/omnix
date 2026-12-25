@@ -46,6 +46,12 @@ namespace OMNIX.Core.AiGateway
         /// <summary>True when this row came from the short-lived
         /// probe cache instead of a fresh provider request.</summary>
         public bool FromCache { get; set; }
+        /// <summary>Model id the provider actually answered with, when
+        /// it reported one different from the requested id (router
+        /// alias / gateway substitution). Null when it matched or was
+        /// not reported; evidence must never silently attribute a
+        /// substituted model's verdict to the requested id.</summary>
+        public string ActualModelId { get; set; }
 
         public bool Working { get { return State == ModelVerificationState.Working && ToolCallingVerified; } }
         public bool IsFinal
@@ -94,11 +100,17 @@ namespace OMNIX.Core.AiGateway
         /// NOT hard: many custom endpoints omit /models while inference
         /// works, so manual models are still probed.
         /// </summary>
+        /// <summary>Configuration was rejected locally before any
+        /// request (bad Base URL/account): every probe would fail
+        /// identically without reaching the provider.</summary>
+        public bool ConfigurationRejected { get; set; }
+
         public bool BlocksModelProbes
         {
             get
             {
-                return State == ConnectionTestState.AuthenticationFailed ||
+                return ConfigurationRejected ||
+                       State == ConnectionTestState.AuthenticationFailed ||
                        State == ConnectionTestState.PaymentRequired ||
                        State == ConnectionTestState.RateLimited ||
                        State == ConnectionTestState.TimedOut ||
@@ -128,6 +140,16 @@ namespace OMNIX.Core.AiGateway
         /// <summary>True when more models were detected than the bounded cap allows testing.</summary>
         public bool Truncated { get; set; }
         public int DetectedCount { get; set; }
+        /// <summary>Candidates cut by the bounded cap (never probed);
+        /// the UI summary reports them instead of implying every
+        /// detected model was tested.</summary>
+        public int UntestedCount { get; set; }
+        /// <summary>Candidates that were never probed because the
+        /// connection step blocked probing (401/402/429/...) or
+        /// Stop landed before probing. Distinct from cap-untested:
+        /// the summary must not read "0/33 Working" as if 33 models
+        /// were individually tested and failed.</summary>
+        public int NotProbedCount { get; set; }
     }
 
     /// <summary>
@@ -144,6 +166,12 @@ namespace OMNIX.Core.AiGateway
     /// </summary>
     public static class ModelTestPipeline
     {
+        // Cross-run bound: abandoned probes from a stopped/timed-out
+        // run still count against the provider, so a fresh run must
+        // not stack a second full set on top of them.
+        private static readonly SemaphoreSlim GlobalProbeGate =
+            new SemaphoreSlim(8, 8);
+
         public const int MaxModelsToTest = 100;
         // Speed lane (Ali: 33 models, 10 probes cancelled at ~15 s,
         // test ~60 s): 3-wide probing made hanging models dominate
@@ -181,6 +209,15 @@ namespace OMNIX.Core.AiGateway
         public static List<string> Candidates(
             IEnumerable<string> detected, string selectedModel, out bool truncated)
         {
+            int untested;
+            return Candidates(detected, selectedModel, out truncated,
+                out untested);
+        }
+
+        public static List<string> Candidates(
+            IEnumerable<string> detected, string selectedModel,
+            out bool truncated, out int untested)
+        {
             var ordered = new List<string>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
             string selected = (selectedModel ?? "").Trim();
@@ -190,7 +227,21 @@ namespace OMNIX.Core.AiGateway
                 string model = (id ?? "").Trim();
                 if (model.Length > 0 && seen.Add(model)) ordered.Add(model);
             }
+            // Free models first inside the cap: a custom catalog
+            // listing :free ids past position 100 otherwise burns
+            // probes on paid models and never tests the free ones.
+            // Selected stays first; relative order otherwise stable.
+            if (ordered.Count > MaxModelsToTest)
+            {
+                var head = ordered.Take(selected.Length > 0 ? 1 : 0);
+                var rest = ordered.Skip(selected.Length > 0 ? 1 : 0)
+                    .OrderBy(id => ProviderPresets.IsFreeModelId(id)
+                        ? 0 : 1)
+                    .ToList();
+                ordered = head.Concat(rest).ToList();
+            }
             truncated = ordered.Count > MaxModelsToTest;
+            untested = truncated ? ordered.Count - MaxModelsToTest : 0;
             if (truncated) ordered = ordered.Take(MaxModelsToTest).ToList();
             return ordered;
         }
@@ -232,6 +283,94 @@ namespace OMNIX.Core.AiGateway
                 if (options.Count > 5000) options.RemoveAt(options.Count - 1);
             }
             return options;
+        }
+
+        /// <summary>Rows the Settings model list renders. Catalogs
+        /// legitimately reach 5,000 models but only a bounded page
+        /// renders; previously the page was simply the alphabetically
+        /// first 500, so every model past it was unselectable and
+        /// unkeepable except by typing its exact ID, and the selected
+        /// model itself could be invisible. Filter by the search
+        /// query FIRST, then order pinned rows (selected, then kept)
+        /// ahead of the cap, then working, then name. hiddenCount is
+        /// the exact filtered remainder the footer reports.</summary>
+        public static List<ModelVerificationResult> VisibleModelRows(
+            IEnumerable<ModelVerificationResult> rows, string query,
+            string selectedModelId, IEnumerable<string> keptModelIds,
+            int cap, out int hiddenCount)
+        {
+            if (cap <= 0) cap = 500;
+            string q = (query ?? "").Trim();
+            var kept = new HashSet<string>(
+                keptModelIds ?? Enumerable.Empty<string>(),
+                StringComparer.OrdinalIgnoreCase);
+            string selected = (selectedModelId ?? "").Trim();
+            var filtered = (rows ?? Enumerable.Empty<ModelVerificationResult>())
+                .Where(x => x != null && !string.IsNullOrEmpty(x.ModelId))
+                .Where(x => q.Length == 0 ||
+                    x.ModelId.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0)
+                .OrderByDescending(x => selected.Length > 0 &&
+                    string.Equals(x.ModelId, selected,
+                        StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(x => kept.Contains(x.ModelId))
+                .ThenByDescending(x => x.Working)
+                .ThenBy(x => x.ModelId, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            hiddenCount = Math.Max(0, filtered.Count - cap);
+            return filtered.Take(cap).ToList();
+        }
+
+        /// <summary>Rows at Test start. The candidate set is capped
+        /// (100) but the catalog is not: clearing every row and
+        /// inserting only candidates destroyed the Detect list, so
+        /// models past the cap could no longer be browsed, kept or
+        /// searched, and re-running Test re-probed the same first
+        /// 99. Keep every discovered model as a row (previous
+        /// verdict preserved, Unknown when never tested); only
+        /// candidates flip to Testing. Rows no longer discovered
+        /// and not candidates are pruned.</summary>
+        public static Dictionary<string, ModelVerificationResult>
+            MergeTestRows(
+                IDictionary<string, ModelVerificationResult> existing,
+                IEnumerable<string> discovered,
+                IEnumerable<string> candidates)
+        {
+            var candidateSet = new HashSet<string>(
+                (candidates ?? Enumerable.Empty<string>())
+                    .Where(x => !string.IsNullOrWhiteSpace(x))
+                    .Select(x => x.Trim()),
+                StringComparer.Ordinal);
+            var merged = new Dictionary<string, ModelVerificationResult>(
+                StringComparer.Ordinal);
+            foreach (string raw in discovered ??
+                     Enumerable.Empty<string>())
+            {
+                string id = (raw ?? "").Trim();
+                if (id.Length == 0 || merged.ContainsKey(id)) continue;
+                ModelVerificationResult prior;
+                if (existing != null &&
+                    existing.TryGetValue(id, out prior) && prior != null &&
+                    !candidateSet.Contains(id))
+                    merged[id] = prior;
+                else
+                    merged[id] = new ModelVerificationResult
+                    {
+                        ModelId = id,
+                        State = candidateSet.Contains(id)
+                            ? ModelVerificationState.Testing
+                            : ModelVerificationState.Unknown,
+                        Summary = candidateSet.Contains(id)
+                            ? null : "Not tested yet."
+                    };
+            }
+            foreach (string id in candidateSet)
+                if (!merged.ContainsKey(id))
+                    merged[id] = new ModelVerificationResult
+                    {
+                        ModelId = id,
+                        State = ModelVerificationState.Testing
+                    };
+            return merged;
         }
 
         /// <summary>Concise status mapping for provider HTTP failures.</summary>
@@ -319,10 +458,52 @@ namespace OMNIX.Core.AiGateway
                         Summary = "Provider returned no connection result."
                     };
             }
+            catch (Exception ex) when (!(ex is OperationCanceledException))
+            {
+                // A generic connection fault (adapter/config crash,
+                // not an OmnixException) used to escape RunAsync and
+                // fault the whole Test run with no rows at all. It is
+                // a connection failure: every candidate row says so,
+                // no model is probed against a broken connection,
+                // and only the exception TYPE is surfaced.
+                bool truncatedEarly;
+                int untestedEarly;
+                var pending = Candidates(detected, selected,
+                    out truncatedEarly, out untestedEarly);
+                return new ModelTestRunResult
+                {
+                    Connection = new ConnectionTestResult
+                    {
+                        State = ConnectionTestState.ProviderRejected,
+                        ErrorCategory = "CORE_ERROR",
+                        Summary = "Connection test failed unexpectedly (" +
+                            ex.GetType().Name + ")."
+                    },
+                    Results = pending.Select(m => new ModelVerificationResult
+                    {
+                        ModelId = m,
+                        State = ModelVerificationState.Failed,
+                        ErrorCategory = "CORE_ERROR",
+                        Summary = "Not tested: the connection test " +
+                            "failed unexpectedly (" +
+                            ex.GetType().Name + ")."
+                    }).ToList(),
+                    SelectedModelId = selected,
+                    Cancelled = false,
+                    // Accounting reconciles on this exit too:
+                    // detected = rows + cap-untested, none probed.
+                    Truncated = truncatedEarly,
+                    UntestedCount = untestedEarly,
+                    NotProbedCount = pending.Count,
+                    DetectedCount = detected.Count
+                };
+            }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                bool ignored;
-                var pending = Candidates(detected, selected, out ignored);
+                bool cancelTruncated;
+                int cancelUntested;
+                var pending = Candidates(detected, selected,
+                    out cancelTruncated, out cancelUntested);
                 return new ModelTestRunResult
                 {
                     Connection = new ConnectionTestResult
@@ -333,6 +514,12 @@ namespace OMNIX.Core.AiGateway
                     Results = pending.Select(m => CancelledResult(m)).ToList(),
                     SelectedModelId = selected,
                     Cancelled = true,
+                    // Accounting must reconcile on every exit:
+                    // detected = rows + cap-untested, and no
+                    // candidate was probed.
+                    Truncated = cancelTruncated,
+                    UntestedCount = cancelUntested,
+                    NotProbedCount = pending.Count,
                     DetectedCount = detected.Count
                 };
             }
@@ -349,7 +536,9 @@ namespace OMNIX.Core.AiGateway
             }
 
             bool truncated;
-            var candidates = Candidates(detected, selected, out truncated);
+            int untested;
+            var candidates = Candidates(detected, selected, out truncated,
+                out untested);
             if (onCandidates != null)
             {
                 try { onCandidates(candidates, connection); } catch { }
@@ -374,20 +563,61 @@ namespace OMNIX.Core.AiGateway
             {
                 // Same failure for every model: mark all without spending
                 // one request per model on a known-dead connection.
+                // RateLimited/TimedOut are TRANSIENT, though: a fresh
+                // Working/TextOnly verdict from minutes ago is not
+                // disproven by a quota refill window, and overwriting
+                // it destroyed the only evidence the user had. Those
+                // rows are retained, labelled cached, with an explicit
+                // warning. Auth/payment/network/privacy failures do
+                // invalidate prior evidence and still overwrite.
+                bool transient =
+                    connection.State == ConnectionTestState.RateLimited ||
+                    connection.State == ConnectionTestState.TimedOut;
+                int retained = 0;
                 for (int i = 0; i < candidates.Count; i++)
                 {
-                    results[i] = new ModelVerificationResult
+                    ModelVerificationResult cached = null;
+                    if (transient && cachedResult != null)
                     {
-                        ModelId = candidates[i],
-                        State = StateForConnection(connection),
-                        ErrorCategory = connection.ErrorCategory,
-                        HttpStatus = connection.HttpStatus,
-                        LatencyMs = connection.LatencyMs,
-                        Summary = connection.Summary
-                    };
+                        try { cached = cachedResult(candidates[i]); }
+                        catch { }
+                        if (cached != null &&
+                            cached.State != ModelVerificationState.Working &&
+                            cached.State != ModelVerificationState.TextOnly)
+                            cached = null;
+                    }
+                    if (cached != null)
+                    {
+                        cached.ModelId = candidates[i];
+                        cached.FromCache = true;
+                        cached.Summary = (cached.Summary ?? "") +
+                            " Warning: retained from the recent probe " +
+                            "cache; the fresh connection was " +
+                            (connection.State ==
+                                ConnectionTestState.RateLimited
+                                ? "rate-limited" : "timed out") +
+                            ", so this row was not re-verified now.";
+                        results[i] = cached;
+                        retained++;
+                    }
+                    else
+                        results[i] = new ModelVerificationResult
+                        {
+                            ModelId = candidates[i],
+                            State = StateForConnection(connection),
+                            ErrorCategory = connection.ErrorCategory,
+                            HttpStatus = connection.HttpStatus,
+                            LatencyMs = connection.LatencyMs,
+                            Summary = connection.Summary
+                        };
                     publish(results[i]);
                 }
-                return Run(connection, results, selected, false, truncated, detected.Count);
+                var blockedRun = Run(connection, results, selected,
+                    ct.IsCancellationRequested, truncated,
+                    detected.Count, untested);
+                blockedRun.NotProbedCount = candidates.Count;
+                blockedRun.CachedCount = retained;
+                return blockedRun;
             }
 
             int cachedCount = 0;
@@ -401,7 +631,11 @@ namespace OMNIX.Core.AiGateway
                     ModelVerificationResult cached = null;
                     try { cached = cachedResult(model); } catch { }
                     // Only stable positive evidence may skip a probe.
+                    // A Working row without verified tool calling is
+                    // not evidence (Working property requires both).
                     if (cached == null ||
+                        (cached.State == ModelVerificationState.Working &&
+                         !cached.Working) ||
                         (cached.State != ModelVerificationState.Working &&
                          cached.State != ModelVerificationState.TextOnly))
                         continue;
@@ -413,7 +647,11 @@ namespace OMNIX.Core.AiGateway
                 }
             }
 
-            using (var gate = new SemaphoreSlim(maxConcurrency, maxConcurrency))
+            // Not disposed: a probe abandoned at its timeout may
+            // still hold a slot (below) after this run returns, and
+            // releasing a disposed semaphore would fault that
+            // continuation. The gate is tiny and per-run.
+            var gate = new SemaphoreSlim(maxConcurrency, maxConcurrency);
             {
                 var tasks = new List<Task>();
                 for (int i = 0; i < candidates.Count; i++)
@@ -424,14 +662,18 @@ namespace OMNIX.Core.AiGateway
                     tasks.Add(Task.Run(async () =>
                     {
                         bool entered = false;
+                        bool enteredGlobal = false;
+                        Task abandoned = null;
                         try
                         {
                             await gate.WaitAsync(ct).ConfigureAwait(false);
                             entered = true;
+                            await GlobalProbeGate.WaitAsync(ct).ConfigureAwait(false);
+                            enteredGlobal = true;
                             results[index] = await ProbeOneAsync(
                                 model, modelProbe,
                                 TimeoutFor(model, selected, perModelTimeout),
-                                ct).ConfigureAwait(false);
+                                ct, task => abandoned = task).ConfigureAwait(false);
                         }
                         catch (OperationCanceledException) when (ct.IsCancellationRequested)
                         {
@@ -449,19 +691,97 @@ namespace OMNIX.Core.AiGateway
                                 Summary = "Model test failed unexpectedly."
                             };
                         }
-                        finally
-                        {
-                            if (entered) gate.Release();
-                        }
                         publish(results[index]);
+                        // The concurrency bound counts ACTUAL provider
+                        // calls: a probe abandoned at its per-model
+                        // timeout/Stop is still running (and counted
+                        // by the provider), so its slot is released
+                        // only when it really finishes — releasing at
+                        // abandonment let the next probes pile onto a
+                        // provider already at the bound.
+                        Action release = () =>
+                        {
+                            if (enteredGlobal) GlobalProbeGate.Release();
+                            if (entered) gate.Release();
+                        };
+                        if (abandoned != null && !abandoned.IsCompleted)
+                            _ = abandoned.ContinueWith(
+                                task => { var observed = task.Exception; release(); },
+                                CancellationToken.None,
+                                TaskContinuationOptions.ExecuteSynchronously,
+                                TaskScheduler.Default);
+                        else release();
                     }));
                 }
                 await Task.WhenAll(tasks).ConfigureAwait(false);
             }
 
+            // Only a fresh 401 proves the key itself is dead for
+            // EVERY model. 403 (model entitlement/region) and 402
+            // (paid model) are routinely model-specific while free
+            // neighbours still work; invalidating their cached
+            // Working rows destroyed valid verdicts.
+            var keyFailure = results.FirstOrDefault(r => r != null &&
+                !r.FromCache &&
+                r.State == ModelVerificationState.AccessDenied &&
+                ((r.HttpStatus.HasValue && r.HttpStatus.Value == 401) ||
+                 // No HTTP status + AUTH_ERROR: embedded auth
+                 // rejection of the key itself, not a 403
+                 // entitlement answer.
+                 (!r.HttpStatus.HasValue &&
+                  r.ErrorCategory == "AUTH_ERROR")));
+            if (keyFailure != null)
+            {
+                for (int i = 0; i < results.Length; i++)
+                {
+                    if (results[i] == null || !results[i].FromCache) continue;
+                    results[i] = new ModelVerificationResult
+                    {
+                        ModelId = results[i].ModelId,
+                        State = keyFailure.State,
+                        ErrorCategory = keyFailure.ErrorCategory,
+                        HttpStatus = keyFailure.HttpStatus,
+                        LatencyMs = keyFailure.LatencyMs,
+                        Summary = keyFailure.Summary
+                    };
+                    cachedCount--;
+                    // Correction must reach the UI stream too:
+                    // the cached Working row was already published.
+                    publish(results[i]);
+                }
+            }
+
+            // A fresh RateLimited/TimedOut probe beside retained
+            // cached rows: the cached verdicts stay (transient quota
+            // does not disprove them) but must carry the warning, or
+            // the list reads as if everything was just re-verified.
+            var transientFailure = results.FirstOrDefault(r => r != null &&
+                !r.FromCache &&
+                (r.State == ModelVerificationState.RateLimited ||
+                 r.State == ModelVerificationState.TimedOut));
+            if (transientFailure != null)
+            {
+                for (int i = 0; i < results.Length; i++)
+                {
+                    if (results[i] == null || !results[i].FromCache)
+                        continue;
+                    if ((results[i].Summary ?? "").IndexOf(
+                            "not re-verified",
+                            StringComparison.Ordinal) >= 0)
+                        continue;
+                    results[i].Summary = (results[i].Summary ?? "") +
+                        " Warning: retained from the recent probe " +
+                        "cache while a fresh probe was " +
+                        (transientFailure.State ==
+                            ModelVerificationState.RateLimited
+                            ? "rate-limited" : "timed out") +
+                        "; this row was not re-verified now.";
+                }
+            }
+
             bool cancelled = ct.IsCancellationRequested &&
                 results.Any(r => r != null && r.State == ModelVerificationState.Cancelled);
-            var run = Run(connection, results, selected, cancelled, truncated, detected.Count);
+            var run = Run(connection, results, selected, cancelled, truncated, detected.Count, untested);
             run.CachedCount = cachedCount;
             return run;
         }
@@ -470,7 +790,8 @@ namespace OMNIX.Core.AiGateway
             string model,
             Func<string, CancellationToken, Task<ModelVerificationResult>> modelProbe,
             TimeSpan perModelTimeout,
-            CancellationToken ct)
+            CancellationToken ct,
+            Action<Task> registerAbandoned = null)
         {
             var sw = Stopwatch.StartNew();
             using (var perModel = new CancellationTokenSource(perModelTimeout))
@@ -484,7 +805,8 @@ namespace OMNIX.Core.AiGateway
                     // The abandoned probe's late fault is observed and
                     // its result discarded, never published.
                     var result = await AwaitWithCancellationAsync(
-                        () => modelProbe(model, linked.Token), linked.Token)
+                        () => modelProbe(model, linked.Token), linked.Token,
+                        registerAbandoned)
                         .ConfigureAwait(false);
                     sw.Stop();
                     if (result == null)
@@ -520,14 +842,16 @@ namespace OMNIX.Core.AiGateway
         // abandoned task keeps running to its own bound (HttpClient
         // timeout) but cannot publish a result or fault unobserved.
         private static async Task<T> AwaitWithCancellationAsync<T>(
-            Func<Task<T>> start, CancellationToken ct)
+            Func<Task<T>> start, CancellationToken ct,
+            Action<Task> registerAbandoned = null)
         {
             if (start == null) throw new ArgumentNullException("start");
             ct.ThrowIfCancellationRequested();
             // Start on a pool thread: a probe that blocks synchronously
             // before returning its Task must not block the waiter either.
             Task<T> pending = Task.Run(start);
-            pending.ContinueWith(task => { var observed = task.Exception; },
+            if (registerAbandoned != null) registerAbandoned(pending);
+            _ = pending.ContinueWith(task => { var observed = task.Exception; },
                 CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted |
                 TaskContinuationOptions.ExecuteSynchronously,
@@ -561,7 +885,8 @@ namespace OMNIX.Core.AiGateway
             string selected,
             bool cancelled,
             bool truncated,
-            int detectedCount)
+            int detectedCount,
+            int untestedCount = 0)
         {
             return new ModelTestRunResult
             {
@@ -570,7 +895,8 @@ namespace OMNIX.Core.AiGateway
                 SelectedModelId = selected,
                 Cancelled = cancelled,
                 Truncated = truncated,
-                DetectedCount = detectedCount
+                DetectedCount = detectedCount,
+                UntestedCount = untestedCount
             };
         }
     }

@@ -114,8 +114,12 @@ namespace OMNIX.Core.AiGateway.Http
                 if (key != null) req.Headers.TryAddWithoutValidation("x-goog-api-key", key);
             }
             else if (key != null)
-                req.Headers.Authorization =
-                    new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key);
+                // TryCleanApiKey already rejected space/control/non-ASCII;
+                // AuthenticationHeaderValue additionally rejects '/'/'='
+                // (base64-style keys) with FormatException, which surfaced
+                // as a bogus transport failure for a valid key.
+                req.Headers.TryAddWithoutValidation(
+                    "Authorization", "Bearer " + key);
             if (_extraHeaders != null)
                 foreach (var kv in _extraHeaders)
                     req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
@@ -170,13 +174,15 @@ namespace OMNIX.Core.AiGateway.Http
                 {
                     if (argumentsJson != null && argumentsJson.Length > MaxToolArgumentChars)
                         return new ProviderToolCall { Id = id ?? "", Name = "", ArgumentsJson = "__MALFORMED_NATIVE_TOOL_ARGUMENTS__" };
+                    if (argumentsJson == ProviderProtocol.MalformedNativeToolArguments)
+                        return new ProviderToolCall { Id = id ?? "", Name = "", ArgumentsJson = argumentsJson };
                     var root = string.IsNullOrWhiteSpace(argumentsJson) ? new JObject()
                         : ProviderProtocol.ParseObjectBounded(argumentsJson);
                     string tool = ToolNames.Normalize(ProviderProtocol.SafeString(root["tool"]) ?? "");
-                    JToken args = root["args"];
-                    string argsJson = args == null ? "{}" :
-                        args.Type == JTokenType.String ? (string)args : args.ToString(Formatting.None);
-                    return new ProviderToolCall { Id = id ?? "", Name = tool, ArgumentsJson = string.IsNullOrWhiteSpace(argsJson) ? "{}" : argsJson };
+                    // Inner args scalar/array is malformed, never
+                    // executed as "5"/"[]" or silently {}.
+                    string argsJson = ProviderProtocol.NativeToolArgumentsJson(root["args"]);
+                    return new ProviderToolCall { Id = id ?? "", Name = tool, ArgumentsJson = argsJson };
                 }
                 catch
                 {
@@ -202,7 +208,12 @@ namespace OMNIX.Core.AiGateway.Http
         {
             public string Id;
             public string Name;
+            public int? Index;
             public readonly StringBuilder Arguments = new StringBuilder();
+            // Anthropic dialect only: block-start seed vs delta
+            // stream arbitration (ProviderProtocol.AnthropicToolInput).
+            public readonly ProviderProtocol.AnthropicToolInput AnthropicInput =
+                new ProviderProtocol.AnthropicToolInput();
         }
 
         private StreamingToolAccumulator AccumulatorFor(
@@ -211,7 +222,11 @@ namespace OMNIX.Core.AiGateway.Http
         {
             StreamingToolAccumulator acc;
             if (accumulators.TryGetValue(key, out acc)) return acc;
-            if (accumulators.Count >= MaxStreamingToolCalls)
+            // Cap on real calls, not dictionary keys: exact-id
+            // adoption adds an "i<index>" alias for a call already
+            // keyed "id:...", so counting keys rejected 9 parallel
+            // calls against the 16-call cap.
+            if (ordered.Count >= MaxStreamingToolCalls)
                 throw OmnixException.Provider(_providerDisplayName +
                     " streamed too many tool calls; response rejected.");
             acc = new StreamingToolAccumulator();
@@ -228,14 +243,100 @@ namespace OMNIX.Core.AiGateway.Http
         private StreamingToolAccumulator AccumulatorForDelta(
             Dictionary<string, StreamingToolAccumulator> accumulators,
             List<StreamingToolAccumulator> ordered,
-            int? index, string id)
+            int? index, string id, bool forceNew = false,
+            bool hasName = false)
         {
+            // Exact id is the same call regardless of index presence:
+            // a first chunk {id, name} without index and a later
+            // {index:0, id, arguments} split into a named empty call
+            // plus a nameless args call before this.
+            if (!string.IsNullOrEmpty(id))
+            {
+                // Most-recent first: sequential calls reusing one id
+                // at different indexes are distinct, and an
+                // index-less continuation belongs to the current
+                // (latest) one, not the first.
+                for (int ci = ordered.Count - 1; ci >= 0; ci--)
+                {
+                    var candidate = ordered[ci];
+                    // Exact id is the same call only at a compatible
+                    // index: sequential calls reusing one id at a
+                    // different index are distinct calls (merging
+                    // spliced names and arguments into one).
+                    if (candidate.Id == id &&
+                        (!index.HasValue || !candidate.Index.HasValue ||
+                         candidate.Index.Value == index.Value))
+                    {
+                        if (!candidate.Index.HasValue && index.HasValue)
+                        {
+                            candidate.Index = index.Value;
+                            accumulators["i" + index.Value] = candidate;
+                        }
+                        return candidate;
+                    }
+                }
+            }
+            if (forceNew && !index.HasValue && string.IsNullOrEmpty(id))
+                // Anthropic content_block_start with neither index
+                // nor id opens a NEW block: defaulting it to slot 0
+                // spliced the second tool call into the first.
+                return AccumulatorFor(accumulators, ordered,
+                    "seq" + ordered.Count + ":" +
+                    Guid.NewGuid().ToString("N"));
             if (index.HasValue)
             {
                 if (index.Value < 0)
                     throw OmnixException.Provider(_providerDisplayName +
                         " streamed a negative tool-call index; response rejected.");
-                return AccumulatorFor(accumulators, ordered, "i" + index.Value);
+                // Sequential calls may reuse one index (call A index 0,
+                // then call B index 0). The CURRENT accumulator for an
+                // index is the last one created for it: id-less argument
+                // fragments belong to B, not to A. Prefix-id routing is
+                // only for nameless continuations (call_1 vs call_10).
+                if (!string.IsNullOrEmpty(id) && !hasName)
+                {
+                    // Cumulative-id continuation fragments carry no
+                    // function name. A chunk WITH a name and a
+                    // prefix-related id (call_1 then call_10 reusing
+                    // index 0) is a NEW call, not a continuation:
+                    // prefix-routing it spliced both calls into one.
+                    // Most-recent first, like exact-id routing: a
+                    // sequential call reusing the index must not
+                    // splice its fragments into the earlier call
+                    // whose id is a prefix of the new one.
+                    for (int ci = ordered.Count - 1; ci >= 0; ci--)
+                    {
+                        var candidate = ordered[ci];
+                        if (!string.IsNullOrEmpty(candidate.Id) &&
+                            (id.StartsWith(candidate.Id, StringComparison.Ordinal) ||
+                             candidate.Id.StartsWith(id, StringComparison.Ordinal)) &&
+                            candidate.Index == index.Value)
+                        {
+                            accumulators["i" + index.Value] = candidate;
+                            return candidate;
+                        }
+                    }
+                }
+                StreamingToolAccumulator current;
+                if (accumulators.TryGetValue("i" + index.Value, out current))
+                {
+                    bool distinctId = !string.IsNullOrEmpty(id) &&
+                        !string.IsNullOrEmpty(current.Id) &&
+                        current.Id != id &&
+                        (hasName ||
+                         (!id.StartsWith(current.Id, StringComparison.Ordinal) &&
+                          !current.Id.StartsWith(id, StringComparison.Ordinal)));
+                    if (!distinctId) return current;
+                    var fresh = AccumulatorFor(accumulators, ordered,
+                        "i" + index.Value + "#" + ordered.Count);
+                    fresh.Index = index.Value;
+                    accumulators["i" + index.Value] = fresh;
+                    return fresh;
+                }
+                var created = AccumulatorFor(accumulators, ordered,
+                    "i" + index.Value);
+                created.Index = index.Value;
+                return created;
             }
             if (!string.IsNullOrEmpty(id))
                 return AccumulatorFor(accumulators, ordered, "id:" + id);
@@ -271,10 +372,16 @@ namespace OMNIX.Core.AiGateway.Http
         private void AppendToolArguments(StreamingToolAccumulator acc, string fragment)
         {
             if (string.IsNullOrEmpty(fragment)) return;
-            if (acc.Arguments.Length + fragment.Length > MaxToolArgumentChars)
+            // Snapshot/replay gateways resend complete or
+            // cumulative-so-far string arguments; blind append
+            // spliced "{...}{...}" and lost the call.
+            string merged = ProviderProtocol.MergeToolArgumentFragment(
+                acc.Arguments.ToString(), fragment);
+            if (merged.Length > MaxToolArgumentChars)
                 throw OmnixException.Provider(_providerDisplayName +
                     " streamed over-sized tool arguments; response rejected.");
-            acc.Arguments.Append(fragment);
+            acc.Arguments.Length = 0;
+            acc.Arguments.Append(merged);
         }
 
         private void AddNativeCall(List<ProviderToolCall> nativeCalls, ProviderToolCall call)
@@ -301,9 +408,10 @@ namespace OMNIX.Core.AiGateway.Http
         {
             var result = new List<ProviderToolCall>();
             var calls = root.SelectToken("choices[0].message.tool_calls") as JArray;
-            // An empty tool_calls array beside a legacy function_call
-            // (some gateways emit both fields) must not swallow the call.
-            if (calls != null && calls.Count > 0)
+            // An empty / non-object tool_calls array beside a real
+            // legacy function_call (weak gateways emit both shapes)
+            // must not shadow the call that actually carries work.
+            if (calls != null && calls.OfType<JObject>().Any())
             {
                 foreach (JObject call in calls.OfType<JObject>())
                 {
@@ -313,8 +421,9 @@ namespace OMNIX.Core.AiGateway.Http
                         throw OmnixException.Provider("Provider returned too many tool calls; response rejected.");
                     string id = BoundedLabel(ProviderProtocol.SafeString(call["id"])) ?? "";
                     string name = BoundedLabel(ProviderProtocol.SafeString(call.SelectToken("function.name"))) ?? "";
-                    string args = ArgumentText(
-                        call.SelectToken("function.arguments"));
+                    string args = ProviderProtocol
+                        .ToolArgumentsJsonOrMalformed(
+                            call.SelectToken("function.arguments"));
                     result.Add(DecodeProviderToolCall(id, name, args));
                 }
             }
@@ -324,7 +433,8 @@ namespace OMNIX.Core.AiGateway.Http
                 if (legacy != null)
                     result.Add(DecodeProviderToolCall("",
                         ProviderProtocol.SafeString(legacy["name"]) ?? "",
-                        ArgumentText(legacy["arguments"])));
+                        ProviderProtocol.ToolArgumentsJsonOrMalformed(
+                            legacy["arguments"])));
             }
             return result;
         }
@@ -339,7 +449,11 @@ namespace OMNIX.Core.AiGateway.Http
                     throw OmnixException.Provider("Provider returned too many tool calls; response rejected.");
                 string id = BoundedLabel(ProviderProtocol.SafeString(part["id"])) ?? "";
                 string name = BoundedLabel(ProviderProtocol.SafeString(part["name"])) ?? "";
-                string args = part["input"] != null ? part["input"].ToString(Formatting.None) : "{}";
+                // NativeToolArgumentsJson, not ToString: a weak proxy
+                // sending input as a JSON string got it re-quoted
+                // and the wrapper decode failed; scalar/array input
+                // is malformed, never silently {}.
+                string args = ProviderProtocol.NativeToolArgumentsJson(part["input"]);
                 result.Add(DecodeProviderToolCall(id, name, args));
             }
             return result;
@@ -349,17 +463,40 @@ namespace OMNIX.Core.AiGateway.Http
             List<StreamingToolAccumulator> ordered)
         {
             var result = new List<ProviderToolCall>();
-            foreach (var a in ordered)
-                result.Add(DecodeProviderToolCall(a.Id, a.Name, a.Arguments.ToString()));
+            // index is the position in the tool_calls array: when
+            // every call carries a distinct index, materialise in
+            // index order even if index 1 streamed before index 0.
+            // Duplicate indices are sequential index reuse, where
+            // arrival order is the only correct order.
+            var sequence = ordered;
+            if (ordered.Count > 1 &&
+                ordered.All(a => a.Index.HasValue) &&
+                ordered.Select(a => a.Index.Value).Distinct().Count() ==
+                    ordered.Count)
+                sequence = ordered.OrderBy(a => a.Index.Value).ToList();
+            foreach (var a in sequence)
+            {
+                string args = a.Arguments.Length > 0
+                    ? a.Arguments.ToString() : a.AnthropicInput.Result;
+                // Empty placeholder delta ({"tool_calls":[{}]}):
+                // no id, name or arguments is not a call; a spurious
+                // empty-name call also blocked EOF text acceptance.
+                if (string.IsNullOrEmpty(a.Id) &&
+                    string.IsNullOrEmpty(a.Name) &&
+                    string.IsNullOrWhiteSpace(args))
+                    continue;
+                result.Add(DecodeProviderToolCall(a.Id, a.Name, args));
+            }
             return result;
         }
 
         private string _configuredModel;
-        // Set after a model rejects max_tokens by name (newer OpenAI
-        // models require max_completion_tokens); toggled back if a
-        // later model rejects that name instead. Same selected model,
-        // same cap value, only the parameter name changes.
-        private bool _useMaxCompletionTokens;
+        // Output-cap parameter name learned per endpoint+model in
+        // ProviderProtocol (newer OpenAI models require
+        // max_completion_tokens): Custom/AgentRouter create a fresh
+        // client per send, so an instance flag was forgotten every
+        // request and each one re-earned the 400 + resend. Same
+        // selected model, same cap value, only the name changes.
 
         // NVIDIA hosted endpoints prefill slowly with OMNIX's full
         // prompt/history and some models generate unboundedly without
@@ -381,7 +518,10 @@ namespace OMNIX.Core.AiGateway.Http
         }
         internal const int NvidiaMaxTokens = 2048;
 
-        public void SetModel(string model) { _configuredModel = model; }
+        public void SetModel(string model)
+        {
+            _configuredModel = model;
+        }
 
         public string BuildPayload(ChatRequest request, bool stream)
         {
@@ -406,7 +546,8 @@ namespace OMNIX.Core.AiGateway.Http
                 { "stream", stream }
             };
 
-            string capParameter = _useMaxCompletionTokens
+            string capParameter = ProviderProtocol.UseMaxCompletionTokens(
+                    _baseUrl, _configuredModel)
                 ? "max_completion_tokens" : "max_tokens";
             if (IsNvidia && !_anthropic)
                 payload[capParameter] = NvidiaMaxTokens;
@@ -575,7 +716,7 @@ namespace OMNIX.Core.AiGateway.Http
             if (request.MaxOutputTokens > 0)
                 payload["generationConfig"] = new JObject
                 {
-                    { "maxOutputTokens", request.MaxOutputTokens }
+                    { "maxOutputTokens", Math.Min(request.MaxOutputTokens, 65536) }
                 };
             return payload.ToString(Formatting.None);
         }
@@ -588,51 +729,65 @@ namespace OMNIX.Core.AiGateway.Http
                     " first (no model is selected; OMNIX never picks one automatically).");
             _configuredModel = model.Trim();
             bool stream = onDelta != null;
-            bool sawDelta = false;
-            // Empty heartbeat deltas are liveness, not partial output:
-            // they must not veto the native-tool fallback resend.
+            // ANY delta vetoes a fallback resend, including the empty
+            // heartbeat emitted for reasoning/tool-only chunks: the
+            // provider is already generating and the attempt counted.
+            bool sawChunk = false;
             Action<string> tracked = onDelta == null ? (Action<string>)null
-                : part => { if (!string.IsNullOrEmpty(part)) sawDelta = true; onDelta(part); };
-            try
+                : part => { if (part == null || part.Length > 0) sawChunk = true; onDelta(part); };
+            // Two known rejections can stack (output-cap name AND
+            // native tool schema): apply each fallback at most once,
+            // in whichever order the provider reports them, instead
+            // of fixing the first and dying on the second. An empty
+            // heartbeat delta is not output and must not block the
+            // resend (net1207 sawDelta rule).
+            bool capRenamed = false;
+            bool toolsDropped = false;
+            ChatRequest effective = request;
+            while (true)
             {
-                string body = BuildPayload(request, stream);
-                return await SendRawAsync(body, apiKey, tracked, ct).ConfigureAwait(false);
-            }
-            catch (OmnixException ex)
-            {
-                // Output-cap parameter renamed by this model: resend the
-                // identical request once with the other name. Never after
-                // partial output, never a different model.
-                if (!sawDelta && !_anthropic &&
-                    _mode != CustomApiMode.Gemini &&
-                    ProviderProtocol.ProviderCategory(ex.TechnicalDetails) ==
-                        "max_tokens_unsupported")
+                try
                 {
-                    _useMaxCompletionTokens = !_useMaxCompletionTokens;
-                    Logger.Gateway("Provider rejected the output-cap parameter name; resending with " +
-                        (_useMaxCompletionTokens ? "max_completion_tokens" : "max_tokens") +
-                        ". provider=" + _providerDisplayName);
-                    string retryBody = BuildPayload(request, stream);
-                    return await SendRawAsync(retryBody, apiKey, tracked, ct).ConfigureAwait(false);
-                }
-                // Never resend after partial output: the retry would splice
-                // a second answer onto the deltas already shown/billed.
-                if (!sawDelta && request != null && request.UseNativeTools && IsNativeToolSchemaRejection(ex))
-                {
-                    Logger.Gateway("Provider rejected native tool schema; retrying this provider turn with OMNIX text-protocol fallback. provider=" +
-                                   _providerDisplayName + "; category=native_tools_unsupported");
-                    var fallback = new ChatRequest
-                    {
-                        SystemPrompt = request.SystemPrompt,
-                        History = request.History,
-                        UserTurn = request.UserTurn,
-                        UseNativeTools = false,
-                        MaxOutputTokens = request.MaxOutputTokens
-                    };
-                    string body = BuildPayload(fallback, stream);
+                    string body = BuildPayload(effective, stream);
                     return await SendRawAsync(body, apiKey, tracked, ct).ConfigureAwait(false);
                 }
-                throw;
+                catch (OmnixException ex)
+                {
+                    if (sawChunk) throw;
+                    if (!capRenamed && !_anthropic &&
+                        _mode != CustomApiMode.Gemini &&
+                        ProviderProtocol.ProviderCategory(ex.TechnicalDetails) ==
+                            "max_tokens_unsupported")
+                    {
+                        capRenamed = true;
+                        bool useCompletion = !ProviderProtocol
+                            .UseMaxCompletionTokens(_baseUrl, _configuredModel);
+                        ProviderProtocol.LearnMaxCompletionTokens(
+                            _baseUrl, _configuredModel, useCompletion);
+                        Logger.Gateway("Provider rejected the output-cap parameter name; resending with " +
+                            (useCompletion ? "max_completion_tokens" : "max_tokens") +
+                            ". provider=" + _providerDisplayName);
+                        continue;
+                    }
+                    if (!toolsDropped && effective != null &&
+                        effective.UseNativeTools && IsNativeToolSchemaRejection(ex))
+                    {
+                        toolsDropped = true;
+                        Logger.Gateway("Provider rejected native tool schema; retrying this provider turn with OMNIX text-protocol fallback. provider=" +
+                                       _providerDisplayName + "; category=native_tools_unsupported");
+                        effective = new ChatRequest
+                        {
+                            SystemPrompt = effective.SystemPrompt,
+                            History = effective.History,
+                            UserTurn = effective.UserTurn,
+                            UseNativeTools = false,
+                            MaxOutputTokens = effective.MaxOutputTokens,
+                            NativeToolNames = effective.NativeToolNames
+                        };
+                        continue;
+                    }
+                    throw;
+                }
             }
         }
 
@@ -677,11 +832,18 @@ namespace OMNIX.Core.AiGateway.Http
                             throw OmnixException.Provider(_providerDisplayName +
                                 " returned an HTML page instead of an API response (proxy or login page?). Check the endpoint URL." +
                                 "; category=unexpected_html_response; provider_response_body=REDACTED");
-                        bool jsonResponse = string.Equals(mediaType, "application/json", StringComparison.OrdinalIgnoreCase) ||
-                            (mediaType != null && mediaType.EndsWith("+json", StringComparison.OrdinalIgnoreCase));
-                        if (onDelta == null || jsonResponse)
+                        // Media type first: SSE despite stream:false
+                        // (probe) and NDJSON chunks keep their answer;
+                        // unknown labels keep the requested shape.
+                        string bodyKind = ProviderProtocol.ClassifyResponseBody(
+                            mediaType, onDelta != null);
+                        if (bodyKind == "json")
                         {
                             string full = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
+                            if (ProviderProtocol.LooksLikeHtmlBody(full))
+                                throw OmnixException.Provider(_providerDisplayName +
+                                    " returned an HTML page instead of an API response (proxy or login page?). Check the endpoint URL." +
+                                    "; category=unexpected_html_response; provider_response_body=REDACTED");
                             var root = ProviderProtocol.ParseObjectBounded(full);
                             // 200-with-error-body (routers): keep the
                             // embedded 402/429/... category instead of
@@ -717,11 +879,11 @@ namespace OMNIX.Core.AiGateway.Http
                             {
                                 text = string.Concat((root["content"] as JArray ?? new JArray())
                                     .OfType<JObject>()
-                                    .Where(x => ProviderProtocol.SafeString(x["type"]) == "text")
+                                    .Where(x => string.Equals(ProviderProtocol.SafeString(x["type"]), "text", StringComparison.OrdinalIgnoreCase))
                                     .Select(x => ProviderProtocol.SafeString(x["text"]) ?? ""));
                                 reasoningChars += (root["content"] as JArray ?? new JArray())
                                     .OfType<JObject>()
-                                    .Where(x => ProviderProtocol.SafeString(x["type"]) == "thinking")
+                                    .Where(x => string.Equals(ProviderProtocol.SafeString(x["type"]), "thinking", StringComparison.OrdinalIgnoreCase))
                                     .Sum(x => (ProviderProtocol.SafeString(x["thinking"]) ?? "").Length);
                                 nativeCalls.AddRange(ParseAnthropicNonStreamingToolCalls(root));
                             }
@@ -745,12 +907,24 @@ namespace OMNIX.Core.AiGateway.Http
                         else
                         {
                             bool sawNativeToolCalls = false;
+                            Action<string> emitDelta = onDelta ?? (part => { });
                             var accumulators = new Dictionary<string, StreamingToolAccumulator>();
                             var orderedAccumulators = new List<StreamingToolAccumulator>();
                             var tracker = new ProviderStreamTracker();
+                            // NDJSON dialect (application/x-ndjson /
+                            // jsonl): bare JSON lines, no data: prefix.
+                            bool ndjson = mediaType != null &&
+                                (mediaType.IndexOf("ndjson",
+                                     StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                 mediaType.IndexOf("jsonl",
+                                     StringComparison.OrdinalIgnoreCase) >= 0);
                             using (var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
                             {
-                                foreach (string data in SseLineReader.ReadDataLines(stream, ct))
+                                foreach (string data in (ndjson || bodyKind == "ndjson")
+                                    ? SseLineReader.ReadNdjsonLines(stream, ct,
+                                        () => emitDelta(""))
+                                    : SseLineReader.ReadDataLines(stream, ct,
+                                        () => emitDelta("")))
                                 {
                                     JObject chunk;
                                     var streamEvent = tracker.Observe(data, out chunk);
@@ -768,17 +942,32 @@ namespace OMNIX.Core.AiGateway.Http
                                             "; provider_response_body=REDACTED");
                                     }
                                     if (chunk == null) break; // [DONE]
-                                    // Activity heartbeat: tool-call and
-                                    // reasoning deltas are provider life,
-                                    // even with no visible text. Empty
-                                    // delta updates gateway watchdog only.
-                                    onDelta(string.Empty);
+                                    // Anthropic ping keepalive: liveness
+                                    // only. Counting it as a real chunk
+                                    // vetoed retry after a drop that
+                                    // happened before any generation.
+                                    if (string.Equals(
+                                            ProviderProtocol.SafeString(chunk["type"]),
+                                            "ping", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        onDelta("");
+                                        continue;
+                                    }
+                                    // Chunk activity: tool-call and
+                                    // reasoning deltas are provider life
+                                    // even with no visible text. Null
+                                    // delta = real chunk (vetoes resend);
+                                    // "" is keepalive liveness only.
+                                    emitDelta(null);
 
                                     model = BoundedLabel(ProviderProtocol.SafeString(chunk.SelectToken("model"))) ?? model;
                                     int? chunkPrompt, chunkCompletion;
                                     ProviderProtocol.ExtractUsage(chunk, out chunkPrompt, out chunkCompletion);
-                                    if (chunkPrompt.HasValue) promptTokens = chunkPrompt.Value;
-                                    if (chunkCompletion.HasValue) completionTokens = chunkCompletion.Value;
+                                    // Cumulative counts never shrink:
+                                    // a later cache-only usage chunk
+                                    // must not overwrite the real total.
+                                    if (chunkPrompt.HasValue) promptTokens = Math.Max(promptTokens, chunkPrompt.Value);
+                                    if (chunkCompletion.HasValue) completionTokens = Math.Max(completionTokens, chunkCompletion.Value);
                                     string reasoningDelta = ProviderProtocol.ExtractReasoningText(
                                         chunk.SelectToken("choices[0].delta")) ??
                                         // Anthropic thinking_delta: delta.thinking
@@ -794,24 +983,63 @@ namespace OMNIX.Core.AiGateway.Http
                                             if (sb.Length + delta.Length > MaxAssistantChars)
                                                 throw OmnixException.Provider(_providerDisplayName + " streamed an over-sized assistant response.");
                                             sb.Append(delta);
-                                            onDelta(delta);
+                                            emitDelta(delta);
                                         }
+                                        // Dedupe repeats ACROSS chunks (a
+                                        // gateway re-emitting the call in
+                                        // its final chunk executed it
+                                        // twice), never within one chunk:
+                                        // two identical parallel calls in
+                                        // one chunk are two calls.
+                                        var priorGeminiCalls = new List<ProviderToolCall>(nativeCalls);
                                         foreach (var call in ProviderProtocol.ParseGeminiFunctionCalls(chunk))
-                                            AddNativeCall(nativeCalls, DecodeProviderToolCall("", call.Key, call.Value));
+                                        {
+                                            var decoded = DecodeProviderToolCall("", call.Key, call.Value);
+                                            // Custom Gemini endpoints repeat
+                                            // the same functionCall part in a
+                                            // later/final chunk; the dedicated
+                                            // adapter dedupes identical
+                                            // name+args, this path executed
+                                            // the duplicate (or burned a
+                                            // repair round on it). Snapshot
+                                            // check: within-chunk identical
+                                            // parallel calls stay two calls.
+                                            bool duplicate = false;
+                                            foreach (var existing in priorGeminiCalls)
+                                                if (string.Equals(existing.Name, decoded.Name, StringComparison.Ordinal) &&
+                                                    string.Equals(existing.ArgumentsJson, decoded.ArgumentsJson, StringComparison.Ordinal))
+                                                { duplicate = true; break; }
+                                            if (!duplicate)
+                                                AddNativeCall(nativeCalls, decoded);
+                                        }
                                     }
                                     else if (_anthropic)
                                     {
                                         string type = ProviderProtocol.SafeString(chunk["type"]) ?? "";
-                                        int index = ProviderProtocol.SafeInt(chunk["index"]) ?? 0;
+                                        // Index-less Anthropic dialect: a
+                                        // block start opens a new call
+                                        // (by id when present), a delta
+                                        // continues the most recent one.
+                                        // Defaulting both to slot 0 spliced
+                                        // the second tool call into the
+                                        // first call's arguments.
+                                        int? index = ProviderProtocol.SafeInt(chunk["index"]);
                                         if (type == "content_block_start" &&
                                             string.Equals(ProviderProtocol.SafeString(chunk.SelectToken("content_block.type")), "tool_use", StringComparison.OrdinalIgnoreCase))
                                         {
-                                            var acc = AccumulatorForDelta(accumulators, orderedAccumulators, index, null);
+                                            string blockId = BoundedLabel(ProviderProtocol.SafeString(chunk.SelectToken("content_block.id")));
+                                            var acc = AccumulatorForDelta(accumulators, orderedAccumulators, index, blockId, forceNew: true, hasName: true);
                                             acc.Id = MergeLabel(acc.Id, BoundedLabel(ProviderProtocol.SafeString(chunk.SelectToken("content_block.id"))));
                                             acc.Name = MergeLabel(acc.Name, BoundedLabel(ProviderProtocol.SafeString(chunk.SelectToken("content_block.name"))));
-                                            var input = chunk.SelectToken("content_block.input") as JObject;
-                                            if (input != null && input.Count > 0 && acc.Arguments.Length == 0)
-                                                AppendToolArguments(acc, input.ToString(Formatting.None));
+                                            // Seed only: if input_json_delta
+                                            // fragments follow (the spec
+                                            // path, and proxies repeating
+                                            // the full input as deltas),
+                                            // they alone are the arguments;
+                                            // appending both duplicated
+                                            // the JSON object.
+                                            acc.AnthropicInput.SeedFromBlockStart(
+                                                chunk.SelectToken("content_block.input"));
                                         }
                                         else if (type == "content_block_start" &&
                                                  string.Equals(ProviderProtocol.SafeString(chunk.SelectToken("content_block.type")), "text", StringComparison.OrdinalIgnoreCase))
@@ -841,43 +1069,83 @@ namespace OMNIX.Core.AiGateway.Http
                                         {
                                             var acc = AccumulatorForDelta(accumulators, orderedAccumulators, index, null);
                                             string partial = ProviderProtocol.SafeString(chunk.SelectToken("delta.partial_json"));
-                                            AppendToolArguments(acc, partial);
+                                            if (!string.IsNullOrEmpty(partial) &&
+                                                (acc.AnthropicInput.ExceedsCapWith(partial, MaxToolArgumentChars) ||
+                                                 acc.AnthropicInput.WouldExceed(partial, MaxToolArgumentChars)))
+                                                throw OmnixException.Provider(_providerDisplayName +
+                                                    " streamed over-sized tool arguments; response rejected.");
+                                            acc.AnthropicInput.AppendDelta(partial);
                                         }
 
-                                        string delta = ProviderProtocol.SafeString(chunk.SelectToken("delta.text"));
+                                        // Block-start initial text is appended
+                                        // in its branch above; only real
+                                        // deltas append here (re-reading the
+                                        // block start doubled the head).
+                                        string delta = type == "content_block_start"
+                                            ? null
+                                            : ProviderProtocol.SafeString(chunk.SelectToken("delta.text"));
                                         if (!string.IsNullOrEmpty(delta))
                                         {
                                             if (sb.Length + delta.Length > MaxAssistantChars)
                                                 throw OmnixException.Provider(_providerDisplayName + " streamed an over-sized assistant response.");
                                             sb.Append(delta);
-                                            onDelta(delta);
+                                            emitDelta(delta);
                                         }
                                     }
                                     else
                                     {
+                                        // Weak gateways stream the
+                                        // whole-message shape inside SSE
+                                        // (choices[0].message.*): the
+                                        // tracker accepts it as terminal
+                                        // payload, so consume it instead
+                                        // of reporting empty_response.
+                                        bool messageShape =
+                                            chunk.SelectToken("choices[0].delta") == null &&
+                                            chunk.SelectToken("choices[0].message") != null;
                                         var toolDeltas = chunk.SelectToken("choices[0].delta.tool_calls") as JArray;
-                                        if (toolDeltas != null && toolDeltas.Count > 0)
+                                        if (toolDeltas == null)
+                                        {
+                                            var single = chunk.SelectToken("choices[0].delta.tool_calls") as JObject;
+                                            if (single != null) toolDeltas = new JArray(single); // bare object, not a 1-element array
+                                        }
+                                        // Empty/non-object tool_calls beside a
+                                        // real legacy function_call must not
+                                        // shadow it (same rule as whole-body).
+                                        if (toolDeltas != null &&
+                                            toolDeltas.OfType<JObject>().Any())
                                         {
                                             sawNativeToolCalls = true;
                                             foreach (JObject toolDelta in toolDeltas.OfType<JObject>())
                                             {
                                                 int? index = ProviderProtocol.SafeInt(toolDelta["index"]);
                                                 string id = BoundedLabel(ProviderProtocol.SafeString(toolDelta["id"]));
-                                                var acc = AccumulatorForDelta(accumulators, orderedAccumulators, index, id);
                                                 string name = BoundedLabel(ProviderProtocol.SafeString(toolDelta.SelectToken("function.name")));
+                                                var acc = AccumulatorForDelta(accumulators, orderedAccumulators, index, id,
+                                                    hasName: !string.IsNullOrEmpty(name));
                                                 JToken argsToken = toolDelta.SelectToken("function.arguments");
+                                                // Scalar fragment is
+                                                // malformed, not absent:
+                                                // dropping it executed
+                                                // partial args.
                                                 string args = argsToken == null ||
                                                     argsToken.Type == JTokenType.Null
-                                                    ? "" : ArgumentText(argsToken);
+                                                    ? null
+                                                    : ProviderProtocol
+                                                        .ToolArgumentsJsonOrMalformed(argsToken);
                                                 acc.Id = MergeLabel(acc.Id, id);
                                                 acc.Name = MergeLabel(acc.Name, name);
                                                 // String fragments accumulate
                                                 // across deltas; a whole-object
                                                 // arguments value replaces any
                                                 // partial text (gateway dialect).
+                                                // Only an object/array is a
+                                                // cumulative snapshot that
+                                                // replaces; a scalar fragment
+                                                // (123) wiped real args to {}.
                                                 if (argsToken != null &&
-                                                    argsToken.Type != JTokenType.String &&
-                                                    argsToken.Type != JTokenType.Null)
+                                                    (argsToken.Type == JTokenType.Object ||
+                                                     argsToken.Type == JTokenType.Array))
                                                     acc.Arguments.Length = 0;
                                                 AppendToolArguments(acc, args);
                                             }
@@ -897,7 +1165,10 @@ namespace OMNIX.Core.AiGateway.Http
                                                 JToken legacyArgs = legacy["arguments"];
                                                 string args = legacyArgs == null ||
                                                     legacyArgs.Type == JTokenType.Null
-                                                    ? "" : ArgumentText(legacyArgs);
+                                                    ? null
+                                                    : ProviderProtocol
+                                                        .ToolArgumentsJsonOrMalformed(
+                                                            legacyArgs);
                                                 acc.Name = MergeLabel(acc.Name, name);
                                                 // Same rule as tool_calls above: an
                                                 // object-form value is cumulative,
@@ -905,8 +1176,8 @@ namespace OMNIX.Core.AiGateway.Http
                                                 // legacy path appended it on every
                                                 // delta and duplicated the JSON.
                                                 if (legacyArgs != null &&
-                                                    legacyArgs.Type != JTokenType.String &&
-                                                    legacyArgs.Type != JTokenType.Null)
+                                                    (legacyArgs.Type == JTokenType.Object ||
+                                                     legacyArgs.Type == JTokenType.Array))
                                                     acc.Arguments.Length = 0;
                                                 AppendToolArguments(acc, args);
                                             }
@@ -917,12 +1188,33 @@ namespace OMNIX.Core.AiGateway.Http
                                         if (string.IsNullOrEmpty(delta))
                                             delta = ProviderProtocol.SafeString(
                                                 chunk.SelectToken("choices[0].delta.refusal"));
+                                        if (messageShape)
+                                        {
+                                            // Whole-message chunk carries
+                                            // its calls complete; dedupe a
+                                            // gateway repeating the final
+                                            // message chunk.
+                                            foreach (var call in ParseOpenAiNonStreamingToolCalls(chunk))
+                                            {
+                                                bool duplicate = nativeCalls.Any(existing =>
+                                                    string.Equals(existing.Id, call.Id, StringComparison.Ordinal) &&
+                                                    string.Equals(existing.Name, call.Name, StringComparison.Ordinal) &&
+                                                    string.Equals(existing.ArgumentsJson, call.ArgumentsJson, StringComparison.Ordinal));
+                                                if (!duplicate)
+                                                    AddNativeCall(nativeCalls, call);
+                                            }
+                                            if (string.IsNullOrEmpty(delta))
+                                                delta = ProviderProtocol.ExtractOpenAiContent(
+                                                    chunk.SelectToken("choices[0].message.content")) ??
+                                                    ProviderProtocol.SafeString(
+                                                        chunk.SelectToken("choices[0].message.refusal"));
+                                        }
                                         if (!string.IsNullOrEmpty(delta))
                                         {
                                             if (sb.Length + delta.Length > MaxAssistantChars)
                                                 throw OmnixException.Provider(_providerDisplayName + " streamed an over-sized assistant response.");
                                             sb.Append(delta);
-                                            onDelta(delta);
+                                            emitDelta(delta);
                                         }
                                     }
                                 }
@@ -1000,15 +1292,36 @@ namespace OMNIX.Core.AiGateway.Http
             catch (HttpRequestException ex)
             {
                 throw OmnixException.Network(
-                    ProviderProtocol.TransportErrorDetails(_providerDisplayName, ex.GetType().Name));
+                    ProviderProtocol.TransportErrorDetails(_providerDisplayName, ex));
             }
-            catch (InvalidDataException)
+            catch (Exception ex) when (ex is InvalidDataException ||
+                                       ex is JsonException)
             {
-                // Over-sized/invalid-UTF-8 body or stream: a malformed
-                // provider response, not a transport failure.
+                // Over-sized/invalid-UTF-8 body or stream, or a 200
+                // JSON body that does not parse: a malformed provider
+                // response, not a transport failure.
                 throw OmnixException.Provider(_providerDisplayName +
                     " returned a malformed or over-sized response." +
                     "; category=invalid_response; provider_response_body=REDACTED");
+            }
+            catch (JsonException)
+            {
+                // 200 with a non-JSON/truncated body: transport
+                // succeeded, the payload is malformed. Labelling it
+                // transport_failure lied in diagnostics and never
+                // opened the circuit for a broken endpoint.
+                throw OmnixException.Provider(_providerDisplayName +
+                    " returned a malformed response." +
+                    "; category=invalid_response; provider_response_body=REDACTED");
+            }
+            catch (IOException)
+            {
+                // Reset while reading the response/stream: the
+                // request may already be billed; never resent, and
+                // counted like a clean-EOF truncation.
+                throw OmnixException.Provider(_providerDisplayName +
+                    " response was cut off mid-stream." +
+                    "; category=stream_truncated; provider_response_body=REDACTED");
             }
             catch (OmnixException)
             {
@@ -1017,7 +1330,7 @@ namespace OMNIX.Core.AiGateway.Http
             catch (Exception ex)
             {
                 throw OmnixException.Provider(
-                    ProviderProtocol.TransportErrorDetails(_providerDisplayName, ex.GetType().Name));
+                    ProviderProtocol.TransportErrorDetails(_providerDisplayName, ex));
             }
         }
 
@@ -1030,17 +1343,19 @@ namespace OMNIX.Core.AiGateway.Http
             {
             deadline.CancelAfter(TimeSpan.FromSeconds(60));
             CancellationToken token = deadline.Token;
+            var list = new List<string>();
             try
             {
-                var list = new List<string>();
                 var seenModels = new HashSet<string>(StringComparer.Ordinal);
                 var cursors = new HashSet<string>(StringComparer.Ordinal);
                 string cursor = null;
+                string cursorParam = "after_id"; // after_id= cursor
                 string geminiPageToken = null;
+                var geminiTokens = new HashSet<string>(StringComparer.Ordinal);
                 using (var client = CreateClient(TimeSpan.FromSeconds(20)))
                 for (int page = 0; page < 50; page++)
                 {
-                    string url = _baseUrl + "/models" + (cursor == null ? "" : "?after_id=" + Uri.EscapeDataString(cursor));
+                    string url = _baseUrl + "/models" + (cursor == null ? "" : "?" + cursorParam + "=" + Uri.EscapeDataString(cursor));
                     if (_mode == CustomApiMode.Gemini)
                         url = _baseUrl + "/models?pageSize=1000" +
                             (geminiPageToken == null ? ""
@@ -1050,6 +1365,13 @@ namespace OMNIX.Core.AiGateway.Http
                         url = new Uri(new Uri(_baseUrl + "/"), _catalogPath).AbsoluteUri;
                         if (_pagedCatalog)
                             url += (url.IndexOf('?') >= 0 ? "&page=" : "?page=") + (page + 1);
+                        else if (cursor != null)
+                            // Cursor pagination must survive a custom
+                            // catalog path; rebuilding the URL without
+                            // after_id refetched page 1 and silently
+                            // returned it as the whole catalog.
+                            url += (url.IndexOf('?') >= 0 ? "&after_id=" : "?after_id=") +
+                                Uri.EscapeDataString(cursor);
                     }
                     using (var req = new HttpRequestMessage(HttpMethod.Get, url))
                     {
@@ -1062,7 +1384,19 @@ namespace OMNIX.Core.AiGateway.Http
                                 throw HttpStatusMapper.Map((int)response.StatusCode, err, _providerDisplayName,
                                     RetryAfterSeconds(response));
                             }
+                            string catalogMediaType =
+                                response.Content.Headers.ContentType != null
+                                    ? response.Content.Headers.ContentType.MediaType
+                                    : null;
+                            if (ProviderProtocol.IsHtmlContentType(catalogMediaType))
+                                throw OmnixException.Provider(_providerDisplayName +
+                                    " model catalog returned an HTML page instead of JSON (proxy or login page?). Check the endpoint URL." +
+                                    "; category=unexpected_html_response; provider_response_body=REDACTED");
                             string json = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, token).ConfigureAwait(false);
+                            if (ProviderProtocol.LooksLikeHtmlBody(json))
+                                throw OmnixException.Provider(_providerDisplayName +
+                                    " model catalog returned an HTML page instead of JSON (proxy or login page?). Check the endpoint URL." +
+                                    "; category=unexpected_html_response; provider_response_body=REDACTED");
                             var root = ProviderProtocol.ParseObjectBounded(json);
                             int? catalogError = ProviderProtocol.EmbeddedErrorStatus(root);
                             if (catalogError.HasValue)
@@ -1076,6 +1410,7 @@ namespace OMNIX.Core.AiGateway.Http
                                     "; category=embedded_error; provider_response_body=REDACTED");
                             if (_mode == CustomApiMode.Gemini)
                             {
+                                int geminiBeforePage = list.Count;
                                 foreach (string id in ProviderProtocol.ParseGeminiModels(root))
                                 {
                                     if (list.Count >= MaxModelCount) break;
@@ -1084,16 +1419,44 @@ namespace OMNIX.Core.AiGateway.Http
                                 // Follow nextPageToken like the dedicated
                                 // Gemini adapter: returning page one only
                                 // hid every later model from Settings.
-                                string next = ProviderProtocol.SafeString(root["nextPageToken"]);
-                                if (string.IsNullOrEmpty(next) || next.Length > 2048 ||
-                                    next == geminiPageToken || list.Count >= MaxModelCount)
+                                // Empty/duplicate page: stop
+                                // instead of following fresh
+                                // tokens for 50 pages.
+                                if (list.Count == geminiBeforePage)
                                     return list;
-                                geminiPageToken = next;
+                                string nextToken = ProviderProtocol
+                                    .FirstNonWhitespace(
+                                        ProviderProtocol.SafeString(
+                                            root["nextPageToken"]));
+                                // Token cycle (A->B->A) must stop too,
+                                // not just an immediate repeat: it
+                                // burned all 50 catalog pages.
+                                if (string.IsNullOrEmpty(nextToken) || nextToken.Length > 2048 ||
+                                    !geminiTokens.Add(nextToken) ||
+                                    list.Count >= MaxModelCount)
+                                    return list;
+                                geminiPageToken = nextToken;
                                 continue;
                             }
-                            var dataArray = root["data"] as JArray ??
-                                (_pagedCatalog ? root["result"] as JArray : null);
-                            if (dataArray == null && !_pagedCatalog)
+                            var dataArray = root["data"] as JArray;
+                            // An EMPTY data array must not shadow the
+                            // fallback shapes: weak servers emit
+                            // {data:[],models:[...]} (and Cloudflare's
+                            // native shape is {result:[...]}), and the
+                            // empty array previously returned an empty
+                            // catalog while models were listed beside it.
+                            if (_pagedCatalog &&
+                                (dataArray == null || dataArray.Count == 0))
+                            {
+                                var resultArray = root["result"] as JArray;
+                                if (resultArray != null &&
+                                    resultArray.Count > 0)
+                                    dataArray = resultArray;
+                            }
+                            bool anthropicHasMore =
+                                ProviderProtocol.SafeBool(root["has_more"]) != true ? false : true;
+                            if (!_pagedCatalog && !anthropicHasMore &&
+                                (dataArray == null || dataArray.Count == 0))
                             {
                                 // Weak compatible catalogs: {models:[...]},
                                 // string entries, {name} instead of {id}.
@@ -1108,11 +1471,25 @@ namespace OMNIX.Core.AiGateway.Http
                             if (dataArray != null)
                             foreach (var item in dataArray)
                             {
-                                var m = item as JObject;
+                                var itemObj = item as JObject;
+                                // {name} without {id} is a weak-catalog
+                                // shape ParseDataModels already accepts;
+                                // ignoring it here returned an empty
+                                // catalog for servers that list models.
+                                // Name-only rows in a data array were
+                                // dropped unless paged, while
+                                // {models:[{name}]} worked; string rows
+                                // keep working too.
                                 string id = ProviderProtocol.NormalizeModelId(
-                                    m != null ? ProviderProtocol.SafeString(m["id"]) ??
-                                    (_pagedCatalog ? ProviderProtocol.SafeString(m["name"]) : null)
-                                    : ProviderProtocol.SafeString(item));
+                                    ProviderProtocol.FirstNonWhitespace(
+                                        ProviderProtocol.SafeString(item),
+                                        itemObj == null ? null :
+                                            ProviderProtocol.SafeString(itemObj["id"]),
+                                        // Name-only rows in a data array
+                                        // were dropped unless paged, while
+                                        // {models:[{name}]} worked.
+                                        itemObj == null ? null :
+                                            ProviderProtocol.SafeString(itemObj["name"])));
                                 if (id != null && seenModels.Add(id))
                                     list.Add(id);
                                 if (list.Count >= MaxModelCount) return list;
@@ -1120,20 +1497,88 @@ namespace OMNIX.Core.AiGateway.Http
                             if (_pagedCatalog)
                             {
                                 var data = dataArray;
-                                if (data == null) throw OmnixException.Provider("Model catalog has no data array.");
+                                // Missing data/result array is an empty
+                                // catalog (CatalogUnavailable upstream),
+                                // exactly like data:[] — not a hard
+                                // provider failure. Models from earlier
+                                // pages are kept.
+                                if (data == null) return list;
+                                // A page with no new ids means the
+                                // endpoint ignored paging; stop instead of
+                                // burning 50 catalog requests on duplicates.
+                                // result_info.total_pages is authoritative:
+                                // a server-capped page size (<100) must
+                                // not truncate the catalog early.
+                                int? totalPages = ProviderProtocol.SafeInt(
+                                    root.SelectToken("result_info.total_pages"));
+                                int? actualPerPage = ProviderProtocol.SafeInt(
+                                    root.SelectToken("result_info.per_page"));
+                                if (totalPages.HasValue)
+                                {
+                                    if (page + 1 >= totalPages.Value)
+                                        return list;
+                                    continue;
+                                }
                                 // A full page with no new ids means the
                                 // endpoint ignored paging; stop instead of
                                 // burning 50 catalog requests on duplicates.
-                                if (data.Count < 100 || list.Count == beforePage) return list;
+                                int pageSize = actualPerPage.HasValue &&
+                                    actualPerPage.Value > 0
+                                    ? actualPerPage.Value : 100;
+                                if (data.Count < pageSize) return list;
                                 continue;
                             }
-                            if (!_anthropic || ProviderProtocol.SafeBool(root["has_more"]) != true) return list;
-                            cursor = ProviderProtocol.SafeString(root["last_id"]);
-                            if (cursor != null && cursor.Length > 512) cursor = null;
+                            // Cursor pagination is not Anthropic-only:
+                            // OpenAI-compatible gateways also page
+                            // /models with has_more + last_id (or the
+                            // last row's id). NextCatalogCursor covers
+                            // next_cursor/pagination/pageToken shapes;
+                            // the last-row fallback below covers a
+                            // whitespace/absent last_id.
+                            int cursorBeforePage = beforePage;
+                            var nextCursor = ProviderProtocol.NextCatalogCursor(root);
+                            if (!nextCursor.HasValue &&
+                                ProviderProtocol.SafeBool(root["has_more"]) == true &&
+                                dataArray != null && dataArray.Count > 0)
+                            {
+                                var lastItem = dataArray[dataArray.Count - 1];
+                                var lastObj = lastItem as JObject;
+                                string lastRowCursor = ProviderProtocol.FirstNonWhitespace(
+                                    ProviderProtocol.SafeString(lastItem),
+                                    lastObj == null ? null :
+                                        ProviderProtocol.SafeString(lastObj["id"]),
+                                    lastObj == null ? null :
+                                        ProviderProtocol.SafeString(lastObj["name"]));
+                                if (!string.IsNullOrEmpty(lastRowCursor) &&
+                                    lastRowCursor.Length <= 512)
+                                    nextCursor = new System.Collections.Generic.KeyValuePair<string, string>(
+                                        "after_id", lastRowCursor);
+                            }
+                            if (!nextCursor.HasValue ||
+                                list.Count == cursorBeforePage)
+                            {
+                                // Empty/duplicate page with a fresh
+                                // cursor each time looped 50 pages.
+                                // data present but every entry
+                                // unusable while a fallback shape
+                                // lists models: read it instead of
+                                // reporting an empty catalog.
+                                if (list.Count == 0)
+                                    foreach (string id in ProviderProtocol.ParseDataModels(root))
+                                    {
+                                        if (list.Count >= MaxModelCount) break;
+                                        if (seenModels.Add(id)) list.Add(id);
+                                    }
+                                return list;
+                            }
+                            cursorParam = nextCursor.Value.Key;
+                            string next = nextCursor.Value.Value;
+                            cursor = next;
                             // A broken/repeated cursor must not discard
                             // the models already listed: return the
                             // partial catalog the user can pick from.
-                            if (string.IsNullOrEmpty(cursor) || !cursors.Add(cursor))
+                            if (string.IsNullOrEmpty(cursor) ||
+                                !cursors.Add(next))
                                 return list;
                         }
                     }
@@ -1143,7 +1588,14 @@ namespace OMNIX.Core.AiGateway.Http
             catch (OperationCanceledException)
             {
                 if (!ct.IsCancellationRequested)
+                {
+                    // Deadline after some pages listed real models:
+                    // return the partial catalog (same precedent as a
+                    // broken cursor) instead of discarding every
+                    // model because a later page hung.
+                    if (list.Count > 0) return list;
                     throw OmnixException.Timeout(_providerDisplayName + " model discovery timed out.");
+                }
                 throw;
             }
             catch (OmnixException) { throw; }
@@ -1158,17 +1610,49 @@ namespace OMNIX.Core.AiGateway.Http
             try
             {
                 var retryAfter = response.Headers.RetryAfter;
-                if (retryAfter == null) return null;
-                double seconds;
-                if (retryAfter.Delta.HasValue) seconds = retryAfter.Delta.Value.TotalSeconds;
-                else if (retryAfter.Date.HasValue)
-                    seconds = (retryAfter.Date.Value - DateTimeOffset.UtcNow).TotalSeconds;
-                else return null;
-                if (seconds < 0) seconds = 0;
-                if (seconds > 3600) seconds = 3600;
-                return (int)Math.Ceiling(seconds);
+                if (retryAfter != null)
+                {
+                    double seconds;
+                    if (retryAfter.Delta.HasValue) seconds = retryAfter.Delta.Value.TotalSeconds;
+                    else if (retryAfter.Date.HasValue)
+                        seconds = (retryAfter.Date.Value - DateTimeOffset.UtcNow).TotalSeconds;
+                    else seconds = -1;
+                    if (seconds >= 0)
+                    {
+                        if (seconds > 3600) seconds = 3600;
+                        return (int)Math.Ceiling(seconds);
+                    }
+                }
+                // Nonstandard spellings .NET refuses to parse into
+                // RetryAfter ("1500ms", fractional "1.5", ISO date):
+                // read the raw header instead of dropping the wait.
+                System.Collections.Generic.IEnumerable<string> raw;
+                if (response.Headers.TryGetValues("Retry-After", out raw))
+                    foreach (string value in raw)
+                    {
+                        int? parsed = ProviderProtocol.ParseRetryAfterText(value);
+                        if (parsed.HasValue) return parsed;
+                    }
+                return null;
             }
-            catch { return null; }
+            catch { /* fall through to the raw header */ }
+            // Invalid typed header (negative delta, "30s", a date
+            // shape the typed parser rejects): the raw value is
+            // still on the response, and discarding it retried
+            // straight into the provider's cooldown instruction.
+            try
+            {
+                System.Collections.Generic.IEnumerable<string> values;
+                if (response.Headers.TryGetValues("Retry-After", out values))
+                    foreach (string value in values)
+                    {
+                        int? parsed =
+                            ProviderProtocol.ParseRetryAfterText(value);
+                        if (parsed.HasValue) return parsed;
+                    }
+            }
+            catch { }
+            return null;
         }
 
     }
