@@ -72,13 +72,16 @@ internal static class RequestPhaseTests
         string ds = File.ReadAllText(Path.Combine(root, "src/OMNIX.Core/Agent/Database/DesignSystem.cs"));
         check(ds.Contains("JValue.CreateNull()"), "phase: design numberFormat true JSON null at source");
         string iss = File.ReadAllText(Path.Combine(root, "installer/installer.iss"));
+        // Link-safe [Code] sweep (no declarative UninstallDelete:
+        // it followed junctions and expanded unset TEMP root-relative).
         check(iss.Contains("RemoveTreeWithRetry") &&
-              iss.Contains("{userappdata}\\OMNIX") &&
-              iss.Contains("{localappdata}\\OMNIX") &&
+              iss.Contains("ExpandConstant('{userappdata}')") &&
+              iss.Contains("ExpandConstant('{localappdata}')") &&
+              !iss.Contains("[UninstallDelete]") &&
               !iss.Contains("{appdata}"),
             "uninstall: complete AppData removal with valid Inno constants");
         var allowedInno = new System.Collections.Generic.HashSet<string> {
-            "app","cmd","commonpf32","commonpf64","group","localappdata",
+            "app","cmd","pf32","pf64","group","localappdata","commonprograms",
             "sys","tmp","uninstallexe","userappdata","userdesktop","userprograms","userprofile" };
         foreach (Match m in Regex.Matches(iss, @"\{([a-zA-Z0-9_]+)\}"))
             check(allowedInno.Contains(m.Groups[1].Value),

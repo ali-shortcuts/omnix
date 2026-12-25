@@ -636,13 +636,16 @@ internal static class NightDatabaseTests
         var spec = Template("fuel_station");
         var plan = DatabaseCompiler.Compile(spec);
         Check(plan.Stages.Count <= DatabaseCompiler.MaxCompiledStages,
-            "design-night: fuel within 160 bound", plan.Stages.Count.ToString());
+            "design-night: fuel within stage bound", plan.Stages.Count.ToString());
         Check(plan.Stages.Any(s => s.Id.StartsWith("ds-hdr-")),
             "design-night: large template gets header design tier");
         Check(plan.Stages.Any(s => s.Id.StartsWith("ds-totals-")),
             "design-night: large template gets totals tier");
-        Check(plan.Stages.Any(s => s.Id.StartsWith("ds-tab-")),
-            "design-night: large template gets tab tier");
+        // db0137: guard CF (required/negative-stock) outranks tab
+        // colour at the 160 cap; tab colour still travels in design args.
+        Check(plan.Stages.Any(s => s.Id.StartsWith("ds-required-") ||
+                                   s.Id.StartsWith("ds-negative-")),
+            "design-night: large template gets guard tier");
         foreach (string name in DatabaseTemplates.Names)
         {
             var p = DatabaseCompiler.Compile(Template(name));

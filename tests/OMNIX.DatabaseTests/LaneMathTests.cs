@@ -255,7 +255,7 @@ internal static class LaneMathTests
             var entity = spec.Entity("pay");
             Check(AccountingSemantics.IsMoneyLike(entity, entity.Field("balance")),
                 "math currency: derived balance is money despite bare label");
-            Check(spec.Summary.Metrics.Where(m => m.SumField == "balance").Count() == 2 &&
+            Check(spec.Summary.Metrics.Where(m => m.SumField == "balance").Count() == 3 &&
                   spec.Summary.Metrics.All(m => m.Aggregate != "sum" ||
                       m.Field != "balance"),
                 "math currency: auto-summary splits balance per currency");
@@ -270,8 +270,7 @@ internal static class LaneMathTests
                 .SelectMany(s => s.Checks.OfType<JObject>())
                 .Where(c => (string)c["kind"] == "formula")
                 .Select(c => Convert.ToDouble(c["value"])).OrderBy(v => v).ToList();
-            Check(balanceTotals.Count == 2 && balanceTotals[0] == 30 &&
-                  balanceTotals[1] == 600,
+            Check(balanceTotals.Count == 2 && balanceTotals[0] == 30 && balanceTotals[1] == 600,
                 "math currency: balance totals 600 AFN / 30 USD, لغو excluded",
                 string.Join(",", balanceTotals));
         }
@@ -476,7 +475,7 @@ internal static class LaneMathTests
         if (credit != null)
         {
             var e = credit.Entity("sales");
-            _eq("=IF(COUNT($E5)<1,\"\",IFERROR(ROUND($E5-$F5,0),\"\"))",
+            _eq("=IF(COUNT($E5)<1,\"\",IFERROR(ROUND($E5-IF(COUNT($F5)=0,0,$F5),0),\"\"))",
                 DatabaseCompiler.FormulaFor(credit, e, e.Field("balance"), 5, 204),
                 "math optional: balance guard requires total only, paid blank = 0");
             double balance;

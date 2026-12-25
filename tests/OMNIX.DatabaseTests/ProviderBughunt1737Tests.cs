@@ -36,9 +36,9 @@ public static class ProviderBughunt1737Tests
         var progress = new StreamProgress();
         check(!progress.SawChunk && progress.AllowRetry,
             "bughunt1737: fresh progress allows retry, no chunk yet");
-        check(!progress.Observe("") && progress.SawChunk && !progress.SawVisible &&
+        check(!progress.Observe("") && !progress.SawChunk && !progress.SawVisible &&
               progress.AllowRetry,
-            "bughunt1737: empty heartbeat resets watchdog but keeps retry allowed");
+            "bughunt1737: empty heartbeat resets watchdog and vetoes retry (fix6net)");
         check(progress.Observe("سلام") && progress.SawVisible && !progress.AllowRetry &&
               !progress.Observe("دنیا"),
             "bughunt1737: first visible delta reported once, then retry vetoed");
@@ -130,8 +130,8 @@ public static class ProviderBughunt1737Tests
         string gemini = File.ReadAllText(Path.Combine(adaptersDir, "GeminiAdapter.cs"));
         string ollama = File.ReadAllText(Path.Combine(adaptersDir, "OllamaAdapter.cs"));
         check(gateway.Contains("progress.AllowRetry") && gateway.Contains("!progress.SawChunk") &&
-              gemini.Contains("onDelta(string.Empty)") &&
-              ollama.Contains("onDelta(string.Empty)"),
+              gemini.Contains("onDelta(null)") &&
+              ollama.Contains("onDelta(null)"),
             "bughunt1737: gateway watchdog/retry split, Gemini+Ollama heartbeat");
     }
 }

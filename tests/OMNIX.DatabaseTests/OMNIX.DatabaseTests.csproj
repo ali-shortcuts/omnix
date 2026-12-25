@@ -14,6 +14,15 @@
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>OMNIX.DatabaseTests</AssemblyName>
+    <!-- Lane B: warnings are errors in the test harness (which compiles the
+         shipped pure-logic Core sources). New code cannot add a warning;
+         legacy VSTO projects are untouched until their warning debt is paid. -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <AnalysisMode>None</AnalysisMode>
+    <AnalysisModeSecurity>Recommended</AnalysisModeSecurity>
+    <AnalysisModeReliability>Recommended</AnalysisModeReliability>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
@@ -35,6 +44,8 @@
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\RecipeAdvisor.cs" Link="Database\RecipeAdvisor.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\LogRedactor.cs" Link="Logging\LogRedactor.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\BugMonitor.cs" Link="Logging\BugMonitor.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Logging\ShadowMonitor.cs" Link="Logging\ShadowMonitor.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Logging\DualMonitor.cs" Link="Logging\DualMonitor.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\MonitorParticles.cs" Link="Logging\MonitorParticles.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\ActivityMonitorGuard.cs" Link="Logging\ActivityMonitorGuard.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\MonitorIntelligence.cs" Link="Logging\MonitorIntelligence.cs" />
@@ -89,6 +100,10 @@
     <Compile Include="..\..\src\OMNIX.Core\AiGateway\ProviderPresets.cs" Link="AiGateway\ProviderPresets.cs" />
     <Compile Include="..\..\src\OMNIX.Core\AiGateway\ModelTestPipeline.cs" Link="AiGateway\ModelTestPipeline.cs" />
     <Compile Include="..\..\src\OMNIX.Core\AiGateway\RepairTurnBudget.cs" Link="AiGateway\RepairTurnBudget.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\ProviderPinPolicy.cs" Link="AiGateway\ProviderPinPolicy.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\ContextLimiter\ContextLimiter.cs" Link="ContextLimiter\ContextLimiter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Util\Utils.cs" Link="Util\Utils.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Context\IHostAdapter.cs" Link="Context\IHostAdapter.cs" />
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_school.json" LogicalName="OMNIX.Agent.db_school.json" />
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_clinic.json" LogicalName="OMNIX.Agent.db_clinic.json" />
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_attendance_payroll.json" LogicalName="OMNIX.Agent.db_attendance_payroll.json" />
@@ -128,6 +143,7 @@
     <Compile Include="..\..\src\OMNIX.Core\Ui\PaneChrome.cs" Link="Ui\PaneChrome.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Ui\SettingsInput.cs" Link="Ui\SettingsInput.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Ui\TaskPaneWidth.cs" Link="Ui\TaskPaneWidth.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Settings\FeatureFlags.cs" Link="Settings\FeatureFlags.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Settings\OmnixSettings.cs" Link="Settings\OmnixSettings.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Settings\SettingsMerge.cs" Link="Settings\SettingsMerge.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Settings\SettingsManager.cs" Link="Settings\SettingsManager.cs" />

@@ -156,16 +156,20 @@ public static class NetBughuntTests
         // streaming dialects (Anthropic, OpenAI, legacy) must append.
         int appends = client.Split(new[]{"AppendToolArguments(acc,"},
             StringSplitOptions.None).Length - 1;
+        // net0737: Anthropic deltas append via AnthropicInput
+        // seed/delta arbitration instead of AppendToolArguments.
+        if (client.Contains("AnthropicInput.AppendDelta(partial)"))
+            appends++;
         check(appends >= 3,
             "net: streamed tool arguments appended in every dialect");
         string ollama = Source("src/OMNIX.Core/AiGateway/Adapters/OllamaAdapter.cs");
         string gemini = Source("src/OMNIX.Core/AiGateway/Adapters/GeminiAdapter.cs");
-        check(ollama.Contains("onDelta(string.Empty)") &&
-              gemini.Contains("onDelta(string.Empty)"),
+        check(ollama.Contains("onDelta(null)") &&
+              gemini.Contains("onDelta(null)"),
             "net: Ollama/Gemini thinking chunks heartbeat the gateway watchdog");
         string hf = Source("src/OMNIX.Core/AiGateway/Adapters/HuggingFaceAdapter.cs");
-        check(hf.Contains("!string.IsNullOrWhiteSpace(Model)") &&
-              hf.Contains("Take(MaxModels + 1)"),
+        check(!hf.Contains("ordered.Add(Model)") &&
+              hf.Contains("Take(MaxModels)"),
             "net: Hugging Face catalog never invents empty model, cap respected");
     }
 }

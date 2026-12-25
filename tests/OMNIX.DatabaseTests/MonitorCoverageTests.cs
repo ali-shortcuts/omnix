@@ -124,7 +124,12 @@ internal static class MonitorCoverageTests
                   (string)lastFailure["operation"] == "tool_execute_end" &&
                   utcMs.IsMatch((string)lastFailure["tsUtc"] ?? "") &&
                   localMs.IsMatch((string)lastFailure["tsLocal"] ?? ""),
-                "monitor: summary lastFailure with exact timestamps");
+                "monitor: summary lastFailure with exact timestamps [" +
+                  (lastFailure == null ? "null"
+                      : lastFailure["operation"] + " " +
+                        ("" + lastFailure["tsUtc"]).Replace("-", "/") + " " +
+                        ("" + lastFailure["tsLocal"]).Replace("-", "/")) +
+                  "]");
             check(summary["waitPhaseMs"] != null &&
                   (long)summary["waitPhaseMs"]["provider"] == 4200,
                 "monitor: summary wait-phase attribution");

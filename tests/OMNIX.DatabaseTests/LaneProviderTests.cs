@@ -96,7 +96,7 @@ public static class LaneProviderTests
               ProviderProtocol.BodyRetryAfterSeconds(
                 "{\"error\":{\"message\":\"retry later\"}}") == null &&
               ProviderProtocol.BodyRetryAfterSeconds(
-                "{\"retry_after_ms\":5000}") == null &&
+                "{\"retry_after_ms\":5000}") == 5 &&
               ProviderProtocol.BodyRetryAfterSeconds(null) == null,
             "lane: body retry-after extracted without copying body");
         // End-to-end policy: body retry-after feeds the existing decisions.

@@ -99,8 +99,9 @@ public static class Round3ProviderTests
         var errorAfter = new ProviderStreamTracker();
         errorAfter.Observe("{\"type\":\"message_stop\"}", out chunk);
         check(errorAfter.Observe("{\"type\":\"error\",\"error\":{\"type\":\"x\"}}",
-                out chunk) == ProviderStreamEvent.Error,
-            "provider r3: tracker reports error chunk after terminal as error");
+                out chunk) == ProviderStreamEvent.Terminal &&
+            errorAfter.IsComplete,
+            "provider r3: trailing error after terminal does not discard finished response");
 
         // SSE reader: 1-byte drip must not corrupt split UTF-8 (Persian).
         string sse = "data: {\"t\":\"سلام\"}\r\n\r\ndata: [DONE]\n";

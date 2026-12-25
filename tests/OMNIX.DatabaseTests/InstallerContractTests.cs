@@ -225,7 +225,7 @@ internal static class InstallerContractTests
               removeDevCert.Contains("FAILED skipped=invalid-marker"),
             "remove-dev-cert: present-but-unhonourable marker exits nonzero, never a silent skip");
         check(removeDevCert.Contains("Per-store isolation") &&
-              installer.Contains("falling back to direct certutil removal"),
+              installer.Contains("checking dev-cert marker for direct certutil removal"),
             "remove-dev-cert: one store exception never skips the other; helper failure falls through to certutil");
         check(!installer.Contains("/C certutil"),
             "installer: certutil never runs through a cmd shell quoting layer again");
@@ -424,11 +424,13 @@ internal static class InstallerContractTests
         check(installer.Contains("Format('%.2x', [B])") &&
               !installer.Contains("IntToHex(B"),
             "installer: percent-encoding uses registered Format %.2x, not Delphi IntToHex");
+        // {pf32}/{pf64} are Program Files; {commonpf*} is Common
+        // Files -- probing it for OfficeNN never fired (ui1107).
         check(installer.Contains("HighSurrogate") &&
-              installer.Contains("'{commonpf32}'") &&
-              installer.Contains("'{commonpf64}'") &&
-              !installer.Contains("'{pf32}'") && !installer.Contains("'{pf64}'"),
-            "installer: no ROPS-special High local, canonical commonpf constants");
+              installer.Contains("'{pf32}'") &&
+              installer.Contains("'{pf64}'") &&
+              !installer.Contains("commonpf"),
+            "installer: Office detection uses Program Files pf32/pf64, never Common Files commonpf");
         string redactorCs = Read(root, "src/OMNIX.Core/Logging/LogRedactor.cs");
         string formulaCs = Read(root, "src/OMNIX.Core/Agent/Database/FormulaCatalog.cs");
         string markdownCs = Read(root, "src/OMNIX.Core/Ui/Markdown/MarkdownRenderer.cs");
@@ -499,7 +501,11 @@ internal static class InstallerContractTests
         check(installer.Contains("install-events.jsonl.1") ||
               installer.Contains("EventsFile + '.1'"),
             "installer: install-events rotates instead of growing forever");
-        check(installer.Contains("StringChange(SafeLine, ExpandConstant('{localappdata}'), '%LOCALAPPDATA%')"),
+        check(installer.Contains("SafeLine := RedactProfilePaths(Line)") &&
+              installer.Contains("function ReplaceCI") &&
+              installer.Contains("S := ReplaceCI(S, Path, Placeholder)") &&
+              installer.Contains("RedactOnePath(S, ExpandConstant('{localappdata}')") &&
+              installer.Contains("RedactOnePath(S, ExpandConstant('{userprofile}')"),
             "installer: sendable events redact the user-profile path");
         // PR209 windows-smoke, ISCC 6.7.1 line 223 col 68 "Type
         // mismatch": Pascal Script FileSize takes var Integer, while

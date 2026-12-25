@@ -122,8 +122,10 @@ internal static class SettingsPersistenceBughuntTests
                    host.Settings.CustomProvider.Model.Length <= 512,
                 "bughunt-settings: persisted string lengths capped on reload");
             List<string> saved;
+            // net0107: model ids dedupe ordinally (case variants are
+            // distinct models), exact duplicates still collapse.
             _check(host.Settings.SavedModels.TryGetValue("groq", out saved) &&
-                   saved.Count == 2 && saved[1].Length <= 512,
+                   saved.Count == 3 && saved[2].Length <= 512,
                 "bughunt-settings: saved models deduped and capped");
         }
     }

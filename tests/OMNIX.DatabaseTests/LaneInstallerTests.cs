@@ -174,7 +174,8 @@ internal static class LaneInstallerTests
         try
         {
             var keys = new JObject();
-            for (int i = 0; i < 600; i++) keys["provider" + i] = "AAAA";
+            for (int i = 0; i < 600; i++) keys["provider" + i] =
+                    "dpapi1:" + Convert.ToBase64String(new byte[64]);
             var dto = new JObject
             {
                 ["settings"] = new JObject(),
@@ -411,10 +412,11 @@ internal static class LaneInstallerTests
 
         // REG_EXPAND_SZ registry evidence: installer expands %VAR% like
         // maintenance, or the two detectors disagree on custom folders.
-        // All six reads: App Paths (3 hives) + InstallRoot (3 hives).
+        // Four sites: App Paths loop (all hives, ui1107) +
+        // InstallRoot (3 hives).
         check(installer.Contains("function ExpandEnvVars") &&
               installer.Split(new[] { "ExpandEnvVars(RemoveQuotes(P))" },
-                  StringSplitOptions.None).Length - 1 == 6,
+                  StringSplitOptions.None).Length - 1 == 4,
             "bughunt-install: installer expands env vars in Office registry evidence");
 
         // Uninstall ownership: trimmed/plain/file:// /suffix-less forms

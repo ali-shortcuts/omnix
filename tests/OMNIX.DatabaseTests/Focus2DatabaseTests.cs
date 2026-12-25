@@ -107,7 +107,7 @@ internal static class Focus2DatabaseTests
         var create = Stage(plan, "db-create-payment");
         var design = (JObject)create.Args["design"];
         var totals = (JArray)design["totalsRow"]["cells"];
-        Check(totals.Count == 6,
+        Check(totals.Count == 9,
             "focus2 design: 3 money totals x 2 currencies", totals.Count + " cells");
         Check(totals.All(t => ((string)t["formula"]).StartsWith("=SUMIFS(")),
             "focus2 design: totals contract is SUMIFS, not plain SUM");
@@ -115,7 +115,7 @@ internal static class Focus2DatabaseTests
                               (string)t["numberFormat"] == DesignSystem.MoneyFormatUsdFa),
             "focus2 design: دالر totals cell formula+format");
         int totalsRow = (int)design["totalsRow"]["row"];
-        _eq(totalsRow + 3, (int)design["notes"]["row"],
+        _eq(totalsRow + 4, (int)design["notes"]["row"],
             "focus2 design: notes below both totals rows");
         var cols = (JArray)design["columns"];
         Check(cols.Any(c => (string)c["key"] == "amount_due" &&

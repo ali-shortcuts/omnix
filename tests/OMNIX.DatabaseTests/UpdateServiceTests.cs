@@ -24,13 +24,13 @@ public static class UpdateServiceTests
 
     private static string Asset(string name, string url)
     {
-        return "{\"name\":\"" + name + "\",\"browser_download_url\":\"" +
+        return "{\"name\":\"" + name + "\",\"state\":\"uploaded\",\"browser_download_url\":\"" +
                url + "\"}";
     }
 
     private static string ReleaseJson(string tag, params string[] assets)
     {
-        return "{\"tag_name\":\"" + tag + "\",\"html_url\":\"" + HtmlUrl +
+        return "{\"tag_name\":\"" + tag + "\",\"draft\":false,\"prerelease\":false,\"html_url\":\"" + HtmlUrl +
                "\",\"assets\":[" + string.Join(",", assets) + "]}";
     }
 

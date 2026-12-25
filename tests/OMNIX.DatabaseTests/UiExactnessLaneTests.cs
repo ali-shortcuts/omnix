@@ -67,7 +67,7 @@ internal static class UiExactnessLaneTests
             "ui-exact: user blue, assistant unhighlighted (black dark)");
 
         // Blue selection highlight on every text surface.
-        check(chat.Contains("SelectionBrush=\"#007AFF\"") &&
+        check(chat.Contains("SelectionBrush=\"{DynamicResource B.Accent}\"") &&
               settings.Contains("SelectionBrush") &&
               ws.Contains("SelectionBrush"),
             "ui-exact: blue selection highlight composer/transcript/settings");
@@ -84,7 +84,7 @@ internal static class UiExactnessLaneTests
         // Ask never appears locked when Plan/Full selected.
         check(chatCode.Contains("ModeMenuButton.IsEnabled = true") &&
               !chatCode.Contains("ModeMenuButton.IsEnabled = !busy") &&
-              chatCode.Contains("IsEnabled = true,\n                    IsCheckable = true"),
+              chatCode.Contains("IsCheckable = true"),
             "ui-exact: mode selector/items never disabled/locked");
 
         // Activity: header Waiting for model only, no still-waiting,

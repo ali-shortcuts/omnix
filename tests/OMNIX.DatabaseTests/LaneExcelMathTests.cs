@@ -58,7 +58,7 @@ internal static class LaneExcelMathTests
             "excel pivot fa preview names Dari headings", pivot.PreviewFa);
         Check(pivot.ReadbackChecksFa.Count >= 2 && pivot.ReadbackChecksEn.Count >= 2,
             "excel pivot readback checks fa+en");
-        _eq("ولایت", pivot.Arg("rowFields"), "excel pivot row field arg");
+        _eq("[\"ولایت\"]", pivot.Arg("rowFields"), "excel pivot row field arg (JSON list)");
 
         var chart = ExcelAnalysisPlanner.Chart("فروش", "A4:G204", Headers,
             "ولایت", new[] { "مبلغ" }, "column", "فروش ولایت‌ها", "SalesChart");
@@ -221,10 +221,10 @@ internal static class LaneExcelMathTests
         _eq("=SUMIFS('فروش'!$F$5:$F$204,'فروش'!$G$5:$G$204,\"دالر\")",
             ExcelAnalysisPlanner.AggregationFormula("sum", "فروش", "F", 5, 204, "G", "دالر"),
             "excel agg USD sum golden");
-        _eq("=IF(SUMPRODUCT(ISNUMBER('فروش'!$F$5:$F$204)*('فروش'!$G$5:$G$204=\"افغانی\"))=0,\"\",AGGREGATE(14,6,'فروش'!$F$5:$F$204/(('فروش'!$G$5:$G$204=\"افغانی\")*ISNUMBER('فروش'!$F$5:$F$204)),1))",
+        _eq("=IF(SUMPRODUCT(ISNUMBER('فروش'!$F$5:$F$204)*(IFERROR(('فروش'!$G$5:$G$204=\"افغانی\"),0)))=0,\"\",AGGREGATE(14,6,'فروش'!$F$5:$F$204/(('فروش'!$G$5:$G$204=\"افغانی\")*ISNUMBER('فروش'!$F$5:$F$204)),1))",
             ExcelAnalysisPlanner.AggregationFormula("max", "فروش", "F", 5, 204, "G", "افغانی"),
             "excel agg AFN max AGGREGATE golden (no MAXIFS)");
-        _eq("=IF(SUMPRODUCT(ISNUMBER('فروش'!$F$5:$F$204)*('فروش'!$G$5:$G$204=\"دالر\"))=0,\"\",AGGREGATE(15,6,'فروش'!$F$5:$F$204/(('فروش'!$G$5:$G$204=\"دالر\")*ISNUMBER('فروش'!$F$5:$F$204)),1))",
+        _eq("=IF(SUMPRODUCT(ISNUMBER('فروش'!$F$5:$F$204)*(IFERROR(('فروش'!$G$5:$G$204=\"دالر\"),0)))=0,\"\",AGGREGATE(15,6,'فروش'!$F$5:$F$204/(('فروش'!$G$5:$G$204=\"دالر\")*ISNUMBER('فروش'!$F$5:$F$204)),1))",
             ExcelAnalysisPlanner.AggregationFormula("min", "فروش", "F", 5, 204, "G", "دالر"),
             "excel agg USD min AGGREGATE golden (no MINIFS)");
         string median = ExcelAnalysisPlanner.AggregationFormula(
@@ -508,10 +508,11 @@ internal static class LaneExcelMathTests
             "ولایت", new[] { "مبلغ" }, "column", "عنوان", "SalesChart");
         var chartArgs = (JObject)ExcelAnalysisCapabilityAdapter
             .ToCapabilityJson(chart)["args"];
-        Check(chartArgs["categoryField"] == null &&
-              chartArgs["valueFields"] == null &&
+        Check((string)chartArgs["categoryField"] == "ولایت" &&
+              chartArgs["valueFields"] is JArray &&
+              (string)((JArray)chartArgs["valueFields"])[0] == "مبلغ" &&
               (string)chartArgs["type"] == "column",
-            "excel adapter chart drops preview fields, range encodes source");
+            "excel adapter chart keeps selected category/value fields");
 
         var lookup = ExcelAnalysisPlanner.Lookup("$D5", "اجناس", "B", "E",
             5, 204, "قیمت فی واحد");

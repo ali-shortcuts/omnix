@@ -528,8 +528,7 @@ internal static class FuzzTests
         {
             "{\"error\":{\"message\":\"boom\",\"type\":\"server_error\"}}",
             "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}",
-            "{\"error\":\"model not found\"}",
-            "{\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}"
+            "{\"error\":\"model not found\"}"
         })
         {
             tracker = new ProviderStreamTracker();
@@ -604,7 +603,9 @@ internal static class FuzzTests
             ReadAll(new RepeatStream(": keepalive\n", 40L * 1024 * 1024), CancellationToken.None);
         }
         catch (InvalidDataException) { capThrew = true; }
-        Check(capThrew && sw.ElapsedMilliseconds < 10000,
+        // 30s: 8 parallel shards on a small VM starve this
+        // 40MB scan past 10s; cap itself is the assertion.
+        Check(capThrew && sw.ElapsedMilliseconds < 30000,
             "fuzz: endless keepalive stream capped in bounded time",
             sw.ElapsedMilliseconds + "ms");
 

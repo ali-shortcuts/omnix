@@ -239,7 +239,8 @@ public static class Net2037ProviderTests
             "net2037: no cookie jar, TLS upgrade preserved not downgraded");
         string hf = Source("src", "OMNIX.Core", "AiGateway", "Adapters",
             "HuggingFaceAdapter.cs");
-        check(hf.Contains("never invent an empty row"),
+        check(!hf.Contains("ordered.Add(Model)") &&
+              hf.Contains("only what the endpoint listed"),
             "net2037: Hugging Face catalog never invents an empty model row");
         foreach (string adapter in new[]
                  {

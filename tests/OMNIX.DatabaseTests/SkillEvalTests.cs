@@ -243,6 +243,7 @@ internal static class SkillEvalTests
             CompositionPrimitives.ComposeSpecJson(
                 "دیتابیس " + name, "fa", ids).ToString(), out errors);
         Check(spec != null, name + ": compose parses",
+            string.Join(",", ids) + " :: " +
             string.Join("; ", errors));
         if (spec == null) return;
         var plan = DatabaseCompiler.Compile(spec);

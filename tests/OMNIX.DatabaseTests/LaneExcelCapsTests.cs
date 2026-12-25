@@ -418,7 +418,13 @@ internal static class LaneExcelCapsTests
             "excelcaps wiring: descriptor carries Persian description");
         string adapter = Source("src", "OMNIX.Core", "Context",
             "ExcelHostAdapter.cs");
-        Check(adapter.Contains("destinationAddress"),
+        // Destination resolution lives in the shared pure
+        // ExcelJournalTarget (ChangeJournal.cs); the adapter must
+        // snapshot through it, never a divergent re-parse.
+        string journal = Source("src", "OMNIX.Core", "Tools",
+            "ChangeJournal.cs");
+        Check(adapter.Contains("ExcelJournalTarget.Resolve(root)") &&
+              journal.Contains("\"destinationAddress\""),
             "excelcaps wiring: journal snapshots destination range");
         string core = Source("src", "OMNIX.Core", "OMNIX.Core.csproj");
         Check(core.Contains("ExcelCapabilityPlan.cs") &&

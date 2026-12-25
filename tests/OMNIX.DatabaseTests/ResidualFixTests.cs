@@ -167,7 +167,7 @@ internal static class ResidualFixTests
             "residual: busy composer cannot clip Stop/activity");
         // Dense edge-to-edge activity box (Ali): readable Arial/
         // Tahoma entries (larger fa/en rule), no left/right frame.
-        check(xaml.Contains("ExecutionElapsed\" Grid.Column=\"0\" FontSize=\"10.5\"") &&
+        check(xaml.Contains("ExecutionElapsed\" Grid.Column=\"0\" FontSize=\"11\"") &&
               xaml.Contains("ExecutionDetails\" Grid.Row=\"4\" Visibility=\"Collapsed\" Margin=\"0,1,0,1\" Padding=\"0\" CornerRadius=\"0\" BorderThickness=\"0,1,0,1\"") &&
               xaml.Contains("TextWrapping=\"Wrap\"") &&
               xaml.Contains("FontSize=\"11.5\" Padding=\"4,1\" Block.LineHeight=\"16\""),

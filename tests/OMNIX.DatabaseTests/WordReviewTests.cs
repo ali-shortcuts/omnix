@@ -85,7 +85,14 @@ internal static class WordReviewTests
             "cat Cat CAT scatter", "cat", "dog", false, false);
         Eq(4, plan.MatchCount, "findreplace: case-insensitive count");
         Eq("dog dog dog sdogter", plan.AfterText, "findreplace: after text");
-        Check(plan.Reversible, "findreplace: plain plan reversible");
+        // Cat/CAT casing cannot be restored by writing "cat" back.
+        Check(!plan.Reversible &&
+              plan.NotReversibleReason.Contains("casing"),
+            "findreplace: casing variants not reversible",
+            plan.NotReversibleReason);
+        Check(WordReview.SimulateFindReplace(
+                "cat scatter cat", "cat", "dog", false, false).Reversible,
+            "findreplace: plain plan reversible");
         Eq("0,4,8,13", string.Join(",", plan.AfterPositions),
             "findreplace: after positions");
 

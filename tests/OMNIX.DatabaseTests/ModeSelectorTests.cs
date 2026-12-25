@@ -233,7 +233,7 @@ internal static class ModeSelectorTests
         check(strip.Contains("S.Chat.ContextSee") &&
               strip.Contains("x:Name=\"ContextText\"") &&
               strip.Contains("OMNIX.ContextText") &&
-              strip.Contains("FontSize=\"10\"") &&
+              strip.Contains("FontSize=\"11\"") &&
               strip.Contains("TextTrimming=\"CharacterEllipsis\""),
             "context: compact fa/en strip, ellipsized, automation id kept");
         check(!composer.Contains("ContextText") &&
@@ -255,7 +255,7 @@ internal static class ModeSelectorTests
         // Selector smaller than composer peers, smooth normal-weight text.
         string modeButton = Between(composer, "x:Name=\"ModeMenuButton\"",
             "x:Name=\"ModelMenuButton\"");
-        check(modeButton.Contains("FontSize=\"10.5\"") &&
+        check(modeButton.Contains("FontSize=\"11\"") &&
               modeButton.Contains("MinHeight=\"18\"") &&
               modeButton.Contains("FontWeight=\"Normal\"") &&
               modeButton.Contains("TextFormattingMode=\"Ideal\"") &&

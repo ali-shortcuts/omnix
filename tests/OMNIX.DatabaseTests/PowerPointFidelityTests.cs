@@ -205,18 +205,20 @@ internal static class PowerPointFidelityTests
                 unknownBefore, unknownAfter,
                 new List<string> { "Visible" }, "shape.visible"),
             "ppt-guard: unknown live value never passes guard");
-        // Align/zorder: guard is "field moved from before".
+        // Align/zorder: guard compares against the exact landing
+        // state stamped post-apply (db0107); a later user move
+        // refuses, a no-op align passes.
         var alignLive = PowerPointFidelity.CloneShape(before);
         alignLive.Left = 200;
+        var alignAfter = PowerPointFidelity.CloneShape(before);
+        alignAfter.Left = 200;
         Check(PowerPointFidelity.GuardMatchesShape(alignLive, before,
-                PowerPointFidelity.CloneShape(before),
-                new List<string> { "Left" }, "shape.align"),
-            "ppt-guard: align landed when field differs from before");
-        Check(!PowerPointFidelity.GuardMatchesShape(
-                PowerPointFidelity.CloneShape(before), before,
-                PowerPointFidelity.CloneShape(before),
-                new List<string> { "Left" }, "shape.align"),
-            "ppt-guard: align not landed blocks revert");
+                alignAfter, new List<string> { "Left" }, "shape.align"),
+            "ppt-guard: align landed at stamped value");
+        alignLive.Left = 500;
+        Check(!PowerPointFidelity.GuardMatchesShape(alignLive, before,
+                alignAfter, new List<string> { "Left" }, "shape.align"),
+            "ppt-guard: align later user move blocks revert");
 
         // --- slide-state expectation + guard + background restore rule ---
         var slideBefore = new JournalPptSlideState
@@ -310,6 +312,7 @@ internal static class PowerPointFidelityTests
         Check(createdSnap.ForPartialFailure().Truncated,
             "ppt-partial: unstamped created shape not deletable");
         createdSnap.ShapeId = 9;
+        createdSnap.SlideId = 42; // shape ids are slide-local
         Check(!createdSnap.ForPartialFailure().Truncated,
             "ppt-partial: stamped created shape stays reversible");
         var tableSnap = new JournalSnapshot

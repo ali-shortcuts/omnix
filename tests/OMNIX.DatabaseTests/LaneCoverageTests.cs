@@ -235,8 +235,8 @@ internal static class LaneCoverageTests
         int highRiskEntries = caps.Count(c => AgentModePolicy.IsHighRisk(
             ToolNames.ExecuteOfficeCapability,
             "{\"capability\":\"" + c.Id + "\",\"args\":{}}"));
-        check(highRiskEntries == 107,
-            "coverage: 107 of 323 host entries are high-risk/confirm-in-Edit (got " +
+        check(highRiskEntries == 149,
+            "coverage: 149 of 323 host entries are high-risk/confirm-in-Edit (got " +
             highRiskEntries + ")");
 
         // Preview class: bespoke pre-confirmation validation/detail ids must

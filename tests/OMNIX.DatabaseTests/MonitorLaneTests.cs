@@ -329,7 +329,7 @@ internal static class MonitorLaneTests
                 "lane: full PageSetup particle chain recorded");
             check(readback != null &&
                   (string)readback["property"] == "Zoom" &&
-                  (string)readback["valueKind"] == "bool" &&
+                  (string)readback["valueKind"] == "zoom" &&
                   (string)readback["expected"] == "false" &&
                   (string)readback["observed"] == "false" &&
                   readback["verified"].Type == JTokenType.Boolean &&
@@ -489,10 +489,13 @@ internal static class MonitorLaneTests
             "src/OMNIX.Core/Logging/BugMonitor.cs");
         check(monitor.Contains("RestoreMergeWatermarksLocked(marks)") &&
               monitor.Contains("SnapshotMergeWatermarksLocked()") &&
-              monitor.Contains("if (critical) break;") &&
+              // 21:07: size-accounted one-pass trim replaced the
+              // batch+critical-break loop (quadratic re-serialize).
+              monitor.Contains("TrimRank") &&
+              monitor.Contains("removedBytes") &&
               monitor.Contains("\"activityCorrelation\""),
             "lane: dropped-counter merge rolls back on write " +
-            "failure; byte-cap stops after one critical eviction; " +
+            "failure; byte-cap size-accounted one-pass trim; " +
             "activity correlation in summary");
     }
 }

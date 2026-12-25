@@ -145,13 +145,16 @@ internal static class MonitorParticleTests
             JObject clamped = LastEvent(path, "clamped_op");
             // JObject.Parse turns tsUtc into a Date token; compare
             // instants, not culture-formatted strings.
+            // Future floor capped at now+slack (mon2207): clamped
+            // with skew recorded, never frozen at +2h.
             check(clamped != null &&
-                  (DateTime)clamped["tsUtc"] >=
+                  (DateTime)clamped["tsUtc"] <
                       DateTime.Parse(future,
                           System.Globalization.CultureInfo.InvariantCulture,
-                          System.Globalization.DateTimeStyles.RoundtripKind) &&
+                          System.Globalization.DateTimeStyles.RoundtripKind)
+                          .AddMinutes(-30) &&
                   ((long?)clamped["clockSkewMs"] ?? 0) < 0,
-                "particle: append clamped to document floor with clockSkewMs");
+                "particle: append clamped to capped floor with clockSkewMs");
         }
         finally
         {

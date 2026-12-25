@@ -103,7 +103,7 @@ internal static class LaneSecurityTests
             "lane-sec: Word ^c clipboard replacement refused");
         Check(!Ok(() => OfficeWriteSafety.ValidateWordFindReplace("^g", "x")),
             "lane-sec: Word ^g graphics find refused");
-        Check(Ok(() => OfficeWriteSafety.ValidateWordFindReplace("2^3", "c^^d")),
+        Check(Ok(() => OfficeWriteSafety.ValidateWordFindReplace("2^^3", "c^^d")),
             "lane-sec: literal carets allowed");
         Check(!Ok(() => OfficeWriteSafety.ValidateExcelFindReplace(
                 "SUM", "WEBSERVICE")),

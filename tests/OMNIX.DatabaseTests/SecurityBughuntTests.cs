@@ -182,7 +182,7 @@ internal static class SecurityBughuntTests
                 "No fallback deletion: a failed identity check must not be bypassed"),
             "installer: cert helper failure never falls through to certutil deletion");
         check(installer.Contains("{%TMP}") &&
-              installer.Contains("could not be deleted"),
+              installer.Contains("UninstallResidueFolders"),
             "installer: TMP sweep + locked-residue warning on uninstall");
         check(task.Contains("Stop-ScheduledTask"),
             "installer: running maintenance task stopped before unregister");

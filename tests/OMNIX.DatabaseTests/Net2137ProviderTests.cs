@@ -237,8 +237,12 @@ public static class Net2137ProviderTests
         check(capability.Contains("Normalized tuple") &&
               capability.Contains("Evict expired evidence first"),
             "net2137: capability key normalized, expired evicted first");
+        // net0737: learned name moved from a per-instance flag
+        // (forgotten by Custom/AgentRouter's fresh client per send)
+        // to the shared endpoint+model cache; intent unchanged.
         check(clientSrc.Contains("max_completion_tokens") &&
-              clientSrc.Contains("_useMaxCompletionTokens = !_useMaxCompletionTokens"),
+              clientSrc.Contains("LearnMaxCompletionTokens(") &&
+              clientSrc.Contains("UseMaxCompletionTokens("),
             "net2137: payload output-cap rename toggles parameter name only");
         string hf = Source("src", "OMNIX.Core", "AiGateway", "Adapters",
             "HuggingFaceAdapter.cs");

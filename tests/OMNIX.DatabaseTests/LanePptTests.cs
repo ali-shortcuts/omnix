@@ -414,8 +414,13 @@ internal static class LanePptTests
             "lane-ppt: row-height expectation");
         var heightLive = PowerPointFidelity.CloneTable(heightAfter);
         heightLive.RowHeights[1] = 50;
+        // Auto-grow: PowerPoint may grow a row past the requested
+        // height to fit text; that is not a later user edit.
+        Check(PowerPointFidelity.GuardMatchesTable(heightLive, heightAfter),
+            "lane-ppt: row-height guard allows auto-grow");
+        heightLive.RowHeights[1] = 20;
         Check(!PowerPointFidelity.GuardMatchesTable(heightLive, heightAfter),
-            "lane-ppt: row-height guard refuses later resize");
+            "lane-ppt: row-height guard refuses later shrink");
         var widthAfter = PowerPointFidelity.ExpectedTableAfter(tableBefore,
             "table.column_width", Args("{\"column\":1,\"width\":140}"));
         Check(widthAfter.ColumnWidths[0] == 140,
@@ -463,7 +468,7 @@ internal static class LanePptTests
                 "OfficeCapabilityPowerPoint.TryApplyPowerPoint(app,id,a)"),
             "lane-ppt: apply dispatch wired");
         Check(engine.Contains(
-                "OfficeCapabilityPowerPoint.DescribePreview(id"),
+                "OfficeCapabilityPowerPoint.DescribePreview(p,id"),
             "lane-ppt: preview validation wired before confirmation");
         Check(engine.Contains("ValidateAutoShapeType"),
             "lane-ppt: shape.add uses expanded autoshape whitelist");

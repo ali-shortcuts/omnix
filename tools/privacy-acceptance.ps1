@@ -248,7 +248,7 @@ public static class PrivacyAcceptanceHarness
             settings.SelectedProviderId = fakeCloud.Info.Id; settings.Models[fakeCloud.Info.Id] = "fixture-model"; settings.Models[fakeLocal.Info.Id] = "fixture-model";
             var denyGateway = new AiGateway(registry);
             int denyConfirmCount = 0;
-            denyGateway.Privacy.CloudConfirmationCallback = name =>
+            denyGateway.Privacy.CloudConfirmationCallback = (name, token) =>
             {
                 denyConfirmCount++;
                 fakeCloud.Record("CONFIRM_DENY");
@@ -263,7 +263,7 @@ public static class PrivacyAcceptanceHarness
             fakeCloud.Reset();
             var approveGateway = new AiGateway(registry);
             int approveConfirmCount = 0;
-            approveGateway.Privacy.CloudConfirmationCallback = name =>
+            approveGateway.Privacy.CloudConfirmationCallback = (name, token) =>
             {
                 approveConfirmCount++;
                 fakeCloud.Record("CONFIRM_APPROVE");
@@ -282,7 +282,7 @@ public static class PrivacyAcceptanceHarness
             fakeCloud.Reset();
             var rememberGateway = new AiGateway(registry);
             int rememberConfirmCount = 0;
-            rememberGateway.Privacy.CloudConfirmationCallback = name =>
+            rememberGateway.Privacy.CloudConfirmationCallback = (name, token) =>
             {
                 rememberConfirmCount++;
                 fakeCloud.Record("CONFIRM_REMEMBER");
@@ -299,7 +299,7 @@ public static class PrivacyAcceptanceHarness
             settings.Privacy = PrivacyMode.CloudAllowed;
             var cloudAllowedGateway = new AiGateway(registry);
             int unexpectedPromptCount = 0;
-            cloudAllowedGateway.Privacy.CloudConfirmationCallback = name =>
+            cloudAllowedGateway.Privacy.CloudConfirmationCallback = (name, token) =>
             {
                 unexpectedPromptCount++;
                 return Task.FromResult(Tuple.Create(false, false));
@@ -318,7 +318,7 @@ public static class PrivacyAcceptanceHarness
             registry.SetLocalAvailability(fakeLocal.Info.Id, true);
             var localGateway = new AiGateway(registry);
             int localPromptCount = 0;
-            localGateway.Privacy.CloudConfirmationCallback = name =>
+            localGateway.Privacy.CloudConfirmationCallback = (name, token) =>
             {
                 localPromptCount++;
                 return Task.FromResult(Tuple.Create(false, false));

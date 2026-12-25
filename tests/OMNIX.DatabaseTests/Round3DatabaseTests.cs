@@ -123,8 +123,9 @@ public static class Round3DatabaseTests
         var plan = DatabaseCompiler.Compile(spec);
         var summary = plan.Stages.First(s => s.Id == "db-summary");
         string summaryJson = summary.Args.ToString();
-        Check(summaryJson.Contains("COUNTA('A'!$B$5:$B$204)"),
-            "r3 count: counts typed money column B, not id column A");
+        Check(summaryJson.Contains("SUMPRODUCT(--(((ISBLANK('A'!$B$5:$B$204)=FALSE))>0))") &&
+              !summaryJson.Contains("$A$5:$A$204"),
+            "r3 count: counts rows by typed money column B, not id column A");
         string explanation = FormulaExplainer.ForMetric(spec, spec.Summary.Metrics[0]);
         Check(explanation != null && explanation.Contains("B5:B204"),
             "r3 count: explainer cites the same column the compiler counts");
