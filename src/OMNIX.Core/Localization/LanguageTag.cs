@@ -38,9 +38,26 @@ namespace OMNIX.Core.Localization
                 string.Equals(tag, "persian", StringComparison.OrdinalIgnoreCase) ||
                 tag.StartsWith("persian-", StringComparison.OrdinalIgnoreCase) ||
                 tag.StartsWith("persian_", StringComparison.OrdinalIgnoreCase) ||
+                // Native spellings a settings/import file may carry;
+                // exact match only, so "دریچه" stays English.
+                string.Equals(tag, "دری", StringComparison.Ordinal) ||
+                tag.StartsWith("دری-", StringComparison.Ordinal) ||
+                tag.StartsWith("دری_", StringComparison.Ordinal) ||
+                string.Equals(tag, "فارسی", StringComparison.Ordinal) ||
+                tag.StartsWith("فارسی-", StringComparison.Ordinal) ||
+                tag.StartsWith("فارسی_", StringComparison.Ordinal) ||
                 string.Equals(tag, "per", StringComparison.OrdinalIgnoreCase) ||
                 tag.StartsWith("per-", StringComparison.OrdinalIgnoreCase) ||
-                tag.StartsWith("per_", StringComparison.OrdinalIgnoreCase))
+                tag.StartsWith("per_", StringComparison.OrdinalIgnoreCase) ||
+                // ISO 639-2/3 Persian codes Windows/Office culture
+                // data can carry ("fas", Iranian Persian "pes"):
+                // without them a Persian culture fell to English.
+                string.Equals(tag, "fas", StringComparison.OrdinalIgnoreCase) ||
+                tag.StartsWith("fas-", StringComparison.OrdinalIgnoreCase) ||
+                tag.StartsWith("fas_", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(tag, "pes", StringComparison.OrdinalIgnoreCase) ||
+                tag.StartsWith("pes-", StringComparison.OrdinalIgnoreCase) ||
+                tag.StartsWith("pes_", StringComparison.OrdinalIgnoreCase))
                 return Persian;
             return English;
         }

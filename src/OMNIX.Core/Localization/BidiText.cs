@@ -33,13 +33,25 @@ namespace OMNIX.Core.Localization
         // (<> ; ! ^ | [ ] { }) are separators inside a run too:
         // without them "A1>5" split around a neutral ">" and rendered
         // as "5>A1" in Persian text.
+        // Prefix: sign/currency in either order ("$-50", "-$50",
+        // "€50"), phone "+", formula "=", or an opening bracket;
+        // trailing: "%", "C#", "C++" or a closing bracket. Without
+        // these the symbol stays outside the isolate and renders on
+        // the wrong side of the run in RTL text.
+        // U+2212 minus and U+066A Arabic percent are what models
+        // actually emit: without them the sign/percent stayed outside
+        // the isolate and rendered on the wrong side in RTL text.
+        // A quoted sheet name ('My Sheet'!A1) is one run: splitting
+        // at the quote stranded the opening quote outside.
+        private const string LtrChars = @"[A-Za-z0-9\u00C0-\u024F\u0370-\u03FF\u0400-\u04FF\u0530-\u058F\u10A0-\u10FF\u1E00-\u1FFF\u2C80-\u2CFF\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uFF21-\uFF5A]";
         private const string LtrWord =
-            @"[$\-{\[]?[A-Za-z0-9\u00C0-\u024F]+(?:[-_.,/\\:=+*()@%#?&~$'’<>;!^|\[\]{}]+[A-Za-z0-9\u00C0-\u024F]+)*[%$)\]}]?";
+            @"(?:'[^'\r\n]{1,80}'![A-Za-z0-9$]+|(?:[$€£¥][+\-\u2212]?|[+\-\u2212]?[$€£¥]?|=|[\{\[])?" + LtrChars + @"+(?:[-_.,/\\:=+*()@%#?&~$'’<>;!^|\[\]{}]+" + LtrChars + @"+)*(?:%|\u066A|#{1,2}|\+\+|[$)\]}])?)";
+        // Words also join across punctuation+space ("Hello, world",
+        // "Hello: world", "Hello — world"): joining only on bare
+        // spaces split those into two isolates that lay out
+        // right-to-left in a Persian paragraph.
         private static readonly Regex LtrRun = new Regex(
-            // Sentence punctuation between words stays inside the run:
-            // "Hello, world" split at the comma lays the two isolates
-            // out right-to-left in an RTL paragraph ("world, Hello").
-            LtrWord + @"(?:[,.;:!?]?[ \t]+" + LtrWord + @")*",
+            LtrWord + @"(?:(?:[ \t]+|[ \t]*[,;:.!?][ \t]+|[ \t]+[\u2014\u2013\-][ \t]+)" + LtrWord + @")*",
             RegexOptions.Compiled);
         // Persian runs, anchored on STRONG RTL letters at both ends (same
         // ranges as TextDirection.IsStrongRtl): a lone "؟", "،" or "۱۲۳"
@@ -47,12 +59,20 @@ namespace OMNIX.Core.Localization
         // "سلام، دنیا" stays one run. ZWNJ/ZWJ (U+200C/U+200D) stay
         // inside: "می‌شود" split at the ZWNJ breaks its joining.
         private const string StrongRtl =
-            @"[\u0591-\u05F2\u0621-\u064A\u066E-\u06D3\u06FA-\u06FC\u06FF\uFB1D-\uFB4F\uFB50-\uFBC1\uFBD3-\uFD3F\uFE70-\uFEFC]";
+            @"[\u05D0-\u05EA\u05F0-\u05F2\u0620-\u063F\u0641-\u064A\u066E-\u06D5\u06E5-\u06E6\u06EE-\u06EF\u06FA-\u06FC\u06FF\u0700-\u074F\u0750-\u077F\u0800-\u089F\u0780-\u07BF\u07C0-\u07FF\u08A0-\u08FF\uFB1D-\uFB4F\uFB50-\uFBC1\uFBD3-\uFD3F\uFD50-\uFD8F\uFD92-\uFDC7\uFDF0-\uFDFB\uFE70-\uFEFC]";
+        // Supplementary RTL scripts (Adlam U+1E900, Imperial
+        // Aramaic..Elymaic U+10840-10FFF, Arabic Math U+1EE00):
+        // BMP-only matching left them unisolated in English text
+        // even though TextDirection detects them. Surrogate-pair
+        // alternatives; a run is strong (inner* strong)* so a
+        // multi-word Adlam phrase is ONE isolate and trailing
+        // spaces/punctuation stay outside.
+        private const string SuppRtl =
+            @"(?:\uD802[\uDC40-\uDD1F\uDE00-\uDFFF]|\uD803[\uDC00-\uDFFF]|\uD83A[\uDC00-\uDD5F]|\uD83B[\uDE00-\uDEFF])";
+        private const string StrongRtlAny =
+            @"(?:" + StrongRtl + @"|" + SuppRtl + @")";
         private static readonly Regex RtlRun = new Regex(
-            // ASCII sentence punctuation between RTL words stays
-            // inside (must still end on a strong letter, so trailing
-            // punctuation is excluded): "سلام, دنیا" is one isolate.
-            StrongRtl + @"(?:[\u0590-\u06FF\u200C\u200D \t,.;:!?]*" + StrongRtl + @")?",
+            StrongRtlAny + @"(?:[\u0590-\u08FF\u200C\u200D \t,.;:!?]*" + StrongRtlAny + @")*",
             RegexOptions.Compiled);
 
         /// <summary>Wrap LTR runs for safe embedding in Persian (RTL) text.</summary>
@@ -100,7 +120,33 @@ namespace OMNIX.Core.Localization
         /// <summary>Isolate the foreign-direction runs for the selected UI language.</summary>
         public static string ForUi(string text, bool persianUi)
         {
-            return persianUi ? IsolateLtr(text) : IsolateRtl(text);
+            // Strip model-supplied embedding/override/isolate
+            // controls first (U+202E visually reverses bubble
+            // text); our own isolates are added after. ZWNJ/ZWJ
+            // survive inside StripSpoofingControls.
+            string clean = StripSpoofingControls(text ?? "");
+            return persianUi ? IsolateLtr(clean) : IsolateRtl(clean);
+        }
+
+        /// <summary>Count with thousands grouping in UI style
+        /// (en 1,000 / fa ۱٬۰۰۰): the string tables group their
+        /// numbers (65,536 / ۶۵٬۵۳۶) but code-formatted counts did
+        /// not, so "1000 models" sat beside grouped table text.</summary>
+        public static string FormatCount(long value, bool persianUi)
+        {
+            // No Math.Abs: long.MinValue has no positive twin.
+            string digits = value.ToString(
+                System.Globalization.CultureInfo.InvariantCulture)
+                .TrimStart('-');
+            var grouped = new StringBuilder(digits.Length + 4);
+            for (int i = 0; i < digits.Length; i++)
+            {
+                if (i > 0 && (digits.Length - i) % 3 == 0)
+                    grouped.Append(persianUi ? '\u066C' : ',');
+                grouped.Append(digits[i]);
+            }
+            string text = (value < 0 ? "-" : "") + grouped.ToString();
+            return LocalizeDigits(text, persianUi);
         }
 
         /// <summary>
@@ -115,7 +161,15 @@ namespace OMNIX.Core.Localization
             if (!persianUi || string.IsNullOrEmpty(text)) return text ?? "";
             var result = new StringBuilder(text.Length);
             foreach (char c in text)
-                result.Append(c >= '0' && c <= '9' ? (char)('\u06F0' + (c - '0')) : c);
+            {
+                // ASCII and Arabic-Indic (\u0660-\u0669) digits both
+                // become Persian digits; a mixed ١٢۳ count is a leak.
+                if (c >= '0' && c <= '9')
+                    result.Append((char)('\u06F0' + (c - '0')));
+                else if (c >= '\u0660' && c <= '\u0669')
+                    result.Append((char)('\u06F0' + (c - '\u0660')));
+                else result.Append(c);
+            }
             return result.ToString();
         }
 
@@ -186,11 +240,20 @@ namespace OMNIX.Core.Localization
             // but not the opening paren; isolating the lone ")" scrambles
             // the pair, so an unmatched trailing paren stays outside.
             string suffix = "";
-            while (value.Length > 1 && value[value.Length - 1] == ')' &&
-                   value.IndexOf('(') < 0)
+            // Same for ']' and '}': the trailing-bracket alternative
+            // grabs them even when the opener is outside the run
+            // ("[see GPT]" splits at the space in some contexts,
+            // "GPT]" alone), and isolating a lone closer scrambles
+            // the pair exactly like the lone ')' did.
+            while (value.Length > 1)
             {
+                char last = value[value.Length - 1];
+                char opener = last == ')' ? '(' :
+                              last == ']' ? '[' :
+                              last == '}' ? '{' : '\0';
+                if (opener == '\0' || value.IndexOf(opener) >= 0) break;
                 value = value.Substring(0, value.Length - 1);
-                suffix += ")";
+                suffix = last + suffix;
             }
             return open + value + Pdi + suffix;
         }

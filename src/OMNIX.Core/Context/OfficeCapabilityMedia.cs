@@ -841,14 +841,15 @@ namespace OMNIX.Core.Context
                     if (colorCheck.Length > 0) CapabilityArgs.ColorOle(colorCheck);
                     if (CapabilityArgs.Has(a, "fontSize")) CapabilityArgs.D(a, "fontSize", 11, 6, 96);
                     if (CapabilityArgs.Has(a, "spaceAfter")) CapabilityArgs.D(a, "spaceAfter", 6, 0, 500);
+                    if (CapabilityArgs.Has(a, "bold")) CapabilityArgs.B(a, "bold");
                     Word.Style style = null;
                     try
                     {
                         style = doc.Styles.Add(name, Word.WdStyleType.wdStyleTypeParagraph);
                         string fontName = CapabilityArgs.S(a, "fontName", "").Trim();
-                        if (fontName.Length > 0) style.Font.Name = fontName;
-                        if (CapabilityArgs.Has(a, "fontSize")) style.Font.Size = (float)CapabilityArgs.D(a, "fontSize", 11, 6, 96);
-                        if (CapabilityArgs.Has(a, "bold")) style.Font.Bold = CapabilityArgs.B(a, "bold") ? -1 : 0;
+                        if (fontName.Length > 0) { style.Font.Name = fontName; style.Font.NameBi = fontName; }
+                        if (CapabilityArgs.Has(a, "fontSize")) { style.Font.Size = (float)CapabilityArgs.D(a, "fontSize", 11, 6, 96); style.Font.SizeBi = style.Font.Size; }
+                        if (CapabilityArgs.Has(a, "bold")) { style.Font.Bold = CapabilityArgs.B(a, "bold") ? -1 : 0; style.Font.BoldBi = style.Font.Bold; }
                         string color = CapabilityArgs.S(a, "color", "");
                         if (color.Length > 0) style.Font.Color = (Word.WdColor)CapabilityArgs.ColorOle(color);
                         if (CapabilityArgs.Has(a, "spaceAfter"))
@@ -970,7 +971,20 @@ namespace OMNIX.Core.Context
                     int sectionIndex = pres.SectionProperties.AddSection(slideIndex, name);
                     if (pres.SectionProperties.Count != before + 1
                         || !string.Equals(pres.SectionProperties.Name(sectionIndex), name, StringComparison.Ordinal))
+                    {
+                        // Remove the half-added section header
+                        // (slides stay) instead of leaving it behind.
+                        try
+                        {
+                            pres.SectionProperties.GetType().InvokeMember(
+                                "Delete",
+                                System.Reflection.BindingFlags.InvokeMethod,
+                                null, pres.SectionProperties,
+                                new object[] { sectionIndex, false });
+                        }
+                        catch { }
                         throw new InvalidOperationException("Section add read-back verification failed.");
+                    }
                     return true;
                 }
                 case "transition.set":
@@ -992,12 +1006,35 @@ namespace OMNIX.Core.Context
                         default:
                             throw new ArgumentException("type must be none, fade, push, wipe, split, blinds, checkerboard, cover or dissolve.");
                     }
+                    float? duration = CapabilityArgs.Has(a, "seconds")
+                        ? (float?)CapabilityArgs.D(a, "seconds", 1, 0, 60)
+                        : null;
+                    if (duration.HasValue && duration.Value <= 0)
+                        throw new ArgumentException(
+                            "seconds must be greater than 0 (a zero-duration transition is no transition).");
                     var transition = target.SlideShowTransition;
-                    transition.EntryEffect = effect;
-                    if (CapabilityArgs.Has(a, "seconds"))
-                        transition.Duration = (float)CapabilityArgs.D(a, "seconds", 1, 0, 60);
-                    if (transition.EntryEffect != effect)
-                        throw new InvalidOperationException("Transition read-back verification failed.");
+                    var oldEffect = transition.EntryEffect;
+                    float oldDuration = transition.Duration;
+                    try
+                    {
+                        transition.EntryEffect = effect;
+                        if (duration.HasValue)
+                            transition.Duration = duration.Value;
+                        if (transition.EntryEffect != effect ||
+                            (duration.HasValue &&
+                             Math.Abs(transition.Duration - duration.Value) > 0.05))
+                            throw new InvalidOperationException("Transition read-back verification failed.");
+                    }
+                    catch
+                    {
+                        try
+                        {
+                            transition.EntryEffect = oldEffect;
+                            transition.Duration = oldDuration;
+                        }
+                        catch { }
+                        throw;
+                    }
                     return true;
                 }
                 default: return false;

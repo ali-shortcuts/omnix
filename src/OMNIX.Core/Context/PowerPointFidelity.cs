@@ -57,6 +57,41 @@ namespace OMNIX.Core.Context
             return persianText || ApplyDesignSystem(designName);
         }
 
+        /// <summary>Shape argument as a one-based index, tolerating
+        /// Persian/Arabic-Indic digits ("۲" is shape 2, not a shape
+        /// named ۲ — int.TryParse sent it to name lookup and the
+        /// write failed or hit a same-named shape). Only a pure
+        /// integer spelling qualifies, so a shape named "2.0" or
+        /// "1,000" still resolves by name.</summary>
+        public static bool TryShapeIndex(string raw, out int index)
+        {
+            index = 0;
+            string entry = HostGuards.NormalizeNumericText(
+                (raw ?? "").Trim());
+            if (entry.Length == 0) return false;
+            int start = entry[0] == '+' || entry[0] == '-' ? 1 : 0;
+            if (start == entry.Length) return false;
+            for (int i = start; i < entry.Length; i++)
+                if (entry[i] < '0' || entry[i] > '9') return false;
+            return int.TryParse(entry,
+                System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out index);
+        }
+
+        /// <summary>Truncate for display without splitting an astral
+        /// character: a raw Substring at the cap emitted a lone high
+        /// surrogate into previews/maps (broken JSON/UI text).</summary>
+        public static string TruncateSafe(string value, int maxChars)
+        {
+            string text = value ?? "";
+            if (maxChars <= 0) return "";
+            if (text.Length <= maxChars) return text;
+            int cut = maxChars;
+            if (cut > 0 && char.IsHighSurrogate(text[cut - 1])) cut--;
+            return text.Substring(0, cut);
+        }
+
         /// <summary>Make a master/layout/design name safe for the
         /// semicolon-delimited document map the model reads.</summary>
         public static string MapSafe(string value, int maxChars)
@@ -245,10 +280,10 @@ namespace OMNIX.Core.Context
             switch ((capability ?? "").Trim().ToLowerInvariant())
             {
                 case "shape.position":
-                    if (args["left"] != null) fields.Add("Left");
-                    if (args["top"] != null) fields.Add("Top");
-                    if (args["width"] != null) fields.Add("Width");
-                    if (args["height"] != null) fields.Add("Height");
+                    if (HasArg(args, "left")) fields.Add("Left");
+                    if (HasArg(args, "top")) fields.Add("Top");
+                    if (HasArg(args, "width")) fields.Add("Width");
+                    if (HasArg(args, "height")) fields.Add("Height");
                     break;
                 case "shape.align":
                     // Aligning against the slide moves one axis only.
@@ -264,8 +299,8 @@ namespace OMNIX.Core.Context
                     { fields.Add("LineVisible"); fields.Add("LineColorOle"); }
                     if (ArgString(args, "fontColor", "").Length > 0)
                         fields.Add("FontColorOle");
-                    if (args["fontSize"] != null) fields.Add("FontSize");
-                    if (args["bold"] != null) fields.Add("Bold");
+                    if (HasArg(args, "fontSize")) fields.Add("FontSize");
+                    if (HasArg(args, "bold")) fields.Add("Bold");
                     break;
                 case "shape.zorder": fields.Add("ZOrderPosition"); break;
                 case "shape.rename": fields.Add("Name"); break;
@@ -281,10 +316,13 @@ namespace OMNIX.Core.Context
                 case "shape.flip_vertical": fields.Add("VerticalFlip"); break;
                 case "text.font":
                     if (ArgString(args, "name", "").Length > 0)
+                    {
                         fields.Add("FontName");
-                    if (args["size"] != null) fields.Add("FontSize");
-                    if (args["bold"] != null) fields.Add("Bold");
-                    if (args["italic"] != null) fields.Add("Italic");
+                        fields.Add("FontNameComplexScript");
+                    }
+                    if (HasArg(args, "size")) fields.Add("FontSize");
+                    if (HasArg(args, "bold")) fields.Add("Bold");
+                    if (HasArg(args, "italic")) fields.Add("Italic");
                     if (ArgString(args, "color", "").Length > 0)
                         fields.Add("FontColorOle");
                     break;
@@ -292,8 +330,10 @@ namespace OMNIX.Core.Context
                 case "text.bullets": fields.Add("BulletVisible"); break;
                 case "text.autofit": fields.Add("AutoSize"); break;
                 case "text.margins":
-                    fields.Add("MarginLeft"); fields.Add("MarginRight");
-                    fields.Add("MarginTop"); fields.Add("MarginBottom");
+                    if (HasArg(args, "left")) fields.Add("MarginLeft");
+                    if (HasArg(args, "right")) fields.Add("MarginRight");
+                    if (HasArg(args, "top")) fields.Add("MarginTop");
+                    if (HasArg(args, "bottom")) fields.Add("MarginBottom");
                     break;
                 case "hyperlink.add": fields.Add("HyperlinkAddress"); break;
                 case "table.cell_format":
@@ -301,15 +341,15 @@ namespace OMNIX.Core.Context
                     { fields.Add("FillType"); fields.Add("FillColorOle"); }
                     if (ArgString(args, "fontColor", "").Length > 0)
                         fields.Add("FontColorOle");
-                    if (args["fontSize"] != null) fields.Add("FontSize");
-                    if (args["bold"] != null) fields.Add("Bold");
+                    if (HasArg(args, "fontSize")) fields.Add("FontSize");
+                    if (HasArg(args, "bold")) fields.Add("Bold");
                     break;
                 case "shape.alt_text": fields.Add("AlternativeText"); break;
                 case "picture.crop":
-                    if (args["left"] != null) fields.Add("CropLeft");
-                    if (args["right"] != null) fields.Add("CropRight");
-                    if (args["top"] != null) fields.Add("CropTop");
-                    if (args["bottom"] != null) fields.Add("CropBottom");
+                    if (HasArg(args, "left")) fields.Add("CropLeft");
+                    if (HasArg(args, "right")) fields.Add("CropRight");
+                    if (HasArg(args, "top")) fields.Add("CropTop");
+                    if (HasArg(args, "bottom")) fields.Add("CropBottom");
                     break;
                 case "text.direction":
                     fields.Add("Alignment"); fields.Add("TextDirection");
@@ -319,7 +359,7 @@ namespace OMNIX.Core.Context
                     break;
                 case "chart.legend":
                     // A position-only call also shows the legend.
-                    if (args["visible"] != null ||
+                    if (HasArg(args, "visible") ||
                         ArgString(args, "position", "").Length > 0)
                         fields.Add("ChartHasLegend");
                     if (ArgString(args, "position", "").Length > 0)
@@ -389,10 +429,10 @@ namespace OMNIX.Core.Context
             switch ((capability ?? "").Trim().ToLowerInvariant())
             {
                 case "shape.position":
-                    if (args["left"] != null) after.Left = ArgDouble(args, "left", after.Left);
-                    if (args["top"] != null) after.Top = ArgDouble(args, "top", after.Top);
-                    if (args["width"] != null) after.Width = ArgDouble(args, "width", after.Width);
-                    if (args["height"] != null) after.Height = ArgDouble(args, "height", after.Height);
+                    if (HasArg(args, "left")) after.Left = ArgDouble(args, "left", after.Left);
+                    if (HasArg(args, "top")) after.Top = ArgDouble(args, "top", after.Top);
+                    if (HasArg(args, "width")) after.Width = ArgDouble(args, "width", after.Width);
+                    if (HasArg(args, "height")) after.Height = ArgDouble(args, "height", after.Height);
                     break;
                 case "shape.format":
                     if (ArgString(args, "fillColor", "").Length > 0)
@@ -401,13 +441,15 @@ namespace OMNIX.Core.Context
                         after.LineColorOle = ArgString(args, "lineColor", "");
                     if (ArgString(args, "fontColor", "").Length > 0)
                         after.FontColorOle = ArgString(args, "fontColor", "");
-                    if (args["fontSize"] != null)
+                    if (HasArg(args, "fontSize"))
                         after.FontSize = ClampFontSize(ArgDouble(args, "fontSize", 18));
-                    if (args["bold"] != null)
+                    if (HasArg(args, "bold"))
                         after.Bold = ArgBool(args, "bold", false) ? 1 : 0;
                     break;
                 case "shape.rename":
-                    after.Name = ArgString(args, "name", "Shape");
+                    // Apply trims; an untrimmed expectation made
+                    // Reject refuse a rename nobody edited.
+                    after.Name = ArgString(args, "name", "Shape").Trim();
                     break;
                 case "shape.rotate":
                     after.Rotation = ArgDouble(args, "degrees", 0);
@@ -435,12 +477,16 @@ namespace OMNIX.Core.Context
                     break;
                 case "text.font":
                     if (ArgString(args, "name", "").Length > 0)
+                    {
                         after.FontName = ArgString(args, "name", "");
-                    if (args["size"] != null)
+                        after.FontNameComplexScript =
+                            ArgString(args, "name", "");
+                    }
+                    if (HasArg(args, "size"))
                         after.FontSize = ArgDouble(args, "size", 18);
-                    if (args["bold"] != null)
+                    if (HasArg(args, "bold"))
                         after.Bold = ArgBool(args, "bold", false) ? 1 : 0;
-                    if (args["italic"] != null)
+                    if (HasArg(args, "italic"))
                         after.Italic = ArgBool(args, "italic", false) ? 1 : 0;
                     if (ArgString(args, "color", "").Length > 0)
                         after.FontColorOle = ArgString(args, "color", "");
@@ -456,10 +502,17 @@ namespace OMNIX.Core.Context
                     after.AutoSize = AutoSizeValue(ArgString(args, "mode", "none"));
                     break;
                 case "text.margins":
-                    after.MarginLeft = ArgDouble(args, "left", 7.2);
-                    after.MarginRight = ArgDouble(args, "right", 7.2);
-                    after.MarginTop = ArgDouble(args, "top", 3.6);
-                    after.MarginBottom = ArgDouble(args, "bottom", 3.6);
+                    // Partial: omitted margins keep their before
+                    // values, exactly as Apply now writes only the
+                    // supplied ones (picture.crop parity).
+                    if (HasArg(args, "left"))
+                        after.MarginLeft = ArgDouble(args, "left", 7.2);
+                    if (HasArg(args, "right"))
+                        after.MarginRight = ArgDouble(args, "right", 7.2);
+                    if (HasArg(args, "top"))
+                        after.MarginTop = ArgDouble(args, "top", 3.6);
+                    if (HasArg(args, "bottom"))
+                        after.MarginBottom = ArgDouble(args, "bottom", 3.6);
                     break;
                 case "hyperlink.add":
                     // Apply stores ValidateHyperlinkUrl's trimmed value;
@@ -472,22 +525,22 @@ namespace OMNIX.Core.Context
                         after.FillColorOle = ArgString(args, "fillColor", "");
                     if (ArgString(args, "fontColor", "").Length > 0)
                         after.FontColorOle = ArgString(args, "fontColor", "");
-                    if (args["fontSize"] != null)
+                    if (HasArg(args, "fontSize"))
                         after.FontSize = ArgDouble(args, "fontSize", 14);
-                    if (args["bold"] != null)
+                    if (HasArg(args, "bold"))
                         after.Bold = ArgBool(args, "bold", false) ? 1 : 0;
                     break;
                 case "shape.alt_text":
                     after.AlternativeText = ArgString(args, "altText", "").Trim();
                     break;
                 case "picture.crop":
-                    if (args["left"] != null)
+                    if (HasArg(args, "left"))
                         after.CropLeft = ArgDouble(args, "left", after.CropLeft);
-                    if (args["right"] != null)
+                    if (HasArg(args, "right"))
                         after.CropRight = ArgDouble(args, "right", after.CropRight);
-                    if (args["top"] != null)
+                    if (HasArg(args, "top"))
                         after.CropTop = ArgDouble(args, "top", after.CropTop);
-                    if (args["bottom"] != null)
+                    if (HasArg(args, "bottom"))
                         after.CropBottom = ArgDouble(args, "bottom", after.CropBottom);
                     break;
                 case "text.direction":
@@ -516,14 +569,15 @@ namespace OMNIX.Core.Context
                     break;
                 }
                 case "chart.legend":
-                    if (args["visible"] != null)
+                    if (HasArg(args, "visible"))
                         after.ChartHasLegend =
                             ArgBool(args, "visible", true) ? 1 : 0;
-                    else if (ArgString(args, "position", "").Length > 0)
+                    else if (ArgString(args, "position", "")
+                            .Trim().Length > 0)
                         after.ChartHasLegend = 1;
-                    if (ArgString(args, "position", "").Length > 0)
+                    if (ArgString(args, "position", "").Trim().Length > 0)
                         after.ChartLegendPosition = LegendPositionValue(
-                            ArgString(args, "position", ""));
+                            ArgString(args, "position", "").Trim());
                     break;
                 case "chart.type":
                     after.ChartType = ChartTypeValue(
@@ -582,12 +636,13 @@ namespace OMNIX.Core.Context
         // ---- guard comparison ---------------------------------------------
 
         /// <summary>True when the live shape still matches the expected
-        /// after-state on every changed field. For align/zorder the exact
-        /// landing value is PowerPoint's, so the guard is weaker but still
-        /// honest: the field must differ from before (the change landed)
-        /// — restoring the before value then cannot erase a state OMNIX
-        /// did not create. Unknown (-1/null) captured values never match:
-        /// a guard we cannot verify must refuse, not guess.</summary>
+        /// after-state on every changed field. Align/zorder landing
+        /// values are PowerPoint's, so the adapter stamps the exact
+        /// live after-state post-apply and the guard compares against
+        /// that stamp: a later user move refuses instead of being
+        /// erased, and a no-op align (after == before) passes as a
+        /// harmless restore. Unknown (-1/null) captured values never
+        /// match: a guard we cannot verify must refuse, not guess.</summary>
         public static bool GuardMatchesShape(JournalPptShapeState live,
             JournalPptShapeState before, JournalPptShapeState expectedAfter,
             IList<string> changedFields, string capability)
@@ -595,14 +650,8 @@ namespace OMNIX.Core.Context
             if (live == null || before == null || expectedAfter == null ||
                 changedFields == null || changedFields.Count == 0)
                 return false;
-            string cap = (capability ?? "").Trim().ToLowerInvariant();
             foreach (string field in changedFields)
             {
-                if (cap == "shape.align" || cap == "shape.zorder")
-                {
-                    if (ShapeFieldEquals(live, before, field)) return false;
-                    continue;
-                }
                 if (!ShapeFieldEquals(live, expectedAfter, field))
                     return false;
             }
@@ -629,14 +678,17 @@ namespace OMNIX.Core.Context
                 case "VerticalFlip": return TriEquals(a.VerticalFlip, b.VerticalFlip);
                 case "LineVisible": return TriEquals(a.LineVisible, b.LineVisible);
                 case "FillType": return a.FillType >= 0 && a.FillType == b.FillType;
-                case "FillColorOle": return TextEquals(a.FillColorOle, b.FillColorOle);
-                case "LineColorOle": return TextEquals(a.LineColorOle, b.LineColorOle);
-                case "FontColorOle": return TextEquals(a.FontColorOle, b.FontColorOle);
+                case "FillColorOle": return ColorEquals(a.FillColorOle, b.FillColorOle);
+                case "LineColorOle": return ColorEquals(a.LineColorOle, b.LineColorOle);
+                case "FontColorOle": return ColorEquals(a.FontColorOle, b.FontColorOle);
                 case "FillTransparency":
                     return a.FillTransparency >= 0 && Near(a.FillTransparency, b.FillTransparency);
                 case "LineWeight":
                     return a.LineWeight >= 0 && Near(a.LineWeight, b.LineWeight);
                 case "FontName": return TextEquals(a.FontName, b.FontName);
+                case "FontNameComplexScript":
+                    return TextEquals(a.FontNameComplexScript,
+                        b.FontNameComplexScript);
                 case "FontSize":
                     return a.FontSize > 0 && Near(a.FontSize, b.FontSize);
                 case "Bold": return TriEquals(a.Bold, b.Bold);
@@ -697,6 +749,18 @@ namespace OMNIX.Core.Context
                 string.Equals(a, b, StringComparison.Ordinal);
         }
 
+        /// <summary>Colour equality where null/empty is the captured
+        /// no-fill state: restoring no-fill verified live null
+        /// against before null through TextEquals, which requires
+        /// non-empty — revert reported read-back failure after
+        /// succeeding, and retry then failed the after-guard.</summary>
+        private static bool ColorEquals(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a) && string.IsNullOrEmpty(b))
+                return true;
+            return TextEquals(a, b);
+        }
+
         private static bool Near(double a, double b)
         {
             // COM points round-trip through float; half a point of slack
@@ -748,7 +812,7 @@ namespace OMNIX.Core.Context
                 case "slide.footer":
                     after.FooterText = ArgString(args, "text", "");
                     // Mirrors apply: visible defaults to "has text".
-                    after.FooterVisible = args["visible"] != null
+                    after.FooterVisible = HasArg(args, "visible")
                         ? (ArgBool(args, "visible", true) ? 1 : 0)
                         : (after.FooterText.Length > 0 ? 1 : 0);
                     break;
@@ -806,7 +870,7 @@ namespace OMNIX.Core.Context
                             return false;
                         break;
                     case "BackgroundColorOle":
-                        if (!TextEquals(live.BackgroundColorOle,
+                        if (!ColorEquals(live.BackgroundColorOle,
                                 expectedAfter.BackgroundColorOle))
                             return false;
                         break;
@@ -972,17 +1036,17 @@ namespace OMNIX.Core.Context
             };
             if (cap == "table.banding")
             {
-                if (args["horizontal"] != null)
+                if (HasArg(args, "horizontal"))
                     expected.HorzBanding = ArgBool(args, "horizontal", true) ? 1 : 0;
-                if (args["vertical"] != null)
+                if (HasArg(args, "vertical"))
                     expected.VertBanding = ArgBool(args, "vertical", false) ? 1 : 0;
-                if (args["firstRow"] != null)
+                if (HasArg(args, "firstRow"))
                     expected.FirstRow = ArgBool(args, "firstRow", true) ? 1 : 0;
-                if (args["lastRow"] != null)
+                if (HasArg(args, "lastRow"))
                     expected.LastRow = ArgBool(args, "lastRow", false) ? 1 : 0;
-                if (args["firstColumn"] != null)
+                if (HasArg(args, "firstColumn"))
                     expected.FirstColumn = ArgBool(args, "firstColumn", false) ? 1 : 0;
-                if (args["lastColumn"] != null)
+                if (HasArg(args, "lastColumn"))
                     expected.LastColumn = ArgBool(args, "lastColumn", false) ? 1 : 0;
             }
             if (cap == "table.row_height")
@@ -1038,7 +1102,15 @@ namespace OMNIX.Core.Context
                 !FlagMatches(live.FirstColumn, expectedAfter.FirstColumn) ||
                 !FlagMatches(live.LastColumn, expectedAfter.LastColumn))
                 return false;
-            if (!SizesMatch(live.RowHeights, expectedAfter.RowHeights) ||
+            // Row heights are minimums, not exact values: apply
+            // verifies Height >= requested-0.5 because PowerPoint
+            // auto-grows a row to fit its text (and a narrowed
+            // column rewraps text taller). Demanding the requested
+            // height exactly made Reject refuse forever on an
+            // untouched table. A row shrunk below the expectation
+            // is a real later edit and still refuses. Column widths
+            // do not auto-grow, so they stay exact.
+            if (!HeightsMatch(live.RowHeights, expectedAfter.RowHeights) ||
                 !SizesMatch(live.ColumnWidths, expectedAfter.ColumnWidths))
                 return false;
             return true;
@@ -1047,6 +1119,20 @@ namespace OMNIX.Core.Context
         private static bool FlagMatches(int live, int expected)
         {
             return expected < 0 || (live >= 0 && live == expected);
+        }
+
+        private static bool HeightsMatch(List<double> live,
+                                         List<double> expected)
+        {
+            if (expected == null) return true;
+            if (live == null || live.Count != expected.Count) return false;
+            for (int i = 0; i < expected.Count; i++)
+            {
+                if (expected[i] < 0) continue; // unknown before-size
+                if (live[i] < 0 || live[i] < expected[i] - 0.5)
+                    return false;
+            }
+            return true;
         }
 
         private static bool SizesMatch(List<double> live,
@@ -1058,6 +1144,102 @@ namespace OMNIX.Core.Context
             {
                 if (expected[i] < 0) continue; // unknown before-size
                 if (live[i] < 0 || !Near(live[i], expected[i]))
+                    return false;
+            }
+            return true;
+        }
+
+        /// <summary>What a table revert may restore, by capability.
+        /// Restoring every before width/height for banding/add-row
+        /// clobbered size edits the user made after apply (the
+        /// after-guard ignores sizes there, so they were neither
+        /// guarded nor disclosed). Only the size dimension the
+        /// change itself owned is restored; a deleted row/column
+        /// restores only its own re-added size.</summary>
+        public sealed class TableRestore
+        {
+            public bool RestoreWidths;
+            public bool RestoreHeights;
+            public bool RestoreBanding;
+        }
+
+        public static TableRestore TableRestorePlan(string capability)
+        {
+            string cap = (capability ?? "").Trim().ToLowerInvariant();
+            return new TableRestore
+            {
+                RestoreWidths = cap == "table.column_width" ||
+                    cap == "table.delete_column",
+                RestoreHeights = cap == "table.row_height" ||
+                    cap == "table.delete_row",
+                RestoreBanding = cap == "table.banding"
+            };
+        }
+
+        /// <summary>Exact read-back of a table revert, separate from
+        /// the after-guard: guard semantics (heights as minimums,
+        /// unknown flags/sizes skipped) reported success when a
+        /// row stayed at its auto-grown 40 against before=10, or a
+        /// banding flag was never restored. Owned fields must match
+        /// exactly (height within float slack); unowned sizes are
+        /// the user's and are not verified.</summary>
+        public static bool VerifyRestoredTable(
+            JournalPptTableState live, JournalPptTableState before,
+            string capability, int restoredRow = 0,
+            int restoredColumn = 0)
+        {
+            if (live == null || before == null ||
+                live.CellTexts == null || before.CellTexts == null)
+                return false;
+            if (live.Rows != before.Rows ||
+                live.Columns != before.Columns ||
+                live.CellTexts.Count != before.CellTexts.Count)
+                return false;
+            for (int i = 0; i < live.CellTexts.Count; i++)
+                if (!SameText(live.CellTexts[i], before.CellTexts[i]))
+                    return false;
+            var plan = TableRestorePlan(capability);
+            if (plan.RestoreBanding)
+            {
+                if (!ExactFlag(live.HorzBanding, before.HorzBanding) ||
+                    !ExactFlag(live.VertBanding, before.VertBanding) ||
+                    !ExactFlag(live.FirstRow, before.FirstRow) ||
+                    !ExactFlag(live.LastRow, before.LastRow) ||
+                    !ExactFlag(live.FirstColumn, before.FirstColumn) ||
+                    !ExactFlag(live.LastColumn, before.LastColumn))
+                    return false;
+            }
+            // delete_row/column restores only the re-added size;
+            // other sizes are the user's later edits.
+            string cap = (capability ?? "").Trim().ToLowerInvariant();
+            if (plan.RestoreHeights &&
+                !ExactSizes(live.RowHeights, before.RowHeights,
+                    (cap == "table.delete_row" || cap == "table.row_height") ? restoredRow : 0))
+                return false;
+            if (plan.RestoreWidths &&
+                !ExactSizes(live.ColumnWidths, before.ColumnWidths,
+                    (cap == "table.delete_column" || cap == "table.column_width") ? restoredColumn : 0))
+                return false;
+            return true;
+        }
+
+        private static bool ExactFlag(int live, int before)
+        {
+            // Unknown before (-1) for an owned flag can never verify.
+            return before >= 0 && live == before;
+        }
+
+        private static bool ExactSizes(List<double> live,
+                                       List<double> before,
+                                       int onlyIndex = 0)
+        {
+            if (before == null) return false;
+            if (live == null || live.Count != before.Count) return false;
+            for (int i = 0; i < before.Count; i++)
+            {
+                if (onlyIndex >= 1 && i != onlyIndex - 1) continue;
+                if (before[i] <= 0) return false;
+                if (live[i] <= 0 || !Near(live[i], before[i]))
                     return false;
             }
             return true;
@@ -1211,16 +1393,17 @@ namespace OMNIX.Core.Context
                         "Each shapes entry must be a shape name or index (1..255 characters).");
                 ValidatePlainText(entry, "shapes entry");
                 int index;
-                bool numeric = int.TryParse(entry, out index);
-                if (numeric && index < 1)
+                bool isIndex = TryShapeIndex(entry, out index);
+                if (isIndex && index < 1)
                     throw new ArgumentException(
                         "Shape indices are one-based.");
-                // "01", "+1" and 1 are the same shape: canonicalise
-                // numeric entries so duplicates cannot slip past.
-                string canonical = numeric
-                    ? index.ToString(CultureInfo.InvariantCulture)
+                // "۲" and "2" are the same shape: duplicate detection
+                // on the raw spelling let both into one group call.
+                string seenKey = isIndex
+                    ? "#" + index.ToString(
+                        System.Globalization.CultureInfo.InvariantCulture)
                     : entry;
-                if (!seen.Add(canonical))
+                if (!seen.Add(seenKey))
                     throw new ArgumentException(
                         "Duplicate shape in shapes: " + entry);
                 result.Add(entry);
@@ -1288,6 +1471,47 @@ namespace OMNIX.Core.Context
             if (!any)
                 throw new ArgumentException(
                     "picture.crop needs at least one of left, right, top, bottom (points).");
+        }
+
+        /// <summary>shape.position preview validation: at least one
+        /// finite in-bounds field, exactly apply's bounds. Empty/
+        /// zero/NaN geometry used to reach confirmation, then throw
+        /// at apply — or succeed as a silent no-op with no journal.</summary>
+        public static void ValidateShapePositionArgs(JObject args)
+        {
+            bool any = false;
+            foreach (string key in new[] { "left", "top" })
+                if (HasArg(args, key))
+                { BoundedDouble(args, key, -5000, 10000); any = true; }
+            foreach (string key in new[] { "width", "height" })
+                if (HasArg(args, key))
+                { BoundedDouble(args, key, 1, 10000); any = true; }
+            if (!any)
+                throw new ArgumentException(
+                    "shape.position needs at least one of left, top, width, height.");
+        }
+
+        private static void BoundedDouble(JObject args, string key,
+            double min, double max)
+        {
+            double value;
+            if (!HostGuards.TryParseDoubleArg(
+                    ArgString(args, key, ""), out value) ||
+                double.IsNaN(value) || double.IsInfinity(value) ||
+                value < min || value > max)
+                throw new ArgumentException(key + " must be between " +
+                    min + " and " + max + ".");
+        }
+
+        public static void ValidateTextMarginsArgs(JObject args)
+        {
+            bool any = false;
+            foreach (string key in new[] { "left", "right", "top", "bottom" })
+                if (HasArg(args, key))
+                { BoundedDouble(args, key, 0, 500); any = true; }
+            if (!any)
+                throw new ArgumentException(
+                    "text.margins needs at least one of left, right, top, bottom.");
         }
 
         /// <summary>Office.XlChartType values for the chart.type
@@ -1447,6 +1671,7 @@ namespace OMNIX.Core.Context
                 FontColorOle = s.FontColorOle,
                 FillTransparency = s.FillTransparency,
                 LineWeight = s.LineWeight, FontName = s.FontName,
+                FontNameComplexScript = s.FontNameComplexScript,
                 FontSize = s.FontSize, Bold = s.Bold, Italic = s.Italic,
                 Alignment = s.Alignment, AutoSize = s.AutoSize,
                 MarginLeft = s.MarginLeft, MarginRight = s.MarginRight,
@@ -1505,10 +1730,26 @@ namespace OMNIX.Core.Context
             };
         }
 
+        // Explicit JSON null is absent, exactly as apply treats it
+        // (CapabilityArgs.Has): {"bold":null} used to count as a
+        // change here, so the journal guard expected Bold=0 for a
+        // field apply never touched and Reject always refused.
+        // Journal snapshot args are RAW model JSON, while the executor
+        // parses null-stripped args with CapabilityArgs.I/D/B (Persian
+        // digits, "2.0" ints, "1"/"0" bools). These parsers must mirror
+        // that exactly, or the expected-after guard diverges from what
+        // was applied and Reject refuses (or restores the wrong state).
+        internal static bool HasArg(JObject args, string key)
+        {
+            var token = args == null ? null : args[key];
+            return token != null && token.Type != JTokenType.Null;
+        }
+
         internal static string ArgString(JObject args, string key, string fallback)
         {
             var token = args == null ? null : args[key];
-            return token == null ? fallback : token.ToString();
+            return token == null || token.Type == JTokenType.Null
+                ? fallback : token.ToString();
         }
 
         // Expected-after parsing must agree with apply parsing

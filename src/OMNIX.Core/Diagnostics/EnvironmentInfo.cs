@@ -16,6 +16,18 @@ namespace OMNIX.Core.Diagnostics
         public string OfficeVersionRaw = "";     // e.g. "16.0.17928.20114" or "16.0"
         public string OfficePlatform = "";       // x64 | x86
         public string OfficeProduct = "";        // ClickToRun ProductReleaseIds, sanitized
+        // Click-to-Run update channel evidence: AudienceId GUID +
+        // CDNBaseUrl as read (channel was not read at all, so
+        // Current vs Monthly Enterprise vs Insider was unknowable
+        // from a bug file). Provenance says WHERE the office facts
+        // came from: click-to-run-64 | click-to-run-32 | msi |
+        // process-fallback | unknown. ProbeFailed lists probes that
+        // threw, so a measured negative is never confused with
+        // "could not detect".
+        public string OfficeAudienceId = "";
+        public string OfficeCdnBaseUrl = "";
+        public string OfficeProvenance = "unknown";
+        public string ProbeFailed = "";
         public int WindowsBuild;                 // e.g. 22631
         public string WindowsDisplay = "";       // e.g. "23H2"
         public bool DotNet48OrLater;
@@ -52,9 +64,22 @@ namespace OMNIX.Core.Diagnostics
         /// 2016-365 report major 16, so this needs ProductReleaseIds; without
         /// them a 16.0 install is only known to be "2016 or newer" and the
         /// feature floor stays Office 2016 (fail closed).</summary>
+        /// <summary>Major with the Click-to-Run fallback: product
+        /// ids present but VersionToReport unreadable still proves a
+        /// 16.0-family install (all C2R Office is major 16), instead
+        /// of major 0 / "Office ?" / not-ready.</summary>
+        public int EffectiveOfficeMajor
+        {
+            get
+            {
+                if (OfficeMajor > 0) return OfficeMajor;
+                return string.IsNullOrEmpty(OfficeProduct) ? 0 : 16;
+            }
+        }
+
         public OfficeRelease Release
         {
-            get { return OfficeCompatibility.Classify(OfficeMajor, OfficeBuild, OfficeProduct); }
+            get { return OfficeCompatibility.Classify(EffectiveOfficeMajor, OfficeBuild, OfficeProduct); }
         }
 
         public string OfficeName
@@ -134,6 +159,10 @@ namespace OMNIX.Core.Diagnostics
                 OfficeVersionRaw = OfficeVersionRaw,
                 OfficePlatform = OfficePlatform,
                 OfficeProduct = OfficeProduct,
+                OfficeAudienceId = OfficeAudienceId,
+                OfficeCdnBaseUrl = OfficeCdnBaseUrl,
+                OfficeProvenance = OfficeProvenance,
+                ProbeFailed = ProbeFailed,
                 WindowsBuild = WindowsBuild,
                 WindowsDisplay = WindowsDisplay,
                 DotNet48OrLater = DotNet48OrLater,
@@ -146,7 +175,7 @@ namespace OMNIX.Core.Diagnostics
 
         public bool IsReady
         {
-            get { return DotNet48OrLater && VstoRuntimePresent && CompatibilityGate.IsWindowsSupported(WindowsBuild) && OfficeMajor >= OfficeCompatibility.MinimumSupportedMajor && SelfCheckHints(false).Count == 0; }
+            get { return DotNet48OrLater && VstoRuntimePresent && CompatibilityGate.IsWindowsSupported(WindowsBuild) && EffectiveOfficeMajor >= OfficeCompatibility.MinimumSupportedMajor && SelfCheckHints(false).Count == 0; }
         }
 
         /// <summary>Short fix hints when registration/load looks broken; empty = healthy.</summary>
@@ -169,12 +198,12 @@ namespace OMNIX.Core.Diagnostics
             if (!VstoRuntimePresent)
                 hints.Add(fa ? "VSTO Runtime نصب نیست؛ نصاب OMNIX را دوباره اجرا کنید."
                              : "VSTO Runtime missing; re-run the OMNIX installer.");
-            if (OfficeMajor > 0 && OfficeMajor < OfficeCompatibility.MinimumSupportedMajor)
+            if (EffectiveOfficeMajor > 0 && EffectiveOfficeMajor < OfficeCompatibility.MinimumSupportedMajor)
                 hints.Add(fa ? "این نسخهٔ Office قدیمی است؛ Office 2013 یا جدیدتر لازم است."
                              : "This Office is too old; Office 2013 or newer is required.");
             // Unknown is the fail-closed case: it must explain
             // itself, not show "Check needed" with zero hints.
-            if (OfficeMajor <= 0)
+            if (EffectiveOfficeMajor <= 0)
                 hints.Add(fa ? "نسخهٔ Office شناسایی نشد؛ نصاب OMNIX را دوباره اجرا کنید."
                              : "Office version could not be detected; re-run the OMNIX installer.");
             if (WindowsBuild > 0 && !CompatibilityGate.IsWindowsSupported(WindowsBuild))
@@ -228,6 +257,11 @@ namespace OMNIX.Core.Diagnostics
         public static OfficeRelease Classify(int officeMajor, int officeBuild,
             string productReleaseIds)
         {
+            string ids = productReleaseIds ?? "";
+            // Product ids without a readable version still prove a
+            // 16.0-family Click-to-Run install.
+            if (officeMajor == 0 && ids.Trim().Length > 0)
+                officeMajor = 16;
             switch (officeMajor)
             {
                 case 12: return OfficeRelease.Office2007;
@@ -238,16 +272,37 @@ namespace OMNIX.Core.Diagnostics
                     return officeMajor > 16 ? OfficeRelease.FutureOffice
                                             : OfficeRelease.Unknown;
             }
-            string ids = productReleaseIds ?? "";
-            if (ids.IndexOf("O365", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                ids.IndexOf("Microsoft365", StringComparison.OrdinalIgnoreCase) >= 0)
-                return OfficeRelease.Microsoft365;
-            if (ids.IndexOf("2024", StringComparison.Ordinal) >= 0)
-                return OfficeRelease.Office2024;
-            if (ids.IndexOf("2021", StringComparison.Ordinal) >= 0)
-                return OfficeRelease.Office2021;
-            if (ids.IndexOf("2019", StringComparison.Ordinal) >= 0)
-                return OfficeRelease.Office2019;
+            // Token-wise, suite/host products only: substring search
+            // over the whole list let "Visio2021Retail" upgrade a
+            // ProPlus2019 suite to 2021 and the Excel function gate
+            // then allowed functions the real Excel lacks.
+            var suite = new List<string>();
+            var all = new List<string>();
+            foreach (string raw in ids.Split(','))
+            {
+                string token = raw.Trim();
+                if (token.Length == 0) continue;
+                all.Add(token);
+                if (!token.StartsWith("Visio",
+                        StringComparison.OrdinalIgnoreCase) &&
+                    !token.StartsWith("Project",
+                        StringComparison.OrdinalIgnoreCase))
+                    suite.Add(token);
+            }
+            List<string> scope = suite.Count > 0 ? suite : all;
+            foreach (string token in scope)
+                if (token.IndexOf("O365",
+                        StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    token.IndexOf("Microsoft365",
+                        StringComparison.OrdinalIgnoreCase) >= 0)
+                    return OfficeRelease.Microsoft365;
+            // Newest suite year wins within the suite scope.
+            foreach (string year in new[] { "2024", "2021", "2019" })
+                foreach (string token in scope)
+                    if (token.IndexOf(year, StringComparison.Ordinal) >= 0)
+                        return year == "2024" ? OfficeRelease.Office2024
+                            : year == "2021" ? OfficeRelease.Office2021
+                            : OfficeRelease.Office2019;
             // Known ids without a year = 2016 Click-to-Run; no ids at all
             // (MSI 2016, or detection missed Click-to-Run) = same floor.
             return OfficeRelease.Office2016;
@@ -284,10 +339,22 @@ namespace OMNIX.Core.Diagnostics
                 { "IF", 12 }, { "IFERROR", 12 }, { "INDEX", 12 }, { "MATCH", 12 },
                 { "VLOOKUP", 12 }, { "MAX", 12 }, { "MIN", 12 }, { "ROUND", 12 },
                 { "SUBSTITUTE", 12 }, { "SUMPRODUCT", 12 }, { "ISNUMBER", 12 }, { "ISTEXT", 12 },
+                { "ISBLANK", 12 }, { "NOT", 12 }, { "COUNTBLANK", 12 },
                 // Long-criteria/distinct-count forms: LEN, MMULT and
                 // TRANSPOSE predate the 2013 floor by decades.
                 { "LEN", 12 }, { "MMULT", 12 }, { "TRANSPOSE", 12 },
+                // Typed-field validation formulas (jalali-date/phone).
+                { "LEFT", 12 }, { "MID", 12 }, { "RIGHT", 12 }, { "VALUE", 12 },
+                // Jalali live-validation + row-presence forms: all
+                // ancient text/logic functions, pre-2013 by decades.
+                { "TRIM", 12 }, { "MOD", 12 }, { "FIND", 12 }, { "CHOOSE", 12 }, { "ABS", 12 }, { "INT", 12 },
                 { "TEXT", 12 }, { "TODAY", 12 }, { "ROW", 12 }, { "COLUMN", 12 }, { "IFNA", 15 },
+                // ISERROR: classic, compiler-emitted; absent here it
+                // failed closed (not-2013-safe). LEN/MID/LEFT/VALUE/
+                // RIGHT/NOT/ISBLANK/ABS/INT/MOD are listed above.
+                { "ISERROR", 12 },
+
+                { "SEARCH", 12 },
                 // ExcelAnalysis catalogue: MEDIAN/LARGE/SMALL are ancient;
                 // AGGREGATE and RANK.EQ arrived in Office 2010 (14), still
                 // inside the 2013 floor. MAXIFS/MINIFS (16/365) stay out.

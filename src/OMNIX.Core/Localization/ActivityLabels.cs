@@ -49,6 +49,10 @@ namespace OMNIX.Core.Localization
             text = ReplacePrefix(text, "text tool protocol",
                 T("S.Activity.TextToolProtocol"));
             // Gateway labels that leaked English into the fa pane.
+            text = ReplacePrefix(text, "settings",
+                T("S.Activity.Settings"));
+            text = ReplacePrefix(text, "retrying",
+                T("S.Activity.Retrying"));
             text = ReplacePrefix(text,
                 "alignment · execute now, no more listing",
                 T("S.Activity.AlignmentExecute"));
@@ -58,6 +62,12 @@ namespace OMNIX.Core.Localization
                 T("S.Activity.ReadingModelReply"));
             text = ReplacePrefix(text, "plan required",
                 T("S.Activity.PlanRequired"));
+            text = ReplacePrefix(text, "alignment",
+                T("S.Activity.Alignment"));
+            text = text.Replace(" · attempt ",
+                " · " + T("S.Activity.Attempt") + " ");
+            text = text.Replace(" · execute now, no more listing",
+                " · " + T("S.Activity.ExecuteNow"));
 
             text = text.Replace(" · round ",
                 " · " + T("S.Activity.Round") + " ");
@@ -87,12 +97,16 @@ namespace OMNIX.Core.Localization
             // Whole-segment only: a boundary-less Replace corrupted
             // "failedWrites=2" into "ناموفقWrites=2" and rewrote sheet
             // names containing " · complete".
-            text = ReplaceSegment(text, "inspect", T("S.Activity.Inspect"));
-            text = ReplaceSegment(text, "preview", T("S.Activity.Preview"));
-            text = ReplaceSegment(text, "complete", T("S.Activity.Complete"));
-            text = ReplaceSegment(text, "failed", T("S.Activity.Failed"));
-            text = ReplaceSegment(text, "cancelled", T("S.Activity.Cancelled"));
-            text = ReplaceSegment(text, "visual", T("S.Activity.Visual"));
+            // Phase is appended LAST by ChatView, so only the last
+            // segment may be a phase: a sheet/target segment named
+            // "complete" in the middle (before at=/why=) is exact
+            // target text and must not be rewritten.
+            text = ReplaceLastSegment(text, "inspect", T("S.Activity.Inspect"));
+            text = ReplaceLastSegment(text, "preview", T("S.Activity.Preview"));
+            text = ReplaceLastSegment(text, "complete", T("S.Activity.Complete"));
+            text = ReplaceLastSegment(text, "failed", T("S.Activity.Failed"));
+            text = ReplaceLastSegment(text, "cancelled", T("S.Activity.Cancelled"));
+            text = ReplaceLastSegment(text, "visual", T("S.Activity.Visual"));
             // Where/why/scope segments (at=/why=/queryChars=/rows=…):
             // canonical tokens from WhereWhy + executor scope counts,
             // localized segment-wise so exact tool/target text in the
@@ -100,25 +114,34 @@ namespace OMNIX.Core.Localization
             // executor never puts query/document values in a label.
             string[] segments = text.Split(
                 new[] { " · " }, StringSplitOptions.None);
+            bool seenWhereWhy = false;
             for (int i = 0; i < segments.Length; i++)
             {
                 string seg = segments[i];
                 if (seg.StartsWith("at=", StringComparison.Ordinal))
+                {
+                    seenWhereWhy = true;
                     segments[i] = T("S.Activity.At") + "=" +
                         Place(seg.Substring(3), fa);
+                }
                 else if (seg.StartsWith("why=", StringComparison.Ordinal))
+                {
+                    seenWhereWhy = true;
                     segments[i] = T("S.Activity.Why") + "=" +
                         Purpose(seg.Substring(4), fa);
-                else if (seg == "verify")
+                }
+                else if (seg == "verify" && i == segments.Length - 1)
                     segments[i] = T("S.Activity.Verify");
-                else if (seg == "apply")
+                else if (seg == "apply" && i == segments.Length - 1)
                     segments[i] = T("S.Activity.Apply");
-                else if (seg == "repair")
+                else if (seg == "repair" && i == segments.Length - 1)
                     segments[i] = T("S.Activity.Repair");
                 else
                 {
+                    // Scope counts follow at=/why=; a target segment
+                    // like a sheet named "rows=5" before them is exact.
                     int eq = seg.IndexOf('=');
-                    if (eq > 0)
+                    if (seenWhereWhy && eq > 0)
                     {
                         string scoped = ScopeWord(seg.Substring(0, eq), fa);
                         if (scoped != null)
@@ -200,9 +223,21 @@ namespace OMNIX.Core.Localization
                     System.Globalization.CultureInfo.InvariantCulture);
                 if (value.EndsWith(".0", StringComparison.Ordinal))
                     value = value.Substring(0, value.Length - 2);
+                // Persian decimal separator, not a Latin point left
+                // behind after digit localization (۳٫۲, not ۳.۲).
+                if (fa) value = value.Replace('.', '٫');
                 return value + sec;
             }
             int totalSeconds = (int)span.TotalSeconds;
+            if (totalSeconds >= 3600)
+                return (totalSeconds / 3600) + ":" +
+                    ((totalSeconds % 3600) / 60).ToString("00",
+                        System.Globalization.CultureInfo.InvariantCulture) + ":" +
+                    (totalSeconds % 60).ToString("00",
+                        System.Globalization.CultureInfo.InvariantCulture) +
+                    // h:mm:ss is HOURS: labelling it minutes ("m" /
+                    // دقیقه) understated a long build 60x.
+                    (fa ? " ساعت" : "h");
             return (totalSeconds / 60) + ":" +
                 (totalSeconds % 60).ToString("00",
                     System.Globalization.CultureInfo.InvariantCulture) +
@@ -244,6 +279,7 @@ namespace OMNIX.Core.Localization
                 case "slide": return fa ? "اسلاید" : "slide";
                 case "current_view": return fa ? "نمای فعلی" : "current view";
                 case "provider": return fa ? "ارائه‌دهنده مدل" : "model provider";
+                case "confirmation": return fa ? "تأیید کاربر" : "user confirmation";
                 case "office_context": return fa ? "زمینه آفیس" : "Office context";
                 default: return token.Replace('_', ' ');
             }
@@ -298,6 +334,11 @@ namespace OMNIX.Core.Localization
                 case "text_protocol_call": return fa ? "فراخوان ابزار متنی" : "text tool call";
                 case "malformed_arguments": return fa ? "آرگومان ابزار خراب بود" : "malformed tool arguments";
                 case "show_tool": return fa ? "نمایش ابزار در روبان" : "show the ribbon tool";
+                case "user_decision": return fa ? "تصمیم کاربر" : "user decision";
+                case "transient_failure": return fa ? "خطای گذرای ارائه‌دهنده" : "transient provider failure";
+                case "no_model_selected": return fa ? "مدلی انتخاب نشده" : "no model selected";
+                case "raw_tool_xml_unparsed": return fa ? "فراخوان متنی ابزار خوانده نشد" : "text tool call could not be read";
+                case "discovery_loop": return fa ? "حلقه جستجو بدون پیشرفت" : "discovery loop without progress";
                 default: return token.Replace('_', ' ');
             }
         }
@@ -358,10 +399,27 @@ namespace OMNIX.Core.Localization
                 case "S.Activity.RepairingToolCall": return fa ? "اصلاح فراخوان ابزار" : "repairing tool call";
                 case "S.Activity.ReadingModelReply": return fa ? "خواندن پاسخ مدل" : "reading model reply";
                 case "S.Activity.PlanRequired": return fa ? "برنامه لازم است" : "plan required";
+                case "S.Activity.Settings": return fa ? "تنظیمات" : "Settings";
+                case "S.Activity.Retrying": return fa ? "تلاش دوباره" : "Retrying";
+                case "S.Activity.ReadingReply": return fa ? "خواندن پاسخ مدل" : "Reading model reply";
+                case "S.Activity.Alignment": return fa ? "هم‌ترازی" : "Alignment";
+                case "S.Activity.Attempt": return fa ? "تلاش" : "attempt";
+                case "S.Activity.ExecuteNow": return fa ? "همین حالا اجرا کن، فهرست‌کردن بس است" : "execute now, no more listing";
                 case "S.Activity.At": return fa ? "در" : "at";
                 case "S.Activity.Why": return fa ? "برای" : "why";
                 default: return key;
             }
+        }
+
+        private static string ReplaceLastSegment(string text, string token,
+            string replacement)
+        {
+            string needle = " · " + token;
+            if (text.EndsWith(needle, StringComparison.Ordinal))
+                return text.Substring(0, text.Length - needle.Length) +
+                    " · " + replacement;
+            if (text == token) return replacement;
+            return text;
         }
 
         private static string ReplaceSegment(string text, string token,

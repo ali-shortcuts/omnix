@@ -5,6 +5,7 @@ using System.IO;
 using System.Windows;
 #endif
 using System.Xml;
+using OMNIX.Core.Logging;
 
 namespace OMNIX.Core.Localization
 {
@@ -69,7 +70,14 @@ namespace OMNIX.Core.Localization
             foreach (Action<string> handler in handlers.GetInvocationList())
             {
                 try { handler(normalized); }
-                catch { /* a listener must never break the language switch */ }
+                catch (Exception ex)
+                {
+                    // Isolated, but never silent: a failing ribbon/pane
+                    // relabel handler left no monitor particle at all
+                    // (ThemeManager already logs its handlers).
+                    Logger.Error("ui",
+                        "LanguageChanged handler failed", ex);
+                }
             }
         }
 

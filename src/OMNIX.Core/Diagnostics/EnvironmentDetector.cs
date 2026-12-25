@@ -35,12 +35,21 @@ namespace OMNIX.Core.Diagnostics
                     return hit;
                 }
                 var info = new EnvironmentInfo { CurrentHost = currentHost ?? "" };
-                try { ProbeOffice(info); } catch (Exception ex) { Logger.Error("diagnostics", "Office probe failed", ex); }
-                try { ProbeWindows(info); } catch (Exception ex) { Logger.Error("diagnostics", "Windows probe failed", ex); }
-                try { ProbeRuntimes(info); } catch (Exception ex) { Logger.Error("diagnostics", "Runtime probe failed", ex); }
-                try { ProbeAddinRegistration(info); } catch (Exception ex) { Logger.Error("diagnostics", "Add-in probe failed", ex); }
+                var failed = new System.Collections.Generic.List<string>();
+                try { ProbeOffice(info); } catch (Exception ex) { failed.Add("office"); Logger.Error("diagnostics", "Office probe failed", ex); }
+                try { ProbeWindows(info); } catch (Exception ex) { failed.Add("windows"); Logger.Error("diagnostics", "Windows probe failed", ex); }
+                try { ProbeRuntimes(info); } catch (Exception ex) { failed.Add("runtimes"); Logger.Error("diagnostics", "Runtime probe failed", ex); }
+                try { ProbeAddinRegistration(info); } catch (Exception ex) { failed.Add("addin"); Logger.Error("diagnostics", "Add-in probe failed", ex); }
+                // A probe that threw is "could not detect", not a
+                // measured negative: record which, and do not cache
+                // the partial snapshot for the full TTL (a transient
+                // failure froze "re-run installer" hints for 10 min).
+                info.ProbeFailed = string.Join(",", failed.ToArray());
                 _cached = info;
-                _cachedAtUtc = DateTime.UtcNow;
+                _cachedAtUtc = failed.Count == 0
+                    ? DateTime.UtcNow
+                    : DateTime.UtcNow - CacheTtl +
+                      TimeSpan.FromSeconds(30);
                 Logger.Startup("Environment: " + info.SystemCard(false) +
                     " | Word=" + info.WordInstalled + " Excel=" + info.ExcelInstalled +
                     " PowerPoint=" + info.PowerPointInstalled +
@@ -100,14 +109,61 @@ namespace OMNIX.Core.Diagnostics
             // version and product ids (the only reliable way to tell
             // 2016/2019/2021/2024/365 apart -- all report major 16).
             const string c2r = @"SOFTWARE\Microsoft\Office\ClickToRun\Configuration";
-            info.OfficePlatform = Cap(HklmString(c2r, "Platform"), 16);
-            info.OfficeVersionRaw = Cap(
-                HklmString(c2r, "VersionToReport") ??
-                HklmString(c2r, "ClientVersionToReport"), 32);
-            string products = HklmString(c2r, "ProductReleaseIds") ?? "";
+            // ALL Click-to-Run values from ONE registry view (the
+            // view that carries ProductReleaseIds, else the first
+            // with any value): per-value 64-then-32 fallback mixed
+            // Platform from one install with Version/Product from a
+            // stale side-by-side WOW6432 key, with no source noted.
+            string platform = null, version = null, products = null;
+            string audience = null, cdn = null, viewUsed = null;
+            foreach (var view in new[]
+                { RegistryView.Registry64, RegistryView.Registry32 })
+            {
+                string p = null, v = null, ids = null, aud = null,
+                    cdnUrl = null;
+                try
+                {
+                    using (var baseKey = RegistryKey.OpenBaseKey(
+                        RegistryHive.LocalMachine, view))
+                    using (var key = baseKey.OpenSubKey(c2r))
+                    {
+                        if (key != null)
+                        {
+                            p = key.GetValue("Platform") as string;
+                            v = key.GetValue("VersionToReport") as string ??
+                                key.GetValue("ClientVersionToReport")
+                                    as string;
+                            ids = key.GetValue("ProductReleaseIds")
+                                as string;
+                            aud = key.GetValue("AudienceId") as string;
+                            cdnUrl = key.GetValue("CDNBaseUrl") as string;
+                        }
+                    }
+                }
+                catch { /* view unavailable on this Windows bitness */ }
+                bool any = !string.IsNullOrEmpty(p) ||
+                    !string.IsNullOrEmpty(v) ||
+                    !string.IsNullOrEmpty(ids);
+                if (any && (viewUsed == null ||
+                        !string.IsNullOrEmpty(ids)))
+                {
+                    platform = p; version = v; products = ids;
+                    audience = aud; cdn = cdnUrl;
+                    viewUsed = view == RegistryView.Registry64
+                        ? "click-to-run-64" : "click-to-run-32";
+                    if (!string.IsNullOrEmpty(ids)) break;
+                }
+            }
+            info.OfficePlatform = Cap(platform, 16);
+            info.OfficeVersionRaw = Cap(version, 32);
+            products = products ?? "";
             // 80 chars could cut a later O365/2024 token off a long
             // id list and misclassify the release family.
             info.OfficeProduct = products.Length > 512 ? products.Substring(0, 512) : products;
+            // Update channel evidence (was never read).
+            info.OfficeAudienceId = Cap(audience, 64);
+            info.OfficeCdnBaseUrl = Cap(cdn, 256);
+            if (viewUsed != null) info.OfficeProvenance = viewUsed;
             // App Paths: which hosts are actually installed (any install type).
             info.ExcelInstalled = AppPathExists("EXCEL.EXE");
             info.WordInstalled = AppPathExists("WINWORD.EXE");
@@ -121,6 +177,8 @@ namespace OMNIX.Core.Diagnostics
                             @"\Common\InstallRoot", "Path") != null)
                     {
                         info.OfficeVersionRaw = version;
+                        if (info.OfficeProvenance == "unknown")
+                            info.OfficeProvenance = "msi";
                         break;
                     }
                 }
@@ -128,7 +186,11 @@ namespace OMNIX.Core.Diagnostics
             // In-process add-in: the process bitness IS the Office
             // bitness, so this fallback is exact, not a guess.
             if (info.OfficePlatform.Length == 0)
+            {
                 info.OfficePlatform = Environment.Is64BitProcess ? "x64" : "x86";
+                if (info.OfficeProvenance == "unknown")
+                    info.OfficeProvenance = "process-fallback";
+            }
         }
 
         private static string Cap(string value, int max)

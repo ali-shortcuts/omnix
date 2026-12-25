@@ -112,18 +112,42 @@ namespace OMNIX.Core.Errors
                     ex.GetType().Name + ": " + ex.Message, Strings.T("Err.GenericFix"));
             }
 
+            // PrivacyGate (gateway) throws two fixed English
+            // sentences; in a Persian pane they were the only
+            // unlocalized error text. Map exactly those two to the
+            // string tables here, UI-side. The LocalOnly message is
+            // already localized (with the provider name) and passes
+            // through unchanged.
+            string message = om.Message;
+            string fix = om.SuggestedFix;
+            if (om.Code == ErrorCode.PRIVACY_BLOCKED)
+            {
+                if (message != null && message.StartsWith(
+                        "You declined sending", StringComparison.Ordinal))
+                {
+                    message = Strings.T("S.Privacy.Declined");
+                    fix = Strings.T("S.Privacy.DeclinedFix");
+                }
+                else if (message != null && message.StartsWith(
+                        "Cloud send requires confirmation",
+                        StringComparison.Ordinal))
+                {
+                    message = Strings.T("S.Privacy.NoHandler");
+                    fix = Strings.T("S.Privacy.DeclinedFix");
+                }
+            }
             var sb = new StringBuilder();
             sb.AppendLine("[" + om.Code + "]");
-            sb.AppendLine(om.Message);
+            sb.AppendLine(message);
             if (!string.IsNullOrEmpty(om.TechnicalDetails))
             {
                 sb.AppendLine();
                 sb.AppendLine(Strings.T("Err.TechnicalDetails") + " " + om.TechnicalDetails);
             }
-            if (!string.IsNullOrEmpty(om.SuggestedFix))
+            if (!string.IsNullOrEmpty(fix))
             {
                 sb.AppendLine();
-                sb.AppendLine(Strings.T("Err.SuggestedFix") + " " + om.SuggestedFix);
+                sb.AppendLine(Strings.T("Err.SuggestedFix") + " " + fix);
             }
             return sb.ToString();
         }
