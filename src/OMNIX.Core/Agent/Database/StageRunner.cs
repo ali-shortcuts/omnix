@@ -32,10 +32,26 @@ namespace OMNIX.Core.Agent.Database
         /// verification-warning stage is Completed but never Verified;
         /// progress text must quote this count as "verified".</summary>
         public int Verified;
+        /// <summary>Stages whose write was attempted at least once,
+        /// including a failed stage that may have partially applied
+        /// before throwing (sheet created, then COM died writing
+        /// cells). Applied alone under-reported it as never run, so
+        /// the created sheet got no citation and no Reject journal
+        /// entry — an orphan the user could not undo.</summary>
+        public int Attempted;
+        /// <summary>The failed/stopped stage's write was attempted
+        /// but never confirmed landed: its target may exist and must
+        /// be probed/journalled, never assumed absent.</summary>
+        public bool FailedStageMayHaveApplied;
         public int Total;
         public string FailedStageId;
         public string Failure;
         public System.Collections.Generic.List<string> Warnings =
+            new System.Collections.Generic.List<string>();
+        /// <summary>Stage ids whose verification warned, parallel to
+        /// Warnings: the monitor needs the exact stage without parsing
+        /// warning text (which may carry sheet/field labels).</summary>
+        public System.Collections.Generic.List<string> WarningStageIds =
             new System.Collections.Generic.List<string>();
 
         public bool Success { get { return Outcome == StageRunOutcome.Completed && Warnings.Count == 0; } }
@@ -57,6 +73,7 @@ namespace OMNIX.Core.Agent.Database
     public sealed class StageRunner
     {
         /// <summary>Null = stage may run; otherwise the rejection reason.</summary>
+        public Action<CompiledStage, long, string> OnStageEnd;
         public Func<CompiledStage, string> BeforeWrite;
         /// <summary>Records apply intent (plan checkpoint) before the write.</summary>
         public Action MarkApplying;
@@ -85,6 +102,14 @@ namespace OMNIX.Core.Agent.Database
         /// step, aborting the build. Final VerifyAll rechecks waived
         /// steps: cosmetic may stay waived, functional may not.</summary>
         public Action<CompiledStage> OnWarningContinue;
+        /// <summary>Optional per-stage confirmation gate, awaited
+        /// before the stage applies. False stops the build with the
+        /// exact completed count (remaining stages not applied).
+        /// The executor wires this for a mid-build Edit-&gt;Plan
+        /// tightening: stages bypass the per-write confirmation, so
+        /// without this gate the remaining stages applied with no
+        /// Plan confirmation at all.</summary>
+        public Func<CompiledStage, Task<bool>> ConfirmStage;
 
         public async Task<StageRunResult> RunAsync(IList<CompiledStage> stages)
         {
@@ -102,6 +127,8 @@ namespace OMNIX.Core.Agent.Database
                 // still counts it in Completed: the partial-state
                 // report must not claim an applied stage never ran.
                 bool applied = false;
+                bool attempted = false;
+                var stageWatch = System.Diagnostics.Stopwatch.StartNew();
                 try
                 {
                     if (stage == null)
@@ -110,15 +137,25 @@ namespace OMNIX.Core.Agent.Database
                     EnsureScope?.Invoke();
                     string rejection = BeforeWrite == null ? null : BeforeWrite(stage);
                     if (rejection != null)
+                    {
+                        EndFailed(stage, stageWatch, "rejected");
                         return Fail(result, StageRunOutcome.Rejected, stage,
                             "stage " + stage.Id + " rejected: " + rejection);
+                    }
 
+                    if (ConfirmStage != null &&
+                        !await ConfirmStage(stage).ConfigureAwait(true))
+                        return Fail(result, StageRunOutcome.Stopped, stage,
+                            "confirmation declined before stage " + stage.Id +
+                            " (" + stage.Description +
+                            "); remaining stages were not applied");
                     OnPhase?.Invoke(stage, "apply");
                     if (Pace != null) await Pace().ConfigureAwait(true);
                     EnsureScope?.Invoke();
                     try
                     {
                         MarkApplying?.Invoke();
+                        if (!attempted) { attempted = true; result.Attempted++; }
                         Apply(stage);
                         if (!applied) { applied = true; result.Applied++; }
                     }
@@ -136,8 +173,9 @@ namespace OMNIX.Core.Agent.Database
                         // for model writes.
                         try
                         {
-                            if (!IsReplaySafe(stage)) throw ex;
+                            if (!IsReplaySafe(stage)) throw;
                             MarkApplying?.Invoke();
+                            if (!attempted) { attempted = true; result.Attempted++; }
                             Apply(stage);
                             if (!applied) { applied = true; result.Applied++; }
                         }
@@ -147,10 +185,9 @@ namespace OMNIX.Core.Agent.Database
                             // Cosmetic COM failure (freeze panes with
                             // no active window, tab colour, banding,
                             // format) must never abort a database
-                            // build — the PageSetup FitToPagesTall
-                            // class at stage level. Warn, waive,
-                            // build everything else; functional
-                            // stages still fail the build honestly.
+                            // build. Warn, waive, build everything
+                            // else; functional stages still fail the
+                            // build honestly with an end particle.
                             if (stage.Cosmetic)
                             {
                                 result.Warnings.Add("stage " + stage.Id +
@@ -158,8 +195,12 @@ namespace OMNIX.Core.Agent.Database
                                 if (OnWarningContinue != null)
                                     OnWarningContinue(stage);
                                 result.Completed++;
+                                EndFailed(stage, stageWatch, "warning");
                                 continue;
                             }
+                            if (attempted && !applied)
+                                result.FailedStageMayHaveApplied = true;
+                            EndFailed(stage, stageWatch, "apply_failed");
                             return Fail(result, StageRunOutcome.ApplyFailed, stage,
                                 "stage " + stage.Id + " (" + stage.Description + ") failed: " + ex2.Message +
                                 (object.ReferenceEquals(ex, ex2) ? ""
@@ -189,6 +230,7 @@ namespace OMNIX.Core.Agent.Database
                                 EnsureScope?.Invoke();
                                 OnPhase?.Invoke(stage, "repair");
                                 MarkApplying?.Invoke();
+                                if (!attempted) { attempted = true; result.Attempted++; }
                                 Apply(stage);
                                 if (!applied) { applied = true; result.Applied++; }
                                 verification = await Verify(stage).ConfigureAwait(true) ?? "";
@@ -212,17 +254,34 @@ namespace OMNIX.Core.Agent.Database
                         {
                             result.Warnings.Add("stage " + stage.Id +
                                 " verification warning: " + verification);
+                            result.WarningStageIds.Add(stage.Id);
                             if (OnWarningContinue != null)
                                 OnWarningContinue(stage);
                         }
                     }
-                    if (Verify != null && verification.StartsWith(
-                            "POSTCONDITIONS PASSED", StringComparison.Ordinal))
-                        result.Verified++;
+                    bool verifiedNow = Verify != null &&
+                        verification.StartsWith(
+                            "POSTCONDITIONS PASSED", StringComparison.Ordinal);
+                    if (verifiedNow) result.Verified++;
                     result.Completed++;
+                    // Monitor particle must never fail the build it
+                    // observes (a throwing journal turned a verified
+                    // stage into verification_failed + a second end
+                    // particle).
+                    try
+                    {
+                        if (OnStageEnd != null)
+                            OnStageEnd(stage, stageWatch.ElapsedMilliseconds,
+                                verifiedNow ? "verified"
+                                : Verify == null ? "unverified" : "warning");
+                    }
+                    catch { }
                 }
                 catch (OperationCanceledException)
                 {
+                    if (attempted && !applied)
+                        result.FailedStageMayHaveApplied = true;
+                    EndFailed(stage, stageWatch, "stopped");
                     return Fail(result, StageRunOutcome.Stopped, stage,
                         "stopped during stage " + stage.Id + " (" + stage.Description + ")");
                 }
@@ -231,7 +290,16 @@ namespace OMNIX.Core.Agent.Database
                     // Seam failures (plan check, reveal, pace, verify) must
                     // preserve exact partial state, never escape as a
                     // generic failure losing completed count/journal.
-                    return Fail(result, StageRunOutcome.ApplyFailed, stage,
+                    // A seam failure AFTER the write landed (verify
+                    // throwing) is a verification failure, not an
+                    // apply failure: Applied already counts the stage.
+                    if (attempted && !applied)
+                        result.FailedStageMayHaveApplied = true;
+                    EndFailed(stage, stageWatch,
+                        applied ? "verification_failed" : "apply_failed");
+                    return Fail(result,
+                        applied ? StageRunOutcome.VerificationFailed
+                                : StageRunOutcome.ApplyFailed, stage,
                         "stage " + stage.Id + " (" + stage.Description +
                         ") failed: " + ex.Message);
                 }
@@ -269,11 +337,15 @@ namespace OMNIX.Core.Agent.Database
                     switch (capability)
                     {
                         case "range.fill_down":
+                        case "range.hide_columns": // set Hidden=true converges
                         case "validation.list":
+                        case "validation.custom_formula":
                         case "window.freeze_panes":
                         case "worksheet.tab_color":
                         case "page.orientation":
-                        case "sheet.heading":
+                        // sheet.heading refuses a non-empty target:
+                        // re-applying a landed heading always throws,
+                        // so it is NOT replay-safe.
                         case "shape.text":
                         case "shape.format":
                         case "table.cell_text":
@@ -288,6 +360,18 @@ namespace OMNIX.Core.Agent.Database
                 default:
                     return false;
             }
+        }
+
+        // Failure end particle: without it the stage that stopped
+        // the build had no duration/outcome event at all (only the
+        // executor's terminal summary), so the monitor could not
+        // tell how long the failing stage ran.
+        private void EndFailed(CompiledStage stage,
+            System.Diagnostics.Stopwatch watch, string outcome)
+        {
+            if (stage == null || OnStageEnd == null) return;
+            try { OnStageEnd(stage, watch.ElapsedMilliseconds, outcome); }
+            catch { }
         }
 
         private static StageRunResult Fail(StageRunResult result,

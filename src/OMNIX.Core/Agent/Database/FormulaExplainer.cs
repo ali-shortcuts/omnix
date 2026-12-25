@@ -165,14 +165,14 @@ namespace OMNIX.Core.Agent.Database
                 case "sumif":
                     return Explain(FormulaKind.SumIf, fa, LabelOf(metric.Field),
                         RangeOf(metric.Field), metric.Criteria, LabelOf(metric.SumField));
-                default: // count: compiler counts the first text field,
-                         // else the first typed (non-computed) field
-                    var textField = entity.Fields.FirstOrDefault(f => f.Type == "text")
-                                    ?? entity.Fields.FirstOrDefault(f => !f.IsComputed)
-                                    ?? entity.Fields.FirstOrDefault();
+                default: // count: compiler counts a row when ANY typed
+                         // (non-computed) field is non-blank
+                    var typed = entity.Fields.Where(f => !f.IsComputed).ToList();
+                    if (typed.Count == 0) typed = entity.Fields.Take(1).ToList();
                     return Explain(FormulaKind.Count, fa, null,
-                        textField != null ? RangeOf(textField.Key)
-                                          : CellCitation.FormatSheetRange(entity.Sheet, null, fa));
+                        typed.Count > 0
+                            ? string.Join(", ", typed.Select(f => RangeOf(f.Key)).ToArray())
+                            : CellCitation.FormatSheetRange(entity.Sheet, null, fa));
             }
         }
 

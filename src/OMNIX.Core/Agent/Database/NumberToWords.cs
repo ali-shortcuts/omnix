@@ -87,10 +87,20 @@ namespace OMNIX.Core.Agent.Database
             if (string.IsNullOrWhiteSpace(majorUnit))
                 throw new ArgumentException(
                     "major currency unit is required.", "majorUnit");
+            // The unit is printed on a receipt next to the spelled
+            // amount: a bidi-override or newline in it can visually
+            // reorder/forge that line while the figures stay true.
+            ValidateUnit(majorUnit, "majorUnit");
+            if (!string.IsNullOrWhiteSpace(minorUnit))
+                ValidateUnit(minorUnit, "minorUnit");
             CheckMagnitude(amount);
             bool hasMinor = !string.IsNullOrWhiteSpace(minorUnit);
             decimal rounded = Math.Round(amount, hasMinor ? 2 : 0,
                 MidpointRounding.AwayFromZero);
+            // Rounding itself can cross the bound: 999,999,999,999,999.995
+            // passes CheckMagnitude, then rounds to exactly 10^15, whose
+            // scale word does not exist (IndexOutOfRange on a receipt).
+            CheckMagnitude(rounded);
             long whole = (long)Math.Truncate(Math.Abs(rounded));
             int minor = hasMinor
                 ? (int)Math.Round((Math.Abs(rounded) - whole) * 100m)
@@ -102,6 +112,19 @@ namespace OMNIX.Core.Agent.Database
                 text += joiner + WholeWords(minor, persian) + " " +
                         minorUnit.Trim();
             return text;
+        }
+
+        private static void ValidateUnit(string unit, string param)
+        {
+            foreach (char c in unit)
+                if (char.IsControl(c) ||
+                    (c >= '\u202A' && c <= '\u202E') ||
+                    (c >= '\u2066' && c <= '\u2069') ||
+                    c == '\u200E' || c == '\u200F' ||
+                    c == '\u061C' || c == '\uFEFF')
+                    throw new ArgumentException(
+                        "currency unit must be plain text (no control " +
+                        "or bidi-override characters).", param);
         }
 
         private static string Spell(decimal value, bool persian)

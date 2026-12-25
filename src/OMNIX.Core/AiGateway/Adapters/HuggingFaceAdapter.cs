@@ -29,6 +29,7 @@ namespace OMNIX.Core.AiGateway.Adapters
         private readonly HttpClient _catalogClient;
         private ProviderCredentials _creds;
         private HashSet<string> _visionModels;
+        private DateTime _visionModelsAtUtc;
 
         public HuggingFaceAdapter()
         {
@@ -52,8 +53,32 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public void Configure(ProviderCredentials credentials)
         {
-            _creds = credentials ?? new ProviderCredentials();
+            var next = credentials ?? new ProviderCredentials();
+            // Vision evidence belongs to the account/catalog it was
+            // read from: a key rotation must not keep the previous
+            // account's vision set alive.
+            if (!string.Equals(_creds != null ? _creds.ApiKey : null,
+                    next.ApiKey, StringComparison.Ordinal))
+            {
+                _visionModels = null;
+                _visionModelsAtUtc = DateTime.MinValue;
+            }
+            _creds = next;
             _client.SetModel(Model);
+        }
+
+        private HashSet<string> FreshVisionModels
+        {
+            get
+            {
+                // Catalog evidence older than 12h is stale: model
+                // modalities change; re-Detect refreshes it. The
+                // known-model table in VisionCapability still applies.
+                if (_visionModels == null ||
+                    DateTime.UtcNow - _visionModelsAtUtc > TimeSpan.FromHours(12))
+                    return null;
+                return _visionModels;
+            }
         }
 
         private string Model
@@ -92,7 +117,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                         throw OmnixException.Auth("Hugging Face API key contains invalid characters (spaces or line breaks). Re-enter the key in Settings." +
                             "; category=invalid_api_key_format");
                     if (catalogKey != null)
-                        req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", catalogKey);
+                        req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + catalogKey); // base64-style keys contain / and =
 
                     using (var response = await _catalogClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
                     {
@@ -171,20 +196,33 @@ namespace OMNIX.Core.AiGateway.Adapters
                             catch { }
                         }
 
+                        // Empty catalog: report no models (upstream
+                        // CatalogUnavailable) instead of inventing a
+                        // one-row catalog from the current selection,
+                        // which made TestConnection pass on a dead
+                        // endpoint/key.
+                        if (baseModels.Count == 0 && freeRoutes.Count == 0)
+                        {
+                            _visionModels = null;
+                            _visionModelsAtUtc = DateTime.MinValue;
+                            return new List<string>();
+                        }
                         _visionModels = vision;
+                        _visionModelsAtUtc = DateTime.UtcNow;
+                        VisionCapability.RecordCatalogVision(
+                            Info.Id, ApiKey, vision);
 
                         var ordered = new List<string>();
                         ordered.AddRange(freeRoutes.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
                         ordered.AddRange(baseModels.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
 
-                        // Keep the user's current model selectable even if
-                        // the catalog dropped it — but never invent an empty row:
-                        // no empty-string model entry when none is selected.
-                        if (!string.IsNullOrWhiteSpace(Model) &&
-                            !ordered.Any(x => string.Equals(x, Model, StringComparison.OrdinalIgnoreCase)))
-                            ordered.Add(Model);
-
-                        return ordered.Distinct(StringComparer.Ordinal).Take(MaxModels + 1).ToList();
+                        // The catalog is only what the endpoint listed:
+                        // injecting the typed/selected model made an
+                        // empty catalog report "1 model" discovered
+                        // (and TestConnection succeed) when nothing
+                        // was listed. Settings already keeps the typed
+                        // model as its own selectable/testable row.
+                        return ordered.Distinct(StringComparer.Ordinal).Take(MaxModels).ToList();
                     }
                 }
             }
@@ -197,11 +235,11 @@ namespace OMNIX.Core.AiGateway.Adapters
             catch (HttpRequestException ex)
             {
                 throw OmnixException.Network(
-                    ProviderProtocol.TransportErrorDetails("Hugging Face", ex.GetType().Name));
+                    ProviderProtocol.TransportErrorDetails("Hugging Face", ex));
             }
             catch (OmnixException) { throw; }
             catch (Exception ex)
-            { throw OmnixException.Provider(ProviderProtocol.TransportErrorDetails("Hugging Face", ex.GetType().Name)); }
+            { throw OmnixException.Provider(ProviderProtocol.TransportErrorDetails("Hugging Face", ex)); }
         }
 
         public async Task<bool> TestConnectionAsync(CancellationToken ct)
@@ -227,8 +265,11 @@ namespace OMNIX.Core.AiGateway.Adapters
         public bool SupportsVisionNow()
         {
             string baseId = StripRoutingSuffix(Model);
-            bool flag = _visionModels != null &&
-                (_visionModels.Contains(Model) || _visionModels.Contains(baseId));
+            var fresh = FreshVisionModels;
+            bool flag = (fresh != null &&
+                (fresh.Contains(Model) || fresh.Contains(baseId))) ||
+                VisionCapability.CatalogSaysVision(Info.Id, ApiKey, Model) ||
+                VisionCapability.CatalogSaysVision(Info.Id, ApiKey, baseId);
             return VisionCapability.Effective(Info.Id, Model, flag, false);
         }
 

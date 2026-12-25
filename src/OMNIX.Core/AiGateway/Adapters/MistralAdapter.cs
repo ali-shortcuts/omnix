@@ -91,13 +91,9 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public bool SupportsVisionNow()
         {
-            string m = (Model ?? string.Empty).ToLowerInvariant();
-            bool flag = m.Contains("pixtral") ||
-                   m.Contains("ministral-3") ||
-                   m.Contains("mistral-small-4") ||
-                   m.Contains("mistral-medium-3.5") ||
-                   m.Contains("mistral-large-3") ||
-                   m.Contains("vision");
+            bool flag = VisionCapability.HasMarker(Model,
+                "pixtral", "ministral-3", "mistral-small-4",
+                "mistral-medium-3.5", "mistral-large-3", "vision");
             return VisionCapability.Effective(Info.Id, Model, flag, false);
         }
     }

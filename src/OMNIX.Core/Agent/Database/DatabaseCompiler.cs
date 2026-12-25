@@ -12,6 +12,9 @@ namespace OMNIX.Core.Agent.Database
     public sealed class CompiledStage
     {
         public string Id;
+        /// <summary>Id before NormalizeStageIds hash-renamed it past
+        /// 40 chars; citations/journal look stages up by this.</summary>
+        public string OriginalId;
         public string Description;   // user-facing, Persian or English per spec language
         public string Tool;          // create_data_table | format_range | execute_office_capability
         public JObject Args;
@@ -64,18 +67,22 @@ namespace OMNIX.Core.Agent.Database
 
         /// <summary>
         /// Hard bound on compiled stages, mirrored by
-        /// ExecutionPlan.SubmitCompiled. The largest shipped template
-        /// (fuel_station) compiles to 113 base stages; design finishing
-        /// tiers additionally degrade inside the same bound. A custom
-        /// spec beyond this bound fails here with a repair hint instead of
-        /// dying later inside plan submission.
+        /// ExecutionPlan.SubmitCompiled. Design finishing tiers
+        /// degrade inside the same bound, totals first. It was 160
+        /// until the Jalali helper stages (check+fill+validate per
+        /// jalali-date field) pushed fuel_station's base build to
+        /// ~147, leaving 13 stages for every sheet's totals: most
+        /// totals rows silently vanished while the plan reported
+        /// success. 240 fits the shipped templates with totals and
+        /// guards; a custom spec beyond it fails here with a repair
+        /// hint instead of dying later inside plan submission.
         /// </summary>
-        public const int MaxCompiledStages = 160;
+        public const int MaxCompiledStages = 240;
 
         public static CompiledDatabasePlan Compile(DatabaseSpec spec, string listsSuffix = "")
         {
             GuardSpecBounds(spec);
-            AccountingSemantics.ResolveAggregateMoney(spec);
+            ResolveAggregateMoneyFixpoint(spec);
             var plan = new CompiledDatabasePlan { Title = spec.Title };
             int dataEnd = DataStartRow + spec.Capacity - 1;
             var ordered = DatabaseSpecParser.DependencyOrder(spec);
@@ -113,6 +120,10 @@ namespace OMNIX.Core.Agent.Database
                 plan.Stages.Add(CreateTableStage(spec, entity, dataEnd));
                 plan.Stages.AddRange(FormatStages(spec, entity, dataEnd));
                 plan.Stages.AddRange(ValidationStages(spec, entity, dataEnd, listsSheet, listColumns, listColumnIndex));
+                plan.Stages.AddRange(RequiredMissingStages(spec, entity, dataEnd));
+                plan.Stages.AddRange(UniqueImeiStages(spec, entity, dataEnd));
+                plan.Stages.AddRange(JalaliHighlightStages(spec, entity, dataEnd));
+                plan.Stages.AddRange(LeaveMismatchStages(spec, entity, dataEnd));
                 plan.Stages.AddRange(FillDownStages(spec, entity, dataEnd));
                 plan.Stages.Add(FreezeStage(spec, entity));
                 designSheets.Add(new DesignSheet
@@ -137,6 +148,7 @@ namespace OMNIX.Core.Agent.Database
                 {
                     Sheet = spec.Summary.Sheet, Title = spec.Summary.Title, Role = "summary",
                     DataEnd = HeaderRow + spec.Summary.Metrics.Count +
+                              MissingCounterCount(spec) +
                               (spec.SampleData ? 1 : 0),
                     Fields = new List<DbField>
                     {
@@ -147,15 +159,79 @@ namespace OMNIX.Core.Agent.Database
                     }
                 });
             }
+            // Sheet collisions after suffix/truncation: the parser
+            // checks uniqueness pre-suffix, but listsSuffix (" 2"
+            // retry) or 31-char truncation can land the lists sheet
+            // on an entity sheet ("Lists 2") — the plan then emitted
+            // two create stages for one sheet and died mid-build.
+            var sheetSeen = new HashSet<string>(
+                StringComparer.OrdinalIgnoreCase);
+            foreach (string sheet in plan.Sheets)
+                if (!sheetSeen.Add(sheet ?? ""))
+                    throw new ArgumentException(
+                        "sheet name \"" + sheet + "\" would be created " +
+                        "twice (lists suffix/truncation collision). " +
+                        "Fix: rename that entity/summary sheet.");
             GuardCreateTableStages(plan);
             AppendDesignStages(spec, plan, designSheets);
             NormalizeStageIds(plan);
+            // Typed-validation stages yield to the cap before the build
+            // itself fails: they are an addition, never a reason a spec
+            // that compiled before stops compiling.
+            while (plan.Stages.Count > MaxCompiledStages)
+            {
+                int drop = plan.Stages.FindLastIndex(
+                    st => st.Id.StartsWith("db-typeval-", StringComparison.Ordinal));
+                if (drop < 0)
+                    drop = plan.Stages.FindLastIndex(
+                        st => st.Id.StartsWith("db-req-", StringComparison.Ordinal));
+                if (drop < 0)
+                    drop = plan.Stages.FindLastIndex(
+                        st => st.Id.StartsWith("db-uniq-", StringComparison.Ordinal));
+                if (drop < 0)
+                    drop = plan.Stages.FindLastIndex(
+                        st => st.Id.StartsWith("db-jalali-", StringComparison.Ordinal));
+                if (drop < 0)
+                    drop = plan.Stages.FindLastIndex(
+                        st => st.Id.StartsWith("db-leave-", StringComparison.Ordinal));
+                if (drop < 0) break;
+                plan.Stages.RemoveAt(drop);
+            }
             if (plan.Stages.Count > MaxCompiledStages)
                 throw new ArgumentException(
                     "spec compiles to " + plan.Stages.Count + " stages; at most " +
                     MaxCompiledStages + " are supported. Fix: fewer entities/fields " +
                     "(each field adds format/validation/fill stages), or split the system.");
             return plan;
+        }
+
+        /// <summary>ResolveAggregateMoney runs only 4 internal passes,
+        /// so an aggregate money chain deeper than 4 (balance over
+        /// balance over ... over a money field, declared in reverse
+        /// order) stayed unresolved and its totals summed across
+        /// افغانی/دالر. Repeat until no term's money-ness changes;
+        /// bounded well past any real chain (spec caps: 8 entities).</summary>
+        private static void ResolveAggregateMoneyFixpoint(DatabaseSpec spec)
+        {
+            for (int round = 0; round < 32; round++)
+            {
+                var before = new List<bool?>();
+                foreach (var entity in spec.Entities)
+                    foreach (var field in entity.Fields)
+                        if (field.IsAggregate && field.AggregateTerms != null)
+                            foreach (var term in field.AggregateTerms)
+                                before.Add(term.ValueIsMoney);
+                AccountingSemantics.ResolveAggregateMoney(spec);
+                int i = 0;
+                bool changed = false;
+                foreach (var entity in spec.Entities)
+                    foreach (var field in entity.Fields)
+                        if (field.IsAggregate && field.AggregateTerms != null)
+                            foreach (var term in field.AggregateTerms)
+                                if (term.ValueIsMoney != before[i++])
+                                    changed = true;
+                if (!changed) return;
+            }
         }
 
         /// <summary>
@@ -254,6 +330,7 @@ namespace OMNIX.Core.Agent.Database
             foreach (var stage in plan.Stages)
             {
                 string id = stage.Id ?? "stage";
+                stage.OriginalId = id;
                 if (id.Length > 40 || used.Contains(id))
                 {
                     int hash = 17;
@@ -508,6 +585,36 @@ namespace OMNIX.Core.Agent.Database
                 string matchColumn = ColumnLetter(entity.FieldIndex(lookupField.Key) + 1);
                 string targetMatch = ColumnLetter(target.FieldIndex(field.AutoFromMatchField) + 1);
                 string targetValue = ColumnLetter(target.FieldIndex(field.AutoFromValueField) + 1);
+                if (field.AutoFromAlsoMatchField != null &&
+                    field.AutoFromAlsoSelfField != null &&
+                    field.AutoFromAlso2MatchField != null &&
+                    field.AutoFromAlso2SelfField != null)
+                {
+                    return FormulaCatalog.LookupValueComposite3(
+                        "$" + matchColumn + row,
+                        "$" + ColumnLetter(entity.FieldIndex(
+                            field.AutoFromAlsoSelfField) + 1) + row,
+                        "$" + ColumnLetter(entity.FieldIndex(
+                            field.AutoFromAlso2SelfField) + 1) + row,
+                        target.Sheet, targetMatch,
+                        ColumnLetter(target.FieldIndex(
+                            field.AutoFromAlsoMatchField) + 1),
+                        ColumnLetter(target.FieldIndex(
+                            field.AutoFromAlso2MatchField) + 1),
+                        targetValue, DataStartRow, dataEnd);
+                }
+                if (field.AutoFromAlsoMatchField != null &&
+                    field.AutoFromAlsoSelfField != null)
+                {
+                    string alsoColumn = ColumnLetter(
+                        entity.FieldIndex(field.AutoFromAlsoSelfField) + 1);
+                    string targetAlso = ColumnLetter(
+                        target.FieldIndex(field.AutoFromAlsoMatchField) + 1);
+                    return FormulaCatalog.LookupValueComposite(
+                        "$" + matchColumn + row, "$" + alsoColumn + row,
+                        target.Sheet, targetMatch, targetAlso,
+                        targetValue, DataStartRow, dataEnd);
+                }
                 return FormulaCatalog.LookupValue("$" + matchColumn + row, target.Sheet,
                     targetMatch, targetValue, DataStartRow, dataEnd);
             }
@@ -542,6 +649,12 @@ namespace OMNIX.Core.Agent.Database
             for (int i = 0; i < inputKeys.Count; i++)
                 if (requiredKeys.Contains(inputKeys[i]))
                     requiredCells.Add(inputs[i]);
+            // Optional additive operands compile blank-as-zero
+            // explicitly, so the formula itself carries the rule.
+            for (int i = 0; i < inputKeys.Count; i++)
+                if (!requiredKeys.Contains(inputKeys[i]))
+                    body = body.Replace(inputs[i],
+                        "IF(COUNT(" + inputs[i] + ")=0,0," + inputs[i] + ")");
             return FormulaCatalog.GuardedArithmetic(body, inputs, requiredCells);
         }
 
@@ -605,6 +718,11 @@ namespace OMNIX.Core.Agent.Database
             if (dependency != null && (dependency.IsComputed ||
                 dependency.IsSnapshot || dependency.Required))
                 return false;
+            // Explicit optionalZero in the spec is the author's word:
+            // false waits for the operand even for paid/discount
+            // keys; true opts an unknown key into blank-as-zero.
+            if (dependency != null && dependency.OptionalZeroSet)
+                return dependency.OptionalZero;
             if (key == "stock_in" || key == "stock_out") return true;
             foreach (string token in key.Split('_'))
                 if (OptionalAdditiveTokens.Contains(token)) return true;
@@ -714,38 +832,107 @@ namespace OMNIX.Core.Agent.Database
             {
                 string baseCell = "$" + ColumnLetter(
                     entity.FieldIndex(field.AggregateBaseField) + 1) + row;
-                guard += ",COUNT(" + baseCell + ")=0";
-                body.Append(baseCell);
+                var baseField = entity.Field(field.AggregateBaseField);
+                if (baseField != null && baseField.OptionalZero)
+                    // Blank موجودی اول دوره = starts at zero; guarding
+                    // on it blanked the whole stock of a new item.
+                    body.Append("IF(COUNT(" + baseCell + ")=0,0," +
+                                baseCell + ")");
+                else
+                {
+                    guard += ",COUNT(" + baseCell + ")=0";
+                    body.Append(baseCell);
+                }
             }
             else body.Append('0');
             foreach (var term in field.AggregateTerms)
             {
                 var target = spec.Entity(term.Entity);
+                // Second-dimension lock (unit/leave_type): honour
+                // alsoMatchField/alsoSelfField as an extra match.
+                if (term.AlsoMatchField != null &&
+                    term.AlsoSelfField != null &&
+                    (term.ExtraMatches == null ||
+                     !term.ExtraMatches.Any(
+                         x => x.Key == term.AlsoMatchField)))
+                {
+                    if (term.ExtraMatches == null)
+                        term.ExtraMatches =
+                            new List<KeyValuePair<string, string>>();
+                    term.ExtraMatches.Add(
+                        new KeyValuePair<string, string>(
+                            term.AlsoMatchField, term.AlsoSelfField));
+                }
+                // Third dimension (leave year / batch): same lock.
+                // The lane formula honoured also2* explicitly; the
+                // ExtraMatches form must not drop it (the evaluator
+                // already respects it, so formula and expected value
+                // would disagree).
+                if (term.Also2MatchField != null &&
+                    term.Also2SelfField != null &&
+                    (term.ExtraMatches == null ||
+                     !term.ExtraMatches.Any(
+                         x => x.Key == term.Also2MatchField)))
+                {
+                    if (term.ExtraMatches == null)
+                        term.ExtraMatches =
+                            new List<KeyValuePair<string, string>>();
+                    term.ExtraMatches.Add(
+                        new KeyValuePair<string, string>(
+                            term.Also2MatchField, term.Also2SelfField));
+                }
                 var criteria = new List<KeyValuePair<string, string>>
                 {
                     new KeyValuePair<string, string>(
                         ColumnLetter(target.FieldIndex(term.MatchField) + 1), null)
                 };
+                // Self-register term (دفتر نقدی مانده): a running
+                // balance sums only rows up to THIS row — absolute
+                // start, relative end so fill-down expands it. Summing
+                // the whole account repeated the final balance on
+                // every row.
+                bool selfTerm = string.Equals(target.Key, entity.Key,
+                    StringComparison.OrdinalIgnoreCase);
+                Func<string, string> range = column => selfTerm
+                    ? SheetRef(target.Sheet) + "!$" + column + "$" +
+                      DataStartRow + ":$" + column + row
+                    : FormulaCatalog.Range(target.Sheet, column,
+                        DataStartRow, dataEnd);
                 // Match criteria is a cell reference, not a literal: build
                 // the SUMIFS manually instead of FormulaCatalog quoting.
                 var args = new StringBuilder();
                 // Exact-text criteria: a جنس name containing * or ? must
                 // not wildcard-match other items' movements (stock would
                 // silently include them; see FormulaCatalog).
-                args.Append(FormulaCatalog.Range(target.Sheet, criteria[0].Key,
-                    DataStartRow, dataEnd)).Append(',')
-                    .Append(FormulaCatalog.ExactTextCriteria(selfCell));
+                args.Append(range(criteria[0].Key)).Append(',')
+                    .Append(FormulaCatalog.ExactSumIfsCriteria(selfCell));
+                // Extra matches (leave year+type, warehouse unit):
+                // same exact SUMIFS criteria ("=" prefix: a key like
+                // ">30" is a literal, not a comparison), same blank guard — a
+                // blank year/unit must blank the balance, not match
+                // every blank-year movement row.
+                var extraCells = new List<string>();
+                if (term.ExtraMatches != null)
+                    foreach (var extra in term.ExtraMatches)
+                    {
+                        string extraCell = "$" + ColumnLetter(
+                            entity.FieldIndex(extra.Value) + 1) + row;
+                        extraCells.Add(extraCell);
+                        if (!guard.Contains(extraCell + "=\"\""))
+                            guard += "," + extraCell + "=\"\"";
+                        args.Append(',').Append(range(
+                                ColumnLetter(target.FieldIndex(extra.Key) + 1)))
+                            .Append(',').Append(
+                                FormulaCatalog.ExactSumIfsCriteria(extraCell));
+                    }
                 var exclusionPairs = ResolveExclusions(target, term);
                 foreach (var pair in exclusionPairs)
                     foreach (string value in pair.Value)
-                        args.Append(',').Append(FormulaCatalog.Range(target.Sheet,
-                                ColumnLetter(target.FieldIndex(pair.Key) + 1),
-                                DataStartRow, dataEnd))
+                        args.Append(',').Append(range(ColumnLetter(target.FieldIndex(pair.Key) + 1)))
                             .Append(",\"<>").Append(value.Replace("\"", "\"\"")
                                 .Replace("~", "~~").Replace("*", "~*").Replace("?", "~?"))
                             .Append("\"");
-                string matchRange = FormulaCatalog.Range(target.Sheet,
-                    criteria[0].Key, DataStartRow, dataEnd);
+                string matchRange = range(criteria[0].Key);
                 // A جنس/مشتری name typed longer than 255 characters
                 // makes SUMIFS/COUNTIFS return #VALUE! for the whole
                 // stock column (criteria-string limit), so long keys
@@ -755,28 +942,39 @@ namespace OMNIX.Core.Agent.Database
                 // the same "<>لغو" meaning (blank status still counts
                 // as not-cancelled); the comma form ignores text in
                 // the value range exactly as SUMIFS does.
-                var factors = new StringBuilder("(" + matchRange + "=" +
-                    selfCell + ")");
+                // IFERROR per factor: one error cell in the movement
+                // match/status column poisoned the whole long-key
+                // SUMPRODUCT stock term; SUMIFS simply does not
+                // match that row. The value range stays unwrapped
+                // so a matching row's error still surfaces.
+                var factors = new StringBuilder("(IFERROR((" + matchRange + "=" +
+                    selfCell + "),0))");
+                if (term.ExtraMatches != null)
+                    for (int x = 0; x < term.ExtraMatches.Count; x++)
+                        factors.Append("*(IFERROR((").Append(
+                                range(ColumnLetter(target.FieldIndex(
+                                        term.ExtraMatches[x].Key) + 1)))
+                            .Append("=").Append(extraCells[x])
+                            .Append("),0))");
                 foreach (var pair in exclusionPairs)
                     foreach (string value in pair.Value)
-                        factors.Append("*(").Append(FormulaCatalog.Range(
-                                target.Sheet,
-                                ColumnLetter(target.FieldIndex(pair.Key) + 1),
-                                DataStartRow, dataEnd))
+                        factors.Append("*(IFERROR((").Append(range(
+                                ColumnLetter(target.FieldIndex(pair.Key) + 1)))
                             .Append("<>").Append(FormulaCatalog.TextLiteral(value))
-                            .Append(')');
+                            .Append("),0))");
                 // "--" is load-bearing: a lone boolean array passed to
                 // SUMPRODUCT is treated as zeroes, not 1/0.
+                // IF form, not comma form: an error in a
+                // non-matching movement row must not poison stock
+                // (0*error), a matching row's error still surfaces.
                 string longTerm = term.ValueField != null
-                    ? "SUMPRODUCT(--" + factors + "," + FormulaCatalog.Range(
-                          target.Sheet,
-                          ColumnLetter(target.FieldIndex(term.ValueField) + 1),
-                          DataStartRow, dataEnd) + ")"
+                    ? "SUMPRODUCT(IF(--" + factors + "," +
+                      range(ColumnLetter(
+                          target.FieldIndex(term.ValueField) + 1)) +
+                      ",0))"
                     : "SUMPRODUCT(--" + factors + ")";
                 string termFormula = term.ValueField != null
-                    ? "SUMIFS(" + FormulaCatalog.Range(target.Sheet,
-                          ColumnLetter(target.FieldIndex(term.ValueField) + 1),
-                          DataStartRow, dataEnd) + "," + args + ")"
+                    ? "SUMIFS(" + range(ColumnLetter(target.FieldIndex(term.ValueField) + 1)) + "," + args + ")"
                     : "COUNTIFS(" + args + ")";
                 // A compile-time excluded value whose escaped
                 // "<>..." criteria exceeds 255 (weak models send
@@ -791,10 +989,26 @@ namespace OMNIX.Core.Agent.Database
                 if (exclusionTooLong)
                     body.Append(longTerm);
                 else
-                    body.Append("IF(")
-                        .Append(FormulaCatalog.LongTextCriteriaCondition(selfCell))
+                {
+                    // Numeric/date/bool-looking TEXT keys also take
+                    // the twin: *IF(S) criteria "=001" matches text
+                    // "1" and numeric 1 too (type-loose), merging
+                    // distinct codes/phones.
+                    string longCondition = "OR(" +
+                        FormulaCatalog.LongTextCriteriaCondition(
+                            selfCell, 1) + "," +
+                        FormulaCatalog.TypedTextCriteriaCondition(
+                            selfCell) + ")";
+                    foreach (string extraCell in extraCells)
+                        longCondition = "OR(" + longCondition + "," +
+                            FormulaCatalog.LongTextCriteriaCondition(
+                                extraCell, 1) + "," +
+                            FormulaCatalog.TypedTextCriteriaCondition(
+                                extraCell) + ")";
+                    body.Append("IF(").Append(longCondition)
                         .Append(',').Append(longTerm).Append(',')
                         .Append(termFormula).Append(')');
+                }
             }
             int? decimals = AccountingSemantics.MoneyDecimals(entity, field);
             string core = decimals == null ? body.ToString()
@@ -803,34 +1017,42 @@ namespace OMNIX.Core.Agent.Database
         }
 
 
-        /// <summary>Aggregate-term exclusions as (field, values) pairs,
-        /// deriving whichever half a weak model omitted: excludeField
-        /// without values takes that field's cancelled choices; values
-        /// without a field take the entity's status field; neither
-        /// takes the status field + values. Every OTHER status field
-        /// (حالت ثبت حذف‌شده soft-delete) also excludes, exactly as
-        /// totals/summary already did — honouring only the first let
-        /// soft-deleted movement rows move stock.</summary>
-        private static List<KeyValuePair<string, string[]>> ResolveExclusions(
-            DbEntity target, AggregateTerm term)
+        /// <summary>Aggregate-term exclusions, deriving whichever half a
+        /// weak model omitted: excludeField without values takes that
+        /// field's cancelled choices; values without a field take the
+        /// entity's status field; neither takes the status field + values.
+        /// (Previously either omission silently counted لغو rows in stock.)
+        /// EVERY status field excludes, as in totals/summary: a second
+        /// record_status حذف‌شده still deducted stock while totals
+        /// excluded the same row.</summary>
+        private static List<KeyValuePair<string, string[]>>
+            ResolveExclusions(DbEntity target, AggregateTerm term)
         {
             var pairs = new List<KeyValuePair<string, string[]>>();
             string excludeField = term.ExcludeField;
             string[] excluded = term.ExcludeValues;
-            if (excludeField != null && (excluded == null || excluded.Length == 0))
-                excluded = AccountingSemantics.ExcludedValuesFor(
-                    target.Field(excludeField));
-            if (excludeField == null)
+            if (excludeField != null)
+            {
+                // Union, never replace: naming excludeField with a
+                // partial/wrong value list suppressed the field's own
+                // cancelled choices, so لغو deducted stock while
+                // money totals excluded the same row.
+                var union = new List<string>(
+                    excluded ?? new string[0]);
+                foreach (string v in AccountingSemantics
+                             .ExcludedValuesFor(target.Field(excludeField)))
+                    if (!union.Any(u => string.Equals(u, v,
+                            StringComparison.OrdinalIgnoreCase)))
+                        union.Add(v);
+                excluded = union.ToArray();
+            }
+            if (excludeField == null && excluded != null &&
+                excluded.Length > 0)
             {
                 string[] statusValues;
                 var status = AccountingSemantics.ExcludedStatusField(
                     target, out statusValues);
-                if (status != null)
-                {
-                    excludeField = status.Key;
-                    if (excluded == null || excluded.Length == 0)
-                        excluded = statusValues;
-                }
+                if (status != null) excludeField = status.Key;
             }
             if (excludeField != null && excluded != null && excluded.Length > 0)
             {
@@ -848,7 +1070,9 @@ namespace OMNIX.Core.Agent.Database
                     excludeField, excluded));
             }
             foreach (var pair in AccountingSemantics.ExcludedStatusFields(target))
-                if (pair.Key.Key != excludeField)
+                if (!string.Equals(pair.Key.Key, excludeField,
+                        StringComparison.OrdinalIgnoreCase) &&
+                    pair.Value != null && pair.Value.Length > 0)
                     pairs.Add(new KeyValuePair<string, string[]>(
                         pair.Key.Key, pair.Value));
             return pairs;
@@ -938,6 +1162,9 @@ namespace OMNIX.Core.Agent.Database
             // "123" (and vice versa), so the evaluator must not either,
             // or expected values claim a pull Excel leaves blank.
             if (aNum != bNum) return false;
+            if (a.Type == JTokenType.Boolean ||
+                b.Type == JTokenType.Boolean)
+                return a.Type == b.Type && (bool)a == (bool)b;
             return string.Equals(a.ToString(), b.ToString(),
                 StringComparison.OrdinalIgnoreCase);
         }
@@ -993,6 +1220,16 @@ namespace OMNIX.Core.Agent.Database
                     {
                         if (!KeyEquals(targetRow[field.SnapshotFromMatchField], keyToken))
                             continue;
+                        if (field.SnapshotAlsoMatchField != null &&
+                            field.SnapshotAlsoSelfField != null &&
+                            !KeyEquals(targetRow[field.SnapshotAlsoMatchField],
+                                sample[field.SnapshotAlsoSelfField]))
+                            continue;
+                        if (field.SnapshotAlso2MatchField != null &&
+                            field.SnapshotAlso2SelfField != null &&
+                            !KeyEquals(targetRow[field.SnapshotAlso2MatchField],
+                                sample[field.SnapshotAlso2SelfField]))
+                            continue;
                         var value = targetRow[field.SnapshotFromValueField];
                         if (value == null || (value.Type != JTokenType.Integer &&
                                                value.Type != JTokenType.Float)) return false;
@@ -1015,6 +1252,16 @@ namespace OMNIX.Core.Agent.Database
                     {
                         var match = targetRow[field.AutoFromMatchField];
                         if (!KeyEquals(match, keyToken)) continue;
+                        if (field.AutoFromAlsoMatchField != null &&
+                            field.AutoFromAlsoSelfField != null &&
+                            !KeyEquals(targetRow[field.AutoFromAlsoMatchField],
+                                sample[field.AutoFromAlsoSelfField]))
+                            continue;
+                        if (field.AutoFromAlso2MatchField != null &&
+                            field.AutoFromAlso2SelfField != null &&
+                            !KeyEquals(targetRow[field.AutoFromAlso2MatchField],
+                                sample[field.AutoFromAlso2SelfField]))
+                            continue;
                         var valueField = target.Field(field.AutoFromValueField);
                         if (valueField != null && valueField.IsComputed)
                             return TryEvaluate(spec, target, valueField, targetRow, visiting, out result);
@@ -1028,16 +1275,23 @@ namespace OMNIX.Core.Agent.Database
                 }
                 if (field.IsAggregate)
                 {
-                    var selfToken = sample[field.AggregateSelfMatchField];
+                    var selfToken = ResolveFieldToken(spec, entity,
+                        sample, field.AggregateSelfMatchField);
                     if (selfToken == null) return false;
                     double total = 0;
                     if (field.AggregateBaseField != null)
                     {
                         var baseToken = sample[field.AggregateBaseField];
+                        var baseField = entity.Field(field.AggregateBaseField);
                         if (baseToken == null ||
                             (baseToken.Type != JTokenType.Integer &&
-                             baseToken.Type != JTokenType.Float)) return false;
-                        total = Convert.ToDouble(baseToken, CultureInfo.InvariantCulture);
+                             baseToken.Type != JTokenType.Float))
+                        {
+                            if (baseField == null || !baseField.OptionalZero)
+                                return false;
+                            total = 0;
+                        }
+                        else total = Convert.ToDouble(baseToken, CultureInfo.InvariantCulture);
                     }
                     foreach (var term in field.AggregateTerms)
                     {
@@ -1045,16 +1299,59 @@ namespace OMNIX.Core.Agent.Database
                         if (target == null) return false;
                         var exclusionPairs = ResolveExclusions(target, term);
                         double termSum = 0;
-                        foreach (var movement in target.Rows)
+                        // Self-register (دفتر نقدی): running balance —
+                        // only rows up to the sample row itself, matching
+                        // the expanding-range formula.
+                        int rowLimit = target.Rows.Count;
+                        if (string.Equals(target.Key, entity.Key,
+                                StringComparison.OrdinalIgnoreCase))
                         {
-                            var match = movement[term.MatchField];
+                            int selfIndex = target.Rows.FindIndex(
+                                r => ReferenceEquals(r, sample));
+                            if (selfIndex >= 0) rowLimit = selfIndex + 1;
+                        }
+                        foreach (var movement in target.Rows.Take(rowLimit))
+                        {
+                            var match = ResolveFieldToken(spec, target,
+                                movement, term.MatchField);
                             if (!KeyEquals(match, selfToken)) continue;
+                            bool extraMismatch = false;
+                            if (term.AlsoMatchField != null &&
+                                term.AlsoSelfField != null &&
+                                !KeyEquals(ResolveFieldToken(spec, target,
+                                        movement, term.AlsoMatchField),
+                                    ResolveFieldToken(spec, entity,
+                                        sample, term.AlsoSelfField)))
+                                extraMismatch = true;
+                            if (term.Also2MatchField != null &&
+                                term.Also2SelfField != null &&
+                                !KeyEquals(ResolveFieldToken(spec, target,
+                                        movement, term.Also2MatchField),
+                                    ResolveFieldToken(spec, entity,
+                                        sample, term.Also2SelfField)))
+                                extraMismatch = true;
+                            if (term.ExtraMatches != null)
+                                foreach (var extra in term.ExtraMatches)
+                                {
+                                    var extraSelf = ResolveFieldToken(
+                                        spec, entity, sample, extra.Value);
+                                    if (extraSelf == null ||
+                                        !KeyEquals(ResolveFieldToken(spec,
+                                                target, movement, extra.Key),
+                                            extraSelf))
+                                    { extraMismatch = true; break; }
+                                }
+                            if (extraMismatch) continue;
                             bool excludedRow = false;
                             foreach (var pair in exclusionPairs)
                             {
-                                var statusToken = movement[pair.Key];
-                                if (statusToken != null && pair.Value.Any(v =>
-                                        string.Equals(statusToken.ToString().Trim(), v,
+                                var statusToken = ResolveFieldToken(
+                                    spec, target, movement, pair.Key);
+                                string statusText = statusToken == null ||
+                                    statusToken.Type == JTokenType.Null
+                                    ? "" : statusToken.ToString().Trim();
+                                if (pair.Value.Any(v =>
+                                        string.Equals(statusText, v,
                                             StringComparison.OrdinalIgnoreCase)))
                                 { excludedRow = true; break; }
                             }
@@ -1135,26 +1432,30 @@ namespace OMNIX.Core.Agent.Database
 
         private static IEnumerable<CompiledStage> FormatStages(DatabaseSpec spec, DbEntity entity, int dataEnd)
         {
-            // One stage per column: number format + design-system alignment,
-            // wrap, font and thin grid. Derived columns are marked pale-yellow
-            // italic so nobody types over a formula.
+            // Number format + design-system alignment, wrap, font and
+            // thin grid per column; derived columns are marked
+            // pale-yellow italic so nobody types over a formula.
+            // Adjacent columns with identical formatting merge into
+            // one range stage, keeping large templates inside the
+            // compiled-plan bound now that every typed column also
+            // carries a validation stage.
+            var entries = new List<Tuple<int, DbField, JObject, JObject>>();
             for (int c = 0; c < entity.Fields.Count; c++)
             {
                 var field = entity.Fields[c];
                 string format = NumberFormatFor(spec, entity, field);
                 string column = ColumnLetter(c + 1);
-                string address = column + DataStartRow + ":" + column + dataEnd;
                 string alignment = DesignSystem.AlignmentFor(field, spec.IsPersian);
+                bool wrap = DesignSystem.WrapFor(field);
                 var args = new JObject
                 {
                     ["sheet"] = entity.Sheet,
-                    ["address"] = address,
                     ["fontName"] = DesignSystem.FontFor(spec.IsPersian),
                     ["fontSize"] = DesignSystem.BodyFontSize,
                     ["fontColor"] = DesignSystem.Ink,
                     ["horizontalAlignment"] = alignment,
                     ["verticalAlignment"] = "center",
-                    ["wrapText"] = DesignSystem.WrapFor(field),
+                    ["wrapText"] = wrap,
                     ["border"] = "thin"
                 };
                 if (format != null) args["numberFormat"] = format;
@@ -1163,6 +1464,7 @@ namespace OMNIX.Core.Agent.Database
                     args["fillColor"] = DesignSystem.DerivedFill;
                     args["italic"] = true;
                 }
+                var checks = new JArray();
                 var check = new JObject
                 {
                     ["kind"] = "format", ["sheet"] = entity.Sheet,
@@ -1171,27 +1473,64 @@ namespace OMNIX.Core.Agent.Database
                     ["fontSize"] = DesignSystem.BodyFontSize
                 };
                 if (format != null) check["numberFormat"] = format;
+                entries.Add(Tuple.Create(c, field, args, check));
+            }
+            for (int i = 0; i < entries.Count;)
+            {
+                int j = i;
+                while (j + 1 < entries.Count &&
+                       entries[j + 1].Item1 == entries[j].Item1 + 1 &&
+                       JToken.DeepEquals(entries[j + 1].Item3, entries[i].Item3))
+                    j++;
+                string address = ColumnLetter(entries[i].Item1 + 1) +
+                    DataStartRow + ":" + ColumnLetter(entries[j].Item1 + 1) +
+                    dataEnd;
+                var args = (JObject)entries[i].Item3.DeepClone();
+                args["address"] = address;
+                string labels = string.Join(", ",
+                    entries.Skip(i).Take(j - i + 1)
+                           .Select(e => e.Item2.Label).ToArray());
                 yield return new CompiledStage
                 {
-                    Id = "db-format-" + entity.Key + "-" + field.Key, Cosmetic = true,
-                    Description = (spec.IsPersian ? "قالب‌بندی ستون «" : "Format column \"") + field.Label +
+                    Id = "db-format-" + entity.Key + "-" + entries[i].Item2.Key,
+                    Cosmetic = true,
+                    Description = (spec.IsPersian ? "قالب‌بندی ستون «" : "Format column \"") + labels +
                                   (spec.IsPersian ? "» در «" : "\" in \"") + entity.Sheet + (spec.IsPersian ? "»" : "\""),
                     Tool = "format_range",
                     Args = args,
-                    Checks = new JArray(check),
+                    // One format postcondition per merged column.
+                    Checks = new JArray(entries.Skip(i).Take(j - i + 1)
+                        .Select(e => (object)e.Item4).ToArray()),
                     RevealSheet = entity.Sheet,
                     RevealAddress = address
                 };
+                i = j + 1;
             }
         }
 
+        /// <summary>
+        /// Excel data validation for every typed column, not only
+        /// choice/lookup drop-downs: a money/number column accepted
+        /// typed text (totals then silently skipped the row), a date
+        /// column accepted any text, and a required field could be
+        /// left/deleted blank with nothing objecting. Each typed
+        /// field gets the matching native validation over the whole
+        /// capacity range; required fields additionally carry
+        /// ignoreBlank=false so clearing a required cell is refused
+        /// by Excel itself. Computed columns are skipped (nobody
+        /// types into a formula).
+        /// </summary>
         private static IEnumerable<CompiledStage> ValidationStages(DatabaseSpec spec, DbEntity entity,
             int dataEnd, string listsSheet, List<ListColumn> listColumns,
             Dictionary<string, int> listColumnIndex)
         {
+            var entries = new List<Tuple<int, DbField, string, JObject>>();
             for (int c = 0; c < entity.Fields.Count; c++)
             {
                 var field = entity.Fields[c];
+                if (field.IsComputed) continue;
+                string capability = null;
+                var capArgs = new JObject();
                 string source = null;
                 if (field.Type == "choice" && field.Choices != null)
                 {
@@ -1208,6 +1547,8 @@ namespace OMNIX.Core.Agent.Database
                     {
                         source = "\"" + string.Join(",", field.Choices.Select(v => v.Replace("\"", "\"\""))) + "\"";
                     }
+                    capability = "validation.list";
+                    capArgs["source"] = source;
                 }
                 else if (field.Type == "lookup")
                 {
@@ -1215,32 +1556,430 @@ namespace OMNIX.Core.Agent.Database
                     string column = ColumnLetter(target.FieldIndex(field.LookupField) + 1);
                     source = "=" + SheetRef(target.Sheet) + "!$" + column + "$" + DataStartRow +
                              ":$" + column + "$" + dataEnd;
+                    capability = "validation.list";
+                    capArgs["source"] = source;
                 }
-                if (source == null) continue;
-
-                string ownColumn = ColumnLetter(c + 1);
-                string address = ownColumn + DataStartRow + ":" + ownColumn + dataEnd;
+                else if (field.Type == "money" || field.Type == "number")
+                {
+                    capability = "validation.decimal";
+                    capArgs["min"] = -999999999999999d;
+                    capArgs["max"] = 999999999999999d;
+                }
+                else if (field.Type == "date")
+                {
+                    capability = "validation.date";
+                    capArgs["min"] = "1900-01-01";
+                    capArgs["max"] = "2100-12-31";
+                }
+                else if (field.Type == "jalali-date" ||
+                         field.Type == "phone")
+                {
+                    capability = "validation.custom_formula";
+                    string cell = ColumnLetter(c + 1) + DataStartRow;
+                    capArgs["formula"] = field.Type == "phone"
+                        ? "=AND(LEN(" + cell + ")=12,LEFT(" + cell +
+                          ",2)=\"07\",MID(" + cell + ",5,1)=\" \",MID(" +
+                          cell + ",9,1)=\" \",ISNUMBER(VALUE(SUBSTITUTE(" +
+                          cell + ",\" \",\"\"))))"
+                        : FormulaCatalog.JalaliDateValidationRule(
+                              ColumnLetter(c + 1), DataStartRow);
+                    capArgs["errorMessage"] = field.Type == "phone"
+                        ? (spec.IsPersian
+                            ? "شمارهٔ تلفن را مانند 0700 123 456 وارد کنید."
+                            : "Enter the phone like 0700 123 456.")
+                        : (spec.IsPersian
+                            ? "تاریخ شمسی معتبر وارد کنید، مانند 1403/07/15. رقم فارسی هم پذیرفته می‌شود."
+                            : "Enter a valid Jalali date, like 1403/07/15. Persian digits are accepted.");
+                    if (field.Type == "jalali-date")
+                        capArgs["alertStyle"] = "warning";
+                }
+                else if (field.Type == "text" && field.Required)
+                {
+                    capability = "validation.text_length";
+                    capArgs["min"] = 1;
+                    capArgs["max"] = 32767;
+                }
+                if (capability == null) continue;
+                capArgs["sheet"] = entity.Sheet;
+                // Required means Excel refuses a blank: without
+                // ignoreBlank=false every validation above still
+                // lets the user delete the value and walk away.
+                capArgs["ignoreBlank"] = !field.Required;
+                entries.Add(Tuple.Create(c, field, capability, capArgs));
+            }
+            // Merge adjacent columns carrying identical validation
+            // into one range stage: typed validation for every
+            // column otherwise adds dozens of stages and pushes
+            // design/totals tiers out of the compiled-plan bound.
+            // Custom-formula validations stay per-column (their
+            // formula names the column's own first cell).
+            for (int i = 0; i < entries.Count;)
+            {
+                int j = i;
+                while (j + 1 < entries.Count &&
+                       entries[j + 1].Item1 == entries[j].Item1 + 1 &&
+                       entries[j + 1].Item3 == entries[i].Item3 &&
+                       entries[i].Item3 != "validation.custom_formula" &&
+                       JToken.DeepEquals(entries[j + 1].Item4, entries[i].Item4))
+                    j++;
+                string firstColumn = ColumnLetter(entries[i].Item1 + 1);
+                string lastColumn = ColumnLetter(entries[j].Item1 + 1);
+                string address = firstColumn + DataStartRow + ":" +
+                                 lastColumn + dataEnd;
+                var capArgs = (JObject)entries[i].Item4.DeepClone();
+                capArgs["address"] = address;
+                string labels = string.Join(", ",
+                    entries.Skip(i).Take(j - i + 1)
+                           .Select(e => e.Item2.Label).ToArray());
                 yield return new CompiledStage
                 {
-                    Id = "db-validate-" + entity.Key + "-" + field.Key,
-                    Description = (spec.IsPersian ? "فهرست انتخابی ستون «" : "Drop-down list for \"") + field.Label +
+                    Id = "db-validate-" + entity.Key + "-" +
+                         entries[i].Item2.Key,
+                    Description = (spec.IsPersian ? "اعتبارسنجی ستون «" : "Validation for column \"") + labels +
                                   (spec.IsPersian ? "» در «" : "\" in \"") + entity.Sheet + (spec.IsPersian ? "»" : "\""),
                     Tool = "execute_office_capability",
                     Args = new JObject
                     {
-                        ["capability"] = "validation.list",
+                        ["capability"] = entries[i].Item3,
+                        ["args"] = capArgs
+                    },
+                    Checks = new JArray(new JObject
+                    {
+                        ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
+                        ["address"] = firstColumn + DataStartRow + ":" +
+                                      lastColumn +
+                                      Math.Min(dataEnd, DataStartRow + Math.Max(1, entity.Rows.Count) - 1)
+                    }),
+                    RevealSheet = entity.Sheet,
+                    RevealAddress = address
+                };
+                i = j + 1;
+            }
+        }
+
+        /// <summary>Entities that get a missing-required counter row
+        /// in the summary: at least one required typed field AND at
+        /// least one other typed field (a lone required column cannot
+        /// be "started but missing" — filling it is the only start).
+        /// All-or-nothing against the 50-row create_data_table bound
+        /// so SummaryStage and the design DataEnd always agree.</summary>
+        private static List<DbEntity> MissingCounterEntities(
+            DatabaseSpec spec)
+        {
+            var result = new List<DbEntity>();
+            if (spec.Summary == null) return result;
+            foreach (var entity in spec.Entities)
+            {
+                int typed = entity.Fields.Count(f => !f.IsComputed);
+                int required = entity.Fields.Count(
+                    f => f.Required && !f.IsComputed);
+                if (required > 0 && typed > 1)
+                    result.Add(entity);
+            }
+            if (spec.Summary.Metrics.Count + result.Count +
+                    (spec.SampleData ? 1 : 0) > 50)
+                result.Clear();
+            return result;
+        }
+
+        private static int MissingCounterCount(DatabaseSpec spec)
+        {
+            return MissingCounterEntities(spec).Count;
+        }
+
+        /// <summary>Duplicate-IMEI highlight: paste bypasses data
+        /// validation, so a repeated IMEI (same device registered
+        /// or sold twice) glows danger instead of silently
+        /// double-counting per-device stock. The sales lookup column
+        /// is covered too: its drop-down cannot also carry a custom
+        /// uniqueness validation (one validation per range), so the
+        /// same device could be sold twice and only negative stock
+        /// hinted at it. Returned/cancelled sales do not count: a
+        /// returned phone may legitimately be resold. Cosmetic +
+        /// droppable.</summary>
+        private static IEnumerable<CompiledStage> UniqueImeiStages(
+            DatabaseSpec spec, DbEntity entity, int dataEnd)
+        {
+            for (int c = 0; c < entity.Fields.Count; c++)
+            {
+                var field = entity.Fields[c];
+                if (field.IsComputed ||
+                    (field.Type != "text" && field.Type != "lookup") ||
+                    field.Key.IndexOf("imei",
+                        StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+                string column = ColumnLetter(c + 1);
+                string address = column + DataStartRow + ":" +
+                                 column + dataEnd;
+                // SUMPRODUCT exact equality, not COUNTIF: COUNTIF
+                // reads the cell as a pattern/comparison, so IMEI
+                // "35*123" matched "35x123" and ">5" counted every
+                // larger code (db0837 unique guard, IMEI path too).
+                string formula = "=AND($" + column + DataStartRow +
+                    "<>\"\",SUMPRODUCT(--($" + column + "$" + DataStartRow +
+                    ":$" + column + "$" + dataEnd + "=$" + column +
+                    DataStartRow + "))>1)";
+                if (field.Type == "lookup")
+                {
+                    // Active-sale duplicates only (see summary): the
+                    // status column's returned/cancelled values leave
+                    // the count, and a returned row itself never glows.
+                    var status = entity.Fields.FirstOrDefault(f =>
+                        f.Type == "choice" && f.Choices != null &&
+                        f.Choices.Any(v => v == "برگشتی" || v == "لغو" ||
+                            string.Equals(v, "Returned",
+                                StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(v, "Cancelled",
+                                StringComparison.OrdinalIgnoreCase)));
+                    if (status != null)
+                    {
+                        string sc = ColumnLetter(
+                            entity.FieldIndex(status.Key) + 1);
+                        var excluded = status.Choices.Where(v =>
+                            v == "برگشتی" || v == "لغو" ||
+                            string.Equals(v, "Returned",
+                                StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(v, "Cancelled",
+                                StringComparison.OrdinalIgnoreCase)).ToList();
+                        string own = string.Join(",", excluded.Select(v =>
+                            "$" + sc + DataStartRow + "<>\"" + v + "\""));
+                        string count = "SUMPRODUCT(--($" + column + "$" +
+                            DataStartRow + ":$" + column + "$" + dataEnd +
+                            "=$" + column + DataStartRow + ")" +
+                            string.Concat(excluded.Select(v =>
+                                ",--($" + sc + "$" + DataStartRow + ":$" + sc +
+                                "$" + dataEnd + "<>\"" + v + "\")")) + ")";
+                        formula = "=AND($" + column + DataStartRow +
+                            "<>\"\"," + own + "," + count + ">1)";
+                    }
+                }
+                yield return new CompiledStage
+                {
+                    Id = "db-uniqval-" + entity.Key + "-" + field.Key,
+                    Description = (spec.IsPersian
+                        ? "یکتایی IMEI «" + field.Label + "»"
+                        : "Unique IMEI \"" + field.Label + "\""),
+                    Tool = "execute_office_capability",
+                    Args = new JObject
+                    {
+                        ["capability"] = "validation.custom_formula",
                         ["args"] = new JObject
                         {
                             ["sheet"] = entity.Sheet,
                             ["address"] = address,
-                            ["source"] = source
+                            ["formula"] = "=SUMPRODUCT(--($" + column + "$" +
+                                DataStartRow + ":$" + column + "$" +
+                                dataEnd + "=$" + column + DataStartRow +
+                                "))<=1",
+                            ["ignoreBlank"] = true,
+                            ["errorMessage"] = spec.IsPersian
+                                ? "این IMEI قبلاً ثبت شده است."
+                                : "This IMEI is already registered."
                         }
                     },
                     Checks = new JArray(new JObject
                     {
                         ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
-                        ["address"] = ownColumn + DataStartRow + ":" + ownColumn +
-                                      Math.Min(dataEnd, DataStartRow + Math.Max(1, entity.Rows.Count) - 1)
+                        ["address"] = address
+                    }),
+                    RevealSheet = entity.Sheet,
+                    RevealAddress = address
+                };
+                yield return new CompiledStage
+                {
+                    Id = "db-uniq-" + entity.Key + "-" + field.Key,
+                    Cosmetic = true,
+                    Description = (spec.IsPersian
+                        ? "برجسته‌کردن IMEI تکراری «" + field.Label +
+                          "» در «" + entity.Sheet + "»"
+                        : "Highlight duplicate IMEI \"" + field.Label +
+                          "\" in \"" + entity.Sheet + "\""),
+                    Tool = "execute_office_capability",
+                    Args = new JObject
+                    {
+                        ["capability"] = "conditional.formula",
+                        ["args"] = new JObject
+                        {
+                            ["sheet"] = entity.Sheet,
+                            ["address"] = address,
+                            ["formula"] = formula,
+                            ["fillColor"] = DesignSystem.DangerFill
+                        }
+                    },
+                    Checks = new JArray(new JObject
+                    {
+                        ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
+                        ["address"] = column + DataStartRow + ":" + column +
+                                      Math.Min(dataEnd, DataStartRow + 1)
+                    }),
+                    RevealSheet = entity.Sheet,
+                    RevealAddress = address
+                };
+            }
+        }
+
+        /// <summary>Invalid-Jalali highlight: paste bypasses the
+        /// warning validation, so a pasted 1403/13/40 or common-year
+        /// 1404/12/30 glows danger; a pasted valid Persian-digit
+        /// date stays clean (digit normalisation in the rule).
+        /// Cosmetic + droppable.</summary>
+        private static IEnumerable<CompiledStage> JalaliHighlightStages(
+            DatabaseSpec spec, DbEntity entity, int dataEnd)
+        {
+            for (int c = 0; c < entity.Fields.Count; c++)
+            {
+                var field = entity.Fields[c];
+                if (field.IsComputed || field.Type != "jalali-date")
+                    continue;
+                string column = ColumnLetter(c + 1);
+                string address = column + DataStartRow + ":" +
+                                 column + dataEnd;
+                yield return new CompiledStage
+                {
+                    Id = "db-jalali-" + entity.Key + "-" + field.Key,
+                    Cosmetic = true,
+                    Description = (spec.IsPersian
+                        ? "برجسته‌کردن تاریخ جلالی نامعتبر «" + field.Label +
+                          "» در «" + entity.Sheet + "»"
+                        : "Highlight invalid Jalali date \"" + field.Label +
+                          "\" in \"" + entity.Sheet + "\""),
+                    Tool = "execute_office_capability",
+                    Args = new JObject
+                    {
+                        ["capability"] = "conditional.formula",
+                        ["args"] = new JObject
+                        {
+                            ["sheet"] = entity.Sheet,
+                            ["address"] = address,
+                            ["formula"] =
+                                FormulaCatalog.JalaliInvalidHighlightRule(
+                                    column, DataStartRow),
+                            ["fillColor"] = DesignSystem.DangerFill
+                        }
+                    },
+                    Checks = new JArray(new JObject
+                    {
+                        ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
+                        ["address"] = column + DataStartRow + ":" + column +
+                                      Math.Min(dataEnd, DataStartRow + 1)
+                    }),
+                    RevealSheet = entity.Sheet,
+                    RevealAddress = address
+                };
+            }
+        }
+
+        /// <summary>Leave-days/date mismatch highlight (see
+        /// FormulaCatalog.LeaveDaysMismatchRule): one rule per digit
+        /// set (ASCII/Persian/Arabic-Indic) on the days column of a
+        /// from_date/to_date/days entity. Cosmetic + droppable.</summary>
+        private static IEnumerable<CompiledStage> LeaveMismatchStages(
+            DatabaseSpec spec, DbEntity entity, int dataEnd)
+        {
+            var from = entity.Field("from_date");
+            var to = entity.Field("to_date");
+            var days = entity.Field("days");
+            if (from == null || to == null || days == null ||
+                from.Type != "jalali-date" || to.Type != "jalali-date" ||
+                days.IsComputed || !days.IsNumeric)
+                yield break;
+            string fromColumn = ColumnLetter(
+                entity.FieldIndex(from.Key) + 1);
+            string toColumn = ColumnLetter(entity.FieldIndex(to.Key) + 1);
+            string daysColumn = ColumnLetter(
+                entity.FieldIndex(days.Key) + 1);
+            string address = daysColumn + DataStartRow + ":" +
+                             daysColumn + dataEnd;
+            string[] sets = { "ascii", "fa", "ar" };
+            for (int digitSet = 0; digitSet < 3; digitSet++)
+            {
+                yield return new CompiledStage
+                {
+                    Id = "db-leave-" + entity.Key + "-" + days.Key +
+                         "-" + sets[digitSet],
+                    Cosmetic = true,
+                    Description = (spec.IsPersian
+                        ? "برجسته‌کردن ناهماهنگی روزهای رخصتی با تاریخ‌ها در «" +
+                          entity.Sheet + "»"
+                        : "Highlight leave days that disagree with the " +
+                          "dates in \"" + entity.Sheet + "\""),
+                    Tool = "execute_office_capability",
+                    Args = new JObject
+                    {
+                        ["capability"] = "conditional.formula",
+                        ["args"] = new JObject
+                        {
+                            ["sheet"] = entity.Sheet,
+                            ["address"] = address,
+                            ["formula"] =
+                                FormulaCatalog.LeaveDaysMismatchRule(
+                                    fromColumn, toColumn, daysColumn,
+                                    DataStartRow, digitSet),
+                            ["fillColor"] = DesignSystem.DangerFill
+                        }
+                    },
+                    Checks = new JArray(new JObject
+                    {
+                        ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
+                        ["address"] = daysColumn + DataStartRow + ":" +
+                                      daysColumn +
+                                      Math.Min(dataEnd, DataStartRow + 1)
+                    }),
+                    RevealSheet = entity.Sheet,
+                    RevealAddress = address
+                };
+            }
+        }
+
+        /// <summary>Highlight half of the blank-required guard (see
+        /// FormulaCatalog.MissingRequiredCount): one conditional
+        /// -format rule per required typed column, danger fill, only
+        /// on started rows. Cosmetic + droppable over the stage cap
+        /// (after typed validation): the counter and IgnoreBlank=false
+        /// still carry the signal if a huge spec sheds these.</summary>
+        private static IEnumerable<CompiledStage> RequiredMissingStages(
+            DatabaseSpec spec, DbEntity entity, int dataEnd)
+        {
+            var typed = entity.Fields
+                .Select((f, i) => new { Field = f, Index = i })
+                .Where(x => !x.Field.IsComputed).ToList();
+            foreach (var item in typed.Where(x => x.Field.Required))
+            {
+                var others = typed.Where(x => x.Index != item.Index)
+                    .Select(x => ColumnLetter(x.Index + 1)).ToList();
+                if (others.Count == 0) continue;
+                string column = ColumnLetter(item.Index + 1);
+                string address = column + DataStartRow + ":" +
+                                 column + dataEnd;
+                yield return new CompiledStage
+                {
+                    Id = "db-req-" + entity.Key + "-" + item.Field.Key,
+                    Cosmetic = true,
+                    Description = (spec.IsPersian
+                        ? "برجسته‌کردن «" + item.Field.Label +
+                          "» خالی در ردیف‌های ناقص «" + entity.Sheet + "»"
+                        : "Highlight blank required \"" +
+                          item.Field.Label + "\" in started rows of \"" +
+                          entity.Sheet + "\""),
+                    Tool = "execute_office_capability",
+                    Args = new JObject
+                    {
+                        ["capability"] = "conditional.formula",
+                        ["args"] = new JObject
+                        {
+                            ["sheet"] = entity.Sheet,
+                            ["address"] = address,
+                            ["formula"] =
+                                FormulaCatalog.RequiredMissingRule(
+                                    column, others, DataStartRow),
+                            ["fillColor"] = DesignSystem.DangerFill
+                        }
+                    },
+                    Checks = new JArray(new JObject
+                    {
+                        ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
+                        ["address"] = column + DataStartRow + ":" + column +
+                                      Math.Min(dataEnd, DataStartRow + 1)
                     }),
                     RevealSheet = entity.Sheet,
                     RevealAddress = address
@@ -1250,45 +1989,70 @@ namespace OMNIX.Core.Agent.Database
 
         private static IEnumerable<CompiledStage> FillDownStages(DatabaseSpec spec, DbEntity entity, int dataEnd)
         {
-            for (int c = 0; c < entity.Fields.Count; c++)
+            // Contiguous computed columns fill in ONE range.fill_down
+            // (Excel fills each column from its own top cell): per-
+            // column fill stages pushed large templates over the
+            // stage bound. Seed stages stay per column (each
+            // formula differs); checks stay per column.
+            int c = 0;
+            while (c < entity.Fields.Count)
             {
                 var field = entity.Fields[c];
-                if (!field.IsComputed || field.IsAggregate) continue;
-                string column = ColumnLetter(c + 1);
-                string address = column + DataStartRow + ":" + column + dataEnd;
+                if (!field.IsComputed || field.IsAggregate) { c++; continue; }
+                int last = c;
+                while (last + 1 < entity.Fields.Count &&
+                       entity.Fields[last + 1].IsComputed &&
+                       !entity.Fields[last + 1].IsAggregate)
+                    last++;
                 if (entity.Rows.Count == 0)
                 {
-                    // No sample row means the create stage wrote no formula
-                    // cell for FillDown to copy: sampleData=false (or an
-                    // entity without rows) left id/formula/autoFrom columns
-                    // blank forever. Seed row 5 first, exactly as
-                    // AggregateStages does for derived stock. Dependencies
-                    // are safe here: lookup/autoFrom targets are created
-                    // earlier by DependencyOrder, formula inputs are local.
-                    string cell = column + DataStartRow;
-                    yield return new CompiledStage
+                    // No sample row means the create stage wrote no
+                    // formula cell for FillDown to copy: sampleData=
+                    // false left id/formula/autoFrom columns blank
+                    // forever. Seed row 5 first, exactly as
+                    // AggregateStages does for derived stock.
+                    for (int k = c; k <= last; k++)
                     {
-                        Id = "db-seed-" + entity.Key + "-" + field.Key,
-                        Description = (spec.IsPersian ? "فرمول آغازین ستون «" : "Seed formula for \"") + field.Label +
-                                      (spec.IsPersian ? "» در «" : "\" in \"") + entity.Sheet + (spec.IsPersian ? "»" : "\""),
-                        Tool = "insert_formula",
-                        Args = new JObject
+                        var seedField = entity.Fields[k];
+                        string cell = ColumnLetter(k + 1) + DataStartRow;
+                        yield return new CompiledStage
                         {
-                            ["sheet"] = entity.Sheet, ["address"] = cell,
-                            ["formula"] = FormulaFor(spec, entity, field, DataStartRow, dataEnd)
-                        },
-                        Checks = new JArray(new JObject
-                        {
-                            ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
-                            ["address"] = cell
-                        }),
-                        RevealSheet = entity.Sheet, RevealAddress = cell
-                    };
+                            Id = "db-seed-" + entity.Key + "-" + seedField.Key,
+                            Description = (spec.IsPersian ? "فرمول آغازین ستون «" : "Seed formula for \"") + seedField.Label +
+                                          (spec.IsPersian ? "» در «" : "\" in \"") + entity.Sheet + (spec.IsPersian ? "»" : "\""),
+                            Tool = "insert_formula",
+                            Args = new JObject
+                            {
+                                ["sheet"] = entity.Sheet, ["address"] = cell,
+                                ["formula"] = FormulaFor(spec, entity, seedField, DataStartRow, dataEnd)
+                            },
+                            Checks = new JArray(new JObject
+                            {
+                                ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
+                                ["address"] = cell
+                            }),
+                            RevealSheet = entity.Sheet, RevealAddress = cell
+                        };
+                    }
                 }
+                string address = ColumnLetter(c + 1) + DataStartRow + ":" +
+                                 ColumnLetter(last + 1) + dataEnd;
+                var checks = new JArray();
+                for (int k = c; k <= last; k++)
+                    checks.Add(new JObject
+                    {
+                        ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
+                        ["address"] = ColumnLetter(k + 1) + DataStartRow + ":" +
+                                      ColumnLetter(k + 1) +
+                                      Math.Min(dataEnd, DataStartRow + Math.Max(1, entity.Rows.Count) - 1)
+                    });
+                string labels = string.Join("، ",
+                    entity.Fields.Skip(c).Take(last - c + 1)
+                        .Select(f => f.Label));
                 yield return new CompiledStage
                 {
                     Id = "db-fill-" + entity.Key + "-" + field.Key,
-                    Description = (spec.IsPersian ? "فرمول خودکار ستون «" : "Auto formula for \"") + field.Label +
+                    Description = (spec.IsPersian ? "فرمول خودکار ستون «" : "Auto formula for \"") + labels +
                                   (spec.IsPersian ? "» در «" : "\" in \"") + entity.Sheet + (spec.IsPersian ? "»" : "\""),
                     Tool = "execute_office_capability",
                     Args = new JObject
@@ -1296,15 +2060,11 @@ namespace OMNIX.Core.Agent.Database
                         ["capability"] = "range.fill_down",
                         ["args"] = new JObject { ["sheet"] = entity.Sheet, ["address"] = address }
                     },
-                    Checks = new JArray(new JObject
-                    {
-                        ["kind"] = "no_errors", ["sheet"] = entity.Sheet,
-                        ["address"] = column + DataStartRow + ":" + column +
-                                      Math.Min(dataEnd, DataStartRow + Math.Max(1, entity.Rows.Count) - 1)
-                    }),
+                    Checks = checks,
                     RevealSheet = entity.Sheet,
                     RevealAddress = address
                 };
+                c = last + 1;
             }
         }
 
@@ -1375,6 +2135,279 @@ namespace OMNIX.Core.Agent.Database
         }
 
 
+        /// <summary>Expected summary-metric value over the sample rows,
+        /// mirroring the generated formula: cancelled/returned rows
+        /// excluded (except a metric pinning that exact value), blank
+        /// criteria matches blank cells, computed fields evaluated,
+        /// average of nothing is blank. False when a needed value
+        /// cannot be evaluated — then no check is emitted rather than
+        /// an invalid one.</summary>
+        private static bool TryExpectedMetric(DatabaseSpec spec,
+            DbMetric metric, out JToken expected)
+        {
+            expected = null;
+            var entity = spec.Entity(metric.Entity);
+            if (entity == null) return false;
+            Func<JObject, bool> excluded = row =>
+            {
+                foreach (var pair in AccountingSemantics.ExcludedStatusFields(entity))
+                {
+                    if ((metric.Aggregate == "countif" ||
+                         metric.Aggregate == "sumif") &&
+                        pair.Key.Key == metric.Field &&
+                        pair.Value.Any(v => string.Equals(v,
+                            (metric.Criteria ?? "").Trim(),
+                            StringComparison.OrdinalIgnoreCase)))
+                        continue;
+                    var token = row[pair.Key.Key];
+                    if (token != null && token.Type != JTokenType.Null &&
+                        pair.Value.Any(v => string.Equals(
+                            token.ToString().Trim(), v,
+                            StringComparison.OrdinalIgnoreCase)))
+                        return true;
+                }
+                return false;
+            };
+            Func<JObject, DbField, double?> numeric = (row, field) =>
+            {
+                if (field == null) return null;
+                if (field.IsComputed || field.IsSnapshot)
+                {
+                    double v;
+                    return TryEvaluateFormula(spec, entity, field, row, out v)
+                        ? (double?)v : null;
+                }
+                var token = row[field.Key];
+                if (token == null || token.Type == JTokenType.Null) return null;
+                if (token.Type != JTokenType.Integer &&
+                    token.Type != JTokenType.Float) return null;
+                return Convert.ToDouble(token,
+                    System.Globalization.CultureInfo.InvariantCulture);
+            };
+            // Criteria on a computed field (autoFrom province, formula
+            // balance, id): sample rows carry no stored token, so the
+            // old read saw "" for every row and emitted an expected 0
+            // check Excel then failed. Evaluate the computed value;
+            // null = unevaluable, which voids the check entirely.
+            Func<JObject, int, bool?> criteriaMatch = (row, rowIndex) =>
+            {
+                var criteriaField = metric.Field == null
+                    ? null : entity.Field(metric.Field);
+                var token = metric.Field == null ? null : row[metric.Field];
+                string text;
+                bool isNumeric = false;
+                double numericValue = 0;
+                if (criteriaField != null && criteriaField.IsComputed)
+                {
+                    if (criteriaField.Type == "id")
+                    {
+                        isNumeric = true;
+                        numericValue = rowIndex + 1;
+                        text = numericValue.ToString(
+                            System.Globalization.CultureInfo.InvariantCulture);
+                    }
+                    else if (criteriaField.AutoFromEntity != null)
+                    {
+                        var target = spec.Entity(
+                            criteriaField.AutoFromEntity);
+                        var lookupField = target == null ? null
+                            : entity.Fields.FirstOrDefault(f =>
+                                f.Type == "lookup" &&
+                                f.LookupEntity == target.Key &&
+                                f.LookupField ==
+                                    criteriaField.AutoFromMatchField);
+                        var keyToken = lookupField == null
+                            ? null : row[lookupField.Key];
+                        if (target == null || keyToken == null)
+                            return null;
+                        var targetRow = target.Rows.FirstOrDefault(tr =>
+                            KeyEquals(tr[criteriaField.AutoFromMatchField],
+                                      keyToken) &&
+                            (criteriaField.AutoFromAlsoMatchField == null ||
+                             KeyEquals(
+                                 tr[criteriaField.AutoFromAlsoMatchField],
+                                 row[criteriaField.AutoFromAlsoSelfField])) &&
+                            (criteriaField.AutoFromAlso2MatchField == null ||
+                             KeyEquals(
+                                 tr[criteriaField.AutoFromAlso2MatchField],
+                                 row[criteriaField.AutoFromAlso2SelfField])));
+                        var pulled = targetRow == null ? null
+                            : targetRow[criteriaField.AutoFromValueField];
+                        if (pulled == null ||
+                            pulled.Type == JTokenType.Null)
+                            return null;
+                        text = pulled.ToString().Trim();
+                        isNumeric = pulled.Type == JTokenType.Integer ||
+                                    pulled.Type == JTokenType.Float;
+                        if (isNumeric)
+                            numericValue = Convert.ToDouble(pulled,
+                                System.Globalization.CultureInfo
+                                    .InvariantCulture);
+                    }
+                    else
+                    {
+                        double evaluated;
+                        if (!TryEvaluateFormula(spec, entity,
+                                criteriaField, row, out evaluated))
+                            return null;
+                        isNumeric = true;
+                        numericValue = evaluated;
+                        text = evaluated.ToString("R",
+                            System.Globalization.CultureInfo
+                                .InvariantCulture);
+                    }
+                }
+                else
+                {
+                    text = token == null || token.Type == JTokenType.Null
+                        ? "" : token.ToString().Trim();
+                    isNumeric = token != null &&
+                        (token.Type == JTokenType.Integer ||
+                         token.Type == JTokenType.Float);
+                    if (isNumeric)
+                        numericValue = Convert.ToDouble(token,
+                            System.Globalization.CultureInfo
+                                .InvariantCulture);
+                }
+                if (metric.CriteriaBlank) return text.Length == 0;
+                string want = (metric.Criteria ?? "").Trim();
+                double wantNum;
+                if (isNumeric &&
+                    double.TryParse(want,
+                        System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        out wantNum))
+                    return numericValue == wantNum;
+                return string.Equals(text, want,
+                    StringComparison.OrdinalIgnoreCase);
+            };
+            double total = 0;
+            int count = 0;
+            for (int rowIndex = 0; rowIndex < entity.Rows.Count; rowIndex++)
+            {
+                var row = entity.Rows[rowIndex];
+                if (excluded(row)) continue;
+                if (metric.Aggregate == "count")
+                {
+                    // Match the CountAnyField formula: a row counts
+                    // when ANY typed (non-computed) field is filled,
+                    // not only when one chosen column is.
+                    bool anyTyped = entity.Fields
+                        .Where(f => !f.IsComputed)
+                        .Any(f =>
+                        {
+                            var token = row[f.Key];
+                            return token != null &&
+                                token.Type != JTokenType.Null &&
+                                token.ToString().Trim().Length > 0;
+                        });
+                    if (anyTyped) count++;
+                }
+                else if (metric.Aggregate == "countif")
+                {
+                    bool? matched = criteriaMatch(row, rowIndex);
+                    if (matched == null) return false;
+                    if (matched.Value) count++;
+                }
+                else if (metric.Aggregate == "sumif")
+                {
+                    bool? matched = criteriaMatch(row, rowIndex);
+                    if (matched == null) return false;
+                    if (!matched.Value) continue;
+                    var v = numeric(row, entity.Field(metric.SumField ?? ""));
+                    if (v == null)
+                    {
+                        // Blank sum cell contributes 0 in SUMIFS; a
+                        // present-but-unevaluable one voids the check.
+                        var token = row[metric.SumField ?? ""];
+                        if (token != null && token.Type != JTokenType.Null &&
+                            token.ToString().Trim().Length > 0) return false;
+                        continue;
+                    }
+                    total += v.Value; count++;
+                }
+                else // sum | average
+                {
+                    var v = numeric(row, entity.Field(metric.Field ?? ""));
+                    if (v == null)
+                    {
+                        var token = row[metric.Field ?? ""];
+                        if (token != null && token.Type != JTokenType.Null &&
+                            token.ToString().Trim().Length > 0) return false;
+                        continue;
+                    }
+                    total += v.Value; count++;
+                }
+            }
+            if (metric.Aggregate == "count" || metric.Aggregate == "countif")
+                expected = count;
+            else if (metric.Aggregate == "average")
+                expected = count == 0 ? (JToken)"" : total / count;
+            else
+                expected = total;
+            return true;
+        }
+
+        /// <summary>True when Excel *IF(S) would parse this literal
+        /// criteria as a number/date/bool instead of text, so
+        /// "=001" would also match "1"/1 (type-loose).</summary>
+        private static bool CriteriaLooksTyped(string criteria)
+        {
+            string value = (criteria ?? "").Trim();
+            if (value.Length == 0) return false;
+            if (string.Equals(value, "TRUE",
+                    StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(value, "FALSE",
+                    StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (value.EndsWith("%") &&
+                Util.LocalizedNumber.Normalize(
+                    value.Substring(0, value.Length - 1)) != null)
+                return true;
+            if (Util.LocalizedNumber.Normalize(value) != null)
+                return true;
+            // Date-shaped literals (2026-01-01, 1/2/2026) parse as
+            // serials in criteria even when quoted with "=".
+            return System.Text.RegularExpressions.Regex.IsMatch(value,
+                @"^\d{1,4}[-/]\d{1,2}([-/]\d{1,4})?$");
+        }
+
+        /// <summary>SUMPRODUCT exact form of a countif/sumif metric
+        /// whose text criteria Excel would type-parse: "=" equality
+        /// is literal and type-sensitive, exclusions stay "<>".
+        /// Factors are IFERROR-wrapped (one error cell must not
+        /// poison the summary, as COUNTIFS would not match it) and
+        /// literals use TextLiteral (255-char formula cap).</summary>
+        private static string ExactSummaryFormula(DbEntity entity,
+            DbMetric metric, int dataEnd,
+            List<KeyValuePair<string, string>> exclusions)
+        {
+            var factors = new List<string>();
+            string criteriaRange = FormulaCatalog.Range(entity.Sheet,
+                ColumnLetter(entity.FieldIndex(metric.Field) + 1),
+                DataStartRow, dataEnd);
+            factors.Add("(IFERROR((" + criteriaRange + "=" +
+                FormulaCatalog.TextLiteral(
+                    (metric.Criteria ?? "").Trim()) + "),0))");
+            foreach (var pair in exclusions)
+            {
+                string value = pair.Value ?? "";
+                if (value.StartsWith("<>")) value = value.Substring(2);
+                factors.Add("(IFERROR((" + FormulaCatalog.Range(
+                    entity.Sheet, pair.Key, DataStartRow, dataEnd) +
+                    "<>" + FormulaCatalog.TextLiteral(value) +
+                    "),0))");
+            }
+            string product = string.Join("*", factors);
+            if (metric.Aggregate == "sumif")
+                return "=SUMPRODUCT(IF(--" + product + "," +
+                    FormulaCatalog.Range(entity.Sheet,
+                        ColumnLetter(
+                            entity.FieldIndex(metric.SumField) + 1),
+                        DataStartRow, dataEnd) + ",0))";
+            return "=SUMPRODUCT(--" + product + ")";
+        }
+
         private static CompiledStage SummaryStage(DatabaseSpec spec, int dataEnd)
         {
             var headers = new JArray(
@@ -1388,35 +2421,26 @@ namespace OMNIX.Core.Agent.Database
                 string format = AfghanReference.NumberFormat;
                 if (metric.Aggregate == "count")
                 {
-                    // Count a typed column, never a computed one: COUNTA over
-                    // the id/formula column counts every capacity row (the
-                    // formula is filled down), reporting e.g. 200 records in
-                    // an empty table with no text field. Cancelled/deleted
-                    // rows leave the count too (COUNTIFS on "<>" alone would
-                    // count blank capacity rows, so the typed column must
-                    // also be non-empty: "<>").
-                    // !IsComputed matters for text too: an autoFrom text
-                    // pull is a filled-down formula returning "" on blank
-                    // capacity rows, and COUNTA counts "" — the summary
-                    // reported the full capacity as the record count.
-                    var textField = entity.Fields.FirstOrDefault(
-                            f => f.Type == "text" && !f.IsComputed)
-                        ?? entity.Fields.FirstOrDefault(f => !f.IsComputed)
-                        ?? entity.Fields[0];
-                    string column = ColumnLetter(entity.FieldIndex(textField.Key) + 1);
-                    var exclusions = ExclusionCriteria(entity);
-                    if (exclusions.Count == 0)
-                        formula = FormulaCatalog.Count(entity.Sheet, column, DataStartRow, dataEnd);
-                    else
-                    {
-                        var criteria = new List<KeyValuePair<string, string>>
-                        {
-                            new KeyValuePair<string, string>(column, "<>")
-                        };
-                        criteria.AddRange(exclusions);
-                        formula = FormulaCatalog.CountIfs(entity.Sheet,
-                            DataStartRow, dataEnd, criteria);
-                    }
+                    // Count ROWS, not one column: counting the first
+                    // text field made the record count depend on
+                    // that field being filled on every row (a sale
+                    // with no customer name vanished from the count
+                    // while its amount stayed in every sum). A row
+                    // counts when ANY typed (non-computed) field is
+                    // non-blank; computed id/formula columns are
+                    // filled down the capacity and would count blank
+                    // rows. Cancelled/deleted rows leave the count
+                    // too, exactly as they leave the sums.
+                    var typedFields = entity.Fields
+                        .Where(f => !f.IsComputed).ToList();
+                    if (typedFields.Count == 0)
+                        typedFields = new List<DbField> { entity.Fields[0] };
+                    formula = FormulaCatalog.CountAnyField(
+                        entity.Sheet,
+                        typedFields.Select(f => ColumnLetter(
+                            entity.FieldIndex(f.Key) + 1)).ToList(),
+                        DataStartRow, dataEnd,
+                        ExclusionCriteria(entity));
                 }
                 else if (metric.Aggregate == "countif")
                 {
@@ -1429,9 +2453,16 @@ namespace OMNIX.Core.Agent.Database
                     {
                         new KeyValuePair<string, string>(column, metric.Criteria)
                     };
-                    criteria.AddRange(ExclusionCriteriaExcept(entity,
-                        metric.Field, metric.Criteria));
-                    formula = criteria.Count == 1
+                    var countExclusions = ExclusionCriteriaExcept(entity,
+                        metric.Field, metric.Criteria);
+                    criteria.AddRange(countExclusions);
+                    var criteriaField = entity.Field(metric.Field);
+                    formula = criteriaField != null &&
+                              !criteriaField.IsNumeric &&
+                              CriteriaLooksTyped(metric.Criteria)
+                        ? ExactSummaryFormula(entity, metric, dataEnd,
+                              countExclusions)
+                        : criteria.Count == 1
                         ? FormulaCatalog.CountIf(entity.Sheet, column, DataStartRow, dataEnd, metric.Criteria)
                         : FormulaCatalog.CountIfs(entity.Sheet, DataStartRow, dataEnd, criteria);
                 }
@@ -1443,11 +2474,20 @@ namespace OMNIX.Core.Agent.Database
                     var criteria = new List<KeyValuePair<string, string>>
                     {
                         new KeyValuePair<string, string>(
-                            criteriaColumn, metric.Criteria)
+                            criteriaColumn,
+                            metric.CriteriaBlank ? "" : metric.Criteria)
                     };
-                    criteria.AddRange(ExclusionCriteriaExcept(entity,
-                        metric.Field, metric.Criteria));
-                    formula = FormulaCatalog.SumIfs(entity.Sheet,
+                    var sumExclusions = ExclusionCriteriaExcept(entity,
+                        metric.Field, metric.Criteria);
+                    criteria.AddRange(sumExclusions);
+                    var sumCriteriaField = entity.Field(metric.Field);
+                    formula = !metric.CriteriaBlank &&
+                              sumCriteriaField != null &&
+                              !sumCriteriaField.IsNumeric &&
+                              CriteriaLooksTyped(metric.Criteria)
+                        ? ExactSummaryFormula(entity, metric, dataEnd,
+                              sumExclusions)
+                        : FormulaCatalog.SumIfs(entity.Sheet,
                         ColumnLetter(entity.FieldIndex(metric.SumField) + 1),
                         DataStartRow, dataEnd, criteria);
                     // Summary values inherit the source column's format
@@ -1474,9 +2514,42 @@ namespace OMNIX.Core.Agent.Database
                             ? FormulaCatalog.AverageIfs(entity.Sheet, column, DataStartRow, dataEnd, exclusions)
                             : FormulaCatalog.SumIfs(entity.Sheet, column, DataStartRow, dataEnd, exclusions));
                     format = NumberFormatFor(spec, entity, field) ?? format;
+                    // An average is rarely whole: display two decimals
+                    // instead of rounding 100.50 to 101 (see
+                    // DesignSystem.AverageFormat). Sums keep the
+                    // column's exact format.
+                    if (metric.Aggregate == "average")
+                        format = DesignSystem.AverageFormat(format);
                 }
                 rows.Add(new JArray(metric.Label,
                     new JObject { ["formula"] = formula, ["numberFormat"] = format }));
+            }
+            foreach (var entity in MissingCounterEntities(spec))
+            {
+                var typedCols = entity.Fields
+                    .Select((f, i) => new { Field = f, Index = i })
+                    .Where(x => !x.Field.IsComputed)
+                    .Select(x => ColumnLetter(x.Index + 1)).ToList();
+                var requiredCols = entity.Fields
+                    .Select((f, i) => new { Field = f, Index = i })
+                    .Where(x => x.Field.Required && !x.Field.IsComputed)
+                    .Select(x => ColumnLetter(x.Index + 1)).ToList();
+                rows.Add(new JArray(
+                    (spec.IsPersian
+                        ? "ردیف ناقص (فیلد اجباری خالی) — "
+                        : "Incomplete rows (blank required) — ") +
+                        // Sheet, not Title: sheet names are unique,
+                        // titles may repeat across entities.
+                        entity.Sheet,
+                    new JObject
+                    {
+                        ["formula"] =
+                            FormulaCatalog.MissingRequiredCount(
+                                entity.Sheet, typedCols, requiredCols,
+                                DataStartRow, dataEnd,
+                                ExclusionCriteria(entity)),
+                        ["numberFormat"] = AfghanReference.NumberFormat
+                    }));
             }
             if (spec.SampleData)
                 rows.Add(new JArray(
@@ -1486,6 +2559,38 @@ namespace OMNIX.Core.Agent.Database
                         : "Delete the sample rows; formulas and totals recalculate automatically."));
 
             int tableRows = Math.Max(1, rows.Count);
+            // Metric formulas carry exact postconditions (first 9, so
+            // the stage stays inside the 12-check bound):
+            // heading/table/no-errors alone verified a wrong گزارش
+            // formula clean.
+            var checks = new JArray(
+                HeadingCheck(spec.Summary.Sheet, spec.Summary.Title, "B", tableRows),
+                TableCheck(spec.Summary.Sheet, headers, tableRows, "B"),
+                new JObject
+                {
+                    ["kind"] = "no_errors", ["sheet"] = spec.Summary.Sheet,
+                    ["address"] = "A" + HeaderRow + ":B" + (HeaderRow + tableRows)
+                });
+            for (int i = 0; i < spec.Summary.Metrics.Count && i < 9; i++)
+            {
+                var cell = rows[i][1] as JObject;
+                if (cell == null || cell["formula"] == null) continue;
+                // A formula check without "value" is rejected by
+                // ExecutionPlan.ValidateCheck at SubmitCompiled: every
+                // summary build died after confirmation (db0107
+                // regression). Carry the exact expected value computed
+                // from the sample rows, or no check at all.
+                JToken expected;
+                if (!TryExpectedMetric(spec, spec.Summary.Metrics[i], out expected))
+                    continue;
+                checks.Add(new JObject
+                {
+                    ["kind"] = "formula", ["sheet"] = spec.Summary.Sheet,
+                    ["address"] = "B" + (DataStartRow + i),
+                    ["formula"] = (string)cell["formula"],
+                    ["value"] = expected
+                });
+            }
             return new CompiledStage
             {
                 Id = "db-summary",
@@ -1498,14 +2603,7 @@ namespace OMNIX.Core.Agent.Database
                             new DbField { Key = "metric", Type = "text", Label = (string)headers[0] },
                             new DbField { Key = "value", Type = "formula", Label = (string)headers[1] }
                         }, HeaderRow + tableRows)),
-                Checks = new JArray(
-                    HeadingCheck(spec.Summary.Sheet, spec.Summary.Title, "B", tableRows),
-                    TableCheck(spec.Summary.Sheet, headers, tableRows, "B"),
-                    new JObject
-                    {
-                        ["kind"] = "no_errors", ["sheet"] = spec.Summary.Sheet,
-                        ["address"] = "A" + HeaderRow + ":B" + (HeaderRow + tableRows)
-                    }),
+                Checks = checks,
                 RevealSheet = spec.Summary.Sheet,
                 RevealAddress = "A1:B" + (HeaderRow + tableRows)
             };
@@ -1528,7 +2626,7 @@ namespace OMNIX.Core.Agent.Database
         /// <summary>
         /// Applies the design system with existing whitelisted tools, in
         /// priority tiers. A tier is appended only if the whole tier fits the
-        /// MaxCompiledStages (160) plan bound — the old 80 cap silently
+        /// MaxCompiledStages plan bound — the old 80 cap silently
         /// dropped every design tier for templates whose base build alone
         /// exceeds 80 stages (fuel_station: 113) — so a huge spec degrades
         /// to header/tab/
@@ -1540,19 +2638,93 @@ namespace OMNIX.Core.Agent.Database
         private static void AppendDesignStages(DatabaseSpec spec, CompiledDatabasePlan plan,
             List<DesignSheet> sheets)
         {
-            var tiers = new List<List<CompiledStage>>
+            // Correctness before cosmetics: totals and guard CF land
+            // before header/summary styling, or the stage cap drops
+            // guards while paint lands (Jalali helper stages pushed
+            // gold-shop guards out entirely).
+            var tiers = new List<List<CompiledStage>>();
+            // Totals rows outrank tab/print/banding and split per
+            // totals ROW (label+formulas): one per-sheet tier that
+            // missed the cap by a few stages dropped every totals
+            // row of that sheet (fuel/grocery/pharmacy) while
+            // cosmetic tiers landed. Totals-row styling is paint,
+            // so it rides after the header tier.
+            var totalsStyleStages = new List<CompiledStage>();
+            var totalsTiers = new List<List<CompiledStage>>();
+            for (int i = 0; i < sheets.Count; i++)
+                foreach (var totalsRow in TotalsStages(
+                             spec, sheets[i], i, totalsStyleStages))
+                    totalsTiers.Add(totalsRow);
+            // Per-unit/per-currency totals rows for values absent
+            // from the samples must not starve the row that carries
+            // the sample total at the stage cap (sale qty دانه lost
+            // to nine empty unit rows). Nonzero-expected rows first;
+            // LINQ ordering is stable for the rest.
+            foreach (var totalsRow in totalsTiers.OrderByDescending(
+                         tier => tier.Any(st => st.Checks != null &&
+                             st.Checks.OfType<JObject>().Any(c =>
+                                 c["value"] != null &&
+                                 (c["value"].Type == JTokenType.Integer ||
+                                  c["value"].Type == JTokenType.Float) &&
+                                 Math.Abs(Convert.ToDouble(c["value"],
+                                     CultureInfo.InvariantCulture)) > 0))))
+                tiers.Add(totalsRow);
+            // Totals rows are correctness, not cosmetics: a base
+            // build near the cap used to land مجموع افغانی and
+            // silently drop a مجموع دالر row carrying real money
+            // while reporting success. Empty-expected rows may
+            // still yield at the cap (above), but if a totals row
+            // with a nonzero expected value cannot fit, fail here
+            // with the repair hint instead of a partial گزارش.
+            int totalsFit = MaxCompiledStages - plan.Stages.Count;
+            foreach (var totalsRow in tiers)
             {
-                sheets.Select((sh, i) => HeaderDesignStage(spec, sh, i)).ToList(),
-                SummaryValueStages(spec, sheets),
-            };
-            // Totals rows outrank tab/print/banding and split per sheet:
-            // one giant totals tier never fit large templates (fuel), so
-            // totals silently vanished while cosmetic tiers landed.
+                if (totalsRow.Count <= totalsFit)
+                {
+                    totalsFit -= totalsRow.Count;
+                    continue;
+                }
+                bool carriesValue = totalsRow.Any(st =>
+                    st.Checks != null &&
+                    st.Checks.OfType<JObject>().Any(c =>
+                        c["value"] != null &&
+                        (c["value"].Type == JTokenType.Integer ||
+                         c["value"].Type == JTokenType.Float) &&
+                        Math.Abs(Convert.ToDouble(c["value"],
+                            CultureInfo.InvariantCulture)) > 0));
+                if (carriesValue)
+                    throw new ArgumentException(
+                        "spec totals rows do not fit the " +
+                        MaxCompiledStages + "-stage cap beside the " +
+                        "base build; a totals row carrying values " +
+                        "would be dropped. Fix: fewer " +
+                        "entities/fields, or split the system.");
+            }
+            var headerTier = sheets.Select(
+                (sh, i) => HeaderDesignStage(spec, sh, i)).ToList();
+            // Guard CF (duplicate IMEI, blank required, low/negative
+            // stock, status mismatch) outranks cosmetic tiers: at the
+            // stage cap the old order silently dropped the whole guard
+            // tier while tab/print/banding landed.
+            // Split per stage like tab/print: a whole-sheet guard tier
+            // that misses the cap by one stage dropped every guard
+            // for that sheet (fuel: totals landed, guards vanished).
             for (int i = 0; i < sheets.Count; i++)
             {
-                var totals = TotalsStages(spec, sheets[i], i);
-                if (totals.Count > 0) tiers.Add(totals);
+                // Required/unique guards first within the guard band.
+                var guard = GuardCfStages(spec, sheets[i], i)
+                    .OrderBy(st => st.Id.StartsWith("ds-required-",
+                                 StringComparison.Ordinal) ? 0
+                             : st.Id.StartsWith("ds-unique-",
+                                 StringComparison.Ordinal) ? 1 : 2)
+                    .ToList();
+                foreach (var guardStage in guard)
+                    tiers.Add(new List<CompiledStage> { guardStage });
             }
+            tiers.Add(headerTier);
+            foreach (var styleStage in totalsStyleStages)
+                tiers.Add(new List<CompiledStage> { styleStage });
+            tiers.Add(SummaryValueStages(spec, sheets));
             // Tab/print also split per sheet so a large template keeps
             // some of each instead of losing the whole tier.
             for (int i = 0; i < sheets.Count; i++)
@@ -1578,6 +2750,35 @@ namespace OMNIX.Core.Agent.Database
             tiers.Add(sheets.Select((sh, i) => BandingStage(spec, sh, i)).ToList());
             tiers.Add(sheets.SelectMany((sh, i) => NegativeStages(spec, sh, i)).ToList());
             tiers.Add(SummaryNoteStages(spec, sheets));
+            // Header design is the visible face of the build; typed
+            // validation stages are droppable additions. On a large
+            // template (fuel: 28 typeval stages) they starved the
+            // whole header tier while 1-stage tab tiers landed.
+            // Yield typeval/req/uniq from the end until headers fit.
+            int precedingTierStages = tiers
+                .TakeWhile(t => !object.ReferenceEquals(t, headerTier))
+                .Sum(t => t.Count);
+            while (headerTier.Count > 0 &&
+                   plan.Stages.Count + precedingTierStages +
+                       headerTier.Count + 1 > MaxCompiledStages)
+            {
+                int drop = plan.Stages.FindLastIndex(st =>
+                    st.Id.StartsWith("db-typeval-", StringComparison.Ordinal));
+                if (drop < 0)
+                    drop = plan.Stages.FindLastIndex(st =>
+                        st.Id.StartsWith("db-req-", StringComparison.Ordinal));
+                if (drop < 0)
+                    drop = plan.Stages.FindLastIndex(st =>
+                        st.Id.StartsWith("db-uniq-", StringComparison.Ordinal));
+                if (drop < 0)
+                    drop = plan.Stages.FindLastIndex(st =>
+                        st.Id.StartsWith("db-jalali-", StringComparison.Ordinal));
+                if (drop < 0)
+                    drop = plan.Stages.FindLastIndex(st =>
+                        st.Id.StartsWith("db-leave-", StringComparison.Ordinal));
+                if (drop < 0) break;
+                plan.Stages.RemoveAt(drop);
+            }
             foreach (var tier in tiers)
                 if (tier.Count > 0 && plan.Stages.Count + tier.Count <= MaxCompiledStages)
                     plan.Stages.AddRange(tier);
@@ -1739,33 +2940,93 @@ namespace OMNIX.Core.Agent.Database
         /// the expected sample total cannot be computed in code (the design
         /// object still carries the row for the builder hook).
         /// </summary>
-        private static List<CompiledStage> TotalsStages(DatabaseSpec spec, DesignSheet sh, int i)
+        /// <summary>Sample-row value of a field, resolving a computed
+        /// autoFrom helper (unit) through its lookup key into the
+        /// catalogue rows. Null when unresolvable.</summary>
+        private static JToken ResolveFieldToken(DatabaseSpec spec,
+            DbEntity entity, JObject row, string key)
         {
-            var stages = new List<CompiledStage>();
-            if (sh.Entity == null) return stages;
+            if (entity == null || row == null || key == null) return null;
+            var field = entity.Field(key);
+            return field == null ? row[key]
+                : ResolveRowToken(spec, entity, row, field);
+        }
+
+        private static JToken ResolveRowToken(DatabaseSpec spec,
+            DbEntity entity, JObject row, DbField field)
+        {
+            var token = row[field.Key];
+            if (token != null && token.Type != JTokenType.Null)
+                return token;
+            if (field.AutoFromEntity == null) return token;
+            var target = spec.Entity(field.AutoFromEntity);
+            if (target == null) return token;
+            var lookup = entity.Fields.FirstOrDefault(f =>
+                f.Type == "lookup" && f.LookupEntity == target.Key &&
+                f.LookupField == field.AutoFromMatchField);
+            if (lookup == null) return token;
+            var key = row[lookup.Key];
+            if (key == null) return token;
+            foreach (var targetRow in target.Rows)
+            {
+                var match = targetRow[field.AutoFromMatchField];
+                if (match != null && string.Equals(match.ToString(),
+                        key.ToString(), StringComparison.OrdinalIgnoreCase))
+                    return targetRow[field.AutoFromValueField];
+            }
+            return token;
+        }
+
+        private static List<List<CompiledStage>> TotalsStages(
+            DatabaseSpec spec, DesignSheet sh, int i,
+            List<CompiledStage> styleStages)
+        {
+            var rows = new List<List<CompiledStage>>();
+            if (sh.Entity == null) return rows;
             var entity = sh.Entity;
             // id is a filled-down sequence (1..capacity): summing it
             // totals the capacity, and its expected value is 0, so a
             // correct build failed its own totals postcondition.
             var totalFields = entity.Fields.Where(
-                f => f.Total && f.IsNumeric && f.Type != "id" && f.Key != "id").ToList();
-            if (totalFields.Count == 0) return stages;
+                f => f.Total && f.IsNumeric && f.Type != "id" && f.Key != "id" &&
+                     !AccountingSemantics.IsCumulative(entity, f)).ToList();
+            if (totalFields.Count == 0) return rows;
 
             // Accounting semantics: cancelled/returned rows never enter a
             // total; mixed-currency money gets one totals row per currency
-            // (never افغانی+دالر in one SUM). Non-money totals ride the
-            // first row only.
+            // (never افغانی+دالر in one SUM) and mixed-unit quantity one
+            // row per unit (never دانه+کیلو+لیتر in one SUM). Other
+            // totals ride the first row only. Row spec: label, kind
+            // (plain|currency|unit), criteria value.
             var currency = AccountingSemantics.CurrencyField(entity);
             bool splitCurrency = currency != null &&
                                  totalFields.Any(f => AccountingSemantics.IsMoneyLike(entity, f));
-            var rowSpecs = new List<KeyValuePair<string, string>>(); // label -> currency or null
-            if (!splitCurrency)
-                rowSpecs.Add(new KeyValuePair<string, string>(
-                    spec.IsPersian ? "مجموع" : "Total", null));
+            var unit = AccountingSemantics.UnitField(entity);
+            bool splitUnit = unit != null &&
+                             totalFields.Any(f =>
+                                 AccountingSemantics.IsQuantityLike(entity, f));
+            var rowSpecs = new List<string[]>();
+            if (!splitCurrency && !splitUnit)
+                rowSpecs.Add(new[] { spec.IsPersian ? "مجموع" : "Total",
+                                     "plain", null });
             else
-                foreach (string choice in currency.Choices)
-                    rowSpecs.Add(new KeyValuePair<string, string>(
-                        (spec.IsPersian ? "مجموع " : "Total ") + choice, choice));
+            {
+                if (splitUnit && !splitCurrency &&
+                    totalFields.Any(f =>
+                        !AccountingSemantics.IsQuantityLike(entity, f)))
+                    rowSpecs.Add(new[] { spec.IsPersian ? "مجموع" : "Total",
+                                         "plain", null });
+                if (splitCurrency)
+                    foreach (string choice in currency.Choices)
+                        rowSpecs.Add(new[] {
+                            (spec.IsPersian ? "مجموع " : "Total ") + choice,
+                            "currency", choice });
+                if (splitUnit)
+                    foreach (string choice in unit.Choices)
+                        rowSpecs.Add(new[] {
+                            (spec.IsPersian ? "مجموع " : "Total ") + choice,
+                            "unit", choice });
+            }
 
             // Expected sample values per (row, field); null = skip totals
             // entirely (uncomputable typed sample, previous behaviour).
@@ -1774,16 +3035,37 @@ namespace OMNIX.Core.Agent.Database
                 foreach (var field in totalFields)
                 {
                     bool money = AccountingSemantics.IsMoneyLike(entity, field);
-                    if (splitCurrency && !money && r > 0) continue;
+                    bool quantity =
+                        AccountingSemantics.IsQuantityLike(entity, field);
+                    string kind = rowSpecs[r][1];
+                    bool eligible = kind == "currency" ? money
+                        : kind == "unit" ? quantity
+                        : !(splitCurrency && money) &&
+                          !(splitUnit && quantity);
+                    // Unit-free/money-free totals ride the first row
+                    // when there is no plain row for them.
+                    if (!eligible && r == 0 && kind != "plain" &&
+                        !(splitCurrency && money) &&
+                        !(splitUnit && quantity))
+                        eligible = true;
+                    if (!eligible) continue;
                     double sum = 0;
                     foreach (var row in entity.Rows)
                     {
                         if (AccountingSemantics.IsExcludedRow(entity, row)) continue;
-                        if (splitCurrency && money)
+                        if ((kind == "currency" && money) ||
+                            (kind == "unit" && quantity))
                         {
-                            var token = row[currency.Key];
+                            // The unit helper is computed (autoFrom):
+                            // sample rows carry no token, so resolve
+                            // it through the item lookup or every
+                            // per-unit expected total is 0 and the
+                            // totals postcondition fails a correct
+                            // build.
+                            var token = ResolveRowToken(spec, entity, row,
+                                kind == "currency" ? currency : unit);
                             if (token == null || !string.Equals(token.ToString(),
-                                    rowSpecs[r].Value, StringComparison.OrdinalIgnoreCase))
+                                    rowSpecs[r][2], StringComparison.OrdinalIgnoreCase))
                                 continue;
                         }
                         if (field.IsComputed)
@@ -1796,7 +3078,7 @@ namespace OMNIX.Core.Agent.Database
                             var token = row[field.Key];
                             if (token == null || token.Type == JTokenType.Null) continue;
                             if (token.Type != JTokenType.Integer && token.Type != JTokenType.Float)
-                                return stages;
+                                return rows;
                             sum += Convert.ToDouble(token, CultureInfo.InvariantCulture);
                         }
                     }
@@ -1806,6 +3088,7 @@ namespace OMNIX.Core.Agent.Database
             var labelField = entity.Fields.FirstOrDefault(f => !totalFields.Contains(f));
             for (int r = 0; r < rowSpecs.Count; r++)
             {
+                var stages = new List<CompiledStage>();
                 int totalsRow = sh.DataEnd + 2 + r;
                 string suffix = rowSpecs.Count > 1 ? "-" + r : "";
                 if (labelField != null)
@@ -1817,11 +3100,11 @@ namespace OMNIX.Core.Agent.Database
                         Description = spec.IsPersian ? "ردیف مجموع «" + sh.Sheet + "»"
                                                      : "Totals row of \"" + sh.Sheet + "\"",
                         Tool = "write_to_cell",
-                        Args = new JObject { ["sheet"] = sh.Sheet, ["address"] = cell, ["value"] = rowSpecs[r].Key },
+                        Args = new JObject { ["sheet"] = sh.Sheet, ["address"] = cell, ["value"] = rowSpecs[r][0] },
                         Checks = new JArray(new JObject
                         {
                             ["kind"] = "cell_value", ["sheet"] = sh.Sheet,
-                            ["address"] = cell, ["value"] = rowSpecs[r].Key
+                            ["address"] = cell, ["value"] = rowSpecs[r][0]
                         }),
                         RevealSheet = sh.Sheet, RevealAddress = cell
                     });
@@ -1833,10 +3116,16 @@ namespace OMNIX.Core.Agent.Database
                     string col = ColumnLetter(entity.FieldIndex(field.Key) + 1);
                     string cell = col + totalsRow;
                     var criteria = ExclusionCriteria(entity);
-                    if (splitCurrency && AccountingSemantics.IsMoneyLike(entity, field))
+                    if (rowSpecs[r][1] == "currency" &&
+                        AccountingSemantics.IsMoneyLike(entity, field))
                         criteria.Add(new KeyValuePair<string, string>(
                             ColumnLetter(entity.FieldIndex(currency.Key) + 1),
-                            rowSpecs[r].Value));
+                            rowSpecs[r][2]));
+                    if (rowSpecs[r][1] == "unit" &&
+                        AccountingSemantics.IsQuantityLike(entity, field))
+                        criteria.Add(new KeyValuePair<string, string>(
+                            ColumnLetter(entity.FieldIndex(unit.Key) + 1),
+                            rowSpecs[r][2]));
                     string formula = criteria.Count == 0
                         ? "=SUM(" + col + DataStartRow + ":" + col + sh.DataEnd + ")"
                         // Own-sheet totals must not carry a sheet qualifier:
@@ -1858,7 +3147,20 @@ namespace OMNIX.Core.Agent.Database
                         RevealSheet = sh.Sheet, RevealAddress = cell
                     });
                 }
-                string address = "A" + totalsRow + ":" + sh.LastCol + totalsRow;
+                // One style stage for all totals rows (per-unit
+                // splits make 9 rows; a style stage each starved
+                // the 160-stage plan). Currency-split rows keep
+                // their own stage: each wears its currency format.
+                // Only the style stage is deferred to the last row;
+                // the totals row itself must still be emitted.
+                if (!splitCurrency && r < rowSpecs.Count - 1)
+                {
+                    if (stages.Count > 0) rows.Add(stages);
+                    continue;
+                }
+                string address = splitCurrency
+                    ? "A" + totalsRow + ":" + sh.LastCol + totalsRow
+                    : "A" + (sh.DataEnd + 2) + ":" + sh.LastCol + totalsRow;
                 var style = new JObject
                 {
                     ["fontName"] = DesignSystem.FontFor(spec.IsPersian),
@@ -1870,26 +3172,28 @@ namespace OMNIX.Core.Agent.Database
                 var formats = totalFields.Select(f => NumberFormatFor(spec, entity, f)).Distinct().ToList();
                 // Split-currency totals row: its money cells wear that
                 // row's currency, not the generic mixed format.
-                if (splitCurrency && rowSpecs[r].Value != null &&
+                if (rowSpecs[r][1] == "currency" &&
                     totalFields.All(f => AccountingSemantics.IsMoneyLike(entity, f)))
                 {
                     string rowFormat = DesignSystem.MoneyFormatForCurrency(
-                        spec, rowSpecs[r].Value);
+                        spec, rowSpecs[r][2]);
                     if (rowFormat != null) formats = new List<string> { rowFormat };
                 }
                 if (formats.Count == 1 && formats[0] != null) style["numberFormat"] = formats[0];
-                stages.Add(FormatStage(sh, "ds-totals-style-" + i + suffix,
+                styleStages.Add(FormatStage(sh, "ds-totals-style-" + i + suffix,
                     spec.IsPersian ? "طراحی ردیف مجموع «" + sh.Sheet + "»"
                                    : "Design totals row of \"" + sh.Sheet + "\"",
                     address, style,
                     new JObject
                     {
                         ["kind"] = "format", ["sheet"] = sh.Sheet,
-                        ["address"] = ColumnLetter(entity.FieldIndex(totalFields[0].Key) + 1) + totalsRow,
+                        ["address"] = ColumnLetter(entity.FieldIndex(totalFields[0].Key) + 1) +
+                            (splitCurrency ? totalsRow : sh.DataEnd + 2),
                         ["bold"] = true, ["horizontalAlignment"] = "right"
                     }));
+                if (stages.Count > 0) rows.Add(stages);
             }
-            return stages;
+            return rows;
         }
 
         private static CompiledStage BandingStage(DatabaseSpec spec, DesignSheet sh, int i)
@@ -1947,6 +3251,143 @@ namespace OMNIX.Core.Agent.Database
                 stages.Add(stage);
             }
             return stages;
+        }
+
+        /// <summary>Guard conditional formats the data itself asks
+        /// for: duplicate unique values (IMEI sold/registered twice),
+        /// blank required cells in a started row, and stock at/below
+        /// its حد کمبود موجودی. Previously Required/Unique/low_stock
+        /// were dead flags — nothing in Excel ever reacted to them.</summary>
+        private static List<CompiledStage> GuardCfStages(
+            DatabaseSpec spec, DesignSheet sh, int i)
+        {
+            var stages = new List<CompiledStage>();
+            if (sh.Entity == null) return stages;
+            var entity = sh.Entity;
+            for (int c = 0; c < sh.Fields.Count; c++)
+            {
+                var field = sh.Fields[c];
+                string col = ColumnLetter(c + 1);
+                string address = col + DataStartRow + ":" + col + sh.DataEnd;
+                if (field.Unique && !field.IsComputed)
+                {
+                    // SUMPRODUCT exact equality, not COUNTIF: COUNTIF
+                    // reads the cell as a pattern/comparison, so code
+                    // "10*40" matched "10x40" and ">5" counted every
+                    // larger code — false duplicate highlighting on a
+                    // clean column. "=" is literal and type-sensitive.
+                    string formula = "=AND($" + col + DataStartRow +
+                        "<>\"\",SUMPRODUCT(--($" + col + "$" + DataStartRow +
+                        ":$" + col + "$" + sh.DataEnd + "=$" + col +
+                        DataStartRow + "))>1)";
+                    stages.Add(CfStage(spec, sh,
+                        "ds-unique-" + i + "-" + field.Key, address, formula,
+                        spec.IsPersian
+                            ? "برجسته‌کردن مقدار تکراری «" + field.Label + "»"
+                            : "Highlight duplicate \"" + field.Label + "\""));
+                }
+                if (field.Required && !field.IsComputed)
+                {
+                    // Started row = some other typed cell filled; a
+                    // blank required cell then highlights. Computed
+                    // columns are filled down, so they never anchor.
+                    var anchors = new List<string>();
+                    for (int a = 0; a < sh.Fields.Count; a++)
+                    {
+                        if (a == c || sh.Fields[a].IsComputed) continue;
+                        anchors.Add("$" + ColumnLetter(a + 1) +
+                                    DataStartRow + "<>\"\"");
+                    }
+                    if (anchors.Count == 0) continue;
+                    string formula = "=AND(OR(" +
+                        string.Join(",", anchors) + "),$" + col +
+                        DataStartRow + "=\"\")";
+                    stages.Add(CfStage(spec, sh,
+                        "ds-required-" + i + "-" + field.Key, address, formula,
+                        spec.IsPersian
+                            ? "برجسته‌کردن «" + field.Label + "» خالیِ ضروری"
+                            : "Highlight blank required \"" + field.Label + "\""));
+                }
+            }
+            // Negative derived stock/remaining/book stock is an error
+            // state (oversold, over-leaved, tank below zero): highlight
+            // it even without a low_stock threshold.
+            foreach (string stockKey in new[] { "stock", "remaining", "book_stock" })
+            {
+                var neg = entity.Field(stockKey);
+                if (neg == null || !neg.IsComputed) continue;
+                string negCol = ColumnLetter(entity.FieldIndex(neg.Key) + 1);
+                string negAddress = negCol + DataStartRow + ":" + negCol + sh.DataEnd;
+                stages.Add(CfStage(spec, sh, "ds-negative-" + i + "-" + neg.Key,
+                    negAddress,
+                    "=AND(ISNUMBER($" + negCol + DataStartRow + "),$" +
+                    negCol + DataStartRow + "<0)",
+                    spec.IsPersian
+                        ? "برجسته‌کردن موجودی منفی «" + neg.Label + "»"
+                        : "Highlight negative \"" + neg.Label + "\""));
+            }
+            // Gold item marked موجود while a live sale already counts
+            // against it (or فروخته‌شده with no sale): status is typed,
+            // sale_count derived — mismatch visible, since موجودی
+            // weight sums by the typed status.
+            var saleCount = entity.Field("sale_count");
+            var statusField = entity.Field("status");
+            if (saleCount != null && saleCount.IsAggregate &&
+                statusField != null && statusField.Type == "choice" &&
+                statusField.Choices != null &&
+                statusField.Choices.Contains("موجود") &&
+                statusField.Choices.Contains("فروخته‌شده"))
+            {
+                string scCol = ColumnLetter(entity.FieldIndex(saleCount.Key) + 1);
+                string stCol = ColumnLetter(entity.FieldIndex(statusField.Key) + 1);
+                string stAddress = stCol + DataStartRow + ":" + stCol + sh.DataEnd;
+                stages.Add(CfStage(spec, sh, "ds-status-mismatch-" + i,
+                    stAddress,
+                    "=OR(AND($" + stCol + DataStartRow + "=\"موجود\",ISNUMBER($" +
+                    scCol + DataStartRow + "),$" + scCol + DataStartRow + ">0)," +
+                    "AND($" + stCol + DataStartRow + "=\"فروخته‌شده\",ISNUMBER($" +
+                    scCol + DataStartRow + "),$" + scCol + DataStartRow + "=0))",
+                    spec.IsPersian
+                        ? "برجسته‌کردن ناسازگاری وضعیت جنس با فروش ثبت‌شده"
+                        : "Highlight item status that disagrees with recorded sales"));
+            }
+            var stock = entity.Field("stock") ?? entity.Field("remaining");
+            var low = entity.Field("low_stock");
+            if (stock != null && low != null)
+            {
+                string stockCol = ColumnLetter(entity.FieldIndex(stock.Key) + 1);
+                string lowCol = ColumnLetter(entity.FieldIndex(low.Key) + 1);
+                string address = stockCol + DataStartRow + ":" +
+                                 stockCol + sh.DataEnd;
+                string formula = "=AND(ISNUMBER($" + stockCol + DataStartRow +
+                    "),ISNUMBER($" + lowCol + DataStartRow + "),$" +
+                    stockCol + DataStartRow + "<=$" + lowCol + DataStartRow + ")";
+                stages.Add(CfStage(spec, sh, "ds-low-stock-" + i, address,
+                    formula, spec.IsPersian
+                        ? "برجسته‌کردن کمبود موجودی «" + sh.Sheet + "»"
+                        : "Highlight low stock in \"" + sh.Sheet + "\""));
+            }
+            return stages;
+        }
+
+        private static CompiledStage CfStage(DatabaseSpec spec, DesignSheet sh,
+            string id, string address, string formula, string description)
+        {
+            var stage = CapabilityStage(spec, sh, id, "conditional.formula",
+                new JObject
+                {
+                    ["sheet"] = sh.Sheet, ["address"] = address,
+                    ["formula"] = formula,
+                    ["fillColor"] = DesignSystem.DangerFill
+                },
+                description, address);
+            stage.Checks = new JArray(new JObject
+            {
+                ["kind"] = "no_errors", ["sheet"] = sh.Sheet,
+                ["address"] = address.Split(':')[0] + ":" +
+                              address.Split(':')[0]
+            });
+            return stage;
         }
 
         // ---------- helpers ----------

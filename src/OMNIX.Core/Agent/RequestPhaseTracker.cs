@@ -104,6 +104,9 @@ namespace OMNIX.Core.Agent
             foreach (string known in KnownPhases) if (p == known) return known;
             switch (p) {
                 case "preparing": case "processing": return "context_read";
+                // Real caller names: collapsing them to context_read
+                // reset the activity burst clock mid-request.
+                case "provider_retry": return "retry";
                 case "waiting": return "provider_request_sent";
                 case "preview": return "confirmation_wait";
                 case "apply": case "repair": return "stage_execution";

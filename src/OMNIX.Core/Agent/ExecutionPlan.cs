@@ -932,7 +932,9 @@ namespace OMNIX.Core.Agent
                     // replace-style capabilities may be re-executed on
                     // resume/repair; additive ones (conditional rules,
                     // creation) may not.
-                    if (new[]{"sheet.heading","shape.text","shape.format","table.cell_text","table.cell_shading","table.cell_alignment","paragraph.write","range.fill_down","validation.list","window.freeze_panes","worksheet.tab_color","page.orientation","conditional.clear"}.Contains(id)) return false;
+                    // sheet.heading excluded: it refuses a non-empty
+                    // target, so replaying a landed heading throws.
+                    if (new[]{"shape.text","shape.format","table.cell_text","table.cell_shading","table.cell_alignment","paragraph.write","range.fill_down","validation.list","window.freeze_panes","worksheet.tab_color","page.orientation","conditional.clear"}.Contains(id)) return false;
                 }
                 catch { }
             }

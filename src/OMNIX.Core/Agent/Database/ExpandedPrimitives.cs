@@ -20,8 +20,17 @@ namespace OMNIX.Core.Agent.Database
                     F("name","نام / عنوان","Name / title",required:true),
                     F("detail",customFa,customEn),
                     F("date","تاریخ","Date","jalali-date"),
-                    F("amount","مبلغ (افغانی)","Amount (AFN)","money",total:true),
-                    F("qty","تعداد","Quantity","number",total:true),
+                    // Totals only where summing means something:
+                    // every register (student/doctor/passport…)
+                    // used to report مبلغ+تعداد sums and a totals
+                    // row. Amount totals for money/transaction,
+                    // qty totals for transaction/thing only.
+                    F("amount","مبلغ (افغانی)","Amount (AFN)","money",total:cat=="money"||cat=="transaction"),
+                    F("qty","تعداد","Quantity","number",total:cat=="transaction"||cat=="thing"),
+                    // Unit dimension: without it qty totals summed
+                    // سیر+کیلو as one number; with it totals/summary
+                    // split per unit (AccountingSemantics.UnitField).
+                    F("unit","واحد","Unit","choice",cfa:new[]{"دانه","کیلو","سیر","چارک","کارتن","بوجی","لیتر","متر"},cen:new[]{"piece","kg","seer","charak","carton","sack","litre","metre"}),
                     F("status","حالت","Status","choice",cfa:new[]{"جدید","در جریان","تکمیل","لغو"},cen:new[]{"New","In progress","Done","Cancelled"}),
                     F("phone","شماره تماس","Phone","phone"),
                     F("note","یادداشت","Note")},
@@ -123,7 +132,7 @@ namespace OMNIX.Core.Agent.Database
             P("recruitment","transaction","استخدام","Recruitment","Recruitment register: استخدام","استخدام","کاندید","Candidate"),
             P("training","time","آموزش‌ها","Training","Training register: آموزش","آموزش","موضوع","Topic"),
             P("performance_review","transaction","ارزیابی کارکرد","Performance reviews","Performance reviews register: ارزیابی","ارزیابی","کارمند","Employee"),
-            P("office_supply","thing","لوازم دفتری","Office supplies","Office supplies register: لوازم","لوازم","واحد","Unit"),
+            P("office_supply","thing","لوازم دفتری","Office supplies","Office supplies register: لوازم","لوازم","بخش مربوط","Department"),
             P("meeting","time","جلسه‌ها","Meetings","Meetings register: جلسه","جلسه","موضوع","Subject"),
             P("task_item","transaction","وظیفه‌ها","Tasks","Tasks register: وظیفه","وظیفه","مسؤول","Owner"),
             P("project","thing","پروژه‌ها","Projects","Projects register: پروژه","پروژه","مدیر پروژه","Project manager"),

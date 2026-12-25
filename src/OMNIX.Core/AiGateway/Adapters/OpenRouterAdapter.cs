@@ -26,6 +26,7 @@ namespace OMNIX.Core.AiGateway.Adapters
         private readonly HttpClient _probeClient;
         private ProviderCredentials _creds;
         private HashSet<string> _visionModels;
+        private DateTime _visionModelsAtUtc;
 
         public OpenRouterAdapter()
         {
@@ -53,8 +54,32 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public void Configure(ProviderCredentials credentials)
         {
-            _creds = credentials ?? new ProviderCredentials();
+            var next = credentials ?? new ProviderCredentials();
+            // Vision evidence belongs to the account/catalog it was
+            // read from: a key rotation must not keep the previous
+            // account's vision set alive.
+            if (!string.Equals(_creds != null ? _creds.ApiKey : null,
+                    next.ApiKey, StringComparison.Ordinal))
+            {
+                _visionModels = null;
+                _visionModelsAtUtc = DateTime.MinValue;
+            }
+            _creds = next;
             _client.SetModel(Model);
+        }
+
+        private HashSet<string> FreshVisionModels
+        {
+            get
+            {
+                // Catalog evidence older than 12h is stale: model
+                // modalities change; re-Detect refreshes it. The
+                // known-model table in VisionCapability still applies.
+                if (_visionModels == null ||
+                    DateTime.UtcNow - _visionModelsAtUtc > TimeSpan.FromHours(12))
+                    return null;
+                return _visionModels;
+            }
         }
 
         private string Model { get { return _creds == null || string.IsNullOrEmpty(_creds.Model) ? "" : _creds.Model.Trim(); } }
@@ -82,7 +107,7 @@ namespace OMNIX.Core.AiGateway.Adapters
                         throw OmnixException.Auth("OpenRouter API key contains invalid characters (spaces or line breaks). Re-enter the key in Settings." +
                             "; category=invalid_api_key_format");
                     if (catalogKey != null)
-                        req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", catalogKey);
+                        req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + catalogKey); // base64-style keys contain / and =
 
                     using (var response = await _probeClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
                     {
@@ -138,12 +163,30 @@ namespace OMNIX.Core.AiGateway.Adapters
                         // Official free-router alias may not always be emitted by /models; keep it as
                         // an explicit top-level choice. Capability selection can still fail at runtime
                         // if OpenRouter's current privacy/capacity policy has no eligible endpoint.
+                        // An empty/missing catalog is CatalogUnavailable
+                        // upstream, not "Connected with 1 model": the
+                        // alias must not invent a catalog (it also made
+                        // a rejected key look connected, since /models
+                        // is public).
+                        if (all.Count == 0)
+                        {
+                            _visionModels = null;
+                            _visionModelsAtUtc = DateTime.MinValue;
+                            return all;
+                        }
                         if (!all.Any(x => string.Equals(x, "openrouter/free", StringComparison.OrdinalIgnoreCase)))
                             all.Add("openrouter/free");
                         free.Add("openrouter/free");
-                        vision.Add("openrouter/free");
+                        // The free router substitutes varying underlying
+                        // models; claiming vision for the alias sends
+                        // images to whichever model it picks. Unknown
+                        // stays no-vision until a concrete model is
+                        // catalogued with image modality.
 
                         _visionModels = vision;
+                        _visionModelsAtUtc = DateTime.UtcNow;
+                        VisionCapability.RecordCatalogVision(
+                            Info.Id, ApiKey, vision);
 
                         return all
                             .Distinct(StringComparer.Ordinal)
@@ -164,11 +207,11 @@ namespace OMNIX.Core.AiGateway.Adapters
             catch (HttpRequestException ex)
             {
                 throw OmnixException.Network(
-                    ProviderProtocol.TransportErrorDetails("OpenRouter", ex.GetType().Name));
+                    ProviderProtocol.TransportErrorDetails("OpenRouter", ex));
             }
             catch (OmnixException) { throw; }
             catch (Exception ex)
-            { throw OmnixException.Provider(ProviderProtocol.TransportErrorDetails("OpenRouter", ex.GetType().Name)); }
+            { throw OmnixException.Provider(ProviderProtocol.TransportErrorDetails("OpenRouter", ex)); }
         }
 
         private static bool IsFreeModel(JToken model, string id)
@@ -230,8 +273,12 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public bool SupportsVisionNow()
         {
-            bool flag = string.Equals(Model, "openrouter/free", StringComparison.OrdinalIgnoreCase) ||
-                (_visionModels != null && _visionModels.Contains(Model));
+            // The free-router alias substitutes varying models; it is
+            // vision-capable only if a concrete catalogued route
+            // proved image modality (net0937).
+            var fresh = FreshVisionModels;
+            bool flag = (fresh != null && fresh.Contains(Model)) ||
+                VisionCapability.CatalogSaysVision(Info.Id, ApiKey, Model);
             return VisionCapability.Effective(Info.Id, Model, flag, false);
         }
 

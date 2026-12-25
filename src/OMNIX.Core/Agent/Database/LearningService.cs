@@ -454,7 +454,7 @@ namespace OMNIX.Core.Agent.Database
             // depend on OS/.NET defaults (which may still allow TLS 1.0/1.1).
             HttpClientFactory.EnsureTls();
             var handler = new HttpClientHandler { AllowAutoRedirect = false };
-            using (var client = new HttpClient(handler))
+            using (var client = new HttpClient(handler, disposeHandler: true))
             {
                 client.Timeout = TimeSpan.FromSeconds(20);
                 client.DefaultRequestHeaders.UserAgent.ParseAdd("OMNIX");

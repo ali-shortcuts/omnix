@@ -19,7 +19,7 @@ namespace OMNIX.Core.Agent.Database
     /// finishing stages (header/title
     /// style, tab colour, print orientation, totals row, banding/negative
     /// conditional formatting) with the existing whitelisted tools, in priority
-    /// tiers inside the 160-stage compiled-plan bound.
+    /// tiers inside the compiled-plan stage bound.
     /// </summary>
     public static class DesignSystem
     {
@@ -113,10 +113,34 @@ namespace OMNIX.Core.Agent.Database
             return field.Type == "text" && IsLongText(field);
         }
 
+        /// <summary>Percent-hinted field: stores a fraction
+        /// (0.1 = 10.0%). Shared by the format choice and sample
+        /// normalization so the convention cannot drift.</summary>
+        public static bool IsPercentField(DbField field)
+        {
+            return field != null &&
+                   HasHint(field, "percent", "pct", "فیصد", "درصد", "%");
+        }
+
         private static bool HasHint(DbField field, params string[] hints)
         {
             string hay = ((field.Key ?? "") + " " + (field.Label ?? "")).ToLowerInvariant();
             return hints.Any(h => hay.Contains(h));
+        }
+
+        /// <summary>Whole-token hint for short Latin codes: "eur" inside
+        /// european_goods_price stripped the افغانی format from an AFN
+        /// column, while amount_eur / (EUR) must still match. Tokens
+        /// split on anything that is not a letter or digit.</summary>
+        private static bool HasTokenHint(DbField field, params string[] hints)
+        {
+            string hay = ((field.Key ?? "") + " " + (field.Label ?? ""))
+                .ToLowerInvariant();
+            var tokens = new System.Collections.Generic.HashSet<string>(
+                hay.Split(new[] { ' ', '_', '-', '(', ')', '[', ']',
+                                  '/', '.', ',', ':', ';' },
+                          StringSplitOptions.RemoveEmptyEntries));
+            return hints.Any(tokens.Contains);
         }
 
         private static bool IsLongText(DbField field)
@@ -175,8 +199,15 @@ namespace OMNIX.Core.Agent.Database
             // Folded: «افغاني» (Arabic ي) must still wear the AFN
             // format, not fall back to a plain/other-currency one.
             string value = DatabaseSpecParser.FoldKey(currency ?? "");
-            if (value.Contains("دالر") ||
-                value.Contains("usd"))
+            // دالر کانادایی/استرالیایی/… is not USD: labelling its split
+            // total plain دالر mixes it with USD totals. Only an
+            // unqualified (or امریکایی) دالر wears the USD format.
+            bool otherDollar = value.Contains("کانادا") ||
+                value.Contains("استرالیا") || value.Contains("هنگ") ||
+                value.Contains("نیوزیلند") || value.Contains("سنگاپور") ||
+                value.Contains("تایوان") || value.Contains("جامائیکا");
+            if (!otherDollar && (value.Contains("دالر") ||
+                value.Contains("دلار") || value.Contains("usd")))
                 return spec.IsPersian ? MoneyFormatUsdFa : MoneyFormatUsdEn;
             if (value.Contains("کلدار") ||
                 value.Contains("pkr"))
@@ -190,6 +221,44 @@ namespace OMNIX.Core.Agent.Database
         public const string DecimalFormat = "#,##0.00;[Red](#,##0.00)";
         public const string PercentFormat = "0.0%;[Red](0.0%)";
         public const string IdFormat = "0";
+
+        /// <summary>Display format for an AVERAGE of a column: the
+        /// column's own format with at least two decimals. Inheriting
+        /// the whole-unit AFN/integer format rounded the displayed
+        /// average (100.50 افغانی showed as 101 افغانی), so the
+        /// گزارش disagreed with the rows it averaged. Currency
+        /// suffixes and the red-negative section are preserved;
+        /// formats already carrying decimals (USD, grams) and the
+        /// percent format (0.0% -> 0.00%) are handled section-wise,
+        /// never inside quoted literals.</summary>
+        public static string AverageFormat(string format)
+        {
+            if (string.IsNullOrEmpty(format)) return DecimalFormat;
+            var sections = new List<string>();
+            var current = new System.Text.StringBuilder();
+            bool quoted = false;
+            foreach (char c in format)
+            {
+                if (c == '"') quoted = !quoted;
+                if (c == ';' && !quoted)
+                { sections.Add(current.ToString()); current.Clear(); }
+                else current.Append(c);
+            }
+            sections.Add(current.ToString());
+            for (int i = 0; i < sections.Count; i++)
+            {
+                string section = sections[i];
+                if (section.Contains("#,##0.00") ||
+                    section.Contains("0.00%")) continue;
+                if (section.Contains("#,##0"))
+                    sections[i] = section.Replace("#,##0", "#,##0.00");
+                else if (section.Contains("0.0%"))
+                    sections[i] = section.Replace("0.0%", "0.00%");
+                else if (section.Contains("0%"))
+                    sections[i] = section.Replace("0%", "0.00%");
+            }
+            return string.Join(";", sections);
+        }
 
         /// <summary>
         /// Format in entity context. A sheet with a واحد پول choice holds
@@ -214,6 +283,34 @@ namespace OMNIX.Core.Agent.Database
 
         public static string NumberFormatFor(DatabaseSpec spec, DbField field)
         {
+            // Single-currency label wins: a (دالر)-only sheet formatted
+            // as افغانی (and a دالر formula as plain integer, hiding
+            // cents) mislabels every amount. Mixed labels keep plain
+            // decimal; the currency column carries the unit.
+            bool afnHint = HasHint(field, "افغانی") ||
+                HasTokenHint(field, "afn");
+            bool usdHint = HasHint(field, "دالر", "دلار") ||
+                HasTokenHint(field, "usd");
+            // Other recognised currencies (یورو/درهم/پوند…) have no
+            // dedicated format; plain decimal beats wearing افغانی.
+            // Latin codes match whole tokens only (european != eur).
+            bool otherCurrencyHint = HasHint(field, "یورو", "درهم",
+                "پوند", "تومان", "ریال") ||
+                HasTokenHint(field, "eur", "aed", "gbp", "irr",
+                "euro", "dirham", "pound", "toman", "rial");
+            bool pkrHint = HasHint(field, "کلدار") ||
+                HasTokenHint(field, "pkr");
+            int currencyHints = (afnHint ? 1 : 0) + (usdHint ? 1 : 0) +
+                                (pkrHint ? 1 : 0);
+            if ((field.Type == "money" || field.Type == "formula") &&
+                currencyHints == 1)
+                return usdHint ? (spec.IsPersian ? MoneyFormatUsdFa : MoneyFormatUsdEn)
+                    : pkrHint ? (spec.IsPersian ? MoneyFormatPkrFa : MoneyFormatPkrEn)
+                    : (spec.IsPersian ? MoneyFormatFa : MoneyFormatEn);
+            if ((field.Type == "money" || field.Type == "formula") &&
+                (currencyHints > 1 ||
+                 (currencyHints == 0 && otherCurrencyHint)))
+                return DecimalFormat;
             switch (field.Type)
             {
                 case "money":
@@ -225,11 +322,35 @@ namespace OMNIX.Core.Agent.Database
                         return spec.IsPersian ? MoneyFormatPkrFa : MoneyFormatPkrEn;
                     return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
                 case "number":
+                    // Currency-labelled number is money, whatever its
+                    // label also mentions: "amount with 10% discount
+                    // (USD)" wore PercentFormat (1234 -> 123400.0%) and
+                    // a plain "Price (USD)" number hid its cents under
+                    // IntegerFormat. Currency wins over percent here,
+                    // exactly as in the formula branch below.
+                    if (HasHint(field, "usd", "dollar", "دالر"))
+                        return spec.IsPersian ? MoneyFormatUsdFa : MoneyFormatUsdEn;
+                    if (HasHint(field, "pkr", "کلدار"))
+                        return spec.IsPersian ? MoneyFormatPkrFa : MoneyFormatPkrEn;
+                    if (HasHint(field, "افغانی", "afn"))
+                        return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
+                    if (HasHint(field, "amount", "مبلغ", "قیمت") &&
+                        HasHint(field, "%", "فیصد", "درصد"))
+                        return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
                     // "rate" alone is a price/نرخ, not a fraction: a number
                     // field keyed exchange_rate displayed 70 as 7000.0%.
                     if (HasHint(field, "percent", "pct", "فیصد", "درصد", "%")) return PercentFormat;
-                    if (HasHint(field, "gram", "weight", "carat", "گرام", "وزن", "عیار"))
+                    // Quantities can be fractional (2.5 kg): qty/
+                    // quantity/تعداد keep decimals, not whole units.
+                    if (HasHint(field, "gram", "weight", "carat", "گرام", "وزن", "عیار",
+                            "stock", "remaining", "مقدار", "qty", "quantity",
+                            "تعداد", "موجودی", "کیلو", "سیر", "مثقال", "لیتر"))
                         return DecimalFormat;
+                    // Years are not quantities: 1403/2015 wore #,##0
+                    // and displayed 1,403 / 2,015.
+                    if (field.Key == "year" || field.Key == "model_year" ||
+                        (field.Label ?? "").Trim() == "سال")
+                        return IdFormat;
                     return IntegerFormat;
                 case "formula":
                     // A formula column's unit lives in its heading, same as
@@ -244,13 +365,15 @@ namespace OMNIX.Core.Agent.Database
                         return spec.IsPersian ? MoneyFormatPkrFa : MoneyFormatPkrEn;
                     if (HasHint(field, "افغانی", "afn"))
                         return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
-                    if (HasHint(field, "amount", "مبلغ", "قیمت", "تخفیف", "discount") &&
+                    if (HasHint(field, "amount", "مبلغ", "قیمت") &&
                         HasHint(field, "%", "فیصد", "درصد"))
                         return spec.IsPersian ? MoneyFormatFa : MoneyFormatEn;
                     if (HasHint(field, "percent", "pct", "فیصد", "درصد", "%"))
                         return PercentFormat;
                     if (HasHint(field, "gram", "weight", "carat", "گرام", "وزن", "عیار",
-                            "لیتر", "litre", "liter"))
+                            "لیتر", "litre", "liter", "نسبت", "ratio",
+                            "stock", "remaining", "qty", "quantity", "تعداد",
+                            "مقدار", "موجودی", "کیلو", "سیر", "مثقال"))
                         return DecimalFormat;
                     return IntegerFormat;
                 case "date": return AfghanReference.DateFormat;
@@ -371,23 +494,60 @@ namespace OMNIX.Core.Agent.Database
             var probe = new DbEntity { Fields = fields };
             var totalFields = fields.Where(f => f.Total && f.IsNumeric && f.Type != "id" && f.Key != "id").ToList();
             var currencyField = AccountingSemantics.CurrencyField(probe);
-            bool splitCurrency = currencyField != null &&
-                                 totalFields.Any(f => AccountingSemantics.IsMoneyLike(probe, f));
-            var totalsRows = new List<KeyValuePair<string, string>>();
-            if (!splitCurrency)
-                totalsRows.Add(new KeyValuePair<string, string>(
-                    fa ? "مجموع" : "Total", null));
-            else
-                foreach (string choice in currencyField.Choices)
-                    totalsRows.Add(new KeyValuePair<string, string>(
-                        (fa ? "مجموع " : "Total ") + choice, choice));
+            var unitField = AccountingSemantics.UnitField(probe);
+            // Mirror the compiler's totals layout exactly, unit split
+            // included: knowing only currency splits put notesRow
+            // inside the unit-split totals rows (grocery notes at 308
+            // inside totals 306-315), so notes were merged over and
+            // destroyed by the totals stages.
+            Func<DbField, DbField> dimensionOf = f =>
+                currencyField != null &&
+                AccountingSemantics.IsMoneyLike(probe, f)
+                    ? currencyField
+                    : unitField != null &&
+                      AccountingSemantics.IsQuantityLike(probe, f)
+                        ? unitField : null;
+            var rowLabels = new List<string>();
+            var rowDimensions = new List<DbField>();
+            var rowValues = new List<string>();
+            var splitDimensions = new List<DbField>();
+            foreach (var field in totalFields)
+            {
+                var dimension = dimensionOf(field);
+                if (dimension != null && !splitDimensions.Contains(dimension))
+                    splitDimensions.Add(dimension);
+            }
+            if (splitDimensions.Count == 0 ||
+                totalFields.Any(f => dimensionOf(f) == null))
+            {
+                rowLabels.Add(fa ? "مجموع" : "Total");
+                rowDimensions.Add(null);
+                rowValues.Add(null);
+            }
+            foreach (var dimension in splitDimensions)
+            {
+                foreach (string choice in dimension.Choices)
+                {
+                    rowLabels.Add((fa ? "مجموع " : "Total ") + choice);
+                    rowDimensions.Add(dimension);
+                    rowValues.Add(choice);
+                }
+                // Blank واحد پول/واحد rows belong to no per-choice
+                // total; mirror the compiler's blank row so the
+                // contract and the applied stages never disagree.
+                rowLabels.Add((fa ? "مجموع " : "Total ") +
+                    (dimension == currencyField
+                        ? (fa ? "واحد پول خالی" : "currency blank")
+                        : (fa ? "واحد خالی" : "unit blank")));
+                rowDimensions.Add(dimension);
+                rowValues.Add("");
+            }
             var statusFields = AccountingSemantics.ExcludedStatusFields(probe);
             var totals = new JArray();
-            for (int r = 0; r < totalsRows.Count; r++)
+            for (int r = 0; r < rowLabels.Count; r++)
                 foreach (var f in totalFields)
                 {
-                    bool money = AccountingSemantics.IsMoneyLike(probe, f);
-                    if (splitCurrency && !money && r > 0) continue;
+                    if (dimensionOf(f) != rowDimensions[r]) continue;
                     string col = DatabaseCompiler.ColumnLetter(fields.IndexOf(f) + 1);
                     var criteria = new List<KeyValuePair<string, string>>();
                     foreach (var pair in statusFields)
@@ -395,25 +555,26 @@ namespace OMNIX.Core.Agent.Database
                             criteria.Add(new KeyValuePair<string, string>(
                                 DatabaseCompiler.ColumnLetter(
                                     fields.IndexOf(pair.Key) + 1), "<>" + value));
-                    if (splitCurrency && money)
+                    if (rowDimensions[r] != null)
                         criteria.Add(new KeyValuePair<string, string>(
                             DatabaseCompiler.ColumnLetter(
-                                fields.IndexOf(currencyField) + 1),
-                            totalsRows[r].Value));
+                                fields.IndexOf(rowDimensions[r]) + 1),
+                            rowValues[r] ?? ""));
                     string formula = criteria.Count == 0
                         ? "=SUM(" + col + DatabaseCompiler.DataStartRow +
                           ":" + col + dataEnd + ")"
                         : FormulaCatalog.SumIfsLocal(col,
                               DatabaseCompiler.DataStartRow, dataEnd, criteria);
                     string format = NumberFormatFor(spec, fields, f);
-                    if (splitCurrency && money)
-                        format = MoneyFormatForCurrency(spec, totalsRows[r].Value) ?? format;
+                    if (rowDimensions[r] == currencyField &&
+                        rowDimensions[r] != null)
+                        format = MoneyFormatForCurrency(spec, rowValues[r]) ?? format;
                     totals.Add(new JObject
                     {
                         ["column"] = col,
                         ["key"] = f.Key,
                         ["row"] = totalsRow + r,
-                        ["label"] = totalsRows[r].Key,
+                        ["label"] = rowLabels[r],
                         ["formula"] = formula,
                         ["numberFormat"] = (JToken)format ?? JValue.CreateNull()
                     });
@@ -421,7 +582,7 @@ namespace OMNIX.Core.Agent.Database
             // Notes sit below every totals row (a 3-currency sheet has
             // three), with one blank separator row.
             int notesRow = totalsRow +
-                (totalFields.Count > 0 ? totalsRows.Count : 1) + 1;
+                (totalFields.Count > 0 ? rowLabels.Count : 1) + 1;
             return new JObject
             {
                 ["version"] = 1,
@@ -473,8 +634,8 @@ namespace OMNIX.Core.Agent.Database
                 ["totalsRow"] = new JObject
                 {
                     ["row"] = totalsRow,
-                    ["rows"] = totalFields.Count > 0 ? totalsRows.Count : 0,
-                    ["label"] = totalsRows[0].Key,
+                    ["rows"] = totalFields.Count > 0 ? rowLabels.Count : 0,
+                    ["label"] = rowLabels.Count > 0 ? rowLabels[0] : (fa ? "مجموع" : "Total"),
                     ["bold"] = true, ["fillColor"] = AccentTint, ["fontColor"] = Ink,
                     ["border"] = "thin", ["borderTop"] = "medium",
                     ["alignment"] = "right", ["rowHeight"] = TotalsRowHeight,
