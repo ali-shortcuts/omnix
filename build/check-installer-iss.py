@@ -522,6 +522,26 @@ def check_code(lines, label):
             fail("[%s] %s: cmd-wrapper quoted command (quote-strip "
                  "trap); exec the {sys} tool directly: %s"
                  % (label, where, text.strip()))
+    # Office-probe INFO trap + refusal visibility: tasklist's clean
+    # no-match INFO line can arrive on stderr; if the probe counts
+    # it as an error, every absent host reads as running and silent
+    # installs abort exit 7. And every PrepareToInstall refusal
+    # must name itself in install-debug.log (InstallLog + stage
+    # marker), or a CI refusal is anonymous.
+    whole = "\n".join(t for _, t in code)
+    if "NO TASKS ARE RUNNING" not in whole or \
+            "not ProbeNoMatch" not in whole:
+        fail("[%s] Office probe lost the tasklist INFO no-match "
+             "exemption (absent host would read as running)" % label)
+    if "OFFICE_PROBE:" not in whole:
+        fail("[%s] Office probe outcome is not logged" % label)
+    refused = whole.count("InstallStage('PrepareRefused")
+    if refused < 10:
+        fail("[%s] only %d PrepareRefused stage markers; every "
+             "PrepareToInstall refusal must name itself" %
+             (label, refused))
+    if "NO_OFFICE_BLOCK:" not in whole:
+        fail("[%s] no-Office refusal lost its InstallLog line" % label)
     stripped = strip_code(code)
     flat = "\n".join(t for _, t in stripped)
     wheres = [w for w, _ in stripped]

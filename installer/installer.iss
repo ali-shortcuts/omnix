@@ -220,6 +220,7 @@ var
   ProbeImageName: String;
   ProbeFound: Boolean;
   ProbeSawError: Boolean;
+  ProbeNoMatch: Boolean;
   PreviousPayloadFiles: TStringList;
 
 #include "runtime-policy.iss"
@@ -833,7 +834,15 @@ end;
 
 procedure ProcessProbeOutput(const S: String; const Error, FirstLine: Boolean);
 begin
-  if Error then ProbeSawError := True;
+  { tasklist reports a clean no-match as an INFO line, and on some
+    Windows builds that line arrives on stderr: counting every
+    stderr line as a probe error read every absent host as running
+    and silent installs aborted in PrepareToInstall (exit 7) even
+    with the direct-exec probe. The INFO no-match line is the
+    not-running answer, never an error. }
+  if Pos('NO TASKS ARE RUNNING', Uppercase(S)) > 0 then
+    ProbeNoMatch := True
+  else if Error then ProbeSawError := True;
   if Pos(Uppercase(ProbeImageName), Uppercase(S)) > 0 then ProbeFound := True;
 end;
 
@@ -844,6 +853,7 @@ begin
   ProbeImageName := ImageName;
   ProbeFound := False;
   ProbeSawError := False;
+  ProbeNoMatch := False;
   { Fail closed: if the probe itself cannot run, assume the host may be
     running rather than uninstalling/installing under a live Office.
     The old tasklist-piped-to-find shape failed OPEN: a tasklist error
@@ -866,10 +876,16 @@ begin
        '/FI "IMAGENAME eq ' + ImageName + '" /NH',
        '', SW_HIDE, ewWaitUntilTerminated, ResultCode, @ProcessProbeOutput) then
   begin
+    InstallLog('OFFICE_PROBE: ' + ImageName +
+      ' probe could not start; treated as running (fail closed)');
     Result := True;
     exit;
   end;
-  Result := ProbeFound or ProbeSawError or (ResultCode <> 0);
+  Result := ProbeFound or
+    ((ProbeSawError or (ResultCode <> 0)) and not ProbeNoMatch);
+  InstallLog('OFFICE_PROBE: ' + ImageName + ' found=' + B2S(ProbeFound) +
+    ' noMatch=' + B2S(ProbeNoMatch) + ' sawError=' + B2S(ProbeSawError) +
+    ' exit=' + IntToStr(ResultCode) + ' running=' + B2S(Result));
 end;
 
 { --- Compatibility gate: Windows 10/11 + Office 2013+ (hard), older
@@ -2162,6 +2178,7 @@ begin
     begin
       Result := CustomMessage('PrepareAppDirBlocked');
       InstallLog('APP_DIR_BLOCK: unsafe install folder refused: ' + ExpandConstant('{app}'));
+      InstallStage('PrepareRefusedUnsafeAppDir');
       EvidenceFinalWritten := True;
       WritePreManagedEvidence('blocked_unsafe_app_dir', False, False, False, -1, -1);
       exit;
@@ -2171,6 +2188,7 @@ begin
     begin
       Result := CustomMessage('DowngradeBlocked');
       InstallLog('DOWNGRADE_BLOCK: newer OMNIX already installed');
+      InstallStage('PrepareRefusedDowngrade');
       EvidenceFinalWritten := True;
       WritePreManagedEvidence('blocked_downgrade', False, False, False, -1, -1);
       exit;
@@ -2193,12 +2211,15 @@ begin
     begin
       Result := CompatGateMessage(GateDecision);
       InstallLog('COMPAT_GATE_BLOCK (PrepareToInstall) decision=' + IntToStr(GateDecision));
+      InstallStage('PrepareRefusedCompatGate');
       EvidenceFinalWritten := True;
       WritePreManagedEvidence('blocked_compat_gate', False, False, False, -1, -1);
       exit;
     end;
     if HostList.Count = 0 then
     begin
+      InstallLog('NO_OFFICE_BLOCK: no supported Office host detected; install refused.');
+      InstallStage('PrepareRefusedNoOffice');
       Result := CompatGateMessage(4);
       EvidenceFinalWritten := True;
       WritePreManagedEvidence('blocked_no_office', False, False, False, -1, -1);
@@ -2207,6 +2228,7 @@ begin
     if not WaitForOfficeClose() then
     begin
       InstallLog('OFFICE_OPEN_BLOCK: Office process running (or probe failed closed); install refused before touching files.');
+      InstallStage('PrepareRefusedOfficeOpen');
       EvidenceFinalWritten := True;
       WritePreManagedEvidence('cancelled_office_open', False, False, False, -1, -1);
       Result := CustomMessage('PrepareOfficeOpenCancelled');
@@ -2224,12 +2246,14 @@ begin
     if not IsDotNetInstalled(net48, 0) then
     begin
       InstallLog('DOTNET_BLOCK: .NET Framework 4.8 not detected; install refused.');
+      InstallStage('PrepareRefusedDotNet');
       Result := CustomMessage('PrepareDotNetRequired');
       exit;
     end;
     if VstoRestartNeeded then
     begin
       InstallLog('RESTART_BLOCK: VSTO Runtime restart pending from a previous attempt.');
+      InstallStage('PrepareRefusedRestartPending');
       NeedsRestart := True;
       Result := CustomMessage('PrepareRestartForVsto');
       exit;
@@ -2242,6 +2266,8 @@ begin
         here, preserving the existing installation. }
       if not AcquireVstoRedist(VstoExe, AcquireError) then
       begin
+        InstallLog('VSTO_ACQUIRE_BLOCK: ' + AcquireError);
+        InstallStage('PrepareRefusedVstoAcquire');
         Result := AcquireError;
         exit;
       end;
@@ -2260,6 +2286,8 @@ begin
         RegWriteDWordValue(HKCU, 'Software\OMNIX\Setup', 'RuntimeRecoveryRequested', 1);
         VstoRestartNeeded := True;
         NeedsRestart := True;
+        InstallLog('VSTO_RUNTIME_BLOCK: restart required after prerequisite, decision=' + IntToStr(Decision));
+        InstallStage('PrepareRefusedVstoRestart');
         if Decision = 1 then
           Result := CustomMessage('PrepareRestartForVsto')
         else
@@ -2268,11 +2296,15 @@ begin
       end;
       if Decision = 2 then
       begin
+        InstallLog('VSTO_RUNTIME_BLOCK: runtime unverified after restart, decision=2');
+        InstallStage('PrepareRefusedVstoUnverified');
         Result := CustomMessage('PrepareVstoUnverifiedAfterRestart');
         exit;
       end;
       if Decision <> 0 then
       begin
+        InstallLog('VSTO_RUNTIME_BLOCK: prerequisite failed, decision=' + IntToStr(Decision) + ' exit=' + IntToStr(ResultCode));
+        InstallStage('PrepareRefusedVstoFailed');
         Result := FmtMessage(CustomMessage('PrepareVstoFailedExit'), [IntToStr(ResultCode)]);
         exit;
       end;
@@ -2284,6 +2316,7 @@ begin
     if not WaitForOfficeClose() then
     begin
       InstallLog('OFFICE_OPEN_BLOCK: Office opened during prerequisite phase; install refused before touching files.');
+      InstallStage('PrepareRefusedOfficeOpenedDuringPrereq');
       Result := CustomMessage('PrepareOfficeOpenCancelled');
       exit;
     end;

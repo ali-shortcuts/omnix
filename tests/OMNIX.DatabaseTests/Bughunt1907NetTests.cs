@@ -145,6 +145,28 @@ public static class Bughunt1907NetTests
               gateway.Contains("EnsureAllowedAsync(provider,"),
             "fix6net: gateway pins provider/model/credentials, semantic health, pinned privacy");
 
+        // FreshInstance must not swap a composed (fixture/embedder)
+        // adapter for the real network adapter: that sent harness
+        // requests to the real endpoint (CI round 9). Built-in
+        // adapters still get a fresh instance per request.
+        var fixtureRegistry = new ProviderRegistry();
+        var fixtureProviders = (List<IProviderAdapter>)typeof(ProviderRegistry)
+            .GetField("_providers",
+                System.Reflection.BindingFlags.NonPublic |
+                System.Reflection.BindingFlags.Instance)
+            .GetValue(fixtureRegistry);
+        var fixtureAdapter = new FixtureCustomAdapter();
+        fixtureProviders.Clear();
+        fixtureProviders.Add(fixtureAdapter);
+        var fixtureRouter = new ProviderRouter(fixtureRegistry);
+        check(object.ReferenceEquals(
+                  fixtureRouter.FreshInstance("custom"), fixtureAdapter) &&
+              !object.ReferenceEquals(
+                  new ProviderRouter(new ProviderRegistry())
+                      .FreshInstance("custom"),
+                  new ProviderRegistry().Get("custom")),
+            "round9: FreshInstance preserves composed adapter, freshens built-in");
+
         // ---- Pending provider/model leaks ----
         var settings = new OmnixSettings { SelectedProviderId = "groq" };
         ModelSelfAccess.Apply(new ModelSelfAccess.Change
@@ -257,5 +279,36 @@ public static class Bughunt1907NetTests
             "ProviderDiagnostics.cs");
         check(diagnostics.Contains("ConfigurationRejected = true"),
             "fix6net: diagnostics marks local configuration rejection");
+    }
+
+    private sealed class FixtureCustomAdapter : IProviderAdapter
+    {
+        public ProviderInfo Info
+        {
+            get
+            {
+                return new ProviderInfo
+                {
+                    Id = "custom", DisplayName = "Fixture",
+                    Kind = ProviderKind.Cloud, Vision = VisionSupport.No
+                };
+            }
+        }
+        public void Configure(ProviderCredentials credentials) { }
+        public Task<IReadOnlyList<string>> ListModelsAsync(
+            CancellationToken ct)
+        {
+            return Task.FromResult<IReadOnlyList<string>>(new string[0]);
+        }
+        public Task<bool> TestConnectionAsync(CancellationToken ct)
+        {
+            return Task.FromResult(true);
+        }
+        public Task<ChatResponse> SendAsync(ChatRequest request,
+            Action<string> onDelta, CancellationToken ct)
+        {
+            return Task.FromResult(new ChatResponse { Text = "fixture" });
+        }
+        public bool SupportsVisionNow() { return false; }
     }
 }

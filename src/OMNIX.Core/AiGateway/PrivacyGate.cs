@@ -532,8 +532,19 @@ namespace OMNIX.Core.AiGateway
         /// request mid-flight.</summary>
         public IProviderAdapter FreshInstance(string providerId)
         {
+            var registered = _registry.Get(providerId);
             var fresh = new ProviderRegistry().Get(providerId);
-            return fresh ?? _registry.Get(providerId);
+            // A registry whose adapter for this id is NOT the built-in
+            // type was deliberately composed that way (fixture/test
+            // registries, embedders): silently swapping in the real
+            // network adapter discarded the resolved provider and
+            // sent the request to the real endpoint instead. Only
+            // the built-in adapter gets a fresh instance; a composed
+            // adapter is used exactly as resolved.
+            if (registered != null && fresh != null &&
+                registered.GetType() != fresh.GetType())
+                return registered;
+            return fresh ?? registered;
         }
 
         public ProviderCredentials BuildCredentials(string providerId)
