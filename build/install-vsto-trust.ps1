@@ -145,8 +145,24 @@ try {
     foreach($folder in @($env:CommonProgramW6432,$env:CommonProgramFiles,${env:CommonProgramFiles(x86)})) {
         if($folder){$candidates+=(Join-Path $folder 'Microsoft Shared\VSTO\10.0\VSTOInstaller.exe')}
     }
+    # Setup runs this helper in 32-bit PowerShell (Inno {sys} is
+    # SysWOW64), where CommonProgramFiles* can resolve differently
+    # than the 64-bit harness that verified the runtime registry:
+    # also probe the canonical Common Files locations derived from
+    # Program Files roots. Identity gate still applies to every
+    # candidate, so a planted copy is never executed.
+    foreach($root in @($env:ProgramW6432,${env:ProgramFiles(x86)},$env:ProgramFiles)) {
+        if($root){$candidates+=(Join-Path $root 'Common Files\Microsoft Shared\VSTO\10.0\VSTOInstaller.exe')}
+    }
+    $candidates=@($candidates | Select-Object -Unique)
     $installer=$candidates | Where-Object {(Test-Path -LiteralPath $_ -PathType Leaf) -and (Test-VstoInstallerIdentity $_)} | Select-Object -First 1
-    if(-not $installer){throw 'Microsoft VSTOInstaller.exe was not found. Repair the VSTO Runtime.'}
+    if(-not $installer){
+        $probe=@($candidates | ForEach-Object {
+            $exists=Test-Path -LiteralPath $_ -PathType Leaf
+            $_ + ' exists=' + $exists + $(if($exists){' identity=' + (Test-VstoInstallerIdentity $_)}else{''})
+        }) -join '; '
+        throw ('Microsoft VSTOInstaller.exe was not found. Repair the VSTO Runtime. Candidates: ' + $probe)
+    }
     $failures=@()
     foreach($officeName in $HostNames.Split(',')) {
       try {

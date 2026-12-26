@@ -385,7 +385,7 @@ internal static class InstallerContractTests
         check(System.IO.File.Exists(System.IO.Path.Combine(root, "build", "development-license.lic")),
             "payload: build/development-license.lic exists for Inno LicenseFile reference");
         check(harnessPs.Contains("WaitPumped(gateway.ChatAsync") &&
-              harnessPs.Contains("PHASE ") && harnessPs.Contains("240000") &&
+              harnessPs.Contains("PHASE ") && harnessPs.Contains("420000") &&
               harnessPs.Contains("last phase"),
             "harness: pumped bounded gateway waits, phase markers, output preserved on timeout");
         // Preflight class audit: every phase bounded (incl. prelude), no
@@ -398,7 +398,7 @@ internal static class InstallerContractTests
         check(getResultSites == 2 && !harnessPs.Contains(".Wait()") &&
               harnessPs.Contains("PhaseBounded(\"Prelude\"") &&
               !harnessPs.Contains("Phase(\"") &&
-              harnessPs.Contains("235000") && harnessPs.Contains("WaitForExit(120000)"),
+              harnessPs.Contains("415000") && harnessPs.Contains("WaitForExit(120000)"),
             "harness preflight: all phases bounded, GetResult only inside pumped waits, csc bounded");
         string runtimePolicyPs = Read(root, "build/runtime-policy-acceptance.ps1");
         string setupPsPs = Read(root, "build/setup-powershell-acceptance.ps1");

@@ -79,16 +79,16 @@ for name, budget in named:
     print("  %-42s %6d" % (name, budget))
 print("  worst-case budget sum (3 WPF cycles): %d ms" % worst)
 check(len(named) >= 24, "harness: >=24 bounded phases enumerated (%d)" % len(named))
-check(all(0 < b <= 235000 for _, b in named),
-      "harness: every phase budget explicit and <= 235s global cap")
+check(all(0 < b <= 415000 for _, b in named),
+      "harness: every phase budget explicit and <= 415s global cap")
 check(not re.search(r'(?<!Bounded)\bPhase\("', harness),
       "harness: no unbounded Phase() remains")
 check(any(n == "Prelude" for n, _ in named),
       "harness: prelude (cold localization/parsers) is phased")
-check("Math.Min(Clock.ElapsedMilliseconds+budgetMs,235000)" in harness,
-      "harness: watchdog deadline capped at 235s global bound")
-check("WaitForExit(240000)" in harness,
-      "harness: outer kill 240s, outside the 235s watchdog cap")
+check("Math.Min(Clock.ElapsedMilliseconds+budgetMs,415000)" in harness,
+      "harness: watchdog deadline capped at 415s global bound")
+check("WaitForExit(420000)" in harness,
+      "harness: outer kill 420s, outside the 415s watchdog cap")
 
 # --- waits --------------------------------------------------------------
 getresult = [ln.strip() for ln in harness.splitlines()
@@ -103,8 +103,8 @@ check("DispatcherPriority.Send,exitFrame" in harness
       and "DispatcherPriority.Background,exitFrame" in harness,
       "harness: frame exit timer-enforced at Send, drained at Background")
 pumped = [int(x) for x in re.findall(r'WaitPumped(?:Task)?\(.*?,\s*(\d+),', harness, re.S)]
-check(pumped and all(1000 <= b <= 60000 for b in pumped),
-      "harness: %d pumped waits, budgets 1s..60s" % len(pumped))
+check(pumped and all(1000 <= b <= 100000 for b in pumped),
+      "harness: %d pumped waits, budgets 1s..100s (segment arms 24-26 rounds)" % len(pumped))
 pumps = [int(x) for x in re.findall(r'PumpDispatcher\((\d+),', harness)]
 check(pumps and all(b <= 10000 for b in pumps),
       "harness: %d strict dispatcher drains, budgets <=10s" % len(pumps))
@@ -1281,5 +1281,5 @@ if failures:
     print("HARNESS PREFLIGHT FAILED: %d check(s)" % len(failures))
     sys.exit(1)
 print("HARNESS PREFLIGHT PASS: %d phases, worst-case sum %d ms, "
-      "global watchdog cap 235000 ms < outer kill 240000 ms"
+      "global watchdog cap 415000 ms < outer kill 420000 ms"
       % (len(named), worst))

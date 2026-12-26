@@ -2703,7 +2703,10 @@ begin
         ResultCode);
 
     if not AllOk then RestoreRegistrations();
-    InstallStage('PostInstallHelpersDone allOk=' + B2S(AllOk) + ' trustPending=' + B2S(InstallTrustPending));
+    InstallStage('PostInstallHelpersDone allOk=' + B2S(AllOk) + ' trustPending=' + B2S(InstallTrustPending) +
+      ' registrationOk=' + B2S(RegistrationOk) + ' maintenanceOk=' + B2S(MaintenanceOk) +
+      ' taskInstalled=' + B2S(MaintenanceTaskInstalled) + ' deploymentOk=' + B2S(DeploymentOk) +
+      ' verifyExit=' + IntToStr(VerifyResultCode));
     InstallVerificationFailed := not AllOk;
     if AllOk and InstallTrustPending then
       WritePreManagedEvidence('installed_trust_pending', DeploymentOk, RegistrationOk, MaintenanceOk, TrustResultCode, VerifyResultCode)

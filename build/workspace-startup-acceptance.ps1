@@ -43,7 +43,7 @@ class WorkspaceStartupRegression {
     // Normal/Render/DataBind work (layout passes, timers, async continuations
     // from the lazy Settings/About pages), PushFrame then never returns, and
     // a deadline checked only outside PushFrame is unreachable -- that is how
-    // the tail after VerificationEnforcementRegression hung to the 240s outer
+    // the tail after VerificationEnforcementRegression hung to the 420s outer
     // kill. A timer thread therefore posts the frame exit at Send priority
     // (highest, cannot be starved) when the deadline expires; the normal exit
     // still drains the dispatcher to Background first, so no check is weakened.
@@ -100,7 +100,7 @@ class WorkspaceStartupRegression {
     // Watchdog for synchronous steps no pumped wait can interrupt (WPF
     // construction, ElementHost CreateControl, layout, dropdown popups,
     // snapshots, dispose): a background timer names the step and exits
-    // instead of hanging anonymously to the outer 240s kill. Every phase
+    // instead of hanging anonymously to the outer 420s kill. Every phase
     // is PhaseBounded with an explicit budget (inside the outer bound, so
     // a slow-but-healthy gateway phase is never false-failed).
     static readonly Stopwatch Clock=Stopwatch.StartNew();
@@ -111,7 +111,7 @@ class WorkspaceStartupRegression {
     static void ArmWatchdog(string name,int budgetMs) {
         WatchdogStep=name; WatchdogBudgetMs=budgetMs;
         System.Threading.Interlocked.Exchange(ref WatchdogDeadlineMs,
-            Math.Min(Clock.ElapsedMilliseconds+budgetMs,235000));
+            Math.Min(Clock.ElapsedMilliseconds+budgetMs,415000));
         if(WatchdogTimer==null) {
             WatchdogTimer=new System.Threading.Timer(state=>{
                 string step=WatchdogStep;
@@ -898,7 +898,7 @@ class WorkspaceStartupRegression {
             // guard and the duplicate breaker by design and is
             // deterministic: no plan -> honest failure text, completed
             // plan -> re-verified, never a write either way.
-            Calls++; string tool=ToolNames.VerifyExecutionPlan, args="{}";
+            Calls++; if(Calls%8==0){Console.WriteLine("SEGMENT progress="+(Progress?"yes":"no")+" calls="+Calls);Console.Out.Flush();} string tool=ToolNames.VerifyExecutionPlan, args="{}";
             if(Progress && Calls==1) {tool=ToolNames.SubmitExecutionPlan;args=PlanEnvelope(new Newtonsoft.Json.Linq.JArray(PlanStep("one"))).ToString();}
             else if(Progress && Calls==2){tool=ToolNames.WriteToCell;args=PlanStep("one")["args"].ToString();}
             if(Progress && Calls==26)return Task.FromResult(new ChatResponse {Text="Finished after checkpoint."});
@@ -908,7 +908,15 @@ class WorkspaceStartupRegression {
     static void SegmentGatewayRegression() {
         var settings=SettingsManager.Instance.Settings; var providerId=settings.SelectedProviderId;
         var privacy=settings.Privacy; bool local=settings.PreferLocalWhenAvailable;
+        int oldDelay=settings.ExecutionStepDelayMs; bool oldTeaching=settings.ExecutionTeachingMode;
         try {
+            // 50 full gateway rounds (24+26) is this harness's longest
+            // fixture: pin instant pace (a persisted teaching/delay
+            // setting must not pace every filler call) and give each
+            // arm a budget sized for 24-26 rounds on a shared runner
+            // (60s timed out in CI round 13 with the dispatcher pumped;
+            // the segment assertions themselves are unchanged).
+            settings.ExecutionStepDelayMs=0; settings.ExecutionTeachingMode=false;
             settings.SelectedProviderId="custom"; settings.Models["custom"]="fixture-model"; settings.Privacy=PrivacyMode.CloudAllowed; settings.PreferLocalWhenAvailable=false;
             foreach(bool progress in new[]{false,true}) {
                 var registry=new ProviderRegistry();var provider=new SegmentProvider {Progress=progress};
@@ -917,12 +925,12 @@ class WorkspaceStartupRegression {
                 var gateway=new OMNIX.Core.AiGateway.AiGateway(registry);
                 var host=new ContractHost {AllowWrites=true,Accept=true};
                 var executor=new ToolExecutor {WriteConfirmation = (preview, token) =>Task.FromResult(true)};
-                var result=WaitPumped(gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write one into A1"}},host,part=>{},executor,CancellationToken.None),60000,"gateway round");
+                var result=WaitPumped(gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write one into A1"}},host,part=>{},executor,CancellationToken.None),100000,"segment gateway round progress="+progress+" calls="+provider.Calls);
                 Check(provider.Calls==(progress?26:24),"Segments must continue only with native verified progress: progress="+progress+" calls="+provider.Calls+" expected="+(progress?26:24)+" verified="+executor.Execution.VerifiedStepCount+" writes="+host.Writes+" text="+(result.Text??""));
                 Check(host.Writes==(progress?1:0),"Segment continuation repeated a write: progress="+progress+" writes="+host.Writes+" calls="+provider.Calls);
                 Check((result.Text=="Finished after checkpoint.")==progress,"No-progress loop falsely completed: progress="+progress+" calls="+provider.Calls+" text="+(result.Text??""));
             }
-        } finally {settings.SelectedProviderId=providerId;settings.Privacy=privacy;settings.PreferLocalWhenAvailable=local;}
+        } finally {settings.SelectedProviderId=providerId;settings.Privacy=privacy;settings.PreferLocalWhenAvailable=local;settings.ExecutionStepDelayMs=oldDelay;settings.ExecutionTeachingMode=oldTeaching;}
     }
 
     sealed class TextProtocolProvider : IProviderAdapter {
@@ -1463,7 +1471,7 @@ class WorkspaceStartupRegression {
         try {
           // Prelude phased too: cold localization, tool-call parsing and
           // reference lookups used to run before the first Phase, so a
-          // hang there was anonymous until the outer 240s kill.
+          // hang there was anonymous until the outer 420s kill.
           PhaseBounded("Prelude",90000,()=>{
             // Cold lookup on a background thread before there is a WPF Application or view.
             Exception backgroundError = null;
@@ -1541,7 +1549,7 @@ class WorkspaceStartupRegression {
             PhaseBounded("ScopeIdentityRegression",90000,ScopeIdentityRegression);
             PhaseBounded("NativeContractGatewayRegression",150000,NativeContractGatewayRegression);
             PhaseBounded("PlanRecoveryGatewayRegression",90000,PlanRecoveryGatewayRegression);
-            PhaseBounded("SegmentGatewayRegression",150000,SegmentGatewayRegression);
+            PhaseBounded("SegmentGatewayRegression",210000,SegmentGatewayRegression);
             PhaseBounded("ModelEvidenceRegression",150000,ModelEvidenceRegression);
             PhaseBounded("OperationProgressRegression",90000,OperationProgressRegression);
             PhaseBounded("CapabilityRegression",90000,CapabilityRegression);
@@ -1555,7 +1563,7 @@ class WorkspaceStartupRegression {
             // run un-phased after VerificationEnforcementRegression, so a
             // hang here (first compiled-WPF construction, ElementHost,
             // lazy Settings/About navigation, dropdown popups, snapshots)
-            // was anonymous until the outer 240s kill.
+            // was anonymous until the outer 420s kill.
             PhaseBounded("CredentialConstruction",30000,()=>{
                 var watch = Stopwatch.StartNew();
                 var router = new ProviderRouter(new ProviderRegistry());
@@ -1691,22 +1699,22 @@ $p.StartInfo = $info
 [void]$p.Start()
 $outRead = $p.StandardOutput.ReadToEndAsync()
 $errRead = $p.StandardError.ReadToEndAsync()
-# 240s bound (PR209: segment fixture now runs 50 rounds; phase markers name any hang): the harness runs ~15 gateway/transport regressions (12 loopback
+# 420s bound (PR209: segment fixture now runs 50 rounds; phase markers name any hang): the harness runs ~15 gateway/transport regressions (12 loopback
 # HTTP exchanges, segment loops) plus three compiled-WPF construction cycles
 # with settings/chat snapshots. A 30s total budget is fragile on a shared
 # windows-2022 runner and turns a slow-but-healthy run into a false failure;
 # Phase markers (including every WPF tail step) + timer-enforced pumped
 # waits + a synchronous-step watchdog fail a genuine hang named and fast,
 # inside this outer bound; this kill is only the last resort.
-if (-not $p.WaitForExit(240000)) {
+if (-not $p.WaitForExit(420000)) {
     $p.Kill(); $p.WaitForExit()
     $partialOut = $outRead.Result; $partialErr = $errRead.Result
     $partialOut | Set-Content $stdout; $partialErr | Set-Content $stderr
     Write-StartupDiagnostics $partialOut $partialErr -1
     Write-Host $partialOut; Write-Host $partialErr
     $lastPhase = @($partialOut -split "`n" | Where-Object { $_ -match '^PHASE ' }) | Select-Object -Last 1
-    Write-Host "::error title=WPF workspace startup regression timeout::exceeded 240 seconds; last phase: $lastPhase"
-    throw "WPF startup/dispatcher exceeded 240 seconds. Last phase: $lastPhase"
+    Write-Host "::error title=WPF workspace startup regression timeout::exceeded 420 seconds; last phase: $lastPhase"
+    throw "WPF startup/dispatcher exceeded 420 seconds. Last phase: $lastPhase"
 }
 $p.WaitForExit()
 $outRead.Result | Set-Content $stdout
