@@ -119,10 +119,16 @@ internal static class BughuntUi1107Tests
 
         // Backlog signtool identity: any signtool.exe on PATH or
         // under env-derived kits root executed unverified.
+        // Round-10: identity is not runnability -- a wrong-arch
+        // SDK binary under an x64 folder must fall through to
+        // the next version / x86 / PATH candidate.
         check(Has(sign, "function Test-SigntoolIdentity") &&
               Has(sign, "OriginalFilename -eq 'signtool.exe'") &&
               Has(sign, "O=Microsoft Corporation") &&
               Has(sign, "ProgramFilesX86") &&
+              Has(sign, "function Test-SigntoolRunnable") &&
+              Has(sign, "Get-PeMachine") &&
+              Has(sign, "0x8664") &&
               !Has(sign, "${env:ProgramFiles(x86)}"),
             "ui1107: signtool identity verified before execution");
         // Fresh: stale OverallPass evidence survived a failed

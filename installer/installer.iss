@@ -626,7 +626,8 @@ begin
       '$p = [Diagnostics.Process]::Start($psi)' + #13#10 +
       '$outTask = $p.StandardOutput.ReadToEndAsync()' + #13#10 +
       '$errTask = $p.StandardError.ReadToEndAsync()' + #13#10 +
-      'if (-not $p.WaitForExit(1200000)) { try { & (([Environment]::SystemDirectory)+''\taskkill.exe'') /T /F /PID $p.Id | Out-Null } catch { try { $p.Kill() } catch { } }; try { [void]$p.WaitForExit(10000) } catch { }; Write-Output ''HELPER_TIMEOUT: helper exceeded 1200 seconds and was stopped.''; exit 124 }' + #13#10 +
+      'function Stop-OmnixTree([int]$RootId) { try { Get-CimInstance Win32_Process -Filter (''ParentProcessId='' + $RootId) -ErrorAction Stop | ForEach-Object { Stop-OmnixTree ([int]$_.ProcessId); try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop } catch { } } } catch { } }' + #13#10 +
+      'if (-not $p.WaitForExit(1200000)) { Stop-OmnixTree $p.Id; try { $p.Kill() } catch { }; try { [void]$p.WaitForExit(10000) } catch { }; Write-Output ''HELPER_TIMEOUT: helper exceeded 1200 seconds and was stopped.''; exit 124 }' + #13#10 +
       '$p.WaitForExit()' + #13#10 +
       'Write-Output $outTask.Result' + #13#10 +
       'if ($errTask.Result) { [Console]::Error.Write($errTask.Result) }' + #13#10 +
@@ -881,8 +882,13 @@ begin
     Result := True;
     exit;
   end;
-  Result := ProbeFound or
-    ((ProbeSawError or (ResultCode <> 0)) and not ProbeNoMatch);
+  { A real error line always fails closed, even beside an INFO
+    no-match line (a probe that printed INFO then errored or was
+    cut short is unknown, never absent). The INFO exemption
+    covers only the exit code tasklist pairs with its no-match
+    answer on builds that report it on stderr. }
+  Result := ProbeFound or ProbeSawError or
+    ((ResultCode <> 0) and not ProbeNoMatch);
   InstallLog('OFFICE_PROBE: ' + ImageName + ' found=' + B2S(ProbeFound) +
     ' noMatch=' + B2S(ProbeNoMatch) + ' sawError=' + B2S(ProbeSawError) +
     ' exit=' + IntToStr(ResultCode) + ' running=' + B2S(Result));

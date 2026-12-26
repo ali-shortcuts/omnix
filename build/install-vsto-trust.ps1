@@ -181,11 +181,16 @@ try {
         $outTask=$process.StandardOutput.ReadToEndAsync()
         $errTask=$process.StandardError.ReadToEndAsync()
         if(-not $process.WaitForExit(180000)){
-            # SystemDirectory, not $env:SystemRoot (spoofable by the
-            # launching process), and wait for the tree to die: a
+            # Kill descendants first, then the root, and wait: a
             # dying dfsvc grandchild could write ClickOnce/inclusion
-            # state after uninstall's sweep and verify.
-            try{& (Join-Path ([Environment]::SystemDirectory) 'taskkill.exe') /T /F /PID $process.Id | Out-Null}catch{try{$process.Kill()}catch{}}
+            # state after uninstall's sweep and verify. No external
+            # kill tool: command policy on locked-down machines
+            # blocks the external kill tool, leaving the tree alive.
+            function Stop-OmnixTree([int]$RootId){
+                try{Get-CimInstance Win32_Process -Filter ("ParentProcessId="+$RootId) -ErrorAction Stop | ForEach-Object{Stop-OmnixTree ([int]$_.ProcessId); try{Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop}catch{}}}catch{}
+            }
+            Stop-OmnixTree $process.Id
+            try{$process.Kill()}catch{}
             try{[void]$process.WaitForExit(10000)}catch{}
             throw "Microsoft VSTO deployment for $officeName did not exit within 180 seconds and was stopped (installer=$installer manifest=$manifest). Review its deployment/trust error; security policy was not changed."
         }

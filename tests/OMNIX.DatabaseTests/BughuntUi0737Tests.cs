@@ -90,7 +90,12 @@ internal static class BughuntUi0737Tests
         // under a live Office.
         string probe = Slice(iss, "function IsProcessRunning",
             "{ --- Compatibility gate");
-        check(Has(probe, "ProbeFound or ProbeSawError or (ResultCode <> 0)") &&
+        // Round-9/10: the INFO no-match line exempts only the
+        // exit code; a real error line still fails closed even
+        // beside INFO (probe cut short is unknown, never absent).
+        check(Has(probe, "ProbeFound or ProbeSawError or") &&
+              Has(probe, "((ResultCode <> 0) and not ProbeNoMatch)") &&
+              Has(iss, "NO TASKS ARE RUNNING") &&
               Has(probe, "tasklist.exe") &&
               !Has(probe, "find.exe"),
             "ui0737: tasklist failure fails closed (direct probe union)");
@@ -240,11 +245,16 @@ internal static class BughuntUi0737Tests
               Has(maintenance, "Test-OwnedRegistrationKey $canonicalPath"),
             "ui0737: repair refuses foreign canonical registration");
 
-        // --- Hunter: taskkill env + kill without wait ---
-        check(Has(trust, "[Environment]::SystemDirectory") &&
+        // --- Hunter: kill without wait / command policy ---
+        // No external kill tool (policy blocks taskkill.exe on
+        // locked-down machines): descendants die first via CIM,
+        // root is killed, and the tree is waited on.
+        check(Has(trust, "Stop-OmnixTree") &&
+              Has(trust, "Get-CimInstance Win32_Process") &&
               Has(trust, "WaitForExit(10000)") &&
-              !Has(trust, "& \"$env:SystemRoot"),
-            "ui0737: taskkill from SystemDirectory, tree waited");
+              !Has(trust, "taskkill") &&
+              !Has(iss, "taskkill"),
+            "ui0737: descendant kill without taskkill, tree waited");
 
         // --- Hunter: maintenance task path/enabled/env exe ---
         check(Has(task, "-TaskPath '\\'") &&

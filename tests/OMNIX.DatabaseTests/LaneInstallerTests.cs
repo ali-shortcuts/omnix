@@ -331,7 +331,8 @@ internal static class LaneInstallerTests
         // Office-running probe fails closed on probe error, not only on
         // launch failure (tasklist error used to look like "not running").
         check(installer.Contains("ProcessProbeOutput") &&
-              installer.Contains("ProbeFound or ProbeSawError"),
+              installer.Contains("ProbeFound or ProbeSawError or") &&
+              installer.Contains("((ResultCode <> 0) and not ProbeNoMatch)"),
             "lane-installer: Office probe error fails closed");
         // Installer detection parity with the maintenance scan: per-host
         // and HKCU InstallRoot, ClientVersionToReport.

@@ -530,9 +530,17 @@ def check_code(lines, label):
     # marker), or a CI refusal is anonymous.
     whole = "\n".join(t for _, t in code)
     if "NO TASKS ARE RUNNING" not in whole or \
-            "not ProbeNoMatch" not in whole:
-        fail("[%s] Office probe lost the tasklist INFO no-match "
-             "exemption (absent host would read as running)" % label)
+            "((ResultCode <> 0) and not ProbeNoMatch)" not in whole or \
+            "ProbeFound or ProbeSawError or" not in whole:
+        fail("[%s] Office probe INFO exemption must cover only the "
+             "exit code; a real error line fails closed even beside "
+             "INFO, and absent must not read as running" % label)
+    # Command policy: taskkill.exe is blocked on locked-down
+    # machines, so a timeout cleanup depending on it leaves the
+    # helper tree alive. Descendants are killed via CIM instead.
+    if "taskkill" in whole.lower():
+        fail("[%s] taskkill.exe in [Code]; kill descendants via "
+             "CIM (command policy blocks taskkill)" % label)
     if "OFFICE_PROBE:" not in whole:
         fail("[%s] Office probe outcome is not logged" % label)
     refused = whole.count("InstallStage('PrepareRefused")
