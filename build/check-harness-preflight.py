@@ -113,9 +113,9 @@ check(sorted(sleeps) == ["250", "5", "5"],
       "harness: Thread.Sleep only at audited sites (pump yield x2, slow fixture)")
 
 # --- fixtures / assertions vs product ------------------------------------
-check('"offset\\":"+Calls' in harness or '"offset\\":" + Calls' in harness
-      or 'offset\\":"+Calls' in harness,
-      "fixture: segment provider uses distinct offset per round")
+check('ToolNames.VerifyExecutionPlan' in harness
+      and '"segment-"+Calls' in harness,
+      "fixture: segment filler is verify_execution_plan with distinct id per round (read filler stops at alignment guard call 9)")
 check("progress?26:24" in harness,
       "fixture: segment gates asserted at 24 (no progress) / 26 (progress)")
 check("steps.Count==(host==HostType.Word?5:3)" in harness,
@@ -192,6 +192,9 @@ check("compile input missing" in harness,
       "harness: every csc reference Test-Path checked before compile")
 check("::error title=WPF harness csc compile" in harness,
       "harness: csc failure annotated with captured compiler output")
+check("workspace-startup-diagnostics.log" in harness
+      and "OverallPass=$false" in harness,
+      "harness: diagnostics log+json written on failure too (not only success)")
 
 # --- quadratic regex sites stay bounded -----------------------------------
 redactor = (ROOT / "src/OMNIX.Core/Logging/LogRedactor.cs").read_text()

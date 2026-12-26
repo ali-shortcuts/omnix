@@ -1660,6 +1660,21 @@ if ($csc.ExitCode -ne 0) {
     throw "WPF regression harness failed to compile (csc exit $($csc.ExitCode))."
 }
 if (-not (Test-Path -LiteralPath $exe)) { throw 'csc reported success but workspace-startup-test.exe is missing.' }
+
+# Diagnostics must exist on EVERY outcome: previously the acceptance
+# json was written only on success and stdout/stderr lived in bin and
+# were deleted, so a red build job reported "diagnostics unavailable"
+# with no artifact naming the failing phase/exception.
+function Write-StartupDiagnostics([string]$outText,[string]$errText,[int]$code) {
+    $dir = Join-Path $root 'build\artifact'
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    ("exitCode=" + $code + "`n--- stdout ---`n" + $outText + "`n--- stderr ---`n" + $errText) |
+        Set-Content (Join-Path $dir 'workspace-startup-diagnostics.log') -Encoding UTF8
+    $last = @($outText -split "`n" | Where-Object { $_ -match '^PHASE ' }) | Select-Object -Last 1
+    @{TestId='WORKSPACE-STARTUP-WPF-001';OverallPass=$false;ExitCode=$code;LastPhase=[string]$last;RealOfficeTested=$false} |
+        ConvertTo-Json | Set-Content (Join-Path $dir 'workspace-startup-acceptance.json') -Encoding UTF8
+}
+
 $stdout = Join-Path $bin 'workspace-startup-test.stdout'
 $stderr = Join-Path $bin 'workspace-startup-test.stderr'
 $info = New-Object Diagnostics.ProcessStartInfo
@@ -1687,6 +1702,7 @@ if (-not $p.WaitForExit(240000)) {
     $p.Kill(); $p.WaitForExit()
     $partialOut = $outRead.Result; $partialErr = $errRead.Result
     $partialOut | Set-Content $stdout; $partialErr | Set-Content $stderr
+    Write-StartupDiagnostics $partialOut $partialErr -1
     Write-Host $partialOut; Write-Host $partialErr
     $lastPhase = @($partialOut -split "`n" | Where-Object { $_ -match '^PHASE ' }) | Select-Object -Last 1
     Write-Host "::error title=WPF workspace startup regression timeout::exceeded 240 seconds; last phase: $lastPhase"
@@ -1700,7 +1716,8 @@ Get-Content $stderr | Write-Host
 if ($p.ExitCode -ne 0) {
     # Surface the harness exception as a GitHub annotation: step logs are
     # not always readable (public log download can 403), annotations are.
-    $detail = ($errRead.Result -replace '%','%25' -replace "`r",'%0D' -replace "`n",'%0A')
+    Write-StartupDiagnostics $outRead.Result $errRead.Result $p.ExitCode
+    $detail = (($outRead.Result + "`n" + $errRead.Result) -replace '%','%25' -replace "`r",'%0D' -replace "`n",'%0A')
     if ($detail.Length -gt 1500) { $detail = $detail.Substring(0,1500) }
     Write-Host "::error title=WPF workspace startup regression::$detail"
     throw "WPF startup regression failed ($($p.ExitCode))."

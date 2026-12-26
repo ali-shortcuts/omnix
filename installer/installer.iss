@@ -68,6 +68,11 @@ AppVersion={#MyAppVersionText}
 AppVerName={#MyAppName} {#MyAppVersionText}
 AppPublisher={#MyAppPublisher}
 DefaultDirName={localappdata}\Programs\OMNIX
+; Dir page disabled, so a previous custom /DIR must never silently
+; become the default: without this, a smoke/custom install makes the
+; next default silent install land in the old folder and
+; Programs\\OMNIX is never created (round-13 windows-smoke).
+UsePreviousAppDir=no
 DisableDirPage=yes
 DefaultGroupName=OMNIX
 DisableProgramGroupPage=yes

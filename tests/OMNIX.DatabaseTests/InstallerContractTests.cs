@@ -50,6 +50,9 @@ internal static class InstallerContractTests
         string buildWorkflow = Read(root, ".github/workflows/build.yml");
 
         // Elevation override vs per-user install.
+        check(installer.Contains("UsePreviousAppDir=no") &&
+              installer.Contains("DefaultDirName={localappdata}\\Programs\\OMNIX"),
+            "installer: default dir is Programs/OMNIX, previous custom dir never reused");
         check(installer.Contains("PrivilegesRequired=lowest"),
             "installer: per-user lowest privileges");
         check(!installer.Contains("PrivilegesRequiredOverridesAllowed=dialog") &&
