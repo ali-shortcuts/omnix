@@ -2207,9 +2207,13 @@ begin
         'would orphan the first. The existing installation was preserved.';
       InstallLog('APP_DIR_BLOCK: different-folder install refused; existing=' +
         PreviousInstallDirConflict());
+      InstallStage('PrepareRefusedDifferentFolder');
+      EvidenceFinalWritten := True;
+      WritePreManagedEvidence('blocked_different_folder', False, False, False, -1, -1);
       exit;
     end;
     DetectHosts();
+    InstallStage('PrepareHostsDetected hosts=[' + HostsSummary() + ']');
     { Re-check the hard gate here too (defense in depth): a refusal here
       still happens before any download or touching an existing install. }
     GateDecision := CompatGateDecision(WindowsBuildDetected, HighestOfficeMajor, OlderOfficeDetected);
@@ -2246,6 +2250,7 @@ begin
       so racing it can lock payload files or resurrect stale keys
       mid-upgrade. Best effort only -- no task / not running is fine,
       and the task itself is repaired in place at ssPostInstall. }
+    InstallStage('PrepareOfficeClosed');
     ResultCode := -1;
     Exec(ExpandConstant('{sys}') + '\schtasks.exe', '/End /TN "' + MaintenanceTaskName + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     InstallLog('Maintenance task running instance stop exit=' + IntToStr(ResultCode) + ' (best effort; task registration preserved)');
@@ -2280,6 +2285,7 @@ begin
       if not ShellExec('runas', VstoExe, '/q /norestart', '', SW_SHOW, ewWaitUntilTerminated, ResultCode) then
       begin
         InstallLog('VSTO_START_BLOCK: prerequisite could not be started (elevation declined or launch failure).');
+        InstallStage('PrepareRefusedVstoStart');
         Result := CustomMessage('PrepareVstoStartFailed');
         exit;
       end;
@@ -2326,11 +2332,15 @@ begin
       Result := CustomMessage('PrepareOfficeOpenCancelled');
       exit;
     end;
+    InstallStage('PreparePrerequisitesOk');
     InstallStage('PrepareToInstallComplete');
     InstallLog('PrepareToInstall hosts=[' + HostsSummary() + ']');
   except
     Result := FmtMessage(CustomMessage('PrepareOfficeDetectFailed'), [GetExceptionMessage]);
     InstallLog('OFFICE_DETECTION_ERROR: ' + GetExceptionMessage);
+    InstallStage('PrepareRefusedException ' + Copy(GetExceptionMessage, 1, 160));
+    EvidenceFinalWritten := True;
+    WritePreManagedEvidence('blocked_prepare_exception', False, False, False, -1, -1);
   end;
 end;
 

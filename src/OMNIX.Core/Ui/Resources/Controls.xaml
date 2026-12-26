@@ -295,7 +295,4 @@
         <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
         <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
     </Style>
-    <Style TargetType="Separator">
-        <Setter Property="Background" Value="{DynamicResource B.Border}" />
-    </Style>
 </ResourceDictionary>

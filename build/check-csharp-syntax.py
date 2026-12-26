@@ -19,6 +19,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import xml.etree.ElementTree as ET
 import sys
 import tempfile
 
@@ -268,6 +269,46 @@ def logredactor_replace_errors():
             for m in re.finditer(r"\.Replace\s*\(", text)]
 
 
+
+def xaml_duplicate_resource_errors():
+    """Duplicate implicit style / x:Key in ONE ResourceDictionary is a
+    XamlParseException at view construction (round 11: two implicit
+    Separator styles in Controls.xaml crashed ChatView on Windows CI;
+    Linux never parses XAML). Same key in separate dictionaries
+    (ContextMenu.Resources, merged dictionaries) is legal override,
+    so scope is each ResourceDictionary / *.Resources element's
+    direct children only."""
+    errors = []
+    xkey = "{http://schemas.microsoft.com/winfx/2006/xaml}Key"
+    for path in sorted((ROOT / "src").rglob("*.xaml")):
+        rel = str(path.relative_to(ROOT))
+        try:
+            root = ET.parse(path).getroot()
+        except ET.ParseError as exc:
+            errors.append("%s: XAML not well-formed: %s" % (rel, exc))
+            continue
+        for scope in root.iter():
+            tag = scope.tag.rsplit("}", 1)[-1]
+            if tag != "ResourceDictionary" and not tag.endswith(".Resources"):
+                continue
+            seen = {}
+            for child in scope:
+                ctag = child.tag.rsplit("}", 1)[-1]
+                key = child.get(xkey) or child.get("x:Key")
+                if key:
+                    ident = "key " + key
+                elif ctag == "Style" and child.get("TargetType"):
+                    ident = "implicit style " + child.get("TargetType")
+                else:
+                    continue
+                if ident in seen:
+                    errors.append(
+                        "%s: duplicate %s in one %s "
+                        "(XamlParseException at runtime)"
+                        % (rel, ident, tag))
+                seen[ident] = True
+    return errors
+
 def main():
     files = sorted(
         str(p.relative_to(ROOT))
@@ -301,6 +342,7 @@ def main():
                     errors.append("[%s] %s" % (tag, line.strip()))
     errors.extend(missing_using_errors(files))
     errors.extend(logredactor_replace_errors())
+    errors.extend(xaml_duplicate_resource_errors())
     if errors:
         print("check-csharp-syntax: %d syntax/using error(s) in %d files:"
               % (len(errors), len(files)))
@@ -309,7 +351,8 @@ def main():
         return 1
     print("check-csharp-syntax: OK (%d .cs files parsed, plain + "
           "OMNIX_PURE_TEST, LangVersion 7.3; missing-using scan clean; "
-          "CS0501/CS0136 splice scan clean; LogRedactor Replace ban clean)"
+          "CS0501/CS0136 splice scan clean; LogRedactor Replace ban clean; "
+          "XAML duplicate-resource scan clean)"
           % len(files))
     return 0
 

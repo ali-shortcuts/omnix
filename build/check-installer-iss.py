@@ -544,7 +544,19 @@ def check_code(lines, label):
     if "OFFICE_PROBE:" not in whole:
         fail("[%s] Office probe outcome is not logged" % label)
     refused = whole.count("InstallStage('PrepareRefused")
-    if refused < 10:
+    # Round 11: Phase B exit 7 with NO refused marker -- the
+    # different-folder, VSTO-start and exception exits were
+    # anonymous. Every PrepareToInstall exit names itself now.
+    for marker in ("PrepareRefusedDifferentFolder",
+                   "PrepareRefusedVstoStart",
+                   "PrepareRefusedException",
+                   "PrepareHostsDetected",
+                   "PrepareOfficeClosed",
+                   "PreparePrerequisitesOk"):
+        if marker not in whole:
+            fail("[%s] PrepareToInstall marker %s missing; an "
+                 "anonymous exit 7 cannot be diagnosed" % (label, marker))
+    if refused < 14:
         fail("[%s] only %d PrepareRefused stage markers; every "
              "PrepareToInstall refusal must name itself" %
              (label, refused))
