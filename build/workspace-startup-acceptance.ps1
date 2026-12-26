@@ -1512,6 +1512,22 @@ class WorkspaceStartupRegression {
             try { ExcelTableBuilder.ValidatePlan("{\"sheet\":\"Gold\",\"headers\":[\"A\"],\"rows\":[[\"=A2*2\"]]}"); throw new Exception("Unevaluated formula string accepted"); } catch(ArgumentException) {}
             Check(OfficeCapabilityRegistry.Exists(HostType.Excel,"sheet.heading"),"Native heading capability unavailable");
           });
+            // Gateway fixture phases select provider "custom" with a
+            // fixture adapter, but credentials are built from real
+            // settings: without a stored key the gateway refuses
+            // ("API key is required") before the fixture transport
+            // ever runs. Give the fixture a dummy key through the
+            // proper settings path (never a real key, no network:
+            // every phase replaces the registry with its fixture),
+            // pin Plan mode + no local preference for determinism,
+            // and restore everything after the gateway block so the
+            // Settings UI phases see the original state.
+            string fixtureOldKey=SettingsManager.Instance.GetApiKey("custom");
+            var fixtureOldMode=SettingsManager.Instance.Settings.AgentMode;
+            bool fixtureOldLocal=SettingsManager.Instance.Settings.PreferLocalWhenAvailable;
+            SettingsManager.Instance.SetApiKey("custom","fixture-key");
+            SettingsManager.Instance.Settings.AgentMode=AgentMode.Plan;
+            SettingsManager.Instance.Settings.PreferLocalWhenAvailable=false;
             PhaseBounded("TransportRegression",180000,TransportRegression);
             PhaseBounded("AsyncContextRegression",90000,AsyncContextRegression);
             PhaseBounded("ResponsiveGatewayRegression",90000,ResponsiveGatewayRegression);
@@ -1529,6 +1545,9 @@ class WorkspaceStartupRegression {
             PhaseBounded("AccessRecoveryRegression",150000,AccessRecoveryRegression);
             PhaseBounded("NativeGatewayRegression",90000,NativeGatewayRegression);
             PhaseBounded("VerificationEnforcementRegression",90000,VerificationEnforcementRegression);
+            SettingsManager.Instance.SetApiKey("custom",fixtureOldKey);
+            SettingsManager.Instance.Settings.AgentMode=fixtureOldMode;
+            SettingsManager.Instance.Settings.PreferLocalWhenAvailable=fixtureOldLocal;
             // Tail: every step phased + watchdog-bounded. This tail used to
             // run un-phased after VerificationEnforcementRegression, so a
             // hang here (first compiled-WPF construction, ElementHost,

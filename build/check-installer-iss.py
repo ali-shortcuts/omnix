@@ -511,6 +511,17 @@ def check_code(lines, label):
                      "spliced header without begin?"
                      % (label, where, m.group(1), seen_routines[name]))
             seen_routines[name] = where
+    # cmd-wrapper quote trap: cmd strips the first and last quote
+    # of a multi-quote command line, so a quoted exe path plus a
+    # quoted argument reached tasklist mangled; the fail-closed
+    # Office probe then read every host as running and silent
+    # installs aborted in PrepareToInstall (exit 7). Execute
+    # system tools directly ({sys}-qualified), never via cmd.
+    for where, text in code:
+        if "'/C \"" in text:
+            fail("[%s] %s: cmd-wrapper quoted command (quote-strip "
+                 "trap); exec the {sys} tool directly: %s"
+                 % (label, where, text.strip()))
     stripped = strip_code(code)
     flat = "\n".join(t for _, t in stripped)
     wheres = [w for w, _ in stripped]

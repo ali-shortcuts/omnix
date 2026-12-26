@@ -154,8 +154,12 @@ internal static class BughuntUi0707Tests
         // Union form: v02-final reads the tasklist probe output
         // directly (no find pipe, fail-closed); ui0707 qualifies
         // the tasklist path itself.
-        check(Has(iss, "'\\tasklist.exe\"") &&
-              Has(iss, "ExpandConstant('{sys}')") &&
+        // Direct {sys} exec, no cmd wrapper: cmd strips first/last
+        // quotes of a multi-quote line, mangling the IMAGENAME
+        // filter; tasklist errored and the fail-closed probe read
+        // every host as running (silent install exit 7).
+        check(Has(iss, "ExpandConstant('{sys}\\tasklist.exe')") &&
+              !Has(iss, "'/C \"") &&
               !Has(iss, "'/C tasklist") &&
               !Has(iss, "| find"),
             "ui0707: tasklist fully qualified, no cwd hijack");

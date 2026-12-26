@@ -852,12 +852,18 @@ begin
     Reading the probe output directly separates the three outcomes:
     image line found = running; clean exit with no match = not running;
     error output or a nonzero exit without a match = unknown = running.
-    Fully qualified system tool: unqualified tasklist under cmd /C
-    searches the launch current directory first, so a planted
-    tasklist.exe beside the downloaded Setup would run in the
-    Setup context. }
-  if not ExecAndLogOutput(ExpandConstant('{cmd}'),
-       '/C "' + ExpandConstant('{sys}') + '\tasklist.exe" /FI "IMAGENAME eq ' + ImageName + '" /NH',
+    Fully qualified system tool, executed directly with no cmd
+    wrapper: unqualified tasklist searches the launch current
+    directory first, so a planted tasklist.exe beside the
+    downloaded Setup would run in the Setup context. The old
+    cmd-wrapper form also broke the probe outright: cmd strips
+    the first and last quote of a multi-quote command line, so
+    the IMAGENAME filter reached tasklist mangled, tasklist
+    errored, and the fail-closed union read every host as
+    running -- silent installs aborted in PrepareToInstall
+    (exit 7) on machines with no Office process at all. }
+  if not ExecAndLogOutput(ExpandConstant('{sys}\tasklist.exe'),
+       '/FI "IMAGENAME eq ' + ImageName + '" /NH',
        '', SW_HIDE, ewWaitUntilTerminated, ResultCode, @ProcessProbeOutput) then
   begin
     Result := True;
@@ -2200,6 +2206,7 @@ begin
     end;
     if not WaitForOfficeClose() then
     begin
+      InstallLog('OFFICE_OPEN_BLOCK: Office process running (or probe failed closed); install refused before touching files.');
       EvidenceFinalWritten := True;
       WritePreManagedEvidence('cancelled_office_open', False, False, False, -1, -1);
       Result := CustomMessage('PrepareOfficeOpenCancelled');
@@ -2216,11 +2223,13 @@ begin
     InstallLog('Maintenance task running instance stop exit=' + IntToStr(ResultCode) + ' (best effort; task registration preserved)');
     if not IsDotNetInstalled(net48, 0) then
     begin
+      InstallLog('DOTNET_BLOCK: .NET Framework 4.8 not detected; install refused.');
       Result := CustomMessage('PrepareDotNetRequired');
       exit;
     end;
     if VstoRestartNeeded then
     begin
+      InstallLog('RESTART_BLOCK: VSTO Runtime restart pending from a previous attempt.');
       NeedsRestart := True;
       Result := CustomMessage('PrepareRestartForVsto');
       exit;
@@ -2238,6 +2247,7 @@ begin
       end;
       if not ShellExec('runas', VstoExe, '/q /norestart', '', SW_SHOW, ewWaitUntilTerminated, ResultCode) then
       begin
+        InstallLog('VSTO_START_BLOCK: prerequisite could not be started (elevation declined or launch failure).');
         Result := CustomMessage('PrepareVstoStartFailed');
         exit;
       end;
@@ -2273,6 +2283,7 @@ begin
       This is the last point Setup can still abort cleanly. }
     if not WaitForOfficeClose() then
     begin
+      InstallLog('OFFICE_OPEN_BLOCK: Office opened during prerequisite phase; install refused before touching files.');
       Result := CustomMessage('PrepareOfficeOpenCancelled');
       exit;
     end;
