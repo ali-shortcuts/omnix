@@ -123,7 +123,7 @@ namespace OMNIX.Core.Context
         {
             string value = (text ?? "").Replace("\r", " ").Replace("\n", " ");
             return value.Length > 120
-                ? value.Substring(0, 120) + "…[+" + (value.Length - 120) + " chars]"
+                ? PowerPointFidelity.TruncateSafe(value, 120) + "…[+" + (value.Length - 120) + " chars]"
                 : value;
         }
 
@@ -132,9 +132,34 @@ namespace OMNIX.Core.Context
             return CapabilityArgs.I(a, "slide", 1, 1, 10000);
         }
 
+        /// <summary>Strict string argument: CapabilityArgs.S stringifies
+        /// any JSON token, so {"text":{...}} would otherwise be written
+        /// into the deck as JSON text. A text/name argument must arrive
+        /// as a string (numbers/booleans stay lenient only where the
+        /// numeric/boolean parsers judge them).</summary>
+        private static string TextArg(JObject a, string key,
+            string fallback = "")
+        {
+            var token = a == null ? null : a[key];
+            if (token == null || token.Type == JTokenType.Null)
+                return fallback;
+            if (token.Type != JTokenType.String)
+                throw new ArgumentException(key + " must be a string.");
+            return (string)token;
+        }
+
         private static string ShapeArg(JObject a)
         {
-            string shape = CapabilityArgs.S(a, "shape", "").Trim();
+            // Name (string) or one-based index (integer), as elsewhere.
+            var token = a == null ? null : a["shape"];
+            if (token != null && token.Type != JTokenType.Null &&
+                token.Type != JTokenType.String &&
+                token.Type != JTokenType.Integer)
+                throw new ArgumentException(
+                    "shape must be a shape name or index.");
+            string shape = (token == null ||
+                token.Type == JTokenType.Null
+                ? "" : token.ToString()).Trim();
             if (shape.Length == 0 || shape.Length > 255)
                 throw new ArgumentException(
                     "shape is required (name or one-based index, max 255 characters).");
@@ -153,7 +178,7 @@ namespace OMNIX.Core.Context
                 case "slide.layout_by_name":
                 {
                     string name = PowerPointFidelity.ValidateBoundedName(
-                        CapabilityArgs.S(a, "name", ""), "name", 255);
+                        TextArg(a, "name", ""), "name", 255);
                     return "Apply layout '" + name + "' from slide " +
                         SlideArg(a) + "'s own master to that slide. / " +
                         "چیدمان «" + name + "» از مستر خود اسلاید " +
@@ -169,11 +194,12 @@ namespace OMNIX.Core.Context
                 }
                 case "slide.footer":
                 {
-                    string text = CapabilityArgs.S(a, "text", "");
+                    string text = PowerPointFidelity.ValidatePlainText(
+                        CapabilityArgs.RequiredText(a, "text"), "text");
                     if (text.Length > 200)
                         throw new ArgumentException(
                             "text must be at most 200 characters.");
-                    bool visible = a["visible"] != null
+                    bool visible = CapabilityArgs.Has(a, "visible")
                         ? CapabilityArgs.B(a, "visible")
                         : text.Length > 0;
                     return "Set slide " + SlideArg(a) + " footer to '" +
@@ -194,7 +220,7 @@ namespace OMNIX.Core.Context
                 {
                     int section = CapabilityArgs.I(a, "section", 1, 1, 10000);
                     string name = PowerPointFidelity.ValidateBoundedName(
-                        CapabilityArgs.S(a, "name", ""), "name", 255);
+                        TextArg(a, "name", ""), "name", 255);
                     return "Rename section " + section + " to '" + name +
                         "' (slides do not move). / نام بخش " + section +
                         " به «" + name + "» تغییر می‌کند (اسلایدها جابه‌جا نمی‌شوند).";
@@ -203,30 +229,39 @@ namespace OMNIX.Core.Context
                 {
                     int section = CapabilityArgs.I(a, "section", 1, 1, 10000);
                     return "Delete the header of section " + section +
-                        " only; its slides stay in the presentation. / " +
+                        " only; its slides stay in the presentation. " +
+                        "This cannot be journal-reverted. / " +
                         "فقط سربرگ بخش " + section +
-                        " حذف می‌شود؛ اسلایدهای آن در ارائه می‌مانند.";
+                        " حذف می‌شود؛ اسلایدهای آن در ارائه می‌مانند. " +
+                        "این کار با ژورنال برگشت‌پذیر نیست.";
                 }
                 case "shape.group":
                 {
                     string[] shapes =
                         PowerPointFidelity.ValidateGroupShapes(a);
-                    string name = CapabilityArgs.S(a, "name", "").Trim();
-                    if (name.Length > 255)
-                        throw new ArgumentException(
-                            "name must be at most 255 characters.");
+                    string name = TextArg(a, "name", "").Trim();
+                    if (name.Length > 0)
+                        PowerPointFidelity.ValidateBoundedName(
+                            name, "name", 255);
                     return "Group " + shapes.Length + " shapes (" +
                         string.Join(", ", shapes) + ") on slide " +
-                        SlideArg(a) + ". / " + shapes.Length +
-                        " شکل در اسلاید " + SlideArg(a) + " گروه می‌شوند.";
+                        SlideArg(a) +
+                        ". This cannot be journal-reverted. / " +
+                        shapes.Length +
+                        " شکل در اسلاید " + SlideArg(a) +
+                        " گروه می‌شوند. این کار با ژورنال برگشت‌پذیر نیست.";
                 }
                 case "shape.ungroup":
                     return "Ungroup shape '" + ShapeArg(a) + "' on slide " +
-                        SlideArg(a) + ". / گروه شکل «" + ShapeArg(a) +
-                        "» در اسلاید " + SlideArg(a) + " باز می‌شود.";
+                        SlideArg(a) +
+                        ". This cannot be journal-reverted. / گروه شکل «" +
+                        ShapeArg(a) + "» در اسلاید " + SlideArg(a) +
+                        " باز می‌شود. این کار با ژورنال برگشت‌پذیر نیست.";
                 case "shape.alt_text":
                 {
-                    string alt = CapabilityArgs.S(a, "altText", "").Trim();
+                    string alt = PowerPointFidelity.ValidatePlainText(
+                        CapabilityArgs.RequiredText(a, "altText"),
+                        "altText").Trim();
                     if (alt.Length > 1000)
                         throw new ArgumentException(
                             "altText must be at most 1000 characters.");
@@ -263,7 +298,7 @@ namespace OMNIX.Core.Context
                         ":R" + rect[2] + "C" + rect[3] + " of shape '" +
                         ShapeArg(a) + "' on slide " + SlideArg(a) +
                         ". Text outside the top-left cell may be hidden " +
-                        "by PowerPoint. / سلول‌های جدول در اسلاید " +
+                        "by PowerPoint. This cannot be journal-reverted. / سلول‌های جدول در اسلاید " +
                         SlideArg(a) + " ادغام می‌شوند.";
                 }
                 case "table.split_cell":
@@ -279,7 +314,7 @@ namespace OMNIX.Core.Context
                         " of shape '" + ShapeArg(a) + "' on slide " +
                         SlideArg(a) + " into " + rows + "x" + columns +
                         ". / سلول ادغام‌شده جدول در اسلاید " + SlideArg(a) +
-                        " جدا می‌شود.";
+                        " جدا می‌شود. This cannot be journal-reverted.";
                 }
                 case "table.banding":
                     PowerPointFidelity.ValidateBandingArgs(a);
@@ -310,7 +345,9 @@ namespace OMNIX.Core.Context
                 }
                 case "chart.title":
                 {
-                    string title = CapabilityArgs.S(a, "title", "").Trim();
+                    string title = PowerPointFidelity.ValidatePlainText(
+                        CapabilityArgs.RequiredText(a, "title"),
+                        "title").Trim();
                     if (title.Length > 200)
                         throw new ArgumentException(
                             "title must be at most 200 characters.");
@@ -320,15 +357,18 @@ namespace OMNIX.Core.Context
                         : "Clear the title of chart '" + ShapeArg(a) +
                           "' on slide " + SlideArg(a) + ".") +
                         " / عنوان نمودار در اسلاید " + SlideArg(a) +
-                        " تنظیم می‌شود.";
+                        " («" + ShapeArg(a) + "»)" +
+                        (title.Length > 0
+                            ? " به «" + Short(title) + "» تنظیم می‌شود."
+                            : " پاک می‌شود.");
                 }
                 case "chart.legend":
                 {
-                    if (a["visible"] == null &&
-                        CapabilityArgs.S(a, "position", "").Length == 0)
+                    if (!CapabilityArgs.Has(a, "visible") &&
+                        CapabilityArgs.S(a, "position", "").Trim().Length == 0)
                         throw new ArgumentException(
                             "chart.legend needs visible and/or position.");
-                    bool? visible = a["visible"] != null
+                    bool? visible = CapabilityArgs.Has(a, "visible")
                         ? (bool?)CapabilityArgs.B(a, "visible") : null;
                     string position =
                         CapabilityArgs.S(a, "position", "").Trim();
@@ -366,8 +406,11 @@ namespace OMNIX.Core.Context
                 }
                 case "notes.append":
                 {
-                    string text = CapabilityArgs.S(a, "text", "");
-                    if (text.Length == 0 || text.Length > 10000)
+                    string text = PowerPointFidelity.ValidatePlainText(
+                        CapabilityArgs.RequiredText(a, "text"), "text");
+                    // AppendNotesText rejects whitespace-only at apply;
+                    // preview must reject it before confirmation too.
+                    if (text.Trim().Length == 0 || text.Length > 10000)
                         throw new ArgumentException(
                             "text is required (1..10000 characters).");
                     return "Append to the speaker notes of slide " +
@@ -388,17 +431,20 @@ namespace OMNIX.Core.Context
                 {
                     string type = PowerPointFidelity.ValidateTransitionType(
                         CapabilityArgs.S(a, "type", "fade"));
-                    if (a["seconds"] != null)
-                        CapabilityArgs.D(a, "seconds", 1, 0, 60);
+                    if (CapabilityArgs.Has(a, "seconds") &&
+                        CapabilityArgs.D(a, "seconds", 1, 0, 60) <= 0)
+                        throw new ArgumentException(
+                            "seconds must be greater than 0 (a zero-duration transition is no transition).");
                     return "Apply the " + type + " transition to EVERY " +
                         "slide in this presentation" +
-                        (a["seconds"] != null
+                        (CapabilityArgs.Has(a, "seconds")
                             ? " (" + CapabilityArgs.S(a, "seconds", "") +
                               " seconds)" : "") +
                         ". This overwrites each slide's current " +
                         "transition. / گذار " + type +
                         " روی همه اسلایدهای این ارائه اعمال می‌شود و " +
-                        "گذار فعلی هر اسلاید را بازنویسی می‌کند.";
+                        "گذار فعلی هر اسلاید را بازنویسی می‌کند. " +
+                        "This cannot be journal-reverted.";
                 }
                 case "animation.set":
                 {
@@ -406,13 +452,16 @@ namespace OMNIX.Core.Context
                         CapabilityArgs.S(a, "effect", ""));
                     string trigger = PowerPointFidelity.ValidateAnimationTrigger(
                         CapabilityArgs.S(a, "trigger", "after"));
-                    if (a["seconds"] != null)
-                        CapabilityArgs.D(a, "seconds", 1, 0, 60);
+                    if (CapabilityArgs.Has(a, "seconds") &&
+                        CapabilityArgs.D(a, "seconds", 1, 0, 60) <= 0)
+                        throw new ArgumentException(
+                            "seconds must be greater than 0 (a zero-duration animation never plays).");
                     return "Add the " + effect + " animation to shape '" +
                         ShapeArg(a) + "' on slide " + SlideArg(a) +
                         " (trigger: " + trigger + "). / انیمیشن " + effect +
                         " به شکل «" + ShapeArg(a) + "» در اسلاید " +
-                        SlideArg(a) + " افزوده می‌شود.";
+                        SlideArg(a) + " افزوده می‌شود. " +
+                        "This cannot be journal-reverted.";
                 }
                 default:
                     return null;
@@ -427,25 +476,274 @@ namespace OMNIX.Core.Context
                 pres.Slides.Count)];
         }
 
-        private static Ppt.Shape ResolveShape(Ppt.Slide slide, string raw)
+        /// <summary>Resolve a shape argument without guessing:
+        /// a numeric entry is a one-based index UNLESS a shape is
+        /// literally named that number at a different position
+        /// (then the entry is ambiguous and refused, never silently
+        /// the index), and a name matching several shapes is
+        /// refused instead of first-match. Shared by every
+        /// PowerPoint capability path.</summary>
+        internal static Ppt.Shape ResolveShapeChecked(
+            Ppt.Slide slide, string raw)
         {
             string entry = (raw ?? "").Trim();
-            int index;
-            if (int.TryParse(entry, out index))
-            {
-                if (index < 1 || index > slide.Shapes.Count)
-                    throw new ArgumentException("shape index must be between 1 and " +
-                        slide.Shapes.Count + ".");
-                return slide.Shapes[index];
-            }
             if (entry.Length == 0)
                 throw new ArgumentException("Missing shape.");
-            try { return slide.Shapes[entry]; }
-            catch (Exception)
+            int index;
+            bool numeric = PowerPointFidelity.TryShapeIndex(entry, out index);
+            Ppt.Shape named = null;
+            int namedCount = 0, namedPosition = 0;
+            for (int i = 1; i <= slide.Shapes.Count; i++)
             {
+                string name = null;
+                try { name = slide.Shapes[i].Name; } catch { }
+                if (string.Equals(name, entry,
+                        StringComparison.OrdinalIgnoreCase))
+                { named = slide.Shapes[i]; namedCount++; namedPosition = i; }
+            }
+            if (namedCount > 1)
+                throw new InvalidOperationException(
+                    "Shape name '" + entry + "' is ambiguous ("+namedCount+" shapes) on this slide; refusing an ambiguous " +
+                    "write. Rename the target shape first.");
+            if (numeric)
+            {
+                if (index >= 1 && index <= slide.Shapes.Count)
+                {
+                    if (namedCount > 0 && namedPosition != index)
+                        throw new InvalidOperationException(
+                            "Shape '" + entry + "' is ambiguous: index " +
+                            index + " is '" + slide.Shapes[index].Name +
+                            "' but a shape named '" + entry +
+                            "' sits at position " + namedPosition +
+                            ". Rename one shape or use its exact name.");
+                    return slide.Shapes[index];
+                }
+                if (namedCount == 1) return named;
+                throw new ArgumentException(
+                    "shape index must be between 1 and " +
+                    slide.Shapes.Count + ".");
+            }
+            if (namedCount == 0)
                 throw new InvalidOperationException(
                     "Shape not found on this slide: " + entry);
+            if (namedCount > 1)
+                throw new InvalidOperationException(
+                    "Shape name '" + entry + "' matches " + namedCount +
+                    " shapes on this slide; refusing an ambiguous " +
+                    "write. Rename the target shape first.");
+            return named;
+        }
+
+        private static Ppt.Shape ResolveShape(Ppt.Slide slide, string raw)
+        {
+            return ResolveShapeChecked(slide, raw);
+        }
+
+        /// <summary>Refuse adding the same effect to the same
+        /// shape twice: repeated animation.set/fade calls stacked
+        /// duplicate effects the preview never mentioned.</summary>
+        internal static void RequireNoDuplicateAnimation(
+            Ppt.Slide slide, Ppt.Shape shape, Ppt.MsoAnimEffect effect)
+        {
+            var sequence = slide.TimeLine.MainSequence;
+            for (int i = 1; i <= sequence.Count; i++)
+            {
+                try
+                {
+                    if (sequence[i].Shape != null &&
+                        sequence[i].Shape.Id == shape.Id &&
+                        sequence[i].EffectType == effect)
+                        throw new InvalidOperationException(
+                            "Shape '" + shape.Name + "' already has the " +
+                            effect + " animation; refusing to stack a duplicate.");
+                }
+                catch (InvalidOperationException) { throw; }
+                catch { /* unreadable effect: keep scanning */ }
             }
+        }
+
+        /// <summary>Live-target validation for preview and apply:
+        /// the slide/section/shape must exist, resolve unambiguously
+        /// and be of the type the capability needs, BEFORE the user
+        /// confirms and before anything mutates. The pure
+        /// DescribePreview(id,args) cannot see the presentation, so
+        /// callers with one must use the overload below.</summary>
+        private static void ValidateTarget(Ppt.Presentation pres,
+            string id, JObject a)
+        {
+            switch (id)
+            {
+                case "transition.apply_all":
+                    if (pres.Slides.Count < 1)
+                        throw new InvalidOperationException(
+                            "The presentation has no slides.");
+                    return;
+                case "section.rename":
+                {
+                    int section = CapabilityArgs.I(a, "section", 1, 1,
+                        pres.SectionProperties.Count);
+                    string name = PowerPointFidelity.ValidateBoundedName(
+                        TextArg(a, "name", ""), "name", 255);
+                    // Duplicate-name refusal lived only at apply:
+                    // the user confirmed, then it failed. Refuse at
+                    // preview like every other live-target check.
+                    for (int i = 1; i <= pres.SectionProperties.Count; i++)
+                        if (i != section && string.Equals(
+                                pres.SectionProperties.Name(i), name,
+                                StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidOperationException(
+                                "A section named '" + name +
+                                "' already exists.");
+                    return;
+                }
+                case "section.delete":
+                    CapabilityArgs.I(a, "section", 1, 1,
+                        pres.SectionProperties.Count);
+                    return;
+            }
+            var slide = Slide(pres, a); // slide index within count
+            switch (id)
+            {
+                case "slide.layout_by_name":
+                {
+                    string name = PowerPointFidelity.ValidateBoundedName(
+                        TextArg(a, "name", ""), "name", 255);
+                    int matches = 0;
+                    var layouts = slide.Master.CustomLayouts;
+                    for (int i = 1; i <= layouts.Count; i++)
+                        if (string.Equals(layouts[i].Name, name,
+                                StringComparison.OrdinalIgnoreCase))
+                            matches++;
+                    if (matches == 0)
+                        throw new InvalidOperationException("Layout '" +
+                            name + "' does not exist in this slide's master.");
+                    if (matches > 1)
+                        throw new InvalidOperationException("Layout name '" +
+                            name + "' is ambiguous in this slide's master.");
+                    return;
+                }
+                case "slide.follow_master_graphics":
+                case "slide.footer":
+                case "slide.slide_number":
+                    return;
+                case "notes.append":
+                case "notes.direction":
+                    if (CapabilityArgs.NotesBodyShape(slide) == null)
+                        throw new InvalidOperationException(
+                            "Speaker-notes placeholder is unavailable on this slide.");
+                    return;
+                case "shape.group":
+                {
+                    var seen = new HashSet<int>();
+                    foreach (string entry in
+                             PowerPointFidelity.ValidateGroupShapes(a))
+                    {
+                        var member = ResolveShape(slide, entry);
+                        if (member.Type ==
+                                Office.MsoShapeType.msoPlaceholder)
+                            throw new InvalidOperationException(
+                                "Placeholder shapes cannot be grouped ('" +
+                                member.Name + "').");
+                        if (!seen.Add(member.Id))
+                            throw new ArgumentException(
+                                "The same shape appears twice in shapes.");
+                    }
+                    return;
+                }
+            }
+            var shape = ResolveShape(slide, ShapeArg(a));
+            switch (id)
+            {
+                case "shape.ungroup":
+                    if (shape.Type != Office.MsoShapeType.msoGroup)
+                        throw new InvalidOperationException(
+                            "Shape is not a group.");
+                    break;
+                case "picture.crop":
+                    if (shape.Type != Office.MsoShapeType.msoPicture &&
+                        shape.Type != Office.MsoShapeType.msoLinkedPicture)
+                        throw new InvalidOperationException(
+                            "Shape is not a picture.");
+                    break;
+                case "text.direction":
+                    if (shape.HasTextFrame != Office.MsoTriState.msoTrue)
+                        throw new InvalidOperationException(
+                            "Shape has no text frame.");
+                    break;
+                case "table.merge_cells":
+                case "table.split_cell":
+                case "table.banding":
+                case "table.row_height":
+                case "table.column_width":
+                {
+                    var table = RequireTable(shape).Table;
+                    if (id == "table.merge_cells")
+                    {
+                        int[] rect =
+                            PowerPointFidelity.ValidateMergeRectangle(a);
+                        if (rect[2] > table.Rows.Count ||
+                            rect[3] > table.Columns.Count)
+                            throw new ArgumentException(
+                                "Merge rectangle exceeds the table (" +
+                                table.Rows.Count + "x" +
+                                table.Columns.Count + ").");
+                    }
+                    if (id == "table.split_cell")
+                    {
+                        CapabilityArgs.I(a, "row", 1, 1, table.Rows.Count);
+                        CapabilityArgs.I(a, "column", 1, 1,
+                            table.Columns.Count);
+                    }
+                    if (id == "table.row_height")
+                        CapabilityArgs.I(a, "row", 1, 1, table.Rows.Count);
+                    if (id == "table.column_width")
+                        CapabilityArgs.I(a, "column", 1, 1,
+                            table.Columns.Count);
+                    break;
+                }
+                case "chart.title":
+                case "chart.legend":
+                case "chart.type":
+                case "chart.data_labels":
+                    RequireChart(shape);
+                    break;
+            }
+        }
+
+        /// <summary>Preview with live-target validation. The engine
+        /// should call this overload (it has the presentation) so the
+        /// user never confirms a write to a missing/ambiguous/wrong-
+        /// type target that only fails at apply.</summary>
+        public static string DescribePreview(Ppt.Presentation pres,
+            string id, JObject a)
+        {
+            string preview = DescribePreview(id, a);
+            if (preview == null || pres == null) return preview;
+            ValidateTarget(pres, id, a ?? new JObject());
+            if (id == "section.delete" || id == "section.rename")
+            {
+                // Name the actual section, not just its index: the
+                // user must confirm WHICH header goes/renames.
+                try
+                {
+                    var sections = pres.SectionProperties;
+                    int section = CapabilityArgs.I(a, "section", 1, 1,
+                        sections.Count);
+                    object first = sections.GetType().InvokeMember(
+                        "FirstSlide",
+                        System.Reflection.BindingFlags.InvokeMethod,
+                        null, sections, new object[] { section });
+                    object count = sections.GetType().InvokeMember(
+                        "SlidesCount",
+                        System.Reflection.BindingFlags.InvokeMethod,
+                        null, sections, new object[] { section });
+                    preview += "\nSection: \"" + sections.Name(section) +
+                        "\" (first slide " + first + ", " + count +
+                        " slide(s)).";
+                }
+                catch { }
+            }
+            return preview;
         }
 
         private static Ppt.Shape Shape(Ppt.Presentation pres, JObject a)
@@ -549,23 +847,50 @@ namespace OMNIX.Core.Context
             string direction = PowerPointFidelity.ResolveDirection(
                 requested, sample);
             bool rtl = direction == "rtl";
-            shape.TextFrame.TextRange.ParagraphFormat.Alignment = rtl
-                ? Ppt.PpParagraphAlignment.ppAlignRight
-                : Ppt.PpParagraphAlignment.ppAlignLeft;
+            var oldAlignment =
+                shape.TextFrame.TextRange.ParagraphFormat.Alignment;
+            int oldDirection = ReadTextDirection(shape);
             try
             {
-                shape.TextFrame2.TextRange.ParagraphFormat.TextDirection = rtl
-                    ? Office.MsoTextDirection.msoTextDirectionRightToLeft
-                    : Office.MsoTextDirection.msoTextDirectionLeftToRight;
-            }
-            catch { /* alignment landed; direction read-back decides */ }
-            var alignment = shape.TextFrame.TextRange.ParagraphFormat.Alignment;
-            Verify(alignment == (rtl
-                ? Ppt.PpParagraphAlignment.ppAlignRight
-                : Ppt.PpParagraphAlignment.ppAlignLeft), "Text direction");
-            int read = ReadTextDirection(shape);
-            if (read >= 0)
+                shape.TextFrame.TextRange.ParagraphFormat.Alignment = rtl
+                    ? Ppt.PpParagraphAlignment.ppAlignRight
+                    : Ppt.PpParagraphAlignment.ppAlignLeft;
+                try
+                {
+                    shape.TextFrame2.TextRange.ParagraphFormat.TextDirection = rtl
+                        ? Office.MsoTextDirection.msoTextDirectionRightToLeft
+                        : Office.MsoTextDirection.msoTextDirectionLeftToRight;
+                }
+                catch { /* alignment landed; direction read-back decides */ }
+                var alignment = shape.TextFrame.TextRange.ParagraphFormat.Alignment;
+                Verify(alignment == (rtl
+                    ? Ppt.PpParagraphAlignment.ppAlignRight
+                    : Ppt.PpParagraphAlignment.ppAlignLeft), "Text direction");
+                int read = ReadTextDirection(shape);
+                // Unreadable (-1) is not success: alignment alone
+                // left Persian text right-aligned but still
+                // LTR-ordered, and the write reported done.
                 Verify(read == (rtl ? 1 : 0), "Text direction");
+            }
+            catch
+            {
+                // Alignment without the direction (or vice versa) is a
+                // half-applied RTL write: restore both.
+                try
+                {
+                    shape.TextFrame.TextRange.ParagraphFormat.Alignment =
+                        oldAlignment;
+                    if (oldDirection >= 0)
+                        shape.TextFrame2.TextRange.ParagraphFormat
+                            .TextDirection = oldDirection == 1
+                                ? Office.MsoTextDirection
+                                    .msoTextDirectionRightToLeft
+                                : Office.MsoTextDirection
+                                    .msoTextDirectionLeftToRight;
+                }
+                catch { }
+                throw;
+            }
             return direction;
         }
 
@@ -660,24 +985,97 @@ namespace OMNIX.Core.Context
             }
         }
 
+        /// <summary>Preview-time target validation for table/chart
+        /// capabilities: DescribePreview is pure argument checking,
+        /// so a preview naming a missing slide/shape, a non-table
+        /// shape, or a row past the real table was shown for
+        /// confirmation and only failed at apply. Resolve the exact
+        /// target against the live deck before confirmation.</summary>
+        public static void ValidatePreviewTarget(
+            Ppt.Presentation pres, string id, JObject a)
+        {
+            if (pres == null || id == null) return;
+            bool table = id.StartsWith("table.",
+                StringComparison.Ordinal) && id != "table.add";
+            bool chart = id.StartsWith("chart.",
+                StringComparison.Ordinal);
+            if (!table && !chart) return;
+            var previewShape = Shape(pres, a);
+            if (table)
+            {
+                var tbl = RequireTable(previewShape).Table;
+                int rows = tbl.Rows.Count, columns = tbl.Columns.Count;
+                Action<int, int, string> cell = (r, c, what) =>
+                {
+                    if (r < 1 || r > rows || c < 1 || c > columns)
+                        throw new ArgumentException(what + " R" + r +
+                            "C" + c + " is outside the table (" +
+                            rows + "x" + columns + ") on slide " +
+                            SlideArg(a) + ".");
+                };
+                switch (id)
+                {
+                    case "table.merge_cells":
+                        int[] rect = PowerPointFidelity
+                            .ValidateMergeRectangle(a);
+                        cell(rect[0], rect[1], "Merge start");
+                        cell(rect[2], rect[3], "Merge end");
+                        break;
+                    case "table.split_cell":
+                        cell(CapabilityArgs.I(a, "row", 1, 1, 75),
+                             CapabilityArgs.I(a, "column", 1, 1, 75),
+                             "Split cell");
+                        break;
+                    case "table.row_height":
+                        cell(CapabilityArgs.I(a, "row", 1, 1, 75), 1,
+                             "Row");
+                        break;
+                    case "table.column_width":
+                        cell(1, CapabilityArgs.I(a, "column", 1, 1, 75),
+                             "Column");
+                        break;
+                    case "table.cell_text":
+                    case "table.cell_shading":
+                    case "table.cell_alignment":
+                        cell(CapabilityArgs.I(a, "row", 1, 1, 10000),
+                             CapabilityArgs.I(a, "column", 1, 1, 10000),
+                             "Cell");
+                        break;
+                }
+            }
+            else
+            {
+                object chartObject = RequireChart(previewShape);
+                if (id == "chart.data_labels")
+                {
+                    var series = ChartGet(chartObject,
+                        "SeriesCollection") as Office.SeriesCollection;
+                    if (series == null || series.Count < 1)
+                        throw new InvalidOperationException(
+                            "Chart has no series.");
+                }
+            }
+        }
+
         public static bool TryApplyPowerPoint(Ppt.Application app,
                                               string id, JObject a)
         {
-            var pres = CapabilityArgs.ActivePresentation(app);
-            if (pres == null)
+            var activePres = CapabilityArgs.ActivePresentation(app);
+            if (activePres == null)
                 throw new InvalidOperationException("No active presentation.");
             // Re-validate exactly what the preview validated, so a stale
             // or hand-built arguments payload cannot bypass the whitelist.
             if (DescribePreview(id, a) == null) return false;
+            ValidateTarget(activePres, id, a);
 
             switch (id)
             {
                 case "slide.layout_by_name":
                 {
-                    var slide = Slide(pres, a);
+                    var targetSlide = Slide(activePres, a);
                     string name = PowerPointFidelity.ValidateBoundedName(
-                        CapabilityArgs.S(a, "name", ""), "name", 255);
-                    var layouts = slide.Master.CustomLayouts;
+                        TextArg(a, "name", ""), "name", 255);
+                    var layouts = targetSlide.Master.CustomLayouts;
                     Ppt.CustomLayout match = null;
                     int matches = 0;
                     for (int i = 1; i <= layouts.Count; i++)
@@ -691,65 +1089,106 @@ namespace OMNIX.Core.Context
                         throw new InvalidOperationException("Layout name '" +
                             name + "' is ambiguous in this slide's master (" +
                             matches + " layouts); use slide.layout by index.");
-                    slide.CustomLayout = match;
-                    Verify(string.Equals(slide.CustomLayout.Name, match.Name,
-                        StringComparison.Ordinal), "Layout");
+                    var oldLayout = targetSlide.CustomLayout;
+                    try
+                    {
+                        targetSlide.CustomLayout = match;
+                        Verify(string.Equals(targetSlide.CustomLayout.Name,
+                            match.Name, StringComparison.Ordinal), "Layout");
+                    }
+                    catch
+                    {
+                        try { targetSlide.CustomLayout = oldLayout; } catch { }
+                        throw;
+                    }
                     return true;
                 }
                 case "slide.follow_master_graphics":
                 {
-                    var slide = Slide(pres, a);
+                    var targetSlide = Slide(activePres, a);
                     bool enabled = CapabilityArgs.B(a, "enabled", true);
-                    slide.DisplayMasterShapes = enabled
-                        ? Office.MsoTriState.msoTrue
-                        : Office.MsoTriState.msoFalse;
-                    Verify((slide.DisplayMasterShapes ==
-                            Office.MsoTriState.msoTrue) == enabled,
-                        "Master graphics");
+                    var oldDisplay = targetSlide.DisplayMasterShapes;
+                    try
+                    {
+                        targetSlide.DisplayMasterShapes = enabled
+                            ? Office.MsoTriState.msoTrue
+                            : Office.MsoTriState.msoFalse;
+                        Verify((targetSlide.DisplayMasterShapes ==
+                                Office.MsoTriState.msoTrue) == enabled,
+                            "Master graphics");
+                    }
+                    catch
+                    {
+                        try { targetSlide.DisplayMasterShapes = oldDisplay; }
+                        catch { }
+                        throw;
+                    }
                     return true;
                 }
                 case "slide.footer":
                 {
-                    var slide = Slide(pres, a);
-                    string text = CapabilityArgs.S(a, "text", "");
-                    bool visible = a["visible"] != null
+                    var targetSlide = Slide(activePres, a);
+                    string text = CapabilityArgs.RequiredText(a, "text");
+                    bool visible = CapabilityArgs.Has(a, "visible")
                         ? CapabilityArgs.B(a, "visible") : text.Length > 0;
-                    var footer = slide.HeadersFooters.Footer;
-                    footer.Text = text;
-                    footer.Visible = visible
-                        ? Office.MsoTriState.msoTrue
-                        : Office.MsoTriState.msoFalse;
-                    Verify(string.Equals(footer.Text ?? "", text,
-                            StringComparison.Ordinal) &&
-                        (footer.Visible == Office.MsoTriState.msoTrue) ==
-                            visible, "Footer");
+                    var footer = targetSlide.HeadersFooters.Footer;
+                    string oldText = footer.Text ?? "";
+                    var oldVisible = footer.Visible;
+                    try
+                    {
+                        footer.Text = text;
+                        footer.Visible = visible
+                            ? Office.MsoTriState.msoTrue
+                            : Office.MsoTriState.msoFalse;
+                        // SameText, not ordinal: PowerPoint round-trips
+                        // paragraph breaks as \r whatever was written.
+                        Verify(PowerPointFidelity.SameText(
+                                footer.Text ?? "", text) &&
+                            (footer.Visible == Office.MsoTriState.msoTrue) ==
+                                visible, "Footer");
+                    }
+                    catch
+                    {
+                        try { footer.Text = oldText; footer.Visible = oldVisible; } catch { }
+                        throw;
+                    }
                     return true;
                 }
                 case "slide.slide_number":
                 {
-                    var slide = Slide(pres, a);
+                    var targetSlide = Slide(activePres, a);
                     bool visible = CapabilityArgs.B(a, "visible", true);
-                    var number = slide.HeadersFooters.SlideNumber;
-                    number.Visible = visible
-                        ? Office.MsoTriState.msoTrue
-                        : Office.MsoTriState.msoFalse;
-                    Verify((number.Visible ==
-                            Office.MsoTriState.msoTrue) == visible,
-                        "Slide number");
+                    var number = targetSlide.HeadersFooters.SlideNumber;
+                    var oldVisible = number.Visible;
+                    try
+                    {
+                        number.Visible = visible
+                            ? Office.MsoTriState.msoTrue
+                            : Office.MsoTriState.msoFalse;
+                        Verify((number.Visible ==
+                                Office.MsoTriState.msoTrue) == visible,
+                            "Slide number");
+                    }
+                    catch
+                    {
+                        try { number.Visible = oldVisible; } catch { }
+                        throw;
+                    }
                     return true;
                 }
                 case "section.rename":
                 {
-                    var sections = pres.SectionProperties;
+                    var sections = activePres.SectionProperties;
                     int section = CapabilityArgs.I(a, "section", 1, 1,
                         sections.Count);
                     string name = PowerPointFidelity.ValidateBoundedName(
-                        CapabilityArgs.S(a, "name", ""), "name", 255);
+                        TextArg(a, "name", ""), "name", 255);
                     for (int i = 1; i <= sections.Count; i++)
                         if (i != section && string.Equals(sections.Name(i),
                                 name, StringComparison.OrdinalIgnoreCase))
                             throw new InvalidOperationException(
                                 "A section named '" + name + "' already exists.");
+                    string oldName = sections.Name(section);
                     // Late binding: SectionProperties.Rename is absent
                     // from some interop versions; fail honestly there
                     // instead of failing the whole build.
@@ -765,17 +1204,40 @@ namespace OMNIX.Core.Context
                             "Section rename is not available in this " +
                             "PowerPoint version: " + ex.Message, ex);
                     }
-                    Verify(string.Equals(sections.Name(section), name,
-                        StringComparison.Ordinal), "Section rename");
+                    try
+                    {
+                        Verify(string.Equals(sections.Name(section), name,
+                            StringComparison.Ordinal), "Section rename");
+                    }
+                    catch
+                    {
+                        try
+                        {
+                            sections.GetType().InvokeMember("Rename",
+                                System.Reflection.BindingFlags.InvokeMethod,
+                                null, sections,
+                                new object[] { section, oldName });
+                        }
+                        catch { }
+                        throw;
+                    }
                     return true;
                 }
                 case "section.delete":
                 {
-                    var sections = pres.SectionProperties;
+                    var sections = activePres.SectionProperties;
                     int section = CapabilityArgs.I(a, "section", 1, 1,
                         sections.Count);
                     int beforeSections = sections.Count;
-                    int beforeSlides = pres.Slides.Count;
+                    int beforeSlides = activePres.Slides.Count;
+                    string oldSectionName = null;
+                    int oldFirstSlide = 0;
+                    try
+                    {
+                        oldSectionName = sections.Name(section);
+                        oldFirstSlide = sections.FirstSlide(section);
+                    }
+                    catch { }
                     try
                     {
                         // deleteSlides=false: header only, slides stay.
@@ -789,20 +1251,51 @@ namespace OMNIX.Core.Context
                             "Section delete is not available in this " +
                             "PowerPoint version: " + ex.Message, ex);
                     }
-                    Verify(sections.Count == beforeSections - 1 &&
-                        pres.Slides.Count == beforeSlides, "Section delete");
+                    try
+                    {
+                        Verify(sections.Count == beforeSections - 1 &&
+                            activePres.Slides.Count == beforeSlides,
+                            "Section delete");
+                    }
+                    catch
+                    {
+                        // Rollback: re-create the header at its first
+                        // targetSlide with its old name (slides never moved).
+                        try
+                        {
+                            if (sections.Count == beforeSections - 1 &&
+                                oldFirstSlide >= 1)
+                            {
+                                int restored = Convert.ToInt32(
+                                    sections.GetType().InvokeMember(
+                                        "AddBeforeSlide",
+                                        System.Reflection.BindingFlags
+                                            .InvokeMethod, null, sections,
+                                        new object[] { oldFirstSlide }));
+                                if (!string.IsNullOrEmpty(oldSectionName))
+                                    sections.GetType().InvokeMember(
+                                        "Rename",
+                                        System.Reflection.BindingFlags
+                                            .InvokeMethod, null, sections,
+                                        new object[] { restored,
+                                            oldSectionName });
+                            }
+                        }
+                        catch { }
+                        throw;
+                    }
                     return true;
                 }
                 case "shape.group":
                 {
-                    var slide = Slide(pres, a);
+                    var targetSlide = Slide(activePres, a);
                     string[] entries =
                         PowerPointFidelity.ValidateGroupShapes(a);
                     var indices = new object[entries.Length];
                     var seenIds = new HashSet<int>();
                     for (int i = 0; i < entries.Length; i++)
                     {
-                        var member = ResolveShape(slide, entries[i]);
+                        var member = ResolveShape(targetSlide, entries[i]);
                         if (member.Type == Office.MsoShapeType.msoPlaceholder)
                             throw new InvalidOperationException(
                                 "Placeholder shapes cannot be grouped ('" +
@@ -814,88 +1307,149 @@ namespace OMNIX.Core.Context
                                 "The same shape appears twice in shapes.");
                         indices[i] = member.ZOrderPosition;
                     }
-                    int before = slide.Shapes.Count;
-                    var group = slide.Shapes.Range(indices).Group();
-                    string name = CapabilityArgs.S(a, "name", "").Trim();
-                    if (name.Length > 0) group.Name = name;
-                    try { group.Select(); } catch { }
-                    Verify(group.Type == Office.MsoShapeType.msoGroup &&
-                        group.GroupItems.Count == entries.Length &&
-                        slide.Shapes.Count == before - entries.Length + 1,
-                        "Group");
+                    string name = TextArg(a, "name", "").Trim();
+                    if (name.Length > 0)
+                        for (int i = 1; i <= targetSlide.Shapes.Count; i++)
+                            if (string.Equals(targetSlide.Shapes[i].Name, name,
+                                    StringComparison.OrdinalIgnoreCase))
+                                throw new InvalidOperationException(
+                                    "A shape named '" + name +
+                                    "' already exists on this slide; " +
+                                    "grouping would silently uniquify it.");
+                    int before = targetSlide.Shapes.Count;
+                    var group = targetSlide.Shapes.Range(indices).Group();
+                    try
+                    {
+                        if (name.Length > 0) group.Name = name;
+                        try { group.Select(); } catch { }
+                        Verify(group.Type == Office.MsoShapeType.msoGroup &&
+                            group.GroupItems.Count == entries.Length &&
+                            targetSlide.Shapes.Count == before - entries.Length + 1 &&
+                            // A duplicate name is silently uniquified by
+                            // PowerPoint; the requested name must land.
+                            (name.Length == 0 || string.Equals(group.Name,
+                                name, StringComparison.Ordinal)),
+                            "Group");
+                    }
+                    catch
+                    {
+                        // A failed group must not leave the shapes
+                        // grouped under a name nobody approved.
+                        try { group.Ungroup(); } catch { }
+                        throw;
+                    }
                     return true;
                 }
                 case "shape.ungroup":
                 {
-                    var slide = Slide(pres, a);
-                    var shape = Shape(pres, a);
-                    if (shape.Type != Office.MsoShapeType.msoGroup)
+                    var targetSlide = Slide(activePres, a);
+                    var targetShape = Shape(activePres, a);
+                    if (targetShape.Type != Office.MsoShapeType.msoGroup)
                         throw new InvalidOperationException(
                             "Shape is not a group.");
-                    int members = shape.GroupItems.Count;
-                    int before = slide.Shapes.Count;
-                    var range = shape.Ungroup();
-                    Verify(range.Count == members &&
-                        slide.Shapes.Count == before - 1 + members,
-                        "Ungroup");
+                    int members = targetShape.GroupItems.Count;
+                    int before = targetSlide.Shapes.Count;
+                    string oldName = targetShape.Name;
+                    var range = targetShape.Ungroup();
+                    try
+                    {
+                        Verify(range.Count == members &&
+                            targetSlide.Shapes.Count == before - 1 + members,
+                            "Ungroup");
+                    }
+                    catch
+                    {
+                        try
+                        {
+                            var regrouped = range.Group();
+                            if (!string.IsNullOrEmpty(oldName)) regrouped.Name = oldName;
+                        }
+                        catch { }
+                        throw;
+                    }
                     return true;
                 }
                 case "shape.alt_text":
                 {
-                    var shape = Shape(pres, a);
-                    string alt = CapabilityArgs.S(a, "altText", "").Trim();
-                    shape.AlternativeText = alt;
-                    Verify(string.Equals(shape.AlternativeText ?? "", alt,
-                        StringComparison.Ordinal), "Alternative text");
+                    var targetShape = Shape(activePres, a);
+                    string alt = CapabilityArgs.RequiredText(a, "altText").Trim();
+                    string oldAlt = targetShape.AlternativeText ?? "";
+                    try
+                    {
+                        targetShape.AlternativeText = alt;
+                        Verify(PowerPointFidelity.SameText(
+                            targetShape.AlternativeText ?? "", alt),
+                            "Alternative text");
+                    }
+                    catch
+                    {
+                        try { targetShape.AlternativeText = oldAlt; } catch { }
+                        throw;
+                    }
                     return true;
                 }
                 case "picture.crop":
                 {
-                    var shape = Shape(pres, a);
-                    if (shape.Type != Office.MsoShapeType.msoPicture &&
-                        shape.Type != Office.MsoShapeType.msoLinkedPicture)
+                    var targetShape = Shape(activePres, a);
+                    if (targetShape.Type != Office.MsoShapeType.msoPicture &&
+                        targetShape.Type != Office.MsoShapeType.msoLinkedPicture)
                         throw new InvalidOperationException(
                             "Shape is not a picture.");
-                    var format = shape.PictureFormat;
-                    double left = a["left"] != null
+                    var format = targetShape.PictureFormat;
+                    double left = CapabilityArgs.Has(a, "left")
                         ? CapabilityArgs.D(a, "left", 0, 0, 5000)
                         : format.CropLeft;
-                    double right = a["right"] != null
+                    double right = CapabilityArgs.Has(a, "right")
                         ? CapabilityArgs.D(a, "right", 0, 0, 5000)
                         : format.CropRight;
-                    double top = a["top"] != null
+                    double top = CapabilityArgs.Has(a, "top")
                         ? CapabilityArgs.D(a, "top", 0, 0, 5000)
                         : format.CropTop;
-                    double bottom = a["bottom"] != null
+                    double bottom = CapabilityArgs.Has(a, "bottom")
                         ? CapabilityArgs.D(a, "bottom", 0, 0, 5000)
                         : format.CropBottom;
-                    if (left + right >= shape.Width + format.CropLeft +
+                    if (left + right >= targetShape.Width + format.CropLeft +
                             format.CropRight ||
-                        top + bottom >= shape.Height + format.CropTop +
+                        top + bottom >= targetShape.Height + format.CropTop +
                             format.CropBottom)
                         throw new ArgumentException(
                             "Crop would remove the whole picture.");
-                    if (a["left"] != null) format.CropLeft = (float)left;
-                    if (a["right"] != null) format.CropRight = (float)right;
-                    if (a["top"] != null) format.CropTop = (float)top;
-                    if (a["bottom"] != null)
-                        format.CropBottom = (float)bottom;
-                    Verify(Near(format.CropLeft, left) &&
-                        Near(format.CropRight, right) &&
-                        Near(format.CropTop, top) &&
-                        Near(format.CropBottom, bottom), "Picture crop");
+                    float oldLeft = format.CropLeft, oldRight = format.CropRight,
+                        oldTop = format.CropTop, oldBottom = format.CropBottom;
+                    try
+                    {
+                        if (CapabilityArgs.Has(a, "left")) format.CropLeft = (float)left;
+                        if (CapabilityArgs.Has(a, "right")) format.CropRight = (float)right;
+                        if (CapabilityArgs.Has(a, "top")) format.CropTop = (float)top;
+                        if (CapabilityArgs.Has(a, "bottom"))
+                            format.CropBottom = (float)bottom;
+                        Verify(Near(format.CropLeft, left) &&
+                            Near(format.CropRight, right) &&
+                            Near(format.CropTop, top) &&
+                            Near(format.CropBottom, bottom), "Picture crop");
+                    }
+                    catch
+                    {
+                        try
+                        {
+                            format.CropLeft = oldLeft; format.CropRight = oldRight;
+                            format.CropTop = oldTop; format.CropBottom = oldBottom;
+                        }
+                        catch { }
+                        throw;
+                    }
                     return true;
                 }
                 case "text.direction":
-                    ApplyTextDirection(Shape(pres, a),
+                    ApplyTextDirection(Shape(activePres, a),
                         PowerPointFidelity.DirectionArg(a));
                     return true;
                 case "table.merge_cells":
                 {
-                    var shape = RequireTable(Shape(pres, a));
+                    var targetShape = RequireTable(Shape(activePres, a));
                     int[] rect =
                         PowerPointFidelity.ValidateMergeRectangle(a);
-                    var table = shape.Table;
+                    var table = targetShape.Table;
                     if (rect[2] > table.Rows.Count ||
                         rect[3] > table.Columns.Count)
                         throw new ArgumentException(
@@ -912,27 +1466,43 @@ namespace OMNIX.Core.Context
                         expectedHeight += table.Rows[r].Height;
                     float originLeft = cell.Shape.Left;
                     float originTop = cell.Shape.Top;
+                    int spanRows = rect[2] - rect[0] + 1;
+                    int spanColumns = rect[3] - rect[1] + 1;
                     cell.Merge(table.Cell(rect[2], rect[3]));
                     // No Cell.MergeWidth/MergeHeight exists (see
                     // TryCellSpan): verify the merged cell's Shape
                     // now covers exactly the rectangle's grid size,
                     // at the same origin, with the grid unchanged.
                     var mergedShape = table.Cell(rect[0], rect[1]).Shape;
-                    Verify(table.Rows.Count == gridRows &&
-                        table.Columns.Count == gridColumns &&
-                        Near(mergedShape.Left, originLeft, 1.0) &&
-                        Near(mergedShape.Top, originTop, 1.0) &&
-                        Near(mergedShape.Width, expectedWidth,
-                            Math.Max(1.0, expectedWidth * 0.01)) &&
-                        Near(mergedShape.Height, expectedHeight,
-                            Math.Max(1.0, expectedHeight * 0.01)),
-                        "Table merge");
+                    try
+                    {
+                        Verify(table.Rows.Count == gridRows &&
+                            table.Columns.Count == gridColumns &&
+                            Near(mergedShape.Left, originLeft, 1.0) &&
+                            Near(mergedShape.Top, originTop, 1.0) &&
+                            Near(mergedShape.Width, expectedWidth,
+                                Math.Max(1.0, expectedWidth * 0.01)) &&
+                            Near(mergedShape.Height, expectedHeight,
+                                Math.Max(1.0, expectedHeight * 0.01)),
+                            "Table merge");
+                    }
+                    catch
+                    {
+                        // Inverse of the merge just performed.
+                        try
+                        {
+                            table.Cell(rect[0], rect[1])
+                                .Split(spanRows, spanColumns);
+                        }
+                        catch { }
+                        throw;
+                    }
                     return true;
                 }
                 case "table.split_cell":
                 {
-                    var shape = RequireTable(Shape(pres, a));
-                    var table = shape.Table;
+                    var targetShape = RequireTable(Shape(activePres, a));
+                    var table = targetShape.Table;
                     int row = CapabilityArgs.I(a, "row", 1, 1,
                         table.Rows.Count);
                     int column = CapabilityArgs.I(a, "column", 1, 1,
@@ -967,132 +1537,267 @@ namespace OMNIX.Core.Context
                     int gridColumns = table.Columns.Count;
                     float originLeft = cell.Shape.Left;
                     float originTop = cell.Shape.Top;
+                    float mergedWidth = cell.Shape.Width;
+                    float mergedHeight = cell.Shape.Height;
                     cell.Split(rows, columns);
-                    int afterRows, afterColumns;
-                    bool spanKnown = TryCellSpan(table, row, column,
-                        out afterRows, out afterColumns);
                     var splitShape = table.Cell(row, column).Shape;
+                    try
+                    {
+                    // The top-left subcell covers 1/columns of the
+                    // merged width and 1/rows of its height. Requiring
+                    // a 1x1 grid span (the old check) false-failed
+                    // every partial split, e.g. a 2x2 merged cell
+                    // split 1x2, whose subcells still span 2 rows.
+                    double expectedWidth = mergedWidth / columns;
+                    double expectedHeight = mergedHeight / rows;
                     Verify(table.Rows.Count == gridRows &&
                         table.Columns.Count == gridColumns &&
                         Near(splitShape.Left, originLeft, 1.0) &&
                         Near(splitShape.Top, originTop, 1.0) &&
-                        spanKnown && afterRows == 1 && afterColumns == 1,
+                        Near(splitShape.Width, expectedWidth,
+                            Math.Max(1.0, expectedWidth * 0.01)) &&
+                        Near(splitShape.Height, expectedHeight,
+                            Math.Max(1.0, expectedHeight * 0.01)),
                         "Table split");
+                    }
+                    catch
+                    {
+                        // Inverse of the split: merge the rectangle
+                        // the subcells came from.
+                        try
+                        {
+                            table.Cell(row, column).Merge(table.Cell(
+                                row + rows - 1, column + columns - 1));
+                        }
+                        catch { }
+                        throw;
+                    }
                     return true;
                 }
                 case "table.banding":
                 {
-                    var shape = RequireTable(Shape(pres, a));
-                    var table = shape.Table;
+                    var targetShape = RequireTable(Shape(activePres, a));
+                    var table = targetShape.Table;
                     // PIA 15 Table members are HorizBanding /
                     // FirstCol / LastCol (not HorzBanding /
                     // FirstColumn / LastColumn); the journal DTO
                     // field names keep their original spelling.
-                    if (a["horizontal"] != null)
-                        table.HorizBanding =
-                            CapabilityArgs.B(a, "horizontal");
-                    if (a["vertical"] != null)
-                        table.VertBanding = CapabilityArgs.B(a, "vertical");
-                    if (a["firstRow"] != null)
-                        table.FirstRow = CapabilityArgs.B(a, "firstRow");
-                    if (a["lastRow"] != null)
-                        table.LastRow = CapabilityArgs.B(a, "lastRow");
-                    if (a["firstColumn"] != null)
-                        table.FirstCol =
-                            CapabilityArgs.B(a, "firstColumn");
-                    if (a["lastColumn"] != null)
-                        table.LastCol = CapabilityArgs.B(a, "lastColumn");
-                    Verify((a["horizontal"] == null ||
-                            table.HorizBanding ==
-                                CapabilityArgs.B(a, "horizontal")) &&
-                        (a["vertical"] == null ||
-                            table.VertBanding ==
-                                CapabilityArgs.B(a, "vertical")) &&
-                        (a["firstRow"] == null ||
-                            table.FirstRow ==
-                                CapabilityArgs.B(a, "firstRow")) &&
-                        (a["lastRow"] == null ||
-                            table.LastRow == CapabilityArgs.B(a, "lastRow")) &&
-                        (a["firstColumn"] == null ||
-                            table.FirstCol ==
-                                CapabilityArgs.B(a, "firstColumn")) &&
-                        (a["lastColumn"] == null ||
-                            table.LastCol ==
-                                CapabilityArgs.B(a, "lastColumn")),
-                        "Table banding");
+                    // Parse every flag before mutating any, snapshot,
+                    // and roll back on verify failure: a later invalid
+                    // flag must not leave earlier flags applied.
+                    bool? horizontal = CapabilityArgs.Has(a, "horizontal") ? (bool?)CapabilityArgs.B(a, "horizontal") : null;
+                    bool? vertical = CapabilityArgs.Has(a, "vertical") ? (bool?)CapabilityArgs.B(a, "vertical") : null;
+                    bool? firstRow = CapabilityArgs.Has(a, "firstRow") ? (bool?)CapabilityArgs.B(a, "firstRow") : null;
+                    bool? lastRow = CapabilityArgs.Has(a, "lastRow") ? (bool?)CapabilityArgs.B(a, "lastRow") : null;
+                    bool? firstColumn = CapabilityArgs.Has(a, "firstColumn") ? (bool?)CapabilityArgs.B(a, "firstColumn") : null;
+                    bool? lastColumn = CapabilityArgs.Has(a, "lastColumn") ? (bool?)CapabilityArgs.B(a, "lastColumn") : null;
+                    bool oldH = table.HorizBanding, oldV = table.VertBanding,
+                        oldFr = table.FirstRow, oldLr = table.LastRow,
+                        oldFc = table.FirstCol, oldLc = table.LastCol;
+                    try
+                    {
+                        if (horizontal.HasValue) table.HorizBanding = horizontal.Value;
+                        if (vertical.HasValue) table.VertBanding = vertical.Value;
+                        if (firstRow.HasValue) table.FirstRow = firstRow.Value;
+                        if (lastRow.HasValue) table.LastRow = lastRow.Value;
+                        if (firstColumn.HasValue) table.FirstCol = firstColumn.Value;
+                        if (lastColumn.HasValue) table.LastCol = lastColumn.Value;
+                        Verify((!horizontal.HasValue || table.HorizBanding == horizontal.Value) &&
+                            (!vertical.HasValue || table.VertBanding == vertical.Value) &&
+                            (!firstRow.HasValue || table.FirstRow == firstRow.Value) &&
+                            (!lastRow.HasValue || table.LastRow == lastRow.Value) &&
+                            (!firstColumn.HasValue || table.FirstCol == firstColumn.Value) &&
+                            (!lastColumn.HasValue || table.LastCol == lastColumn.Value),
+                            "Table banding");
+                    }
+                    catch
+                    {
+                        try
+                        {
+                            table.HorizBanding = oldH; table.VertBanding = oldV;
+                            table.FirstRow = oldFr; table.LastRow = oldLr;
+                            table.FirstCol = oldFc; table.LastCol = oldLc;
+                        }
+                        catch { }
+                        throw;
+                    }
                     return true;
                 }
                 case "table.row_height":
                 {
-                    var shape = RequireTable(Shape(pres, a));
+                    var targetShape = RequireTable(Shape(activePres, a));
                     int row = CapabilityArgs.I(a, "row", 1, 1,
-                        shape.Table.Rows.Count);
+                        targetShape.Table.Rows.Count);
                     double height = CapabilityArgs.D(a, "height", 0, 1, 2000);
-                    shape.Table.Rows[row].Height = (float)height;
-                    // PowerPoint may grow a row to fit its text; a
-                    // larger read-back is its layout decision, a
-                    // smaller one means the write did not land.
-                    Verify(shape.Table.Rows[row].Height >= height - 0.5,
-                        "Table row height");
+                    var heightsBefore = new float[targetShape.Table.Rows.Count + 1];
+                    for (int i = 1; i <= targetShape.Table.Rows.Count; i++)
+                        heightsBefore[i] = targetShape.Table.Rows[i].Height;
+                    float beforeHeight = heightsBefore[row];
+                    targetShape.Table.Rows[row].Height = (float)height;
+                    // Exact read-back: PowerPoint growing the row
+                    // past the request (text minimum) is NOT the
+                    // requested height, and reporting success hid
+                    // it. Restore and fail honestly instead.
+                    if (!Near(targetShape.Table.Rows[row].Height, height,
+                            Math.Max(0.5, height * 0.01)))
+                    {
+                        double landed = targetShape.Table.Rows[row].Height;
+                        for (int i = 1; i < heightsBefore.Length; i++)
+                            try { targetShape.Table.Rows[i].Height = heightsBefore[i]; }
+                            catch { }
+                        throw new InvalidOperationException(
+                            "Table row height read-back verification " +
+                            "failed: requested " + height +
+                            "pt, PowerPoint stored " + landed +
+                            "pt (cell content may force a taller row); " +
+                            "the previous height was restored.");
+                    }
                     return true;
                 }
                 case "table.column_width":
                 {
-                    var shape = RequireTable(Shape(pres, a));
+                    var targetShape = RequireTable(Shape(activePres, a));
                     int column = CapabilityArgs.I(a, "column", 1, 1,
-                        shape.Table.Columns.Count);
+                        targetShape.Table.Columns.Count);
                     double width = CapabilityArgs.D(a, "width", 0, 1, 5000);
-                    shape.Table.Columns[column].Width = (float)width;
-                    Verify(Near(shape.Table.Columns[column].Width, width),
-                        "Table column width");
+                    var widthsBefore = new float[targetShape.Table.Columns.Count + 1];
+                    for (int i = 1; i <= targetShape.Table.Columns.Count; i++)
+                        widthsBefore[i] = targetShape.Table.Columns[i].Width;
+                    targetShape.Table.Columns[column].Width = (float)width;
+                    // PowerPoint can redistribute the other columns
+                    // to keep the table width: verify they did not
+                    // move, not only the target column.
+                    bool landedOk = Near(
+                        targetShape.Table.Columns[column].Width, width);
+                    for (int i = 1; i <= targetShape.Table.Columns.Count && landedOk; i++)
+                        if (i != column &&
+                            !Near(targetShape.Table.Columns[i].Width, widthsBefore[i]))
+                            landedOk = false;
+                    if (!landedOk)
+                    {
+                        try
+                        {
+                            for (int i = 1; i <= targetShape.Table.Columns.Count; i++)
+                                targetShape.Table.Columns[i].Width = widthsBefore[i];
+                        }
+                        catch { }
+                        throw new InvalidOperationException(
+                            "Table column width read-back verification " +
+                            "failed (PowerPoint redistributed column " +
+                            "widths); previous widths were restored.");
+                    }
                     return true;
                 }
                 case "chart.title":
                 {
-                    object chart = RequireChart(Shape(pres, a));
-                    string title = CapabilityArgs.S(a, "title", "").Trim();
-                    if (title.Length > 0)
-                    {
-                        ChartSet(chart, "HasTitle", true);
-                        ChartSet(ChartGet(chart, "ChartTitle"), "Text", title);
-                    }
-                    else ChartSet(chart, "HasTitle", false);
-                    bool hasTitle = Convert.ToBoolean(
+                    object chart = RequireChart(Shape(activePres, a));
+                    string title = CapabilityArgs.RequiredText(a, "title").Trim();
+                    bool oldHasTitle = Convert.ToBoolean(
                         ChartGet(chart, "HasTitle"),
                         CultureInfo.InvariantCulture);
-                    Verify(hasTitle == (title.Length > 0) &&
-                        (title.Length == 0 || string.Equals(Convert.ToString(
-                            ChartGet(ChartGet(chart, "ChartTitle"), "Text"),
-                            CultureInfo.InvariantCulture), title,
-                            StringComparison.Ordinal)), "Chart title");
+                    string oldTitle = "";
+                    if (oldHasTitle)
+                        try
+                        {
+                            oldTitle = Convert.ToString(
+                                ChartGet(ChartGet(chart, "ChartTitle"),
+                                    "Text"),
+                                CultureInfo.InvariantCulture) ?? "";
+                        }
+                        catch { }
+                    try
+                    {
+                        if (title.Length > 0)
+                        {
+                            ChartSet(chart, "HasTitle", true);
+                            ChartSet(ChartGet(chart, "ChartTitle"),
+                                "Text", title);
+                        }
+                        else ChartSet(chart, "HasTitle", false);
+                        bool hasTitle = Convert.ToBoolean(
+                            ChartGet(chart, "HasTitle"),
+                            CultureInfo.InvariantCulture);
+                        Verify(hasTitle == (title.Length > 0) &&
+                            (title.Length == 0 ||
+                             PowerPointFidelity.SameText(Convert.ToString(
+                                ChartGet(ChartGet(chart, "ChartTitle"),
+                                    "Text"),
+                                CultureInfo.InvariantCulture), title)),
+                            "Chart title");
+                    }
+                    catch
+                    {
+                        try
+                        {
+                            ChartSet(chart, "HasTitle", oldHasTitle);
+                            if (oldHasTitle)
+                                ChartSet(ChartGet(chart, "ChartTitle"),
+                                    "Text", oldTitle);
+                        }
+                        catch { }
+                        throw;
+                    }
                     return true;
                 }
                 case "chart.legend":
                 {
-                    object chart = RequireChart(Shape(pres, a));
+                    object chart = RequireChart(Shape(activePres, a));
                     string position =
                         CapabilityArgs.S(a, "position", "").Trim();
-                    bool visible = a["visible"] != null
+                    bool visible = CapabilityArgs.Has(a, "visible")
                         ? CapabilityArgs.B(a, "visible")
                         : position.Length > 0;
+                    // Validate the position BEFORE mutating: an
+                    // invalid position used to throw after
+                    // HasLegend had already flipped.
+                    int? positionValue = position.Length > 0
+                        ? (int?)PowerPointFidelity.LegendPositionValue(position)
+                        : null;
+                    bool oldHasLegend = Convert.ToBoolean(
+                        ChartGet(chart, "HasLegend"),
+                        CultureInfo.InvariantCulture);
+                    int? oldPosition = null;
+                    try
+                    {
+                        if (oldHasLegend)
+                            oldPosition = Convert.ToInt32(
+                                ChartGet(ChartGet(chart, "Legend"), "Position"),
+                                CultureInfo.InvariantCulture);
+                    }
+                    catch { }
+                    try
+                    {
                     ChartSet(chart, "HasLegend", visible);
-                    if (visible && position.Length > 0)
+                    if (visible && positionValue.HasValue)
                         ChartSet(ChartGet(chart, "Legend"), "Position",
-                            PowerPointFidelity.LegendPositionValue(position));
+                            positionValue.Value);
                     bool hasLegend = Convert.ToBoolean(
                         ChartGet(chart, "HasLegend"),
                         CultureInfo.InvariantCulture);
                     Verify(hasLegend == visible &&
-                        (!visible || position.Length == 0 ||
+                        (!visible || !positionValue.HasValue ||
                          Convert.ToInt32(ChartGet(ChartGet(chart, "Legend"),
                              "Position"), CultureInfo.InvariantCulture) ==
-                             PowerPointFidelity.LegendPositionValue(position)),
+                             positionValue.Value),
                         "Chart legend");
+                    }
+                    catch
+                    {
+                        try
+                        {
+                            ChartSet(chart, "HasLegend", oldHasLegend);
+                            if (oldHasLegend && oldPosition.HasValue)
+                                ChartSet(ChartGet(chart, "Legend"),
+                                    "Position", oldPosition.Value);
+                        }
+                        catch { }
+                        throw;
+                    }
                     return true;
                 }
                 case "chart.type":
                 {
-                    object chart = RequireChart(Shape(pres, a));
+                    object chart = RequireChart(Shape(activePres, a));
                     int type = PowerPointFidelity.ChartTypeValue(
                         CapabilityArgs.S(a, "type", ""));
                     if (type == PowerPointFidelity.ChartTypeValue("pie"))
@@ -1105,50 +1810,109 @@ namespace OMNIX.Core.Context
                                 "A pie chart takes exactly one series; " +
                                 "this chart has " + count + ".");
                     }
-                    ChartSet(chart, "ChartType", type);
-                    Verify(Convert.ToInt32(ChartGet(chart, "ChartType"),
-                        CultureInfo.InvariantCulture) == type, "Chart type");
+                    int oldType = Convert.ToInt32(
+                        ChartGet(chart, "ChartType"),
+                        CultureInfo.InvariantCulture);
+                    try
+                    {
+                        ChartSet(chart, "ChartType", type);
+                        Verify(Convert.ToInt32(ChartGet(chart, "ChartType"),
+                            CultureInfo.InvariantCulture) == type,
+                            "Chart type");
+                    }
+                    catch
+                    {
+                        try { ChartSet(chart, "ChartType", oldType); }
+                        catch { }
+                        throw;
+                    }
                     return true;
                 }
                 case "chart.data_labels":
                 {
-                    object chart = RequireChart(Shape(pres, a));
+                    object chart = RequireChart(Shape(activePres, a));
                     bool visible = CapabilityArgs.B(a, "visible", true);
                     var series = ChartGet(chart, "SeriesCollection")
                         as Office.SeriesCollection;
                     if (series == null || series.Count < 1)
                         throw new InvalidOperationException(
                             "Chart has no series.");
+                    var oldLabels = new bool[series.Count + 1];
                     for (int i = 1; i <= series.Count; i++)
-                        series.Item(i).HasDataLabels = visible;
-                    for (int i = 1; i <= series.Count; i++)
-                        Verify(series.Item(i).HasDataLabels == visible,
-                            "Chart data labels");
+                        oldLabels[i] = series.Item(i).HasDataLabels;
+                    int changedLabels = 0;
+                    try
+                    {
+                        for (int i = 1; i <= series.Count; i++)
+                        {
+                            series.Item(i).HasDataLabels = visible;
+                            changedLabels = i;
+                        }
+                        for (int i = 1; i <= series.Count; i++)
+                            Verify(series.Item(i).HasDataLabels == visible,
+                                "Chart data labels");
+                    }
+                    catch (Exception ex)
+                    {
+                        bool rolledBack = true;
+                        for (int i = 1; i <= series.Count; i++)
+                            try { series.Item(i).HasDataLabels = oldLabels[i]; }
+                            catch { rolledBack = false; }
+                        throw new InvalidOperationException(
+                            "Chart data labels failed after " +
+                            changedLabels + " of " + series.Count +
+                            " series (" + ex.Message + "); " +
+                            (rolledBack
+                                ? "changed series were rolled back."
+                                : "rollback also failed — some series may be partially changed; inspect the chart before retrying."),
+                            ex);
+                    }
                     return true;
                 }
                 case "notes.append":
                 {
-                    var slide = Slide(pres, a);
-                    var notes = CapabilityArgs.NotesBodyShape(slide);
+                    var targetSlide = Slide(activePres, a);
+                    var notes = CapabilityArgs.NotesBodyShape(targetSlide);
                     if (notes == null || notes.TextFrame == null)
                         throw new InvalidOperationException(
                             "Speaker-notes placeholder is unavailable on this slide.");
+                    // Bound by Length before materializing the whole
+                    // notes text: existing notes can be far past the cap.
+                    string addition = TextArg(a, "text", "");
+                    int existingLength = 0;
+                    try
+                    {
+                        existingLength =
+                            notes.TextFrame.TextRange.Length;
+                    }
+                    catch { }
+                    if (existingLength + addition.Length + 1 > 20000)
+                        throw new ArgumentException(
+                            "Speaker notes would exceed 20000 characters.");
                     string before = notes.TextFrame.TextRange.Text ?? "";
                     string after = PowerPointFidelity.AppendNotesText(
-                        before, CapabilityArgs.S(a, "text", ""));
+                        before, addition);
                     if (after.Length > 20000)
                         throw new ArgumentException(
                             "Speaker notes would exceed 20000 characters.");
-                    notes.TextFrame.TextRange.Text = after;
-                    Verify(PowerPointFidelity.SameText(
-                        notes.TextFrame.TextRange.Text, after),
-                        "Speaker-notes append");
+                    try
+                    {
+                        notes.TextFrame.TextRange.Text = after;
+                        Verify(PowerPointFidelity.SameText(
+                            notes.TextFrame.TextRange.Text, after),
+                            "Speaker-notes append");
+                    }
+                    catch
+                    {
+                        try { notes.TextFrame.TextRange.Text = before; } catch { }
+                        throw;
+                    }
                     return true;
                 }
                 case "notes.direction":
                 {
-                    var slide = Slide(pres, a);
-                    var notes = CapabilityArgs.NotesBodyShape(slide);
+                    var targetSlide = Slide(activePres, a);
+                    var notes = CapabilityArgs.NotesBodyShape(targetSlide);
                     if (notes == null || notes.TextFrame == null)
                         throw new InvalidOperationException(
                             "Speaker-notes placeholder is unavailable on this slide.");
@@ -1160,25 +1924,78 @@ namespace OMNIX.Core.Context
                 {
                     var effect = TransitionEffect(
                         CapabilityArgs.S(a, "type", "fade"));
-                    float? seconds = a["seconds"] != null
+                    float? seconds = CapabilityArgs.Has(a, "seconds")
                         ? (float?)CapabilityArgs.D(a, "seconds", 1, 0, 60)
                         : null;
-                    foreach (Ppt.Slide slide in pres.Slides)
+                    if (seconds.HasValue && seconds.Value <= 0)
+                        throw new ArgumentException(
+                            "seconds must be greater than 0.");
+                    var oldTransitions =
+                        new List<KeyValuePair<Ppt.PpEntryEffect, float>>();
+                    foreach (Ppt.Slide targetSlide in activePres.Slides)
+                        oldTransitions.Add(
+                            new KeyValuePair<Ppt.PpEntryEffect, float>(
+                                targetSlide.SlideShowTransition.EntryEffect,
+                                targetSlide.SlideShowTransition.Duration));
+                    int touchedSlides = 0;
+                    try
                     {
-                        slide.SlideShowTransition.EntryEffect = effect;
-                        if (seconds.HasValue)
-                            slide.SlideShowTransition.Duration =
-                                seconds.Value;
+                        foreach (Ppt.Slide targetSlide in activePres.Slides)
+                        {
+                            // Count the slide as touched BEFORE its
+                            // first write: a Duration throw after
+                            // EntryEffect landed must not leave it
+                            // outside the reported rollback set
+                            // (rollback itself restores every slide).
+                            touchedSlides++;
+                            targetSlide.SlideShowTransition.EntryEffect = effect;
+                            if (seconds.HasValue)
+                                targetSlide.SlideShowTransition.Duration =
+                                    seconds.Value;
+                        }
+                        foreach (Ppt.Slide targetSlide in activePres.Slides)
+                            Verify(targetSlide.SlideShowTransition.EntryEffect ==
+                                    effect &&
+                                (!seconds.HasValue || Near(
+                                    targetSlide.SlideShowTransition.Duration,
+                                    seconds.Value, 0.05)),
+                                "Transition apply-to-all");
                     }
-                    foreach (Ppt.Slide slide in pres.Slides)
-                        Verify(slide.SlideShowTransition.EntryEffect ==
-                            effect, "Transition apply-to-all");
+                    catch (Exception ex)
+                    {
+                        // Every targetSlide's previous transition comes
+                        // back: a verify failure on targetSlide 9 must not
+                        // leave slides 1-8 rewritten.
+                        bool rolledBack = true;
+                        int i = 0;
+                        foreach (Ppt.Slide targetSlide in activePres.Slides)
+                        {
+                            try
+                            {
+                                targetSlide.SlideShowTransition.EntryEffect =
+                                    oldTransitions[i].Key;
+                                targetSlide.SlideShowTransition.Duration =
+                                    oldTransitions[i].Value;
+                            }
+                            catch { rolledBack = false; }
+                            i++;
+                        }
+                        throw new InvalidOperationException(
+                            "Transition apply-to-all failed after " +
+                            touchedSlides + " of " +
+                            oldTransitions.Count + " slides (" +
+                            ex.Message + "); " +
+                            (rolledBack
+                                ? "changed slides were rolled back."
+                                : "rollback also failed — some slides may keep the new transition; inspect before retrying."),
+                            ex);
+                    }
                     return true;
                 }
                 case "animation.set":
                 {
-                    var slide = Slide(pres, a);
-                    var shape = Shape(pres, a);
+                    var targetSlide = Slide(activePres, a);
+                    var targetShape = Shape(activePres, a);
                     string triggerName =
                         PowerPointFidelity.ValidateAnimationTrigger(
                             CapabilityArgs.S(a, "trigger", "after"));
@@ -1187,19 +2004,34 @@ namespace OMNIX.Core.Context
                         : triggerName == "with"
                             ? Ppt.MsoAnimTriggerType.msoAnimTriggerWithPrevious
                             : Ppt.MsoAnimTriggerType.msoAnimTriggerAfterPrevious;
-                    var sequence = slide.TimeLine.MainSequence;
+                    var effect = AnimationEffect(
+                        CapabilityArgs.S(a, "effect", ""));
+                    float? seconds = CapabilityArgs.Has(a, "seconds")
+                        ? (float?)CapabilityArgs.D(a, "seconds", 1, 0, 60)
+                        : null;
+                    if (seconds.HasValue && seconds.Value <= 0)
+                        throw new ArgumentException(
+                            "seconds must be greater than 0.");
+                    RequireNoDuplicateAnimation(targetSlide, targetShape, effect);
+                    var sequence = targetSlide.TimeLine.MainSequence;
                     int before = sequence.Count;
-                    var added = sequence.AddEffect(shape,
-                        AnimationEffect(CapabilityArgs.S(a, "effect", "")),
+                    var added = sequence.AddEffect(targetShape, effect,
                         Ppt.MsoAnimateByLevel.msoAnimateLevelNone, trigger);
-                    if (a["seconds"] != null)
-                        added.Timing.Duration = (float)CapabilityArgs.D(
-                            a, "seconds", 1, 0, 60);
-                    Verify(sequence.Count == before + 1 &&
-                        added.Timing.TriggerType == trigger &&
-                        (a["seconds"] == null || Near(added.Timing.Duration,
-                            CapabilityArgs.D(a, "seconds", 1, 0, 60))),
-                        "Animation");
+                    try
+                    {
+                        if (seconds.HasValue)
+                            added.Timing.Duration = seconds.Value;
+                        Verify(sequence.Count == before + 1 &&
+                            added.Timing.TriggerType == trigger &&
+                            (!seconds.HasValue || Near(
+                                added.Timing.Duration, seconds.Value, 0.05)),
+                            "Animation");
+                    }
+                    catch
+                    {
+                        try { added.Delete(); } catch { }
+                        throw;
+                    }
                     return true;
                 }
                 default:

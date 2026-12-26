@@ -84,16 +84,16 @@ internal static class CorpusTests
     {
         _eq("=IF(COUNT($D5,$E5)<2,\"\",IFERROR($D5*$E5,\"\"))",
             FormulaCatalogue.LineTotal("$D5", "$E5"), "catalogue: line total qty*price");
-        _eq("=IF(COUNT($F5,$G5)<2,\"\",$F5-$G5)",
+        _eq("=IF(COUNT($F5,$G5)<2,\"\",IFERROR($F5-$G5,\"\"))",
             FormulaCatalogue.Balance("$F5", "$G5"), "catalogue: balance total-paid");
-        _eq("=IF(COUNT($C5,$D5,$E5)<3,\"\",$C5+$D5-$E5)",
+        _eq("=IF(COUNT($C5,$D5,$E5)<3,\"\",IFERROR($C5+$D5-$E5,\"\"))",
             FormulaCatalogue.StockOnHand("$C5", "$D5", "$E5"), "catalogue: stock opening+in-out");
-        _eq("=IF(COUNT($G5,$F5)<2,\"\",$G5-$F5)",
+        _eq("=IF(COUNT($G5,$F5)<2,\"\",IFERROR($G5-$F5,\"\"))",
             FormulaCatalogue.FuelLitresSold("$G5", "$F5"), "catalogue: fuel meter end-start");
         _eq("=IF(COUNT($F5,$H5,$I5)<3,\"\",IFERROR($F5*$H5+$I5,\"\"))",
             FormulaCatalogue.GoldTotal("$F5", "$H5", "$I5"),
             "catalogue: gold net*rate+اجرت (no purity factor)");
-        _eq("=IF(COUNT($E5,$F5,$G5)<3,\"\",$E5+$F5-$G5)",
+        _eq("=IF(COUNT($E5,$F5,$G5)<3,\"\",IFERROR($E5+$F5-$G5,\"\"))",
             FormulaCatalogue.PayrollNet("$E5", "$F5", "$G5"), "catalogue: payroll net");
         _eq("=IF(COUNT($P5,$T5)<2,\"\",IF($T5=0,\"\",$P5/$T5))",
             FormulaCatalogue.AttendancePercent("$P5", "$T5"),
@@ -101,7 +101,7 @@ internal static class CorpusTests
         _eq("=IF(COUNT('فروش'!$F$5:$F$204)=0,\"\",AVERAGE('فروش'!$F$5:$F$204))",
             FormulaCatalogue.AverageGuarded("فروش", "F", 5, 204),
             "catalogue: guarded average");
-        _eq("=IF(COUNT($H5,$F5)<2,\"\",MAX(0,$H5-$F5))",
+        _eq("=IF(COUNT($H5,$F5)<2,\"\",IFERROR(MAX(0,$H5-$F5),\"\"))",
             FormulaCatalogue.ReorderQty("$H5", "$F5"), "catalogue: reorder qty floored");
 
         // Every catalogue pattern: Office-2013 functions only, invariants hold,
@@ -242,9 +242,11 @@ internal static class CorpusTests
                     double rate = 40 + rng.Int(0, 60);
                     double cash = variant % 11 == 0 ? qty * rate + 5000 // overpay -> negative قرضی
                         : Math.Round(qty * rate * rng.Int(0, 101) / 100.0);
+                    string fuel = rng.Pick("پترول", "دیزل", "گاز مایع");
                     data.Add(Row("date", rng.Pick(JalaliDates),
-                        "fuel_type", rng.Pick("پترول", "دیزل", "گاز مایع"),
-                        "qty", qty, "rate", rate, "cash", cash,
+                        "fuel_type", fuel,
+                        "qty", qty, "unit", fuel == "گاز مایع" ? "کیلو" : "لیتر",
+                        "rate", rate, "cash", cash,
                         "seller", rng.Bool(70) ? NamesFa[i % NamesFa.Length] : null));
                 }
                 return Spec("دیتابیس تانگ تیل نمونه", "fa", capacity, Entity("daily_sales", "فروش روزانه",
@@ -252,6 +254,7 @@ internal static class CorpusTests
                         Field("date", "تاریخ", "jalali-date"),
                         Field("fuel_type", "نوع تیل", "choice", choices: new[] { "پترول", "دیزل", "گاز مایع", "روغنیات" }),
                         Field("qty", "مقدار (لیتر/کیلو)", "number", total: true),
+                        Field("unit", "واحد فروش", "choice", choices: new[] { "لیتر", "کیلو" }),
                         Field("rate", "نرخ فی لیتر (افغانی)", "money"),
                         Field("total", "مجموع فروش (افغانی)", "formula", total: true, formula: "{qty}*{rate}"),
                         Field("cash", "نقد دریافت‌شده (افغانی)", "money", total: true),
@@ -620,7 +623,11 @@ internal static class CorpusTests
                 : metric.Aggregate == "sumif" ? "SUMIFS("
                 : metric.Aggregate == "average" ? "AVERAGE"
                 : metric.Aggregate == "count" ? "COUNTA(" : "SUM";
-            if (!FormulasIn(summaryStage.Args).Any(f => f.Contains(needle)))
+            // Count with cancelled-row exclusions and no required
+            // anchor is a SUMPRODUCT row-presence form, not COUNTA.
+            if (!FormulasIn(summaryStage.Args).Any(f => f.Contains(needle) ||
+                    (metric.Aggregate == "count" &&
+                     f.Contains("SUMPRODUCT("))))
                 Fail(where, "summary metric " + metric.Label + " missing " + needle);
         }
 
@@ -670,7 +677,12 @@ internal static class CorpusTests
         { "IF", "IFERROR", "COUNT", "COUNTA", "COUNTIF", "SUM", "SUMIF",
           "SUMIFS", "COUNTIFS", "AVERAGEIFS", "OR", "AND",
           "AVERAGE", "INDEX", "MATCH", "ROW", "MAX", "MIN", "ROUND",
-          "SUBSTITUTE", "SUMPRODUCT", "ISNUMBER" };
+          "SUBSTITUTE", "SUMPRODUCT", "ISNUMBER", "ISTEXT",
+          // Long-criteria (>255) and distinct-count forms.
+          "LEN", "MMULT", "TRANSPOSE",
+          // Typed-field validation formulas (jalali-date/phone).
+          "LEFT", "MID", "RIGHT", "VALUE", "TRIM", "ISBLANK", "NOT",
+          "COUNTBLANK", "MOD", "FIND", "CHOOSE", "ABS", "INT", "TEXT" };
 
     /// <summary>Formula syntax invariants; returns a problem or null.</summary>
     private static string FormulaProblem(string formula, int dataEnd)
@@ -711,6 +723,32 @@ internal static class CorpusTests
 
     // ---------- independent evaluator (separate from compiler code) ----------
 
+    // Sample-row text of a field, resolving a computed autoFrom
+    // helper (unit) through its lookup: rows carry no stored token.
+    private static string TokenText(DatabaseSpec spec, DbEntity entity,
+        JObject row, string key)
+    {
+        var token = row[key];
+        if (token != null && token.Type != JTokenType.Null)
+            return token.ToString();
+        var field = entity.Field(key);
+        if (field == null || field.AutoFromEntity == null) return null;
+        var target = spec.Entity(field.AutoFromEntity);
+        if (target == null) return null;
+        var lookup = entity.Fields.FirstOrDefault(x =>
+            x.Type == "lookup" && x.LookupEntity == target.Key &&
+            x.LookupField == field.AutoFromMatchField);
+        if (lookup == null || row[lookup.Key] == null) return null;
+        string wanted = row[lookup.Key].ToString();
+        var targetRow = target.Rows.FirstOrDefault(tr =>
+            tr[field.AutoFromMatchField] != null &&
+            tr[field.AutoFromMatchField].ToString() == wanted);
+        var pulled = targetRow == null ? null
+            : targetRow[field.AutoFromValueField];
+        return pulled == null || pulled.Type == JTokenType.Null
+            ? null : pulled.ToString();
+    }
+
     private static double? Resolve(DatabaseSpec spec, DbEntity entity, JObject row,
         string fieldKey, int depth)
     {
@@ -721,8 +759,9 @@ internal static class CorpusTests
         {
             // Independent derived-stock recomputation: base +/- movement
             // rows matched on the self key, excluded statuses skipped.
-            if (row[field.AggregateSelfMatchField] == null) return null;
-            string selfKey = row[field.AggregateSelfMatchField].ToString();
+            string selfKey = TokenText(spec, entity, row,
+                field.AggregateSelfMatchField);
+            if (selfKey == null) return null;
             double total = 0;
             if (field.AggregateBaseField != null)
             {
@@ -745,11 +784,31 @@ internal static class CorpusTests
                 double termSum = 0;
                 foreach (var movement in target.Rows)
                 {
-                    if (movement[term.MatchField] == null ||
-                        movement[term.MatchField].ToString() != selfKey) continue;
-                    if (excludeField != null && excluded != null &&
-                        movement[excludeField] != null &&
-                        excluded.Contains(movement[excludeField].ToString().Trim()))
+                    if (TokenText(spec, target, movement,
+                            term.MatchField) != selfKey) continue;
+                    if (term.AlsoMatchField != null &&
+                        term.AlsoSelfField != null &&
+                        TokenText(spec, target, movement,
+                            term.AlsoMatchField) !=
+                            TokenText(spec, entity, row,
+                                term.AlsoSelfField))
+                        continue;
+                    if (term.Also2MatchField != null &&
+                        term.Also2SelfField != null &&
+                        TokenText(spec, target, movement,
+                            term.Also2MatchField) !=
+                            TokenText(spec, entity, row,
+                                term.Also2SelfField))
+                        continue;
+                    if (term.ExtraMatches != null &&
+                        term.ExtraMatches.Any(x =>
+                            TokenText(spec, target, movement, x.Key) !=
+                                TokenText(spec, entity, row, x.Value)))
+                        continue;
+                    string excludeText = excludeField == null ? null
+                        : TokenText(spec, target, movement, excludeField);
+                    if (excludeText != null && excluded != null &&
+                        excluded.Contains(excludeText.Trim()))
                         continue;
                     if (term.ValueField == null) { termSum += 1; continue; }
                     double? value = Resolve(spec, target, movement,

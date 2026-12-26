@@ -46,7 +46,7 @@ namespace OMNIX.Core.AiGateway.Adapters
             get
             {
                 return _creds != null && !string.IsNullOrWhiteSpace(_creds.Model)
-                    ? _creds.Model
+                    ? _creds.Model.Trim()
                     : "";
             }
         }
@@ -55,6 +55,8 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public Task<ChatResponse> SendAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
         {
+            if (string.IsNullOrWhiteSpace(Model))
+                throw Errors.OmnixException.Model("Select a Mistral model from Load Models first (no model is selected).");
             if (request != null && request.HasImages && !SupportsVisionNow())
                 throw Errors.OmnixException.Model(
                     "Mistral model '" + Model + "' is not known by OMNIX as Vision-capable. Pick a multimodal Mistral model from Load models, or send text-only context.");
@@ -74,6 +76,13 @@ namespace OMNIX.Core.AiGateway.Adapters
                 var models = await ListModelsAsync(ct).ConfigureAwait(false);
                 return models != null && models.Count > 0;
             }
+            catch (OperationCanceledException)
+            {
+                // Stop/timeout of the caller is not "connection failed":
+                // swallowing it mislabels the model/provider as broken.
+                if (ct.IsCancellationRequested) throw;
+                return false;
+            }
             catch
             {
                 return false;
@@ -82,13 +91,9 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public bool SupportsVisionNow()
         {
-            string m = (Model ?? string.Empty).ToLowerInvariant();
-            bool flag = m.Contains("pixtral") ||
-                   m.Contains("ministral-3") ||
-                   m.Contains("mistral-small-4") ||
-                   m.Contains("mistral-medium-3.5") ||
-                   m.Contains("mistral-large-3") ||
-                   m.Contains("vision");
+            bool flag = VisionCapability.HasMarker(Model,
+                "pixtral", "ministral-3", "mistral-small-4",
+                "mistral-medium-3.5", "mistral-large-3", "vision");
             return VisionCapability.Effective(Info.Id, Model, flag, false);
         }
     }

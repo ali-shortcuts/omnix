@@ -210,8 +210,8 @@ internal static class ModeSelectorTests
             "private void OnModelMenu");
         check(selected.Contains("settings.AgentMode = mode") &&
               selected.Contains("settings.AgentMode = mode") &&
-              selected.Contains("QueueSave()") &&
-              selected.Contains("_busy") &&
+              selected.Contains(".Save()") &&
+              !selected.Contains("SaveExplicit()") &&
               selected.Contains("SyncModeSelector()"),
             "mode: click parses tag, persists, busy-guarded, re-synced");
         check(chatCode.Contains("SyncModeSelector();\n            RefreshSkillPicker();") ||
@@ -220,8 +220,8 @@ internal static class ModeSelectorTests
             "mode: language refresh re-syncs selector (no reset)");
         string setBusy = Between(chatCode, "public void SetBusy(bool busy)",
             "public void ShowOperation");
-        check(setBusy.Contains("ModeMenuButton.IsEnabled = !busy"),
-            "mode: selector locked while a run is busy");
+        check(setBusy.Contains("ModeMenuButton.IsEnabled = true"),
+            "mode: selector never locked/disabled (Ali)");
 
         // --- context strip: compact lower status line only ---
         int composerRow = chatXaml.IndexOf("<Border Grid.Row=\"3\"", StringComparison.Ordinal);
@@ -233,7 +233,7 @@ internal static class ModeSelectorTests
         check(strip.Contains("S.Chat.ContextSee") &&
               strip.Contains("x:Name=\"ContextText\"") &&
               strip.Contains("OMNIX.ContextText") &&
-              strip.Contains("FontSize=\"10\"") &&
+              strip.Contains("FontSize=\"11\"") &&
               strip.Contains("TextTrimming=\"CharacterEllipsis\""),
             "context: compact fa/en strip, ellipsized, automation id kept");
         check(!composer.Contains("ContextText") &&
@@ -255,7 +255,7 @@ internal static class ModeSelectorTests
         // Selector smaller than composer peers, smooth normal-weight text.
         string modeButton = Between(composer, "x:Name=\"ModeMenuButton\"",
             "x:Name=\"ModelMenuButton\"");
-        check(modeButton.Contains("FontSize=\"10.5\"") &&
+        check(modeButton.Contains("FontSize=\"11\"") &&
               modeButton.Contains("MinHeight=\"18\"") &&
               modeButton.Contains("FontWeight=\"Normal\"") &&
               modeButton.Contains("TextFormattingMode=\"Ideal\"") &&
@@ -265,5 +265,36 @@ internal static class ModeSelectorTests
         int enKeys = en.Split(new[] { "x:Key=" }, StringSplitOptions.None).Length;
         int faKeys = fa.Split(new[] { "x:Key=" }, StringSplitOptions.None).Length;
         check(enKeys == faKeys, "mode: fa/en key parity kept (no new keys)");
+        // Urgent real-Excel: stale remote Ask must not lock Plan/Full.
+        var merged = SettingsMerge.MergeSettings(
+            Newtonsoft.Json.Linq.JObject.Parse("{\"AgentMode\":1}"),
+            Newtonsoft.Json.Linq.JObject.Parse("{\"AgentMode\":2}"),
+            Newtonsoft.Json.Linq.JObject.Parse("{\"AgentMode\":1}"));
+        check((int)merged["AgentMode"] == 2,
+            "mode: explicit Full access wins over stale Ask");
+        check(AgentModePolicy.PromptRule(AgentMode.Edit)
+                .Contains("CURRENT MODE OVERRIDE") &&
+              AgentModePolicy.PromptRule(AgentMode.Plan)
+                .Contains("ignore any earlier Ask"),
+            "mode: prompt overrides Ask history");
+        var ctx = new OMNIX.Core.Context.OfficeContext {
+            Host = OMNIX.Core.Context.HostType.Excel,
+            DocumentName = "Book.xlsx", ContainerName = "Sales",
+            SheetIndex = 2, SheetCount = 3, ActiveRow = 7,
+            ActiveColumn = 3, ActiveCellAddress = "C7",
+            SelectionAddress = "C7", ActiveCellValue = "123",
+            ActiveCellFormula = "=A7+B7", ColumnHeader = "Total",
+            RowLabel = "Ali" };
+        string exact = ctx.ExactLocationText();
+        check(exact.Contains("sheet=Sales (2/3)") &&
+              exact.Contains("column=3; row=7") &&
+              exact.Contains("value=123") &&
+              exact.Contains("formula==A7+B7") &&
+              exact.Contains("columnHeader=Total"),
+            "context: exact sheet/column/row/cell/content");
+        check(!chatXaml.Contains("StopButton") &&
+              chatCode.Contains("OnCtrlCStop") &&
+              en.Contains("Ctrl+C") && fa.Contains("Ctrl+C"),
+            "chat: no Stop button, Ctrl+C guide");
     }
 }

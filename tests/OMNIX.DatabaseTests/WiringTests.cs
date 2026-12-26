@@ -558,7 +558,7 @@ internal static class WiringTests
         // Every bundled skill loadable by id in a compatible host, slice
         // bounded with checks + examples.
         var packs = Packs();
-        Eq(5, packs.Count, "wiring: 5 bundled skill packs");
+        Eq(165, packs.Count, "wiring: 165 bundled skill packs");
         foreach (var pack in packs)
         {
             var host = pack.Host == SkillHost.Any ? SkillHost.Excel : pack.Host;

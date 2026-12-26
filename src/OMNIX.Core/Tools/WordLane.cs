@@ -81,6 +81,75 @@ namespace OMNIX.Core.Tools
             "content_control.set_text"
         };
 
+        /// <summary>Resolve a requested dropdown/combo-box value to
+        /// one entry index (0-based), matching display Text first,
+        /// then the stored Value — a model naming the Value ("AF")
+        /// when the display Text differs ("Afghanistan") previously
+        /// wrote raw text into the control, and a value not in the
+        /// list at all landed as free text in a dropdown. Duplicate
+        /// matches refuse instead of picking the first.</summary>
+        public static int ResolveDropdownEntry(
+            IList<string> texts, IList<string> values, string requested)
+        {
+            string wanted = (requested ?? "").Trim();
+            if (wanted.Length == 0)
+                throw new ArgumentException(
+                    "text must name one of the drop-down entries.");
+            int count = Math.Max(texts == null ? 0 : texts.Count,
+                                 values == null ? 0 : values.Count);
+            foreach (bool byText in new[] { true, false })
+            {
+                int found = -1;
+                for (int i = 0; i < count; i++)
+                {
+                    string candidate = byText
+                        ? (texts != null && i < texts.Count ? texts[i] : null)
+                        : (values != null && i < values.Count ? values[i] : null);
+                    if (!string.Equals((candidate ?? "").Trim(), wanted,
+                            StringComparison.OrdinalIgnoreCase)) continue;
+                    if (found >= 0)
+                        throw new InvalidOperationException(
+                            "More than one drop-down entry matches '" +
+                            wanted + "'; refusing an ambiguous selection.");
+                    found = i;
+                }
+                if (found >= 0) return found;
+            }
+            throw new ArgumentException(
+                "'" + wanted + "' is not one of the drop-down entries: " +
+                string.Join(", ", (texts ?? new List<string>())
+                    .Where(t => !string.IsNullOrWhiteSpace(t))
+                    .Take(20)) + ".");
+        }
+
+        /// <summary>True when the arg is present AND not JSON null:
+        /// {"fontSize":null} means "not supplied", exactly as
+        /// validation reads it — apply used to write the fallback.
+        /// </summary>
+        public static bool HasArg(JObject a, string key)
+        {
+            var token = a == null ? null : a[key];
+            return token != null && token.Type != JTokenType.Null;
+        }
+
+        /// <summary>Non-throwing ResolveDropdownEntry for combo
+        /// boxes, which legally accept typed free text: false when
+        /// no entry matches (caller writes the text); duplicate
+        /// matches still refuse.</summary>
+        public static bool TryResolveDropdownEntry(
+            IList<string> texts, IList<string> values,
+            string requested, out int index)
+        {
+            index = -1;
+            if ((requested ?? "").Trim().Length == 0) return false;
+            try
+            {
+                index = ResolveDropdownEntry(texts, values, requested);
+                return true;
+            }
+            catch (ArgumentException) { index = -1; return false; }
+        }
+
         public static bool IsLaneCapability(string id)
         {
             if (string.IsNullOrWhiteSpace(id)) return false;
@@ -118,9 +187,19 @@ namespace OMNIX.Core.Tools
             if (text.Length > maxChars)
                 throw new ArgumentException(
                     key + " must be at most " + maxChars + " characters.");
-            foreach (char c in text)
+            for (int i = 0; i < text.Length; i++)
             {
-                if (char.IsControl(c) || IsBidiSpoof(c))
+                char c = text[i];
+                if ((char.IsHighSurrogate(c) &&
+                     (i + 1 >= text.Length ||
+                      !char.IsLowSurrogate(text[i + 1]))) ||
+                    (char.IsLowSurrogate(c) &&
+                     (i == 0 || !char.IsHighSurrogate(text[i - 1]))))
+                    throw new ArgumentException(key +
+                        " must not contain unpaired surrogates.");
+                // Tab is ordinary Word text (header alignment), as
+                // the adapter's own injection guard already allows.
+                if ((char.IsControl(c) && c != '\t') || IsBidiSpoof(c))
                     throw new ArgumentException(key +
                         " must not contain control or bidi-override characters.");
             }
@@ -131,7 +210,8 @@ namespace OMNIX.Core.Tools
         {
             return (c >= '\u202A' && c <= '\u202E') ||
                    (c >= '\u2066' && c <= '\u2069') ||
-                   c == '\u200E' || c == '\u200F' || c == '\uFEFF';
+                   c == '\u200E' || c == '\u200F' || c == '\uFEFF' ||
+                   c == '\u061C';
         }
 
         private static string S(JObject a, string key)
@@ -210,6 +290,63 @@ namespace OMNIX.Core.Tools
             return placeholder;
         }
 
+        /// <summary>A supplied template date must be a real date:
+        /// Jalali yyyy/mm/dd (1404/09/30, Persian digits allowed)
+        /// or Gregorian yyyy-mm-dd. Free text ("tomorrow",
+        /// 1404/13/40, 2026-02-30) used to land verbatim on an
+        /// official letter. Empty stays a listed placeholder.</summary>
+        public static string ValidateTemplateDate(string value, string key)
+        {
+            string text = CleanField(value, key, 100, false);
+            if (text.Length == 0) return text;
+            string normalized = Agent.Database.JalaliCalendar
+                .NormalizeDigits(text).Trim();
+            int y, m, d;
+            if (Agent.Database.JalaliCalendar.TryParse(
+                    normalized, out y, out m, out d) &&
+                y >= 1200 && y <= 1600)
+                return text;
+            DateTime parsed;
+            if (DateTime.TryParseExact(normalized, "yyyy-MM-dd",
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None, out parsed) &&
+                parsed.Year >= 1900 && parsed.Year <= 2200)
+                return text;
+            throw new ArgumentException(key +
+                " must be a real Jalali date (1404/09/30) or Gregorian date (2026-12-23); got '" +
+                text + "'. Omit it to leave a placeholder.");
+        }
+
+        /// <summary>Meeting time must be a real clock time
+        /// (09:00, ۹:۰۰, 2:30 PM), not free text.</summary>
+        public static string ValidateTemplateTime(string value, string key)
+        {
+            string text = CleanField(value, key, 100, false);
+            if (text.Length == 0) return text;
+            string normalized = Agent.Database.JalaliCalendar
+                .NormalizeDigits(text).Trim();
+            string upper = normalized.ToUpperInvariant();
+            bool pm = upper.EndsWith("PM") || upper.EndsWith("ب.ظ");
+            bool am = upper.EndsWith("AM") || upper.EndsWith("ق.ظ");
+            if (pm || am)
+                normalized = normalized.Substring(0,
+                    normalized.Length - 2).Trim();
+            string[] parts = normalized.Split(':');
+            int hour, minute, second = 0;
+            if ((parts.Length == 2 || parts.Length == 3) &&
+                int.TryParse(parts[0], out hour) &&
+                int.TryParse(parts[1], out minute) &&
+                (parts.Length == 2 || int.TryParse(parts[2], out second)) &&
+                minute >= 0 && minute <= 59 &&
+                second >= 0 && second <= 59 &&
+                ((pm || am) ? hour >= 1 && hour <= 12
+                            : hour >= 0 && hour <= 23))
+                return text;
+            throw new ArgumentException(key +
+                " must be a real time (09:00 or 2:30 PM); got '" +
+                text + "'.");
+        }
+
         // -------------------------------------------------------- templates
         /// <summary>Afghan official letter (مکتوب رسمی) or its English
         /// counterpart. Structure follows skills/word-document: سربرگ,
@@ -232,7 +369,7 @@ namespace OMNIX.Core.Tools
             var bodyParagraphs = body
                 .Replace("\r\n", "\n").Replace('\r', '\n')
                 .Split('\n')
-                .Select(p => CleanField(p, "body", 4000, false))
+                .Select(p => CleanField(p, "body", MaxBodyChars, false))
                 .Where(p => p.Length > 0).ToList();
             if (bodyParagraphs.Count == 0)
                 throw new ArgumentException("body is required.");
@@ -245,7 +382,7 @@ namespace OMNIX.Core.Tools
                 CleanField(S(a, "letterNumber"), "letterNumber", 100, false),
                 fa ? "[نمبر مکتوب]" : "[Letter number]");
             string date = OrPlaceholder(plan,
-                CleanField(S(a, "date"), "date", 100, false),
+                ValidateTemplateDate(S(a, "date"), "date"),
                 fa ? "[تاریخ جلالی]" : "[Date]");
             string to = OrPlaceholder(plan,
                 CleanField(S(a, "to"), "to", MaxFieldChars, false),
@@ -294,9 +431,9 @@ namespace OMNIX.Core.Tools
                 MaxFieldChars, false);
             if (title.Length == 0) title = fa ? "صورت‌جلسه" : "Meeting minutes";
             string date = OrPlaceholder(plan,
-                CleanField(S(a, "date"), "date", 100, false),
+                ValidateTemplateDate(S(a, "date"), "date"),
                 fa ? "[تاریخ جلالی]" : "[Date]");
-            string time = CleanField(S(a, "time"), "time", 100, false);
+            string time = ValidateTemplateTime(S(a, "time"), "time");
             string place = OrPlaceholder(plan,
                 CleanField(S(a, "place"), "place", MaxFieldChars, false),
                 fa ? "[مکان جلسه]" : "[Place]");
@@ -353,6 +490,10 @@ namespace OMNIX.Core.Tools
             Add(plan, (fa ? "ثبت‌کننده: " : "Recorder: ") + recorder +
                 (fa ? " — امضا: [امضا]" : " — signature: [Signature]"),
                 "body", false);
+            // Signature gaps written into the document must be listed,
+            // like the letter path lists [امضا و مهر].
+            if (!plan.Placeholders.Contains(fa ? "[امضا]" : "[Signature]"))
+                plan.Placeholders.Add(fa ? "[امضا]" : "[Signature]");
             CheckParagraphBudget(plan);
             return plan;
         }
@@ -386,8 +527,8 @@ namespace OMNIX.Core.Tools
                     2000, true);
                 string owner = CleanField(S(obj, "owner"),
                     "decisions.owner", MaxFieldChars, false);
-                string due = CleanField(S(obj, "due"), "decisions.due",
-                    100, false);
+                string due = ValidateTemplateDate(
+                    S(obj, "due"), "decisions.due");
                 if (owner.Length > 0)
                     text += (fa ? " مسئول: " : " Owner: ") + owner + ".";
                 if (due.Length > 0)
@@ -399,6 +540,27 @@ namespace OMNIX.Core.Tools
 
         private static void CheckParagraphBudget(WordTemplatePlan plan)
         {
+            // Caller-supplied bracket gaps ("[نام اداره]" passed as the
+            // organization, "[تاریخ]" inside the body) are placeholders
+            // left in the document too: the preview must list every
+            // one, not only the gaps OMNIX inserted itself.
+            foreach (var paragraph in plan.Paragraphs)
+            {
+                string text = paragraph.Text ?? "";
+                int at = 0;
+                while (at < text.Length)
+                {
+                    int open = text.IndexOf('[', at);
+                    if (open < 0) break;
+                    int close = text.IndexOf(']', open + 1);
+                    if (close < 0) break;
+                    string gap = text.Substring(open, close - open + 1);
+                    if (gap.Length <= 80 &&
+                        !plan.Placeholders.Contains(gap))
+                        plan.Placeholders.Add(gap);
+                    at = close + 1;
+                }
+            }
             if (plan.Paragraphs.Count > MaxTemplateParagraphs)
                 throw new ArgumentException("Template exceeds " +
                     MaxTemplateParagraphs + " paragraphs.");
@@ -452,6 +614,11 @@ namespace OMNIX.Core.Tools
                 throw new ArgumentException(
                     "alignment must be start, justify, center or keep.");
             string font = CleanField(S(a, "fontName"), "fontName", 100, false);
+            // Tab is legal document text, never a font name: Word
+            // silently kept the old font for "Calibri\tX".
+            if (font.IndexOf('\t') >= 0)
+                throw new ArgumentException(
+                    "fontName must be a plain font name (no tab).");
             return new WordDirectionPlan
             {
                 Persian = persian,
@@ -467,7 +634,11 @@ namespace OMNIX.Core.Tools
             var token = a == null ? null : a[key];
             int index;
             if (token == null ||
-                !int.TryParse(token.ToString(),
+                (token.Type != JTokenType.Integer &&
+                 token.Type != JTokenType.String) ||
+                !int.TryParse(
+                    Agent.Database.JalaliCalendar.NormalizeDigits(
+                        token.ToString().Trim()),
                     System.Globalization.NumberStyles.Integer,
                     System.Globalization.CultureInfo.InvariantCulture,
                     out index) || index < 1 || index > 10000)
@@ -530,6 +701,32 @@ namespace OMNIX.Core.Tools
                     "Comment text changed since inspection; not deleting.");
         }
 
+        /// <summary>Canonical display text for a drop-down/combo
+        /// content-control entry. Entries carry Text (shown) and
+        /// Value (stored code, often different: Text "کابل",
+        /// Value "KBL"). Validation accepted a Value match, then
+        /// apply wrote the Value into Range.Text and read back the
+        /// display Text, so a correct write false-failed and rolled
+        /// back. Resolve Value -> Text here; an exact Text match
+        /// always wins (a Value equal to another entry's Text is
+        /// ambiguous and the visible text is what the user meant).
+        /// Returns null when nothing matches.</summary>
+        public static string ResolveDropdownEntryText(
+            IList<KeyValuePair<string, string>> entries, string text)
+        {
+            if (entries == null || string.IsNullOrEmpty(text))
+                return null;
+            foreach (var entry in entries)
+                if (string.Equals(entry.Key, text,
+                        StringComparison.OrdinalIgnoreCase))
+                    return entry.Key;
+            foreach (var entry in entries)
+                if (string.Equals(entry.Value, text,
+                        StringComparison.OrdinalIgnoreCase))
+                    return entry.Key;
+            return null;
+        }
+
         /// <summary>Word bookmark names: start with a letter, then letters,
         /// digits or underscores, at most 40 characters.</summary>
         public static string ValidateBookmarkName(string raw)
@@ -551,7 +748,11 @@ namespace OMNIX.Core.Tools
         public static string PreviewText(string id, JObject a)
         {
             a = a ?? new JObject();
-            switch ((id ?? "").Trim().ToLowerInvariant())
+            // Render from the normalized id too: dispatch normalized but
+            // the letter/header/footnote wording read the raw id, so a
+            // padded or upper-case id previewed the wrong operation.
+            id = (id ?? "").Trim().ToLowerInvariant();
+            switch (id)
             {
                 case "document.template_letter":
                 case "document.template_minutes":
@@ -569,8 +770,13 @@ namespace OMNIX.Core.Tools
                         preview += "\nPlaceholders left for you (never " +
                             "invented): " +
                             string.Join(", ", plan.Placeholders.ToArray());
-                    return preview + "\nJournal Reject can remove the " +
-                        "appended template while it is unchanged.";
+                    // The journal snapshot truncates above 20000 chars;
+                    // never promise a Reject that will refuse.
+                    return preview + (plan.JoinedText.Length + 2 > 20000
+                        ? "\nJournal Reject is not available for a " +
+                          "template this large; Word Undo steps back."
+                        : "\nJournal Reject can remove the " +
+                          "appended template while it is unchanged.");
                 }
                 case "selection.direction":
                 {
@@ -597,8 +803,27 @@ namespace OMNIX.Core.Tools
                 {
                     string name = CleanField(S(a, "name"), "name", 255, true);
                     ValidateStyleChanges(a);
+                    var changes = new List<string>();
+                    string newFont = CleanField(S(a, "fontName"),
+                        "fontName", 100, false);
+                    if (newFont.Length > 0)
+                        changes.Add("font=" + newFont);
+                    if (a["fontSize"] != null &&
+                        a["fontSize"].Type != JTokenType.Null)
+                        changes.Add("size=" + a["fontSize"].ToString().Trim());
+                    if (a["bold"] != null &&
+                        a["bold"].Type != JTokenType.Null)
+                        changes.Add("bold=" + a["bold"].ToString().Trim());
+                    string newColor = S(a, "color").Trim();
+                    if (newColor.Length > 0)
+                        changes.Add("color=" + newColor);
+                    if (a["spaceAfter"] != null &&
+                        a["spaceAfter"].Type != JTokenType.Null)
+                        changes.Add("spaceAfter=" +
+                            a["spaceAfter"].ToString().Trim());
                     return "Modify the existing custom paragraph style '" +
-                        name + "' (every paragraph using it changes). " +
+                        name + "' to " + string.Join(", ", changes.ToArray()) +
+                        " (every paragraph using it changes). " +
                         "Built-in styles are refused. Journal Reject is " +
                         "not available; Word Undo steps back.";
                 }
@@ -618,7 +843,8 @@ namespace OMNIX.Core.Tools
                 {
                     string bookmark = ValidateBookmarkName(S(a, "bookmark"));
                     return "Link the current selection to bookmark '" +
-                        bookmark + "' inside this document (no external URL).";
+                        bookmark + "' inside this document (no external URL). " +
+                        "Journal Reject is not available for this; Word Undo steps back.";
                 }
                 case "footnote.delete":
                 case "endnote.delete":
@@ -633,7 +859,9 @@ namespace OMNIX.Core.Tools
                         "titleOrTag", 255, true);
                     string text = CleanField(S(a, "text"), "text", 4000, false);
                     return "Set content control '" + key + "' text to \"" +
-                        WordReview.OneLine(text, 300) + "\".";
+                        WordReview.OneLine(text, 300) +
+                        "\". Journal Reject is not available for this; " +
+                        "Word Undo steps back.";
                 }
                 default:
                     throw new ArgumentException(
@@ -645,13 +873,19 @@ namespace OMNIX.Core.Tools
         {
             bool any = false;
             string font = CleanField(S(a, "fontName"), "fontName", 100, false);
+            if (font.IndexOf('\t') >= 0)
+                throw new ArgumentException(
+                    "fontName must be a plain font name (no tab).");
             if (font.Length > 0) any = true;
             foreach (string key in new[] { "fontSize", "spaceAfter" })
             {
                 var token = a == null ? null : a[key];
-                if (token == null) continue;
+                if (token == null || token.Type == JTokenType.Null)
+                    continue;
                 double value;
-                if (!double.TryParse(token.ToString(),
+                if (!double.TryParse(
+                        Agent.Database.JalaliCalendar.NormalizeDigits(
+                            token.ToString().Trim()),
                         System.Globalization.NumberStyles.Float,
                         System.Globalization.CultureInfo.InvariantCulture,
                         out value) || double.IsNaN(value) ||
@@ -662,12 +896,23 @@ namespace OMNIX.Core.Tools
                 if (value < min || value > max)
                     throw new ArgumentException(key + " must be between " +
                         min + " and " + max + ".");
+                if (key == "fontSize" &&
+                    Math.Abs(value * 2 - Math.Round(value * 2)) > 0.001)
+                    throw new ArgumentException(
+                        "fontSize must be a multiple of 0.5pt (Word " +
+                        "quantises font sizes); got " + value + ".");
                 any = true;
             }
-            if (a != null && a["bold"] != null)
+            if (a != null && a["bold"] != null &&
+                a["bold"].Type != JTokenType.Null)
             {
                 bool ignored;
-                if (!bool.TryParse(a["bold"].ToString(), out ignored))
+                // Apply (CapabilityArgs.B) also accepts 1/0; preview
+                // must not reject what apply would honour.
+                string boldRaw = Agent.Database.JalaliCalendar
+                    .NormalizeDigits(a["bold"].ToString().Trim());
+                if (!bool.TryParse(boldRaw, out ignored) &&
+                    boldRaw != "1" && boldRaw != "0")
                     throw new ArgumentException("bold must be true or false.");
                 any = true;
             }

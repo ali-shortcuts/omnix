@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Text.RegularExpressions;
 
 namespace OMNIX.Core.Agent
@@ -15,6 +16,10 @@ namespace OMNIX.Core.Agent
             "confirmation_wait","stage_execution","stage_verify","timeout",
             "skill_loaded_waiting_build","deterministic_rescue",
             "text_protocol","tool_repair","no_valid_answer",
+            // Real gateway phases: missing here, they collapsed to
+            // context_read, which EmitActivity treats as a new-request
+            // burst start — activity total reset to ~0 mid-request.
+            "alignment_guard","execution_plan","intent_route",
             "retry","failover","complete","failed","cancelled","incomplete" };
         // Request-terminal phases: nothing is being waited on any more,
         // so heartbeat/still-waiting must stop and waitingFor is none.
@@ -31,6 +36,7 @@ namespace OMNIX.Core.Agent
         private readonly Func<long> _nowMs;
         private long _phaseStartedMs;
         private long _lastHeartbeatMs;
+        private bool _hasTransitioned;
         public string Phase { get; private set; }
         public string Detail { get; private set; }
         public string Provider { get; private set; }
@@ -39,7 +45,13 @@ namespace OMNIX.Core.Agent
 
         public RequestPhaseTracker(Func<long> nowMs = null)
         {
-            _nowMs = nowMs ?? (() => Environment.TickCount & int.MaxValue);
+            // Monotonic Stopwatch clock, not TickCount & int.MaxValue:
+            // that wraps every ~24.8 days of uptime, after which
+            // PhaseElapsedMs collapsed to 0 and HeartbeatDue could
+            // never fire again for a phase spanning the wrap (the
+            // "still waiting" diagnosis silently died).
+            _nowMs = nowMs ?? (() => Stopwatch.GetTimestamp() * 1000 /
+                Stopwatch.Frequency);
             Phase = "context_read"; Detail = ""; History = new List<string>();
             _phaseStartedMs = _nowMs(); _lastHeartbeatMs = _phaseStartedMs;
         }
@@ -54,8 +66,12 @@ namespace OMNIX.Core.Agent
             // transition out of a terminal phase (or re-entering
             // context_read after terminal) starts fresh instead of
             // reporting previousElapsedMs=1143000 (Ali file).
-            bool freshStart = IsTerminalPhase(Phase) &&
-                !IsTerminalPhase(phase);
+            // The tracker lives as long as the pane: the first
+            // transition's "previous" phase is pane idle time, not
+            // waiting (same idle-gap rule as terminal -> new request).
+            bool freshStart = !_hasTransitioned ||
+                (IsTerminalPhase(Phase) && !IsTerminalPhase(phase));
+            _hasTransitioned = true;
             long elapsed = freshStart ? 0 : PhaseElapsedMs;
             PreviousPhase = Phase;
             History.Add(Phase + ":" + elapsed + "ms");
@@ -66,7 +82,7 @@ namespace OMNIX.Core.Agent
         }
         public bool HeartbeatDue(long intervalMs = 10000)
         {
-            if (IsTerminalPhase(Phase)) return false;
+            if (!_hasTransitioned || IsTerminalPhase(Phase)) return false;
             long now = _nowMs();
             if (now - _lastHeartbeatMs < Math.Max(1000, intervalMs)) return false;
             _lastHeartbeatMs = now; return true;
@@ -88,6 +104,9 @@ namespace OMNIX.Core.Agent
             foreach (string known in KnownPhases) if (p == known) return known;
             switch (p) {
                 case "preparing": case "processing": return "context_read";
+                // Real caller names: collapsing them to context_read
+                // reset the activity burst clock mid-request.
+                case "provider_retry": return "retry";
                 case "waiting": return "provider_request_sent";
                 case "preview": return "confirmation_wait";
                 case "apply": case "repair": return "stage_execution";
@@ -124,7 +143,13 @@ namespace OMNIX.Core.Agent
             // one sanitizer for every log-bound label.
             string s = Logging.LogRedactor.RedactForExport(value.Trim());
             s = Regex.Replace(s, @"\s+", " ");
-            return s.Length <= max ? s : s.Substring(0, max);
+            if (s.Length <= max) return s;
+            // Never split a surrogate pair: a lone high surrogate in
+            // a log/UI label renders as U+FFFD and can break strict
+            // JSON/text encoders downstream.
+            int cut = max;
+            if (cut > 0 && char.IsHighSurrogate(s[cut - 1])) cut--;
+            return s.Substring(0, cut);
         }
     }
 }

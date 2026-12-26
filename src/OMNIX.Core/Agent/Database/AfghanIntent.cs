@@ -138,7 +138,9 @@ namespace OMNIX.Core.Agent.Database
             E(null, "دوسیه و آرشیف", null,
                 "دوسیه", "آرشیف", "archive register"),
             E("gov_payroll", "حاضری و معاش دولتی", null,
-                "معاش دولتی", "حاضری و معاش دولتی", "دفتر دولتی", "دفاتر دولتی",
+                "معاش دولتی", "حاضری و معاش دولتی", "معاشات دولتی",
+                "حاضری دولتی", "حاضری و معاشات دولتی", "معاش دفتر دولتی",
+                "حاضری دفتر دولتی", "دفتر دولتی", "دفاتر دولتی",
                 "شعبه دولتی", "ریاست", "وزارت", "بست و قدم", "بست", "قدم",
                 "کارمندان دولتی", "government payroll", "civil service",
                 "ministry office", "directorate"),
@@ -150,6 +152,10 @@ namespace OMNIX.Core.Agent.Database
                 "store register", "tahwilkhana"),
             E("attendance_payroll", "حاضری و معاشات", null,
                 "حاضری و معاش", "لیست معاش", "معاش کارمندان", "معاشات", "حاضری",
+                // Bare معاش is the domain noun users type ("معاش بساز"),
+                // like طلا/خوراکه/دوا for their domains; longer معاش دولتی
+                // still wins for gov_payroll.
+                "معاش",
                 "payroll", "attendance", "hazeri", "maash"),
             E("clinic", "کلینیک", null,
                 "کلینیک", "شفاخانه", "مریضان", "داکتر",
@@ -301,7 +307,13 @@ namespace OMNIX.Core.Agent.Database
             {
                 "tangtel", "talaforoshi", "khoraka", "dawakhana", "zargari",
                 "maktab", "dokan", "dukaan", "hazeri", "shifakhana",
-                "restorant", "hotl", "nanwai", "sarafi", "hawala", "imei"
+                "restorant", "hotl", "nanwai", "sarafi", "hawala", "imei",
+                // Documented synonyms ("gold" -> canonical) that Detect
+                // already resolves uniquely; as a template name they
+                // returned null and errored toward the shop fallback.
+                // gold/hospital stay ambiguous by design (existing
+                // contract); these resolve to exactly one template.
+                "attendance", "payroll", "maash", "mobile", "store"
             };
 
         public static string ResolveTemplateName(string name)
@@ -310,6 +322,12 @@ namespace OMNIX.Core.Agent.Database
             string key = name.Trim().ToLowerInvariant();
             if (DatabaseTemplates.IsTemplate(key)) return key;
             string normalized = Normalize(name.Replace('_', ' ').Replace('-', ' '));
+            // Canonical name with hyphen/space/punctuation wobble
+            // ("gov-payroll", "gov payroll", "shop."): resolve to that
+            // template before free-text Detect, which read the payroll
+            // alias inside "gov payroll" and returned attendance_payroll.
+            string canonical = normalized.Replace(" ", "_");
+            if (DatabaseTemplates.IsTemplate(canonical)) return canonical;
             string template;
             if (SpecificTemplateByAlias.TryGetValue(normalized, out template))
                 return template;
@@ -328,6 +346,17 @@ namespace OMNIX.Core.Agent.Database
         /// accept their documented fallback. Generic/undetected requests
         /// never block (the model may know context code cannot see).
         /// </summary>
+        private static readonly HashSet<string> GenericAliases =
+            new HashSet<string>(StringComparer.Ordinal)
+            {
+                "دکان", "دوکان", "فروشگاه", "مغازه", "shop", "store",
+                "dokan", "dukaan", "معاش",
+                // Bare موبایل is usually a phone-number FIELD mention
+                // («حاضری بساز، نمبر موبایل هم باشد»), not a mobile
+                // shop; «موبایل فروشی» still detects and vetoes.
+                "موبایل"
+            };
+
         public static string TemplateMismatch(string requestText, string chosenTemplate)
         {
             if (string.IsNullOrWhiteSpace(requestText) ||
@@ -339,8 +368,13 @@ namespace OMNIX.Core.Agent.Database
             if (expected == null || expected == chosen) return null;
             // Only block on a specific match, not a lone generic word:
             // «دکان» alone must not veto a gold_shop the user described.
+            // A length guard cannot express that (دکان=4, دوکان=5,
+            // معاش=4 chars all passed "< 4"), so name the generic
+            // aliases: bare shop words and bare معاش (attendance vs
+            // gov payroll is exactly what context must decide).
             string alias = Normalize(detected.MatchedAlias ?? "");
-            if (alias.Replace(" ", "").Length < 4) return null;
+            if (alias.Replace(" ", "").Length < 4 ||
+                GenericAliases.Contains(alias)) return null;
             return "template '" + chosen + "' does not match the user's request, " +
                    "which is about " + (detected.DomainFa ?? expected) +
                    " — Fix: call build_database with {\"template\":\"" + expected +
@@ -370,6 +404,12 @@ namespace OMNIX.Core.Agent.Database
             { "مغازه", "دکان" },
         };
 
+        private static readonly HashSet<string> ForbiddenSuffixes =
+            new HashSet<string>(StringComparer.Ordinal)
+            {
+                "ها", "های", "م", "ش", "مان", "تان", "شان", "ای", "ی"
+            };
+
         /// <summary>First forbidden term found in text (normalized), or null.
         /// Word-boundary aware: رستورانت (correct) contains رستوران as a
         /// substring and must NOT be flagged.</summary>
@@ -386,7 +426,16 @@ namespace OMNIX.Core.Agent.Database
                 {
                     int after = at + term.Length;
                     bool beforeOk = at == 0 || !IsDariLetter(hay[at - 1]);
-                    bool afterOk = after >= hay.Length || !IsDariLetter(hay[after]);
+                    // Attached plural/possessive suffixes still carry the
+                    // forbidden term (خودروها, تلفن همراهم, بنزینی); the
+                    // remainder of the word must be exactly a suffix, so
+                    // رستورانت (remainder ت) stays unflagged.
+                    int wordEnd = after;
+                    while (wordEnd < hay.Length && IsDariLetter(hay[wordEnd]))
+                        wordEnd++;
+                    string remainder = hay.Substring(after, wordEnd - after);
+                    bool afterOk = remainder.Length == 0 ||
+                        ForbiddenSuffixes.Contains(remainder);
                     if (beforeOk && afterOk)
                     {
                         replacement = ForbiddenTerms[i, 1];
@@ -553,6 +602,11 @@ namespace OMNIX.Core.Agent.Database
                     case 'ة': c = 'ه'; break;
                     case 'ى': c = 'ی'; break;
                     case 'ؤ': c = 'و'; break;
+                    // آ/ئ fold like SkillSelector.NormalizeText: users
+                    // type اموزشگاه/ارایشگاه/ارشیف without the madda and
+                    // matched no lexicon alias (آموزشگاه/آرایشگاه/آرشیف).
+                    case 'ئ': c = 'ی'; break;
+                    case 'آ':
                     case 'إ':
                     case 'أ': c = 'ا'; break;
                 }
@@ -567,7 +621,7 @@ namespace OMNIX.Core.Agent.Database
                 // lives in these ranges; punctuation/diacritics in the
                 // block fall through to the exact checks below).
                 if ((c >= '\u0621' && c <= '\u064A' && c != '\u0640') ||
-                    (c >= '\u066E' && c <= '\u06D3'))
+                    (c >= '\u066E' && c <= '\u06D3' && c != '\u0670'))
                 {
                     if (pendingSpace) { sb.Append(' '); pendingSpace = false; }
                     sb.Append(c);

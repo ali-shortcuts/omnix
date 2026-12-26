@@ -5,7 +5,7 @@ using OMNIX.Core.Agent;
 using OMNIX.Core.Agent.Database;
 using OMNIX.Core.Tools;
 
-// Skill evaluation harness (v0.1 hardening): fixed fa/en prompts with expected pack,
+// Skill evaluation harness (v0.2 hardening): fixed fa/en prompts with expected pack,
 // slice must-fit and must-contain rules. Scores routing + slicing quality
 // per skill version; a regression here means a skill edit made weak-model
 // guidance worse. Pure logic, no live model.
@@ -243,6 +243,7 @@ internal static class SkillEvalTests
             CompositionPrimitives.ComposeSpecJson(
                 "دیتابیس " + name, "fa", ids).ToString(), out errors);
         Check(spec != null, name + ": compose parses",
+            string.Join(",", ids) + " :: " +
             string.Join("; ", errors));
         if (spec == null) return;
         var plan = DatabaseCompiler.Compile(spec);
@@ -462,8 +463,8 @@ internal static class SkillEvalTests
     private static void CatalogueEval()
     {
         var all = CompositionPrimitives.All;
-        Eq(34, all.Length, "skilleval catalogue: 34 primitives");
-        Eq(34, all.Select(p => p.Id).Distinct().Count(),
+        Eq(134, all.Length, "skilleval catalogue: 134 primitives");
+        Eq(134, all.Select(p => p.Id).Distinct().Count(),
             "skilleval catalogue: ids unique");
         var categories = new HashSet<string>
             { "actor", "thing", "transaction", "money", "time", "status", "summary" };

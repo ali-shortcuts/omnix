@@ -3,7 +3,7 @@
 ## Bug monitor (send this file)
 
 - Canonical bug file: **`%LOCALAPPDATA%\OMNIX\logs\omnix-bugs.json`** — one
-  valid JSON document (schema 1, appVersion `v0.1`), updated atomically,
+  valid JSON document (schema 1, appVersion `v0.2`), updated atomically,
   capped at 500 events / ~2 MB, cross-process mutex, corrupt-file recovery
   (original preserved as `omnix-bugs.json.corrupt-<timestamp>`).
 - Recorded automatically: installer stages/errors
@@ -35,12 +35,27 @@
   concise redacted `summary` (≤240 chars), host, Office version,
   process/thread, error type, HRESULT (decimal + hex), redacted
   message/detail and capped stack, inner exceptions, a stable
-  fingerprint, repeat count for deduped repeats, and the last breadcrumbs
-  before a failure. The document `summary` counts events by
-  severity/category/operation/status/check, totals duration by category,
+  fingerprint, repeat count for deduped repeats, structured
+  `tool`/`capability`/`skill`/`mode`/`outcome` fields (ids/enums only,
+  extracted from the detail tokens callers already emit), and the last
+  breadcrumbs before a failure. `outcome` is
+  success/failure/ambiguous/other: an unverified or partially failed
+  "success" is **ambiguous** (warning severity, counted apart, never in
+  `successCount`). Formula work (`insert_formula`, formula-bearing
+  capabilities) is its own `formula` category and diagnostics/recipes
+  export outcomes (saved/cancelled/invalid_path/failed, duration and
+  counts only, never the destination path) are `export` particles. The
+  document `summary` counts events by
+  severity/category/operation/status/check/tool/capability/skill/mode/
+  host/audit-category and outcome, totals duration by category,
   attributes wait phases (`waitPhaseMs`, e.g. provider vs confirmation),
-  lists the slowest events, and names the `lastFailure` with exact
-  timestamps. The same schema is used by `runtime-events.jsonl`
+  lists the slowest events, names the `lastFailure` (with structured
+  tool/capability/skill/mode/outcome) with exact timestamps, and carries
+  dropped/dedupe counts (`droppedEvents`, `dedupedEvents`,
+  `repeatCountTotal`, `truncatedEvents`); the sendable report adds
+  session `droppedDeferredInfo`/`droppedBreadcrumbs`/
+  `dedupedEventsSession`/`suppressedUiRepeats`. Nothing is dropped or
+  deduped silently. The same schema is used by `runtime-events.jsonl`
   (structured journal; also merged into the sendable report),
   `runtime-journey.log` (human timeline), `errors.jsonl` and the
   installer's `install-events.jsonl` (local millisecond timestamps;
@@ -70,11 +85,17 @@
   contrast (WCAG AA), font/row-height truncation risk, fa/en alignment;
   missing/placeholder-mismatched/untranslated/truncation-risk UI strings;
   LoadBehavior/registry, Office/Windows/bitness/.NET/VSTO; logs-folder
-  writability, free disk, corrupt-file recovery; assembly-vs-v0.1 version;
-  capability completeness (duplicate/incomplete/shrunk surface vs
-  92/69/55); settings validity (agent mode, language, non-HTTPS or
+  writability, free disk, corrupt-file recovery; assembly-vs-v0.2 version;
+  capability completeness (duplicate/incomplete/shrunk surface vs the
+  161 Excel / 83 Word / 79 PowerPoint baselines; the audit report carries
+  `capabilityBaselines` + `capabilityCounts`, or `not_run` when rows were
+  not supplied); settings validity (agent mode, language, non-HTTPS or
   credential-embedded endpoints — values never recorded); skill-pack
-  completeness and fa/en routing probes; table/formula rules (forbidden
+  completeness, fa/en routing probes and a `skillInventory` (count,
+  per-host counts, bounded id list with explicit truncation/omitted
+  counts, instruction-size totals, packs over the 2600-char slice budget,
+  titles at the parser cap, bundled texts that failed to parse);
+  table/formula rules (forbidden
   Dari terms, duplicate/empty headers, risky/external functions); slow
   operations and provider latency/error-rate budgets; memory pressure.
   Patterns: Sentry fingerprint/breadcrumb/scrub, VS Code doctor
@@ -137,7 +158,7 @@ COM `Range.Formula` (canonical en-US, locale-safe; never `FormulaLocal`).
   provider names, numbers, codes and paths inside Persian text stay
   readable left-to-right, and vice versa.
 - Gate: `python3 build/check-localization.py` (CI) — fa/en key parity
-  (342 keys), no empty values, no hard-coded visible XAML strings outside
+  (425 keys), no empty values, no hard-coded visible XAML strings outside
   the allowlist (brand/host names, compatibility mode names, spec-mandated
   About content).
 - Known limit: the custom ComboBox template keeps its chevron on the right

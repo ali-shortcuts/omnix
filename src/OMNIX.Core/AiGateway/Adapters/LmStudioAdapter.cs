@@ -39,7 +39,7 @@ namespace OMNIX.Core.AiGateway.Adapters
             _client.SetModel(_creds.Model);
         }
 
-        private string Model { get { return _creds != null ? _creds.Model : ""; } }
+        private string Model { get { return _creds != null && _creds.Model != null ? _creds.Model.Trim() : ""; } }
 
         public Task<ChatResponse> SendAsync(ChatRequest request, Action<string> onDelta, CancellationToken ct)
         {
@@ -61,6 +61,13 @@ namespace OMNIX.Core.AiGateway.Adapters
                 var models = await ListModelsAsync(ct).ConfigureAwait(false);
                 return models != null && models.Count > 0;
             }
+            catch (OperationCanceledException)
+            {
+                // Stop/timeout of the caller is not "connection failed":
+                // swallowing it mislabels the model/provider as broken.
+                if (ct.IsCancellationRequested) throw;
+                return false;
+            }
             catch
             {
                 return false;
@@ -69,8 +76,8 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public bool SupportsVisionNow()
         {
-            string m = (Model ?? "").ToLowerInvariant();
-            bool flag = m.Contains("vision") || m.Contains("llava") || m.Contains("vl") || m.Contains("qwen2.5vl");
+            bool flag = VisionCapability.HasMarker(Model,
+                "vision", "llava", "vl", "qwen2.5vl");
             return VisionCapability.Effective(Info.Id, Model, flag, false);
         }
     }

@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using Newtonsoft.Json.Linq;
 using OMNIX.Core.Errors;
+using OMNIX.Core.Logging;
 using OMNIX.Core.Tools;
 using Excel = Microsoft.Office.Interop.Excel;
 using Word = Microsoft.Office.Interop.Word;
@@ -30,6 +31,36 @@ namespace OMNIX.Core.Context
     /// escape hatch. Every listed capability is implemented through the Office Object Model and
     /// every mutation still crosses the normal OMNIX preview/confirmation boundary.
     /// </summary>
+    /// <summary>Persian framing for capability write previews. The
+    /// exact argument/safety detail stays verbatim (it must not be
+    /// paraphrased before approval); the title/summary/labels around
+    /// it follow the selected language instead of English-only.</summary>
+    internal static class CapabilityPreviewText
+    {
+        public static string TitleFa(string host, string id)
+        {
+            return host + " — قابلیت " + id;
+        }
+
+        public static string SummaryFa(string host, string id)
+        {
+            return "اجرای قابلیت " + id + " در " + host;
+        }
+
+        public static string DetailsFa(string beforeFa, string afterDetail)
+        {
+            return "قبل: " + beforeFa +
+                   "\nبعد — تغییرات دقیق (متن دقیق آرگومان‌ها):\n" +
+                   (afterDetail ?? "");
+        }
+
+        public static string DetailsEn(string before, string afterDetail)
+        {
+            return "Before: " + before +
+                   "\nAfter — exact changes:\n" + (afterDetail ?? "");
+        }
+    }
+
     public static class OfficeCapabilityRegistry
     {
         private static readonly List<OfficeCapabilityDescriptor> Items = Build();
@@ -44,8 +75,17 @@ namespace OMNIX.Core.Context
             return Items.Any(x => x.Host == host && string.Equals(x.Id, id, StringComparison.OrdinalIgnoreCase));
         }
 
-        public static string Search(HostType host, string query, int offset)
+        // One language at a time: the model-facing default stays
+        // English; the Learn/Reference page passes its picker language
+        // and gets Persian framing + the Dari description where one
+        // exists (never "English | fa: Persian" side by side, and the
+        // English page no longer carries the fa text either). The
+        // nextOffset= token stays canonical in both: the page parses
+        // it for paging, then strips it from what the user reads.
+        public static string Search(HostType host, string query, int offset,
+            string language = "en")
         {
+            bool fa = Localization.Strings.IsPersian(language);
             query = (query ?? "").Trim();
             var matches = Items.Where(x => x.Host == host &&
                 (query.Length == 0 ||
@@ -61,13 +101,22 @@ namespace OMNIX.Core.Context
             offset = Math.Max(0, offset);
             int take = Math.Min(50, Math.Max(0, matches.Count - offset));
             var sb = new StringBuilder();
-            sb.AppendLine("Host=" + host + "; implementedCapabilities=" + Items.Count(x => x.Host == host) +
-                          "; matches=" + matches.Count + "; offset=" + offset);
+            if (fa)
+                sb.AppendLine(Localization.BidiText.LocalizeDigits(
+                    "برنامه=" + host + "؛ قابلیت‌های پیاده‌سازی‌شده=" +
+                    Items.Count(x => x.Host == host) +
+                    "؛ نتیجه‌ها=" + matches.Count +
+                    "؛ شروع صفحه=" + offset, true));
+            else
+                sb.AppendLine("Host=" + host + "; implementedCapabilities=" + Items.Count(x => x.Host == host) +
+                              "; matches=" + matches.Count + "; offset=" + offset);
             foreach (var item in matches.Skip(offset).Take(take))
-                sb.AppendLine(item.Id + " | " + item.Category + " | " + item.Description +
-                              (string.IsNullOrEmpty(item.DescriptionFa) ? "" : " | fa: " + item.DescriptionFa) +
-                              " | args: " + item.Arguments +
-                              " | ribbon: " + OfficeRibbonMap.LocationFor(host, item.Id));
+                sb.AppendLine(item.Id + " | " + item.Category + " | " +
+                              (fa && !string.IsNullOrEmpty(item.DescriptionFa)
+                                  ? item.DescriptionFa : item.Description) +
+                              (fa ? " | آرگومان‌ها: " : " | args: ") + item.Arguments +
+                              (fa ? " | روبان: " : " | ribbon: ") +
+                              OfficeRibbonMap.LocationFor(host, item.Id));
             sb.AppendLine("nextOffset=" + (offset + take < matches.Count ? (offset + take).ToString() : "none"));
             // Tab/group/control names are searchable too: "Sort", "Data" or
             // "PivotTable" finds the mapped control and its wiring even when
@@ -81,12 +130,16 @@ namespace OMNIX.Core.Context
                     .Take(15).ToList();
                 if (mapMatches.Count > 0)
                 {
-                    sb.AppendLine("Ribbon map matches (show_office_tool activates the exact tab; execution stays with the wired capability/tool):");
+                    sb.AppendLine(fa
+                        ? "نتیجه‌های نقشهٔ روبان (show_office_tool تب دقیق را فعال می‌کند؛ اجرا با همان قابلیت/ابزار سیم‌کشی‌شده می‌ماند):"
+                        : "Ribbon map matches (show_office_tool activates the exact tab; execution stays with the wired capability/tool):");
                     foreach (var e in mapMatches)
                         sb.AppendLine(OfficeRibbonMap.Describe(e));
                 }
             }
-            sb.AppendLine("Only capabilities listed here are executable. Trust Center, macro/VBA execution, arbitrary shell/files, and unrestricted ExecuteMso are intentionally not exposed.");
+            sb.AppendLine(fa
+                ? "فقط قابلیت‌های فهرست‌شده در اینجا قابل اجرا هستند. Trust Center، اجرای ماکرو/VBA، شل/فایل دلخواه و ExecuteMso بدون محدودیت عمداً در دسترس نیستند."
+                : "Only capabilities listed here are executable. Trust Center, macro/VBA execution, arbitrary shell/files, and unrestricted ExecuteMso are intentionally not exposed.");
             return sb.ToString();
         }
 
@@ -121,7 +174,7 @@ namespace OMNIX.Core.Context
             x.Add(C(HostType.Excel,"range.hide_columns","Layout","Hide or unhide target columns.","sheet,address,hidden=true|false"));
             x.Add(C(HostType.Excel,"range.find_replace","Editing","Find/replace within a bounded range.","sheet,address,find,replace,matchCase=false"));
             x.Add(C(HostType.Excel,"range.remove_duplicates","Data","Remove duplicate rows using one-based column indices relative to the range.","sheet,address,columns=[1,2],hasHeader=true"));
-            x.Add(C(HostType.Excel,"validation.list","Data Validation","Apply list validation to a range.","sheet,address,source"));
+            x.Add(C(HostType.Excel,"validation.list","Data Validation","Apply list validation to a range (ignoreBlank=false makes blank invalid).","sheet,address,source,ignoreBlank=true"));
             x.Add(C(HostType.Excel,"validation.clear","Data Validation","Remove data validation from a range.","sheet,address"));
             x.Add(C(HostType.Excel,"filter.apply","Filter","Apply AutoFilter criteria to one field of a range/table.","sheet,address,field,criteria"));
             x.Add(C(HostType.Excel,"filter.clear","Filter","Clear active worksheet filters.","sheet"));
@@ -135,7 +188,7 @@ namespace OMNIX.Core.Context
             x.Add(C(HostType.Excel,"note.delete","Notes","Delete a legacy cell note/comment.","sheet,address"));
             x.Add(C(HostType.Excel,"table.create","Table","Create an Excel ListObject from an existing range.","sheet,address,name,style=TableStyleMedium2"));
             x.Add(C(HostType.Excel,"table.delete","Table","Unlist or delete a named table.","sheet,name,deleteData=false"));
-            x.Add(C(HostType.Excel,"chart.create","Chart","Create a chart from a source range.","sheet,address,name,type=column|bar|line|pie,title"));
+            x.Add(C(HostType.Excel,"chart.create","Chart","Create a chart from a source range.","sheet,address,name,type=column|bar|line|pie,title,categoryField+valueFields[](optional selected header columns)"));
             x.Add(C(HostType.Excel,"chart.delete","Chart","Delete a named embedded chart.","sheet,name"));
             x.Add(C(HostType.Excel,"chart.title","Chart","Set chart title text.","sheet,name,title"));
             x.Add(C(HostType.Excel,"page.orientation","Page Layout","Set portrait or landscape orientation.","sheet,orientation=portrait|landscape"));
@@ -161,8 +214,8 @@ namespace OMNIX.Core.Context
             x.Add(C(HostType.Word,"break.section","Document Structure","Insert a section break.","type=nextPage|continuous|evenPage|oddPage"));
             x.Add(C(HostType.Word,"header.set","Headers/Footers","Set primary header text for current section. Preview shows current header text; text-only headers are journal-reversible.","text"));
             x.Add(C(HostType.Word,"footer.set","Headers/Footers","Set primary footer text for current section. Preview shows current footer text; text-only footers are journal-reversible.","text"));
-            x.Add(C(HostType.Word,"bookmark.add","Bookmarks","Create/replace a bookmark at current selection.","name"));
-            x.Add(C(HostType.Word,"bookmark.delete","Bookmarks","Delete a bookmark.","name"));
+            x.Add(C(HostType.Word,"bookmark.add","Bookmarks","Create a bookmark at current selection, replacing (deleting) any same-name bookmark; replacing cannot be journal-reverted.","name"));
+            x.Add(C(HostType.Word,"bookmark.delete","Bookmarks","Delete a bookmark by name. Journal-reversible while the document text is unchanged.","name"));
             x.Add(C(HostType.Word,"comment.add","Review","Add a comment to current selection.","text"));
             x.Add(C(HostType.Word,"hyperlink.add","Links","Add hyperlink (https/http/mailto/#anchor only) to current selection.","url,text"));
             x.Add(C(HostType.Word,"review.track_changes","Review","Enable or disable Track Changes.","enabled=true|false"));
@@ -179,13 +232,13 @@ namespace OMNIX.Core.Context
 
             // PowerPoint — slides, shapes, text, tables, alignment, notes, animation.
             x.Add(C(HostType.PowerPoint,"slide.add","Slides","Add a slide at a one-based position.","index,layout=blank|title|text"));
-            x.Add(C(HostType.PowerPoint,"slide.delete","Slides","Delete a slide.","slide"));
+            x.Add(C(HostType.PowerPoint,"slide.delete","Slides","Delete a slide (explicit slide index required; cannot be journal-reverted).","slide"));
             x.Add(C(HostType.PowerPoint,"slide.duplicate","Slides","Duplicate a slide.","slide"));
             x.Add(C(HostType.PowerPoint,"slide.move","Slides","Move a slide to a one-based position.","slide,index"));
             x.Add(C(HostType.PowerPoint,"slide.background","Design","Set solid slide background color.","slide,color=#RRGGBB"));
             x.Add(C(HostType.PowerPoint,"shape.textbox","Shapes","Add a text box.","slide,left,top,width,height,text"));
             x.Add(C(HostType.PowerPoint,"shape.add","Shapes","Add a whitelisted AutoShape (rectangle, ellipse, line, roundedRectangle, arrow, triangle, diamond, pentagon, hexagon, octagon, heart, cloud, sun, moon, chevron, cube, cylinder, donut, parallelogram, trapezoid, cross, leftArrow, upArrow, downArrow).","slide,type,left,top,width,height"));
-            x.Add(C(HostType.PowerPoint,"shape.delete","Shapes","Delete a shape by one-based index or name.","slide,shape"));
+            x.Add(C(HostType.PowerPoint,"shape.delete","Shapes","Delete a shape by one-based index or unambiguous name (cannot be journal-reverted).","slide,shape"));
             x.Add(C(HostType.PowerPoint,"shape.text","Text","Set shape text.","slide,shape,text"));
             x.Add(C(HostType.PowerPoint,"shape.position","Shapes","Set shape position and size.","slide,shape,left,top,width,height"));
             x.Add(C(HostType.PowerPoint,"shape.format","Shapes","Format fill/line/text for a shape.","slide,shape,fillColor,lineColor,fontColor,fontSize,bold"));
@@ -211,23 +264,67 @@ namespace OMNIX.Core.Context
             catch { throw new ArgumentException("Capability arguments must be valid JSON."); }
         }
 
+        // Argument keys case-insensitive like ToolArguments:
+        // {"Capability":...} / {"Sheet":...} from weak models must
+        // not read as missing. Exact-case key wins.
+        private static JToken Token(JObject o, string key)
+        {
+            if (o == null) return null;
+            var exact = o[key];
+            if (exact != null) return exact;
+            foreach (var prop in o.Properties())
+                if (string.Equals(prop.Name, key,
+                        StringComparison.OrdinalIgnoreCase))
+                    return prop.Value;
+            return null;
+        }
         public static string S(JObject o, string key, string fallback = "")
         {
-            var t=o[key]; return t==null ? fallback : t.ToString();
+            // Explicit JSON null means absent, exactly as the preview
+            // validators treat it: otherwise {"top":null} passed
+            // preview, then apply wrote left and threw on top
+            // (partial apply after confirmation). Argument keys are
+            // case-insensitive via Token (exact case wins).
+            var t=Token(o,key);
+            return t==null||t.Type==JTokenType.Null ? fallback : t.ToString();
+        }
+        // Presence means a real value: an explicit JSON null is absent,
+        // exactly as preview validators treat it. A bare a[key]!=null
+        // check let {"bold":null} unbold and {"fontSize":null} reset
+        // the size to the fallback at apply, unseen in the preview.
+        public static bool Has(JObject o,string key)
+        {
+            var t=Token(o,key);
+            return t!=null && t.Type!=JTokenType.Null;
+        }
+        /// <summary>Text argument that must be present and a string:
+        /// absent/null/non-string used to clear shape/cell/notes/
+        /// header text exactly like an explicit "", so a forgotten
+        /// argument erased content. Explicit "" stays the intentional
+        /// clear and previews as one.</summary>
+        public static string RequiredText(JObject o, string key = "text")
+        {
+            var t = o == null ? null : o[key];
+            if (t == null || t.Type != Newtonsoft.Json.Linq.JTokenType.String)
+                throw new ArgumentException(key +
+                    " is required and must be a string (use \"\" to clear the text).");
+            return t.ToString();
         }
         public static int I(JObject o,string key,int fallback,int min,int max)
         {
-            int v; if(!int.TryParse(S(o,key,fallback.ToString(CultureInfo.InvariantCulture)),out v)||v<min||v>max)
+            int v; if(!HostGuards.TryParseIntArg(S(o,key,fallback.ToString(CultureInfo.InvariantCulture)),out v)||v<min||v>max)
                 throw new ArgumentException(key+" must be between "+min+" and "+max+"."); return v;
         }
         public static double D(JObject o,string key,double fallback,double min,double max)
         {
-            double v; if(!double.TryParse(S(o,key,fallback.ToString(CultureInfo.InvariantCulture)),NumberStyles.Float,CultureInfo.InvariantCulture,out v)||double.IsNaN(v)||double.IsInfinity(v)||v<min||v>max)
+            double v; if(!HostGuards.TryParseDoubleArg(S(o,key,fallback.ToString(CultureInfo.InvariantCulture)),out v)||double.IsNaN(v)||double.IsInfinity(v)||v<min||v>max)
                 throw new ArgumentException(key+" must be between "+min+" and "+max+"."); return v;
         }
         public static bool B(JObject o,string key,bool fallback=false)
         {
-            var t=o[key]; if(t==null) return fallback; bool v; if(bool.TryParse(t.ToString(),out v)) return v;
+            var t=Token(o,key); if(t==null||t.Type==JTokenType.Null) return fallback; bool v; if(bool.TryParse(t.ToString(),out v)) return v;
+            string raw=HostGuards.NormalizeNumericText(t.ToString().Trim());
+            if(raw=="1") return true; if(raw=="0") return false;
             throw new ArgumentException(key+" must be true or false.");
         }
         public static int ColorOle(string raw)
@@ -246,7 +343,7 @@ namespace OMNIX.Core.Context
         /// named in the confirmed preview.</summary>
         public static string RangeAddress(JObject a, string key = "address")
         {
-            string ad=S(a,key,"").Trim();
+            string ad=HostGuards.NormalizeNumericText(S(a,key,"").Trim());
             if(ad.Length==0) throw new ArgumentException("Missing "+key+".");
             if(!HostGuards.IsUnqualifiedRangeAddress(ad))
                 throw new ArgumentException(key+" must be an unqualified A1-style address on the target sheet (no sheet/workbook qualifier, defined name or multi-area union).");
@@ -303,7 +400,7 @@ namespace OMNIX.Core.Context
             // Show enough that a destructive argument cannot hide behind
             // 600 chars of padding; the dialog scrolls.
             if (json.Length > 2000)
-                json = json.Substring(0, 2000) + "…[+" + (json.Length - 2000) + " more chars]";
+                json = PowerPointFidelity.TruncateSafe(json, 2000) + "…[+" + (json.Length - 2000) + " more chars]";
             return "Execute " + id + " with arguments: " + json;
         }
 
@@ -332,7 +429,28 @@ namespace OMNIX.Core.Context
             if (array != null)
                 foreach (var item in array) RedactPreviewSecrets(item);
         }
-        public static JObject Args(JObject root) { return root["args"] as JObject ?? new JObject(); }
+        public static JObject Args(JObject root)
+        {
+            // A non-object args ("args":"oops") must not silently
+            // become {} -- table.delete would preview and delete with
+            // the model's intended targeting discarded.
+            var token = root == null ? null : root["args"];
+            if (token == null || token.Type == JTokenType.Null)
+                return new JObject();
+            var obj = token as JObject;
+            if (obj == null)
+                throw new ArgumentException("args must be an object.");
+            // Explicit null = omitted at the top level only: presence
+            // gates (bare presence checks) must not apply the fallback as
+            // a real value. Nested nulls stay meaningful. Clone so
+            // stripping never mutates the caller's parsed root.
+            var stripped = (JObject)obj.DeepClone();
+            foreach (var prop in stripped.Properties()
+                         .Where(p => p.Value.Type == JTokenType.Null).ToList())
+                prop.Remove();
+            return stripped;
+
+        }
 
         /// <summary>Pre-confirmation validation + concrete preview for the
         /// string-carrying capabilities whose target the user must see
@@ -343,6 +461,70 @@ namespace OMNIX.Core.Context
         {
             switch (id)
             {
+                case "shape.text":
+                case "table.cell_text":
+                case "notes.set":
+                case "header.set":
+                case "footer.set":
+                case "header.first_page":
+                case "footer.first_page":
+                case "header.even_page":
+                case "footer.even_page":
+                {
+                    string text = id.StartsWith("header.") ||
+                        id.StartsWith("footer.")
+                        ? WordReview.AppliedHeaderFooterText(id,
+                            RequiredText(a))
+                        : RequiredText(a);
+                    string what = id == "shape.text" ? "shape text"
+                        : id == "table.cell_text" ? "table cell text"
+                        : id == "notes.set" ? "speaker notes"
+                        : id.Replace('.', ' ') + " text";
+                    if (text.Length == 0)
+                        return "Clear " + what + " (explicit empty text).";
+                    string shown = text.Length > 600
+                        ? PowerPointFidelity.TruncateSafe(text, 600) + "…[+" +
+                          (text.Length - 600) + " more chars]"
+                        : text;
+                    return "Set " + what + " to: \"" + shown + "\"";
+                }
+                case "shape.alt_text":
+                    // Absent altText/title/footer text meant clear,
+                    // exactly like shape.text before RequiredText.
+                    RequiredText(a, "altText");
+                    return null;
+                case "chart.title":
+                    RequiredText(a, "title");
+                    return null;
+                case "slide.footer":
+                    RequiredText(a, "text");
+                    return null;
+                case "shape.position":
+                    PowerPointFidelity.ValidateShapePositionArgs(a);
+                    return null;
+                case "text.margins":
+                    PowerPointFidelity.ValidateTextMarginsArgs(a);
+                    return null;
+                case "shape.rename":
+                {
+                    string name = S(a, "name", "").Trim();
+                    if (name.Length == 0 || name.Length > 100)
+                        throw new ArgumentException(
+                            "name must be 1-100 characters.");
+                    return null;
+                }
+                case "slide.delete":
+                case "slide.duplicate":
+                    if (!CapabilityArgs.Has(a, "slide"))
+                        throw new ArgumentException(
+                            id + " needs an explicit slide (no silent slide 1).");
+                    return null;
+                case "slide.move":
+                    if (!CapabilityArgs.Has(a, "slide") ||
+                        !CapabilityArgs.Has(a, "index"))
+                        throw new ArgumentException(
+                            "slide.move needs explicit slide and index (no silent slide 1).");
+                    return null;
                 case "hyperlink.add":
                     return "Add hyperlink to: " +
                         OMNIX.Core.Security.OfficeWriteSafety.ValidateHyperlinkUrl(CapabilityArgs.S(a, "url", ""));
@@ -380,6 +562,74 @@ namespace OMNIX.Core.Context
                     return "Force full recalculation. Warning: existing external-workbook links and web functions in this workbook will re-evaluate/contact their sources.";
                 case "worksheet.calculate":
                     return "Recalculate this worksheet. Warning: existing external-workbook links and web functions on it will re-evaluate/contact their sources.";
+                // Irreversible deletes: the generic preview showed
+                // only raw JSON, with no count/target and no word
+                // that Journal Reject cannot undo them. Name the
+                // target and the honest limit before approval.
+                case "bookmark.add":
+                    return "Create bookmark '" +
+                        OMNIX.Core.Tools.WordLane.ValidateBookmarkName(
+                            CapabilityArgs.S(a, "name", "")) +
+                        "' at the current selection. If a bookmark with " +
+                        "that name exists it is deleted and replaced; " +
+                        "replacing cannot be journal-reverted.";
+                case "bookmark.delete":
+                    return "Delete bookmark '" +
+                        OMNIX.Core.Tools.WordLane.ValidateBookmarkName(
+                            CapabilityArgs.S(a, "name", "")) +
+                        "'. Journal Reject can recreate it while the " +
+                        "document text is unchanged.";
+                case "comment.delete_all":
+                    return "Delete ALL comments in the document " +
+                        "(including replies and resolved state). This " +
+                        "cannot be journal-reverted; only Word's own " +
+                        "Undo can step back immediately after.";
+                case "content_control.delete":
+                {
+                    string key = CapabilityArgs.S(a, "titleOrTag", "").Trim();
+                    if (key.Length == 0)
+                        throw new ArgumentException("titleOrTag is required.");
+                    return "Delete content control '" + key + "'" +
+                        (CapabilityArgs.B(a, "deleteContents", false)
+                            ? " INCLUDING its contents" : "") +
+                        ". This cannot be journal-reverted; only " +
+                        "Word's own Undo can step back immediately after.";
+                }
+                case "table.delete_row":
+                case "table.delete_column":
+                    // Shared id, different hosts: PowerPoint names
+                    // slide/shape/index and is journal-reversible
+                    // (kind 10); Word uses the selection and is not.
+                    if (CapabilityArgs.Has(a, "slide") ||
+                        CapabilityArgs.Has(a, "shape"))
+                        return "Delete table " +
+                            (id == "table.delete_row" ? "row" : "column") +
+                            " from the named slide/shape. Journal " +
+                            "Reject can restore it while unchanged.";
+                    return "Delete the selected table " +
+                        (id == "table.delete_row" ? "row" : "column") +
+                        " (selection must be inside exactly one). This " +
+                        "cannot be journal-reverted; only Word's " +
+                        "own Undo can step back immediately after.";
+                case "hyperlink.remove_selection":
+                    return "Remove every hyperlink in the current " +
+                        "selection, keeping the visible text. This " +
+                        "cannot be journal-reverted; only Word's own " +
+                        "Undo can step back immediately after.";
+                case "animation.clear":
+                {
+                    // No silent slide-1 default: slide.delete already
+                    // refuses an implicit target, and clearing the
+                    // wrong slide's animations is irreversible.
+                    if (!CapabilityArgs.Has(a, "slide"))
+                        throw new ArgumentException(
+                            "animation.clear requires an explicit slide index.");
+                    int slide = CapabilityArgs.I(a, "slide", 0, 1, 100000);
+                    return "Remove ALL main-sequence animations from " +
+                        "slide " + slide + ". This cannot be " +
+                        "journal-reverted; only PowerPoint's own Undo " +
+                        "can step back immediately after.";
+                }
                 default:
                     return null;
             }
@@ -393,9 +643,20 @@ namespace OMNIX.Core.Context
             var root=CapabilityArgs.Obj(json); string id=CapabilityArgs.Capability(root); var a=CapabilityArgs.Args(root);
             if(!OfficeCapabilityRegistry.Exists(HostType.Excel,id)) throw new ArgumentException("Unsupported Excel capability: "+id);
             var wb=app.ActiveWorkbook; if(wb==null) throw new InvalidOperationException("No active workbook.");
+            // Reject bad feature arguments before the user is asked to
+            // confirm, not only at Apply (catalog ids validate inside
+            // DescribePreview below).
+            ExcelCapabilityPlan.ValidateFeatureArgs(id,a);
             string target=CapabilityArgs.S(a,"sheet", app.ActiveSheet is Excel.Worksheet ? ((Excel.Worksheet)app.ActiveSheet).Name : "");
             string detail=CapabilityArgs.SafetyPreviewDetail(id,a) ?? OfficeCapabilityExcel.DescribePreview(id,a) ?? OfficeCapabilityMedia.DescribePreview(HostType.Excel,id,a);
-            return new WritePreview{ToolName=ToolNames.ExecuteOfficeCapability,Title="Excel capability — "+id,Before="Current workbook: "+wb.Name+(target.Length>0?"; target sheet: "+target:""),After=detail??CapabilityArgs.PreviewDetail(id,a),ArgumentsJson=json};
+            string afterDetail = detail ?? CapabilityArgs.PreviewDetail(id, a);
+            string beforeText = "Current workbook: " + wb.Name + (target.Length > 0 ? "; target sheet: " + target : "");
+            return new WritePreview{ToolName=ToolNames.ExecuteOfficeCapability,Title="Excel capability — "+id,
+                TitleFa=CapabilityPreviewText.TitleFa("Excel", id),
+                SummaryEn="Run Excel capability " + id, SummaryFa=CapabilityPreviewText.SummaryFa("Excel", id),
+                DetailsEn=CapabilityPreviewText.DetailsEn(beforeText, afterDetail),
+                DetailsFa=CapabilityPreviewText.DetailsFa("کتاب کار کنونی: " + wb.Name + (target.Length > 0 ? "؛ کاربرگ هدف: " + target : ""), afterDetail),
+                Before=beforeText,After=afterDetail,ArgumentsJson=json};
         }
 
         public static void Apply(Excel.Application app,string json)
@@ -403,9 +664,10 @@ namespace OMNIX.Core.Context
             var root=CapabilityArgs.Obj(json); string id=CapabilityArgs.Capability(root); var a=CapabilityArgs.Args(root);
             if(!OfficeCapabilityRegistry.Exists(HostType.Excel,id)) throw new ArgumentException("Unsupported Excel capability: "+id);
             var wb=app.ActiveWorkbook; if(wb==null) throw new InvalidOperationException("No active workbook.");
+            ExcelCapabilityPlan.ValidateFeatureArgs(id,a);
             Excel.Worksheet ws=null;
             Func<Excel.Worksheet> sheet=()=> {
-                if(ws!=null) return ws; string n=CapabilityArgs.S(a,"sheet","");
+                if(ws!=null) return ws; string n=CapabilityArgs.S(a,"sheet","").Trim();
                 ws=string.IsNullOrWhiteSpace(n)?app.ActiveSheet as Excel.Worksheet:wb.Worksheets[n] as Excel.Worksheet;
                 if(ws==null) throw new InvalidOperationException("Worksheet not found."); return ws; };
             Func<Excel.Range> range=()=> { string ad=CapabilityArgs.RangeAddress(a); var r=sheet().Range[ad]; if(r.Areas.Count!=1) throw new ArgumentException("Use one contiguous range."); if(Convert.ToInt64(r.Cells.CountLarge)>10000) throw new ArgumentException("Range exceeds 10,000-cell capability limit."); return r; };
@@ -415,11 +677,16 @@ namespace OMNIX.Core.Context
                 case "worksheet.add": {
                     string name=CapabilityArgs.S(a,"name","Sheet").Trim(); if(!HostGuards.IsValidWorksheetName(name)) throw new ArgumentException("Invalid worksheet name.");
                     foreach(Excel.Worksheet s in wb.Worksheets) if(string.Equals(s.Name,name,StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Worksheet already exists.");
-                    var n=(Excel.Worksheet)wb.Worksheets.Add(After:wb.Sheets[wb.Sheets.Count]); n.Name=name; try{n.Activate();}catch{} break; }
-                case "worksheet.rename": { string nn=CapabilityArgs.S(a,"newName","").Trim(); if(!HostGuards.IsValidWorksheetName(nn)) throw new ArgumentException("Invalid worksheet name."); var ws0=sheet(); foreach(Excel.Worksheet s in wb.Worksheets) if(!string.Equals(s.Name,ws0.Name,StringComparison.OrdinalIgnoreCase)&&string.Equals(s.Name,nn,StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Worksheet already exists."); ws0.Name=nn; break; }
-                case "worksheet.move": { var ws0=sheet(); int before=HostGuards.WorksheetMoveBeforeIndex(ws0.Index,CapabilityArgs.I(a,"index",1,1,wb.Sheets.Count),wb.Sheets.Count); if(before>0) ws0.Move(Before:wb.Sheets[before]); else if(before==0) ws0.Move(After:wb.Sheets[wb.Sheets.Count]); break; }
-                case "worksheet.visibility": { string state=CapabilityArgs.S(a,"state","visible").ToLowerInvariant(); sheet().Visible=state=="visible"?Excel.XlSheetVisibility.xlSheetVisible:state=="hidden"?Excel.XlSheetVisibility.xlSheetHidden:state=="veryhidden"?Excel.XlSheetVisibility.xlSheetVeryHidden:throw new ArgumentException("state must be visible, hidden, or veryHidden."); break; }
-                case "worksheet.tab_color": sheet().Tab.Color=CapabilityArgs.ColorOle(CapabilityArgs.S(a,"color","")); break;
+                    var n=(Excel.Worksheet)wb.Worksheets.Add(After:wb.Sheets[wb.Sheets.Count]);
+                    try { n.Name=name; }
+                    catch { bool alerts=app.DisplayAlerts; try{app.DisplayAlerts=false;n.Delete();}catch{} finally{app.DisplayAlerts=alerts;} throw; }
+                    if(!string.Equals(n.Name,name,StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("worksheet.add read-back verification failed.");
+                    ExcelChangeSnapshot.StampSheetMarker(wb,name);
+                    try{n.Activate();}catch{} break; }
+                case "worksheet.rename": { string nn=CapabilityArgs.S(a,"newName","").Trim(); if(!HostGuards.IsValidWorksheetName(nn)) throw new ArgumentException("Invalid worksheet name."); var ws0=sheet(); foreach(Excel.Worksheet s in wb.Worksheets) if(!string.Equals(s.Name,ws0.Name,StringComparison.OrdinalIgnoreCase)&&string.Equals(s.Name,nn,StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Worksheet already exists."); ws0.Name=nn; if(!string.Equals(ws0.Name,nn,StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("worksheet.rename read-back verification failed."); break; }
+                case "worksheet.move": { var ws0=sheet(); int target=CapabilityArgs.I(a,"index",1,1,wb.Sheets.Count); int before=HostGuards.WorksheetMoveBeforeIndex(ws0.Index,target,wb.Sheets.Count); if(before>0) ws0.Move(Before:wb.Sheets[before]); else if(before==0) ws0.Move(After:wb.Sheets[wb.Sheets.Count]); if(ws0.Index!=target) throw new InvalidOperationException("worksheet.move read-back verification failed."); break; }
+                case "worksheet.visibility": { string state=CapabilityArgs.S(a,"state","visible").Trim().ToLowerInvariant(); var ws0=sheet(); if(state!="visible"){ int visible=0; foreach(Excel.Worksheet s in wb.Worksheets) if(s.Visible==Excel.XlSheetVisibility.xlSheetVisible) visible++; if(ws0.Visible==Excel.XlSheetVisibility.xlSheetVisible&&visible<=1) throw new InvalidOperationException("Cannot hide the last visible worksheet; make another sheet visible first."); } ws0.Visible=state=="visible"?Excel.XlSheetVisibility.xlSheetVisible:state=="hidden"?Excel.XlSheetVisibility.xlSheetHidden:state=="veryhidden"?Excel.XlSheetVisibility.xlSheetVeryHidden:throw new ArgumentException("state must be visible, hidden, or veryHidden."); break; }
+                case "worksheet.tab_color": { int ole=CapabilityArgs.ColorOle(CapabilityArgs.S(a,"color","").Trim()); sheet().Tab.Color=ole; if(Convert.ToInt32(sheet().Tab.Color)!=ole) throw new InvalidOperationException("worksheet.tab_color read-back verification failed."); break; }
                 case "sheet.heading": {
                     var r=range(); string text=CapabilityArgs.S(a,"text","");
                     if(text.Length==0 || text.Length>200 || r.Rows.Count>3 || r.Columns.Count>24)
@@ -431,7 +698,8 @@ namespace OMNIX.Core.Context
                     r.HorizontalAlignment=Excel.XlHAlign.xlHAlignCenter;
                     r.VerticalAlignment=Excel.XlVAlign.xlVAlignCenter;
                     r.RowHeight=32; r.Borders.LineStyle=Excel.XlLineStyle.xlContinuous;
-                    if(Convert.ToString(((Excel.Range)r.Cells[1,1]).Value2)!=text)
+                    if(Convert.ToString(((Excel.Range)r.Cells[1,1]).Value2)!=text ||
+                       Convert.ToBoolean(((Excel.Range)r.Cells[1,1]).HasFormula))
                         throw new InvalidOperationException("Heading read-back verification failed.");
                     break;
                 }
@@ -448,32 +716,198 @@ namespace OMNIX.Core.Context
                 case "range.row_height": range().EntireRow.RowHeight=CapabilityArgs.D(a,"height",15,0.1,409); break;
                 case "range.hide_rows": range().EntireRow.Hidden=CapabilityArgs.B(a,"hidden",true); break;
                 case "range.hide_columns": range().EntireColumn.Hidden=CapabilityArgs.B(a,"hidden",true); break;
-                case "range.find_replace": { var r=range(); if(CapabilityArgs.S(a,"find","").Length==0) throw new ArgumentException("find must not be empty."); OMNIX.Core.Security.OfficeWriteSafety.ValidateExcelFindReplace(CapabilityArgs.S(a,"find",""),CapabilityArgs.S(a,"replace","")); r.Replace(CapabilityArgs.S(a,"find",""),CapabilityArgs.S(a,"replace",""),Excel.XlLookAt.xlPart,Excel.XlSearchOrder.xlByRows,CapabilityArgs.B(a,"matchCase",false)); break; }
-                case "range.remove_duplicates": { var ar=a["columns"] as JArray; if(ar==null||ar.Count==0) throw new ArgumentException("columns is required."); var rr=range(); object[] cols=ar.Select(t=>{int c; if(!int.TryParse(t.ToString(),out c)||c<1||c>rr.Columns.Count) throw new ArgumentException("columns must be one-based indices inside the range."); return (object)c;}).ToArray(); rr.RemoveDuplicates(cols,CapabilityArgs.B(a,"hasHeader",true)?Excel.XlYesNoGuess.xlYes:Excel.XlYesNoGuess.xlNo); break; }
-                case "validation.list": { var r=range(); string src=OMNIX.Core.Security.OfficeWriteSafety.ValidateValidationListSource(CapabilityArgs.S(a,"source","")); r.Validation.Delete(); r.Validation.Add(Excel.XlDVType.xlValidateList,Excel.XlDVAlertStyle.xlValidAlertStop,Excel.XlFormatConditionOperator.xlBetween,src); r.Validation.IgnoreBlank=true; r.Validation.InCellDropdown=true; break; }
-                case "validation.clear": range().Validation.Delete(); break;
-                case "filter.apply": { var r=range(); r.AutoFilter(CapabilityArgs.I(a,"field",1,1,r.Columns.Count),CapabilityArgs.S(a,"criteria","")); break; }
-                case "filter.clear": { var s=sheet(); if(s.FilterMode) s.ShowAllData(); break; }
-                case "sort.range": { var r=range(); int key=CapabilityArgs.I(a,"keyColumn",1,1,r.Columns.Count); var keyRange=(Excel.Range)r.Columns[key]; r.Sort(keyRange,CapabilityArgs.B(a,"descending",false)?Excel.XlSortOrder.xlDescending:Excel.XlSortOrder.xlAscending,Type.Missing,Type.Missing,Excel.XlSortOrder.xlAscending,Type.Missing,Excel.XlSortOrder.xlAscending,CapabilityArgs.B(a,"hasHeader",true)?Excel.XlYesNoGuess.xlYes:Excel.XlYesNoGuess.xlNo); break; }
-                case "window.freeze_panes": { var r=range(); if(r.Row==1&&r.Column==1) throw new ArgumentException("Freeze panes target must be below row 1 or right of column A."); sheet().Activate(); if(app.ActiveWindow==null) throw new InvalidOperationException("No Excel window is active."); app.Goto(r,true); app.ActiveWindow.FreezePanes=false; app.ActiveWindow.SplitRow=r.Row-1; app.ActiveWindow.SplitColumn=r.Column-1; app.ActiveWindow.FreezePanes=true; break; }
-                case "window.unfreeze_panes": sheet().Activate(); if(app.ActiveWindow==null) throw new InvalidOperationException("No Excel window is active."); app.ActiveWindow.FreezePanes=false; app.ActiveWindow.SplitRow=0; app.ActiveWindow.SplitColumn=0; break;
-                case "name.define": { string n=CapabilityArgs.S(a,"name","").Trim(); if(!System.Text.RegularExpressions.Regex.IsMatch(n,"^[A-Za-z_\\\\][A-Za-z0-9_.]*$")||HostGuards.IsUnqualifiedRangeAddress(n)||string.Equals(n,"Print_Area",StringComparison.OrdinalIgnoreCase)||string.Equals(n,"Print_Titles",StringComparison.OrdinalIgnoreCase)||string.Equals(n,"_FilterDatabase",StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("Invalid defined name (letters/digits/underscore/dot, not a cell address or a reserved print/filter name)."); wb.Names.Add(n,range()); break; }
-                case "name.delete": wb.Names.Item(CapabilityArgs.S(a,"name","")).Delete(); break;
-                case "hyperlink.add": { var r=range(); string text=CapabilityArgs.S(a,"text",""); sheet().Hyperlinks.Add(r,OMNIX.Core.Security.OfficeWriteSafety.ValidateHyperlinkUrl(CapabilityArgs.S(a,"url","")),Type.Missing,Type.Missing,text.Length>0?text:r.Text); break; }
-                case "note.add": { var r=range(); if(Convert.ToInt64(r.Cells.CountLarge)!=1) throw new ArgumentException("note.add requires one cell."); try{if(r.Comment!=null)r.Comment.Delete();}catch{} r.AddComment(CapabilityArgs.S(a,"text","")); break; }
-                case "note.delete": { var r=range(); if(Convert.ToInt64(r.Cells.CountLarge)!=1) throw new ArgumentException("note.delete requires one cell."); if(r.Comment!=null)r.Comment.Delete(); break; }
-                case "table.create": { var r=range(); string n=CapabilityArgs.S(a,"name","").Trim(); string style=CapabilityArgs.S(a,"style","TableStyleMedium2"); if(n.Length>0){ if(!System.Text.RegularExpressions.Regex.IsMatch(n,"^[A-Za-z_\\\\][A-Za-z0-9_.]*$")||HostGuards.IsUnqualifiedRangeAddress(n)) throw new ArgumentException("Invalid table name."); foreach(Excel.Worksheet s2 in wb.Worksheets) foreach(Excel.ListObject lo in s2.ListObjects) if(string.Equals(lo.Name,n,StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("A table named '"+n+"' already exists."); } var t=sheet().ListObjects.Add(Excel.XlListObjectSourceType.xlSrcRange,r,Type.Missing,Excel.XlYesNoGuess.xlYes,Type.Missing); try{ if(n.Length>0)t.Name=n; t.TableStyle=style; }catch{ try{t.Unlist();}catch{} throw; } break; }
-                case "table.delete": { var t=sheet().ListObjects[CapabilityArgs.S(a,"name","")]; if(CapabilityArgs.B(a,"deleteData",false)) t.Delete(); else t.Unlist(); break; }
-                case "chart.create": { var r=range(); string type=CapabilityArgs.S(a,"type","column").Trim().ToLowerInvariant(); if(type!="column"&&type!="bar"&&type!="line"&&type!="pie") throw new ArgumentException("type must be column, bar, line or pie."); var chartObjects=(Excel.ChartObjects)sheet().ChartObjects(); string chartName=CapabilityArgs.S(a,"name","Chart"+(chartObjects.Count+1)); foreach(Excel.ChartObject existing in chartObjects) if(string.Equals(existing.Name,chartName,StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("A chart named '"+chartName+"' already exists on this sheet."); double chartLeft=Convert.ToDouble(r.Left)+Convert.ToDouble(r.Width)+20d; double chartTop=Convert.ToDouble(r.Top); var co=(Excel.ChartObject)chartObjects.Add(chartLeft,chartTop,420d,260d); co.Name=chartName; co.Chart.SetSourceData(r); co.Chart.ChartType=type=="line"?Excel.XlChartType.xlLine:type=="pie"?Excel.XlChartType.xlPie:type=="bar"?Excel.XlChartType.xlBarClustered:Excel.XlChartType.xlColumnClustered; string title=CapabilityArgs.S(a,"title",""); if(title.Length>0){co.Chart.HasTitle=true;co.Chart.ChartTitle.Text=title;} try{co.Activate();}catch{} break; }
-                case "chart.delete": ((Excel.ChartObject)sheet().ChartObjects(CapabilityArgs.S(a,"name",""))).Delete(); break;
-                case "chart.title": { var ch=((Excel.ChartObject)sheet().ChartObjects(CapabilityArgs.S(a,"name",""))).Chart; ch.HasTitle=true; ch.ChartTitle.Text=CapabilityArgs.S(a,"title",""); break; }
-                case "page.orientation": { string o=CapabilityArgs.S(a,"orientation","portrait").Trim().ToLowerInvariant(); if(o!="portrait"&&o!="landscape") throw new ArgumentException("orientation must be portrait or landscape."); sheet().PageSetup.Orientation=o=="landscape"?Excel.XlPageOrientation.xlLandscape:Excel.XlPageOrientation.xlPortrait; break; }
-                case "page.fit": { var p=sheet().PageSetup; p.Zoom=false; p.FitToPagesWide=CapabilityArgs.I(a,"pagesWide",1,1,100); p.FitToPagesTall=CapabilityArgs.I(a,"pagesTall",1,1,100); break; }
-                case "print_area.set": sheet().PageSetup.PrintArea=range().Address; break;
-                case "print_area.clear": sheet().PageSetup.PrintArea=""; break;
+                case "range.find_replace": {
+                    var r=range(); string find=CapabilityArgs.S(a,"find",""); string replace=CapabilityArgs.S(a,"replace","");
+                    if(find.Length==0) throw new ArgumentException("find must not be empty.");
+                    OMNIX.Core.Security.OfficeWriteSafety.ValidateExcelFindReplace(find,replace);
+                    // Validating the replacement alone is not enough: deleting
+                    // a prefix ("x=WEBSERVICE(…)" replace "x" with "") or
+                    // joining fragments can leave a text cell holding a live
+                    // formula Excel re-parses on edit. Snapshot the range,
+                    // replace, then refuse (with exact rollback) if any
+                    // non-formula cell became a formula or any changed
+                    // formula no longer passes ValidateExcelFormula.
+                    var snapshots=new List<ExcelLiteralCellWrite.Snapshot>();
+                    foreach(Excel.Range cell in r.Cells) snapshots.Add(ExcelLiteralCellWrite.Capture(cell));
+                    try
+                    {
+                        r.Replace(find,replace,Excel.XlLookAt.xlPart,Excel.XlSearchOrder.xlByRows,CapabilityArgs.B(a,"matchCase",false));
+                        foreach(var snapshot in snapshots)
+                        {
+                            bool nowFormula=Convert.ToBoolean(snapshot.Cell.HasFormula);
+                            if(nowFormula && !snapshot.HasFormula)
+                                throw new InvalidOperationException("range.find_replace would turn a text cell into a live formula; refused and rolled back. Use the validated formula path to insert formulas.");
+                            if(nowFormula && snapshot.HasFormula &&
+                               !string.Equals(Convert.ToString(snapshot.Cell.Formula),snapshot.Formula,StringComparison.Ordinal))
+                                OMNIX.Core.Security.OfficeWriteSafety.ValidateExcelFormula(Convert.ToString(snapshot.Cell.Formula));
+                        }
+                    }
+                    catch(Exception ex)
+                    {
+                        var changed=snapshots.Where(ExcelLiteralCellWrite.Changed).ToList();
+                        bool rolledBack=ExcelLiteralCellWrite.Restore(changed);
+                        if(!rolledBack)
+                            throw new InvalidOperationException("range.find_replace failed ("+ex.Message+") and rollback was incomplete — inspect the range before retrying.",ex);
+                        throw;
+                    }
+                    break; }
+                case "range.remove_duplicates": { var ar=a["columns"] as JArray; if(ar==null||ar.Count==0) throw new ArgumentException("columns is required."); var rr=range(); object[] cols=ar.Select(t=>{int c; if(!HostGuards.TryParseIntArg(t.ToString(),out c)||c<1||c>rr.Columns.Count) throw new ArgumentException("columns must be one-based indices inside the range."); return (object)c;}).ToArray(); rr.RemoveDuplicates(cols,CapabilityArgs.B(a,"hasHeader",true)?Excel.XlYesNoGuess.xlYes:Excel.XlYesNoGuess.xlNo); break; }
+                case "validation.list": { var r=range(); string src=OMNIX.Core.Security.OfficeWriteSafety.ValidateValidationListSource(CapabilityArgs.S(a,"source","")); bool ignoreBlank=!CapabilityArgs.Has(a,"ignoreBlank")||CapabilityArgs.B(a,"ignoreBlank",true); OfficeCapabilityExcel.ReplaceValidation(r, () => { r.Validation.Add(Excel.XlDVType.xlValidateList,Excel.XlDVAlertStyle.xlValidAlertStop,Excel.XlFormatConditionOperator.xlBetween,src); r.Validation.IgnoreBlank=ignoreBlank; r.Validation.InCellDropdown=true; }); if((Excel.XlDVType)r.Validation.Type!=Excel.XlDVType.xlValidateList||r.Validation.IgnoreBlank!=ignoreBlank) throw new InvalidOperationException("validation.list read-back verification failed."); break; }
+                case "validation.clear": { var r=range(); r.Validation.Delete(); if((Excel.XlDVType)r.Validation.Type!=Excel.XlDVType.xlValidateInputOnly) throw new InvalidOperationException("validation.clear read-back verification failed."); break; }
+                case "filter.apply": { var r=range(); int field=CapabilityArgs.I(a,"field",1,1,r.Columns.Count); string criteria=CapabilityArgs.S(a,"criteria",""); if(criteria.Trim().Length==0) throw new ArgumentException("filter.apply requires a criteria."); r.AutoFilter(field,criteria); var s=sheet(); bool on=false; try{ on=s.AutoFilter!=null&&s.AutoFilter.Filters[field].On; }catch{ on=s.FilterMode; } if(!on) throw new InvalidOperationException("filter.apply read-back verification failed; the filter may not have applied."); break; }
+                case "filter.clear": { var s=sheet(); if(s.FilterMode) s.ShowAllData(); if(s.FilterMode) throw new InvalidOperationException("filter.clear read-back verification failed."); break; }
+                case "sort.range": { var r=range(); int key=CapabilityArgs.I(a,"keyColumn",1,1,r.Columns.Count); bool descending=CapabilityArgs.B(a,"descending",false); bool hasHeader=CapabilityArgs.B(a,"hasHeader",true); var keyRange=(Excel.Range)r.Columns[key]; r.Sort(keyRange,descending?Excel.XlSortOrder.xlDescending:Excel.XlSortOrder.xlAscending,Type.Missing,Type.Missing,Excel.XlSortOrder.xlAscending,Type.Missing,Excel.XlSortOrder.xlAscending,hasHeader?Excel.XlYesNoGuess.xlYes:Excel.XlYesNoGuess.xlNo); var keyValues=new System.Collections.Generic.List<object>(); for(int row=hasHeader?2:1;row<=r.Rows.Count;row++) keyValues.Add(((Excel.Range)r.Cells[row,key]).Value2); if(!ExcelCapabilityPlan.SortOrderOk(keyValues.ToArray(),descending)) throw new InvalidOperationException("sort.range read-back verification failed; the key column is not in order."); break; }
+                case "window.freeze_panes": { var r=range(); if(r.Row==1&&r.Column==1) throw new ArgumentException("Freeze panes target must be below row 1 or right of column A."); sheet().Activate(); if(app.ActiveWindow==null) throw new InvalidOperationException("No Excel window is active."); app.Goto(r,true); app.ActiveWindow.FreezePanes=false; app.ActiveWindow.SplitRow=r.Row-1; app.ActiveWindow.SplitColumn=r.Column-1; app.ActiveWindow.FreezePanes=true; if(!app.ActiveWindow.FreezePanes||app.ActiveWindow.SplitRow!=r.Row-1||app.ActiveWindow.SplitColumn!=r.Column-1) throw new InvalidOperationException("window.freeze_panes read-back verification failed."); break; }
+                case "window.unfreeze_panes": sheet().Activate(); if(app.ActiveWindow==null) throw new InvalidOperationException("No Excel window is active."); app.ActiveWindow.FreezePanes=false; app.ActiveWindow.SplitRow=0; app.ActiveWindow.SplitColumn=0; if(app.ActiveWindow.FreezePanes) throw new InvalidOperationException("window.unfreeze_panes read-back verification failed."); break;
+                case "name.define": { string n=CapabilityArgs.S(a,"name","").Trim(); if(!ExcelCapabilityPlan.IsDefinedName(n)) throw new ArgumentException("Invalid defined name (letter/underscore/backslash first, then letters/digits/period/underscore, max 255, not a cell address like A1/R1C1, not C or R, not a reserved print/filter name)."); wb.Names.Add(n,range()); bool found=false; foreach(Excel.Name existing in wb.Names) if(string.Equals(existing.Name,n,StringComparison.OrdinalIgnoreCase)) found=true; if(!found) throw new InvalidOperationException("name.define read-back verification failed."); break; }
+                case "name.delete": { string n=CapabilityArgs.S(a,"name","").Trim(); if(n.Length==0) throw new ArgumentException("name is required."); Excel.Name target=null; try{ target=wb.Names.Item(n); }catch(System.Runtime.InteropServices.COMException){ throw new InvalidOperationException("Defined name not found: "+n); } target.Delete(); foreach(Excel.Name existing in wb.Names) if(string.Equals(existing.Name,n,StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("name.delete read-back verification failed."); break; }
+                case "hyperlink.add": { var r=range(); string text=CapabilityArgs.S(a,"text","");
+                    // TextToDisplay lands in the anchor cell: a formula-shaped
+                    // display text must stay literal text, never a formula.
+                    if(text.Length>0 && OMNIX.Core.Security.OfficeWriteSafety.IsFormulaLikeCellText(text))
+                        r.NumberFormat="@";
+                    sheet().Hyperlinks.Add(r,OMNIX.Core.Security.OfficeWriteSafety.ValidateHyperlinkUrl(CapabilityArgs.S(a,"url","")),Type.Missing,Type.Missing,text.Length>0?text:r.Text);
+                    if(text.Length>0 && Convert.ToBoolean(((Excel.Range)r.Cells[1,1]).HasFormula))
+                        throw new InvalidOperationException("hyperlink.add display text became a formula; inspect the cell before retrying.");
+                    if(r.Hyperlinks.Count<1) throw new InvalidOperationException("hyperlink.add read-back verification failed."); break; }
+                case "note.add": { var r=range(); if(Convert.ToInt64(r.Cells.CountLarge)!=1) throw new ArgumentException("note.add requires one cell."); string text=CapabilityArgs.S(a,"text",""); if(text.Trim().Length==0) throw new ArgumentException("note.add requires text."); try{if(r.Comment!=null)r.Comment.Delete();}catch{} r.AddComment(text); if(r.Comment==null) throw new InvalidOperationException("note.add read-back verification failed."); break; }
+                case "note.delete": { var r=range(); if(Convert.ToInt64(r.Cells.CountLarge)!=1) throw new ArgumentException("note.delete requires one cell."); if(r.Comment!=null)r.Comment.Delete(); if(r.Comment!=null) throw new InvalidOperationException("note.delete read-back verification failed."); break; }
+                case "table.create": { var r=range(); string n=CapabilityArgs.S(a,"name","").Trim(); string style=CapabilityArgs.S(a,"style","TableStyleMedium2").Trim(); if(n.Length>0){ if(!ExcelCapabilityPlan.IsDefinedName(n)) throw new ArgumentException("Invalid table name."); foreach(Excel.Worksheet s2 in wb.Worksheets) foreach(Excel.ListObject lo in s2.ListObjects) if(string.Equals(lo.Name,n,StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("A table named '"+n+"' already exists."); foreach(Excel.Name existing in wb.Names) if(string.Equals(existing.Name,n,StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("A defined name '"+n+"' already exists; table names share the defined-name namespace."); } var t=sheet().ListObjects.Add(Excel.XlListObjectSourceType.xlSrcRange,r,Type.Missing,Excel.XlYesNoGuess.xlYes,Type.Missing); try{ if(n.Length>0)t.Name=n; t.TableStyle=style; }catch{ try{t.Unlist();}catch{} throw; } if(n.Length>0&&!string.Equals(t.Name,n,StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("table.create read-back verification failed."); break; }
+                case "table.delete": { string n=CapabilityArgs.S(a,"name","").Trim(); if(n.Length==0) throw new ArgumentException("name is required."); Excel.ListObject t=null; try{ t=sheet().ListObjects[n]; }catch(System.Runtime.InteropServices.COMException){ throw new InvalidOperationException("Table not found on this sheet: "+n); } if(CapabilityArgs.B(a,"deleteData",false)) t.Delete(); else t.Unlist(); foreach(Excel.ListObject existing in sheet().ListObjects) if(string.Equals(existing.Name,n,StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("table.delete read-back verification failed."); break; }
+                case "chart.create":
+                {
+                    var r = range();
+                    string type = CapabilityArgs.S(a, "type", "column").Trim().ToLowerInvariant();
+                    if (type != "column" && type != "bar" && type != "line" && type != "pie")
+                        throw new ArgumentException("type must be column, bar, line or pie.");
+                    // Selected-fields shape (analysis planner): plot
+                    // ONLY categoryField + valueFields header columns.
+                    // Without it the whole range is the source (legacy).
+                    string categoryField = CapabilityArgs.S(a, "categoryField", "").Trim();
+                    var valueFieldTokens = a["valueFields"] as Newtonsoft.Json.Linq.JArray;
+                    if ((categoryField.Length == 0) != (valueFieldTokens == null))
+                        throw new ArgumentException(
+                            "chart.create needs categoryField and valueFields together, or neither.");
+                    var valueFields = new System.Collections.Generic.List<string>();
+                    if (valueFieldTokens != null)
+                        foreach (var token in valueFieldTokens)
+                            valueFields.Add(token.ToString().Trim());
+                    int categoryColumn = -1;
+                    var valueColumns = new System.Collections.Generic.List<int>();
+                    if (valueFieldTokens != null)
+                    {
+                        if (valueFields.Count == 0 || valueFields.Count > 6)
+                            throw new ArgumentException("chart needs 1..6 value fields.");
+                        if (type == "pie" && valueFields.Count != 1)
+                            throw new ArgumentException("a pie chart takes exactly one value field.");
+                        if (Convert.ToInt64(r.Rows.Count) < 2)
+                            throw new ArgumentException(
+                                "chart source needs a header row plus at least one data row.");
+                        // Resolve header names against the live first
+                        // row; a renamed/missing header fails closed
+                        // instead of plotting the wrong columns.
+                        var headers = new System.Collections.Generic.Dictionary<string, int>(
+                            StringComparer.OrdinalIgnoreCase);
+                        for (int c = 1; c <= Convert.ToInt32(r.Columns.Count); c++)
+                        {
+                            string header = Convert.ToString(
+                                ((Excel.Range)r.Cells[1, c]).Text).Trim();
+                            if (header.Length > 0 && !headers.ContainsKey(header))
+                                headers[header] = c;
+                        }
+                        if (!headers.TryGetValue(categoryField, out categoryColumn))
+                            throw new InvalidOperationException(
+                                "chart categoryField '" + categoryField +
+                                "' is not a header in the source range; re-inspect the sheet.");
+                        foreach (string field in valueFields)
+                        {
+                            int column;
+                            if (!headers.TryGetValue(field, out column))
+                                throw new InvalidOperationException(
+                                    "chart value field '" + field +
+                                    "' is not a header in the source range; re-inspect the sheet.");
+                            if (column == categoryColumn)
+                                throw new ArgumentException(
+                                    "chart categoryField cannot also be a value field.");
+                            if (valueColumns.Contains(column))
+                                throw new ArgumentException(
+                                    "duplicate chart value field: " + field);
+                            valueColumns.Add(column);
+                        }
+                    }
+                    var chartObjects = (Excel.ChartObjects)sheet().ChartObjects();
+                    string chartName = CapabilityArgs.S(a, "name", "").Trim();
+                    if (chartName.Length == 0)
+                    {
+                        int suffix = chartObjects.Count + 1;
+                        chartName = "Chart" + suffix;
+                        while (true)
+                        {
+                            bool taken = false;
+                            foreach (Excel.ChartObject existing in chartObjects)
+                                if (string.Equals(existing.Name, chartName, StringComparison.OrdinalIgnoreCase)) taken = true;
+                            if (!taken) break;
+                            chartName = "Chart" + (++suffix);
+                        }
+                    }
+                    foreach (Excel.ChartObject existing in chartObjects)
+                        if (string.Equals(existing.Name, chartName, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidOperationException("A chart named '" + chartName + "' already exists on this sheet.");
+                    double chartLeft = Convert.ToDouble(r.Left) + Convert.ToDouble(r.Width) + 20d;
+                    double chartTop = Convert.ToDouble(r.Top);
+                    var co = (Excel.ChartObject)chartObjects.Add(chartLeft, chartTop, 420d, 260d);
+                    try
+                    {
+                        co.Name = chartName;
+                        co.Chart.ChartType = type == "line" ? Excel.XlChartType.xlLine
+                            : type == "pie" ? Excel.XlChartType.xlPie
+                            : type == "bar" ? Excel.XlChartType.xlBarClustered
+                            : Excel.XlChartType.xlColumnClustered;
+                        if (valueFieldTokens == null)
+                        {
+                            co.Chart.SetSourceData(r);
+                        }
+                        else
+                        {
+                            var series = (Excel.SeriesCollection)co.Chart.SeriesCollection();
+                            while (series.Count > 0) series.Item(1).Delete();
+                            int firstDataRow = r.Row + 1;
+                            int lastDataRow = r.Row + Convert.ToInt32(r.Rows.Count) - 1;
+                            Excel.Range categories = sheet().Range[
+                                sheet().Cells[firstDataRow, r.Column + categoryColumn - 1],
+                                sheet().Cells[lastDataRow, r.Column + categoryColumn - 1]];
+                            foreach (int column in valueColumns)
+                            {
+                                var item = (Excel.Series)series.NewSeries();
+                                item.Name = "=" + ((Excel.Range)r.Cells[1, column]).Address[true, true, Excel.XlReferenceStyle.xlA1, true];
+                                item.Values = sheet().Range[
+                                    sheet().Cells[firstDataRow, r.Column + column - 1],
+                                    sheet().Cells[lastDataRow, r.Column + column - 1]];
+                                item.XValues = categories;
+                            }
+                            if (series.Count != valueColumns.Count)
+                                throw new InvalidOperationException(
+                                    "chart.create series read-back verification failed.");
+                        }
+                        string title = CapabilityArgs.S(a, "title", "");
+                        if (title.Length > 0) { co.Chart.HasTitle = true; co.Chart.ChartTitle.Text = title; }
+                    }
+                    catch { try { co.Delete(); } catch { } throw; }
+                    if (!string.Equals(co.Name, chartName, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("chart.create read-back verification failed.");
+                    try { co.Activate(); } catch { }
+                    break;
+                }
+                case "chart.delete": { string n=CapabilityArgs.S(a,"name","").Trim(); if(n.Length==0) throw new ArgumentException("name is required."); Excel.ChartObject co=null; try{ co=(Excel.ChartObject)sheet().ChartObjects(n); }catch(System.Runtime.InteropServices.COMException){ throw new InvalidOperationException("Chart not found on this sheet: "+n); } co.Delete(); foreach(Excel.ChartObject existing in (Excel.ChartObjects)sheet().ChartObjects()) if(string.Equals(existing.Name,n,StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("chart.delete read-back verification failed."); break; }
+                case "chart.title": { string n=CapabilityArgs.S(a,"name","").Trim(); if(n.Length==0) throw new ArgumentException("name is required."); Excel.Chart ch=null; try{ ch=((Excel.ChartObject)sheet().ChartObjects(n)).Chart; }catch(System.Runtime.InteropServices.COMException){ throw new InvalidOperationException("Chart not found on this sheet: "+n); } string title=CapabilityArgs.S(a,"title",""); ch.HasTitle=true; ch.ChartTitle.Text=title; if(!string.Equals(ch.ChartTitle.Text,title,StringComparison.Ordinal)) throw new InvalidOperationException("chart.title read-back verification failed."); break; }
+                case "page.orientation": { string o=CapabilityArgs.S(a,"orientation","portrait").Trim().ToLowerInvariant(); if(o!="portrait"&&o!="landscape") throw new ArgumentException("orientation must be portrait or landscape."); var setup=sheet().PageSetup; var expected=o=="landscape"?Excel.XlPageOrientation.xlLandscape:Excel.XlPageOrientation.xlPortrait; PageSetupGuard.Execute("execute_office_capability","page_setup",sheet().Name,"unknown",id,true,new[]{new PageSetupSpec("Orientation",PageSetupValue.Enum,expected,()=>setup.Orientation,v=>setup.Orientation=(Excel.XlPageOrientation)v)}); break; }
+                case "page.fit": { int wide=CapabilityArgs.I(a,"pagesWide",1,1,100); int tall=CapabilityArgs.I(a,"pagesTall",0,0,100); var setup=sheet().PageSetup; PageSetupGuard.Execute("execute_office_capability","page_setup",sheet().Name,"unknown",id,true,new[]{new PageSetupSpec("Zoom",PageSetupValue.Bool,false,()=>setup.Zoom,v=>setup.Zoom=v),new PageSetupSpec("FitToPagesWide",PageSetupValue.Int,wide,()=>setup.FitToPagesWide,v=>setup.FitToPagesWide=Convert.ToInt32(v)),new PageSetupSpec("FitToPagesTall",PageSetupValue.Int,tall,()=>setup.FitToPagesTall,v=>setup.FitToPagesTall=Convert.ToInt32(v))}); break; }
+                case "print_area.set": { var setup=sheet().PageSetup; string address=range().Address; PageSetupGuard.Execute("execute_office_capability","page_setup",sheet().Name,address,id,true,new[]{new PageSetupSpec("PrintArea",PageSetupValue.Range,address,()=>setup.PrintArea,v=>setup.PrintArea=Convert.ToString(v))}); break; }
+                case "print_area.clear": { var setup=sheet().PageSetup; PageSetupGuard.Execute("execute_office_capability","page_setup",sheet().Name,"unknown",id,true,new[]{new PageSetupSpec("PrintArea",PageSetupValue.Range,"",()=>setup.PrintArea,v=>setup.PrintArea=Convert.ToString(v))}); break; }
                 default: if (OfficeCapabilityExtensions.TryApplyExcel(app,id,a)) break; throw new ArgumentException("Unsupported Excel capability: "+id);
             }
         }
+
     }
 
 
@@ -499,6 +933,25 @@ namespace OMNIX.Core.Context
                 case Word.WdStoryType.wdEvenPagesFooterStory: return "evenfooter";
                 default: return null;
             }
+        }
+
+        /// <summary>Hash of a revision's FULL range text in bounded
+        /// slices: the display text is capped at 400 chars, and a
+        /// key over only that prefix let a revision differing after
+        /// char 400 pass the identity guard.</summary>
+        private static string RevisionTextHash(Word.Range range)
+        {
+            var chunks = new List<string>();
+            int start = range.Start, end = range.End;
+            for (int at = start; at < end; at += 4000)
+            {
+                var slice = range.Duplicate;
+                slice.Start = at;
+                slice.End = Math.Min(end, at + 4000);
+                chunks.Add(slice.Text ?? "");
+            }
+            if (chunks.Count == 0) chunks.Add("");
+            return WordReview.HashTextChunks(chunks);
         }
 
         /// <summary>First <paramref name="cap"/> revisions as pure data.
@@ -536,6 +989,7 @@ namespace OMNIX.Core.Context
                         if (bounded.End > bounded.Start + 400)
                             bounded.End = bounded.Start + 400;
                         info.Text = bounded.Text ?? "";
+                        info.TextHash = RevisionTextHash(range);
                     }
                     catch { }
                 }
@@ -575,6 +1029,7 @@ namespace OMNIX.Core.Context
                     if (bounded.End > bounded.Start + 400)
                         bounded.End = bounded.Start + 400;
                     info.Text = bounded.Text ?? "";
+                    info.TextHash = RevisionTextHash(range);
                 }
                 catch { }
             }
@@ -653,6 +1108,14 @@ namespace OMNIX.Core.Context
                 if (range.Fields.Count > 0) return "it contains a field (e.g. page number)";
                 if (range.InlineShapes.Count > 0) return "it contains a picture/shape";
                 if (range.Tables.Count > 0) return "it contains a table";
+                // Restoring Range.Text also destroys these, and the
+                // text guard cannot see them (a hyperlink/bookmark
+                // added after apply leaves the text unchanged).
+                if (range.Hyperlinks.Count > 0) return "it contains a hyperlink";
+                if (range.Bookmarks.Count > 0) return "it contains a bookmark";
+                if (range.ContentControls.Count > 0) return "it contains a content control";
+                if (range.Footnotes.Count > 0) return "it contains a footnote";
+                if (range.ShapeRange.Count > 0) return "it contains a floating shape";
             }
             catch { return "its contents could not be inspected"; }
             if ((before ?? "").Length > 20000 || (after ?? "").Length > 20000)
@@ -669,13 +1132,19 @@ namespace OMNIX.Core.Context
             if(!OfficeCapabilityRegistry.Exists(HostType.Word,id)) throw new ArgumentException("Unsupported Word capability: "+id);
             string detail=CapabilityArgs.SafetyPreviewDetail(id,CapabilityArgs.Args(root)) ?? OfficeCapabilityMedia.DescribePreview(HostType.Word,id,CapabilityArgs.Args(root));
             var doc=CapabilityArgs.ActiveWordDocument(app); if(doc==null) throw new InvalidOperationException("No active Word document.");
+            OfficeCapabilityWordLane.RequireWritable(doc);
             if(id=="paragraph.write")
             {
                 var args=CapabilityArgs.Args(root); WordParagraphWriter.Prepare(doc,args);
                 string text=(string)args["text"];
                 return new WritePreview { ToolName=ToolNames.ExecuteOfficeCapability, Title="Word — paragraph "+(int)args["paragraph"],
+                    TitleFa="Word — پاراگراف "+Localization.BidiText.LocalizeDigits(((int)args["paragraph"]).ToString(), true),
+                    SummaryEn="Write paragraph " + (int)args["paragraph"] + " in Word",
+                    SummaryFa="نوشتن پاراگراف "+Localization.BidiText.LocalizeDigits(((int)args["paragraph"]).ToString(), true)+" در Word",
+                    DetailsEn="Before: guarded paragraph target in "+doc.Name+"; inspected expectedBefore must match or the requested text must already exist.\nAfter — exact changes: "+(string)args["role"]+": "+(text.Length>160?PowerPointFidelity.TruncateSafe(text,160)+"…":text),
+                    DetailsFa="قبل: هدف پاراگراف محافظت‌شده در "+doc.Name+"؛ متن مورد انتظار بررسی‌شده باید یکی باشد یا متن خواسته‌شده از پیش موجود باشد.\nبعد — تغییرات دقیق: "+(string)args["role"]+": "+(text.Length>160?PowerPointFidelity.TruncateSafe(text,160)+"…":text),
                     Before="Guarded paragraph target in "+doc.Name+"; inspected expectedBefore must match or the requested text must already exist.",
-                    After=(string)args["role"]+": "+(text.Length>160?text.Substring(0,160)+"…":text), ArgumentsJson=json };
+                    After=(string)args["role"]+": "+(text.Length>160?PowerPointFidelity.TruncateSafe(text,160)+"…":text), ArgumentsJson=json };
             }
             // Lane arguments validate before confirmation even when the
             // shared header/footer preview renders the approval text.
@@ -684,8 +1153,19 @@ namespace OMNIX.Core.Context
             if (reviewPreview != null) return reviewPreview;
             string lanePreview = OfficeCapabilityWordLane.DescribePreview(app, doc, id, CapabilityArgs.Args(root));
             if (lanePreview != null)
-                return new WritePreview{ToolName=ToolNames.ExecuteOfficeCapability,Title="Word capability — "+id,Before="Document: "+doc.Name+"; selection="+app.Selection.Start+"-"+app.Selection.End,After=lanePreview,ArgumentsJson=json};
-            return new WritePreview{ToolName=ToolNames.ExecuteOfficeCapability,Title="Word capability — "+id,Before="Document: "+doc.Name+"; selection="+app.Selection.Start+"-"+app.Selection.End,After=detail??CapabilityArgs.PreviewDetail(id,CapabilityArgs.Args(root)),ArgumentsJson=json};
+                return new WritePreview{ToolName=ToolNames.ExecuteOfficeCapability,Title="Word capability — "+id,
+                    TitleFa=CapabilityPreviewText.TitleFa("Word", id),
+                    SummaryEn="Run Word capability " + id, SummaryFa=CapabilityPreviewText.SummaryFa("Word", id),
+                    DetailsEn=CapabilityPreviewText.DetailsEn("Document: "+doc.Name+"; selection="+app.Selection.Start+"-"+app.Selection.End, lanePreview),
+                    DetailsFa=CapabilityPreviewText.DetailsFa("سند: "+doc.Name+"؛ انتخاب="+app.Selection.Start+"-"+app.Selection.End, lanePreview),
+                    Before="Document: "+doc.Name+"; selection="+app.Selection.Start+"-"+app.Selection.End,After=lanePreview,ArgumentsJson=json};
+            string wordAfter = detail ?? CapabilityArgs.PreviewDetail(id, CapabilityArgs.Args(root));
+            return new WritePreview{ToolName=ToolNames.ExecuteOfficeCapability,Title="Word capability — "+id,
+                TitleFa=CapabilityPreviewText.TitleFa("Word", id),
+                SummaryEn="Run Word capability " + id, SummaryFa=CapabilityPreviewText.SummaryFa("Word", id),
+                DetailsEn=CapabilityPreviewText.DetailsEn("Document: "+doc.Name+"; selection="+app.Selection.Start+"-"+app.Selection.End, wordAfter),
+                DetailsFa=CapabilityPreviewText.DetailsFa("سند: "+doc.Name+"؛ انتخاب="+app.Selection.Start+"-"+app.Selection.End, wordAfter),
+                Before="Document: "+doc.Name+"; selection="+app.Selection.Start+"-"+app.Selection.End,After=wordAfter,ArgumentsJson=json};
         }
 
         /// <summary>Concrete approval previews for the document-wide Word
@@ -706,7 +1186,12 @@ namespace OMNIX.Core.Context
                 var target = WordReviewCom.HeaderFooter(doc, section.Index, story);
                 string before = target == null ? "" :
                     WordReviewCom.TrimStoryText(target.Range.Text ?? "");
-                string after = CapabilityArgs.S(a, "text", "");
+                // Every header/footer story (primary, first-page,
+                // even-page) writes CleanField text; the preview
+                // (and snapshot) must show that exact text, and
+                // control/bidi text is refused before confirmation.
+                string after = WordReview.AppliedHeaderFooterText(id,
+                    CapabilityArgs.RequiredText(a));
                 string blocker = target == null ? "the section could not be resolved" :
                     WordReviewCom.HeaderFooterSnapshotBlocker(doc, target.Range, before, after);
                 var notes = new List<string>();
@@ -868,6 +1353,7 @@ namespace OMNIX.Core.Context
             var root=CapabilityArgs.Obj(json); string id=CapabilityArgs.Capability(root); var a=CapabilityArgs.Args(root);
             if(!OfficeCapabilityRegistry.Exists(HostType.Word,id)) throw new ArgumentException("Unsupported Word capability: "+id);
             var doc=CapabilityArgs.ActiveWordDocument(app); if(doc==null) throw new InvalidOperationException("No active Word document."); var sel=app.Selection;
+            OfficeCapabilityWordLane.RequireWritable(doc);
             Func<Word.Table> table=()=> { if(sel.Tables.Count<1) throw new InvalidOperationException("Selection is not inside a table."); return sel.Tables[1]; };
             switch(id)
             {
@@ -875,31 +1361,31 @@ namespace OMNIX.Core.Context
                 case "text.insert_before": sel.Range.InsertBefore(CapabilityArgs.S(a,"text","")); break;
                 case "text.insert_after": sel.Range.InsertAfter(CapabilityArgs.S(a,"text","")); break;
                 case "text.find_replace": { string findText=CapabilityArgs.S(a,"find",""); if(findText.Length==0) throw new ArgumentException("find must not be empty."); OMNIX.Core.Security.OfficeWriteSafety.ValidateWordFindReplace(findText,CapabilityArgs.S(a,"replace","")); if(findText.Length>WordReview.MaxFindChars) throw new ArgumentException("find exceeds Word's "+WordReview.MaxFindChars+"-character limit."); var f=doc.Content.Find; f.ClearFormatting(); f.Replacement.ClearFormatting(); f.Text=findText; f.Replacement.Text=CapabilityArgs.S(a,"replace",""); f.MatchCase=CapabilityArgs.B(a,"matchCase",false); f.MatchWholeWord=CapabilityArgs.B(a,"wholeWord",false); f.MatchWildcards=false; f.MatchSoundsLike=false; f.MatchAllWordForms=false; f.Forward=true; f.Wrap=Word.WdFindWrap.wdFindStop; f.Execute(Replace:Word.WdReplace.wdReplaceAll); break; }
-                case "selection.font": { var ft=sel.Font; string n=CapabilityArgs.S(a,"name",""); if(n.Length>0)ft.Name=n; if(a["size"]!=null)ft.Size=(float)CapabilityArgs.D(a,"size",11,6,96); if(a["bold"]!=null)ft.Bold=CapabilityArgs.B(a,"bold")?-1:0; if(a["italic"]!=null)ft.Italic=CapabilityArgs.B(a,"italic")?-1:0; if(a["underline"]!=null)ft.Underline=CapabilityArgs.B(a,"underline")?Word.WdUnderline.wdUnderlineSingle:Word.WdUnderline.wdUnderlineNone; string color=CapabilityArgs.S(a,"color",""); if(color.Length>0)ft.Color=(Word.WdColor)CapabilityArgs.ColorOle(color); break; }
-                case "selection.paragraph": { var p=sel.ParagraphFormat; string al=CapabilityArgs.S(a,"alignment",""); if(al=="left")p.Alignment=Word.WdParagraphAlignment.wdAlignParagraphLeft; else if(al=="center")p.Alignment=Word.WdParagraphAlignment.wdAlignParagraphCenter; else if(al=="right")p.Alignment=Word.WdParagraphAlignment.wdAlignParagraphRight; else if(al=="justify")p.Alignment=Word.WdParagraphAlignment.wdAlignParagraphJustify; if(a["spaceBefore"]!=null)p.SpaceBefore=(float)CapabilityArgs.D(a,"spaceBefore",0,0,500); if(a["spaceAfter"]!=null)p.SpaceAfter=(float)CapabilityArgs.D(a,"spaceAfter",0,0,500); if(a["lineSpacing"]!=null)p.LineSpacing=(float)CapabilityArgs.D(a,"lineSpacing",12,1,500); break; }
+                case "selection.font": { string n=CapabilityArgs.S(a,"name",""); float? size=CapabilityArgs.Has(a, "size")?(float)CapabilityArgs.D(a,"size",11,6,96):(float?)null; int? bold=CapabilityArgs.Has(a, "bold")?(CapabilityArgs.B(a,"bold")?-1:0):(int?)null; int? italic=CapabilityArgs.Has(a, "italic")?(CapabilityArgs.B(a,"italic")?-1:0):(int?)null; Word.WdUnderline? underline=CapabilityArgs.Has(a, "underline")?(CapabilityArgs.B(a,"underline")?Word.WdUnderline.wdUnderlineSingle:Word.WdUnderline.wdUnderlineNone):(Word.WdUnderline?)null; string color=CapabilityArgs.S(a,"color",""); int? colorOle=color.Length>0?CapabilityArgs.ColorOle(color):(int?)null; var ft=sel.Font; if(n.Length>0){ft.Name=n; ft.NameBi=n;} if(size!=null){ft.Size=size.Value; ft.SizeBi=size.Value;} if(bold!=null){ft.Bold=bold.Value; ft.BoldBi=bold.Value;} if(italic!=null){ft.Italic=italic.Value; ft.ItalicBi=italic.Value;} if(n.Length>0&&(!string.Equals(ft.Name,n,StringComparison.OrdinalIgnoreCase)||!string.Equals(ft.NameBi,n,StringComparison.OrdinalIgnoreCase))) throw new InvalidOperationException("Selection font read-back verification failed (complex-script font included)."); if(underline!=null)ft.Underline=underline.Value; if(colorOle!=null)ft.Color=(Word.WdColor)colorOle.Value; break; }
+                case "selection.paragraph": { string al=CapabilityArgs.S(a,"alignment","").Trim().ToLowerInvariant(); Word.WdParagraphAlignment? alignment=al.Length==0?(Word.WdParagraphAlignment?)null:al=="left"?Word.WdParagraphAlignment.wdAlignParagraphLeft:al=="center"?Word.WdParagraphAlignment.wdAlignParagraphCenter:al=="right"?Word.WdParagraphAlignment.wdAlignParagraphRight:al=="justify"?Word.WdParagraphAlignment.wdAlignParagraphJustify:throw new ArgumentException("alignment must be left, center, right or justify."); float? spaceBefore=CapabilityArgs.Has(a, "spaceBefore")?(float)CapabilityArgs.D(a,"spaceBefore",0,0,500):(float?)null; float? spaceAfter=CapabilityArgs.Has(a, "spaceAfter")?(float)CapabilityArgs.D(a,"spaceAfter",0,0,500):(float?)null; float? lineSpacing=CapabilityArgs.Has(a, "lineSpacing")?(float)CapabilityArgs.D(a,"lineSpacing",12,1,500):(float?)null; var p=sel.ParagraphFormat; if(alignment!=null)p.Alignment=alignment.Value; if(spaceBefore!=null)p.SpaceBefore=spaceBefore.Value; if(spaceAfter!=null)p.SpaceAfter=spaceAfter.Value; if(lineSpacing!=null)p.LineSpacing=lineSpacing.Value; break; }
                 case "selection.style": sel.set_Style(CapabilityArgs.S(a,"style","Normal")); break;
                 case "selection.bullets": if(CapabilityArgs.B(a,"enabled",true))sel.Range.ListFormat.ApplyBulletDefault();else sel.Range.ListFormat.RemoveNumbers(); break;
                 case "selection.numbering": if(CapabilityArgs.B(a,"enabled",true))sel.Range.ListFormat.ApplyNumberDefault();else sel.Range.ListFormat.RemoveNumbers(); break;
                 case "table.insert": { var t=doc.Tables.Add(sel.Range,CapabilityArgs.I(a,"rows",2,1,200),CapabilityArgs.I(a,"columns",2,1,63)); ApplyWordTableDesign(t); break; }
-                case "table.add_row": { var t=table(); string pos=CapabilityArgs.S(a,"position","after").Trim().ToLowerInvariant(); if(pos!="after"&&pos!="before") throw new ArgumentException("position must be after or before."); Word.Row cur=null; try{cur=sel.Rows.Count>0?sel.Rows[1]:null;}catch{} if(cur==null) cur=t.Rows[1]; if(pos=="before")t.Rows.Add(cur);else if(cur.Index<t.Rows.Count)t.Rows.Add(t.Rows[cur.Index+1]);else t.Rows.Add(); break; }
-                case "table.add_column": { var t=table(); string pos=CapabilityArgs.S(a,"position","after").Trim().ToLowerInvariant(); if(pos!="after"&&pos!="before") throw new ArgumentException("position must be after or before."); Word.Column cur=null; try{cur=sel.Columns.Count>0?sel.Columns[1]:null;}catch{} if(cur==null) cur=t.Columns[1]; if(pos=="before")t.Columns.Add(cur);else if(cur.Index<t.Columns.Count)t.Columns.Add(t.Columns[cur.Index+1]);else t.Columns.Add(); break; }
-                case "table.autofit": { string m=CapabilityArgs.S(a,"mode","content"); table().AutoFitBehavior(m=="window"?Word.WdAutoFitBehavior.wdAutoFitWindow:m=="fixed"?Word.WdAutoFitBehavior.wdAutoFitFixed:Word.WdAutoFitBehavior.wdAutoFitContent); break; }
+                case "table.add_row": { var t=table(); if(sel.Rows.Count!=1) throw new InvalidOperationException("Selection is not inside a single table row."); string pos=CapabilityArgs.S(a,"position","after").Trim().ToLowerInvariant(); if(pos!="after"&&pos!="before") throw new ArgumentException("position must be after or before."); Word.Row cur=null; try{cur=sel.Rows.Count>0?sel.Rows[1]:null;}catch{} if(cur==null) cur=t.Rows[1]; if(pos=="before")t.Rows.Add(cur);else if(cur.Index<t.Rows.Count)t.Rows.Add(t.Rows[cur.Index+1]);else t.Rows.Add(); break; }
+                case "table.add_column": { var t=table(); if(sel.Columns.Count!=1) throw new InvalidOperationException("Selection is not inside a single table column."); string pos=CapabilityArgs.S(a,"position","after").Trim().ToLowerInvariant(); if(pos!="after"&&pos!="before") throw new ArgumentException("position must be after or before."); Word.Column cur=null; try{cur=sel.Columns.Count>0?sel.Columns[1]:null;}catch{} if(cur==null) cur=t.Columns[1]; if(pos=="before")t.Columns.Add(cur);else if(cur.Index<t.Columns.Count)t.Columns.Add(t.Columns[cur.Index+1]);else t.Columns.Add(); break; }
+                case "table.autofit": { string m=CapabilityArgs.S(a,"mode","content").Trim().ToLowerInvariant(); if(m!="content"&&m!="window"&&m!="fixed") throw new ArgumentException("mode must be content, window or fixed."); table().AutoFitBehavior(m=="window"?Word.WdAutoFitBehavior.wdAutoFitWindow:m=="fixed"?Word.WdAutoFitBehavior.wdAutoFitFixed:Word.WdAutoFitBehavior.wdAutoFitContent); break; }
                 case "break.page": sel.InsertBreak(Word.WdBreakType.wdPageBreak); break;
-                case "break.section": { string t=CapabilityArgs.S(a,"type","nextPage"); sel.InsertBreak(t=="continuous"?Word.WdBreakType.wdSectionBreakContinuous:t=="evenPage"?Word.WdBreakType.wdSectionBreakEvenPage:t=="oddPage"?Word.WdBreakType.wdSectionBreakOddPage:Word.WdBreakType.wdSectionBreakNextPage); break; }
-                case "header.set": sel.Sections[1].Headers[Word.WdHeaderFooterIndex.wdHeaderFooterPrimary].Range.Text=CapabilityArgs.S(a,"text",""); break;
-                case "footer.set": sel.Sections[1].Footers[Word.WdHeaderFooterIndex.wdHeaderFooterPrimary].Range.Text=CapabilityArgs.S(a,"text",""); break;
-                case "bookmark.add": { string n=CapabilityArgs.S(a,"name",""); if(doc.Bookmarks.Exists(n))doc.Bookmarks[n].Delete(); doc.Bookmarks.Add(n,sel.Range); break; }
-                case "bookmark.delete": doc.Bookmarks[CapabilityArgs.S(a,"name","")].Delete(); break;
-                case "comment.add": doc.Comments.Add(sel.Range,CapabilityArgs.S(a,"text","")); break;
+                case "break.section": { string t=CapabilityArgs.S(a,"type","nextPage").Trim().ToLowerInvariant(); if(t!="nextpage"&&t!="continuous"&&t!="evenpage"&&t!="oddpage") throw new ArgumentException("type must be nextPage, continuous, evenPage or oddPage."); sel.InsertBreak(t=="continuous"?Word.WdBreakType.wdSectionBreakContinuous:t=="evenpage"?Word.WdBreakType.wdSectionBreakEvenPage:t=="oddpage"?Word.WdBreakType.wdSectionBreakOddPage:Word.WdBreakType.wdSectionBreakNextPage); break; }
+                case "header.set": sel.Sections[1].Headers[Word.WdHeaderFooterIndex.wdHeaderFooterPrimary].Range.Text=WordReview.AppliedHeaderFooterText(id,CapabilityArgs.RequiredText(a)); break;
+                case "footer.set": sel.Sections[1].Footers[Word.WdHeaderFooterIndex.wdHeaderFooterPrimary].Range.Text=WordReview.AppliedHeaderFooterText(id,CapabilityArgs.RequiredText(a)); break;
+                case "bookmark.add": { string n=OMNIX.Core.Tools.WordLane.ValidateBookmarkName(CapabilityArgs.S(a,"name","")); Word.Range oldRange=null; if(doc.Bookmarks.Exists(n)) { oldRange=doc.Bookmarks[n].Range.Duplicate; doc.Bookmarks[n].Delete(); } try { doc.Bookmarks.Add(n,sel.Range); } catch { if(oldRange!=null && !doc.Bookmarks.Exists(n)) try{doc.Bookmarks.Add(n,oldRange);}catch{} throw; } if(!doc.Bookmarks.Exists(n))throw new InvalidOperationException("bookmark.add read-back verification failed."); break; }
+                case "bookmark.delete": { string n=OMNIX.Core.Tools.WordLane.ValidateBookmarkName(CapabilityArgs.S(a,"name","")); if(!doc.Bookmarks.Exists(n))throw new ArgumentException("Bookmark '"+n+"' does not exist."); doc.Bookmarks[n].Delete(); if(doc.Bookmarks.Exists(n))throw new InvalidOperationException("bookmark.delete read-back verification failed."); break; }
+                case "comment.add": { string text=CapabilityArgs.S(a,"text",""); if(text.Length>10000) throw new ArgumentException("comment text must be at most 10000 characters."); var added=doc.Comments.Add(sel.Range,text); if(added==null) throw new InvalidOperationException("Comment add read-back verification failed."); break; }
                 case "hyperlink.add": doc.Hyperlinks.Add(sel.Range,OMNIX.Core.Security.OfficeWriteSafety.ValidateHyperlinkUrl(CapabilityArgs.S(a,"url","")),Type.Missing,Type.Missing,CapabilityArgs.S(a,"text",sel.Text)); break;
                 case "review.track_changes": doc.TrackRevisions=CapabilityArgs.B(a,"enabled",true); break;
                 case "review.accept_all": doc.AcceptAllRevisions(); break;
                 case "review.reject_all": doc.RejectAllRevisions(); break;
                 case "review.accept_one": WordReviewCom.DecideRevision(doc,CapabilityArgs.I(a,"index",0,1,100000),CapabilityArgs.S(a,"key",""),true); break;
                 case "review.reject_one": WordReviewCom.DecideRevision(doc,CapabilityArgs.I(a,"index",0,1,100000),CapabilityArgs.S(a,"key",""),false); break;
-                case "page.orientation": sel.Sections[1].PageSetup.Orientation=CapabilityArgs.S(a,"orientation","portrait")=="landscape"?Word.WdOrientation.wdOrientLandscape:Word.WdOrientation.wdOrientPortrait; break;
-                case "page.margins": { var p=sel.Sections[1].PageSetup; p.TopMargin=(float)CapabilityArgs.D(a,"top",72,0,1000);p.BottomMargin=(float)CapabilityArgs.D(a,"bottom",72,0,1000);p.LeftMargin=(float)CapabilityArgs.D(a,"left",72,0,1000);p.RightMargin=(float)CapabilityArgs.D(a,"right",72,0,1000);break; }
-                case "page.columns": sel.Sections[1].PageSetup.TextColumns.SetCount(CapabilityArgs.I(a,"count",1,1,12)); break;
+                case "page.orientation": { string orient=CapabilityArgs.S(a,"orientation","portrait").Trim().ToLowerInvariant(); if(orient!="portrait"&&orient!="landscape") throw new ArgumentException("orientation must be portrait or landscape."); var setup=sel.Sections[1].PageSetup; var expected=orient=="landscape"?Word.WdOrientation.wdOrientLandscape:Word.WdOrientation.wdOrientPortrait; PageSetupGuard.Execute("execute_office_capability","page_setup","section1","unknown",id,true,new[]{new PageSetupSpec("Orientation",PageSetupValue.Enum,expected,()=>setup.Orientation,v=>setup.Orientation=(Word.WdOrientation)v)}); break; }
+                case "page.margins": { var p=sel.Sections[1].PageSetup; PageSetupGuard.Execute("execute_office_capability","page_setup","section1","unknown",id,true,new[]{new PageSetupSpec("TopMargin",PageSetupValue.Double,(float)CapabilityArgs.D(a,"top",72,0,1000),()=>p.TopMargin,v=>p.TopMargin=Convert.ToSingle(v)),new PageSetupSpec("BottomMargin",PageSetupValue.Double,(float)CapabilityArgs.D(a,"bottom",72,0,1000),()=>p.BottomMargin,v=>p.BottomMargin=Convert.ToSingle(v)),new PageSetupSpec("LeftMargin",PageSetupValue.Double,(float)CapabilityArgs.D(a,"left",72,0,1000),()=>p.LeftMargin,v=>p.LeftMargin=Convert.ToSingle(v)),new PageSetupSpec("RightMargin",PageSetupValue.Double,(float)CapabilityArgs.D(a,"right",72,0,1000),()=>p.RightMargin,v=>p.RightMargin=Convert.ToSingle(v))}); break; }
+                case "page.columns": { var p=sel.Sections[1].PageSetup; int count=CapabilityArgs.I(a,"count",1,1,12); PageSetupGuard.Execute("execute_office_capability","page_setup","section1","unknown",id,true,new[]{new PageSetupSpec("TextColumns.Count",PageSetupValue.Int,count,()=>p.TextColumns.Count,v=>p.TextColumns.SetCount(Convert.ToInt32(v)))}); break; }
                 case "field.insert": doc.Fields.Add(sel.Range,Word.WdFieldType.wdFieldEmpty,OMNIX.Core.Security.OfficeWriteSafety.ValidateWordFieldCode(CapabilityArgs.S(a,"code","")),true); break;
                 case "footnote.add": doc.Footnotes.Add(sel.Range,Type.Missing,CapabilityArgs.S(a,"text","")); break;
                 case "endnote.add": doc.Endnotes.Add(sel.Range,Type.Missing,CapabilityArgs.S(a,"text","")); break;
@@ -951,8 +1437,107 @@ namespace OMNIX.Core.Context
             var root=CapabilityArgs.Obj(json); string id=CapabilityArgs.Capability(root);
             if(!OfficeCapabilityRegistry.Exists(HostType.PowerPoint,id)) throw new ArgumentException("Unsupported PowerPoint capability: "+id);
             var p=CapabilityArgs.ActivePresentation(app); if(p==null) throw new InvalidOperationException("No active presentation.");
-            string detail=CapabilityArgs.SafetyPreviewDetail(id,CapabilityArgs.Args(root)) ?? OfficeCapabilityMedia.DescribePreview(HostType.PowerPoint,id,CapabilityArgs.Args(root)) ?? OfficeCapabilityPowerPoint.DescribePreview(id,CapabilityArgs.Args(root));
-            return new WritePreview{ToolName=ToolNames.ExecuteOfficeCapability,Title="PowerPoint capability — "+id,Before="Presentation: "+p.Name+"; slides="+p.Slides.Count,After=detail??CapabilityArgs.PreviewDetail(id,CapabilityArgs.Args(root)),ArgumentsJson=json};
+            // Slide index bounds at preview, not after confirmation:
+            // slide.add index 999 / slide.move index 999 previewed
+            // clean and threw at apply.
+            var previewArgs=CapabilityArgs.Args(root);
+            if(id=="slide.add"&&previewArgs["index"]!=null)
+                CapabilityArgs.I(previewArgs,"index",p.Slides.Count+1,1,p.Slides.Count+1);
+            if(id=="slide.move"&&previewArgs["index"]!=null)
+                CapabilityArgs.I(previewArgs,"index",1,1,p.Slides.Count);
+            // Live-target overload: the presentation is in hand, so a
+            // missing/ambiguous/wrong-type slide/shape/section/layout
+            // is refused BEFORE the user confirms, not at apply.
+            string detail=CapabilityArgs.SafetyPreviewDetail(id,CapabilityArgs.Args(root)) ?? OfficeCapabilityMedia.DescribePreview(HostType.PowerPoint,id,CapabilityArgs.Args(root)) ?? OfficeCapabilityPowerPoint.DescribePreview(p,id,CapabilityArgs.Args(root));
+            OfficeCapabilityPowerPoint.ValidatePreviewTarget(p,id,CapabilityArgs.Args(root));
+            string pptAfter = detail ?? CapabilityArgs.PreviewDetail(id, CapabilityArgs.Args(root));
+            // Target existence/type/ambiguity is proven BEFORE
+            // confirmation, and the preview names the exact target
+            // (slide title, shape name/type, section name) instead
+            // of a bare index the user cannot verify.
+            string targetIdentity = ValidatePowerPointTarget(p, id, CapabilityArgs.Args(root));
+            if (targetIdentity != null)
+                pptAfter = pptAfter + "\nTarget: " + targetIdentity;
+            return new WritePreview{ToolName=ToolNames.ExecuteOfficeCapability,Title="PowerPoint capability — "+id,
+                TitleFa=CapabilityPreviewText.TitleFa("PowerPoint", id),
+                SummaryEn="Run PowerPoint capability " + id, SummaryFa=CapabilityPreviewText.SummaryFa("PowerPoint", id),
+                DetailsEn=CapabilityPreviewText.DetailsEn("Presentation: "+p.Name+"; slides="+p.Slides.Count, pptAfter),
+                DetailsFa=CapabilityPreviewText.DetailsFa("ارائه: "+p.Name+"؛ اسلایدها="+Localization.BidiText.LocalizeDigits(p.Slides.Count.ToString(), true), pptAfter),
+                Before="Presentation: "+p.Name+"; slides="+p.Slides.Count,After=pptAfter,ArgumentsJson=json};
+        }
+        private static string ValidatePowerPointTarget(Ppt.Presentation p, string id, JObject a)
+        {
+            if (id == "section.rename" || id == "section.delete")
+            {
+                var sections = p.SectionProperties;
+                int section = CapabilityArgs.I(a, "section", 1, 1, Math.Max(1, sections.Count));
+                if (sections.Count == 0)
+                    throw new InvalidOperationException("This presentation has no sections.");
+                string name = sections.Name(section);
+                int firstSlide = 0;
+                try { firstSlide = sections.FirstSlide(section); } catch { }
+                return "section " + section + " of " + sections.Count +
+                       " ('" + name + "'" +
+                       (firstSlide > 0 ? ", starting at slide " + firstSlide : "") + ")";
+            }
+            bool needsSlide = CapabilityArgs.Has(a, "slide") ||
+                id.StartsWith("shape.") || id.StartsWith("table.") ||
+                id.StartsWith("chart.") || id.StartsWith("text.") ||
+                id.StartsWith("notes.") || id.StartsWith("slide.") ||
+                id.StartsWith("picture.") || id.StartsWith("animation.") ||
+                id == "hyperlink.add";
+            if (!needsSlide || id == "slide.add" ||
+                id == "transition.apply_all")
+                return null;
+            int slideIndex = CapabilityArgs.I(a, "slide", 1, 1, Math.Max(1, p.Slides.Count));
+            if (p.Slides.Count == 0)
+                throw new InvalidOperationException("This presentation has no slides.");
+            var slide = p.Slides[slideIndex];
+            string identity = "slide " + slideIndex + " of " + p.Slides.Count;
+            try
+            {
+                if (slide.Shapes.HasTitle == Office.MsoTriState.msoTrue &&
+                    slide.Shapes.Title != null &&
+                    slide.Shapes.Title.HasTextFrame == Office.MsoTriState.msoTrue)
+                {
+                    string title = (slide.Shapes.Title.TextFrame.TextRange.Text ?? "").Trim();
+                    if (title.Length > 0)
+                        identity += " ('" + (title.Length > 80 ? title.Substring(0, 80) + "…" : title) + "')";
+                }
+            }
+            catch { }
+            if (CapabilityArgs.Has(a, "shape"))
+            {
+                string raw = CapabilityArgs.S(a, "shape", "").Trim();
+                if (raw.Length > 0)
+                {
+                    var shape = OfficeCapabilityPowerPoint.ResolveShapeChecked(slide, raw);
+                    if (id.StartsWith("table.") &&
+                        shape.HasTable != Office.MsoTriState.msoTrue)
+                        throw new InvalidOperationException("Shape '" + shape.Name + "' on slide " + slideIndex + " is not a table.");
+                    if (id.StartsWith("chart.") &&
+                        shape.HasChart != Office.MsoTriState.msoTrue)
+                        throw new InvalidOperationException("Shape '" + shape.Name + "' on slide " + slideIndex + " is not a chart.");
+                    if (id == "picture.crop" &&
+                        shape.Type != Office.MsoShapeType.msoPicture &&
+                        shape.Type != Office.MsoShapeType.msoLinkedPicture)
+                        throw new InvalidOperationException("Shape '" + shape.Name + "' on slide " + slideIndex + " is not a picture.");
+                    if (id == "shape.ungroup" &&
+                        shape.Type != Office.MsoShapeType.msoGroup)
+                        throw new InvalidOperationException("Shape '" + shape.Name + "' on slide " + slideIndex + " is not a group.");
+                    if ((id.StartsWith("text.") || id == "shape.text") &&
+                        shape.HasTextFrame != Office.MsoTriState.msoTrue)
+                        throw new InvalidOperationException("Shape '" + shape.Name + "' on slide " + slideIndex + " has no text frame.");
+                    identity += ", shape '" + shape.Name + "' (" + shape.Type + ")";
+                }
+            }
+            if (id.StartsWith("notes."))
+            {
+                var notes = CapabilityArgs.NotesBodyShape(slide);
+                if (notes == null || notes.TextFrame == null)
+                    throw new InvalidOperationException("Speaker-notes placeholder is unavailable on slide " + slideIndex + ".");
+            }
+            return identity;
         }
         public static void Apply(Ppt.Application app,string json)
         {
@@ -960,27 +1545,27 @@ namespace OMNIX.Core.Context
             if(!OfficeCapabilityRegistry.Exists(HostType.PowerPoint,id)) throw new ArgumentException("Unsupported PowerPoint capability: "+id);
             var p=CapabilityArgs.ActivePresentation(app); if(p==null) throw new InvalidOperationException("No active presentation.");
             Func<Ppt.Slide> slide=()=>p.Slides[CapabilityArgs.I(a,"slide",1,1,p.Slides.Count)];
-            Func<Ppt.Shape> shape=()=> { var s=slide(); string raw=CapabilityArgs.S(a,"shape","").Trim(); int ix; if(int.TryParse(raw,out ix)){ if(ix<1||ix>s.Shapes.Count) throw new ArgumentException("shape index must be between 1 and "+s.Shapes.Count+"."); return s.Shapes[ix]; } if(raw.Length==0) throw new ArgumentException("Missing shape."); return s.Shapes[raw]; };
+            Func<Ppt.Shape> shape=()=>OfficeCapabilityPowerPoint.ResolveShapeChecked(slide(),CapabilityArgs.S(a,"shape",""));
             switch(id)
             {
                 case "slide.add": { int ix=CapabilityArgs.I(a,"index",p.Slides.Count+1,1,p.Slides.Count+1); string l=CapabilityArgs.S(a,"layout","blank").Trim().ToLowerInvariant(); if(l!="blank"&&l!="title"&&l!="text") throw new ArgumentException("layout must be blank, title or text."); var layout=l=="title"?Ppt.PpSlideLayout.ppLayoutTitle:l=="text"?Ppt.PpSlideLayout.ppLayoutText:Ppt.PpSlideLayout.ppLayoutBlank; PowerPointMasterCom.AddSlide(p,ix,l!="blank",l=="text",layout); try{ if(app.ActiveWindow!=null) app.ActiveWindow.View.GotoSlide(ix); }catch{} break; }
-                case "slide.delete": slide().Delete(); break;
-                case "slide.duplicate": slide().Duplicate(); break;
-                case "slide.move": slide().MoveTo(CapabilityArgs.I(a,"index",1,1,p.Slides.Count)); break;
-                case "slide.background": { var s=slide(); s.FollowMasterBackground=Office.MsoTriState.msoFalse; s.Background.Fill.ForeColor.RGB=CapabilityArgs.ColorOle(CapabilityArgs.S(a,"color","")); s.Background.Fill.Solid(); break; }
-                case "shape.textbox": { var sh=slide().Shapes.AddTextbox(Office.MsoTextOrientation.msoTextOrientationHorizontal,(float)CapabilityArgs.D(a,"left",50,0,5000),(float)CapabilityArgs.D(a,"top",50,0,5000),(float)CapabilityArgs.D(a,"width",300,1,5000),(float)CapabilityArgs.D(a,"height",100,1,5000)); string text=CapabilityArgs.S(a,"text",""); sh.TextFrame.TextRange.Text=text; PowerPointMasterCom.ApplyTextDesign(slide(),sh,text,false); try{sh.Select();}catch{} break; }
+                case "slide.delete": { if(!CapabilityArgs.Has(a,"slide")) throw new ArgumentException("slide.delete needs an explicit slide index; refusing to delete slide 1 by default. This cannot be journal-reverted."); slide().Delete(); break; }
+                case "slide.duplicate": { if(!CapabilityArgs.Has(a,"slide")) throw new ArgumentException("slide.duplicate needs an explicit slide."); slide().Duplicate(); break; }
+                case "slide.move": { if(!CapabilityArgs.Has(a,"slide")||!CapabilityArgs.Has(a,"index")) throw new ArgumentException("slide.move needs explicit slide and index."); slide().MoveTo(CapabilityArgs.I(a,"index",1,1,p.Slides.Count)); break; }
+                case "slide.background": { var s=slide(); int rgb=CapabilityArgs.ColorOle(CapabilityArgs.S(a,"color","")); var oldFollow=s.FollowMasterBackground; int oldRgb=0; bool hadRgb=false; try{ oldRgb=s.Background.Fill.ForeColor.RGB; hadRgb=true; }catch{} try{ s.FollowMasterBackground=Office.MsoTriState.msoFalse; s.Background.Fill.ForeColor.RGB=rgb; s.Background.Fill.Solid(); if(s.Background.Fill.ForeColor.RGB!=rgb) throw new InvalidOperationException("Slide background read-back verification failed; previous background restored."); }catch{ try{ s.FollowMasterBackground=oldFollow; if(hadRgb){ s.Background.Fill.ForeColor.RGB=oldRgb; s.Background.Fill.Solid(); } }catch{} throw; } break; }
+                case "shape.textbox": { var sl=slide(); float left=(float)CapabilityArgs.D(a,"left",50,0,5000),top=(float)CapabilityArgs.D(a,"top",50,0,5000),width=(float)CapabilityArgs.D(a,"width",300,1,5000),height=(float)CapabilityArgs.D(a,"height",100,1,5000); string text=CapabilityArgs.S(a,"text",""); var sh=sl.Shapes.AddTextbox(Office.MsoTextOrientation.msoTextOrientationHorizontal,left,top,width,height); try{ sh.TextFrame.TextRange.Text=text; PowerPointMasterCom.ApplyTextDesign(sl,sh,text,false); if(!PowerPointFidelity.SameText(sh.TextFrame.TextRange.Text,text)) throw new InvalidOperationException("Textbox text read-back verification failed."); }catch{ try{sh.Delete();}catch{} throw; } try{sh.Select();}catch{} break; }
                 case "shape.add": { string t=PowerPointFidelity.ValidateAutoShapeType(CapabilityArgs.S(a,"type","rectangle")); float left=(float)CapabilityArgs.D(a,"left",50,0,5000),top=(float)CapabilityArgs.D(a,"top",50,0,5000),width=(float)CapabilityArgs.D(a,"width",200,1,5000),height=(float)CapabilityArgs.D(a,"height",100,1,5000); Ppt.Shape sh; if(t=="line") sh=slide().Shapes.AddLine(left,top,left+width,top+height); else sh=slide().Shapes.AddShape(OfficeCapabilityPowerPoint.MapAutoShape(t),left,top,width,height); try{sh.Select();}catch{} break; }
                 case "shape.delete": shape().Delete(); break;
-                case "shape.text": { var sh=shape(); if(sh.HasTextFrame!=Office.MsoTriState.msoTrue) throw new InvalidOperationException("Shape has no text frame."); string text=CapabilityArgs.S(a,"text",""); sh.TextFrame.TextRange.Text=text; if(!string.Equals(Agent.OfficePostconditions.NormalizeLineEndings(sh.TextFrame.TextRange.Text),Agent.OfficePostconditions.NormalizeLineEndings(text),StringComparison.Ordinal)) throw new InvalidOperationException("Shape text read-back verification failed; inspect the shape before retrying."); break; }
-                case "shape.position": { var sh=shape(); if(a["left"]!=null)sh.Left=(float)CapabilityArgs.D(a,"left",sh.Left,-5000,10000);if(a["top"]!=null)sh.Top=(float)CapabilityArgs.D(a,"top",sh.Top,-5000,10000);if(a["width"]!=null)sh.Width=(float)CapabilityArgs.D(a,"width",sh.Width,1,10000);if(a["height"]!=null)sh.Height=(float)CapabilityArgs.D(a,"height",sh.Height,1,10000);break; }
-                case "shape.format": { var sh=shape(); string fc=CapabilityArgs.S(a,"fillColor","");if(fc.Length>0){sh.Fill.ForeColor.RGB=CapabilityArgs.ColorOle(fc);sh.Fill.Solid();}string lc=CapabilityArgs.S(a,"lineColor","");if(lc.Length>0)sh.Line.ForeColor.RGB=CapabilityArgs.ColorOle(lc);if(sh.HasTextFrame==Office.MsoTriState.msoTrue){var ft=sh.TextFrame.TextRange.Font;string tc=CapabilityArgs.S(a,"fontColor","");if(tc.Length>0)ft.Color.RGB=CapabilityArgs.ColorOle(tc);if(a["fontSize"]!=null)ft.Size=(float)Agent.Database.DesignSystem.Ppt.ClampFontSize(CapabilityArgs.D(a,"fontSize",18,6,96));if(a["bold"]!=null)ft.Bold=CapabilityArgs.B(a,"bold")?Office.MsoTriState.msoTrue:Office.MsoTriState.msoFalse;}break; }
+                case "shape.text": { var sh=shape(); if(sh.HasTextFrame!=Office.MsoTriState.msoTrue) throw new InvalidOperationException("Shape has no text frame."); string text=CapabilityArgs.RequiredText(a); string oldText=sh.TextFrame.TextRange.Text??""; try{ sh.TextFrame.TextRange.Text=text; if(!string.Equals(Agent.OfficePostconditions.NormalizeLineEndings(sh.TextFrame.TextRange.Text),Agent.OfficePostconditions.NormalizeLineEndings(text),StringComparison.Ordinal)) throw new InvalidOperationException("Shape text read-back verification failed; previous text restored."); }catch{ try{sh.TextFrame.TextRange.Text=oldText;}catch{} throw; } break; }
+                case "shape.position": { PowerPointFidelity.ValidateShapePositionArgs(a); var sh=shape(); double? left=CapabilityArgs.Has(a,"left")?(double?)CapabilityArgs.D(a,"left",sh.Left,-5000,10000):null; double? top=CapabilityArgs.Has(a,"top")?(double?)CapabilityArgs.D(a,"top",sh.Top,-5000,10000):null; double? width=CapabilityArgs.Has(a,"width")?(double?)CapabilityArgs.D(a,"width",sh.Width,1,10000):null; double? height=CapabilityArgs.Has(a,"height")?(double?)CapabilityArgs.D(a,"height",sh.Height,1,10000):null; float oldL=sh.Left,oldT=sh.Top,oldW=sh.Width,oldH=sh.Height; try{ if(left.HasValue)sh.Left=(float)left.Value; if(top.HasValue)sh.Top=(float)top.Value; if(width.HasValue)sh.Width=(float)width.Value; if(height.HasValue)sh.Height=(float)height.Value; if((left.HasValue&&Math.Abs(sh.Left-left.Value)>0.5)||(top.HasValue&&Math.Abs(sh.Top-top.Value)>0.5)||(width.HasValue&&Math.Abs(sh.Width-width.Value)>0.5)||(height.HasValue&&Math.Abs(sh.Height-height.Value)>0.5)) throw new InvalidOperationException("shape.position read-back verification failed; previous geometry restored."); }catch{ try{sh.Left=oldL;sh.Top=oldT;sh.Width=oldW;sh.Height=oldH;}catch{} throw; } break; }
+                case "shape.format": { var sh=shape(); string fc=CapabilityArgs.S(a,"fillColor",""),lc=CapabilityArgs.S(a,"lineColor",""),tc=CapabilityArgs.S(a,"fontColor",""); int? fillRgb=fc.Length>0?(int?)CapabilityArgs.ColorOle(fc):null; int? lineRgb=lc.Length>0?(int?)CapabilityArgs.ColorOle(lc):null; int? fontRgb=tc.Length>0?(int?)CapabilityArgs.ColorOle(tc):null; float? fontSize=CapabilityArgs.Has(a,"fontSize")?(float?)Agent.Database.DesignSystem.Ppt.ClampFontSize(CapabilityArgs.D(a,"fontSize",18,6,96)):null; bool? bold=CapabilityArgs.Has(a,"bold")?(bool?)CapabilityArgs.B(a,"bold"):null; bool hasText=sh.HasTextFrame==Office.MsoTriState.msoTrue; if((fontRgb.HasValue||fontSize.HasValue||bold.HasValue)&&!hasText) throw new InvalidOperationException("Shape has no text frame."); int oldFill=0,oldLine=0,oldFont=0; float oldSize=0; var oldBold=Office.MsoTriState.msoFalse; try{ if(fillRgb.HasValue)oldFill=sh.Fill.ForeColor.RGB; if(lineRgb.HasValue)oldLine=sh.Line.ForeColor.RGB; if(hasText){ var f0=sh.TextFrame.TextRange.Font; if(fontRgb.HasValue)oldFont=f0.Color.RGB; if(fontSize.HasValue)oldSize=f0.Size; if(bold.HasValue)oldBold=f0.Bold; } }catch{} try{ if(fillRgb.HasValue){sh.Fill.ForeColor.RGB=fillRgb.Value;sh.Fill.Solid();} if(lineRgb.HasValue){sh.Line.Visible=Office.MsoTriState.msoTrue;sh.Line.ForeColor.RGB=lineRgb.Value;} if(hasText){ var ft=sh.TextFrame.TextRange.Font; if(fontRgb.HasValue)ft.Color.RGB=fontRgb.Value; if(fontSize.HasValue)ft.Size=fontSize.Value; if(bold.HasValue)ft.Bold=bold.Value?Office.MsoTriState.msoTrue:Office.MsoTriState.msoFalse; } }catch{ try{ if(fillRgb.HasValue){sh.Fill.ForeColor.RGB=oldFill;sh.Fill.Solid();} if(lineRgb.HasValue)sh.Line.ForeColor.RGB=oldLine; if(hasText){ var ft=sh.TextFrame.TextRange.Font; if(fontRgb.HasValue)ft.Color.RGB=oldFont; if(fontSize.HasValue)ft.Size=oldSize; if(bold.HasValue)ft.Bold=oldBold; } }catch{} throw; } break; }
                 case "shape.zorder": { var sh=shape(); string pos=CapabilityArgs.S(a,"position","front").Trim().ToLowerInvariant(); if(pos!="front"&&pos!="back"&&pos!="forward"&&pos!="backward") throw new ArgumentException("position must be front, back, forward or backward."); sh.ZOrder(pos=="back"?Office.MsoZOrderCmd.msoSendToBack:pos=="forward"?Office.MsoZOrderCmd.msoBringForward:pos=="backward"?Office.MsoZOrderCmd.msoSendBackward:Office.MsoZOrderCmd.msoBringToFront);break; }
                 case "shape.align": { var sh=shape(); string al=CapabilityArgs.S(a,"alignment","left").Trim().ToLowerInvariant(); if(al!="left"&&al!="center"&&al!="right"&&al!="top"&&al!="middle"&&al!="bottom") throw new ArgumentException("alignment must be left, center, right, top, middle or bottom."); try{ if(app.ActiveWindow!=null) app.ActiveWindow.View.GotoSlide(slide().SlideIndex); }catch{} sh.Select(); var range=app.ActiveWindow.Selection.ShapeRange; range.Align(al=="center"?Office.MsoAlignCmd.msoAlignCenters:al=="right"?Office.MsoAlignCmd.msoAlignRights:al=="top"?Office.MsoAlignCmd.msoAlignTops:al=="middle"?Office.MsoAlignCmd.msoAlignMiddles:al=="bottom"?Office.MsoAlignCmd.msoAlignBottoms:Office.MsoAlignCmd.msoAlignLefts,Office.MsoTriState.msoTrue);break; }
-                case "table.add": { var sh=slide().Shapes.AddTable(CapabilityArgs.I(a,"rows",2,1,75),CapabilityArgs.I(a,"columns",2,1,75),(float)CapabilityArgs.D(a,"left",50,0,5000),(float)CapabilityArgs.D(a,"top",50,0,5000),(float)CapabilityArgs.D(a,"width",500,1,5000),(float)CapabilityArgs.D(a,"height",200,1,5000)); PowerPointMasterCom.ApplyTableDesign(slide(),sh); try{sh.Select();}catch{} break; }
-                case "table.cell_text": { var sh=shape(); if(sh.HasTable!=Office.MsoTriState.msoTrue)throw new InvalidOperationException("Shape is not a table."); var cellRange=sh.Table.Cell(CapabilityArgs.I(a,"row",1,1,sh.Table.Rows.Count),CapabilityArgs.I(a,"column",1,1,sh.Table.Columns.Count)).Shape.TextFrame.TextRange; string text=CapabilityArgs.S(a,"text",""); cellRange.Text=text; if(!string.Equals(Agent.OfficePostconditions.NormalizeLineEndings(cellRange.Text),Agent.OfficePostconditions.NormalizeLineEndings(text),StringComparison.Ordinal)) throw new InvalidOperationException("Table cell text read-back verification failed; inspect the cell before retrying."); break; }
-                case "notes.set": { var sh=CapabilityArgs.NotesBodyShape(slide()); if(sh==null||sh.TextFrame==null) throw new InvalidOperationException("Speaker-notes placeholder is unavailable on this slide."); string text=CapabilityArgs.S(a,"text",""); sh.TextFrame.TextRange.Text=text; if(!PowerPointFidelity.SameText(sh.TextFrame.TextRange.Text,text)) throw new InvalidOperationException("Speaker-notes read-back verification failed; inspect the notes before retrying."); break; }
-                case "hyperlink.add": { var sh=shape(); sh.ActionSettings[Ppt.PpMouseActivation.ppMouseClick].Action=Ppt.PpActionType.ppActionHyperlink; sh.ActionSettings[Ppt.PpMouseActivation.ppMouseClick].Hyperlink.Address=OMNIX.Core.Security.OfficeWriteSafety.ValidateHyperlinkUrl(CapabilityArgs.S(a,"url",""));break; }
-                case "animation.fade": slide().TimeLine.MainSequence.AddEffect(shape(),Ppt.MsoAnimEffect.msoAnimEffectFade,Ppt.MsoAnimateByLevel.msoAnimateLevelNone,Ppt.MsoAnimTriggerType.msoAnimTriggerAfterPrevious); break;
+                case "table.add": { var sl=slide(); int rows=CapabilityArgs.I(a,"rows",2,1,75),cols=CapabilityArgs.I(a,"columns",2,1,75); float left=(float)CapabilityArgs.D(a,"left",50,0,5000),top=(float)CapabilityArgs.D(a,"top",50,0,5000),width=(float)CapabilityArgs.D(a,"width",500,1,5000),height=(float)CapabilityArgs.D(a,"height",200,1,5000); var sh=sl.Shapes.AddTable(rows,cols,left,top,width,height); try{ PowerPointMasterCom.ApplyTableDesign(sl,sh); }catch{ try{sh.Delete();}catch{} throw; } try{sh.Select();}catch{} break; }
+                case "table.cell_text": { var sh=shape(); if(sh.HasTable!=Office.MsoTriState.msoTrue)throw new InvalidOperationException("Shape is not a table."); int row=CapabilityArgs.I(a,"row",1,1,sh.Table.Rows.Count),col=CapabilityArgs.I(a,"column",1,1,sh.Table.Columns.Count); string text=CapabilityArgs.RequiredText(a); var cellRange=sh.Table.Cell(row,col).Shape.TextFrame.TextRange; string oldText=cellRange.Text??""; try{ cellRange.Text=text; PowerPointMasterCom.ApplyCellTextDesign(sh.Table.Cell(row,col).Shape, Agent.Database.DesignSystem.IsPersianText(text)); if(!string.Equals(Agent.OfficePostconditions.NormalizeLineEndings(cellRange.Text),Agent.OfficePostconditions.NormalizeLineEndings(text),StringComparison.Ordinal)) throw new InvalidOperationException("Table cell text read-back verification failed; previous text restored."); }catch{ try{cellRange.Text=oldText;}catch{} throw; } break; }
+                case "notes.set": { var sh=CapabilityArgs.NotesBodyShape(slide()); if(sh==null||sh.TextFrame==null) throw new InvalidOperationException("Speaker-notes placeholder is unavailable on this slide."); string text=CapabilityArgs.RequiredText(a); string oldText=sh.TextFrame.TextRange.Text??""; try{ sh.TextFrame.TextRange.Text=text; if(!PowerPointFidelity.SameText(sh.TextFrame.TextRange.Text,text)) throw new InvalidOperationException("Speaker-notes read-back verification failed; previous notes restored."); }catch{ try{sh.TextFrame.TextRange.Text=oldText;}catch{} throw; } break; }
+                case "hyperlink.add": { var sh=shape(); string url=OMNIX.Core.Security.OfficeWriteSafety.ValidateHyperlinkUrl(CapabilityArgs.S(a,"url","")); var settings=sh.ActionSettings[Ppt.PpMouseActivation.ppMouseClick]; var oldAction=settings.Action; string oldAddress=""; try{ oldAddress=settings.Hyperlink.Address??""; }catch{} try{ settings.Action=Ppt.PpActionType.ppActionHyperlink; settings.Hyperlink.Address=url; if(!string.Equals(settings.Hyperlink.Address,url,StringComparison.Ordinal)) throw new InvalidOperationException("Hyperlink read-back verification failed; previous action restored."); }catch{ try{ settings.Action=oldAction; if(oldAction==Ppt.PpActionType.ppActionHyperlink) settings.Hyperlink.Address=oldAddress; }catch{} throw; } break; }
+                case "animation.fade": { var s=slide(); var sh=shape(); OfficeCapabilityPowerPoint.RequireNoDuplicateAnimation(s,sh,Ppt.MsoAnimEffect.msoAnimEffectFade); s.TimeLine.MainSequence.AddEffect(sh,Ppt.MsoAnimEffect.msoAnimEffectFade,Ppt.MsoAnimateByLevel.msoAnimateLevelNone,Ppt.MsoAnimTriggerType.msoAnimTriggerAfterPrevious); break; }
                 case "transition.fade": slide().SlideShowTransition.EntryEffect=Ppt.PpEntryEffect.ppEffectFadeSmoothly; break;
                 default: if (OfficeCapabilityExtensions.TryApplyPowerPoint(app,id,a)) break; throw new ArgumentException("Unsupported PowerPoint capability: "+id);
             }

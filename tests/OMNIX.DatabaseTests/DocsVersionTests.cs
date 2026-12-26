@@ -4,7 +4,7 @@ using System.IO;
 using System.Text.RegularExpressions;
 using OMNIX.Core.Agent.Database;
 
-// Docs/version guard (v0.1): product version numbers are always exactly
+// Docs/version guard (v0.2): product version numbers are always exactly
 // two numbers everywhere user-visible. This scans every Markdown file for
 // three-or-more-segment version-looking literals (Latin or Persian digits)
 // and fails on any that is not an explicitly allowlisted third-party or
@@ -121,9 +121,9 @@ internal static class DocsVersionTests
         string competitor = Read(root, "docs/COMPETITOR-RESEARCH.md");
         string trace = Read(root, "docs/REQUIREMENTS-TRACEABILITY.md");
 
-        check(readme.Contains("Release status: v0.1") &&
+        check(readme.Contains("Release status: v0.2") &&
               readme.Contains("exactly two numbers"),
-            "docs-version: README states v0.1 and the two-number rule");
+            "docs-version: README states v0.2 and the two-number rule");
         check(contributing.Contains("Version numbers are always two numbers") &&
               contributing.Contains("Never\n  add a third number segment"),
             "docs-version: CONTRIBUTING states the two-number rule without an example violation");

@@ -1,4 +1,4 @@
-# OMNIX v0.1 — startup & memory audit
+# OMNIX v0.2 — startup & memory audit
 
 Scope: host load, ribbon/pane creation, settings/knowledge/skills
 lazy-vs-eager, assembly/resource loading, chat/database-compile

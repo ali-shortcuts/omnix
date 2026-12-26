@@ -1,4 +1,4 @@
-﻿# ============================================================================
+# ============================================================================
 # package.ps1 -- stages the validated VSTO handoff into installer/payload/.
 #
 # The build step must first create build/compiled-payload/<host>. Packaging no
@@ -17,12 +17,52 @@
 #     three host handoffs must be byte-identical (flat-payload dedup guard).
 #     See docs/SIZE-AUDIT.md.
 # ============================================================================
+param(
+    # Release packaging fails on a dirty tree / missing publisher
+    # certificate; local dev packaging must opt out explicitly.
+    [switch]$AllowDirtyTree,
+    [switch]$AllowMissingCertificate,
+    [string]$Version = '0.2'
+)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $root = Split-Path -Parent $PSScriptRoot
 $handoffRoot = Join-Path $PSScriptRoot 'compiled-payload'
 $payload = Join-Path $root 'installer\payload'
+
+# Resolve HEAD robustly in CI and locally. The previous form
+# (& git ... | Select-Object -First 1, gated on $LASTEXITCODE)
+# resolved '' on the windows-smoke runner under
+# $ErrorActionPreference='Stop' (pwsh native-command preference /
+# pipeline exit-code semantics), while build-with-fallbacks.ps1
+# (EAP='Continue') stamped the real commit -- so the handoff
+# guard compared a real commit against '' and always failed.
+# Capture git output directly, scope EAP to Continue for the
+# probe, and let the 40-hex shape be the proof. CI fallback:
+# OMNIX_SOURCE_SHA (exact checked-out head, if a workflow sets
+# it) then GITHUB_SHA; a fallback that is not the handoff commit
+# (e.g. a PR merge SHA) still fails the guard closed.
+function Resolve-OmnixHeadCommit {
+    $previousEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $candidate = & git -C $root rev-parse HEAD 2>$null
+        foreach ($line in @($candidate)) {
+            $text = ([string]$line).Trim().ToLowerInvariant()
+            if ($text -match '^[0-9a-f]{40}$') { return $text }
+        }
+    } catch { }
+    finally { $ErrorActionPreference = $previousEap }
+    foreach ($envName in @('OMNIX_SOURCE_SHA', 'GITHUB_SHA')) {
+        $value = [Environment]::GetEnvironmentVariable($envName)
+        if (-not [string]::IsNullOrWhiteSpace($value)) {
+            $text = $value.Trim().ToLowerInvariant()
+            if ($text -match '^[0-9a-f]{40}$') { return $text }
+        }
+    }
+    return ''
+}
 
 if (-not (Test-Path -LiteralPath $handoffRoot -PathType Container)) {
     throw "COMPILED_HANDOFF_GUARD: validated build handoff is missing: $handoffRoot"
@@ -34,8 +74,60 @@ $expectedPayload = [IO.Path]::GetFullPath((Join-Path $root 'installer\payload'))
 if ([IO.Path]::GetFullPath($payload) -ne $expectedPayload) {
     throw "PAYLOAD_PATH_GUARD: refusing to clear unexpected payload path: $payload"
 }
-if (Test-Path $payload) { Remove-Item -Recurse -Force $payload }
-New-Item -ItemType Directory -Force -Path $payload | Out-Null
+# -LiteralPath: a checkout path containing [ ] wildcard-expands
+# without it. A junctioned payload must lose only the link:
+# Remove-Item -Recurse through a junction clears the TARGET.
+function Remove-TreeNoFollow([string]$Path) {
+    # Link-safe clear: Remove-Item -Recurse through ANY junction
+    # in the tree (not only the root) clears its target.
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if ($null -eq $item) {
+        # Broken junction: Test-Path/Get-Item miss it, yet it
+        # blocks New-Item. Delete the link itself via .NET.
+        if ([IO.Directory]::Exists($Path) -or [IO.File]::Exists($Path)) {
+            try { [IO.Directory]::Delete($Path, $false) }
+            catch { [IO.File]::Delete($Path) }
+        }
+        return
+    }
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        Remove-Item -LiteralPath $Path -Force
+        return
+    }
+    if ($item.PSIsContainer) {
+        foreach ($child in @(Get-ChildItem -LiteralPath $Path -Force)) {
+            Remove-TreeNoFollow $child.FullName
+        }
+    }
+    Remove-Item -LiteralPath $Path -Force
+}
+# Validate the handoff identity BEFORE clearing/staging anything:
+# staging first and throwing later left a complete stale payload
+# on disk that a manual ISCC run would silently reuse.
+$earlyHandoffPath = Join-Path $handoffRoot 'handoff.json'
+if (-not (Test-Path -LiteralPath $earlyHandoffPath -PathType Leaf)) {
+    throw 'COMPILED_HANDOFF_GUARD: handoff.json is missing; rebuild with build/build-with-fallbacks.ps1 instead of packaging a stale compiled-payload.'
+}
+$earlyHandoff = Get-Content -LiteralPath $earlyHandoffPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$earlyHead = Resolve-OmnixHeadCommit
+if ([string]$earlyHandoff.TestId -ne 'OMNIX-COMPILED-HANDOFF-001' -or
+    $earlyHead -eq '' -or
+    [string]$earlyHandoff.SourceCommit -ne $earlyHead) {
+    throw "COMPILED_HANDOFF_GUARD: handoff was built from '$($earlyHandoff.SourceCommit)', not HEAD '$earlyHead'; rebuild before packaging."
+}
+if ([string]$earlyHandoff.Configuration -ne 'Release') {
+    throw "COMPILED_HANDOFF_GUARD: handoff Configuration is '$($earlyHandoff.Configuration)', not Release; refusing to package a Debug build as release."
+}
+if ($null -eq $earlyHandoff.Files -or @($earlyHandoff.Files).Count -eq 0) {
+    throw 'COMPILED_HANDOFF_GUARD: handoff.json carries no per-file hashes; rebuild with build/build-with-fallbacks.ps1 so every staged file can be verified.'
+}
+$handoffFileHashes = @{}
+foreach ($entry in @($earlyHandoff.Files)) {
+    $handoffFileHashes["$($entry.Host)/$($entry.Name)"] = [string]$entry.Sha256
+}
+
+Remove-TreeNoFollow $payload
+[void][IO.Directory]::CreateDirectory($payload)
 
 $hosts = @('OMNIX.Excel', 'OMNIX.Word', 'OMNIX.PowerPoint')
 # .lic: VSTO manifest generation emits development-license.lic into
@@ -125,7 +217,26 @@ foreach ($hostProject in $hosts) {
     if ($runtimeFiles.Count -lt 3) {
         throw "COMPILED_HANDOFF_GUARD: too few runtime files for $hostProject ($($runtimeFiles.Count))."
     }
+    # Exact filename allowlist + per-file handoff hash: staging
+    # every .dll/.config that happens to sit in the handoff let an
+    # extra/stale unsigned file ship, and only Core was ever
+    # compared to the handoff identity.
+    $allowedNames = @(
+        "$hostProject.dll", "$hostProject.dll.manifest",
+        "$hostProject.vsto", "$hostProject.dll.config",
+        'OMNIX.Core.dll', 'Newtonsoft.Json.dll',
+        'Microsoft.Office.Tools.Common.v4.0.Utilities.dll',
+        'development-license.lic'
+    )
     foreach ($file in $runtimeFiles) {
+        if ($allowedNames -notcontains $file.Name) {
+            throw "PAYLOAD_ALLOWLIST_GUARD: unexpected file '$($file.Name)' in $hostProject handoff; refusing to stage a file the build does not produce."
+        }
+        $expectedHash = $handoffFileHashes["$hostProject/$($file.Name)"]
+        $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+        if ([string]::IsNullOrWhiteSpace($expectedHash) -or $expectedHash -ne $actualHash) {
+            throw "COMPILED_HANDOFF_GUARD: '$($file.Name)' in $hostProject handoff does not match its handoff hash; rebuild instead of packaging a swapped/stale file."
+        }
         Copy-PayloadFile $file.FullName
     }
 }
@@ -189,8 +300,8 @@ if ($pfxFiles.Count -gt 0) {
 
 $cert = Join-Path $root 'build\cert\OMNIX.cer'
 if (Test-Path -LiteralPath $cert -PathType Leaf) {
-    Copy-Item -LiteralPath $cert -Destination $payload -Force
-    Write-Host 'OMNIX.cer staged (public certificate only).'
+    # Classify BEFORE staging: a private-key-bearing file renamed
+    # OMNIX.cer must never even enter the payload folder.
     # Stage the exact-thumbprint marker the uninstaller needs to remove a
     # DEVELOPMENT certificate from the current-user stores. Without this
     # the uninstaller's cert cleanup is dead code. classify-dev-cert.ps1
@@ -202,7 +313,7 @@ if (Test-Path -LiteralPath $cert -PathType Leaf) {
     $thumbprintMarker = Join-Path $payload 'dev-cert-thumbprint.txt'
     $powerShellExe = (Get-Process -Id $PID).Path
     & $powerShellExe -NoProfile -NonInteractive -File $classifyScript `
-        -CertPath (Join-Path $payload 'OMNIX.cer') -OutputPath $thumbprintMarker
+        -CertPath $cert -OutputPath $thumbprintMarker
     $classifyExit = $LASTEXITCODE
     if ($classifyExit -eq 0) {
         $thumbprint = (Get-Content -LiteralPath $thumbprintMarker -Raw).Trim()
@@ -216,7 +327,12 @@ if (Test-Path -LiteralPath $cert -PathType Leaf) {
     } else {
         throw "CERT_MARKER_GUARD: classify-dev-cert.ps1 failed with exit $classifyExit; refusing to package an unclassified publisher certificate."
     }
+    Copy-Item -LiteralPath $cert -Destination $payload -Force
+    Write-Host 'OMNIX.cer staged (public certificate only).'
 } else {
+    if (-not $AllowMissingCertificate) {
+        throw 'CERT_GUARD: OMNIX.cer is missing; refusing to package an installer without the publisher certificate (pass -AllowMissingCertificate only for local dev).'
+    }
     Write-Warning 'No OMNIX.cer found -- the installer will run without the development certificate trust helper.'
 }
 
@@ -255,25 +371,50 @@ if (-not (Test-Path -LiteralPath $diagnosePath -PathType Leaf)) {
 Copy-Item -LiteralPath $diagnosePath -Destination $payload -Force
 Write-Host 'OMNIX-Diagnose.bat staged.'
 
-$payloadPrivateKeys = @(Get-ChildItem $payload -Recurse -Filter '*.pfx' -File -ErrorAction SilentlyContinue)
+# LiteralPath + no SilentlyContinue: a [ ] checkout path or an
+# unreadable subtree silently skipped the private-key gate.
+$payloadPrivateKeys = @(Get-ChildItem -LiteralPath $payload -Recurse -Filter '*.pfx' -File -ErrorAction Stop)
 if ($payloadPrivateKeys.Count -gt 0) {
     throw 'Private key detected in installer payload. Packaging aborted.'
 }
 
 # Create a deterministic, installed build identity BEFORE the payload inventory is generated.
 # This is the cryptographic source -> installed-payload bridge used by real-machine release evidence.
-$sourceCommit = ''
-try {
-    $candidate = (& git -C $root rev-parse HEAD 2>$null | Select-Object -First 1)
-    if ($LASTEXITCODE -eq 0 -and [string]$candidate -match '^[0-9a-fA-F]{40}$') {
-        $sourceCommit = ([string]$candidate).Trim().ToLowerInvariant()
-    }
-} catch { }
+$sourceCommit = Resolve-OmnixHeadCommit
 if ($sourceCommit -notmatch '^[0-9a-f]{40}$') {
     throw 'PAYLOAD_IDENTITY_GUARD: could not resolve the exact Git source commit.'
 }
-$porcelain = @(& git -C $root status --porcelain --untracked-files=no 2>$null)
-$sourceDirty = ($LASTEXITCODE -ne 0 -or $porcelain.Count -gt 0)
+# Dirty = tracked CONTENT differs from HEAD. The previous probe
+# (git status --porcelain --untracked-files=no) failed this guard
+# on the windows-smoke runner after a clean checkout + build, with
+# no path named, so the cause was undiagnosable from CI logs.
+# git diff HEAD --ignore-cr-at-eol asks the exact release-evidence
+# question -- is any tracked source content different from the
+# stamped commit -- ignoring CR-only line-ending rewrites (git
+# normalizes those itself under text=auto; they are not a source
+# change). Untracked build output stays excluded, as before.
+# build-with-fallbacks.ps1 stamps handoff SourceDirty with the
+# identical probe so the two guards can never disagree. The throw
+# names the dirty paths (bounded) and the git exit code.
+# Same EAP scoping as Resolve-OmnixHeadCommit: a git stderr line
+# must not throw under EAP='Stop' and skip the dirty check.
+$previousEap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    $dirtyPaths = @(& git -C $root diff --name-only --ignore-cr-at-eol HEAD -- 2>$null |
+        Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+    $dirtyExit = $LASTEXITCODE
+} catch {
+    $dirtyPaths = @()
+    $dirtyExit = 1
+} finally { $ErrorActionPreference = $previousEap }
+$sourceDirty = ($dirtyExit -ne 0 -or $dirtyPaths.Count -gt 0)
+if ($sourceDirty -and -not $AllowDirtyTree) {
+    $named = @($dirtyPaths | Select-Object -First 20) -join ', '
+    if ($dirtyPaths.Count -gt 20) { $named += " (+$($dirtyPaths.Count - 20) more)" }
+    if (-not $named) { $named = '(no paths; git probe failed)' }
+    throw "PAYLOAD_IDENTITY_GUARD: working tree is dirty (git exit $dirtyExit; tracked content differs from HEAD: $named); refusing to package release evidence from uncommitted source (pass -AllowDirtyTree only for local dev)."
+}
 if ($sourceDirty) {
     Write-Warning 'Working tree is dirty: payload identity is stamped SourceDirty=true and must not be used as release evidence.'
 }
@@ -290,7 +431,15 @@ if ([string]$handoff.TestId -ne 'OMNIX-COMPILED-HANDOFF-001' -or
     [string]$handoff.SourceCommit -ne $sourceCommit) {
     throw "COMPILED_HANDOFF_GUARD: handoff was built from '$($handoff.SourceCommit)', not HEAD '$sourceCommit'; rebuild before packaging."
 }
-if ([bool]$handoff.SourceDirty) { $sourceDirty = $true }
+if ([bool]$handoff.SourceDirty) {
+    $sourceDirty = $true
+    if (-not $AllowDirtyTree) {
+        throw 'PAYLOAD_IDENTITY_GUARD: compiled handoff was built from a dirty tree; refusing to package.'
+    }
+}
+if ([string]$handoff.Configuration -ne 'Release') {
+    throw "COMPILED_HANDOFF_GUARD: handoff Configuration is '$($handoff.Configuration)', not Release; refusing to package a Debug build as release."
+}
 
 function Payload-Hash([string]$name) {
     $path = Join-Path $payload $name
@@ -305,6 +454,7 @@ $buildIdentity = [ordered]@{
     EvidenceSchema = 1
     SourceCommit = $sourceCommit
     SourceDirty = [bool]$sourceDirty
+    Version = $Version
     CoreSha256 = Payload-Hash 'OMNIX.Core.dll'
     ExcelSha256 = Payload-Hash 'OMNIX.Excel.dll'
     WordSha256 = Payload-Hash 'OMNIX.Word.dll'
@@ -318,7 +468,10 @@ if ($identityCheck.TestId -ne 'OMNIX-BUILD-IDENTITY-001' -or
     [int]$identityCheck.EvidenceSchema -lt 1 -or
     [string]$identityCheck.SourceCommit -ne $sourceCommit -or
     [string]$identityCheck.CoreSha256 -ne (Payload-Hash 'OMNIX.Core.dll') -or
-    [string]$identityCheck.CoreSha256 -ne [string]$handoff.CoreSha256) {
+    [string]$identityCheck.CoreSha256 -ne [string]$handoff.CoreSha256 -or
+    [string]$identityCheck.ExcelSha256 -ne [string]$handoff.ExcelSha256 -or
+    [string]$identityCheck.WordSha256 -ne [string]$handoff.WordSha256 -or
+    [string]$identityCheck.PowerPointSha256 -ne [string]$handoff.PowerPointSha256) {
     throw 'PAYLOAD_IDENTITY_GUARD: generated build identity did not round-trip correctly.'
 }
 Write-Host "Installed payload identity created for source $sourceCommit."
@@ -351,7 +504,7 @@ or "Local Only" (data stays on this PC). Existing choices survive upgrades.
 Logs: %LOCALAPPDATA%\OMNIX\logs\
 If the OMNIX tab does not appear, double-click OMNIX-Diagnose.bat in this
 folder and send a screenshot of its window plus omnix-bugs.json.
-'@ | Set-Content -Path $readmeFirst -Encoding UTF8
+'@ | Set-Content -LiteralPath $readmeFirst -Encoding UTF8
 
 # Size/secret hygiene gate over the FINAL staged payload (after cert, scripts,
 # build identity and README are added): debug symbols, private keys and
@@ -381,6 +534,20 @@ $gacLeaks = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Where-Object 
 if ($gacLeaks.Count -gt 0) {
     throw "PAYLOAD_GAC_GUARD: GAC/PIA assemblie(s) staged in payload: $(($gacLeaks | ForEach-Object { $_.Name }) -join ', '). PIA types are embedded and VSTO/WPF bind from the GAC (Private=False); these must not ship; see docs/SIZE-AUDIT.md."
 }
+
+# Payload manifests (both names, union): payload-manifest.txt drives
+# the installer's stale-payload sweep; OMNIX-payload-manifest.txt is
+# captured before [Files] overwrites it so the next upgrade deletes
+# previously-shipped files the new payload dropped (ui1107). Each
+# manifest lists both manifest names so neither sweep deletes the
+# other manifest.
+$manifestNames = @(Get-ChildItem -LiteralPath $payload -File |
+    ForEach-Object { $_.Name })
+$manifestNames += @('payload-manifest.txt', 'OMNIX-payload-manifest.txt')
+$manifestNames = @($manifestNames | Sort-Object -Unique)
+$manifestNames | Set-Content -LiteralPath (Join-Path $payload 'payload-manifest.txt') -Encoding ASCII
+$payloadManifest = Join-Path $payload 'OMNIX-payload-manifest.txt'
+$manifestNames | Set-Content -LiteralPath $payloadManifest -Encoding ASCII
 
 $payloadFiles = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Sort-Object FullName)
 $payloadTotalBytes = [int64](($payloadFiles | Measure-Object -Property Length -Sum).Sum)

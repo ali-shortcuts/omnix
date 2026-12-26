@@ -180,7 +180,7 @@ internal static class CompetitorLaneTests
             Story = "main", Text = "hello"
         };
         string key = WordReview.RevisionKey(revision);
-        Eq(16, key.Length, "competitor: revision key is a short fingerprint");
+        Eq(32, key.Length, "competitor: revision key is a short fingerprint");
         Check(WordReview.MatchesKey(revision, key),
             "competitor: revision matches its own key");
         Check(WordReview.MatchesKey(revision, null) &&

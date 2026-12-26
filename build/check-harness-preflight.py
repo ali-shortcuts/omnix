@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Preflight class audit for the WPF workspace-startup harness (v0.1).
+"""Preflight class audit for the WPF workspace-startup harness (v0.2).
 
 PR209 CI repeatedly burned the full 240s outer kill on hangs that were
 anonymous or misattributed (template steps, segment duplicate breaker,
@@ -79,16 +79,16 @@ for name, budget in named:
     print("  %-42s %6d" % (name, budget))
 print("  worst-case budget sum (3 WPF cycles): %d ms" % worst)
 check(len(named) >= 24, "harness: >=24 bounded phases enumerated (%d)" % len(named))
-check(all(0 < b <= 235000 for _, b in named),
-      "harness: every phase budget explicit and <= 235s global cap")
+check(all(0 < b <= 415000 for _, b in named),
+      "harness: every phase budget explicit and <= 415s global cap")
 check(not re.search(r'(?<!Bounded)\bPhase\("', harness),
       "harness: no unbounded Phase() remains")
 check(any(n == "Prelude" for n, _ in named),
       "harness: prelude (cold localization/parsers) is phased")
-check("Math.Min(Clock.ElapsedMilliseconds+budgetMs,235000)" in harness,
-      "harness: watchdog deadline capped at 235s global bound")
-check("WaitForExit(240000)" in harness,
-      "harness: outer kill 240s, outside the 235s watchdog cap")
+check("Math.Min(Clock.ElapsedMilliseconds+budgetMs,415000)" in harness,
+      "harness: watchdog deadline capped at 415s global bound")
+check("WaitForExit(420000)" in harness,
+      "harness: outer kill 420s, outside the 415s watchdog cap")
 
 # --- waits --------------------------------------------------------------
 getresult = [ln.strip() for ln in harness.splitlines()
@@ -103,8 +103,8 @@ check("DispatcherPriority.Send,exitFrame" in harness
       and "DispatcherPriority.Background,exitFrame" in harness,
       "harness: frame exit timer-enforced at Send, drained at Background")
 pumped = [int(x) for x in re.findall(r'WaitPumped(?:Task)?\(.*?,\s*(\d+),', harness, re.S)]
-check(pumped and all(1000 <= b <= 60000 for b in pumped),
-      "harness: %d pumped waits, budgets 1s..60s" % len(pumped))
+check(pumped and all(1000 <= b <= 100000 for b in pumped),
+      "harness: %d pumped waits, budgets 1s..100s (segment arms 24-26 rounds)" % len(pumped))
 pumps = [int(x) for x in re.findall(r'PumpDispatcher\((\d+),', harness)]
 check(pumps and all(b <= 10000 for b in pumps),
       "harness: %d strict dispatcher drains, budgets <=10s" % len(pumps))
@@ -113,9 +113,9 @@ check(sorted(sleeps) == ["250", "5", "5"],
       "harness: Thread.Sleep only at audited sites (pump yield x2, slow fixture)")
 
 # --- fixtures / assertions vs product ------------------------------------
-check('"offset\\":"+Calls' in harness or '"offset\\":" + Calls' in harness
-      or 'offset\\":"+Calls' in harness,
-      "fixture: segment provider uses distinct offset per round")
+check('ToolNames.VerifyExecutionPlan' in harness
+      and '"segment-"+Calls' in harness,
+      "fixture: segment filler is verify_execution_plan with distinct id per round (read filler stops at alignment guard call 9)")
 check("progress?26:24" in harness,
       "fixture: segment gates asserted at 24 (no progress) / 26 (progress)")
 check("steps.Count==(host==HostType.Word?5:3)" in harness,
@@ -192,11 +192,14 @@ check("compile input missing" in harness,
       "harness: every csc reference Test-Path checked before compile")
 check("::error title=WPF harness csc compile" in harness,
       "harness: csc failure annotated with captured compiler output")
+check("workspace-startup-diagnostics.log" in harness
+      and "OverallPass=$false" in harness,
+      "harness: diagnostics log+json written on failure too (not only success)")
 
 # --- quadratic regex sites stay bounded -----------------------------------
 redactor = (ROOT / "src/OMNIX.Core/Logging/LogRedactor.cs").read_text()
-check(redactor.count("[A-Za-z0-9]{1,32}[_-]){0,8}") == 3,
-      "regex: secret-name prefix bounded in all 3 patterns")
+check(redactor.count("[A-Za-z0-9]{1,32}[_-]){0,8}") == 6,
+      "regex: secret-name prefix bounded in all 6 patterns")
 check(redactor.count(r"{1,64}@[A-Za-z0-9.\-]{1,255}") == 2,
       "regex: email parts RFC-bounded in both patterns")
 check("{1,2048})\\?" in redactor and "{1,2048})#" in redactor
@@ -205,10 +208,10 @@ check("{1,2048})\\?" in redactor and "{1,2048})#" in redactor
 check("[A-Za-z0-9]+[_-])*" not in redactor,
       "regex: no unbounded secret-name prefix remains")
 formula = (ROOT / "src/OMNIX.Core/Agent/Database/FormulaCatalog.cs").read_text()
-check("[A-Z0-9\\.]{0,63}" in formula,
-      "regex: Excel function-name pattern bounded")
+check("Linear scanner, fail-closed" in formula and "[A-Z0-9" not in formula,
+      "regex: Excel function-name scan linear/fail-closed, no unbounded pattern")
 markdown = (ROOT / "src/OMNIX.Core/Ui/Markdown/MarkdownRenderer.cs").read_text()
-check(r"\[([^\[\]]{1,500})\]\(([^)]{1,2048})\)" in markdown,
+check(r'!?\[([^\[\]]{1,500})\]\(([^()\s]{1,2048}(?:\([^()\s]{0,512}\)[^()\s]{0,512}){0,4})(?:\s+""[^""\n]{0,200}"")?\)' in markdown,
       "regex: markdown link pattern bounded, no nested '['")
 direction = (ROOT / "src/OMNIX.Core/Localization/TextDirection.cs").read_text()
 check("[^\\s@]{1,64}@" in direction,
@@ -741,7 +744,13 @@ for _gate in sorted((ROOT / "build").glob("*contract*.ps1")):
         if _ln.lstrip().startswith("#"):
             continue
         # Helper calls: Need/Require/Forbid/Require-Contains/...
+        # Also after a one-line loop opener: foreach (...) { Require ... }
+        # (adaptive-provider gate, v0.2 CI: the stale
+        # 'category=rate_limit_or_quota' needle hid behind `)) {` and
+        # was never simulated, so it failed only on Windows).
         _m = re.match(r"\s*([\w-]+)\s+(.+)$", _ln)
+        if not (_m and _m.group(1) in _sem):
+            _m = re.search(r"\{\s*([\w-]+)\s+(.+)$", _ln)
         if _m and _m.group(1) in _sem \
                 and not _ln.lstrip().startswith("function"):
             _pol, _mode = _sem[_m.group(1)]
@@ -857,11 +866,17 @@ _src_cs = {str(_p.relative_to(ROOT)): _read(_p)
            for _p in _walk("src", {".cs"})}
 _src_all = "\n".join(_src_cs.values())
 _xaml_names = {}
+import xml.etree.ElementTree as _ET
 for _p in _walk("src", {".xaml"}):
-    for _m in re.finditer(r'<([\w:]+)[^>]*?\s(?:x:Name|Name)="(\w+)"',
-                          _read(_p)):
-        _xaml_names.setdefault(_m.group(2), set()).add(
-            _m.group(1).split(":")[-1])
+    try:
+        _root = _ET.parse(_p).getroot()
+    except Exception:
+        continue
+    for _el in _root.iter():
+        _tag = _el.tag.split("}")[-1].split(":")[-1]
+        for _k, _v in _el.attrib.items():
+            if _k.split("}")[-1].split(":")[-1] == "Name" and _v:
+                _xaml_names.setdefault(_v, set()).add(_tag)
 _code_names = set(re.findall(r'\bName\s*=\s*"([^"]+)"', _src_all))
 _en_values = set(re.findall(
     r'x:Key="[^"]+">([^<]*)<',
@@ -980,7 +995,7 @@ for _path, _text in _corpus.items():
         continue
     for _m in re.finditer(
             r'^\s*public\s+(?:static\s+|sealed\s+|abstract\s+|'
-            r'virtual\s+|override\s+|async\s+)*[\w<>\[\],.? ]+?'
+            r'virtual\s+|override\s+|async\s+)*[\w\x3c\x3e\[\],.? ]+?'
             r'\s(\w+)\s*\(', _text, re.M):
         if _m.group(1) in ("ToString", "Equals", "GetHashCode",
                            "Dispose", "CompareTo"):
@@ -1022,10 +1037,249 @@ check(not _stale_docs,
       "current docs match shipped UI (no stale labels/controls) %s"
       % _stale_docs[:8])
 
+
+# --- C# semantic preflight: duplicate locals + null-to-value-type ---
+# v0.2 exact-head CI: CS0128 duplicate 'catalogError'
+# (HuggingFaceAdapter), CS0136 switch-case 'effectiveRetryAfter'
+# (ProviderContracts), CS1503 null->long (ChatView RecordStructured
+# arg 7). All three files are outside the Linux test compile (59 of
+# 150 Core files: adapters/gateway/UI/Office COM), and Roslyn
+# stub-compile skips body binding when WPF/Office types are missing,
+# so only Windows CI saw them. This static pass covers the class:
+# scope-tracked duplicate local declarations (incl. switch-case
+# locals, which share the switch scope) and null literals passed to
+# non-nullable value-type parameters of repo-declared methods.
+import bisect as _bisect
+_CS_STRIP = re.compile(
+    r'//[^\n]*|/\*.*?\*/|@?"(?:[^"\\]|\\.|"")*"'
+    r'|\$?"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'', re.S)
+_CS_DECL = re.compile(
+    r'(?:^|[;{}():])\s*(?:const\s+)?(var|int\?|long\?|bool\?|double\?|float\?'
+    r'|decimal\?|string|int|long|bool|double|float|decimal|byte|short'
+    r'|uint|ulong|char|object|dynamic'
+    r'|[A-Z][\w]*(?:\.[A-Z][\w]*)*(?:\x3c[\w\x3c\x3e\[\],.? ]{0,80}\x3e)?'
+    r'(?:\[\])?\??)\s+([a-z_][\w]*)\s*(?==|;|,|\)|\bin\b)')
+_CS_KEYWORDS = {
+    'return', 'if', 'else', 'while', 'for', 'foreach', 'switch',
+    'case', 'catch', 'using', 'lock', 'new', 'throw', 'await', 'in',
+    'out', 'ref', 'is', 'as', 'typeof', 'sizeof', 'nameof', 'checked',
+    'unchecked', 'fixed', 'get', 'set', 'add', 'remove', 'where',
+    'select', 'from', 'join', 'group', 'orderby', 'let', 'into', 'on',
+    'equals', 'by', 'yield', 'base', 'this', 'null', 'true', 'false',
+    'void', 'class', 'struct', 'interface', 'enum', 'namespace',
+    'public', 'private', 'protected', 'internal', 'static', 'sealed',
+    'abstract', 'virtual', 'override', 'readonly', 'const', 'event',
+    'delegate', 'operator', 'implicit', 'explicit', 'extern', 'unsafe',
+    'volatile', 'params', 'global', 'partial', 'async', 'when', 'do',
+    'break', 'continue', 'goto', 'default', 'try', 'finally',
+    'stackalloc', 'record', 'init'}
+_CS_VALUE = {'long', 'int', 'bool', 'double', 'float', 'decimal',
+             'byte', 'sbyte', 'short', 'ushort', 'uint', 'ulong',
+             'char', 'DateTime', 'TimeSpan', 'Guid', 'DateTimeOffset',
+             'CancellationToken', 'IntPtr', 'UIntPtr'}
+_cs_files = []
+for _base in ("src", "tests"):
+    for _p in sorted((ROOT / _base).rglob("*.cs")):
+        _raw = _p.read_text(encoding="utf-8-sig", errors="replace")
+        # Comments blank out; literals become a placeholder token so
+        # a trailing string/char argument still counts as an argument
+        # (blanking it dropped the last arg, shifting null checks
+        # onto the wrong parameter: ProviderPinPolicy.Decide).
+        _cs_files.append((str(_p.relative_to(ROOT)),
+                          _CS_STRIP.sub(
+                              lambda m: "".join(
+                                  "\n" if c == "\n" else
+                                  " " if m.group().startswith("/")
+                                  else "0"
+                                  for c in m.group()), _raw)))
+
+
+def _cs_dup_locals(_path, _s):
+    _nl = [m.start() for m in re.finditer("\n", _s)]
+    _line = lambda pos: _bisect.bisect_left(_nl, pos) + 1
+    _findings, _stack, _pending, _paren, _awaiting = \
+        [], [({}, "root")], [], 0, False
+    _events = [(m.start(), 0, m.group())
+               for m in re.finditer(r"[{}();]", _s)]
+    _events += [(m.start(1), 1, m) for m in _CS_DECL.finditer(_s)]
+    _events.sort(key=lambda e: (e[0], e[1]))
+    for _pos, _kind, _obj in _events:
+        if _kind == 0:
+            if _obj == "(":
+                _paren += 1
+            elif _obj == ")":
+                _paren -= 1
+                if _paren == 0 and _pending:
+                    _awaiting = True
+            elif _obj == "{":
+                _seg = re.split(r"[;{}]", _s[max(0, _pos - 250):_pos])[-1]
+                if re.search(r"\b(namespace|class|struct|interface|enum)\b",
+                             _seg) and "(" not in _seg:
+                    _stack.append(({}, "type"))
+                else:
+                    _scope = {}
+                    for _n, _l in _pending:
+                        _scope[_n] = _l
+                    _pending, _awaiting = [], False
+                    _stack.append((_scope, "block"))
+            elif _obj == ";":
+                # Header decls (foreach/for/using) whose body is a
+                # single statement expire at its semicolon instead of
+                # polluting the next unrelated block.
+                if _awaiting and _paren == 0:
+                    _pending, _awaiting = [], False
+            else:
+                if len(_stack) > 1:
+                    _stack.pop()
+                _pending, _awaiting = [], False
+            continue
+        _typ, _name = _obj.group(1), _obj.group(2)
+        if _name in _CS_KEYWORDS or _typ in _CS_KEYWORDS:
+            continue
+        if _paren > 0:
+            _pre = _s[:_obj.start(1)].rstrip()
+            if re.search(r"\b(out|ref|is|as)\s*$", _pre):
+                continue
+            if _pre.endswith("(") or _pre.endswith(","):
+                _pending.append((_name, _line(_obj.start(2))))
+            continue
+        if _stack[-1][1] != "block":
+            continue
+        for _scope, _k in reversed(_stack):
+            if _k == "type":
+                break
+            if _name in _scope:
+                _findings.append(
+                    "%s:%d duplicate local %r (first line %d)"
+                    % (_path, _line(_obj.start(2)), _name, _scope[_name]))
+                break
+        _stack[-1][0][_name] = _line(_obj.start(2))
+    return _findings
+
+
+_cs_dups = []
+for _path, _s in _cs_files:
+    _cs_dups += _cs_dup_locals(_path, _s)
+check(not _cs_dups,
+      "cs semantic: no duplicate locals (CS0128/CS0136 class) %s"
+      % _cs_dups[:8])
+
+for _path, _s in _cs_files:
+    for _m in re.finditer(r"\b(?:enum|struct)\s+([A-Z]\w*)", _s):
+        _CS_VALUE.add(_m.group(1))
+
+
+def _cs_split_top(_s):
+    _parts, _depth, _cur = [], 0, ""
+    for _c in _s:
+        if _c in "([<{":
+            _depth += 1
+        elif _c in ")]>}":
+            _depth -= 1
+        if _c == "," and _depth == 0:
+            _parts.append(_cur)
+            _cur = ""
+        else:
+            _cur += _c
+    if _cur.strip():
+        _parts.append(_cur)
+    return [a.strip() for a in _parts]
+
+
+_cs_sigs = {}
+for _path, _s in _cs_files:
+    for _m in re.finditer(
+            r"(?:public|private|protected|internal|static|sealed|virtual"
+            r"|override|abstract|async|extern|partial|new|\s)+"
+            r"(?:[\w\x3c\x3e\[\],.?]+\s+)?([A-Z]\w*)\s*\(([^()]*)\)"
+            r"\s*(?::\s*(?:base|this)\s*\([^()]*\))?"
+            r"\s*(?:where[^{;]*)?[{;]", _s):
+        _plist = []
+        if _m.group(2).strip():
+            for _p in _cs_split_top(_m.group(2)):
+                _mm = re.match(
+                    r"\s*(params\s+)?(?:ref\s+|out\s+|in\s+|this\s+)*"
+                    r"([\w\x3c\x3e\[\].?, ]+?)\s+(\w+)(\s*=.*)?$", _p)
+                _plist.append((_mm.group(2).strip(), _mm.group(3),
+                               bool(_mm.group(1)), bool(_mm.group(4)))
+                              if _mm else ("?", "?", False, False))
+        if all(_t != "?" for _t, _n, _pa, _op in _plist):
+            _cs_sigs.setdefault(_m.group(1), []).append(_plist)
+
+
+def _cs_split_args(_s):
+    _args, _depth, _cur = [], 0, ""
+    for _c in _s:
+        if _c in "([{<":
+            _depth += 1
+        elif _c in ")]}>":
+            _depth -= 1
+        if _c == "," and _depth == 0:
+            _args.append(_cur)
+            _cur = ""
+        else:
+            _cur += _c
+    if _cur.strip():
+        _args.append(_cur)
+    return [a.strip() for a in _args]
+
+
+_cs_nullval = []
+for _path, _s in _cs_files:
+    _nl = [m.start() for m in re.finditer("\n", _s)]
+    for _m in re.finditer(r"\b([A-Z]\w*)\s*\(", _s):
+        _name = _m.group(1)
+        if _name not in _cs_sigs:
+            continue
+        _i, _depth = _m.end(), 1
+        while _i < len(_s) and _depth:
+            if _s[_i] == "(":
+                _depth += 1
+            elif _s[_i] == ")":
+                _depth -= 1
+            _i += 1
+        _argstr = _s[_m.end():_i - 1]
+        if "null" not in _argstr:
+            continue
+        _args = _cs_split_args(_argstr)
+        for _idx, _a in enumerate(_args):
+            _named = re.fullmatch(r"(\w+)\s*:\s*null", _a)
+            if _a != "null" and not _named:
+                continue
+            _cands = [pl for pl in _cs_sigs[_name]
+                      if len(pl) == len(_args)
+                      or (len(pl) > len(_args)
+                          and all(_op for _t, _n, _pa, _op
+                                  in pl[len(_args):]))
+                      or (pl and pl[-1][2] and len(pl) - 1 <= len(_args))]
+            if _named:
+                _hits = [pl for pl in _cands
+                         if any(_n == _named.group(1) and _t in _CS_VALUE
+                                for _t, _n, _pa, _op in pl)]
+                _miss = [pl for pl in _cands
+                         if any(_n == _named.group(1) and _t not in _CS_VALUE
+                                for _t, _n, _pa, _op in pl)]
+                if _hits and not _miss:
+                    _cs_nullval.append(
+                        "%s:%d null -> value-type named arg %s of %s"
+                        % (_path, _bisect.bisect_left(_nl, _m.start()) + 1,
+                           _named.group(1), _name))
+                continue
+            if _cands and all(_idx < len(pl) and not pl[_idx][2]
+                              and pl[_idx][0] in _CS_VALUE
+                              for pl in _cands):
+                _cs_nullval.append(
+                    "%s:%d null -> %s arg %d of %s(%d args)"
+                    % (_path, _bisect.bisect_left(_nl, _m.start()) + 1,
+                       _cands[0][_idx][0], _idx + 1, _name, len(_args)))
+check(not _cs_nullval,
+      "cs semantic: no null to value-type parameter (CS1503 class) %s"
+      % _cs_nullval[:8])
+
 print()
 if failures:
     print("HARNESS PREFLIGHT FAILED: %d check(s)" % len(failures))
     sys.exit(1)
 print("HARNESS PREFLIGHT PASS: %d phases, worst-case sum %d ms, "
-      "global watchdog cap 235000 ms < outer kill 240000 ms"
+      "global watchdog cap 415000 ms < outer kill 420000 ms"
       % (len(named), worst))

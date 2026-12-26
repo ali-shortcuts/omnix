@@ -1,7 +1,7 @@
 using System;
 using System.IO;
 
-// Installer/tab contract tests (v0.1): structural regression checks for the
+// Installer/tab contract tests (v0.2): structural regression checks for the
 // installer audit fixes that cannot execute on Linux (Inno Setup,
 // PowerShell registry/task code, real Office). They pin the exact shapes
 // the Windows contract gates also enforce, so a silent revert fails here
@@ -50,6 +50,9 @@ internal static class InstallerContractTests
         string buildWorkflow = Read(root, ".github/workflows/build.yml");
 
         // Elevation override vs per-user install.
+        check(installer.Contains("UsePreviousAppDir=no") &&
+              installer.Contains("DefaultDirName={localappdata}\\Programs\\OMNIX"),
+            "installer: default dir is Programs/OMNIX, previous custom dir never reused");
         check(installer.Contains("PrivilegesRequired=lowest"),
             "installer: per-user lowest privileges");
         check(!installer.Contains("PrivilegesRequiredOverridesAllowed=dialog") &&
@@ -83,8 +86,33 @@ internal static class InstallerContractTests
               maintenance.Contains("ClientVersionToReport"),
             "maintenance: Common InstallRoot + both Click-to-Run version values");
         check(maintenance.Contains("RequireInstalledHost") &&
-              installer.Contains("-RequireInstalledHost"),
+              installer.Contains("-RequireInstalledHost") &&
+              // Round 15: Get-RegistrationState returned an undefined
+              // $manifestMatches (StrictMode throw per existing
+              // registration, maintenanceOk=no / setup exit 10 in CI
+              // Phase B) and the failure hid behind the bare boolean.
+              maintenance.Contains("$manifestMatches = Test-ManifestMatches") &&
+              installer.Contains("MaintenanceDetail "),
             "maintenance: installer-run scan cannot pass vacuously with zero hosts");
+        // Round 15 regressions (CI round 14: maintenanceOk=no,
+        // VSTOInstaller identity=False, segment arm starved, docs
+        // count 49,390 vs suite 49,385): each fix pinned by its own
+        // check so the suite count and the docs claim agree again.
+        check(maintenance.Contains("$manifestMatches = Test-ManifestMatches") &&
+              maintenance.Contains("ManifestMatches=$manifestMatches"),
+            "round15: registration state computes manifestMatches (no StrictMode throw)");
+        check(installer.Contains("InstallStage('MaintenanceDetail '") &&
+              installer.Contains("office-registration-maintenance.json"),
+            "round15: maintenance failure surfaces Failures as a stage marker");
+        check(trust.Contains("Microsoft Root Certificate Authority") &&
+              trust.Contains("X509Chain"),
+            "round15: VSTOInstaller identity accepts Microsoft-root chain, not Status alone");
+        check(trust.Contains("sigStatus=") &&
+              trust.Contains("Get-VstoInstallerIdentityDetail"),
+            "round15: VSTOInstaller probe names signature status and signer");
+        check(Read(root, "build/workspace-startup-acceptance.ps1")
+                  .Contains("var armTask=Task.Run(()=>gateway.ChatAsync"),
+            "round15: segment arms run off the WPF dispatcher (no layout starvation)");
         check(maintenance.Contains("StaleRemovedCount") &&
               installer.Contains("RemoveStaleHostRegistrations"),
             "maintenance/installer: stale registration for unsupported hosts removed");
@@ -225,7 +253,7 @@ internal static class InstallerContractTests
               removeDevCert.Contains("FAILED skipped=invalid-marker"),
             "remove-dev-cert: present-but-unhonourable marker exits nonzero, never a silent skip");
         check(removeDevCert.Contains("Per-store isolation") &&
-              installer.Contains("falling back to direct certutil removal"),
+              installer.Contains("checking dev-cert marker for direct certutil removal"),
             "remove-dev-cert: one store exception never skips the other; helper failure falls through to certutil");
         check(!installer.Contains("/C certutil"),
             "installer: certutil never runs through a cmd shell quoting layer again");
@@ -325,10 +353,10 @@ internal static class InstallerContractTests
         // then line 187 after the first fix attempt): an ISCC
         // /D<name>=<value> value is stored as a RAW string, not parsed
         // as an ISPP expression (ISPP ParseDefinition: MakeStr(Value,
-        // V)). Quoting it (/DMyAppVersion='0.1-smoke') therefore makes
+        // V)). Quoting it (/DMyAppVersion='0.2-smoke') therefore makes
         // the quote characters part of the value, and every {#...}
         // emission carries them literally: the [Code] appVersion line
-        // expanded to '... "v'0.1-smoke",' and Pascal Script aborted at
+        // expanded to '... "v'0.2-smoke",' and Pascal Script aborted at
         // the '0' (col 29). A "" + Copy(..., 1, Len(...)) normalization
         // cannot help -- the quotes are content, not syntax. Contract:
         // callers pass both defines BARE, and installer.iss strips any
@@ -342,7 +370,7 @@ internal static class InstallerContractTests
               smoke.Contains("\"/DVstoSha256=$vstoSha256\""),
             "ci: windows-smoke.yml passes bare raw-string ISPP defines (version + VSTO hash pin)");
         string buildBat = Read(root, "build/build.bat");
-        check(buildBat.Contains("/DMyAppVersion=0.1 installer"),
+        check(buildBat.Contains("/DMyAppVersion=0.2 installer"),
             "build.bat: local ISCC version define is bare (raw string, unquoted)");
         check(!buildWorkflow.Contains("/DMyAppVersion='") &&
               !buildWorkflow.Contains("/DVstoSha256='") &&
@@ -382,7 +410,7 @@ internal static class InstallerContractTests
         check(System.IO.File.Exists(System.IO.Path.Combine(root, "build", "development-license.lic")),
             "payload: build/development-license.lic exists for Inno LicenseFile reference");
         check(harnessPs.Contains("WaitPumped(gateway.ChatAsync") &&
-              harnessPs.Contains("PHASE ") && harnessPs.Contains("240000") &&
+              harnessPs.Contains("PHASE ") && harnessPs.Contains("420000") &&
               harnessPs.Contains("last phase"),
             "harness: pumped bounded gateway waits, phase markers, output preserved on timeout");
         // Preflight class audit: every phase bounded (incl. prelude), no
@@ -395,7 +423,7 @@ internal static class InstallerContractTests
         check(getResultSites == 2 && !harnessPs.Contains(".Wait()") &&
               harnessPs.Contains("PhaseBounded(\"Prelude\"") &&
               !harnessPs.Contains("Phase(\"") &&
-              harnessPs.Contains("235000") && harnessPs.Contains("WaitForExit(120000)"),
+              harnessPs.Contains("415000") && harnessPs.Contains("WaitForExit(120000)"),
             "harness preflight: all phases bounded, GetResult only inside pumped waits, csc bounded");
         string runtimePolicyPs = Read(root, "build/runtime-policy-acceptance.ps1");
         string setupPsPs = Read(root, "build/setup-powershell-acceptance.ps1");
@@ -424,17 +452,19 @@ internal static class InstallerContractTests
         check(installer.Contains("Format('%.2x', [B])") &&
               !installer.Contains("IntToHex(B"),
             "installer: percent-encoding uses registered Format %.2x, not Delphi IntToHex");
+        // {pf32}/{pf64} are Program Files; {commonpf*} is Common
+        // Files -- probing it for OfficeNN never fired (ui1107).
         check(installer.Contains("HighSurrogate") &&
-              installer.Contains("'{commonpf32}'") &&
-              installer.Contains("'{commonpf64}'") &&
-              !installer.Contains("'{pf32}'") && !installer.Contains("'{pf64}'"),
-            "installer: no ROPS-special High local, canonical commonpf constants");
+              installer.Contains("'{pf32}'") &&
+              installer.Contains("'{pf64}'") &&
+              !installer.Contains("commonpf"),
+            "installer: Office detection uses Program Files pf32/pf64, never Common Files commonpf");
         string redactorCs = Read(root, "src/OMNIX.Core/Logging/LogRedactor.cs");
         string formulaCs = Read(root, "src/OMNIX.Core/Agent/Database/FormulaCatalog.cs");
         string markdownCs = Read(root, "src/OMNIX.Core/Ui/Markdown/MarkdownRenderer.cs");
         check(!redactorCs.Contains("[A-Za-z0-9]+[_-])*") &&
               redactorCs.Contains("[A-Za-z0-9]{1,32}[_-]){0,8}") &&
-              formulaCs.Contains("[A-Z0-9\\.]{0,63}") &&
+              formulaCs.Contains("Linear scanner, fail-closed") && !formulaCs.Contains("[A-Z0-9") &&
               markdownCs.Contains("[^\\[\\]]{1,500}"),
             "harness preflight: quadratic regex sites stay length-bounded");
         check(buildWorkflow.Contains("deltaVsVsto") &&
@@ -499,7 +529,12 @@ internal static class InstallerContractTests
         check(installer.Contains("install-events.jsonl.1") ||
               installer.Contains("EventsFile + '.1'"),
             "installer: install-events rotates instead of growing forever");
-        check(installer.Contains("StringChange(SafeLine, ExpandConstant('{localappdata}'), '%LOCALAPPDATA%')"),
+        check(installer.Contains("SafeLine := RedactProfilePaths(Line)") &&
+              installer.Contains("function ReplaceCI") &&
+              installer.Contains("S := ReplaceCI(S, Path, Placeholder)") &&
+              installer.Contains("RedactOnePath(S, ExpandConstant('{localappdata}')") &&
+              installer.Contains("RedactOnePath(S, UserProfilePath()") &&
+              !installer.Contains("{userprofile}"),
             "installer: sendable events redact the user-profile path");
         // PR209 windows-smoke, ISCC 6.7.1 line 223 col 68 "Type
         // mismatch": Pascal Script FileSize takes var Integer, while
@@ -520,7 +555,7 @@ internal static class InstallerContractTests
             "installer: no 32-bit FileSize call remains; DWord var params stay Cardinal");
 
         // Preflight class audit (PR209 sequential ISCC failures): a local
-        // gate simulates ISPP expansion (Lite/Offline x 0.1/0.1-smoke,
+        // gate simulates ISPP expansion (Lite/Offline x 0.1/0.2-smoke,
         // quoted-caller regression, defaults) and checks every Pascal
         // Script call against its Inno Setup 6.7.1 signature (arg count,
         // exact var-parameter types, concatenation/IntToStr types,

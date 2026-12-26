@@ -4,6 +4,7 @@
 
 - Windows 10/11
 - Microsoft Office (Click-to-Run or MSI, 2013 or newer, x86 or x64 — detected automatically)
+- Microsoft .NET Framework 4.8 or later (already included in current Windows 10/11; Setup stops with a clear message if it is missing — install it from Microsoft, then run Setup again). The Lite/Offline installers bundle or download the VSTO Runtime, but not .NET Framework.
 - A free-first provider (Kilo keyless, Z.ai, Groq, OpenRouter…) or your own API key, **or** a local AI server (Ollama / LM Studio)
 
 ## Install
@@ -47,7 +48,7 @@ Start Menu → OMNIX → Uninstall OMNIX. Uninstall removes **everything OMNIX c
 
 ## راهنمای سریع فارسی
 
-۱. نصب‌کنندهٔ **Lite** (`OMNIX-Setup-0.1-Lite.exe`، پیش‌فرض و سبک) یا **Offline** (`OMNIX-Setup-0.1-Offline.exe`، برای بدون اینترنت) را دانلود و اجرا کنید.
+۱. نصب‌کنندهٔ **Lite** (`OMNIX-Setup-0.2-Lite.exe`، پیش‌فرض و سبک) یا **Offline** (`OMNIX-Setup-0.2-Offline.exe`، برای بدون اینترنت) را دانلود و اجرا کنید.
 ۲. اگر ویندوز هشدار SmartScreen داد: More info → Run anyway.
 ۳. برنامه‌های Office را ببندید و نصب را تمام کنید. در صورت نبود VSTO Runtime، فقط همان مرحله ممکن است اجازهٔ Administrator بخواهد.
 ۴. Excel/Word/PowerPoint را باز کنید — تب **OMNIX** بعد از تب Home است.

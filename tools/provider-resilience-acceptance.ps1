@@ -141,10 +141,15 @@ public static class AdaptiveProviderResilienceHarness
         int unknownCalls = 0;
         try
         {
+            // Provably pre-send transport failure (connect never
+            // reached the provider): exactly one defensive retry.
+            // An unknown/post-send failure must NOT be resent --
+            // the provider may already have billed the turn.
             RetryPolicy.ExecuteWithRetryAsync<int>(ct =>
             {
                 unknownCalls++;
-                throw new InvalidOperationException(secretMarker);
+                throw new System.Net.WebException(
+                    secretMarker, System.Net.WebExceptionStatus.ConnectFailure);
             }, CancellationToken.None).GetAwaiter().GetResult();
             Put(checks, "UnexpectedTransportIsRedacted", false);
         }
@@ -158,14 +163,22 @@ public static class AdaptiveProviderResilienceHarness
 
         Put(checks, "RetryClassifierRejectsDeterministicProviderError", !RetryPolicy.IsRetryable(ProviderError("request_rejected")));
         Put(checks, "RetryClassifierAcceptsOutage", RetryPolicy.IsRetryable(ProviderError("provider_unavailable")));
-        Put(checks, "RetryClassifierAcceptsNetwork", RetryPolicy.IsRetryable(OmnixException.Network("synthetic")));
+        // Only a provably pre-send network failure may retry; a
+        // bare/uncertain network error fails closed (no resend of
+        // a possibly-billed turn).
+        Put(checks, "RetryClassifierAcceptsNetwork",
+            RetryPolicy.IsRetryable(OmnixException.Network(
+                "category=transport_failure; transport_phase=pre_send")) &&
+            !RetryPolicy.IsRetryable(OmnixException.Network("synthetic")) &&
+            !RetryPolicy.IsRetryable(OmnixException.Network(
+                "category=transport_uncertain; transport_phase=uncertain")));
 
         return checks;
     }
 }
 '@
 
-Add-Type -TypeDefinition $source -Language CSharp -ReferencedAssemblies @($core, 'System.Core.dll')
+Add-Type -TypeDefinition $source -Language CSharp -ReferencedAssemblies @($core, 'System.dll', 'System.Core.dll')
 $checks = [AdaptiveProviderResilienceHarness]::Run()
 $failures = @($checks.GetEnumerator() | Where-Object { -not $_.Value } | ForEach-Object { $_.Key })
 $report = [ordered]@{

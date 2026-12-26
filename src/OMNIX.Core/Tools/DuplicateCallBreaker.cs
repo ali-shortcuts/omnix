@@ -38,6 +38,12 @@ namespace OMNIX.Core.Tools
         ExecutedSuccess,
         /// <summary>Ran and failed (may have partially applied).</summary>
         ExecutedFailure,
+        /// <summary>Ran, failed verification/completion, but writes
+        /// DID land (AppliedWrites/VerifiedWrites &gt; 0): an identical
+        /// retry would re-apply them (duplicate slide/rows/sheets),
+        /// so it gets successful-write protection, not the transient
+        /// failure retry.</summary>
+        ExecutedAppliedFailure,
         /// <summary>Never started: validation/skill/plan/mode/preview block.</summary>
         NotStarted,
         /// <summary>User cancelled at confirmation: terminal, never re-ask identically.</summary>
@@ -108,6 +114,8 @@ namespace OMNIX.Core.Tools
 
         private readonly List<string> _recentExecuted = new List<string>();
         private readonly HashSet<string> _pending = new HashSet<string>();
+        private readonly Dictionary<string, int> _warnCounts =
+            new Dictionary<string, int>();
         private string _lastExecutedFingerprint;
         private int _consecutiveExecuted;
         private string _lastSuccessfulWriteFingerprint;
@@ -128,6 +136,7 @@ namespace OMNIX.Core.Tools
         {
             _recentExecuted.Clear();
             _pending.Clear();
+            _warnCounts.Clear();
             _lastExecutedFingerprint = null;
             _consecutiveExecuted = 0;
             _lastSuccessfulWriteFingerprint = null;
@@ -150,7 +159,7 @@ namespace OMNIX.Core.Tools
             string args = (argumentsJson ?? "").Trim();
             try
             {
-                var parsed = JToken.Parse(args.Length == 0 ? "{}" : args);
+                var parsed = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseTokenBounded(args.Length == 0 ? "{}" : args);
                 args = Canonical(parsed);
             }
             catch { /* malformed args: raw text is the fingerprint */ }
@@ -163,12 +172,54 @@ namespace OMNIX.Core.Tools
             if (obj != null)
                 return "{" + string.Join(",", obj.Properties()
                     .OrderBy(p => p.Name, StringComparer.Ordinal)
-                    .Select(p => "\"" + p.Name + "\":" + Canonical(p.Value))
+                    // Property names must be JSON-escaped: unescaped,
+                    // {"x\":1,\"y":2} canonicalized to the same
+                    // fingerprint as {"x":1,"y":2} and a distinct call
+                    // was warn-blocked as a duplicate.
+                    .Select(p => Newtonsoft.Json.JsonConvert.ToString(p.Name) +
+                                 ":" + Canonical(p.Value))
                     .ToArray()) + "}";
             var arr = token as JArray;
             if (arr != null)
                 return "[" + string.Join(",",
                     arr.Select(Canonical).ToArray()) + "]";
+            // Numeric canonical form: {"value":1} vs {"value":1.0}
+            // (or 100 vs 1e2) is the same write and must not evade
+            // successful-write duplicate protection by respelling.
+            if (token.Type == JTokenType.Integer)
+            {
+                // Exact integer text: routing through double collapsed
+                // distinct large integers (9007199254740992 vs ...993)
+                // into one fingerprint, warn-blocking a different
+                // write as an identical duplicate.
+                string raw = token.ToString(
+                    Newtonsoft.Json.Formatting.None);
+                System.Numerics.BigInteger exact;
+                if (System.Numerics.BigInteger.TryParse(raw,
+                        System.Globalization.NumberStyles.Integer,
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        out exact))
+                    return exact.ToString(
+                        System.Globalization.CultureInfo.InvariantCulture);
+                return raw;
+            }
+            if (token.Type == JTokenType.Float)
+            {
+                try
+                {
+                    double number = (double)token;
+                    if (!double.IsNaN(number) && !double.IsInfinity(number))
+                    {
+                        if (number == Math.Floor(number) &&
+                            number >= long.MinValue && number <= long.MaxValue)
+                            return ((long)number).ToString(
+                                System.Globalization.CultureInfo.InvariantCulture);
+                        return number.ToString("R",
+                            System.Globalization.CultureInfo.InvariantCulture);
+                    }
+                }
+                catch { /* BigInteger etc: verbatim below */ }
+            }
             return token.ToString(Newtonsoft.Json.Formatting.None);
         }
 
@@ -186,6 +237,7 @@ namespace OMNIX.Core.Tools
             if (verifiedProgress > _lastProgress)
             {
                 _lastProgress = verifiedProgress;
+                _warnCounts.Clear();
                 _recentExecuted.Clear();
                 _lastExecutedFingerprint = null;
                 _consecutiveExecuted = 0;
@@ -262,6 +314,28 @@ namespace OMNIX.Core.Tools
 
         private DuplicateCallDecision Warn(string fingerprint, string alternate)
         {
+            // Warn cycles: a different intervening call clears the
+            // armed warning, so warn -> read -> warn -> read could
+            // repeat to the segment bound without ever tripping.
+            // The third warning for the same fingerprint trips (or
+            // recovers once, while nothing has been written).
+            int warns;
+            _warnCounts.TryGetValue(fingerprint, out warns);
+            _warnCounts[fingerprint] = warns + 1;
+            if (warns + 1 >= 3)
+            {
+                if (_successfulWrites == 0 && Recoveries < MaxRecoveries)
+                {
+                    Recoveries++;
+                    _warned = true;
+                    _warnedFingerprint = fingerprint;
+                    _warnedAlternate = alternate;
+                    _recoveredWarning = true;
+                    return DuplicateCallDecision.Recover;
+                }
+                Trips++;
+                return DuplicateCallDecision.Trip;
+            }
             _warned = true;
             _warnedFingerprint = fingerprint;
             _warnedAlternate = alternate;
@@ -319,7 +393,8 @@ namespace OMNIX.Core.Tools
                     _consecutiveNotStarted = 0;
                     return;
                 default:
-                    bool success = outcome == ToolCallOutcome.ExecutedSuccess;
+                    bool success = outcome == ToolCallOutcome.ExecutedSuccess ||
+                        outcome == ToolCallOutcome.ExecutedAppliedFailure;
                     // Any executed call ends a not-started streak: the
                     // model followed the rejection or moved on.
                     _notStartedFingerprint = null;
@@ -402,14 +477,14 @@ namespace OMNIX.Core.Tools
                        PersianDigits(successfulWrites) + " نوشتن موفق و " +
                        PersianDigits(failedWrites) + " نوشتن ناموفق پیش از توقف ثبت شد؛ " +
                        "تغییرات اعمال‌شده در سند باقی می‌مانند. گام بعدی: سند را بررسی کنید، " +
-                       "بعد درخواست را با توضیح روشن‌تر دوباره بفرستید یا مدل/پرووایدر دیگری را امتحان کنید.";
+                       "بعد درخواست را با توضیح روشن‌تر دوباره بفرستید.";
             return "OMNIX stopped this request: the model repeated the identical " +
                    toolName + " call after a duplicate-call warning/recovery, so it " +
                    "stopped instead of looping or duplicating work. " +
                    successfulWrites + " write(s) succeeded and " +
                    failedWrites + " failed before the stop; applied changes " +
                    "remain in the document. Next step: inspect the document, " +
-                   "then resend the request with clearer instructions or try another model/provider.";
+                   "then resend the request with clearer instructions.";
         }
 
         private static string PersianDigits(int value)

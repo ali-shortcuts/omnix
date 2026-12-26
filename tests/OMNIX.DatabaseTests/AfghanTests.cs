@@ -44,6 +44,7 @@ internal static class AfghanTests
         LexiconTests();
         WeakModelTests();
         AuditFixTests();
+        TemplateParameterTests();
         SkillPackTests();
     }
 
@@ -60,16 +61,16 @@ internal static class AfghanTests
             "afghan fuel types پترول/دیزل/گاز");
         _eq("موجودی دفتری (لیتر/کیلو)", fuel.Entity("tanks").Field("book_stock").Label,
             "afghan fuel stock heading has unit");
-        _eq(6500.0, Eval(fuel, "tanks", "book_stock", 0), "afghan fuel book stock opening+received-sold");
+        _eq(5630.0, Eval(fuel, "tanks", "book_stock", 0), "afghan fuel book stock opening+received-sold"); // 1000 + 5000 خرید - 370 فروش (db0137 derived)
         _eq(-50.0, Eval(fuel, "tanks", "variance", 0), "afghan fuel tank variance dip-book");
         Check(fuel.Summary.Metrics.Any(m => m.Aggregate == "sumif" && m.Criteria == "پترول"),
             "afghan fuel summary sumif پترول");
         _eq(24500.0, Eval(fuel, "daily_sales", "total", 0), "afghan fuel daily total");
         _eq("{total}-{cash}", fuel.Entity("daily_sales").Field("credit").Formula, "afghan fuel daily قرضی formula"); // 24500-20000
-        _eq(350.0, Eval(fuel, "pumps", "meter_sold", 0), "afghan fuel meter sold");
+        _eq(370.0, Eval(fuel, "pumps", "meter_sold", 0), "afghan fuel meter sold");
         _eq("{total}-{paid}", fuel.Entity("credit_sales").Field("balance").Formula, "afghan fuel قرض باقی‌مانده formula");
         _eq(310000.0, Eval(fuel, "purchases", "total", 0), "afghan fuel purchase total");
-        Check(fuel.Summary.Metrics.Count == 10, "afghan fuel summary metrics");
+        Check(fuel.Summary.Metrics.Count == 14, "afghan fuel summary metrics");
 
         // --- طلا فروشی: عیار is a choice, never a formula input ---
         var gold = Load("gold_shop");
@@ -81,7 +82,7 @@ internal static class AfghanTests
             .Contains("۲۱ عیار (کویتی/عربی)"), "afghan gold Kuwaiti 21k choice");
         Check(gold.Entities.SelectMany(e => e.Fields)
             .Where(f => f.Type == "formula")
-            .All(f => !f.Formula.Contains("purity")), "afghan gold no double purity");
+            .All(f => f.Formula == null || !f.Formula.Contains("purity")), "afghan gold no double purity"); // aggregate sale_count has no formula text (db0137)
         _eq(5.0, Eval(gold, "items", "net_weight", 0), "afghan gold وزن خالص after سنگ");
         _eq(20000.0, Eval(gold, "sales", "gold_price", 0), "afghan gold price = weight x rate once");
         _eq("{gold_price}+{making_total}", gold.Entity("sales").Field("total").Formula, "afghan gold total + اجرت ساخت formula"); // 20000+1500
@@ -440,6 +441,99 @@ internal static class AfghanTests
             Check(summaryArgs.Contains("COUNTIF(") && summaryArgs.Contains("AVERAGE("),
                 "audit " + name + " compiled COUNTIF/AVERAGE");
         }
+    }
+
+    // Template parameter validation/escaping + intent particle audit:
+    // weak-model parameter wobble must be a repair error or a correct
+    // build, never a throw or the wrong template.
+    private static void TemplateParameterTests()
+    {
+        List<string> errors;
+        // Non-string language used to throw ArgumentException out of
+        // Load (object/array) instead of returning a repair error.
+        foreach (string json in new[]
+                 { "{\"language\":{\"x\":1}}", "{\"language\":[\"fa\"]}",
+                   "{\"language\":5}", "{\"language\":true}" })
+        {
+            var bad = DatabaseTemplates.Load("shop", JObject.Parse(json), out errors);
+            Check(bad == null && errors.Count > 0,
+                "afghan template non-string language is an error: " + json,
+                string.Join("; ", errors));
+        }
+        // fa spellings the custom-spec parser accepts are Dari here too.
+        foreach (string lang in new[]
+                 { "fa", "FA", " fa ", "fa-IR", "fa_AF", "Persian", "Dari",
+                   "دری", "فارسی" })
+        {
+            var spec = DatabaseTemplates.Load("shop",
+                new JObject { ["language"] = lang }, out errors);
+            Check(spec != null, "afghan template language accepted: " + lang,
+                string.Join("; ", errors));
+        }
+        var en = DatabaseTemplates.Load("shop",
+            new JObject { ["language"] = "en" }, out errors);
+        Check(en == null && errors.Any(e => e.Contains("Dari (fa)")),
+            "afghan template language en still precise error",
+            string.Join("; ", errors));
+
+        // A supplied title carrying {organization} is substituted like
+        // the template's own title (it used to stay literal).
+        var titled = DatabaseTemplates.Load("shop", new JObject
+        {
+            ["organization"] = "نور",
+            ["title"] = "دیتابیس {organization}"
+        }, out errors);
+        Check(titled != null && titled.Title == "دیتابیس نور",
+            "afghan template title placeholder substituted",
+            titled == null ? string.Join("; ", errors) : titled.Title);
+
+        // Canonical template name with hyphen/space/punctuation wobble
+        // resolves to itself: "gov payroll" used to fall into Detect
+        // and return attendance_payroll via the payroll alias.
+        _eq("gov_payroll", AfghanIntent.ResolveTemplateName("gov-payroll"),
+            "afghan resolve gov-payroll");
+        _eq("gov_payroll", AfghanIntent.ResolveTemplateName("gov payroll"),
+            "afghan resolve gov payroll");
+        _eq("attendance_payroll",
+            AfghanIntent.ResolveTemplateName("attendance-payroll"),
+            "afghan resolve attendance-payroll");
+        _eq("shop", AfghanIntent.ResolveTemplateName("shop."),
+            "afghan resolve shop. punctuation");
+        _eq(null, AfghanIntent.ResolveTemplateName("gold"),
+            "afghan resolve gold still ambiguous");
+
+        // Bare معاش is the payroll domain noun ("معاش بساز"), like
+        // طلا/خوراکه for their domains; معاش دولتی stays gov.
+        _eq("attendance_payroll", AfghanIntent.Detect("معاش بساز").Template,
+            "afghan detect bare معاش");
+        _eq("gov_payroll", AfghanIntent.Detect("معاش دولتی بساز").Template,
+            "afghan detect معاش دولتی stays gov");
+        _eq("attendance_payroll", AfghanIntent.ResolveTemplateName("معاش"),
+            "afghan resolve معاش");
+
+        // Madda-less spellings (اموزشگاه/ارایشگاه/ارشیف) match the
+        // lexicon aliases آموزشگاه/آرایشگاه/آرشیف.
+        _eq("کورس آموزشی", AfghanIntent.Detect("اموزشگاه زبان").DomainFa,
+            "afghan detect اموزشگاه");
+        _eq("سلمانی", AfghanIntent.Detect("ارایشگاه").DomainFa,
+            "afghan detect ارایشگاه");
+        _eq("دوسیه و آرشیف", AfghanIntent.Detect("ارشیف اسناد").DomainFa,
+            "afghan detect ارشیف");
+
+        // Forbidden terms with attached plural/possessive suffixes are
+        // still forbidden; رستورانت (correct) stays unflagged.
+        string replacement;
+        _eq("خودرو", AfghanIntent.ForbiddenTermIn("خودروها", out replacement),
+            "afghan forbidden خودروها");
+        _eq("تلفن همراه",
+            AfghanIntent.ForbiddenTermIn("تلفن همراهم", out replacement),
+            "afghan forbidden تلفن همراهم");
+        _eq("بنزین", AfghanIntent.ForbiddenTermIn("بنزینی", out replacement),
+            "afghan forbidden بنزینی");
+        _eq(null, AfghanIntent.ForbiddenTermIn("رستورانت", out replacement),
+            "afghan forbidden رستورانت clean");
+        _eq(null, AfghanIntent.ForbiddenTermIn("دیتابیس دکان", out replacement),
+            "afghan forbidden clean دکان");
     }
 
     private static void SkillPackTests()

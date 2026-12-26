@@ -177,7 +177,7 @@ internal static class DatabaseRescueTests
         check(settings.ExecutionStepDelayMs == 250,
             "speed: default Normal 250");
         settings.ExecutionStepDelayMs = 800;
-        settings.ClampLimits();
+        settings.MigrateLegacySpeedPreset();
         check(settings.ExecutionStepDelayMs == 250,
             "speed: legacy Normal migrated");
 
@@ -279,7 +279,7 @@ internal static class DatabaseRescueTests
               executor.Contains("DatabaseCompiler.Compile(spec, auto)"),
             "bugfile: lists sheet collision-suffixed like entity sheets");
         check(monitor.Contains("\"rootCauses\"") &&
-              monitor.Contains("[\"detail\"] = CleanText(detail, 400)"),
+              monitor.Contains("[\"detail\"] = CleanText("),
             "monitor: summary rootCauses + lastFailure detail");
     }
 

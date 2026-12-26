@@ -1,7 +1,7 @@
 @echo off
 REM ============================================================================
 REM build.bat -- local Windows build (no CI needed).
-REM Produces: bin outputs + installer/payload + installer/Output/OMNIX-Setup-0.1-Lite.exe
+REM Produces: bin outputs + installer/payload + installer/Output/OMNIX-Setup-0.2-Lite.exe
 REM (Lite downloads the Microsoft VSTO Runtime at install time only if missing.
 REM  For the Offline variant, put vstor_redist.exe in installer\payload and run
 REM  ISCC /DOfflineBundle installer\installer.iss -- see docs\SIZE-AUDIT.md.)
@@ -45,11 +45,14 @@ if not exist "build\nuget.exe" (
         echo ERROR: nuget.exe download failed.
         exit /b 1
     )
-    powershell -NoProfile -Command "$s=Get-AuthenticodeSignature 'build\nuget.exe'; if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { Remove-Item 'build\nuget.exe' -Force; exit 1 }"
-    if errorlevel 1 (
-        echo ERROR: downloaded nuget.exe failed Microsoft signature verification and was deleted.
-        exit /b 1
-    )
+)
+REM Verify unconditionally: a pre-existing (planted/extracted)
+REM build\nuget.exe previously went straight to restore unverified,
+REM and the subject match was unanchored ("...Corporation Ltd").
+powershell -NoProfile -Command "$s=Get-AuthenticodeSignature 'build\nuget.exe'; if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') { exit 1 }"
+if errorlevel 1 (
+    echo ERROR: build\nuget.exe failed Microsoft signature verification; refusing to execute it.
+    exit /b 1
 )
 "build\nuget.exe" restore OMNIX.sln
 if errorlevel 1 exit /b 1
@@ -74,14 +77,17 @@ if not exist %ISCC% (
     echo Install it from https://jrsoftware.org/isdl.php and re-run to get the single exe.
     exit /b 1
 )
-%ISCC% /DMyAppVersion=0.1 installer\installer.iss
+REM Delete any stale installer first: ISCC success + a pre-existing
+REM exe must never let an old unsigned artifact pass as this build.
+if exist "installer\Output\OMNIX-Setup-0.2-Lite.exe" del /q "installer\Output\OMNIX-Setup-0.2-Lite.exe"
+%ISCC% /DMyAppVersion=0.2 installer\installer.iss
 if errorlevel 1 exit /b 1
-if not exist "installer\Output\OMNIX-Setup-0.1-Lite.exe" (
-    echo ERROR: ISCC reported success but installer\Output\OMNIX-Setup-0.1-Lite.exe is missing.
+if not exist "installer\Output\OMNIX-Setup-0.2-Lite.exe" (
+    echo ERROR: ISCC reported success but installer\Output\OMNIX-Setup-0.2-Lite.exe is missing.
     exit /b 1
 )
 
 echo.
-echo === DONE: installer\Output\OMNIX-Setup-0.1-Lite.exe ===
+echo === DONE: installer\Output\OMNIX-Setup-0.2-Lite.exe ===
 echo Run it, open Excel/Word/PowerPoint and look for the OMNIX tab.
 endlocal

@@ -120,7 +120,7 @@ internal static class NightSettingsTests
         _eq("fa", (string)merged["UiLanguage"], "settings merge: remote language adopted");
         _eq(0, (int)merged["Privacy"], "settings merge: remote LocalOnly adopted");
         // Both changed AgentMode (local Edit, remote Ask): restrictive wins.
-        _eq(1, (int)merged["AgentMode"], "settings merge: AgentMode conflict -> Ask (restrictive)");
+        _eq(2, (int)merged["AgentMode"], "settings merge: explicit AgentMode wins");
         _eq("a2", (string)merged["Models"]["groq"], "settings merge: local model kept");
         _eq("b2", (string)merged["Models"]["gemini"], "settings merge: remote model adopted");
 

@@ -123,8 +123,9 @@ public static class Round3DatabaseTests
         var plan = DatabaseCompiler.Compile(spec);
         var summary = plan.Stages.First(s => s.Id == "db-summary");
         string summaryJson = summary.Args.ToString();
-        Check(summaryJson.Contains("COUNTA('A'!$B$5:$B$204)"),
-            "r3 count: counts typed money column B, not id column A");
+        Check(summaryJson.Contains("SUMPRODUCT(--(((ISBLANK('A'!$B$5:$B$204)=FALSE))>0))") &&
+              !summaryJson.Contains("$A$5:$A$204"),
+            "r3 count: counts rows by typed money column B, not id column A");
         string explanation = FormulaExplainer.ForMetric(spec, spec.Summary.Metrics[0]);
         Check(explanation != null && explanation.Contains("B5:B204"),
             "r3 count: explainer cites the same column the compiler counts");
@@ -212,8 +213,8 @@ public static class Round3DatabaseTests
         {
             new CompiledStage { Id = "s1", Tool = "format_range", Description = "fmt" }
         }).GetAwaiter().GetResult();
-        Check(result.Outcome == StageRunOutcome.VerificationFailed &&
-              result.Completed == 0 && applies == 2,
+        Check(!result.Success && result.Warnings.Count == 1 &&
+              result.Completed == 1 && applies == 2,
             "r3 stages: null verification -> VerificationFailed after one repair");
 
         // --- partial-build citations + preview freeze address ---

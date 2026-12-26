@@ -91,7 +91,15 @@ namespace OMNIX.Core.Context
             Word.Document doc, string id, JObject a)
         {
             if (!WordLane.IsLaneCapability(id)) return null;
+            RequireWritable(doc);
             string preview = WordLane.PreviewText(id, a);
+            // Every lane capability writes: refuse a read-only/protected
+            // document before confirmation, not part-way through apply
+            // (only templates/direction checked this before).
+            RequireWritable(doc);
+            if (id == "document.template_letter" ||
+                id == "document.template_minutes")
+                ValidateTemplateDates(a);
             var sel = app.Selection;
             switch (id)
             {
@@ -125,6 +133,7 @@ namespace OMNIX.Core.Context
                         throw new ArgumentException("index exceeds the " +
                             doc.Comments.Count + " comment(s) in this document.");
                     var comment = doc.Comments[index];
+                    RequireNoReplies(comment);
                     string text = BoundedText(comment.Range, 400);
                     WordLane.CheckCommentGuard(a, comment.Author, text);
                     return preview + "\nComment by " + comment.Author +
@@ -183,7 +192,13 @@ namespace OMNIX.Core.Context
                 {
                     var control = RequireSingleContentControl(doc,
                         CapabilityArgs.S(a, "titleOrTag", ""));
-                    return preview + "\nCurrent text: \"" +
+                    string canonical = ValidateContentControlText(control,
+                        WordLane.CleanField(
+                            CapabilityArgs.S(a, "text", ""), "text", 4000,
+                            false));
+                    return preview + "\nNew text: \"" +
+                        WordReview.OneLine(canonical, 300) +
+                        "\"\nCurrent text: \"" +
                         WordReview.OneLine(
                             BoundedText(control.Range, 300), 300) + "\"";
                 }
@@ -202,8 +217,13 @@ namespace OMNIX.Core.Context
             if (doc == null)
                 throw new InvalidOperationException("No active Word document.");
             var sel = app.Selection;
+            RequireWritable(doc);
             // Re-validate arguments at apply time, not only at preview.
             WordLane.PreviewText(id, a);
+            RequireWritable(doc);
+            if (id == "document.template_letter" ||
+                id == "document.template_minutes")
+                ValidateTemplateDates(a);
             switch (id)
             {
                 case "document.template_letter":
@@ -220,6 +240,7 @@ namespace OMNIX.Core.Context
                         throw new ArgumentException(
                             "That comment no longer exists.");
                     var comment = doc.Comments[index];
+                    RequireNoReplies(comment);
                     WordLane.CheckCommentGuard(a, comment.Author,
                         BoundedText(comment.Range, 400));
                     int before = doc.Comments.Count;
@@ -246,12 +267,35 @@ namespace OMNIX.Core.Context
                 case "footer.even_page":
                 {
                     var section = sel.Sections[1];
-                    section.PageSetup.OddAndEvenPagesHeaderFooter = -1;
+                    var setup = section.PageSetup;
                     var target = id == "header.even_page"
                         ? section.Headers[Word.WdHeaderFooterIndex.wdHeaderFooterEvenPages]
                         : section.Footers[Word.WdHeaderFooterIndex.wdHeaderFooterEvenPages];
-                    string text = CapabilityArgs.S(a, "text", "");
-                    target.Range.Text = text;
+                    // CleanField is what the preview showed (trimmed,
+                    // control/bidi-free); apply exactly that text.
+                    string text = WordLane.CleanField(
+                        CapabilityArgs.RequiredText(a), "text", 2000,
+                        false);
+                    OMNIX.Core.Logging.PageSetupGuard.Execute(
+                        "execute_office_capability", "page_setup",
+                        "section1", "unknown", id, true, new[]
+                        {
+                            new OMNIX.Core.Logging.PageSetupSpec(
+                                "OddAndEvenPagesHeaderFooter",
+                                OMNIX.Core.Logging.PageSetupValue.Int, -1,
+                                () => setup.OddAndEvenPagesHeaderFooter,
+                                v => setup.OddAndEvenPagesHeaderFooter =
+                                    Convert.ToInt32(v)),
+                            new OMNIX.Core.Logging.PageSetupSpec(
+                                id == "header.even_page"
+                                    ? "EvenPageHeaderText"
+                                    : "EvenPageFooterText",
+                                OMNIX.Core.Logging.PageSetupValue.Text,
+                                text,
+                                () => target.Range.Text,
+                                v => target.Range.Text =
+                                    Convert.ToString(v))
+                        });
                     string landed = WordReviewCom.TrimStoryText(
                         target.Range.Text ?? "");
                     if (!string.Equals(landed,
@@ -272,12 +316,54 @@ namespace OMNIX.Core.Context
                     if (sel.End <= sel.Start)
                         throw new ArgumentException(
                             "Select the text to link first.");
-                    int before = sel.Range.Hyperlinks.Count;
+                    // Snapshot prior links so a failed verify can
+                    // restore them instead of leaving a half-link.
+                    var priorLinks = new System.Collections.Generic
+                        .List<string[]>();
+                    try
+                    {
+                        foreach (Word.Hyperlink prior in
+                                 sel.Range.Hyperlinks)
+                            priorLinks.Add(new[]
+                            {
+                                prior.Address ?? "",
+                                prior.SubAddress ?? ""
+                            });
+                    }
+                    catch { }
                     doc.Hyperlinks.Add(sel.Range, "", bookmark,
                         Type.Missing, Type.Missing);
-                    if (sel.Range.Hyperlinks.Count <= before)
+                    // Verify the link target, not a count increase:
+                    // re-linking an already-linked selection replaces
+                    // the hyperlink (count unchanged) and must not
+                    // false-fail, and a count increase alone would not
+                    // prove it points at this bookmark.
+                    bool landed = false;
+                    foreach (Word.Hyperlink link in
+                             sel.Range.Hyperlinks)
+                    {
+                        string sub = null;
+                        try { sub = link.SubAddress; } catch { }
+                        if (string.Equals(sub, bookmark,
+                                StringComparison.OrdinalIgnoreCase))
+                        { landed = true; break; }
+                    }
+                    if (!landed)
+                    {
+                        try
+                        {
+                            for (int i = sel.Range.Hyperlinks.Count;
+                                 i >= 1; i--)
+                                sel.Range.Hyperlinks[i].Delete();
+                            foreach (string[] prior in priorLinks)
+                                doc.Hyperlinks.Add(sel.Range,
+                                    prior[0], prior[1],
+                                    Type.Missing, Type.Missing);
+                        }
+                        catch { }
                         throw new InvalidOperationException(
-                            "Bookmark hyperlink read-back verification failed.");
+                            "Bookmark hyperlink read-back verification failed; previous links restored.");
+                    }
                     return true;
                 }
                 case "footnote.delete":
@@ -307,15 +393,67 @@ namespace OMNIX.Core.Context
                 {
                     var control = RequireSingleContentControl(doc,
                         CapabilityArgs.S(a, "titleOrTag", ""));
-                    string text = CapabilityArgs.S(a, "text", "");
-                    control.Range.Text = text;
-                    string landed = (control.Range.Text ?? "")
-                        .TrimEnd('\r', '\a');
-                    if (!string.Equals(landed, text.TrimEnd('\r', '\a'),
-                            StringComparison.Ordinal))
-                        throw new InvalidOperationException(
-                            "Content-control text read-back " +
-                            "verification failed.");
+                    string text = ValidateContentControlText(control,
+                        WordLane.CleanField(
+                            CapabilityArgs.S(a, "text", ""), "text", 4000,
+                            false));
+                    string oldText = control.Range.Text ?? "";
+                    try
+                    {
+                        bool dropdown = control.Type ==
+                            Word.WdContentControlType
+                                .wdContentControlDropdownList;
+                        bool combo = control.Type ==
+                            Word.WdContentControlType
+                                .wdContentControlComboBox;
+                        if ((dropdown || combo) && text.Length > 0)
+                        {
+                            // Select the matching entry (by display
+                            // Text or stored Value); raw Range.Text
+                            // writes bypass the list. Combo boxes
+                            // legally accept typed free text, and
+                            // ValidateContentControlText already
+                            // refused a non-entry for drop-downs.
+                            var texts = new List<string>();
+                            var values = new List<string>();
+                            foreach (Word.ContentControlListEntry entry in
+                                     control.DropdownListEntries)
+                            {
+                                texts.Add(entry.Text);
+                                values.Add(entry.Value);
+                            }
+                            int index;
+                            if (WordLane.TryResolveDropdownEntry(
+                                    texts, values, text, out index))
+                            {
+                                control.DropdownListEntries[index + 1]
+                                    .Select();
+                                text = texts[index];
+                            }
+                            else
+                                control.Range.Text = text;
+                        }
+                        else
+                            control.Range.Text = text;
+                        string landed = (control.Range.Text ?? "")
+                            .TrimEnd('\r', '\a');
+                        if (!string.Equals(landed,
+                                text.TrimEnd('\r', '\a'),
+                                StringComparison.Ordinal))
+                            throw new InvalidOperationException(
+                                "Content-control text read-back " +
+                                "verification failed.");
+                    }
+                    catch
+                    {
+                        try
+                        {
+                            control.Range.Text =
+                                oldText.TrimEnd('\r', '\a');
+                        }
+                        catch { }
+                        throw;
+                    }
                     return true;
                 }
                 default:
@@ -324,7 +462,139 @@ namespace OMNIX.Core.Context
         }
 
         // ------------------------------------------------------------ parts
-        private static void RequireWritable(Word.Document doc)
+        /// <summary>Template dates stay free text (Jalali month names
+        /// are legitimate), but a purely numeric date/time that cannot
+        /// exist (2026-13-40, 25:99) is a model error, not a letter:
+        /// refuse it before confirmation/apply instead of printing it
+        /// on an official template. Bracket placeholders pass.</summary>
+        private static void ValidateTemplateDates(JObject a)
+        {
+            ValidateNumericDate(CapabilityArgs.S(a, "date", ""), "date");
+            ValidateNumericTime(CapabilityArgs.S(a, "time", ""), "time");
+            var decisions = a == null ? null : a["decisions"] as JArray;
+            if (decisions != null)
+                foreach (var item in decisions)
+                {
+                    var obj = item as JObject;
+                    if (obj != null)
+                        ValidateNumericDate(
+                            CapabilityArgs.S(obj, "due", ""), "decisions.due");
+                }
+        }
+
+        private static string NormalizeDigits(string value)
+        {
+            var chars = (value ?? "").Trim().ToCharArray();
+            for (int i = 0; i < chars.Length; i++)
+            {
+                if (chars[i] >= '\u06F0' && chars[i] <= '\u06F9')
+                    chars[i] = (char)('0' + chars[i] - '\u06F0');
+                else if (chars[i] >= '\u0660' && chars[i] <= '\u0669')
+                    chars[i] = (char)('0' + chars[i] - '\u0660');
+            }
+            return new string(chars);
+        }
+
+        private static void ValidateNumericDate(string raw, string key)
+        {
+            string value = NormalizeDigits(raw);
+            if (value.Length == 0 || value.StartsWith("[", StringComparison.Ordinal))
+                return;
+            var parts = value.Split('-', '/', '.');
+            if (parts.Length != 3) return; // month-name dates stay free text
+            int[] n = new int[3];
+            for (int i = 0; i < 3; i++)
+                if (!int.TryParse(parts[i], out n[i]) ||
+                    parts[i].Length == 0 || parts[i].Length > 4)
+                    return; // not a purely numeric date
+            bool ok;
+            if (parts[0].Length == 4)
+            {
+                // Year first (Gregorian or Jalali): month 1..12, day
+                // within that month (Esfand allowed 30 for leap years).
+                int year = n[0], month = n[1], day = n[2];
+                // Jalali years get the exact calendar: 1404/12/30
+                // does not exist (1404 is not a leap year) and must
+                // not print on an official letter; the old
+                // month<=6?31:30 shape allowed every Esfand 30.
+                ok = year >= 1200 && year <= 1600
+                    ? Agent.Database.JalaliCalendar.IsValid(
+                        year, month, day)
+                    : month >= 1 && month <= 12 && day >= 1 &&
+                      day <= DateTime.DaysInMonth(
+                          Math.Min(Math.Max(year, 1), 9999),
+                          Math.Min(Math.Max(month, 1), 12));
+            }
+            else
+            {
+                // Day/month/year or month/day/year: one of the first
+                // two must be a month and the other a day.
+                ok = (n[0] >= 1 && n[0] <= 31 && n[1] >= 1 && n[1] <= 12) ||
+                     (n[0] >= 1 && n[0] <= 12 && n[1] >= 1 && n[1] <= 31);
+            }
+            if (!ok)
+                throw new ArgumentException(key + " '" + raw.Trim() +
+                    "' is not a possible calendar date.");
+        }
+
+        private static void ValidateNumericTime(string raw, string key)
+        {
+            string value = NormalizeDigits(raw);
+            var parts = value.Split(':');
+            if (parts.Length != 2 && parts.Length != 3) return;
+            int hour, minute, second = 0;
+            if (!int.TryParse(parts[0], out hour) ||
+                !int.TryParse(parts[1], out minute) ||
+                (parts.Length == 3 &&
+                 !int.TryParse(parts[2], out second)))
+                return;
+            if (hour < 0 || hour > 23 || minute < 0 || minute > 59 ||
+                second < 0 || second > 59)
+                throw new ArgumentException(key + " '" + raw.Trim() +
+                    "' is not a possible time of day.");
+        }
+
+        /// <summary>A locked control, or a drop-down list value that is
+        /// not one of its entries, must refuse before any mutation:
+        /// Word would otherwise fail (or silently keep the old value)
+        /// after the write was reported attempted. Returns the
+        /// canonical display text to write: an entry Value match
+        /// (KBL) resolves to its Text (کابل), which is what
+        /// Range.Text holds and read-back compares. Combo boxes
+        /// accept custom text by design, so an unmatched combo
+        /// value passes through unchanged.</summary>
+        private static string ValidateContentControlText(
+            Word.ContentControl control, string text)
+        {
+            bool locked = false;
+            try { locked = control.LockContents; } catch { }
+            if (locked)
+                throw new InvalidOperationException(
+                    "That content control's contents are locked.");
+            bool dropdown = control.Type ==
+                Word.WdContentControlType.wdContentControlDropdownList;
+            bool combo = control.Type ==
+                Word.WdContentControlType.wdContentControlComboBox;
+            if ((!dropdown && !combo) || text.Length == 0)
+                return text;
+            var entries = new List<KeyValuePair<string, string>>();
+            foreach (Word.ContentControlListEntry entry in
+                     control.DropdownListEntries)
+                entries.Add(new KeyValuePair<string, string>(
+                    entry.Text ?? "", entry.Value ?? ""));
+            string canonical = WordLane.ResolveDropdownEntryText(
+                entries, text);
+            if (canonical != null) return canonical;
+            if (combo) return text;
+            throw new ArgumentException(
+                "Text '" + text + "' is not one of that drop-down " +
+                "list's entries; refusing to write a value outside the list.");
+        }
+
+        /// <summary>Writable precheck shared by every Word write
+        /// path: refuse read-only/protected before confirmation and
+        /// again at apply, never half-way through a mutation.</summary>
+        public static void RequireWritable(Word.Document doc)
         {
             if (doc.ReadOnly ||
                 doc.ProtectionType != Word.WdProtectionType.wdNoProtection)
@@ -346,7 +616,57 @@ namespace OMNIX.Core.Context
             if (sel.Tables.Count < 1)
                 throw new InvalidOperationException(
                     "Selection is not inside a table.");
-            return sel.Tables[1];
+            var table = sel.Tables[1];
+            // doc.Tables.Count (the delete read-back) counts only
+            // main-story top-level tables: deleting a header/footer/
+            // textbox or nested table succeeded and then false-failed
+            // verification with no rollback. Refuse those up front,
+            // at preview and apply alike.
+            int nesting = 1;
+            try
+            {
+                nesting = Convert.ToInt32(table.GetType().InvokeMember(
+                    "NestingLevel",
+                    System.Reflection.BindingFlags.GetProperty,
+                    null, table, null));
+            }
+            catch { }
+            if (table.Range.StoryType !=
+                    Word.WdStoryType.wdMainTextStory || nesting != 1)
+                throw new InvalidOperationException(
+                    "Only a top-level table in the main document text " +
+                    "can be deleted this way; header/footer, textbox " +
+                    "and nested tables are refused.");
+            return table;
+        }
+
+        /// <summary>A comment with replies: Delete() vs
+        /// DeleteRecursively() cascade behaviour was never checked,
+        /// so the count-1 read-back could false-fail after mutation
+        /// (or orphan replies undisclosed). Refuse explicitly;
+        /// delete the replies first or use comment.delete_all.</summary>
+        private static void RequireNoReplies(Word.Comment comment)
+        {
+            int replies = 0;
+            try
+            {
+                object collection = comment.GetType().InvokeMember(
+                    "Replies",
+                    System.Reflection.BindingFlags.GetProperty,
+                    null, comment, null);
+                if (collection != null)
+                    replies = Convert.ToInt32(
+                        collection.GetType().InvokeMember("Count",
+                            System.Reflection.BindingFlags.GetProperty,
+                            null, collection, null));
+            }
+            catch { }
+            if (replies > 0)
+                throw new InvalidOperationException(
+                    "This comment has " + replies + " repl" +
+                    (replies == 1 ? "y" : "ies") +
+                    "; delete the replies first or use " +
+                    "comment.delete_all.");
         }
 
         private static string BoundedText(Word.Range range, int maxChars)
@@ -387,38 +707,106 @@ namespace OMNIX.Core.Context
             WordLane.ValidateStyleChanges(a);
             var style = RequireCustomParagraphStyle(doc,
                 CapabilityArgs.S(a, "name", ""));
+            // Snapshot every property this call can touch: a verify
+            // failure on a later property must not leave the earlier
+            // ones applied to a document-wide style.
+            string oldFont = style.Font.Name;
+            string oldFontBi = null;
+            try { oldFontBi = style.Font.NameBi; } catch { }
+            float oldSize = style.Font.Size;
+            float oldSizeBi = 0;
+            try { oldSizeBi = style.Font.SizeBi; } catch { }
+            int oldBold = style.Font.Bold;
+            int oldBoldBi = 0;
+            try { oldBoldBi = style.Font.BoldBi; } catch { }
+            var oldColor = style.Font.Color;
+            float oldSpaceAfter = style.ParagraphFormat.SpaceAfter;
+            try
+            {
             string font = CapabilityArgs.S(a, "fontName", "").Trim();
             if (font.Length > 0)
             {
                 style.Font.Name = font;
-                try { style.Font.NameBi = font; } catch { }
+                // Complex-script font: Dari text renders with
+                // NameBi, so a swallowed failure here left Persian
+                // in the old font while Font.Name claimed the new.
+                style.Font.NameBi = font;
             }
-            if (a["fontSize"] != null)
-                style.Font.Size =
-                    (float)CapabilityArgs.D(a, "fontSize", 11, 6, 96);
-            if (a["bold"] != null)
-                style.Font.Bold = CapabilityArgs.B(a, "bold") ? -1 : 0;
-            string color = CapabilityArgs.S(a, "color", "");
+            if (CapabilityArgs.Has(a, "fontSize"))
+            {
+                float size = (float)CapabilityArgs.D(
+                    a, "fontSize", 11, 6, 96);
+                style.Font.Size = size;
+                style.Font.SizeBi = size;
+            }
+            if (CapabilityArgs.Has(a, "bold"))
+            {
+                int bold = CapabilityArgs.B(a, "bold") ? -1 : 0;
+                style.Font.Bold = bold;
+                style.Font.BoldBi = bold;
+            }
+            // ValidateStyleChanges trims the colour (" #FF0000 "
+            // passes preview); apply the same trimmed value, or the
+            // font/size/bold already applied document-wide and then
+            // ColorOle threw on the padded string, half-applying.
+            string color = CapabilityArgs.S(a, "color", "").Trim();
             if (color.Length > 0)
                 style.Font.Color =
                     (Word.WdColor)CapabilityArgs.ColorOle(color);
-            if (a["spaceAfter"] != null)
+            if (CapabilityArgs.Has(a, "spaceAfter"))
                 style.ParagraphFormat.SpaceAfter =
                     (float)CapabilityArgs.D(a, "spaceAfter", 6, 0, 500);
-            // Read back the values Word actually stored.
-            if (font.Length > 0 && !string.Equals(style.Font.Name, font,
-                    StringComparison.OrdinalIgnoreCase))
+            // Read back the values Word actually stored,
+            // complex-script font included.
+            if (font.Length > 0 &&
+                (!string.Equals(style.Font.Name, font,
+                     StringComparison.OrdinalIgnoreCase) ||
+                 !string.Equals(style.Font.NameBi, font,
+                     StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException(
                     "Style font read-back verification failed.");
-            if (a["fontSize"] != null &&
+            if (CapabilityArgs.Has(a, "fontSize") &&
                 Math.Abs(style.Font.Size -
                     CapabilityArgs.D(a, "fontSize", 11, 6, 96)) > 0.01)
                 throw new InvalidOperationException(
                     "Style size read-back verification failed.");
-            if (a["bold"] != null &&
+            if (CapabilityArgs.Has(a, "bold") &&
                 (style.Font.Bold != 0) != CapabilityArgs.B(a, "bold"))
                 throw new InvalidOperationException(
                     "Style bold read-back verification failed.");
+            if (color.Length > 0 &&
+                style.Font.Color !=
+                    (Word.WdColor)CapabilityArgs.ColorOle(color))
+                throw new InvalidOperationException(
+                    "Style color read-back verification failed.");
+            if (CapabilityArgs.Has(a, "spaceAfter") &&
+                Math.Abs(style.ParagraphFormat.SpaceAfter -
+                    CapabilityArgs.D(a, "spaceAfter", 6, 0, 500)) > 0.01)
+                throw new InvalidOperationException(
+                    "Style space-after read-back verification failed.");
+            }
+            catch (Exception ex)
+            {
+                bool rolledBack = true;
+                try
+                {
+                    if (oldFont != null) style.Font.Name = oldFont;
+                    if (oldFontBi != null) style.Font.NameBi = oldFontBi;
+                    if (oldSize > 0) style.Font.Size = oldSize;
+                    if (oldSizeBi > 0) style.Font.SizeBi = oldSizeBi;
+                    style.Font.Bold = oldBold;
+                    style.Font.BoldBi = oldBoldBi;
+                    style.Font.Color = oldColor;
+                    style.ParagraphFormat.SpaceAfter = oldSpaceAfter;
+                }
+                catch { rolledBack = false; }
+                throw new InvalidOperationException(
+                    "Style modify failed (" + ex.Message + "); " +
+                    (rolledBack
+                        ? "the style was rolled back to its previous values."
+                        : "rollback also failed — the style may be partially changed; inspect it before retrying."),
+                    ex);
+            }
         }
 
         private static Word.ContentControl RequireSingleContentControl(
@@ -457,6 +845,23 @@ namespace OMNIX.Core.Context
             if (sel.Paragraphs.Count > WordLane.MaxDirectionParagraphs)
                 throw new ArgumentException(
                     "Selection spans too many paragraphs.");
+            // Snapshot per paragraph (a mixed selection has no single
+            // ParagraphFormat value) plus language/font, so a verify
+            // failure restores the selection instead of leaving it
+            // half-flipped.
+            var oldOrders = new List<Word.WdReadingOrder>();
+            var oldAlignments = new List<Word.WdParagraphAlignment>();
+            for (int i = 1; i <= sel.Paragraphs.Count; i++)
+            {
+                oldOrders.Add(sel.Paragraphs[i].Format.ReadingOrder);
+                oldAlignments.Add(sel.Paragraphs[i].Format.Alignment);
+            }
+            var oldLanguage = sel.Range.LanguageID;
+            string oldFont = null, oldFontBi = null;
+            try { oldFont = sel.Font.Name; } catch { }
+            try { oldFontBi = sel.Font.NameBi; } catch { }
+            try
+            {
             var format = sel.ParagraphFormat;
             format.ReadingOrder = plan.Persian
                 ? Word.WdReadingOrder.wdReadingOrderRtl
@@ -472,20 +877,58 @@ namespace OMNIX.Core.Context
                 format.Alignment =
                     Word.WdParagraphAlignment.wdAlignParagraphCenter;
             sel.Range.LanguageID = (Word.WdLanguageID)plan.LanguageId;
+            // Word PIA has no Range.LanguageIDBi: in RTL Word,
+            // LanguageID is the complex-script language and
+            // LanguageIDOther the Latin one; set both.
+            sel.Range.LanguageIDOther = (Word.WdLanguageID)plan.LanguageId;
             if (plan.FontName != null)
             {
                 sel.Font.Name = plan.FontName;
                 // Complex-script font: without NameBi, Dari text keeps the
-                // old font even though Font.Name changed.
-                try { sel.Font.NameBi = plan.FontName; } catch { }
+                // old font even though Font.Name changed. A failure
+                // here must surface, not be swallowed as success.
+                sel.Font.NameBi = plan.FontName;
             }
             var expected = plan.Persian
                 ? Word.WdReadingOrder.wdReadingOrderRtl
                 : Word.WdReadingOrder.wdReadingOrderLtr;
-            if (sel.Paragraphs[1].Format.ReadingOrder != expected)
+            // Every selected paragraph, not just the first: a
+            // selection spanning table cells/sections can land the
+            // direction on paragraph 1 and miss the rest.
+            for (int i = 1; i <= sel.Paragraphs.Count; i++)
+                if (sel.Paragraphs[i].Format.ReadingOrder != expected)
+                    throw new InvalidOperationException(
+                        "Direction read-back verification failed; inspect " +
+                        "the selected paragraphs before retrying.");
+            if (plan.FontName != null &&
+                (!string.Equals(sel.Font.Name, plan.FontName,
+                     StringComparison.OrdinalIgnoreCase) ||
+                 !string.Equals(sel.Font.NameBi, plan.FontName,
+                     StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException(
-                    "Direction read-back verification failed; inspect " +
-                    "the selected paragraphs before retrying.");
+                    "Direction font read-back verification failed " +
+                    "(complex-script font included); inspect the " +
+                    "selected paragraphs before retrying.");
+            }
+            catch
+            {
+                try
+                {
+                    for (int i = 1; i <= sel.Paragraphs.Count &&
+                                    i <= oldOrders.Count; i++)
+                    {
+                        sel.Paragraphs[i].Format.ReadingOrder =
+                            oldOrders[i - 1];
+                        sel.Paragraphs[i].Format.Alignment =
+                            oldAlignments[i - 1];
+                    }
+                    sel.Range.LanguageID = oldLanguage;
+                    if (oldFont != null) sel.Font.Name = oldFont;
+                    if (oldFontBi != null) sel.Font.NameBi = oldFontBi;
+                }
+                catch { }
+                throw;
+            }
         }
 
         private static void ApplyTemplate(Word.Document doc,
@@ -521,9 +964,15 @@ namespace OMNIX.Core.Context
                     var design = Agent.Database.DesignSystem.Word.PlanFor(
                         item.Role, plan.Persian);
                     range.Font.Size = design.FontSize;
+                    // Dari glyphs take SizeBi/BoldBi: without them
+                    // the style's complex-script size/bold survived
+                    // and a bold subject was not bold in Persian.
+                    range.Font.SizeBi = design.FontSize;
                     range.Font.Bold = design.Bold || item.Bold ? -1 : 0;
+                    range.Font.BoldBi =
+                        design.Bold || item.Bold ? -1 : 0;
                     range.Font.Name = design.FontName;
-                    try { range.Font.NameBi = design.FontName; } catch { }
+                    range.Font.NameBi = design.FontName;
                     range.Font.Color = (Word.WdColor)
                         Agent.Database.DesignSystem.OleColor(
                             design.FontColor);

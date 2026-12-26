@@ -3,7 +3,7 @@
 ## فارسی
 
 OMNIX یک افزونهٔ هوش مصنوعی برای Microsoft Office (اکسل، ورد، پاورپوینت)
-است؛ نسخهٔ فعلی **v0.1**. پشتیبانی از طریق گیت‌هاب انجام می‌شود و می‌توانید
+است؛ نسخهٔ فعلی **v0.2**. پشتیبانی از طریق گیت‌هاب انجام می‌شود و می‌توانید
 به فارسی یا انگلیسی بنویسید:
 <https://github.com/ali-shortcuts/omnix/issues>
 
@@ -33,7 +33,7 @@ OMNIX یک افزونهٔ هوش مصنوعی برای Microsoft Office (اکس�
 ## English
 
 OMNIX is an AI add-in for Microsoft Office (Excel, Word, PowerPoint);
-current version **v0.1**. Support happens on GitHub, in Persian or English:
+current version **v0.2**. Support happens on GitHub, in Persian or English:
 <https://github.com/ali-shortcuts/omnix/issues>
 
 **Bug reports:** open an issue and include:

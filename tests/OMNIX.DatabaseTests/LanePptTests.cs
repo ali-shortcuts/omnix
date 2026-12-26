@@ -5,7 +5,7 @@ using Newtonsoft.Json.Linq;
 using OMNIX.Core.Context;
 using OMNIX.Core.Tools;
 
-// PowerPoint expansion lane (v0.1): pure validation, journal
+// PowerPoint expansion lane (v0.2): pure validation, journal
 // classification/guard logic and source contracts for the 24
 // capabilities added after the 55-capability audit (79 PowerPoint,
 // 240 total). COM apply/read-back itself needs real PowerPoint and
@@ -134,6 +134,14 @@ internal static class LanePptTests
         Check(!Ok(() => PowerPointFidelity.ValidateGroupShapes(
                 Args("{\"shapes\":[0,1]}"))),
             "lane-ppt: group zero index refused");
+        // Non-name/index tokens must not stringify into a "name".
+        foreach (string bad in new[]
+            { "{\"shapes\":[true,2]}", "{\"shapes\":[1.5,2]}",
+              "{\"shapes\":[{\"x\":1},2]}", "{\"shapes\":[[1],2]}",
+              "{\"shapes\":[null,2]}" })
+            Check(!Ok(() => PowerPointFidelity.ValidateGroupShapes(
+                    Args(bad))),
+                "lane-ppt: group non-name/index entry refused " + bad);
         int[] rect = PowerPointFidelity.ValidateMergeRectangle(
             Args("{\"startRow\":1,\"startColumn\":2,\"endRow\":3,\"endColumn\":4}"));
         Check(rect[0] == 1 && rect[1] == 2 && rect[2] == 3 && rect[3] == 4,
@@ -152,6 +160,16 @@ internal static class LanePptTests
         Check(!Ok(() => PowerPointFidelity.ValidateBandingArgs(
                 Args("{\"horizontal\":\"yes\"}"))),
             "lane-ppt: banding non-boolean refused");
+        // Regression: every flag is validated, not just the first
+        // valid one (a later invalid flag used to throw at apply
+        // after earlier flags were already written).
+        Check(!Ok(() => PowerPointFidelity.ValidateBandingArgs(
+                Args("{\"horizontal\":true,\"vertical\":\"yes\"}"))),
+            "lane-ppt: banding later invalid flag refused pre-confirmation");
+        Check(Ok(() => PowerPointFidelity.ValidateBandingArgs(
+                Args("{\"horizontal\":true,\"vertical\":false," +
+                     "\"lastColumn\":true}"))),
+            "lane-ppt: banding multiple valid flags accepted");
         Check(Ok(() => PowerPointFidelity.ValidateCropArgs(
                 Args("{\"left\":10}"))),
             "lane-ppt: crop one edge accepted");
@@ -168,6 +186,22 @@ internal static class LanePptTests
         Check(!Ok(() => PowerPointFidelity.ValidateBoundedName(
                 "a\u0001b", "name", 255)),
             "lane-ppt: control character in name refused");
+        Check(!Ok(() => PowerPointFidelity.ValidateBoundedName(
+                "a\u202Eb", "name", 255)),
+            "lane-ppt: bidi override in name refused");
+        // Plain-text guard: structural controls / bidi spoofing out,
+        // tab/line breaks and Dari ZWNJ stay legal.
+        Check(Ok(() => PowerPointFidelity.ValidatePlainText(
+                "می‌شود\nline two\tend", "text")),
+            "lane-ppt: plain Dari multi-line text accepted");
+        foreach (string bad in new[] { "a\u0013b", "a\u0007b",
+                 "a\u202Eb", "a\u2066b", "a\uFEFFb" })
+            Check(!Ok(() => PowerPointFidelity.ValidatePlainText(
+                    bad, "text")),
+                "lane-ppt: plain-text injection refused");
+        Check(!Ok(() => PowerPointFidelity.AppendNotesText(
+                "old", "new\u202Eevil")),
+            "lane-ppt: notes append bidi override refused");
 
         // --- notes append composition ---
         Check(PowerPointFidelity.AppendNotesText("", "یادداشت") == "یادداشت",
@@ -266,6 +300,26 @@ internal static class LanePptTests
                 "chart.data_labels",
                 Args("{\"visible\":true}")).ChartDataLabels == 1,
             "lane-ppt: data-labels expectation");
+        // Hyperlink guard expects the trimmed stored URL.
+        Check(PowerPointFidelity.ExpectedShapeAfter(shapeBefore,
+                "hyperlink.add",
+                Args("{\"url\":\"  https://example.com  \"}"))
+                .HyperlinkAddress == "https://example.com",
+            "lane-ppt: hyperlink expectation trimmed like apply");
+        // Multi-line alt/chart-title guards use PowerPoint's \r
+        // round-trip, not ordinal \n comparison.
+        var altMulti = PowerPointFidelity.CloneShape(shapeBefore);
+        altMulti.AlternativeText = "one\rtwo";
+        var altExpected = PowerPointFidelity.CloneShape(shapeBefore);
+        altExpected.AlternativeText = "one\ntwo";
+        Check(PowerPointFidelity.ShapeFieldEquals(altMulti,
+                altExpected, "AlternativeText"),
+            "lane-ppt: alt-text guard accepts \\r round-trip");
+        altMulti.ChartTitle = "one\rtwo";
+        altExpected.ChartTitle = "one\ntwo";
+        Check(PowerPointFidelity.ShapeFieldEquals(altMulti,
+                altExpected, "ChartTitle"),
+            "lane-ppt: chart-title guard accepts \\r round-trip");
 
         // --- slide-state expectation + guard ---
         var slideBefore = new JournalPptSlideState
@@ -306,6 +360,14 @@ internal static class LanePptTests
         Check(!PowerPointFidelity.GuardMatchesSlide(footerLive, footerAfter,
                 PowerPointFidelity.SlideChangedFields("slide.footer")),
             "lane-ppt: footer guard refuses later edit");
+        var footerMulti = PowerPointFidelity.CloneSlide(footerAfter);
+        footerMulti.FooterText = "one\rtwo";
+        var footerExpected = PowerPointFidelity.CloneSlide(footerAfter);
+        footerExpected.FooterText = "one\ntwo";
+        Check(PowerPointFidelity.GuardMatchesSlide(footerMulti,
+                footerExpected,
+                PowerPointFidelity.SlideChangedFields("slide.footer")),
+            "lane-ppt: footer guard accepts \\r round-trip");
         Check(PowerPointFidelity.ExpectedSlideAfter(slideBefore,
                 "slide.follow_master_graphics",
                 Args("{\"enabled\":false}")).FollowMasterGraphics == 0,
@@ -352,8 +414,13 @@ internal static class LanePptTests
             "lane-ppt: row-height expectation");
         var heightLive = PowerPointFidelity.CloneTable(heightAfter);
         heightLive.RowHeights[1] = 50;
+        // Auto-grow: PowerPoint may grow a row past the requested
+        // height to fit text; that is not a later user edit.
+        Check(PowerPointFidelity.GuardMatchesTable(heightLive, heightAfter),
+            "lane-ppt: row-height guard allows auto-grow");
+        heightLive.RowHeights[1] = 20;
         Check(!PowerPointFidelity.GuardMatchesTable(heightLive, heightAfter),
-            "lane-ppt: row-height guard refuses later resize");
+            "lane-ppt: row-height guard refuses later shrink");
         var widthAfter = PowerPointFidelity.ExpectedTableAfter(tableBefore,
             "table.column_width", Args("{\"column\":1,\"width\":140}"));
         Check(widthAfter.ColumnWidths[0] == 140,
@@ -401,7 +468,7 @@ internal static class LanePptTests
                 "OfficeCapabilityPowerPoint.TryApplyPowerPoint(app,id,a)"),
             "lane-ppt: apply dispatch wired");
         Check(engine.Contains(
-                "OfficeCapabilityPowerPoint.DescribePreview(id"),
+                "OfficeCapabilityPowerPoint.DescribePreview(p,id"),
             "lane-ppt: preview validation wired before confirmation");
         Check(engine.Contains("ValidateAutoShapeType"),
             "lane-ppt: shape.add uses expanded autoshape whitelist");
@@ -418,6 +485,31 @@ internal static class LanePptTests
         Check(expansion.Contains("EVERY") &&
               expansion.Contains("همه اسلایدها"),
             "lane-ppt: apply-to-all preview warns in English and Persian");
+        // Bug-hunt regressions (COM side pinned by source contract;
+        // real PowerPoint remains unproven).
+        Check(expansion.Contains("mergedWidth / columns") &&
+              expansion.Contains("mergedHeight / rows") &&
+              !expansion.Contains("afterRows == 1"),
+            "lane-ppt: split read-back is subcell geometry, not 1x1 span");
+        Check(expansion.Contains("SlideShowTransition.Duration") &&
+              expansion.Contains("seconds.Value, 0.05"),
+            "lane-ppt: transition apply-all verifies duration");
+        Check(expansion.Contains("private static string TextArg") &&
+              expansion.Contains("ValidatePlainText"),
+            "lane-ppt: strict string + plain-text args in preview");
+        Check(adapter.Contains("_pendingNewSlideArgs") &&
+              adapter.Contains("_pendingCreatedShapeArgs") &&
+              adapter.Contains("Capture and clear the pending snapshots"),
+            "lane-ppt: pending snapshots args-bound and cleared");
+        Check(adapter.Contains("_pendingNotesSlideId") &&
+              adapter.Contains("target slide changed after the preview"),
+            "lane-ppt: speaker-notes identity guard wired");
+        Check(adapter.Contains("ValidateRestoreShapeFields") &&
+              adapter.Contains("ValidateRestoreSlideFields") &&
+              adapter.Contains("Journal revert read-back verification failed"),
+            "lane-ppt: revert pre-validation + read-back wired");
+        Check(adapter.Contains("ValidateCapabilityPreviewTarget"),
+            "lane-ppt: live slide/notes-cap preview check wired");
         // Safety boundary: no new escape hatches.
         foreach (string forbidden in new[] { "ExecuteMso", "Run(",
                  "Shell", "VBA", "AddMediaObject", "ExportAsFixedFormat",

@@ -202,7 +202,10 @@ namespace OMNIX.Core.AiGateway
 
         public IProviderAdapter Get(string id)
         {
-            if (string.IsNullOrEmpty(id)) return null;
+            // Trim like ProviderPresets.Get: a stored/hand-edited
+            // " groq " previously resolved to no provider at all.
+            if (string.IsNullOrWhiteSpace(id)) return null;
+            id = id.Trim();
             return _providers.FirstOrDefault(p => string.Equals(p.Info.Id, id, StringComparison.OrdinalIgnoreCase));
         }
 
@@ -223,6 +226,11 @@ namespace OMNIX.Core.AiGateway
             }
         }
 
+        internal void SetLocalModelHint(string id, string model)
+        {
+            lock (_localModelHints) _localModelHints[id] = model;
+        }
+
         internal string GetLocalModelHint(string id)
         {
             lock (_localModelHints)
@@ -232,13 +240,32 @@ namespace OMNIX.Core.AiGateway
             }
         }
 
-        public async Task RefreshLocalModelHintAsync(string id, CancellationToken ct)
+        /// <summary>One catalog request; returns the listed models so
+        /// the local probe can judge availability from the SAME
+        /// response instead of listing twice (hint + TestConnection
+        /// each issued a full /models request inside one 2s budget,
+        /// doubling local traffic and halving the effective bound).
+        /// A failed refresh clears any stale hint: yesterday's model
+        /// name must not present as currently loaded.</summary>
+        public async Task<IReadOnlyList<string>> RefreshLocalModelHintAsync(
+            string id, CancellationToken ct)
         {
             var provider = Get(id);
-            if (provider == null) return;
-            var models = await provider.ListModelsAsync(ct).ConfigureAwait(false);
-            lock (_localModelHints)
-                _localModelHints[id] = models != null && models.Count > 0 ? models[0] : null;
+            if (provider == null) return new List<string>();
+            try
+            {
+                var models = await provider.ListModelsAsync(ct)
+                    .ConfigureAwait(false);
+                lock (_localModelHints)
+                    _localModelHints[id] = models != null &&
+                        models.Count > 0 ? models[0] : null;
+                return models ?? new List<string>();
+            }
+            catch
+            {
+                lock (_localModelHints) _localModelHints[id] = null;
+                throw;
+            }
         }
     }
 }

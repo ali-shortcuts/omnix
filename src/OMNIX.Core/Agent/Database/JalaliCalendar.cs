@@ -40,6 +40,21 @@ namespace OMNIX.Core.Agent.Database
 
         public static void FromGregorian(DateTime date, out int year, out int month, out int day)
         {
+            FromGregorianCore(date, out year, out month, out day);
+            // Supported range is 1200..1600 everywhere else (IsValid,
+            // TryParse): emitting e.g. 1178/10/11 for Gregorian 1800
+            // produced a Jalali string this class itself rejects.
+            if (!IsValid(year, month, day))
+            {
+                year = month = day = 0;
+                throw new ArgumentOutOfRangeException("date",
+                    "Gregorian date is outside the supported Jalali range 1200..1600.");
+            }
+        }
+
+        private static void FromGregorianCore(DateTime date,
+            out int year, out int month, out int day)
+        {
             year = Calendar.GetYear(date);
             month = Calendar.GetMonth(date);
             day = Calendar.GetDayOfMonth(date);
@@ -51,8 +66,24 @@ namespace OMNIX.Core.Agent.Database
             year = month = day = 0;
             if (string.IsNullOrWhiteSpace(text)) return false;
             string normalized = NormalizeDigits(text.Trim());
-            string[] parts = normalized.Split(new[] { '/', '-', '.' }, StringSplitOptions.None);
+            // One uniform separator: "1403/07-15" is two shapes glued
+            // together, not a date anyone typed on purpose.
+            char separator = '\0';
+            foreach (char c in normalized)
+            {
+                if (c == '/' || c == '-' || c == '.')
+                {
+                    if (separator == '\0') separator = c;
+                    else if (separator != c) return false;
+                }
+            }
+            if (separator == '\0') return false;
+            string[] parts = normalized.Split(separator);
             if (parts.Length != 3) return false;
+            // Canonical widths (1403/7/5 allowed): over-wide parts
+            // like "0001403/007/015" are not Jalali dates.
+            if (parts[0].Length != 4 || parts[1].Length > 2 ||
+                parts[2].Length > 2) return false;
             // Digits only: "-1403-07-15" / "+1403/07/15" / padded parts are
             // not Jalali dates, however int.TryParse would read them.
             foreach (string part in parts)
@@ -61,13 +92,22 @@ namespace OMNIX.Core.Agent.Database
                 foreach (char c in part)
                     if (c < '0' || c > '9') return false;
             }
-            if (!int.TryParse(parts[0], out year) || !int.TryParse(parts[1], out month) ||
-                !int.TryParse(parts[2], out day)) return false;
-            return IsValid(year, month, day);
+            int parsedYear, parsedMonth, parsedDay;
+            if (!int.TryParse(parts[0], out parsedYear) ||
+                !int.TryParse(parts[1], out parsedMonth) ||
+                !int.TryParse(parts[2], out parsedDay)) return false;
+            if (!IsValid(parsedYear, parsedMonth, parsedDay)) return false;
+            year = parsedYear; month = parsedMonth; day = parsedDay;
+            return true;
         }
 
         public static string Format(int year, int month, int day)
         {
+            // Never emit a date TryParse would reject (1404/12/30 in a
+            // common year, month 13, ...): fail at the source.
+            if (!IsValid(year, month, day))
+                throw new ArgumentException(
+                    "Invalid Jalali date: " + year + "/" + month + "/" + day + ".");
             return year.ToString("0000", CultureInfo.InvariantCulture) + "/" +
                    month.ToString("00", CultureInfo.InvariantCulture) + "/" +
                    day.ToString("00", CultureInfo.InvariantCulture);
@@ -111,7 +151,7 @@ namespace OMNIX.Core.Agent.Database
             out int resultYear, out int resultMonth, out int resultDay)
         {
             DateTime shifted = ToGregorian(year, month, day).AddDays(days);
-            FromGregorian(shifted, out resultYear, out resultMonth, out resultDay);
+            FromGregorianCore(shifted, out resultYear, out resultMonth, out resultDay);
             if (!IsValid(resultYear, resultMonth, resultDay))
                 throw new ArgumentOutOfRangeException("days",
                     "Result leaves the supported Jalali range 1200..1600.");
@@ -135,7 +175,44 @@ namespace OMNIX.Core.Agent.Database
                     ToGregorian(year1, month1, day1)).Days;
         }
 
-        /// <summary>Converts Persian (۰-۹) and Arabic-Indic (٠-٩) digits to ASCII.</summary>
+        /// <summary>
+        /// Excel 1900-system serial for a Jalali date. Excel counts
+        /// 1900-01-01 (1278/10/11) as serial 1 and invents a
+        /// 1900-02-29 at serial 60, so DateTime.ToOADate is off by one
+        /// for January/February 1900 and negative before it; dates
+        /// before 1900-01-01 have no Excel serial at all and throw.
+        /// </summary>
+        public static double ToExcelSerial(int year, int month, int day)
+        {
+            DateTime gregorian = ToGregorian(year, month, day);
+            if (gregorian < new DateTime(1900, 1, 1))
+                throw new ArgumentOutOfRangeException("year",
+                    "Jalali dates before 1278/10/11 (1900-01-01) have no Excel serial.");
+            return OMNIX.Core.Tools.ExcelSerialDate.ToSerial(gregorian);
+        }
+
+        /// <summary>Inverse of ToExcelSerial. Serial 60 is Excel's
+        /// invented 1900-02-29 and has no Jalali date; fractional
+        /// serials carry a time of day this date-only API rejects.</summary>
+        public static void FromExcelSerial(double serial,
+            out int year, out int month, out int day)
+        {
+            year = month = day = 0;
+            if (double.IsNaN(serial) || double.IsInfinity(serial) ||
+                serial < 1 || serial > 2958465 ||
+                serial != Math.Floor(serial))
+                throw new ArgumentOutOfRangeException("serial",
+                    "Excel serial must be a whole number in 1..2958465.");
+            if (serial == 60)
+                throw new ArgumentOutOfRangeException("serial",
+                    "Excel serial 60 is the invented 1900-02-29; no Jalali date exists.");
+            int days = (int)serial - (serial > 60 ? 1 : 0);
+            DateTime gregorian = new DateTime(1899, 12, 31).AddDays(days);
+            FromGregorian(gregorian, out year, out month, out day);
+        }
+
+        /// <summary>Converts Persian (۰-۹), Arabic-Indic (٠-٩) and
+        /// fullwidth (０-９) digits to ASCII.</summary>
         public static string NormalizeDigits(string text)
         {
             if (string.IsNullOrEmpty(text)) return text ?? "";
@@ -145,6 +222,7 @@ namespace OMNIX.Core.Agent.Database
                 char c = chars[i];
                 if (c >= '۰' && c <= '۹') chars[i] = (char)('0' + (c - '۰'));
                 else if (c >= '٠' && c <= '٩') chars[i] = (char)('0' + (c - '٠'));
+                else if (c >= '０' && c <= '９') chars[i] = (char)('0' + (c - '０'));
             }
             return new string(chars);
         }

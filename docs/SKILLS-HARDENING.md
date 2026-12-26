@@ -1,4 +1,4 @@
-# OMNIX skills v0.1 hardening (version stays v0.1 until proven on real Office)
+# OMNIX skills v0.2 hardening (version stays v0.2 until proven on real Office)
 
 Researched 2026-12-20, deepened 2026-12-22 from many sources: the open
 Agent Skills standard (agentskills.io, Anthropic-origin, adopted by
@@ -151,7 +151,7 @@ mapped onto OMNIX's existing learning code):
   their queries, domain dictionary lines surface on domain queries,
   every slice within 2600 chars.
 - Real Windows/Office behaviour and weak-model compliance in the
-  wild remain unproven until the real-machine test; v0.1 stays.
+  wild remain unproven until the real-machine test; v0.2 stays.
 
 ## Sources
 

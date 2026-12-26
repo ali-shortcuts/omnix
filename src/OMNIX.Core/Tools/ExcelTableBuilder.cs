@@ -4,7 +4,9 @@ using System.Globalization;
 using System.Linq;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+#if !OMNIX_PURE_TEST
 using Excel = Microsoft.Office.Interop.Excel;
+#endif
 
 namespace OMNIX.Core.Tools
 {
@@ -16,141 +18,17 @@ namespace OMNIX.Core.Tools
     /// </summary>
     public static class ExcelTableBuilder
     {
-        private const int MaxPlanChars = 32000;
-        private const int MaxHeaders = 24;
-        private const int MaxRows = 50;
-        private const int MaxCells = 512;
-        private const int MaxFormulaChars = 8192;
-        private const int MaxCellTextChars = 500;
-
         public static JObject ValidatePlan(string json)
         {
-            if (string.IsNullOrEmpty(json) || json.Length > MaxPlanChars)
-                throw new ArgumentException("Table plan must be nonempty and at most " + MaxPlanChars + " characters.");
-
-            JObject plan;
-            using (var reader = new JsonTextReader(new System.IO.StringReader(json)))
-            {
-                reader.DateParseHandling = DateParseHandling.None;
-                plan = JObject.Load(reader);
-            }
-
-            ValidateSheetName((string)plan["sheet"]);
-            if (plan["design"] != null && !(plan["design"] is JObject))
-                throw new ArgumentException("design must be an object when present.");
-            if (plan["title"] != null && (plan["title"].Type != JTokenType.String || ((string)plan["title"]).Length > 200))
-                throw new ArgumentException("title must be text of at most 200 characters.");
-            int firstRow = HeaderRow(plan);
-            if (firstRow < 1 || firstRow > 100) throw new ArgumentException("startRow must be between 1 and 100.");
-            if (!string.IsNullOrWhiteSpace((string)plan["title"]) && firstRow < 3)
-                throw new ArgumentException("A separate title requires startRow >= 3.");
-
-            var headers = plan["headers"] as JArray;
-            var rows = plan["rows"] as JArray;
-            if (headers == null || headers.Count < 1 || headers.Count > MaxHeaders || rows == null || rows.Count > MaxRows)
-                throw new ArgumentException("Provide 1–" + MaxHeaders + " headers and 0–" + MaxRows + " rows.");
-
-            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var h in headers)
-            {
-                string text = h.Type == JTokenType.String ? (string)h : null;
-                if (string.IsNullOrWhiteSpace(text) || text.Length > 100 || !names.Add(text.Trim()))
-                    throw new ArgumentException("Headers must be distinct nonempty text, at most 100 characters.");
-            }
-
-            if ((rows.Count + 1) * headers.Count > MaxCells)
-                throw new ArgumentException("Create at most " + MaxCells + " cells per table operation; split larger imports into stages.");
-
-            foreach (var token in rows)
-            {
-                var row = token as JArray;
-                if (row == null || row.Count != headers.Count)
-                    throw new ArgumentException("Every row must match the headers.");
-                foreach (var value in row)
-                    ValidateCell(value);
-            }
-
-            return plan;
+            return ExcelTablePlanValidator.ValidatePlan(json);
         }
 
         public static int HeaderRow(JObject plan)
         {
-            if (plan["startRow"] != null && plan["startRow"].Type != JTokenType.Integer)
-                throw new ArgumentException("startRow must be an integer.");
-            return plan["startRow"] != null ? (int)plan["startRow"] :
-                string.IsNullOrWhiteSpace((string)plan["title"]) ? 1 : 4;
+            return ExcelTablePlanValidator.HeaderRow(plan);
         }
 
-        private static void ValidateCell(JToken value)
-        {
-            if (value == null || value.Type == JTokenType.Null) return;
-
-            if (value.Type == JTokenType.String)
-            {
-                if (value.ToString().Length > MaxCellTextChars)
-                    throw new ArgumentException("Cell text exceeds " + MaxCellTextChars + " characters.");
-                if (value.ToString().TrimStart().StartsWith("=", StringComparison.Ordinal))
-                    throw new ArgumentException("Formula-looking text would not calculate. Use an explicit {formula: ...} cell for calculation, or prefix intentional literal text with an apostrophe.");
-                return;
-            }
-
-            if (value.Type == JTokenType.Integer)
-            {
-                if (Math.Abs(Convert.ToDouble(value, CultureInfo.InvariantCulture)) > 999999999999999d)
-                    throw new ArgumentException("Use text for identifiers or integers longer than 15 digits to preserve Excel precision.");
-                return;
-            }
-
-            if (value.Type == JTokenType.Float)
-            {
-                double number = Convert.ToDouble(value, CultureInfo.InvariantCulture);
-                if (double.IsNaN(number) || double.IsInfinity(number))
-                    throw new ArgumentException("Numbers must be finite.");
-                return;
-            }
-
-            if (value.Type == JTokenType.Boolean) return;
-
-            var obj = value as JObject;
-            if (obj == null)
-                throw new ArgumentException("Cells must be text, numbers, booleans, null, or a typed formula/date object.");
-
-            bool hasFormula = obj["formula"] != null;
-            bool hasDate = obj["date"] != null;
-            if (hasFormula == hasDate)
-                throw new ArgumentException("Typed cells must contain exactly one of 'formula' or 'date'.");
-
-            if (hasFormula)
-            {
-                string formula = (string)obj["formula"];
-                if (string.IsNullOrWhiteSpace(formula) || !formula.TrimStart().StartsWith("=", StringComparison.Ordinal))
-                    throw new ArgumentException("Formula cells must begin with '='.");
-                if (formula.Length > MaxFormulaChars)
-                    throw new ArgumentException("Formula exceeds the Excel formula safety limit.");
-                OMNIX.Core.Security.OfficeWriteSafety.ValidateExcelFormula(formula);
-            }
-            else
-            {
-                string date = (string)obj["date"];
-                DateTime parsed;
-                if (!DateTime.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture,
-                    DateTimeStyles.None, out parsed))
-                    throw new ArgumentException("Date cells must use ISO yyyy-MM-dd.");
-            }
-
-            var format = obj["numberFormat"];
-            if (format != null && (format.Type != JTokenType.String || format.ToString().Length > 80))
-                throw new ArgumentException("numberFormat must be short text.");
-        }
-
-        private static void ValidateSheetName(string name)
-        {
-            if (string.IsNullOrWhiteSpace(name) || name.Length > 31 ||
-                name.IndexOfAny(new[] { ':', '\\', '/', '?', '*', '[', ']' }) >= 0 ||
-                name.StartsWith("'") || name.EndsWith("'") || name.Any(char.IsControl))
-                throw new ArgumentException("Use a valid new worksheet name (1–31 characters).");
-        }
-
+#if !OMNIX_PURE_TEST
         private static Excel.Workbook RequireEditableWorkbook(Excel.Application app)
         {
             var wb = app.ActiveWorkbook;
@@ -163,9 +41,12 @@ namespace OMNIX.Core.Tools
         {
             foreach (object item in wb.Sheets)
             {
+                // Legacy macro/dialog sheets are neither Worksheet nor
+                // Chart; casting them threw InvalidCastException.
                 string existing = item is Excel.Worksheet
                     ? ((Excel.Worksheet)item).Name
-                    : ((Excel.Chart)item).Name;
+                    : item is Excel.Chart ? ((Excel.Chart)item).Name : null;
+                if (existing == null) continue;
                 if (string.Equals(existing, name, StringComparison.OrdinalIgnoreCase)) return true;
             }
             return false;
@@ -189,7 +70,7 @@ namespace OMNIX.Core.Tools
             var plan = ValidatePlan(json);
             var wb = RequireEditableWorkbook(app);
             string requested = (string)plan["sheet"];
-            bool uniqueName = plan["uniqueName"] != null && (bool)plan["uniqueName"];
+            bool uniqueName = ExcelTablePlanValidator.UniqueNameRequested(plan);
             string resolved = requested;
 
             if (SheetExists(wb, requested))
@@ -214,6 +95,30 @@ namespace OMNIX.Core.Tools
             {
                 ToolName = ToolNames.CreateDataTable,
                 Title = "Create Excel sheet: " + resolved,
+                TitleFa = "ساخت کاربرگ Excel: " + resolved,
+                SummaryEn = "Create a new Excel sheet: " + resolved,
+                SummaryFa = "ساخت کاربرگ جدید Excel: " + resolved,
+                DetailsEn = "Before: all existing worksheets remain unchanged. A new sheet will be added." +
+                    "\nAfter — exact changes: sheet '" + resolved + "'; header row " + HeaderRow(plan) +
+                    "; title: " + ((string)plan["title"] ?? "none") + "; " + headers.Count +
+                    " columns, " + rows.Count + " data rows, " + formulas +
+                    " real Excel formulas, " + dates +
+                    " typed dates. A styled table and fitted columns will be created.",
+                DetailsFa = "قبل: همهٔ کاربرگ‌های موجود دست‌نخورده می‌مانند. یک کاربرگ جدید افزوده می‌شود." +
+                    "\nبعد — تغییرات دقیق: کاربرگ «" + resolved + "»؛ ردیف سربرگ " +
+                    Localization.BidiText.LocalizeDigits(HeaderRow(plan).ToString(), true) +
+                    "؛ عنوان: " + ((string)plan["title"] ?? "هیچ") + "؛ " +
+                    Localization.BidiText.LocalizeDigits(headers.Count.ToString(), true) +
+                    " ستون، " +
+                    Localization.BidiText.LocalizeDigits(rows.Count.ToString(), true) +
+                    " ردیف داده، " +
+                    Localization.BidiText.LocalizeDigits(formulas.ToString(), true) +
+                    " فرمول واقعی Excel، " +
+                    Localization.BidiText.LocalizeDigits(dates.ToString(), true) +
+                    " تاریخ تایپ‌شده. یک جدول سبک‌دار و ستون‌های هم‌اندازه ساخته می‌شود." +
+                    (plan["design"] is JObject
+                        ? " طرح داخلی (ردیف‌های عنوان/زیرعنوان/یادداشت، پهنای ستون‌ها، جهت کاربرگ، رنگ تب، تنظیم چاپ) اعمال می‌شود."
+                        : ""),
                 Before = "All existing worksheets remain unchanged. A new sheet will be added.",
                 After = "Sheet '" + resolved + "'; header row " + HeaderRow(plan) + "; title: " + ((string)plan["title"] ?? "none") + "; " + headers.Count + " columns, " + rows.Count +
                         " data rows, " + formulas + " real Excel formulas, " + dates +
@@ -235,7 +140,9 @@ namespace OMNIX.Core.Tools
                 JournalSnapshot = new JournalSnapshot
                 {
                     Kind = JournalRevertKind.ExcelNewSheets,
-                    Sheets = new List<string> { resolved }
+                    Sheets = new List<string> { resolved },
+                    SheetMarkers = JournalSnapshot.SheetMarkersFor(
+                        new List<string> { resolved })
                 }
             };
         }
@@ -260,6 +167,10 @@ namespace OMNIX.Core.Tools
                 app.EnableEvents = false;
                 created = (Excel.Worksheet)wb.Worksheets.Add(After: wb.Sheets[wb.Sheets.Count]);
                 created.Name = sheetName;
+                // Identity marker so a later Reject deletes only the
+                // sheet OMNIX created, never a user sheet recreated
+                // under the same name.
+                Context.ExcelChangeSnapshot.StampSheetMarker(wb, sheetName);
 
                 int headerRow = HeaderRow(plan);
                 string title = (string)plan["title"];
@@ -279,22 +190,31 @@ namespace OMNIX.Core.Tools
                     heading.Merge();
                     heading.NumberFormat = "@";
                     heading.Value2 = title;
-                    heading.Font.Size = Agent.Database.DesignSystem.TitleFontSize;
-                    heading.Font.Bold = true;
-                    heading.HorizontalAlignment = Excel.XlHAlign.xlHAlignCenter;
-                    heading.VerticalAlignment = Excel.XlVAlign.xlVAlignCenter;
-                    ((Excel.Range)created.Rows[1]).RowHeight =
-                        Agent.Database.DesignSystem.TitleRowHeight;
-                    heading.Borders.LineStyle = Excel.XlLineStyle.xlContinuous;
+                    // Cosmetic styling isolated per property group: a
+                    // rejected font/border/colour must never delete a
+                    // built sheet (PageSetup class, in-table edition).
+                    TryCosmetic(created, heading, "TitleStyle", () =>
+                    {
+                        heading.Font.Size = Agent.Database.DesignSystem.TitleFontSize;
+                        heading.Font.Bold = true;
+                        heading.HorizontalAlignment = Excel.XlHAlign.xlHAlignCenter;
+                        heading.VerticalAlignment = Excel.XlVAlign.xlVAlignCenter;
+                        ((Excel.Range)created.Rows[1]).RowHeight =
+                            Agent.Database.DesignSystem.TitleRowHeight;
+                        heading.Borders.LineStyle = Excel.XlLineStyle.xlContinuous;
+                    });
                     if (design != null)
                     {
-                        heading.Interior.Color = Agent.Database.DesignSystem.OleColor(
-                            Agent.Database.DesignSystem.AccentTint);
-                        heading.Font.Color = Agent.Database.DesignSystem.OleColor(
-                            Agent.Database.DesignSystem.Accent);
                         string font = (string)design["font"];
-                        if (font == "Tahoma" || font == "Calibri")
-                            heading.Font.Name = font;
+                        TryCosmetic(created, heading, "TitleDesign", () =>
+                        {
+                            heading.Interior.Color = Agent.Database.DesignSystem.OleColor(
+                                Agent.Database.DesignSystem.AccentTint);
+                            heading.Font.Color = Agent.Database.DesignSystem.OleColor(
+                                Agent.Database.DesignSystem.Accent);
+                            if (font == "Tahoma" || font == "Calibri")
+                                heading.Font.Name = font;
+                        });
                     }
                     if (rowPlan.SplitHeading)
                     {
@@ -303,16 +223,19 @@ namespace OMNIX.Core.Tools
                         subtitle.Merge();
                         subtitle.NumberFormat = "@";
                         subtitle.Value2 = rowPlan.SubtitleText;
-                        subtitle.Font.Size = rowPlan.SubtitleFontSize;
-                        subtitle.Font.Color = Agent.Database.DesignSystem.OleColor(
-                            rowPlan.SubtitleFontColor);
-                        subtitle.HorizontalAlignment = AlignmentOf(rowPlan.SubtitleAlignment);
-                        subtitle.VerticalAlignment = Excel.XlVAlign.xlVAlignCenter;
                         string font = (string)design["font"];
-                        if (font == "Tahoma" || font == "Calibri")
-                            subtitle.Font.Name = font;
-                        ((Excel.Range)created.Rows[rowPlan.SubtitleRowNumber]).RowHeight =
-                            rowPlan.SubtitleRowHeightPt;
+                        TryCosmetic(created, subtitle, "SubtitleStyle", () =>
+                        {
+                            subtitle.Font.Size = rowPlan.SubtitleFontSize;
+                            subtitle.Font.Color = Agent.Database.DesignSystem.OleColor(
+                                rowPlan.SubtitleFontColor);
+                            subtitle.HorizontalAlignment = AlignmentOf(rowPlan.SubtitleAlignment);
+                            subtitle.VerticalAlignment = Excel.XlVAlign.xlVAlignCenter;
+                            if (font == "Tahoma" || font == "Calibri")
+                                subtitle.Font.Name = font;
+                            ((Excel.Range)created.Rows[rowPlan.SubtitleRowNumber]).RowHeight =
+                                rowPlan.SubtitleRowHeightPt;
+                        });
                     }
                 }
                 int dataRowCount = Math.Max(1, rows.Count);
@@ -338,21 +261,32 @@ namespace OMNIX.Core.Tools
                     Type.Missing,
                     Excel.XlYesNoGuess.xlYes,
                     Type.Missing);
-                table.TableStyle = "TableStyleMedium2";
-
-                ((Excel.Range)created.Cells[headerRow, 1]).Resize[1, headers.Count].WrapText = true;
+                // TableStyle/AutoFit/alignment are cosmetic: a missing
+                // style or AutoFit rejection must not delete the table.
+                TryCosmetic(created, area, "TableStyle",
+                    () => table.TableStyle = "TableStyleMedium2");
                 var header = ((Excel.Range)created.Cells[headerRow, 1]).Resize[1, headers.Count];
-                header.HorizontalAlignment = Excel.XlHAlign.xlHAlignCenter;
-                header.VerticalAlignment = Excel.XlVAlign.xlVAlignCenter;
-                area.VerticalAlignment = Excel.XlVAlign.xlVAlignCenter;
-                area.Columns.AutoFit();
+                TryCosmetic(created, header, "HeaderStyle", () =>
+                {
+                    header.WrapText = true;
+                    header.HorizontalAlignment = Excel.XlHAlign.xlHAlignCenter;
+                    header.VerticalAlignment = Excel.XlVAlign.xlVAlignCenter;
+                    area.VerticalAlignment = Excel.XlVAlign.xlVAlignCenter;
+                });
+                TryCosmetic(created, area, "ColumnsAutoFit",
+                    () => area.Columns.AutoFit());
                 for (int c = 1; c <= headers.Count; c++)
                 {
-                    var column = (Excel.Range)created.Columns[c];
-                    if (Convert.ToDouble(column.ColumnWidth) > 36d) column.ColumnWidth = 36d;
-                    else if (Convert.ToDouble(column.ColumnWidth) < 10d) column.ColumnWidth = 10d;
+                    int captured = c;
+                    TryCosmetic(created, area, "ColumnWidthClamp", () =>
+                    {
+                        var column = (Excel.Range)created.Columns[captured];
+                        if (Convert.ToDouble(column.ColumnWidth) > 36d) column.ColumnWidth = 36d;
+                        else if (Convert.ToDouble(column.ColumnWidth) < 10d) column.ColumnWidth = 10d;
+                    });
                 }
-                ((Excel.Range)created.Cells[headerRow, 1]).Resize[1, headers.Count].EntireRow.AutoFit();
+                TryCosmetic(created, header, "HeaderRowAutoFit",
+                    () => header.EntireRow.AutoFit());
                 ApplyDesign(created, plan, headerRow, headers.Count, area);
                 if (rowPlan.NotesText != null)
                 {
@@ -361,18 +295,21 @@ namespace OMNIX.Core.Tools
                     notes.Merge();
                     notes.NumberFormat = "@";
                     notes.Value2 = rowPlan.NotesText;
-                    notes.Font.Size = rowPlan.NotesFontSize;
-                    notes.Font.Italic = true;
-                    notes.Font.Color = Agent.Database.DesignSystem.OleColor(
-                        rowPlan.NotesFontColor);
-                    notes.HorizontalAlignment = AlignmentOf(rowPlan.NotesAlignment);
-                    notes.VerticalAlignment = Excel.XlVAlign.xlVAlignCenter;
-                    notes.WrapText = true;
                     string notesFont = design != null ? (string)design["font"] : null;
-                    if (notesFont == "Tahoma" || notesFont == "Calibri")
-                        notes.Font.Name = notesFont;
-                    ((Excel.Range)created.Rows[rowPlan.NotesRowNumber]).RowHeight =
-                        rowPlan.NotesRowHeightPt;
+                    TryCosmetic(created, notes, "NotesStyle", () =>
+                    {
+                        notes.Font.Size = rowPlan.NotesFontSize;
+                        notes.Font.Italic = true;
+                        notes.Font.Color = Agent.Database.DesignSystem.OleColor(
+                            rowPlan.NotesFontColor);
+                        notes.HorizontalAlignment = AlignmentOf(rowPlan.NotesAlignment);
+                        notes.VerticalAlignment = Excel.XlVAlign.xlVAlignCenter;
+                        notes.WrapText = true;
+                        if (notesFont == "Tahoma" || notesFont == "Calibri")
+                            notes.Font.Name = notesFont;
+                        ((Excel.Range)created.Rows[rowPlan.NotesRowNumber]).RowHeight =
+                            rowPlan.NotesRowHeightPt;
+                    });
                 }
 
                 if(rows.Count>0)
@@ -410,7 +347,12 @@ namespace OMNIX.Core.Tools
             {
                 if (created != null)
                 {
-                    bool alerts = app.DisplayAlerts;
+                    bool alerts = true;
+                    try { alerts = app.DisplayAlerts; }
+                    catch (Exception readFailure)
+                    {
+                        LogCosmeticFailure("display_alerts_read", readFailure);
+                    }
                     try
                     {
                         app.DisplayAlerts = false;
@@ -424,7 +366,14 @@ namespace OMNIX.Core.Tools
                     }
                     finally
                     {
-                        app.DisplayAlerts = alerts;
+                        // Guarded: a throwing restore must not mask
+                        // the original build failure above.
+                        try { app.DisplayAlerts = alerts; }
+                        catch (Exception restoreFailure)
+                        {
+                            LogCosmeticFailure(
+                                "display_alerts_restore", restoreFailure);
+                        }
                     }
                 }
                 throw;
@@ -443,13 +392,35 @@ namespace OMNIX.Core.Tools
                     else if (ws != null) ws.Activate();
                     else if (chart != null) chart.Activate();
                 }
+                catch (Exception activationFailure)
+                {
+                    // Cosmetic activation must not mask the outcome,
+                    // but it must not vanish either: journal it.
+                    LogCosmeticFailure("sheet_activation", activationFailure);
+                }
                 finally
                 {
-                    app.EnableEvents = events;
+                    try { app.EnableEvents = events; }
+                    catch (Exception restoreFailure)
+                    {
+                        LogCosmeticFailure(
+                            "enable_events_restore", restoreFailure);
+                    }
                 }
             }
         }
 
+
+        private static void LogCosmeticFailure(string stage, Exception ex)
+        {
+            try
+            {
+                Logging.RuntimeDiagnosticJournal.ExceptionEvent(
+                    "excel_table_" + stage, ToolNames.CreateDataTable,
+                    "warning_continued", null, ex);
+            }
+            catch { /* journaling must never mask the outcome */ }
+        }
 
         /// <summary>
         /// Consume the deterministic design object the database compiler embeds
@@ -478,65 +449,172 @@ namespace OMNIX.Core.Tools
                     var column = columns[c] as JObject;
                     double width;
                     if (column == null || !TryNumber(column["width"], out width)) continue;
-                    ((Excel.Range)sheet.Columns[c + 1]).ColumnWidth =
-                        Math.Max(4d, Math.Min(60d, width));
+                    int captured = c;
+                    double capturedWidth = width;
+                    TryCosmetic(sheet, area, "DesignColumnWidth", () =>
+                        ((Excel.Range)sheet.Columns[captured + 1]).ColumnWidth =
+                            Math.Max(4d, Math.Min(60d, capturedWidth)));
                 }
             }
 
             if (design["rtl"] != null && design["rtl"].Type == JTokenType.Boolean)
-                sheet.DisplayRightToLeft = (bool)design["rtl"];
+            {
+                bool rtl = (bool)design["rtl"];
+                TryCosmetic(sheet, area, "DisplayRightToLeft",
+                    () => sheet.DisplayRightToLeft = rtl);
+            }
 
             int tabColor;
             if (TryOleColor((string)design["tabColor"], out tabColor))
-                sheet.Tab.Color = tabColor;
+            {
+                int capturedColor = tabColor;
+                TryCosmetic(sheet, area, "TabColor",
+                    () => sheet.Tab.Color = capturedColor);
+            }
 
             string font = (string)design["font"];
             if (font == "Tahoma" || font == "Calibri")
-                area.Font.Name = font;
+                TryCosmetic(sheet, area, "BodyFont",
+                    () => area.Font.Name = font);
 
             double rowHeight;
             var header = design["header"] as JObject;
             if (header != null && TryNumber(header["rowHeight"], out rowHeight))
-                ((Excel.Range)sheet.Rows[headerRow]).RowHeight =
-                    Math.Max(15d, Math.Min(60d, rowHeight));
+            {
+                double capturedHeight = rowHeight;
+                TryCosmetic(sheet, area, "HeaderRowHeight", () =>
+                    ((Excel.Range)sheet.Rows[headerRow]).RowHeight =
+                        Math.Max(15d, Math.Min(60d, capturedHeight)));
+            }
             int spacerRow;
             if (TryInt(design["spacerRow"], out spacerRow) &&
                 spacerRow >= 1 && spacerRow < headerRow &&
                 TryNumber(design["spacerRowHeight"], out rowHeight))
-                ((Excel.Range)sheet.Rows[spacerRow]).RowHeight =
-                    Math.Max(4d, Math.Min(30d, rowHeight));
+            {
+                int capturedSpacer = spacerRow;
+                double capturedSpacerHeight = rowHeight;
+                TryCosmetic(sheet, area, "SpacerRowHeight", () =>
+                    ((Excel.Range)sheet.Rows[capturedSpacer]).RowHeight =
+                        Math.Max(4d, Math.Min(30d, capturedSpacerHeight)));
+            }
 
             var print = design["print"] as JObject;
             if (print == null) return;
-            var setup = sheet.PageSetup;
+            Excel.PageSetup setup;
+            try { setup = sheet.PageSetup; }
+            catch (Exception ex)
+            {
+                PageSetupWarn(sheet, area, "PageSetup", "get", ex);
+                return;
+            }
+            // Cosmetic print setup: each property isolated through
+            // PageSetupGuard (snapshot/attempted/applied/readback/
+            // rollback particles, exact typed values); failure warns
+            // and the database build continues — Ali's Excel rejected
+            // FitToPagesTall and aborted every build at db-lists.
             string orientation = (string)print["orientation"];
             if (orientation == "landscape" || orientation == "portrait")
-                setup.Orientation = orientation == "landscape"
+            {
+                var expected = orientation == "landscape"
                     ? Excel.XlPageOrientation.xlLandscape
                     : Excel.XlPageOrientation.xlPortrait;
-            setup.PaperSize = Excel.XlPaperSize.xlPaperA4;
+                CosmeticPageSetup(sheet, area, new Logging.PageSetupSpec(
+                    "Orientation", Logging.PageSetupValue.Enum, expected,
+                    () => setup.Orientation,
+                    v => setup.Orientation =
+                        (Excel.XlPageOrientation)v));
+            }
+            CosmeticPageSetup(sheet, area, new Logging.PageSetupSpec(
+                "PaperSize", Logging.PageSetupValue.Enum,
+                Excel.XlPaperSize.xlPaperA4,
+                () => setup.PaperSize,
+                v => setup.PaperSize = (Excel.XlPaperSize)v));
             int fitWide, fitTall;
             if (TryInt(print["fitToPagesWide"], out fitWide) &&
                 TryInt(print["fitToPagesTall"], out fitTall) &&
-                fitWide >= 0 && fitWide <= 10 && fitTall >= 0 && fitTall <= 100)
+                fitWide >= 0 && fitWide <= 10 &&
+                fitTall >= 0 && fitTall <= 100)
             {
-                // Tall = 0 means "as many pages tall as needed" in Excel; the
-                // page.fit capability clamps tall >= 1, which would shrink a
-                // long register onto one page, so fit is set here directly.
-                setup.Zoom = false; // FitToPage is VBA-only; Zoom=false enables fit-to-page in the PIA
-                setup.FitToPagesWide = fitWide;
-                setup.FitToPagesTall = fitTall;
+                CosmeticPageSetup(sheet, area, new Logging.PageSetupSpec(
+                    "Zoom", Logging.PageSetupValue.Bool, false,
+                    () => setup.Zoom, v => setup.Zoom = v));
+                CosmeticPageSetup(sheet, area, new Logging.PageSetupSpec(
+                    "FitToPagesWide", Logging.PageSetupValue.Int, fitWide,
+                    () => setup.FitToPagesWide,
+                    v => setup.FitToPagesWide = Convert.ToInt32(v)));
+                CosmeticPageSetup(sheet, area, new Logging.PageSetupSpec(
+                    "FitToPagesTall", Logging.PageSetupValue.Int, fitTall,
+                    () => setup.FitToPagesTall,
+                    v => setup.FitToPagesTall = Convert.ToInt32(v)));
             }
             string repeatRows = (string)print["repeatRows"];
             if (repeatRows != null &&
-                System.Text.RegularExpressions.Regex.IsMatch(repeatRows, @"^\$[1-9][0-9]{0,3}:\$[1-9][0-9]{0,3}$"))
-                setup.PrintTitleRows = repeatRows;
+                System.Text.RegularExpressions.Regex.IsMatch(repeatRows,
+                    @"^\$[1-9][0-9]{0,3}:\$[1-9][0-9]{0,3}$"))
+                CosmeticPageSetup(sheet, area, new Logging.PageSetupSpec(
+                    "PrintTitleRows", Logging.PageSetupValue.Range,
+                    repeatRows,
+                    () => setup.PrintTitleRows,
+                    v => setup.PrintTitleRows = Convert.ToString(v)));
             string footer = (string)print["footer"];
             if (!string.IsNullOrEmpty(footer) && footer.Length <= 100 &&
-                !footer.Any(char.IsControl))
-                setup.CenterFooter = footer;
-            if (print["gridlines"] != null && print["gridlines"].Type == JTokenType.Boolean)
-                setup.PrintGridlines = (bool)print["gridlines"];
+                !footer.Any(char.IsControl) && IsSafeFooter(footer))
+                CosmeticPageSetup(sheet, area, new Logging.PageSetupSpec(
+                    "CenterFooter", Logging.PageSetupValue.Text, footer,
+                    () => setup.CenterFooter,
+                    v => setup.CenterFooter = Convert.ToString(v)));
+            if (print["gridlines"] != null &&
+                print["gridlines"].Type == JTokenType.Boolean)
+                CosmeticPageSetup(sheet, area, new Logging.PageSetupSpec(
+                    "PrintGridlines", Logging.PageSetupValue.Bool,
+                    (bool)print["gridlines"],
+                    () => setup.PrintGridlines,
+                    v => setup.PrintGridlines = Convert.ToBoolean(v)));
+        }
+
+        private static bool IsSafeFooter(string footer)
+        {
+            // Design is untrusted model input: & codes (&[Path], &F,
+            // &[Picture]) must not be planted via create_data_table.
+            try
+            {
+                OMNIX.Core.Security.OfficeWriteSafety
+                    .ValidateExcelHeaderFooterText(footer);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        // One cosmetic COM operation, isolated: failure warns in the
+        // monitor (exact property/stage/sheet/range) and the build
+        // continues. Content writes never go through here.
+        private static void TryCosmetic(Excel.Worksheet sheet,
+            Excel.Range area, string property, Action apply)
+        {
+            try { apply(); }
+            catch (Exception ex) { PageSetupWarn(sheet, area, property, "cosmetic", ex); }
+        }
+
+        private static void CosmeticPageSetup(Excel.Worksheet sheet,
+            Excel.Range area, Logging.PageSetupSpec spec)
+        {
+            string sheetName = "unknown", range = "unknown";
+            try { sheetName = sheet.Name; } catch { }
+            try { range = area.Address; } catch { }
+            Logging.PageSetupGuard.Execute("build_database",
+                "db-lists", sheetName, range, null, false,
+                new[] { spec });
+        }
+
+        private static void PageSetupWarn(Excel.Worksheet sheet,
+            Excel.Range area, string property, string value, Exception ex)
+        {
+            string sheetName = "unknown", range = "unknown";
+            try { sheetName = sheet.Name; } catch { }
+            try { range = area.Address; } catch { }
+            Logging.RuntimeDiagnosticJournal.PageSetupWarning(
+                "build_database", "db-lists", sheetName, range,
+                property, value, ex);
         }
 
         private static bool TryNumber(JToken token, out double value)
@@ -570,5 +648,6 @@ namespace OMNIX.Core.Tools
             ole = Agent.Database.DesignSystem.OleColor(hex);
             return ole >= 0;
         }
+#endif
     }
 }

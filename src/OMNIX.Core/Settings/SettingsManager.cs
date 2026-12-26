@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -85,6 +86,13 @@ namespace OMNIX.Core.Settings
         // cap, a crafted settings.dat with tens of thousands of tiny
         // entries would be carried through every save forever.
         private const int MaxPreservedKeys = 400;
+        internal const int CurrentSchemaVersion = 6;
+        // Real provider keys are far below this. An unbounded paste was
+        // stored verbatim: past ~12k chars the protected value exceeds
+        // the loader's per-key cap (key silently unavailable next start)
+        // and a large enough paste pushes settings.dat past the 4 MB
+        // loader gate, bricking every stored key as "corrupt".
+        internal const int MaxApiKeyChars = 4096;
 
         private readonly string _path;
         private readonly ISettingsProtector _protector;
@@ -96,6 +104,16 @@ namespace OMNIX.Core.Settings
         // Ciphertext we could not unprotect: carried through saves verbatim.
         private Dictionary<string, string> _preservedProtected =
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // Providers the user explicitly cleared in this process:
+        // their preserved ciphertext must drop too (an undecryptable
+        // key displays empty, so plain-key diff alone never touches it).
+        private readonly HashSet<string> _explicitKeyDeletions =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        private Dictionary<string, string> _basePreserved =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _clearedPreserved =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // Merge base: the disk state this process last loaded or wrote.
         private JObject _baseSettings;
@@ -105,11 +123,24 @@ namespace OMNIX.Core.Settings
         private long _lastStatLength = -1;  // poll fallback stat cache
         private long _lastStatTicks;
         private bool _fileExistedAtBase;
-        private bool _hasGoodState;
         private string _corruptStampAtLoad;
         private string _lastCorruptStampLogged;
         private int _missingReloads;
         private volatile bool _diskCorrupt;
+        // Legacy plaintext was found on disk and the purge re-save
+        // has not succeeded yet: retry on the next reload instead of
+        // leaving plaintext in place forever (the stamp already
+        // advanced, so a same-stamp reload used to skip the purge).
+        private volatile bool _plaintextPurgePending;
+        // Refusal-log dedupe: one log line per (stamp, reason); the
+        // suppressed count rides on the next distinct refusal so
+        // the monitor keeps the real total without a flood.
+        private string _lastRefusalLogged;
+        private int _refusalsSuppressed;
+        // Key-load aggregate log dedupe by file stamp: ReadDisk runs
+        // on every reload/save-merge, so a file whose purge is
+        // refused (future schema) re-logged the same counts forever.
+        private string _lastKeyLoadLoggedStamp;
         private volatile bool _lastSaveSucceeded;
         private volatile bool _disposed;
 
@@ -129,6 +160,25 @@ namespace OMNIX.Core.Settings
         private Dictionary<string, string> _pendingKeys;
         private long _pendingGeneration;
         private long _saveGeneration;
+        // Incremented whenever a reload advances the merge base.
+        // A queued snapshot captured against an older base must not
+        // flush after that reload: merge base=remote, current=stale
+        // snapshot, remote=remote returns the snapshot wholesale,
+        // reverting the other host's endpoint/selection/language
+        // and resurrecting its rotated-out key on disk.
+        private long _baseVersion;
+        private long _pendingBaseVersion;
+        private volatile bool _lastSaveRetryable;
+        private int _pendingRetries;
+        // Ordered SettingsChanged delivery (net1037): events are
+        // enqueued under _gate in the same order state changed and
+        // drained by one thread outside the gate. Raising directly
+        // after releasing _gate let a later save's event overtake
+        // an earlier one, so handlers saw fields that no longer
+        // matched live state.
+        private readonly Queue<SettingsChangedEventArgs> _pendingEvents =
+            new Queue<SettingsChangedEventArgs>();
+        private bool _raisingEvents;
 
         public OmnixSettings Settings { get; private set; }
         public string SettingsFilePath { get { return _path; } }
@@ -150,11 +200,19 @@ namespace OMNIX.Core.Settings
             _watchEnabled = enableWatch;
             _protector = protector;
             Settings = OmnixSettings.CreateDefaults();
+            // Feature-flag gate reads live settings through this
+            // provider (local kill switches apply without restart).
+            FeatureFlagGate.RegisterSettingsProvider(
+                delegate { return Settings; });
+            SweepStaleTmpFiles();
             bool needsPurgeSave = LoadInitial();
             if (_watchEnabled) StartWatching();
             // Legacy-plaintext purge / schema migration re-save, as before.
             // Merge-on-save makes this safe against a concurrent host.
-            if (needsPurgeSave) Save();
+            // Routine-grade: an automatic migration/purge must not
+            // overwrite a future-schema or corrupt file the guards
+            // protect (only a user's explicit Settings save may).
+            if (needsPurgeSave) SaveCore(false, null, null, -1);
         }
 
         // ------------------------------------------------------------ load
@@ -172,6 +230,8 @@ namespace OMNIX.Core.Settings
                 new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             public bool FoundPlaintextKeys;
             public bool Migrated;
+            public bool FutureSchema;
+            public int SalvagedFields;
         }
 
         private bool LoadInitial()
@@ -183,7 +243,6 @@ namespace OMNIX.Core.Settings
                 _baseSettings = SettingsJson(Settings);
                 _baseKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 _fileExistedAtBase = false;
-                _hasGoodState = true;
                 Logger.Startup("settings.dat not found — defaults created (privacy=CloudAllowed)");
                 return false;
             }
@@ -195,7 +254,6 @@ namespace OMNIX.Core.Settings
                 _baseSettings = SettingsJson(Settings);
                 _baseKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 _fileExistedAtBase = true;
-                _hasGoodState = false;
                 _corruptStampAtLoad = parsed.Stamp;
                 _diskCorrupt = true;
                 Logger.Startup("settings.dat corrupt (" + parsed.CorruptReason +
@@ -206,14 +264,21 @@ namespace OMNIX.Core.Settings
 
             Settings = parsed.Settings;
             ReplaceKeys(parsed.PlainKeys, parsed.PreservedProtected);
+            _basePreserved = CopyKeys(parsed.PreservedProtected);
             _baseSettings = SettingsJson(parsed.Settings);
             _baseKeys = CopyKeys(parsed.PlainKeys);
             _lastStamp = parsed.Stamp;
             _fileExistedAtBase = true;
-            _hasGoodState = true;
             Logger.Startup("settings loaded: provider=" + Settings.SelectedProviderId +
                 " privacy=" + Settings.Privacy);
-            return parsed.FoundPlaintextKeys || parsed.Migrated;
+            if (parsed.FoundPlaintextKeys && !parsed.FutureSchema)
+                _plaintextPurgePending = true;
+            // A newer schema file is never rewritten by this build,
+            // even when migration/clamp would change it or it holds
+            // a legacy plaintext field: the purge/migration re-save
+            // is explicit-grade and would drop unknown newer fields.
+            return (parsed.FoundPlaintextKeys || parsed.Migrated) &&
+                !parsed.FutureSchema;
         }
 
         private static OmnixSettings CorruptDefaults()
@@ -277,8 +342,17 @@ namespace OMNIX.Core.Settings
                     // values that look like dates stay strings.
                     reader.DateParseHandling = DateParseHandling.None;
                     root = JObject.Load(reader);
+                    // Trailing tokens after the root object mean a torn
+                    // or concatenated write; JObject.Load alone ignores
+                    // them and would silently accept a damaged file.
+                    if (reader.Read())
+                    {
+                        parsed.Corrupt = true;
+                        parsed.CorruptReason = "trailing data";
+                        return parsed;
+                    }
                 }
-                var dto = root.ToObject<SettingsDto>();
+                var dto = SalvageDto(root, parsed);
                 if (dto == null || dto.Settings == null)
                 {
                     parsed.Corrupt = true;
@@ -287,7 +361,10 @@ namespace OMNIX.Core.Settings
                 }
 
                 parsed.Settings = dto.Settings;
-                parsed.Migrated = MigrateSettingsIfNeeded(parsed.Settings);
+                parsed.FutureSchema =
+                    dto.Settings.SchemaVersion > CurrentSchemaVersion;
+                parsed.Migrated = MigrateSettingsIfNeeded(parsed.Settings) ||
+                    parsed.SalvagedFields > 0;
 
                 bool foundPlaintext;
                 var legacyKeys = LegacyKeyMigration.ExtractPlaintextKeys(root, out foundPlaintext);
@@ -303,64 +380,413 @@ namespace OMNIX.Core.Settings
                     // hang from a data file. Counts + first provider keep
                     // the evidence without the flood.
                     int invalidBase64 = 0, unprotectFailed = 0, preservedDropped = 0;
+                    int rawMigrated = 0, rawDropped = 0, invalidPlain = 0;
                     string firstFailureProvider = null;
                     Exception firstUnprotectError = null;
-                    int budget = MaxProtectedKeys;
-                    foreach (var kv in dto.ProtectedKeys)
+                    // Decrypt attempts are bounded against a crafted
+                    // file, but only SUCCESSFULLY decrypted keys
+                    // count toward the 200 cap: preserved entries
+                    // (another user's ciphertext, written first)
+                    // used to consume the budget and demote the
+                    // owner's own valid keys to unavailable.
+                    int budget = MaxProtectedKeys * 2;
+                    // Normalize provider ids at load: a padded
+                    // " groq " entry was stored verbatim while every
+                    // lookup trims, so the key read as unconfigured,
+                    // a second entry accumulated beside it, and a
+                    // padded preserved entry could never be cleared.
+                    // Canonical exact id wins over padded/case
+                    // duplicates; otherwise first entry wins
+                    // (net0837: padded " groq " before "GROQ").
+                    var normalizedKeys =
+                        new Dictionary<string, string>(
+                            StringComparer.OrdinalIgnoreCase);
+                    var normalizedScore =
+                        new Dictionary<string, int>(
+                            StringComparer.OrdinalIgnoreCase);
+                    int duplicateKeyIds = 0;
+                    foreach (var entry in dto.ProtectedKeys)
                     {
-                        if (kv.Key == null || kv.Key.Length == 0 || kv.Key.Length > 64 ||
-                            kv.Value == null)
-                            continue;
-                        if (--budget < 0 || kv.Value.Length > 16384)
+                        string id = entry.Key == null
+                            ? null : entry.Key.Trim();
+                        if (string.IsNullOrEmpty(id))
                         {
-                            // Over budget / oversized: preserve verbatim
-                            // instead of deleting on the next save (bounded
-                            // by MaxPreservedKeys; excess dropped+counted).
-                            if (!PreserveProtected(parsed, kv.Key, kv.Value))
+                            string v = entry.Value == null
+                                ? null : entry.Value.Trim();
+                            if (LegacyKeyMigration.LooksLikePlaintextKey(v) ||
+                                LegacyKeyMigration.HasKnownKeyPrefix(v))
+                                parsed.FoundPlaintextKeys = true;
+                            duplicateKeyIds++;
+                            continue;
+                        }
+                        int score =
+                            (id == id.ToLowerInvariant() ? 2 : 0) +
+                            (entry.Key == id ? 1 : 0);
+                        int existingScore;
+                        if (normalizedScore.TryGetValue(id, out existingScore))
+                        {
+                            duplicateKeyIds++;
+                            if (score <= existingScore) continue;
+                        }
+                        normalizedScore[id] = score;
+                        normalizedKeys[id] = entry.Value;
+                    }
+                    if (duplicateKeyIds > 0)
+                        Logger.Error("settings",
+                            "Stored API keys: " + duplicateKeyIds +
+                            " duplicate/padded provider id(s) normalized " +
+                            "at load (exact id kept).", null);
+                    foreach (var kv in normalizedKeys
+                        .OrderByDescending(e => e.Value != null &&
+                            e.Value.TrimStart().StartsWith("dpapi1:",
+                                StringComparison.Ordinal)))
+                    {
+                        // Raw plaintext parked in protectedKeys (hand
+                        // edit / foreign writer): migrate it into the
+                        // DPAPI store and purge the plaintext via the
+                        // FoundPlaintextKeys re-save. Previously a
+                        // non-base64 raw key was dropped in memory but
+                        // left on disk forever (no purge trigger), and
+                        // a base64-alphabet raw key (AIza...) was
+                        // preserved verbatim on every save as if it
+                        // were another user's ciphertext.
+                        string rawValue = kv.Value == null ? null : kv.Value.Trim();
+                        // Padded provider id (" groq ") was stored
+                        // verbatim while GetApiKey trims its lookup:
+                        // the key was invisible and re-saved forever
+                        // as an orphan. Trim like every other id.
+                        string providerId = kv.Key == null ? null : kv.Key.Trim();
+                        if (providerId == null || providerId.Length == 0 ||
+                            providerId.Length > 64 || kv.Value == null)
+                        {
+                            // Unusable id: the entry can never be
+                            // loaded, and a raw key under it stayed
+                            // plaintext on disk forever because no
+                            // purge re-save was ever flagged (the
+                            // entry only vanished if some unrelated
+                            // save happened). Flag the purge so the
+                            // re-save drops it now.
+                            if (kv.Value != null)
+                                parsed.FoundPlaintextKeys = true;
+                            continue;
+                        }
+                        // A raw key written into the protected store
+                        // (hand edit / foreign tool) is plaintext:
+                        // migrate it into DPAPI storage via the purge
+                        // re-save, never preserve it verbatim as
+                        // "ciphertext" (plaintext on disk forever, key
+                        // unusable). Checked before the budget/cap
+                        // paths so no cap can leave it in place; over
+                        // the key cap it is dropped, not preserved.
+                        // Ciphertext wins over shape heuristics: a
+                        // short unmarked base64 value can be legacy
+                        // ciphertext (pre-dpapi1: saves) whose shape
+                        // also matches the unknown-prefix raw-key
+                        // heuristic. If it actually unprotects to a
+                        // usable key it IS ciphertext; only a
+                        // failed unprotect proves it raw plaintext.
+                        if (rawValue != null &&
+                            rawValue.Length <= 16384 &&
+                            rawValue.IndexOfAny(new[] { '<', '>', '-',
+                                '_', '.', '~', ':', ' ' }) < 0 &&
+                            !parsed.PlainKeys.ContainsKey(providerId) &&
+                            parsed.PlainKeys.Count < MaxProtectedKeys)
+                        {
+                            byte[] cipher;
+                            if (LegacyKeyMigration.TryDecodeBase64Loose(
+                                    rawValue, out cipher))
+                            {
+                                try
+                                {
+                                    byte[] plain =
+                                        _protector.Unprotect(cipher);
+                                    try
+                                    {
+                                        string key = Encoding.UTF8
+                                            .GetString(plain);
+                                        if (!string.IsNullOrWhiteSpace(key) &&
+                                            key.Length <= MaxApiKeyChars &&
+                                            !ContainsControlChar(key))
+                                        {
+                                            parsed.PlainKeys[providerId] =
+                                                key;
+                                            continue;
+                                        }
+                                    }
+                                    finally
+                                    {
+                                        Array.Clear(plain, 0,
+                                            plain.Length);
+                                    }
+                                }
+                                catch { /* not ciphertext: raw path */ }
+                                finally
+                                {
+                                    Array.Clear(cipher, 0, cipher.Length);
+                                }
+                            }
+                        }
+                        if ((LegacyKeyMigration.LooksLikeRawApiKey(kv.Value) ||
+                            (LegacyKeyMigration.LooksLikePlaintextKey(kv.Value) &&
+                             kv.Value.IndexOfAny(new[] { '<', '>', '-', '_', '.', '~' }) >= 0)) &&
+                            !LegacyKeyMigration.IsDpapiBlobValue(kv.Value))
+                        {
+                            parsed.FoundPlaintextKeys = true;
+                            if (!parsed.PlainKeys.ContainsKey(providerId) &&
+                                parsed.PlainKeys.Count < MaxProtectedKeys)
+                            {
+                                if (!parsed.PlainKeys.ContainsKey(providerId))
+                                {
+                                    parsed.PlainKeys[providerId] = rawValue;
+                                    rawMigrated++;
+                                }
+                                else rawDropped++;
+                            }
+                            else rawDropped++;
+                            continue;
+                        }
+                        // Oversized base64 (>4096) may be a real
+                        // max-size key's ciphertext (DPAPI prefix
+                        // or not): let Unprotect decide below; only
+                        // a failed unprotect proves it raw.
+                        if ((kv.Value.Length <= 4096 ||
+                             kv.Value.IndexOfAny(new[] { '-', '_', '.', '~' }) >= 0) &&
+                            LegacyKeyMigration.HasRawKeyPrefix(kv.Value))
+                        {
+                            // Known key prefix, unusable shape
+                            // (oversized/truncated paste): plaintext
+                            // that must not linger; drop + purge.
+                            parsed.FoundPlaintextKeys = true;
+                            rawDropped++;
+                            continue;
+                        }
+                        bool marked = rawValue != null &&
+                            rawValue.StartsWith("dpapi1:",
+                                StringComparison.Ordinal);
+                        bool dpapiShaped = marked ||
+                            LegacyKeyMigration.IsDpapiBlobValue(rawValue);
+                        if (!dpapiShaped)
+                        {
+                            // Not ciphertext by structure: raw plaintext
+                            // or garbage (oversized, whitespace-bearing,
+                            // undecodable). Purge it; preserving it
+                            // verbatim kept plaintext on disk forever.
+                            parsed.FoundPlaintextKeys = true;
+                            invalidBase64++;
+                            if (firstFailureProvider == null)
+                                firstFailureProvider = providerId;
+                            continue;
+                        }
+                        if (kv.Value.Length > 16384)
+                        {
+                            // Oversized dpapi1:-marked value whose
+                            // payload decodes to printable ASCII is
+                            // base64 plaintext wearing the marker:
+                            // purge, never preserve verbatim forever.
+                            byte[] oversizedBytes;
+                            if (kv.Value.Length > 16384 && marked &&
+                                LegacyKeyMigration.TryDecodeBase64Loose(
+                                    kv.Value, out oversizedBytes))
+                            {
+                                bool printable = IsPrintableAscii(oversizedBytes);
+                                Array.Clear(oversizedBytes, 0, oversizedBytes.Length);
+                                if (printable)
+                                {
+                                    parsed.FoundPlaintextKeys = true;
+                                    invalidBase64++;
+                                    continue;
+                                }
+                            }
+                            // Oversized ciphertext: preserve verbatim
+                            // instead of deleting on the next save
+                            // (bounded by MaxPreservedKeys). Preserved
+                            // entries do NOT consume the decrypt budget:
+                            // 199 foreign blobs once starved every real
+                            // key behind them, permanently.
+                            if (!PreserveProtected(parsed, providerId, kv.Value))
+                                preservedDropped++;
+                            continue;
+                        }
+                        if (--budget < 0 ||
+                            parsed.PlainKeys.Count >= MaxProtectedKeys)
+                        {
+                            if (!PreserveProtected(parsed, providerId, kv.Value))
                                 preservedDropped++;
                             continue;
                         }
                         byte[] prot;
-                        try { prot = Convert.FromBase64String(kv.Value); }
-                        catch (FormatException)
+                        if (!LegacyKeyMigration.TryDecodeBase64Loose(
+                                kv.Value, out prot))
                         {
+                            // A raw key hand-placed under protectedKeys
+                            // is plaintext, not ciphertext: migrate it
+                            // (re-save re-protects) instead of keeping
+                            // it raw on disk forever.
+                            if (LooksLikeRawKey(kv.Value) &&
+                                !LegacyKeyMigration.IsDpapiBlobValue(kv.Value))
+                            {
+                                parsed.PlainKeys[kv.Key] = kv.Value.Trim();
+                                parsed.FoundPlaintextKeys = true;
+                                continue;
+                            }
+                            // Preserve verbatim like unprotect failures:
+                            // dropping here permanently deletes the
+                            // entry on the next save.
+                            if (!PreserveProtected(parsed, providerId, kv.Value))
+                                preservedDropped++;
                             invalidBase64++;
-                            if (firstFailureProvider == null) firstFailureProvider = kv.Key;
+                            if (firstFailureProvider == null)
+                                firstFailureProvider = providerId;
                             continue;
                         }
                         try
                         {
                             byte[] plain = _protector.Unprotect(prot);
-                            try { parsed.PlainKeys[kv.Key] = Encoding.UTF8.GetString(plain); }
+                            try
+                            {
+                                string key = Encoding.UTF8.GetString(plain);
+                                // Decrypted but unusable (empty,
+                                // control chars, over the stored-key
+                                // cap): SetApiKey would reject it, so
+                                // loading it only produced a masked
+                                // "key present" that could never be
+                                // sent. Drop + count; the ciphertext
+                                // is not preserved because it decrypted
+                                // fine — its content is the problem.
+                                // Case-duplicate ids: first wins,
+                                // never silently overwrite (net0837).
+                                if (string.IsNullOrWhiteSpace(key) ||
+                                    key.Length > MaxApiKeyChars ||
+                                    ContainsControlChar(key))
+                                {
+                                    invalidPlain++;
+                                    if (firstFailureProvider == null)
+                                        firstFailureProvider = providerId;
+                                }
+                                else if (!parsed.PlainKeys.ContainsKey(providerId))
+                                    parsed.PlainKeys[providerId] = key;
+                            }
                             finally { Array.Clear(plain, 0, plain.Length); }
                         }
                         catch (Exception ex)
                         {
+                            // dpapi1: + base64(plaintext) decodes fine
+                            // and fails unprotect; preserving it kept
+                            // a trivially recoverable secret on disk
+                            // forever. Printable-ASCII payload = the
+                            // key itself: migrate it into the DPAPI
+                            // store and purge via FoundPlaintextKeys.
+                            // Real DPAPI ciphertext is binary (net0507).
+                            if (marked && IsPrintableAscii(prot) &&
+                                prot.Length <= MaxApiKeyChars)
+                            {
+                                parsed.FoundPlaintextKeys = true;
+                                if (!parsed.PlainKeys.ContainsKey(providerId) &&
+                                    parsed.PlainKeys.Count +
+                                        parsed.PreservedProtected.Count < MaxProtectedKeys)
+                                {
+                                    if (!parsed.PlainKeys.ContainsKey(providerId))
+                                    {
+                                        parsed.PlainKeys[providerId] =
+                                            Encoding.UTF8.GetString(prot);
+                                        rawMigrated++;
+                                    }
+                                    else rawDropped++;
+                                }
+                                else rawDropped++;
+                                continue;
+                            }
+                            if (LegacyKeyMigration.HasRawKeyPrefix(kv.Value))
+                            {
+                                parsed.FoundPlaintextKeys = true;
+                                rawDropped++;
+                                continue;
+                            }
+                            if (LooksLikeRawKey(kv.Value) &&
+                                !LegacyKeyMigration.IsDpapiBlobValue(kv.Value))
+                            {
+                                parsed.PlainKeys[providerId] = kv.Value.Trim();
+                                parsed.FoundPlaintextKeys = true;
+                                continue;
+                            }
                             // DPAPI transient (profile not loaded, credential
                             // store hiccup): keep the ciphertext so a later
                             // save cannot permanently delete the key.
-                            if (!PreserveProtected(parsed, kv.Key, kv.Value))
+                            if (!PreserveProtected(parsed, providerId,
+                                    marked ? kv.Value
+                                        : "dpapi1:" + Convert.ToBase64String(prot)))
                                 preservedDropped++;
                             unprotectFailed++;
-                            if (firstFailureProvider == null) firstFailureProvider = kv.Key;
+                            if (firstFailureProvider == null) firstFailureProvider = providerId;
                             if (firstUnprotectError == null) firstUnprotectError = ex;
                         }
                         finally { Array.Clear(prot, 0, prot.Length); }
                     }
-                    if (invalidBase64 + unprotectFailed + preservedDropped > 0)
+                    if (invalidBase64 + unprotectFailed + preservedDropped +
+                        rawMigrated + rawDropped + invalidPlain > 0 &&
+                        parsed.Stamp != _lastKeyLoadLoggedStamp)
+                    {
+                        _lastKeyLoadLoggedStamp = parsed.Stamp;
                         Logger.Error("settings",
                             "Stored API keys: " + unprotectFailed +
                             " could not be unprotected (ciphertext preserved, " +
                             "unavailable this session), " + invalidBase64 +
-                            " invalid base64 (dropped), " + preservedDropped +
-                            " preserved entries over cap (dropped); first " +
+                             " invalid base64 (preserved), " + preservedDropped +
+                            " preserved entries over cap (dropped), " +
+                            rawMigrated + " raw keys found in protectedKeys " +
+                            "(migrated to DPAPI storage), " + rawDropped +
+                            " raw keys in protectedKeys dropped (over cap or " +
+                            "unusable shape), " + invalidPlain +
+                            " decrypted keys invalid (dropped); first " +
                             "affected provider '" + firstFailureProvider + "'.",
                             firstUnprotectError);
+                    }
                 }
+                int legacyDroppedOverCap = 0;
                 foreach (var kv in legacyKeys)
-                    if (!parsed.PlainKeys.ContainsKey(kv.Key) &&
-                        !parsed.PreservedProtected.ContainsKey(kv.Key))
-                        parsed.PlainKeys[kv.Key] = kv.Value;
+                {
+                    // Same stored-key rules as SetApiKey: the legacy
+                    // scan accepts up to 8192 chars, but a key over
+                    // MaxApiKeyChars (or with control chars) can
+                    // never be sent; migrating it into DPAPI storage
+                    // only deferred the failure. It is still purged
+                    // from disk by the re-save (found flag is set).
+                    // Already-loaded protected/preserved keys win
+                    // over a legacy plaintext duplicate.
+                    string legacyId = kv.Key == null ? null : kv.Key.Trim();
+                    if (string.IsNullOrEmpty(legacyId) ||
+                        legacyId.Length > 64 ||
+                        string.IsNullOrWhiteSpace(kv.Value) ||
+                        kv.Value.Length > MaxApiKeyChars ||
+                        ContainsControlChar(kv.Value) ||
+                        parsed.PlainKeys.ContainsKey(legacyId) ||
+                        parsed.PreservedProtected.ContainsKey(legacyId))
+                        continue;
+                    if (!parsed.PlainKeys.ContainsKey(legacyId) &&
+                        !parsed.PreservedProtected.ContainsKey(legacyId))
+                    {
+                        // Same cap the protectedKeys loader enforces:
+                        // migrating >200 legacy keys wrote them all,
+                        // then the next restart decrypted only the
+                        // first 200 and left the rest preserved-but-
+                        // unavailable forever (partial loss after
+                        // restart, uncounted). Cap here and count
+                        // the drop in the monitor instead.
+                        if (parsed.PlainKeys.Count >= MaxProtectedKeys)
+                            legacyDroppedOverCap++;
+                        else parsed.PlainKeys[legacyId] = kv.Value;
+                    }
+                }
+                if (legacyDroppedOverCap > 0 &&
+                    parsed.Stamp != _lastKeyLoadLoggedStamp)
+                {
+                    _lastKeyLoadLoggedStamp = parsed.Stamp;
+                    Logger.Error("settings",
+                        "Legacy plaintext keys over the " +
+                        MaxProtectedKeys + "-key cap dropped: " +
+                        legacyDroppedOverCap +
+                        " (re-enter them in Settings).", null);
+                }
                 return parsed;
             }
             catch (Exception ex)
@@ -376,13 +802,116 @@ namespace OMNIX.Core.Settings
             }
         }
 
+        // Raw-key shape vs DPAPI blob: blobs are long base64 with
+        // +/=; provider keys are short, spaceless, prefix/charset
+        // shaped. Only such values migrate out of protectedKeys.
+        private static bool LooksLikeRawKey(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return false;
+            string v = value.Trim();
+            if (v.Length < 8 || v.Length > 200) return false;
+            if (v.IndexOfAny(new[] { ' ', '\t', '\r', '\n', '+', '/' }) >= 0)
+                return false;
+            string[] prefixes = { "sk-", "sk_", "gsk_", "xai-", "hf_",
+                "nvapi-", "AIza", "ghp_", "github_pat_", "xoxb-",
+                "AQ.", "AKIA", "ASIA" };
+            foreach (string prefix in prefixes)
+                if (v.StartsWith(prefix, StringComparison.Ordinal))
+                    return true;
+            // Dotted id.secret (Z.ai) or plain opaque token without
+            // base64 padding.
+            if (v.IndexOf('=') >= 0) return false;
+            foreach (char c in v)
+                if (!char.IsLetterOrDigit(c) && c != '-' && c != '_' &&
+                    c != '.')
+                    return false;
+            return v.IndexOf('-') >= 0 || v.IndexOf('_') >= 0 ||
+                v.IndexOf('.') >= 0;
+        }
+
         /// <returns>False when the preserved cap dropped the entry
         /// (caller aggregates the count into one log line).</returns>
+        // One type-mismatched field ("Privacy":true,
+        // "HistoryMaxMessages":"many", a non-string protectedKeys
+        // value) used to brick the whole file: fail-safe defaults,
+        // no keys, and the only recovery overwrote the valid key
+        // blobs. Drop just the offending field (enum defaults fail
+        // safe: Privacy=LocalOnly, AgentMode=Plan) and retry.
+        private static SettingsDto SalvageDto(JObject root, ParsedFile parsed)
+        {
+            // A boolean enum value converts silently (true -> 1 =
+            // CloudAllowed/Edit): drop non-numeric/non-string enum
+            // fields so they fall back to fail-safe defaults.
+            var settingsObj = root != null ? root["settings"] as JObject : null;
+            if (settingsObj != null)
+                foreach (string enumField in new[]
+                    { "Privacy", "Theme", "AgentMode", "VisionOverride" })
+                {
+                    JToken token = settingsObj[enumField];
+                    if (token != null &&
+                        token.Type != JTokenType.Integer &&
+                        token.Type != JTokenType.String &&
+                        token.Type != JTokenType.Null)
+                    {
+                        settingsObj.Remove(enumField);
+                        parsed.SalvagedFields++;
+                    }
+                }
+            for (int attempt = 0; attempt < 16; attempt++)
+            {
+                try { return root.ToObject<SettingsDto>(); }
+                catch (JsonSerializationException ex)
+                {
+                    if (!DropOffendingField(root, ex.Path)) throw;
+                    parsed.SalvagedFields++;
+                }
+                catch (JsonReaderException ex)
+                {
+                    // "Could not convert string to integer" surfaces
+                    // as a reader exception, also carrying Path.
+                    if (!DropOffendingField(root, ex.Path)) throw;
+                    parsed.SalvagedFields++;
+                }
+            }
+            return root.ToObject<SettingsDto>();
+        }
+
+        private static bool DropOffendingField(JObject root, string path)
+        {
+            if (root == null || string.IsNullOrEmpty(path)) return false;
+            string[] parts = path.Split('.');
+            if (parts.Length < 2) return false;
+            var parent = root[parts[0]] as JObject;
+            if (parent == null) return false;
+            string field = parts[1];
+            int bracket = field.IndexOf('[');
+            if (bracket >= 0) field = field.Substring(0, bracket);
+            if (field.Length == 0 || parent[field] == null) return false;
+            parent.Remove(field);
+            return true;
+        }
+
+        // A preserved blob is re-serialized on every save: one
+        // ~3.9MB entry (or many large ones) pushed the file past
+        // the write gate and made EVERY future save fail forever,
+        // with no UI path to clear an unknown-provider entry.
+        // Bound each entry and the aggregate preserved size.
+        private const int MaxPreservedValueChars = 64 * 1024;
+        private const int MaxPreservedTotalChars = 1024 * 1024;
+
         private static bool PreserveProtected(ParsedFile parsed, string provider, string value)
         {
-            if (!parsed.PreservedProtected.ContainsKey(provider) &&
-                parsed.PreservedProtected.Count >= MaxPreservedKeys)
+            if (provider == null || value == null ||
+                value.Length > MaxPreservedValueChars)
                 return false;
+            if (parsed.PreservedProtected.ContainsKey(provider))
+                return true; // first wins: case-duplicate must not overwrite
+            if (parsed.PreservedProtected.Count >= MaxPreservedKeys)
+                return false;
+            long total = value.Length;
+            foreach (var existing in parsed.PreservedProtected.Values)
+                total += existing != null ? existing.Length : 0;
+            if (total > MaxPreservedTotalChars) return false;
             parsed.PreservedProtected[provider] = value;
             return true;
         }
@@ -434,6 +963,8 @@ namespace OMNIX.Core.Settings
                 _pendingJson = SettingsJson(Settings);
                 _pendingKeys = CopyKeys(_plainKeys);
                 _pendingGeneration = ++_saveGeneration;
+                _pendingRetries = 0;
+                _pendingBaseVersion = _baseVersion;
                 if (_queueTimer == null)
                     _queueTimer = new Timer(delegate { FlushPendingSave(); }, null,
                         Timeout.Infinite, Timeout.Infinite);
@@ -448,12 +979,14 @@ namespace OMNIX.Core.Settings
             JObject json;
             Dictionary<string, string> keys;
             long generation;
+            long baseVersion;
             lock (_gate)
             {
                 if (_pendingJson == null) return;
                 json = _pendingJson;
                 keys = _pendingKeys;
                 generation = _pendingGeneration;
+                baseVersion = _pendingBaseVersion;
                 _pendingJson = null;
                 _pendingKeys = null;
                 if (_queueTimer != null)
@@ -461,7 +994,32 @@ namespace OMNIX.Core.Settings
                     try { _queueTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
                 }
             }
-            SaveCore(false, json, keys, generation);
+            SaveCore(false, json, keys, generation, baseVersion);
+            // A queued save consumed before it succeeds was lost on
+            // mutex timeout / write failure (disk full, AV lock):
+            // requeue with bounded retries, like reload does.
+            // Refusals (corrupt/newer-schema) are not retryable.
+            lock (_gate)
+            {
+                if (_disposed || _lastSaveSucceeded ||
+                    !_lastSaveRetryable || _pendingJson != null ||
+                    generation != _saveGeneration ||
+                    _pendingRetries >= 5)
+                {
+                    _pendingRetries = 0;
+                    return;
+                }
+                _pendingRetries++;
+                _pendingJson = json;
+                _pendingKeys = keys;
+                _pendingGeneration = generation;
+                _pendingBaseVersion = baseVersion;
+                if (_queueTimer == null)
+                    _queueTimer = new Timer(delegate { FlushPendingSave(); }, null,
+                        Timeout.Infinite, Timeout.Infinite);
+                try { _queueTimer.Change(1000 * _pendingRetries, Timeout.Infinite); }
+                catch { }
+            }
         }
 
         internal bool HasPendingQueuedSave
@@ -482,7 +1040,8 @@ namespace OMNIX.Core.Settings
         // caller thread; null means read live state (synchronous save).
         // generation >= 0: queued save, skipped when superseded.
         private void SaveCore(bool explicitUserSave, JObject snapshotJson,
-            Dictionary<string, string> snapshotKeys, long generation)
+            Dictionary<string, string> snapshotKeys, long generation,
+            long snapshotBaseVersion = -1)
         {
             SettingsChangedEventArgs pending = null;
             lock (_gate)
@@ -491,6 +1050,21 @@ namespace OMNIX.Core.Settings
                 if (generation >= 0)
                 {
                     if (generation != _saveGeneration) return; // superseded
+                    if (snapshotBaseVersion >= 0 &&
+                        snapshotBaseVersion != _baseVersion)
+                    {
+                        // A reload advanced the base after this
+                        // snapshot was queued; live state already
+                        // contains the queued toggle merged with the
+                        // remote state, so save live, never the stale
+                        // snapshot (see _baseVersion).
+                        snapshotJson = null;
+                        snapshotKeys = null;
+                        RuntimeDiagnosticJournal.Settings(
+                            "settings_queue_overlay", "stale_snapshot_live",
+                            null, "baseVersion=" + snapshotBaseVersion +
+                            "->" + _baseVersion);
+                    }
                 }
                 else
                 {
@@ -506,23 +1080,53 @@ namespace OMNIX.Core.Settings
                     }
                 }
                 _lastSaveSucceeded = false;
+                _lastSaveRetryable = false;
                 using (var mutex = AcquireCrossProcessMutex(3000))
                 {
                     if (mutex == null)
                     {
+                        _lastSaveRetryable = true;
                         Logger.Error("settings",
                             "Save skipped: another OMNIX host holds the settings lock.", null);
+                        RuntimeDiagnosticJournal.Settings(
+                            "settings_save", "skipped_lock_held", null,
+                            "queued=" + (generation >= 0));
                         return;
                     }
                     pending = SaveLocked(explicitUserSave, snapshotJson, snapshotKeys);
                 }
+                if (pending != null) _pendingEvents.Enqueue(pending);
             }
-            RaiseSettingsChanged(pending);
+            DrainSettingsEvents();
+        }
+
+        /// <summary>Log a save refusal once per (file stamp, reason).
+        /// Routine toggles against a future-schema/corrupt file each
+        /// re-logged the identical refusal (a bug-document rewrite
+        /// per click); repeats are counted and reported on the next
+        /// distinct refusal. Caller holds _gate.</summary>
+        private void LogSaveRefused(string stamp, string reason, string message)
+        {
+            string key = (stamp ?? "") + "|" + reason;
+            if (key == _lastRefusalLogged)
+            {
+                _refusalsSuppressed++;
+                return;
+            }
+            _lastRefusalLogged = key;
+            if (_refusalsSuppressed > 0)
+            {
+                message += " (" + _refusalsSuppressed +
+                    " identical refusals suppressed since the last log.)";
+                _refusalsSuppressed = 0;
+            }
+            Logger.Error("settings", message, null);
         }
 
         /// <summary>Caller holds _gate and the cross-process mutex.</summary>
         private SettingsChangedEventArgs SaveLocked(bool explicitUserSave,
-            JObject snapshotJson, Dictionary<string, string> snapshotKeys)
+            JObject snapshotJson, Dictionary<string, string> snapshotKeys,
+            bool retriedMissing = false)
         {
             ParsedFile remote = ReadDisk();
             JObject remoteJson;
@@ -532,22 +1136,54 @@ namespace OMNIX.Core.Settings
             if (remote.Corrupt)
             {
                 _diskCorrupt = true;
-                bool mayOverwrite = explicitUserSave ||
-                    (!_hasGoodState && remote.Stamp != null &&
-                     remote.Stamp == _corruptStampAtLoad);
+                // Only an explicit save recovers a corrupt file —
+                // including corrupt-at-startup. A routine toggle
+                // (theme/language/mode) overwriting it with fail-safe
+                // defaults permanently destroyed recoverable provider
+                // settings and DPAPI key blobs.
+                bool mayOverwrite = explicitUserSave;
                 if (!mayOverwrite)
                 {
                     // Never destroy a file we cannot parse: it may hold the
                     // only copy of another host's keys/settings, and the
                     // corruption may be transient. Keep last good state.
-                    Logger.Error("settings", "Save refused: settings.dat is corrupt (" +
-                        remote.CorruptReason + "); keeping last good in-memory settings.", null);
+                    LogSaveRefused(remote.Stamp, "corrupt",
+                        "Save refused: settings.dat is corrupt (" +
+                        remote.CorruptReason + "); keeping last good in-memory settings.");
+                    RuntimeDiagnosticJournal.Settings(
+                        "settings_save", "refused_corrupt", null,
+                        "reason=" + remote.CorruptReason);
                     return null;
                 }
                 // Corrupt at initial load and unchanged since: this explicit
                 // save is the recovery path.
                 remoteJson = _baseSettings;
                 remoteKeys = _baseKeys;
+                // Mirror the base preserved set like base settings/keys:
+                // an empty remotePreserved made ComputePreserved refuse
+                // to re-add entries that were in _basePreserved, so an
+                // explicit recovery save permanently deleted undecryptable
+                // DPAPI ciphertext that had loaded fine before the file
+                // was externally corrupted. Clear tombstones still win
+                // inside ComputePreserved.
+                remotePreserved = CopyKeys(_basePreserved);
+            }
+            else if (remote.Missing && _fileExistedAtBase &&
+                !retriedMissing)
+            {
+                // A non-atomic external replace (sync/backup tool
+                // delete+create) leaves a brief gap; a save flushing
+                // inside it reset untouched fields and deleted every
+                // untouched key, permanently. Reload debounces
+                // deletion over 2 passes -- give the replacement a
+                // short window to appear, then re-read once.
+                for (int i = 0; i < 10 && !File.Exists(_path); i++)
+                    Thread.Sleep(50);
+                if (File.Exists(_path))
+                    return SaveLocked(explicitUserSave, snapshotJson,
+                        snapshotKeys, true);
+                remoteJson = SettingsJson(CorruptDefaults());
+                remoteKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 remotePreserved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             }
             else if (remote.Missing)
@@ -570,18 +1206,71 @@ namespace OMNIX.Core.Settings
                 remotePreserved = remote.PreservedProtected;
             }
 
+            if (!explicitUserSave && !remote.Corrupt && !remote.Missing &&
+                remote.Settings != null &&
+                remote.Settings.SchemaVersion > CurrentSchemaVersion)
+            {
+                // A newer OMNIX wrote this file. This build's DTO drops
+                // fields it does not know, so a routine toggle save here
+                // would silently delete the newer build's settings (and
+                // possibly its privacy semantics). Refuse routine saves;
+                // an explicit Settings-page save is the user's choice.
+                LogSaveRefused(remote.Stamp, "future-schema",
+                    "Save refused: settings.dat schema " +
+                    remote.Settings.SchemaVersion + " is newer than this build (" +
+                    CurrentSchemaVersion + "); keeping it untouched.");
+                RuntimeDiagnosticJournal.Settings(
+                    "settings_save", "refused_newer_schema", null,
+                    "diskSchema=" + remote.Settings.SchemaVersion +
+                    ";buildSchema=" + CurrentSchemaVersion);
+                return null;
+            }
+
             JObject currentJson = snapshotJson ?? SettingsJson(Settings);
             Dictionary<string, string> currentKeys = snapshotKeys ?? _plainKeys;
             JObject mergedJson = SettingsMerge.MergeSettings(_baseSettings, currentJson, remoteJson);
             Dictionary<string, string> mergedKeys =
                 SettingsMerge.MergeKeys(_baseKeys, currentKeys, remoteKeys);
+            int queuedKeyDeletions = 0;
+            if (snapshotKeys != null)
+            {
+                // Key cleared live after the queued snapshot: the
+                // snapshot must not write it back to disk (another host
+                // or a restart would resurrect the revoked key).
+                foreach (string provider in
+                    new List<string>(snapshotKeys.Keys))
+                    if (!_plainKeys.ContainsKey(provider) &&
+                        mergedKeys.Remove(provider))
+                        queuedKeyDeletions++;
+            }
             Dictionary<string, string> preserved =
-                ComputePreserved(remotePreserved, mergedKeys, currentKeys);
+                ComputePreserved(remotePreserved, mergedKeys,
+                    snapshotJson != null ? _plainKeys : currentKeys,
+                    !remote.Corrupt && !remote.Missing);
 
             OmnixSettings mergedSettings = mergedJson.ToObject<OmnixSettings>() ??
                 CorruptDefaults();
             MigrateSettingsIfNeeded(mergedSettings);
             mergedJson = SettingsJson(mergedSettings);
+            if (snapshotJson != null)
+            {
+                // Post-snapshot live safety tightening must reach disk
+                // too, not only live memory (see ApplyLiveSafetyOverlay).
+                List<string> overlaid = SettingsMerge.ApplyLiveSafetyOverlay(
+                    snapshotJson, LiveSettingsJson(snapshotJson), mergedJson);
+                if (overlaid.Count > 0)
+                {
+                    mergedSettings = mergedJson.ToObject<OmnixSettings>() ??
+                        mergedSettings;
+                    MigrateSettingsIfNeeded(mergedSettings);
+                    mergedJson = SettingsJson(mergedSettings);
+                }
+                if (overlaid.Count > 0 || queuedKeyDeletions > 0)
+                    RuntimeDiagnosticJournal.Settings(
+                        "settings_queue_overlay", "applied", null,
+                        "fields=" + string.Join(",", overlaid.ToArray()) +
+                        ";keyDeletions=" + queuedKeyDeletions);
+            }
 
             // Queued save: live state may have moved on since the snapshot
             // (a newer unsaved edit). Disk gets the merged snapshot, but the
@@ -593,7 +1282,7 @@ namespace OMNIX.Core.Settings
             if (snapshotJson != null)
             {
                 JObject effectiveJson = SettingsMerge.MergeSettings(
-                    snapshotJson, SettingsJson(Settings), mergedJson);
+                    snapshotJson, LiveSettingsJson(snapshotJson), mergedJson);
                 effectiveSettings = effectiveJson.ToObject<OmnixSettings>() ??
                     mergedSettings;
                 MigrateSettingsIfNeeded(effectiveSettings);
@@ -605,6 +1294,7 @@ namespace OMNIX.Core.Settings
             string writtenStamp;
             if (!TryWriteFile(mergedSettings, mergedKeys, preserved, out writtenStamp))
             {
+                _lastSaveRetryable = true;
                 // Adopt the remote state as the new merge base: local diffs
                 // remain diffs and a retry save re-applies them.
                 _baseSettings = remoteJson;
@@ -619,31 +1309,42 @@ namespace OMNIX.Core.Settings
 
             _baseSettings = mergedJson;
             _baseKeys = CopyKeys(mergedKeys);
+            _basePreserved = CopyKeys(preserved);
+            _clearedPreserved.Clear();
             _lastStamp = writtenStamp;
             _fileExistedAtBase = true;
-            _hasGoodState = true;
             _corruptStampAtLoad = null;
             _diskCorrupt = false;
             _missingReloads = 0;
             UpdateStatCache();
             _lastSaveSucceeded = true;
+            // Any successful write serializes only the DTO shape, so
+            // legacy plaintext fields are gone from disk now.
+            _plaintextPurgePending = false;
+            _lastRefusalLogged = null;
+            _explicitKeyDeletions.Clear();
             return ChangedArgs(changed, SettingsChangeSource.LocalSave);
         }
 
         private Dictionary<string, string> ComputePreserved(
             Dictionary<string, string> remotePreserved,
             Dictionary<string, string> mergedKeys,
-            Dictionary<string, string> currentKeys = null)
+            Dictionary<string, string> currentKeys = null,
+            bool remoteAuthoritative = false)
         {
             if (currentKeys == null) currentKeys = _plainKeys;
             var preserved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            // Start from what is on disk now; add our own preserved entries
-            // the disk does not know (e.g. first save after a corrupt-load
-            // recovery). Drop any provider this process explicitly set or
-            // deleted since base, and any now present as plaintext.
+            // Start from what is on disk now. When the disk file parsed
+            // cleanly it is authoritative: a preserved entry another
+            // host deleted must not resurrect from this process's stale
+            // copy. Only for corrupt/missing recovery do we add our own
+            // preserved entries the disk does not know. Drop any
+            // provider this process explicitly set or deleted since
+            // base, and any now present as plaintext.
             foreach (var kv in remotePreserved) preserved[kv.Key] = kv.Value;
-            foreach (var kv in _preservedProtected)
-                if (!preserved.ContainsKey(kv.Key)) preserved[kv.Key] = kv.Value;
+            if (!remoteAuthoritative)
+                foreach (var kv in _preservedProtected)
+                    if (!preserved.ContainsKey(kv.Key)) preserved[kv.Key] = kv.Value;
 
             var drop = new List<string>();
             foreach (string provider in preserved.Keys)
@@ -654,9 +1355,25 @@ namespace OMNIX.Core.Settings
                 bool locallyTouched = hadBase != hasCurrent ||
                     (hadBase && hasCurrent && baseKey != currentKey) ||
                     (!hadBase && hasCurrent);
-                if (locallyTouched || mergedKeys.ContainsKey(provider)) drop.Add(provider);
+                if (locallyTouched || mergedKeys.ContainsKey(provider) ||
+                    _explicitKeyDeletions.Contains(provider) ||
+                    _clearedPreserved.Contains(provider)) drop.Add(provider);
             }
             foreach (string provider in drop) preserved.Remove(provider);
+            // Union of two hosts' preserved sets must stay bounded.
+            if (preserved.Count > MaxPreservedKeys)
+            {
+                var excess = new List<string>();
+                foreach (string provider in preserved.Keys)
+                {
+                    if (preserved.Count - excess.Count <= MaxPreservedKeys)
+                        break;
+                    if (!remotePreserved.ContainsKey(provider))
+                        excess.Add(provider);
+                }
+                foreach (string provider in excess)
+                    preserved.Remove(provider);
+            }
             return preserved;
         }
 
@@ -671,7 +1388,6 @@ namespace OMNIX.Core.Settings
             {
                 var dto = new SettingsDto { Settings = settings };
                 dto.ProtectedKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var kv in preserved) dto.ProtectedKeys[kv.Key] = kv.Value;
                 foreach (var kv in plainKeys)
                 {
                     byte[] plain = Encoding.UTF8.GetBytes(kv.Value ?? "");
@@ -680,15 +1396,31 @@ namespace OMNIX.Core.Settings
                     try
                     {
                         prot = _protector.Protect(plain);
-                        dto.ProtectedKeys[kv.Key] = Convert.ToBase64String(prot);
+                        // Version marker: future values are unambiguous
+                        // ciphertext, never raw-key lookalikes.
+                        dto.ProtectedKeys[kv.Key] =
+                            "dpapi1:" + Convert.ToBase64String(prot);
                     }
                     finally
                     {
                         if (prot != null) Array.Clear(prot, 0, prot.Length);
                     }
                 }
+                foreach (var kv in preserved)
+                    if (!dto.ProtectedKeys.ContainsKey(kv.Key))
+                        dto.ProtectedKeys[kv.Key] = kv.Value;
 
                 string json = JsonConvert.SerializeObject(dto, Formatting.Indented);
+                // Never write a file our own loader would reject as
+                // oversized/corrupt: failing this save keeps the last
+                // good settings.dat (and its keys) intact.
+                if (Magic.Length + Encoding.UTF8.GetByteCount(json) > MaxFileBytes)
+                {
+                    Logger.Error("settings",
+                        "Save refused: serialized settings exceed the " +
+                        MaxFileBytes + "-byte safety limit.", null);
+                    return false;
+                }
                 string directory = Path.GetDirectoryName(_path);
                 if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
                 tmp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -767,11 +1499,12 @@ namespace OMNIX.Core.Settings
                     }
                     applied = ReloadLocked(out pending, out purgePlaintext);
                 }
+                if (pending != null) _pendingEvents.Enqueue(pending);
             }
-            RaiseSettingsChanged(pending);
+            DrainSettingsEvents();
             // A legacy plaintext key found on disk must not linger: re-save
             // (merge-protected) to purge it into DPAPI storage.
-            if (purgePlaintext) Save();
+            if (purgePlaintext) SaveExplicit();
             return applied;
         }
 
@@ -806,6 +1539,7 @@ namespace OMNIX.Core.Settings
                     new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
                 _baseSettings = baseline;
                 _baseKeys = emptyKeys;
+                _baseVersion++;
                 _lastStamp = null;
                 _fileExistedAtBase = false;
                 Logger.Startup("settings.dat deleted externally — reset to fail-safe defaults " +
@@ -833,7 +1567,11 @@ namespace OMNIX.Core.Settings
             if (remote.Stamp != null && remote.Stamp == _lastStamp)
             {
                 UpdateStatCache();
-                return false; // our own write, or already applied
+                // A failed plaintext purge leaves the same stamp:
+                // retry it on reload until the file is clean.
+                purgePlaintext = _plaintextPurgePending &&
+                    remote.FoundPlaintextKeys;
+                return purgePlaintext;
             }
 
             JObject remoteJson = SettingsJson(remote.Settings);
@@ -851,11 +1589,15 @@ namespace OMNIX.Core.Settings
 
             _baseSettings = remoteJson;
             _baseKeys = CopyKeys(remote.PlainKeys);
+            _baseVersion++;
+            _basePreserved = CopyKeys(remote.PreservedProtected);
+            _clearedPreserved.RemoveWhere(
+                id => !remote.PreservedProtected.ContainsKey(id));
             _lastStamp = remote.Stamp;
             _fileExistedAtBase = true;
-            _hasGoodState = true;
             UpdateStatCache();
-            purgePlaintext = remote.FoundPlaintextKeys;
+            purgePlaintext = remote.FoundPlaintextKeys &&
+                !remote.FutureSchema;
             pending = ChangedArgs(changedFields, SettingsChangeSource.RemoteReload);
             if (changedFields.Count > 0)
                 Logger.Startup("settings reloaded from another host: " +
@@ -989,11 +1731,13 @@ namespace OMNIX.Core.Settings
 
         public string GetApiKey(string providerId)
         {
-            if (string.IsNullOrEmpty(providerId)) return null;
+            if (string.IsNullOrWhiteSpace(providerId)) return null;
             lock (_gate)
             {
+                // SetApiKey trims the id; a padded lookup id missed
+                // the stored key and read as "no key configured".
                 string value;
-                return _plainKeys.TryGetValue(providerId, out value) ? value : null;
+                return _plainKeys.TryGetValue(providerId.Trim(), out value) ? value : null;
             }
         }
 
@@ -1008,17 +1752,164 @@ namespace OMNIX.Core.Settings
             // secret is exactly the key (send-time validation still
             // rejects internal CR/LF/spaces).
             string key = string.IsNullOrWhiteSpace(plainKey) ? null : plainKey.Trim();
+            if (key != null && (key.Length > MaxApiKeyChars ||
+                ContainsControlChar(key) || !IsSendableApiKey(key)))
+            {
+                // Reject, never truncate: a truncated key fails auth
+                // mysteriously, and an oversized/control-char paste
+                // (whole config file, header injection shape) must not
+                // reach DPAPI storage. Previous key stays untouched.
+                _lastSaveSucceeded = false;
+                Logger.Error("settings",
+                    "API key rejected: exceeds " + MaxApiKeyChars +
+                    " characters or contains spaces/non-ASCII/control characters " +
+                    "(such a key can never be sent; previous key kept).", null);
+                return;
+            }
+            string replacedKey = null;
             lock (_gate)
             {
-                if (key == null) _plainKeys.Remove(id);
-                else _plainKeys[id] = key;
+                if (key != null && !_plainKeys.ContainsKey(id) &&
+                    _plainKeys.Count >= MaxProtectedKeys)
+                {
+                    // The loader unprotects at most MaxProtectedKeys;
+                    // storing a 201st would silently lose it on the
+                    // next restart. Reject loudly instead.
+                    _lastSaveSucceeded = false;
+                    Logger.Error("settings",
+                        "API key rejected: stored-key cap (" +
+                        MaxProtectedKeys + ") reached.", null);
+                    return;
+                }
+                string existingKey;
+                if (_plainKeys.TryGetValue(id, out existingKey) &&
+                    existingKey != key)
+                    replacedKey = existingKey;
+                if (key == null)
+                {
+                    _plainKeys.Remove(id);
+                    // Clearing must also remove undecryptable
+                    // ciphertext, or the preserved entry resurrects
+                    // on every save and can never be deleted.
+                    _preservedProtected.Remove(id);
+                    _clearedPreserved.Add(id);
+                    _explicitKeyDeletions.Add(id);
+                }
+                else
+                {
+                    _plainKeys[id] = key;
+                    _clearedPreserved.Remove(id);
+                    _explicitKeyDeletions.Remove(id);
+                    LogRedactor.RegisterKnownSecret(key);
+                }
+                // Rotated/removed key leaves the known-secret
+                // registry unless another provider still uses it
+                // (net1037): dead keys must not evict live ones.
+                if (replacedKey != null &&
+                    !_plainKeys.ContainsValue(replacedKey))
+                    LogRedactor.UnregisterKnownSecret(replacedKey);
             }
-            Save();
+            // A deliberate credential edit in Settings is an
+            // explicit user save: on a corrupt settings.dat the
+            // routine Save() refused, so entering a key could never
+            // recover the file (net0937 backlog). Only caller is
+            // the Settings key box.
+            SaveExplicit();
+        }
+
+        private static bool IsPrintableAscii(byte[] bytes)
+        {
+            if (bytes == null || bytes.Length < 8) return false;
+            foreach (byte b in bytes)
+                if (b < 0x21 || b > 0x7e) return false;
+            return true;
+        }
+
+        private static bool ContainsControlChar(string value)
+        {
+            foreach (char c in value)
+                if (char.IsControl(c)) return true;
+            return false;
+        }
+
+        public static bool IsApiKeyAcceptable(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return true;
+            return key.Length <= MaxApiKeyChars &&
+                   !ContainsControlChar(key) && IsSendableApiKey(key);
+        }
+
+        // Mirrors send-time TryCleanApiKey: a pasted "Bearer sk-...",
+        // internal space, or non-ASCII/zero-width character saved
+        // "successfully" before, then every Detect/chat failed with
+        // invalid format. Reject at save, previous key untouched.
+        private static bool IsSendableApiKey(string value)
+        {
+            foreach (char c in value)
+                if (c <= ' ' || c >= 0x7f) return false;
+            return true;
         }
 
         public bool HasApiKey(string providerId)
         {
             return !string.IsNullOrEmpty(GetApiKey(providerId));
+        }
+
+        /// <summary>True when undecryptable ciphertext for this
+        /// provider is preserved (displays as an empty key box).
+        /// Settings needs this to offer the clear path: without it
+        /// a dirty empty box compared equal to the loaded empty
+        /// value and the preserved entry could never be deleted
+        /// from the UI.</summary>
+        public bool HasPreservedKey(string providerId)
+        {
+            return HasPreservedProtectedKey(providerId);
+        }
+
+        public bool HasPreservedProtectedKey(string providerId)
+        {
+            if (string.IsNullOrWhiteSpace(providerId)) return false;
+            lock (_gate)
+                return _preservedProtected.ContainsKey(providerId.Trim());
+        }
+
+        // Crash/AV-lock orphans of the atomic write carry protected
+        // keys (and, in old files, possibly raw plaintext): sweep
+        // stale ones at startup. Age guard protects a concurrent
+        // host's in-flight save.
+        private void SweepStaleTmpFiles()
+        {
+            try
+            {
+                string directory = Path.GetDirectoryName(_path);
+                if (string.IsNullOrEmpty(directory) ||
+                    !Directory.Exists(directory)) return;
+                string prefix = Path.GetFileName(_path) + ".";
+                foreach (string file in Directory.GetFiles(directory,
+                             prefix + "*.tmp"))
+                {
+                    try
+                    {
+                        // Only this build's own tmp shape
+                        // (settings.dat.<32-hex>.tmp): a user/support
+                        // copy named settings.dat.backup.tmp was
+                        // silently deleted at startup.
+                        string name = Path.GetFileName(file);
+                        string middle = name.Substring(prefix.Length,
+                            name.Length - prefix.Length - ".tmp".Length);
+                        bool ownShape = middle.Length == 32;
+                        if (ownShape)
+                            foreach (char c in middle)
+                                if (!Uri.IsHexDigit(c)) ownShape = false;
+                        if (ownShape &&
+                            File.GetLastWriteTimeUtc(file) <
+                            DateTime.UtcNow.AddHours(-1))
+                            File.Delete(file);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
         }
 
         // ---------------------------------------------------------- helpers
@@ -1093,8 +1984,23 @@ namespace OMNIX.Core.Settings
         private void ReplaceKeys(Dictionary<string, string> plain,
             Dictionary<string, string> preserved)
         {
+            // Keys dropped by a reload/merge leave the known-secret
+            // registry (net1037), unless still present in the new set.
+            var dropped = new List<string>();
+            foreach (string old in _plainKeys.Values)
+                if (!plain.ContainsValue(old) &&
+                    !dropped.Contains(old))
+                    dropped.Add(old);
             _plainKeys.Clear();
-            foreach (var kv in plain) _plainKeys[kv.Key] = kv.Value;
+            foreach (string old in dropped)
+                LogRedactor.UnregisterKnownSecret(old);
+            foreach (var kv in plain)
+            {
+                _plainKeys[kv.Key] = kv.Value;
+                // Known-secret redaction: a bare stored key pasted into
+                // chat/logs must never reach disk or the bug export.
+                LogRedactor.RegisterKnownSecret(kv.Value);
+            }
             _preservedProtected =
                 new Dictionary<string, string>(preserved, StringComparer.OrdinalIgnoreCase);
         }
@@ -1109,6 +2015,32 @@ namespace OMNIX.Core.Settings
             return JObject.FromObject(settings);
         }
 
+        // Queued-save flush runs on a timer thread while views
+        // mutate the live Settings dictionaries without _gate:
+        // JObject.FromObject could throw "collection modified" on
+        // the Timer callback (process-level in .NET Framework) or
+        // serialize torn state. Retry briefly, then fall back to
+        // the queued snapshot (disk still gets the toggle; live
+        // post-snapshot edits remain a diff for the next save).
+        private JObject LiveSettingsJson(JObject fallback)
+        {
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                try { return SettingsJson(Settings); }
+                catch (InvalidOperationException)
+                {
+                    if (attempt < 2) Thread.Sleep(2);
+                }
+                catch (JsonSerializationException)
+                {
+                    if (attempt < 2) Thread.Sleep(2);
+                }
+            }
+            return fallback != null
+                ? (JObject)fallback.DeepClone()
+                : SettingsJson(CorruptDefaults());
+        }
+
         private static SettingsChangedEventArgs ChangedArgs(List<string> changed,
             SettingsChangeSource source)
         {
@@ -1116,18 +2048,50 @@ namespace OMNIX.Core.Settings
             return new SettingsChangedEventArgs(changed.ToArray(), source);
         }
 
-        private void RaiseSettingsChanged(SettingsChangedEventArgs args)
+        // Single drainer for _pendingEvents: handlers run outside
+        // _gate, in state-change order. A handler that saves or
+        // reloads reentrantly enqueues and returns here (the outer
+        // drain picks its event up next) — no deadlock, no reorder.
+        private void DrainSettingsEvents()
         {
-            if (args == null) return;
-            EventHandler<SettingsChangedEventArgs> handlers = SettingsChanged;
-            if (handlers == null) return;
-            foreach (EventHandler<SettingsChangedEventArgs> handler in handlers.GetInvocationList())
+            lock (_gate)
             {
-                try { handler(this, args); }
-                catch (Exception ex)
+                if (_raisingEvents || _pendingEvents.Count == 0) return;
+                _raisingEvents = true;
+            }
+            try
+            {
+                while (true)
                 {
-                    Logger.Error("settings", "SettingsChanged handler failed.", ex);
+                    SettingsChangedEventArgs args;
+                    lock (_gate)
+                    {
+                        if (_pendingEvents.Count == 0) return;
+                        args = _pendingEvents.Dequeue();
+                    }
+                    EventHandler<SettingsChangedEventArgs> handlers =
+                        SettingsChanged;
+                    if (handlers == null) continue;
+                    foreach (EventHandler<SettingsChangedEventArgs> handler
+                        in handlers.GetInvocationList())
+                    {
+                        try { handler(this, args); }
+                        catch (Exception ex)
+                        {
+                            Logger.Error("settings",
+                                "SettingsChanged handler failed.", ex);
+                        }
+                    }
                 }
+            }
+            finally
+            {
+                lock (_gate) { _raisingEvents = false; }
+                // An event enqueued between the empty check and the
+                // flag reset must not wait for the next save.
+                bool more;
+                lock (_gate) { more = _pendingEvents.Count > 0; }
+                if (more) DrainSettingsEvents();
             }
         }
 
@@ -1175,9 +2139,63 @@ namespace OMNIX.Core.Settings
             bool changed = false;
             if (settings == null) return false;
 
+            if (settings.SchemaVersion < 6 &&
+                settings.MigrateLegacySpeedPreset())
+                changed = true;
+
             if (settings.Models == null)
             {
                 settings.Models = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                changed = true;
+            }
+            // JSON dictionaries are case-sensitive: migration below
+            // reads Models/SavedModels by canonical provider id, so
+            // a schema-5 {"Gemini":"gemini-3.8-flash"} defeated the
+            // schema-6 seeded-default clear (and {"GEMINI":[...]}
+            // hid a user pick). Re-key case-insensitively first.
+            if (!object.Equals(settings.Models.Comparer,
+                    StringComparer.OrdinalIgnoreCase))
+            {
+                var rekeyed = new Dictionary<string, string>(
+                    StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in settings.Models)
+                {
+                    if (string.IsNullOrWhiteSpace(kv.Key)) continue;
+                    string key = kv.Key.Trim();
+                    string existing;
+                    if (!rekeyed.TryGetValue(key, out existing) ||
+                        (string.IsNullOrWhiteSpace(existing) &&
+                         !string.IsNullOrWhiteSpace(kv.Value)))
+                        rekeyed[key] = kv.Value;
+                }
+                settings.Models = rekeyed;
+                changed = true;
+            }
+            if (settings.SavedModels != null &&
+                !object.Equals(settings.SavedModels.Comparer,
+                    StringComparer.OrdinalIgnoreCase))
+            {
+                var rekeyedSaved =
+                    new Dictionary<string, List<string>>(
+                        StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in settings.SavedModels)
+                {
+                    if (string.IsNullOrWhiteSpace(kv.Key)) continue;
+                    string key = kv.Key.Trim();
+                    List<string> existing;
+                    if (rekeyedSaved.TryGetValue(key, out existing))
+                    {
+                        if (kv.Value != null)
+                            foreach (string entry in kv.Value)
+                                if (!existing.Contains(entry))
+                                    existing.Add(entry);
+                    }
+                    else
+                        rekeyedSaved[key] = kv.Value != null
+                            ? new List<string>(kv.Value)
+                            : new List<string>();
+                }
+                settings.SavedModels = rekeyedSaved;
                 changed = true;
             }
 

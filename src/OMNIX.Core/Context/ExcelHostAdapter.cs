@@ -27,6 +27,13 @@ namespace OMNIX.Core.Context
         private const int CaptureCellCap = 5000;
 
         private readonly Excel.Application _app;
+        // Previewed ExcelRange snapshot awaiting its after-state stamp
+        // (same pattern as PowerPoint created-shape id stamping): only
+        // the exact previewed arguments stamp, and the pending slot is
+        // cleared before apply so a stale preview never stamps a
+        // later unrelated write.
+        private JournalSnapshot _pendingRangeSnapshot;
+        private string _pendingRangeArgs;
         private readonly Func<int> _maxCells;
         private readonly Func<int> _maxChars;
         private Office.IRibbonUI _ribbonUi;
@@ -280,7 +287,31 @@ namespace OMNIX.Core.Context
                 ctx.DocumentPath = wb.FullName;
 
                 var ws = _app.ActiveSheet as Excel.Worksheet;
-                if (ws != null) ctx.ContainerName = ws.Name;
+                if (ws != null)
+                {
+                    ctx.ContainerName = ws.Name;
+                    ctx.SheetIndex = ws.Index;
+                    ctx.SheetCount = wb.Worksheets.Count;
+                }
+                var active = _app.ActiveCell as Excel.Range;
+                if (active != null)
+                {
+                    ctx.ActiveRow = active.Row;
+                    ctx.ActiveColumn = active.Column;
+                    ctx.ActiveCellAddress = active.Address[false, false];
+                    ctx.ActiveCellValue = TextUtil.Truncate(
+                        Convert.ToString(active.Text), 200);
+                    string formula = Convert.ToString(active.Formula);
+                    ctx.ActiveCellFormula = formula != null &&
+                        formula.StartsWith("=") ? TextUtil.Truncate(formula, 300) : "";
+                    if (ws != null)
+                    {
+                        ctx.ColumnHeader = TextUtil.Truncate(Convert.ToString(
+                            ((Excel.Range)ws.Cells[1, active.Column]).Text), 200);
+                        ctx.RowLabel = TextUtil.Truncate(Convert.ToString(
+                            ((Excel.Range)ws.Cells[active.Row, 1]).Text), 200);
+                    }
+                }
 
                 var sel = _app.Selection as Excel.Range;
                 if (sel != null)
@@ -854,51 +885,129 @@ namespace OMNIX.Core.Context
                 if (derived.Citations.Count > 0) preview.Citations = derived.Citations;
                 preview.TargetLabel = derived.Label;
                 var root = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(argumentsJson ?? "{}");
-                var args = root["args"] as JObject ?? root;
-                // Snapshot the range that will be overwritten: for
-                // destination-writing capabilities (copy, transpose) that
-                // is the destination, not the source.
-                string address = (string)args["destinationAddress"] ??
-                    (string)args["address"] ?? (string)args["range"];
-                string sheetName = (string)args["destinationSheet"] ??
-                    (string)args["sheet"];
+                // Same parsing as the engine (see ExcelJournalTarget):
+                // a divergent re-parse snapshotted/guarded the wrong
+                // range or none at all while Apply executed.
+                var target = ExcelJournalTarget.Resolve(root);
+                string address = target.Address;
+                string sheetName = target.Sheet;
                 var wb = _app.ActiveWorkbook;
                 if (wb != null && !string.IsNullOrEmpty(address))
                 {
                     var ws = string.IsNullOrWhiteSpace(sheetName)
                         ? _app.ActiveSheet as Excel.Worksheet
                         : FindWorksheet(wb, sheetName);
-                    if (ws != null && HostGuards.IsUnqualifiedRangeAddress(address))
+                    if (ws != null)
                     {
                         var snapshotRange = ws.Range[address];
-                        if (snapshotRange.Areas.Count == 1 &&
+                        // range.copy_values writes dest.Resize[src]:
+                        // snapshotting only the destination anchor
+                        // left the rest of the footprint unrestored
+                        // on Reject while reporting success.
+                        if (target.Capability == "range.copy_values" &&
+                            target.SourceAddress != null)
+                        {
+                            var srcWs = string.IsNullOrWhiteSpace(target.SourceSheet)
+                                ? _app.ActiveSheet as Excel.Worksheet
+                                : FindWorksheet(wb, target.SourceSheet);
+                            if (srcWs != null)
+                            {
+                                var srcRange = srcWs.Range[target.SourceAddress];
+                                snapshotRange = snapshotRange.Resize[
+                                    srcRange.Rows.Count,
+                                    srcRange.Columns.Count];
+                                address = snapshotRange.Address[false, false];
+                            }
+                        }
+                        if (!JournalSnapshotPolicy.ExcelRangeReversible(
+                                target.Capability))
+                            preview.JournalSnapshot = new JournalSnapshot
+                            {
+                                Kind = JournalRevertKind.ExcelRange,
+                                Sheet = ws.Name,
+                                Address = address,
+                                Truncated = true
+                            };
+                        else if (snapshotRange.Areas.Count == 1 &&
                             Convert.ToInt64(snapshotRange.Cells.CountLarge) <= 10000)
+                        {
                             preview.JournalSnapshot = ExcelChangeSnapshot.Capture(snapshotRange, ws.Name);
+                            _pendingRangeSnapshot = preview.JournalSnapshot;
+                            _pendingRangeArgs = argumentsJson;
+                        }
                         if (preview.Citations == null || preview.Citations.Count == 0)
                             preview.Citations = new List<Agent.Database.CellCitation>
                             {
                                 new Agent.Database.CellCitation
                                 {
                                     Sheet = ws.Name, Address = address,
-                                    Label = (string)root["capability"],
+                                    Label = target.Capability,
                                     Kind = Agent.Database.CitationKind.GeneralTarget
                                 }
                             };
                         preview.TargetLabel = Agent.Database.CellCitation.FormatSheetRange(ws.Name, address, false);
                     }
                 }
-                else if (wb != null && (string)root["capability"] == "worksheet.add")
+                else if (wb != null && target.NewSheetName != null)
                 {
-                    string name = (string)args["name"];
-                    if (!string.IsNullOrWhiteSpace(name))
-                        preview.JournalSnapshot = new JournalSnapshot
-                        {
-                            Kind = JournalRevertKind.ExcelNewSheets,
-                            Sheets = new List<string> { name.Trim() }
-                        };
+                    preview.JournalSnapshot = new JournalSnapshot
+                    {
+                        Kind = JournalRevertKind.ExcelNewSheets,
+                        Sheets = new List<string> { target.NewSheetName },
+                        SheetMarkers = JournalSnapshot.SheetMarkersFor(
+                            new List<string> { target.NewSheetName })
+                    };
                 }
             }
             catch { /* targeting/snapshot is best-effort; preview still valid */ }
+            // shape.text carries no address, so the range snapshot
+            // above never captured it: capture sheet + stable shape
+            // id + before/after text so Reject can restore it.
+            try
+            {
+                var shapeRoot = OMNIX.Core.AiGateway.Http.ProviderProtocol
+                    .ParseObjectBounded(argumentsJson ?? "{}");
+                string capability = Convert.ToString(shapeRoot["capability"])
+                    .Trim().ToLowerInvariant();
+                var args = shapeRoot["args"] as Newtonsoft.Json.Linq.JObject;
+                if (capability == "shape.text" && args != null &&
+                    args["text"] != null &&
+                    args["text"].Type ==
+                        Newtonsoft.Json.Linq.JTokenType.String)
+                {
+                    var shapeWb = _app.ActiveWorkbook;
+                    string shapeSheetName = Convert.ToString(args["sheet"]);
+                    string shapeName =
+                        Convert.ToString(args["shape"]).Trim();
+                    var ws = shapeWb == null ? null
+                        : string.IsNullOrWhiteSpace(shapeSheetName)
+                            ? _app.ActiveSheet as Excel.Worksheet
+                            : FindWorksheet(shapeWb, shapeSheetName);
+                    Excel.Shape shape = null;
+                    if (ws != null && shapeName.Length > 0)
+                        try { shape = ws.Shapes.Item(shapeName); }
+                        catch { shape = null; }
+                    if (shape != null)
+                    {
+                        string before = shape.TextFrame2 == null ||
+                            shape.TextFrame2.TextRange == null
+                            ? "" : shape.TextFrame2.TextRange.Text ?? "";
+                        string after = args["text"].ToString();
+                        preview.JournalSnapshot = new JournalSnapshot
+                        {
+                            Kind = JournalRevertKind.ExcelShapeText,
+                            Sheet = ws.Name,
+                            ShapeName = shape.Name,
+                            ShapeId = shape.ID,
+                            BeforeText = before,
+                            AfterText = after,
+                            Truncated = before.Length > 32767 ||
+                                after.Length > 32767
+                        };
+                    }
+                }
+            }
+            catch { /* snapshot is best-effort; preview still valid */ }
             return preview;
         }
 
@@ -909,7 +1018,31 @@ namespace OMNIX.Core.Context
         {
             return ExcelChangeSnapshot.TryRevert(_app, entry, out error);
         }
-        public void ApplyCapability(string argumentsJson) { ExcelCapabilityEngine.Apply(_app, argumentsJson); }
+        public void ApplyCapability(string argumentsJson)
+        {
+            var pending = string.Equals(_pendingRangeArgs, argumentsJson,
+                    StringComparison.Ordinal) ? _pendingRangeSnapshot : null;
+            _pendingRangeSnapshot = null;
+            _pendingRangeArgs = null;
+            ExcelCapabilityEngine.Apply(_app, argumentsJson);
+            ExcelChangeSnapshot.StampAfterCells(_app, pending);
+        }
+
+        internal void RegisterPendingRange(JournalSnapshot snapshot,
+            string argumentsJson)
+        {
+            _pendingRangeSnapshot = snapshot;
+            _pendingRangeArgs = argumentsJson;
+        }
+
+        internal void StampPendingRange(string argumentsJson)
+        {
+            var pending = string.Equals(_pendingRangeArgs, argumentsJson,
+                    StringComparison.Ordinal) ? _pendingRangeSnapshot : null;
+            _pendingRangeSnapshot = null;
+            _pendingRangeArgs = null;
+            ExcelChangeSnapshot.StampAfterCells(_app, pending);
+        }
 
         public WritePreview PrepareWrite(string toolName, string argumentsJson)
         {
@@ -935,7 +1068,11 @@ namespace OMNIX.Core.Context
         {
             if (toolName == ToolNames.CreateDataTable) ExcelTableBuilder.Apply(_app, argumentsJson);
             else if (toolName == ToolNames.ExecuteOfficeCapability) ApplyCapability(argumentsJson);
-            else ExcelWrite.ApplyWrite(this, toolName, argumentsJson);
+            else
+            {
+                ExcelWrite.ApplyWrite(this, toolName, argumentsJson);
+                StampPendingRange(argumentsJson);
+            }
         }
 
         internal Excel.Application App { get { return _app; } }
@@ -1143,12 +1280,14 @@ namespace OMNIX.Core.Context
             Excel.Range target = ResolveAndValidateTarget(adapter, ws, toolName, address, args);
 
             string before;
+            string beforeFa;
             if (toolName == ToolNames.HighlightRange)
             {
                 string old;
                 try { old = Convert.ToString(target.Interior.ColorIndex); }
                 catch { old = "(mixed/unknown)"; }
                 before = "Target " + target.Address[false, false] + " current Interior.ColorIndex: " + old;
+                beforeFa = "هدف " + target.Address[false, false] + "؛ رنگ داخلی کنونی: " + old;
             }
             else if (toolName == ToolNames.FormatRange)
             {
@@ -1158,32 +1297,58 @@ namespace OMNIX.Core.Context
                 try { fontName = Convert.ToString(target.Font.Name); } catch { }
                 before = "Target " + target.Address[false, false] + " (" + GetCellCount(target) +
                          " cells); current font=" + fontName + "; numberFormat=" + numberFormat;
+                beforeFa = "هدف " + target.Address[false, false] + " (" +
+                    Localization.BidiText.LocalizeDigits(GetCellCount(target).ToString(), true) +
+                    " خانه)؛ فونت کنونی=" + fontName + "؛ قالب عدد=" + numberFormat;
             }
             else
             {
                 object current = toolName == ToolNames.InsertFormula ? target.Formula : target.Value2;
                 before = target.Address[false, false] + " currently = " +
                          (current == null ? "(empty)" : TextUtil.Truncate(Convert.ToString(current), 1000));
+                beforeFa = target.Address[false, false] + " اکنون = " +
+                         (current == null ? "(خالی)" : TextUtil.Truncate(Convert.ToString(current), 1000));
             }
 
             string after;
+            string afterFa;
             if (toolName == ToolNames.WriteToCell)
             {
                 var valueToken = args.Token("value");
                 string previewValue = valueToken == null ? "" : valueToken.ToString(Newtonsoft.Json.Formatting.None);
                 after = target.Address[false, false] + " will contain: " + TextUtil.Truncate(previewValue, 2000);
+                afterFa = target.Address[false, false] + " این را دربر خواهد گرفت: " + TextUtil.Truncate(previewValue, 2000);
             }
             else if (toolName == ToolNames.InsertFormula)
+            {
                 after = target.Address[false, false] + " formula will be: " + TextUtil.Truncate(args.Get("formula", args.Get("value", "")), 2000);
+                afterFa = target.Address[false, false] + " فرمولش این خواهد شد: " + TextUtil.Truncate(args.Get("formula", args.Get("value", "")), 2000);
+            }
             else if (toolName == ToolNames.FormatRange)
+            {
                 after = target.Address[false, false] + " (" + GetCellCount(target) + " cells) formatting: " + DescribeFormatting(args);
+                afterFa = target.Address[false, false] + " (" +
+                    Localization.BidiText.LocalizeDigits(GetCellCount(target).ToString(), true) +
+                    " خانه) قالب‌بندی: " + DescribeFormatting(args);
+            }
             else
+            {
                 after = target.Address[false, false] + " (" + GetCellCount(target) + " cells) will be highlighted yellow.";
+                afterFa = target.Address[false, false] + " (" +
+                    Localization.BidiText.LocalizeDigits(GetCellCount(target).ToString(), true) +
+                    " خانه) زرد برجسته خواهد شد.";
+            }
 
             return new WritePreview
             {
                 ToolName = toolName,
                 Title = "Excel — " + ws.Name + " — " + toolName,
+                SummaryEn = "Change " + target.Address[false, false] +
+                    " on sheet " + ws.Name + " (" + toolName + ")",
+                SummaryFa = "تغییر " + target.Address[false, false] +
+                    " در کاربرگ «" + ws.Name + "» (" + toolName + ")",
+                DetailsEn = "Before: " + before + "\nAfter — exact changes:\n" + after,
+                DetailsFa = "قبل: " + beforeFa + "\nبعد — تغییرات دقیق:\n" + afterFa,
                 Before = before,
                 After = after,
                 ArgumentsJson = argumentsJson,
@@ -1199,8 +1364,34 @@ namespace OMNIX.Core.Context
                         Kind = Agent.Database.CitationKind.GeneralTarget
                     }
                 },
-                JournalSnapshot = ExcelChangeSnapshot.Capture(target, ws.Name)
+                JournalSnapshot = CaptureWriteSnapshot(adapter, toolName,
+                    target, ws.Name, args, argumentsJson)
             };
+        }
+
+        /// <summary>Before-snapshot for write_to_cell / insert_formula /
+        /// highlight_range / format_range, registered for after-state
+        /// stamping. format_range arguments the snapshot cannot capture
+        /// (border, wrap, alignment, underline, autofit) mark it
+        /// truncated: Reject previously restored the captured subset,
+        /// left border/wrap in place, and reported success.</summary>
+        private static JournalSnapshot CaptureWriteSnapshot(
+            ExcelHostAdapter adapter, string toolName, Excel.Range target,
+            string sheetName, ToolArguments args, string argumentsJson)
+        {
+            var snapshot = ExcelChangeSnapshot.Capture(target, sheetName);
+            if (toolName == ToolNames.FormatRange)
+            {
+                foreach (string key in new[]
+                         { "border", "wrapText", "horizontalAlignment",
+                           "verticalAlignment", "underline",
+                           "autofitColumns", "autofitRows" })
+                    if (!string.IsNullOrWhiteSpace(args.Get(key, "")))
+                        snapshot.Truncated = true;
+            }
+            if (!snapshot.Truncated)
+                adapter.RegisterPendingRange(snapshot, argumentsJson);
+            return snapshot;
         }
 
         public static void ApplyWrite(ExcelHostAdapter adapter, string toolName, string argumentsJson)
@@ -1217,7 +1408,12 @@ namespace OMNIX.Core.Context
                     break;
                 case ToolNames.InsertFormula:
                     target.NumberFormat = "General";
-                    target.Formula = args.Get("formula", args.Get("value", ""));
+                    // Write the validated (trimmed) formula, not the raw
+                    // argument: a leading-space formula would be stored
+                    // as text or rejected after the preview promised a
+                    // calculation.
+                    target.Formula = OMNIX.Core.Security.OfficeWriteSafety
+                        .ValidateExcelFormula(args.Get("formula", args.Get("value", "")));
                     if (!Convert.ToBoolean(target.HasFormula))
                         throw new InvalidOperationException("Excel did not accept this cell as a formula. Inspect the target cell before retrying.");
                     break;
@@ -1356,10 +1552,25 @@ namespace OMNIX.Core.Context
             return target;
         }
 
+        // Only a stale literal-text format is reset before a typed
+        // write; percent/currency/date formats the user already has
+        // must survive. The read is guarded: an unreadable format
+        // (multi-cell range returns null, COM hiccup) leaves the
+        // existing format untouched rather than destroying it.
+        private static void ResetStaleTextFormat(Excel.Range target)
+        {
+            string current = null;
+            try { current = target.NumberFormat as string; }
+            catch { current = null; }
+            if (ExcelCellFormatPolicy.ShouldResetToGeneral(current))
+                target.NumberFormat = "General";
+        }
+
         private static void ApplyTypedCellValue(Excel.Range target, Newtonsoft.Json.Linq.JToken token)
         {
             if (token == null || token.Type == Newtonsoft.Json.Linq.JTokenType.Null)
             {
+                ResetStaleTextFormat(target);
                 target.Value2 = null;
                 return;
             }
@@ -1373,6 +1584,7 @@ namespace OMNIX.Core.Context
 
             if (token.Type == Newtonsoft.Json.Linq.JTokenType.Boolean)
             {
+                ResetStaleTextFormat(target);
                 target.Value2 = (bool)token;
                 return;
             }
@@ -1383,6 +1595,7 @@ namespace OMNIX.Core.Context
                 double value = Convert.ToDouble(token, System.Globalization.CultureInfo.InvariantCulture);
                 if (double.IsNaN(value) || double.IsInfinity(value))
                     throw new InvalidOperationException("Numeric cell values must be finite.");
+                ResetStaleTextFormat(target);
                 target.Value2 = value;
                 return;
             }
@@ -1440,6 +1653,10 @@ namespace OMNIX.Core.Context
             string numberFormat = args.Get("numberFormat", "");
             if (numberFormat.Length > 100)
                 throw new OmnixException(ErrorCode.CORE_ERROR, "Number format is too long.", "format_range numberFormat", "Use a concise Excel number format.");
+            if (!string.IsNullOrWhiteSpace(numberFormat) &&
+                (Tools.ExcelTablePlanValidator.HasBidiSpoof(numberFormat) ||
+                 Tools.ExcelTablePlanValidator.IsHidingNumberFormat(numberFormat)))
+                throw new OmnixException(ErrorCode.CORE_ERROR, "Number format must be visible plain text (no bidi controls, no empty/hiding sections like \";;;\").", "format_range numberFormat", "Use a visible Excel number format.");
 
             ValidateAlignment(args.Get("horizontalAlignment", ""), true);
             ValidateAlignment(args.Get("verticalAlignment", ""), false);
@@ -1510,7 +1727,15 @@ namespace OMNIX.Core.Context
                 target.Interior.Color = System.Drawing.ColorTranslator.ToOle(System.Drawing.ColorTranslator.FromHtml(fillColor));
 
             string numberFormat = args.Get("numberFormat", "");
-            if (!string.IsNullOrWhiteSpace(numberFormat)) target.NumberFormat = numberFormat;
+            if (!string.IsNullOrWhiteSpace(numberFormat))
+            {
+                // Re-check at apply: a hiding/bidi format must never
+                // land even if the preview path was bypassed.
+                if (Tools.ExcelTablePlanValidator.HasBidiSpoof(numberFormat) ||
+                    Tools.ExcelTablePlanValidator.IsHidingNumberFormat(numberFormat))
+                    throw new OmnixException(ErrorCode.CORE_ERROR, "Number format must be visible plain text (no bidi controls, no empty/hiding sections).", "format_range numberFormat", "Use a visible Excel number format.");
+                target.NumberFormat = numberFormat;
+            }
 
             string h = args.Get("horizontalAlignment", "").Trim().ToLowerInvariant();
             if (h == "general") target.HorizontalAlignment = Excel.XlHAlign.xlHAlignGeneral;
@@ -1606,7 +1831,7 @@ namespace OMNIX.Core.Context
                         else if (value is DateTime)
                         {
                             item.Kind = "number";
-                            item.Value = ((DateTime)value).ToOADate().ToString("R",
+                            item.Value = ExcelCapabilityPlan.ExcelSerial((DateTime)value).ToString("R",
                                 System.Globalization.CultureInfo.InvariantCulture);
                         }
                         else if (value is string)
@@ -1635,6 +1860,74 @@ namespace OMNIX.Core.Context
             return snapshot;
         }
 
+        /// <summary>Stamp the live after-cells into the previewed
+        /// snapshot so Reject can verify nothing changed since.
+        /// A failed/truncated stamp marks the snapshot truncated
+        /// (evidence-only): without after-cells Reject cannot prove
+        /// the live cells are still the change it made, and the old
+        /// unconditional restore erased later user edits.</summary>
+        public static void StampAfterCells(Excel.Application app,
+            JournalSnapshot snapshot)
+        {
+            try
+            {
+                if (snapshot == null || snapshot.Truncated ||
+                    snapshot.Kind != JournalRevertKind.ExcelRange ||
+                    string.IsNullOrEmpty(snapshot.Sheet) ||
+                    string.IsNullOrEmpty(snapshot.Address)) return;
+                var wb = app.ActiveWorkbook;
+                if (wb == null) return;
+                foreach (Excel.Worksheet ws in wb.Worksheets)
+                    if (string.Equals(ws.Name, snapshot.Sheet,
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        var after = Capture(ws.Range[snapshot.Address],
+                            snapshot.Sheet);
+                        if (!after.Truncated) snapshot.AfterCells = after.Cells;
+                        else snapshot.Truncated = true;
+                        return;
+                    }
+            }
+            catch { }
+        }
+
+        /// <summary>Stamp the hidden defined-name identity marker for
+        /// a sheet OMNIX just created (see JournalSnapshot.SheetMarkers).</summary>
+        public static void StampSheetMarker(Excel.Workbook wb,
+            string sheetName)
+        {
+            try
+            {
+                string marker = JournalSnapshot.SheetMarkerName(sheetName);
+                foreach (Excel.Name existing in wb.Names)
+                    if (string.Equals(existing.Name, marker,
+                            StringComparison.OrdinalIgnoreCase))
+                        existing.Delete();
+                wb.Names.Add(marker,
+                    "='" + sheetName.Replace("'", "''") + "'!$A$1",
+                    false);
+            }
+            catch { }
+        }
+
+        private static bool SheetMarkerMatches(Excel.Workbook wb,
+            string sheetName, string marker)
+        {
+            try
+            {
+                foreach (Excel.Name name in wb.Names)
+                {
+                    if (!string.Equals(name.Name, marker,
+                            StringComparison.OrdinalIgnoreCase)) continue;
+                    string refers = Convert.ToString(name.RefersTo) ?? "";
+                    return JournalSnapshot.MarkerRefersToSheet(
+                        refers, sheetName);
+                }
+            }
+            catch { }
+            return false;
+        }
+
         public static bool TryRevert(Excel.Application app, JournalEntry entry, out string error)
         {
             error = null;
@@ -1655,7 +1948,51 @@ namespace OMNIX.Core.Context
                     return false;
                 }
                 if (snapshot.Kind == JournalRevertKind.ExcelNewSheets)
-                    return DeleteSheets(app, wb, snapshot.Sheets, out error);
+                    return DeleteSheets(app, wb, snapshot, out error);
+                if (snapshot.Kind == JournalRevertKind.ExcelShapeText)
+                {
+                    Excel.Worksheet shapeSheet = null;
+                    foreach (Excel.Worksheet sheet in wb.Worksheets)
+                        if (string.Equals(sheet.Name, snapshot.Sheet,
+                                StringComparison.OrdinalIgnoreCase))
+                            shapeSheet = sheet;
+                    if (shapeSheet == null)
+                    {
+                        error = "Sheet \"" + snapshot.Sheet +
+                            "\" no longer exists.";
+                        return false;
+                    }
+                    Excel.Shape shape = null;
+                    foreach (Excel.Shape candidate in shapeSheet.Shapes)
+                        if (candidate.ID == snapshot.ShapeId)
+                            shape = candidate;
+                    if (shape == null || shape.TextFrame2 == null ||
+                        shape.TextFrame2.TextRange == null)
+                    {
+                        error = "Shape \"" + snapshot.ShapeName +
+                            "\" no longer exists on sheet \"" +
+                            snapshot.Sheet + "\".";
+                        return false;
+                    }
+                    string live = shape.TextFrame2.TextRange.Text ?? "";
+                    if (!string.Equals(live, snapshot.AfterText ?? "",
+                            StringComparison.Ordinal))
+                    {
+                        error = "The shape text has changed since OMNIX applied it; not reverting.";
+                        return false;
+                    }
+                    shape.TextFrame2.TextRange.Text =
+                        snapshot.BeforeText ?? "";
+                    if (!string.Equals(
+                            shape.TextFrame2.TextRange.Text ?? "",
+                            snapshot.BeforeText ?? "",
+                            StringComparison.Ordinal))
+                    {
+                        error = "Journal revert read-back verification failed; inspect the shape before retrying.";
+                        return false;
+                    }
+                    return true;
+                }
                 if (snapshot.Kind != JournalRevertKind.ExcelRange)
                 {
                     error = "This change cannot be reverted from Excel.";
@@ -1689,6 +2026,23 @@ namespace OMNIX.Core.Context
                              item.Kind != "error")
                     { error = "Journal snapshot cell kind is unknown; not reverting."; return false; }
                 }
+                // After-guard: a cell changed since the apply (later
+                // user edit, or a recreated sheet) refuses the whole
+                // revert instead of being silently erased.
+                if (snapshot.AfterCells != null &&
+                    snapshot.AfterCells.Count > 0)
+                {
+                    var live = Capture(ws.Range[snapshot.Address],
+                        snapshot.Sheet);
+                    if (live.Truncated ||
+                        !JournalSnapshot.ExcelRangeGuardAllows(
+                            snapshot.Cells, snapshot.AfterCells, live.Cells))
+                    {
+                        error = "The range changed since this edit; " +
+                                "not reverting over newer content.";
+                        return false;
+                    }
+                }
                 foreach (var item in snapshot.Cells ?? new List<JournalCellSnapshot>())
                     RestoreCell((Excel.Range)ws.Cells[item.Row, item.Col], item);
                 try { ws.Activate(); ws.Range[snapshot.Address].Select(); } catch { }
@@ -1702,9 +2056,10 @@ namespace OMNIX.Core.Context
         }
 
         private static bool DeleteSheets(Excel.Application app, Excel.Workbook wb,
-            List<string> names, out string error)
+            JournalSnapshot snapshot, out string error)
         {
             error = null;
+            var names = snapshot.Sheets;
             var targets = new List<Excel.Worksheet>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string name in names ?? new List<string>())
@@ -1719,6 +2074,30 @@ namespace OMNIX.Core.Context
                 error = "The created sheet(s) no longer exist.";
                 return false;
             }
+            // All-or-nothing: a renamed/missing created sheet means the
+            // snapshot no longer identifies the workbook state; deleting
+            // the remaining names could delete a sheet the user has
+            // since recreated under a created name.
+            if (targets.Count != seen.Count)
+            {
+                error = "Some created sheet(s) were renamed or deleted; " +
+                        "not deleting the rest automatically.";
+                return false;
+            }
+            // Identity markers: a sheet recreated under a created name
+            // (rename the original, make your own) carries no marker —
+            // deleting it would destroy the user's sheet.
+            if (snapshot.SheetMarkers != null &&
+                snapshot.SheetMarkers.Count == names.Count)
+                for (int i = 0; i < names.Count; i++)
+                    if (!SheetMarkerMatches(wb, names[i],
+                            snapshot.SheetMarkers[i]))
+                    {
+                        error = "Sheet \"" + names[i] + "\" is not the " +
+                                "sheet OMNIX created (identity marker " +
+                                "missing); not deleting it.";
+                        return false;
+                    }
             if (wb.Sheets.Count - targets.Count < 1)
             {
                 error = "Excel requires at least one sheet; delete manually after adding another sheet.";
@@ -1741,8 +2120,8 @@ namespace OMNIX.Core.Context
                 case "formula":
                     // A tampered journal must not smuggle external/DDE formulas
                     // back in; pre-existing external formulas fail honestly.
-                    OMNIX.Core.Security.OfficeWriteSafety.ValidateExcelFormula(item.Value ?? "");
-                    cell.Formula = item.Value;
+                    cell.Formula = OMNIX.Core.Security.OfficeWriteSafety
+                        .ValidateExcelFormula(item.Value ?? "");
                     break;
                 case "text":
                     cell.NumberFormat = "@";

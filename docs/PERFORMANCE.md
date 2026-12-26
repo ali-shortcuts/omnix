@@ -1,4 +1,4 @@
-# Performance (v0.1, lane 13 audit)
+# Performance (v0.2, lane 13 audit)
 
 Deterministic benchmarks (min of 3 rounds, shared Linux CPU, net8 test
 harness compiling the shipped sources; absolute numbers vary with host

@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using OMNIX.Core.Diagnostics;
@@ -212,6 +213,38 @@ namespace OMNIX.Core.Security
             "GET.WORKSPACE", "GET.DOCUMENT"
         };
 
+        /// <summary>Word bookmark name rules (Microsoft Learn,
+        /// Bookmarks.Add): at most 40 characters, must begin with a
+        /// letter, then letters/digits/underscore only. Validated
+        /// BEFORE bookmark.add deletes an existing bookmark of the
+        /// same name — an invalid name previously destroyed the old
+        /// bookmark and then threw.</summary>
+        public static string ValidateBookmarkName(string name)
+        {
+            string n = (name ?? "").Trim();
+            if (n.Length == 0 || n.Length > 40 ||
+                !char.IsLetter(n[0]) ||
+                n.Any(c => !char.IsLetterOrDigit(c) && c != '_'))
+                throw new ArgumentException(
+                    "Bookmark name must be 1-40 characters, begin with " +
+                    "a letter, and contain only letters, digits and " +
+                    "underscores.");
+            return n;
+        }
+
+        /// <summary>Custom data-validation formula: Excel caps
+        /// validation Formula1 at 255 characters, far below the cell
+        /// formula limit, so a long check must live in a helper cell
+        /// and the validation formula only read it.</summary>
+        public static string ValidateValidationCustomFormula(string formula)
+        {
+            string f = ValidateExcelFormula(formula);
+            if (f.Length > 255)
+                throw new ArgumentException(
+                    "validation.custom_formula exceeds Excel's 255-character validation limit; put the long check in a helper cell and validate against it (e.g. =X5=TRUE).");
+            return f;
+        }
+
         public static string ValidateExcelFormula(string formula)
         {
             string f = (formula ?? "").Trim();
@@ -273,6 +306,84 @@ namespace OMNIX.Core.Security
             return f;
         }
 
+        // ---- Literal cell text that Excel would re-parse -----------------
+        // Assigning a string to Range.Value2 (or splitting text with
+        // TextToColumns, or editing a cell with Range.Replace) makes
+        // Excel parse it exactly like typed input: "=WEBSERVICE(…)",
+        // "+cmd|'/C calc'!A0" (DDE), "-SUM(A1)" and "@SUM(A1)" become
+        // live formulas, bypassing ValidateExcelFormula, and "00123" /
+        // "2026-01-01" / "TRUE" silently change type. Every OMNIX path
+        // that writes a string as literal text must therefore set
+        // NumberFormat="@" BEFORE the Value2 assignment (the pattern
+        // write_to_cell, sheet.heading and the table builder already
+        // use); this predicate identifies the formula-shaped subset for
+        // the paths that cannot do that (TextToColumns fields, table
+        // column names, find/replace results). Leading whitespace/tab/
+        // CR is trimmed first: trim_text can strip it and expose the
+        // marker, and CSV-style "\t=…" / "\r=…" prefixes are a known
+        // formula-injection smuggling shape.
+        public static bool IsFormulaLikeCellText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            int i = 0;
+            while (i < text.Length &&
+                   (char.IsWhiteSpace(text[i]) || text[i] == '\u00A0' ||
+                    text[i] == '\uFEFF'))
+                i++;
+            if (i >= text.Length) return false;
+            char first = text[i];
+            return first == '=' || first == '+' || first == '-' || first == '@';
+        }
+
+        /// <summary>TextToColumns parses each split field with the
+        /// General format, so a field starting with =/+/-/@ would become
+        /// a live formula that never passed ValidateExcelFormula (e.g.
+        /// the text cell "a,=WEBSERVICE(…)" split on comma). There is no
+        /// per-field NumberFormat="@" without also freezing legitimate
+        /// number/date conversion for every column, so formula-shaped
+        /// fields are refused before anything is written; the user can
+        /// insert a real formula through the validated formula path.
+        /// Splitting mirrors Excel's double-quote text qualifier
+        /// (quoted delimiters do not split, "" is an escaped quote) and
+        /// is deliberately conservative: a quoted formula-shaped field
+        /// is refused too.</summary>
+        public static void RejectFormulaLikeTextToColumnsFields(
+            string text, char delimiter)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            var field = new StringBuilder();
+            bool inQuotes = false;
+            for (int i = 0; i <= text.Length; i++)
+            {
+                char ch = i < text.Length ? text[i] : delimiter;
+                if (inQuotes)
+                {
+                    if (ch == '"')
+                    {
+                        if (i + 1 < text.Length && text[i + 1] == '"')
+                        { field.Append('"'); i++; }
+                        else inQuotes = false;
+                    }
+                    else field.Append(ch);
+                    continue;
+                }
+                if (ch == '"' && field.ToString().Trim().Length == 0)
+                { field.Length = 0; inQuotes = true; continue; }
+                if (ch == delimiter)
+                {
+                    if (IsFormulaLikeCellText(field.ToString()))
+                        throw new ArgumentException(
+                            "range.text_to_columns would turn the field \"" +
+                            field.ToString().Trim() + "\" into a live Excel " +
+                            "formula. OMNIX formulas go through the validated " +
+                            "formula path only; remove or reword that field first.");
+                    field.Length = 0;
+                    continue;
+                }
+                field.Append(ch);
+            }
+        }
+
         // ---- List-validation source --------------------------------------
         // Allowed: literal list ("a,b,c") or an in-workbook range
         // (=Sheet!$A$1:$A$9, =$A$1:$A$9, =NamedRange). External refs and
@@ -282,17 +393,31 @@ namespace OMNIX.Core.Security
             string s = (source ?? "").Trim();
             if (s.Length == 0)
                 throw new ArgumentException("validation.list requires a source: a literal list like \"a,b,c\" or an in-workbook range like =Lists!$A$2:$A$9.");
-            if (s.Length > 1000)
-                throw new ArgumentException("validation.list source exceeds 1000 characters.");
+            // Excel caps validation Formula1 at 255 characters (literal
+            // list or range alike); a longer source passed preview and
+            // deterministically threw at Apply after confirmation.
+            if (s.Length > 255)
+                throw new ArgumentException("validation.list source exceeds Excel's 255-character validation limit; put long lists on a sheet and reference the range.");
             foreach (char ch in s)
                 if (char.IsControl(ch))
                     throw new ArgumentException("validation.list source contains control characters.");
             if (s[0] != '=')
             {
+                // Inline literal lists ride Validation.Add Formula1,
+                // which Microsoft caps at 255 characters; a longer
+                // list threw inside COM mid-apply. Range sources are
+                // the fix (the database compiler already moves long
+                // choice lists to a reference sheet).
+                if (s.Length > 255)
+                    throw new ArgumentException(
+                        "validation.list inline list is " + s.Length +
+                        " characters; Excel caps it at 255. Fix: put the " +
+                        "options in a worksheet range and pass " +
+                        "source=Sheet!$A$2:$A$9 instead.");
                 // Literal list, stored as text. A leading +/@ or a DDE pipe
                 // can be re-interpreted as a formula by Excel.
-                if (s[0] == '+' || s[0] == '@' || s.IndexOf('|') >= 0)
-                    throw new ArgumentException("validation.list literal list must not start with +/@ or contain '|'.");
+                if (s[0] == '+' || s[0] == '@' || s[0] == '-' || s.IndexOf('|') >= 0)
+                    throw new ArgumentException("validation.list literal list must not start with +/@/- or contain '|'.");
                 return s;
             }
             string code = StripStringLiterals(s);
@@ -300,8 +425,42 @@ namespace OMNIX.Core.Security
                 throw new ArgumentException("validation.list source must be a plain in-workbook range or named range, not a function call.");
             // Reuse the external-reference checks (formula must start with =).
             ValidateExcelFormula(s);
-            if (!Regex.IsMatch(code, "^=(('[^']+'|[\\p{L}0-9_ .]+)!)?\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*(:\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*)?$") &&
-                !Regex.IsMatch(code, "^=[\\p{L}_][\\p{L}0-9_.]*$"))
+            // Unquoted sheet names cannot contain spaces or start with a
+            // digit in Excel (=My Sheet!A1, =1403!A1 are parse errors);
+            // quote them (='My Sheet'!$A$1:$A$9). References must also
+            // sit on the grid (XFD1048576), and a named range cannot be
+            // an R1C1/A1 look-alike (R1C1, C, R) — all of these passed
+            // preview and threw inside Validation.Add at Apply.
+            var rangeMatch = Regex.Match(code,
+                "^=(('(?:[^']|'')+'|[\\p{L}_][\\p{L}0-9_.]*)!)?" +
+                "\\$?([A-Za-z]{1,3})\\$?([1-9][0-9]*)" +
+                "(:\\$?([A-Za-z]{1,3})\\$?([1-9][0-9]*))?$");
+            if (rangeMatch.Success)
+            {
+                foreach (int group in new[] { 3, 6 })
+                {
+                    string column = rangeMatch.Groups[group].Value;
+                    string row = rangeMatch.Groups[group + 1].Value;
+                    if (column.Length == 0) continue;
+                    int columnIndex = 0;
+                    foreach (char ch in column.ToUpperInvariant())
+                        columnIndex = columnIndex * 26 + (ch - 'A' + 1);
+                    long rowIndex;
+                    if (columnIndex > 16384 ||
+                        !long.TryParse(row, out rowIndex) ||
+                        rowIndex > 1048576)
+                        throw new ArgumentException("validation.list source range is outside the Excel grid (A1:XFD1048576).");
+                }
+                return s;
+            }
+            string name = code.Substring(1);
+            if (!Regex.IsMatch(code, "^=[\\p{L}_][\\p{L}0-9_.]*$") ||
+                Regex.IsMatch(name, "^[Rr][0-9]+[Cc][0-9]+$") ||
+                string.Equals(name, "R", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "C", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "Print_Area", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "Print_Titles", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "_FilterDatabase", StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("validation.list source must be a literal list, an in-workbook range (=Sheet!$A$2:$A$9) or a named range.");
             return s;
         }
@@ -318,6 +477,39 @@ namespace OMNIX.Core.Security
         {
             RejectWordCaretCodes(find, "find");
             RejectWordCaretCodes(replace, "replace");
+            // Literal structural/bidi characters are the same smuggling
+            // as ^p/^c spelled out: a paragraph/cell/section mark or a
+            // bidi override in plain-text find/replace must not pass
+            // just because it is not caret-coded. Tab stays legal.
+            RejectStructuralOrSpoofing(find, "find");
+            RejectStructuralOrSpoofing(replace, "replace");
+            if ((replace ?? "").Length > 20000)
+                throw new ArgumentException(
+                    "text.find_replace replace must be at most 20000 characters.");
+        }
+
+        private static void RejectStructuralOrSpoofing(string text,
+            string argName)
+        {
+            string s = text ?? "";
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c == '\t') continue;
+                if (char.IsControl(c) ||
+                    (c >= '\u202A' && c <= '\u202E') ||
+                    (c >= '\u2066' && c <= '\u2069') ||
+                    c == '\u200E' || c == '\u200F' || c == '\uFEFF' ||
+                    c == '\u061C' ||
+                    (char.IsHighSurrogate(c) &&
+                     (i + 1 >= s.Length || !char.IsLowSurrogate(s[i + 1]))) ||
+                    (char.IsLowSurrogate(c) &&
+                     (i == 0 || !char.IsHighSurrogate(s[i - 1]))))
+                    throw new ArgumentException(
+                        "text.find_replace " + argName + " must be plain text: " +
+                        "paragraph/cell/section marks, control and " +
+                        "bidi-override characters are refused.");
+            }
         }
 
         private static void RejectWordCaretCodes(string text, string argName)
@@ -328,7 +520,8 @@ namespace OMNIX.Core.Security
                 if (s[i] != '^') continue;
                 char next = s[i + 1];
                 if (next == '^') { i++; continue; }
-                if (char.IsLetter(next) || next == '&' || next == '#' ||
+                if (char.IsLetter(next) || char.IsDigit(next) ||
+                    next == '&' || next == '#' || next == '_' ||
                     next == '$' || next == '+' || next == '~' || next == '-')
                     throw new ArgumentException(
                         "text.find_replace " + argName + " must be plain text: Word ^ codes " +
@@ -346,13 +539,20 @@ namespace OMNIX.Core.Security
         public static void ValidateExcelFindReplace(string find, string replace)
         {
             string r = (replace ?? "").TrimStart();
-            if (r.Length > 0 && (r[0] == '=' || r[0] == '+' || r[0] == '@'))
+            // '-' alone is ordinary text ("- متن"); only a formula-shaped
+            // "-2+3" / "-A1" is re-parsed by Excel as a formula.
+            bool minusFormula = r.Length > 1 && r[0] == '-' &&
+                (char.IsDigit(r[1]) || char.IsLetter(r[1]) || r[1] == '(');
+            if (r.Length > 0 && (r[0] == '=' || r[0] == '+' || r[0] == '@' || minusFormula))
             {
                 // A full formula replacement is judged as a formula; a
-                // bare +/@ DDE shape never is.
+                // bare +/@ DDE shape never is. "-SUM(A1)" is a formula
+                // too; only a plain negative number stays legal.
                 if (r[0] == '=') ValidateExcelFormula(r);
+                else if (r[0] == '-' && Regex.IsMatch(r,
+                             @"^-[0-9]+(\.[0-9]*)?([eE][+-]?[0-9]+)?$")) { }
                 else throw new ArgumentException(
-                    "range.find_replace replacement must not start with + or @ (Excel would re-interpret it as a formula/DDE cell).");
+                    "range.find_replace replacement must not start with +, @ or - (Excel would re-interpret it as a formula/DDE cell).");
             }
             string upper = (replace ?? "").ToUpperInvariant();
             foreach (string fn in BlockedFunctions)

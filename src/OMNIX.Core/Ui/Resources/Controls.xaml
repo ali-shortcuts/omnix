@@ -10,6 +10,7 @@
          focus visual; templates/glyphs stay the system ones. -->
     <Style TargetType="CheckBox">
         <!-- WCAG 2.5.8 target size: default glyph rows are ~18px tall. -->
+        <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
         <Setter Property="MinHeight" Value="24" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="FocusVisualStyle">
@@ -28,6 +29,7 @@
     </Style>
     <Style TargetType="RadioButton">
         <!-- WCAG 2.5.8 target size: default glyph rows are ~18px tall. -->
+        <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
         <Setter Property="MinHeight" Value="24" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="FocusVisualStyle">
@@ -46,6 +48,7 @@
     </Style>
     <Style TargetType="Slider">
         <!-- WCAG 2.5.8 target size: default glyph rows are ~18px tall. -->
+        <Setter Property="Foreground" Value="{DynamicResource B.Accent}" />
         <Setter Property="MinHeight" Value="24" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="FocusVisualStyle">
@@ -63,6 +66,7 @@
         </Setter>
     </Style>
     <Style TargetType="Expander">
+        <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
         <Setter Property="FocusVisualStyle">
             <Setter.Value>
                 <Style>
@@ -113,7 +117,7 @@
         <Setter Property="Background" Value="{DynamicResource B.Surface}" />
         <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
         <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
-        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontSize" Value="13.5" />
         <Setter Property="Padding" Value="6,5" />
         <Setter Property="MinHeight" Value="30" />
         <Setter Property="MaxDropDownHeight" Value="260" />
@@ -140,13 +144,14 @@
                                           Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" />
                         <TextBox x:Name="PART_EditableTextBox" Visibility="Collapsed" Margin="6,4,28,4" VerticalContentAlignment="Center"
                                  Background="{TemplateBinding Background}" Foreground="{TemplateBinding Foreground}" CaretBrush="{TemplateBinding Foreground}"
+                                 SelectionBrush="{DynamicResource B.Accent}" SelectionTextBrush="{DynamicResource B.AccentForeground}" SelectionOpacity="1"
                                  BorderThickness="0" IsReadOnly="{TemplateBinding IsReadOnly}" />
                         <Path x:Name="Chevron" Data="M 0 0 L 4 4 L 8 0" Stroke="{DynamicResource B.Foreground}" StrokeThickness="1.5"
                               HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0" IsHitTestVisible="False" />
                         <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False" PopupAnimation="None">
                             <Border x:Name="DropDownBorder" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
                                     MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
-                                <ScrollViewer CanContentScroll="True" MaxHeight="250" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Auto">
+                                <ScrollViewer CanContentScroll="True" MaxHeight="250" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                     <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
                                 </ScrollViewer>
                             </Border>
@@ -178,6 +183,13 @@
             </Setter.Value>
         </Setter>
     </Style>
+    <!-- Themed menu separator: the default is light system chrome,
+         a bright stripe across the dark menu. -->
+    <Style TargetType="Separator">
+        <Setter Property="Background" Value="{DynamicResource B.Border}" />
+        <Setter Property="Margin" Value="6,3" />
+        <Setter Property="Height" Value="1" />
+    </Style>
     <!-- Themed tooltip: the default system tooltip stayed light above a
          dark pane (and ignored the selected language's direction). -->
     <Style TargetType="ToolTip">
@@ -186,7 +198,7 @@
         <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Padding" Value="8,5" />
-        <Setter Property="FontSize" Value="11.5" />
+        <Setter Property="FontSize" Value="12.5" />
         <Setter Property="MaxWidth" Value="320" />
     </Style>
     <!-- Themed scrollbar: default WPF scrollbars are light system chrome
@@ -256,5 +268,31 @@
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+    </Style>
+    <!-- Implicit defaults: a control built in code (or a future XAML
+         control without a keyed style) must not fall back to light
+         system chrome on the dark pane / forced colours. Keyed
+         styles still win where a view names one. -->
+    <Style TargetType="ComboBox" BasedOn="{StaticResource OmnixCombo}" />
+    <Style TargetType="TextBox">
+        <Setter Property="Background" Value="{DynamicResource B.Surface}" />
+        <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
+        <Setter Property="CaretBrush" Value="{DynamicResource B.Foreground}" />
+        <Setter Property="SelectionBrush" Value="{DynamicResource B.Selection}" />
+        <Setter Property="SelectionTextBrush" Value="{DynamicResource B.SelectionForeground}" />
+    </Style>
+    <Style TargetType="PasswordBox">
+        <Setter Property="Background" Value="{DynamicResource B.Surface}" />
+        <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
+        <Setter Property="CaretBrush" Value="{DynamicResource B.Foreground}" />
+        <Setter Property="SelectionBrush" Value="{DynamicResource B.Selection}" />
+        <Setter Property="SelectionTextBrush" Value="{DynamicResource B.SelectionForeground}" />
+    </Style>
+    <Style TargetType="Button">
+        <Setter Property="Background" Value="{DynamicResource B.Surface}" />
+        <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource B.Border}" />
     </Style>
 </ResourceDictionary>

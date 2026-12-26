@@ -7,9 +7,22 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
     <LangVersion>7.3</LangVersion>
+    <!-- Pure-logic slice: COM sections of ExcelTableBuilder /
+         WordParagraphWriter / OfficePostconditions are guarded out;
+         validation + ExecutionPlan compile and run on any OS. -->
+    <DefineConstants>OMNIX_PURE_TEST</DefineConstants>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>OMNIX.DatabaseTests</AssemblyName>
+    <!-- Lane B: warnings are errors in the test harness (which compiles the
+         shipped pure-logic Core sources). New code cannot add a warning;
+         legacy VSTO projects are untouched until their warning debt is paid. -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <AnalysisMode>None</AnalysisMode>
+    <AnalysisModeSecurity>Recommended</AnalysisModeSecurity>
+    <AnalysisModeReliability>Recommended</AnalysisModeReliability>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
@@ -19,6 +32,8 @@
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\AfghanReference.cs" Link="Database\AfghanReference.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\DatabaseSpec.cs" Link="Database\DatabaseSpec.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\CompositionPrimitives.cs" Link="Database\CompositionPrimitives.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\ExpandedPrimitives.cs" Link="Database\ExpandedPrimitives.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\CompositionCapabilityCatalog.cs" Link="Database\CompositionCapabilityCatalog.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\DariLexicon.cs" Link="Database\DariLexicon.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\DatabaseCompiler.cs" Link="Database\DatabaseCompiler.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\DesignSystem.cs" Link="Database\DesignSystem.cs" />
@@ -29,14 +44,21 @@
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\RecipeAdvisor.cs" Link="Database\RecipeAdvisor.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\LogRedactor.cs" Link="Logging\LogRedactor.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\BugMonitor.cs" Link="Logging\BugMonitor.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Logging\ShadowMonitor.cs" Link="Logging\ShadowMonitor.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Logging\DualMonitor.cs" Link="Logging\DualMonitor.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Logging\MonitorParticles.cs" Link="Logging\MonitorParticles.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Logging\ActivityMonitorGuard.cs" Link="Logging\ActivityMonitorGuard.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Logging\MonitorIntelligence.cs" Link="Logging\MonitorIntelligence.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\BugMonitorAudit.cs" Link="Logging\BugMonitorAudit.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\Logger.cs" Link="Logging\Logger.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Errors\ErrorCode.cs" Link="Errors\ErrorCode.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Logging\RuntimeDiagnosticJournal.cs" Link="Logging\RuntimeDiagnosticJournal.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Logging\DiagnosticReport.cs" Link="Logging\DiagnosticReport.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Diagnostics\EnvironmentInfo.cs" Link="Diagnostics\EnvironmentInfo.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Localization\BidiText.cs" Link="Localization\BidiText.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Localization\TextDirection.cs" Link="Localization\TextDirection.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\FormulaCatalog.cs" Link="Database\FormulaCatalog.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\Database\NumberToWords.cs" Link="Database\NumberToWords.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\FormulaCatalogue.cs" Link="Database\FormulaCatalogue.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\CellCitation.cs" Link="Database\CellCitation.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\FormulaExplainer.cs" Link="Database\FormulaExplainer.cs" />
@@ -46,11 +68,42 @@
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\AfghanTemplates.cs" Link="Database\AfghanTemplates.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\QuickActions.cs" Link="Agent\QuickActions.cs" />
     <Compile Include="..\..\src\OMNIX.Core\AiGateway\Http\ProviderProtocol.cs" Link="Http\ProviderProtocol.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Models\Models.cs" Link="AiGateway\Models.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Storage\ChatStorage.cs" Link="Storage\ChatStorage.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Errors\OmnixErrors.cs" Link="Errors\OmnixErrors.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Http\OpenAiCompatibleClient.cs" Link="Http\OpenAiCompatibleClient.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\CerebrasAdapter.cs" Link="AiGateway\Adapters\CerebrasAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\CloudflareAdapter.cs" Link="AiGateway\Adapters\CloudflareAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\CompatiblePresetAdapter.cs" Link="AiGateway\Adapters\CompatiblePresetAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\CustomOpenAiCompatibleAdapter.cs" Link="AiGateway\Adapters\CustomOpenAiCompatibleAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\GeminiAdapter.cs" Link="AiGateway\Adapters\GeminiAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\GroqAdapter.cs" Link="AiGateway\Adapters\GroqAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\HuggingFaceAdapter.cs" Link="AiGateway\Adapters\HuggingFaceAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\LmStudioAdapter.cs" Link="AiGateway\Adapters\LmStudioAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\MistralAdapter.cs" Link="AiGateway\Adapters\MistralAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\OllamaAdapter.cs" Link="AiGateway\Adapters\OllamaAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Adapters\OpenRouterAdapter.cs" Link="AiGateway\Adapters\OpenRouterAdapter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\ModelCapabilityEvidence.cs" Link="AiGateway\ModelCapabilityEvidence.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\PrivacyGate.cs" Link="AiGateway\PrivacyGate.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\ProviderContracts.cs" Link="AiGateway\ProviderContracts.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\ProviderDiagnostics.cs" Link="AiGateway\ProviderDiagnostics.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\ProviderHealth.cs" Link="AiGateway\ProviderHealth.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\ProviderRegistry.cs" Link="AiGateway\ProviderRegistry.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\Resilience.cs" Link="AiGateway\Resilience.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Localization\Strings.cs" Link="Localization\Strings.cs" />
+    <EmbeddedResource Include="..\..\src\OMNIX.Core\Localization\Strings-en.xml" LogicalName="OMNIX.Core.Localization.Strings-en.xml" />
+    <EmbeddedResource Include="..\..\src\OMNIX.Core\Localization\Strings-fa.xml" LogicalName="OMNIX.Core.Localization.Strings-fa.xml" />
+    <Compile Include="..\..\src\OMNIX.Core\Settings\DpapiSettingsProtector.cs" Link="Settings\DpapiSettingsProtector.cs" />
     <Compile Include="..\..\src\OMNIX.Core\AiGateway\Http\SseLineReader.cs" Link="Http\SseLineReader.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Security\UntrustedData.cs" Link="Security\UntrustedData.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\Database\StageRunner.cs" Link="Database\StageRunner.cs" />
     <Compile Include="..\..\src\OMNIX.Core\AiGateway\ProviderPresets.cs" Link="AiGateway\ProviderPresets.cs" />
     <Compile Include="..\..\src\OMNIX.Core\AiGateway\ModelTestPipeline.cs" Link="AiGateway\ModelTestPipeline.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\RepairTurnBudget.cs" Link="AiGateway\RepairTurnBudget.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\AiGateway\ProviderPinPolicy.cs" Link="AiGateway\ProviderPinPolicy.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\ContextLimiter\ContextLimiter.cs" Link="ContextLimiter\ContextLimiter.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Util\Utils.cs" Link="Util\Utils.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Context\IHostAdapter.cs" Link="Context\IHostAdapter.cs" />
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_school.json" LogicalName="OMNIX.Agent.db_school.json" />
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_clinic.json" LogicalName="OMNIX.Agent.db_clinic.json" />
     <EmbeddedResource Include="..\..\src\OMNIX.Core\Agent\Playbooks\db_attendance_payroll.json" LogicalName="OMNIX.Agent.db_attendance_payroll.json" />
@@ -63,31 +116,47 @@
     <Compile Include="..\..\src\OMNIX.Core\Ui\ExecutionSpeed.cs" Link="Ui\ExecutionSpeed.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Security\OfficeWriteSafety.cs" Link="Security\OfficeWriteSafety.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Security\SecurityPolicy.cs" Link="Security\SecurityPolicy.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Util\TextImport.cs" Link="Util\TextImport.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\Tools.cs" Link="Tools\Tools.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\DuplicateCallBreaker.cs" Link="Tools\DuplicateCallBreaker.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\ToolSchemas.cs" Link="Tools\ToolSchemas.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Tools\ToolCatalog.cs" Link="Tools\ToolCatalog.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Updates\UpdateService.cs" Link="Updates\UpdateService.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\ModelSelfAccess.cs" Link="Tools\ModelSelfAccess.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\DocumentSearch.cs" Link="Tools\DocumentSearch.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\ChangeJournal.cs" Link="Tools\ChangeJournal.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Tools\ExcelPureLogic.cs" Link="Tools\ExcelPureLogic.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\WordReview.cs" Link="Tools\WordReview.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Tools\WordLane.cs" Link="Tools\WordLane.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Context\PowerPointFidelity.cs" Link="Context\PowerPointFidelity.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Context\ExcelCapabilityPlan.cs" Link="Context\ExcelCapabilityPlan.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\DocumentCompiler.cs" Link="Agent\DocumentCompiler.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\PlanStepIdentity.cs" Link="Agent\PlanStepIdentity.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\ExecutionPlan.cs" Link="Agent\ExecutionPlan.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\RequestCoverage.cs" Link="Agent\RequestCoverage.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\OfficePostconditions.cs" Link="Agent\OfficePostconditions.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Tools\ExcelTableBuilder.cs" Link="Tools\ExcelTableBuilder.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Tools\WordParagraphWriter.cs" Link="Tools\WordParagraphWriter.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\RequestPhaseTracker.cs" Link="Agent\RequestPhaseTracker.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Ui\SystemCardCache.cs" Link="Ui\SystemCardCache.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Ui\RibbonLabels.cs" Link="Ui\RibbonLabels.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Ui\PaneChrome.cs" Link="Ui\PaneChrome.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Ui\SettingsInput.cs" Link="Ui\SettingsInput.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Ui\TaskPaneWidth.cs" Link="Ui\TaskPaneWidth.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Settings\FeatureFlags.cs" Link="Settings\FeatureFlags.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Settings\OmnixSettings.cs" Link="Settings\OmnixSettings.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Settings\SettingsMerge.cs" Link="Settings\SettingsMerge.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Settings\SettingsManager.cs" Link="Settings\SettingsManager.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Storage\DocKeySanitizer.cs" Link="Storage\DocKeySanitizer.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\SkillsPack.cs" Link="Agent\SkillsPack.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\KnowledgeCorpus.cs" Link="Agent\KnowledgeCorpus.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\TrainerExercises.cs" Link="Agent\TrainerExercises.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\TrainingModes.cs" Link="Agent\TrainingModes.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Agent\TrainingModesMax.cs" Link="Agent\TrainingModesMax.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\SkillsSelector.cs" Link="Agent\SkillsSelector.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\SkillPicker.cs" Link="Agent\SkillPicker.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Agent\StandingInstructions.cs" Link="Agent\StandingInstructions.cs" />
+    <Compile Include="..\..\src\OMNIX.Core\Localization\LanguageTag.cs" Link="Localization\LanguageTag.cs" />
     <Compile Include="..\..\src\OMNIX.Core\Localization\ActivityLabels.cs" Link="Localization\ActivityLabels.cs" />
     <EmbeddedResource Include="..\..\skills\excel-database\SKILL.md" LogicalName="OMNIX.Skills.excel-database.md" />
     <EmbeddedResource Include="..\..\skills\excel-formulas\SKILL.md" LogicalName="OMNIX.Skills.excel-formulas.md" />
@@ -98,5 +167,166 @@
     <EmbeddedResource Include="..\..\skills\word-document\references\meeting-minutes.md"><LogicalName>OMNIX.Skills.word-document.references.meeting-minutes.md</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="..\..\skills\powerpoint-deck\references\educational-deck.md"><LogicalName>OMNIX.Skills.powerpoint-deck.references.educational-deck.md</LogicalName></EmbeddedResource>
     <EmbeddedResource Include="..\..\skills\afghan-business\references\government-registers.md"><LogicalName>OMNIX.Skills.afghan-business.references.government-registers.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\accessibility-check\SKILL.md"><LogicalName>OMNIX.Skills.accessibility-check.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\afghan-addresses\SKILL.md"><LogicalName>OMNIX.Skills.afghan-addresses.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\attendance-advanced\SKILL.md"><LogicalName>OMNIX.Skills.attendance-advanced.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\backup-recovery\SKILL.md"><LogicalName>OMNIX.Skills.backup-recovery.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\budget-advanced\SKILL.md"><LogicalName>OMNIX.Skills.budget-advanced.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\car-rental\SKILL.md"><LogicalName>OMNIX.Skills.car-rental.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\chart-storytelling\SKILL.md"><LogicalName>OMNIX.Skills.chart-storytelling.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\clinic-management\SKILL.md"><LogicalName>OMNIX.Skills.clinic-management.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\conditional-formatting\SKILL.md"><LogicalName>OMNIX.Skills.conditional-formatting.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\contract-drafting\SKILL.md"><LogicalName>OMNIX.Skills.contract-drafting.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\correspondence-advanced\SKILL.md"><LogicalName>OMNIX.Skills.correspondence-advanced.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\dashboard-design\SKILL.md"><LogicalName>OMNIX.Skills.dashboard-design.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\data-cleaning\SKILL.md"><LogicalName>OMNIX.Skills.data-cleaning.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\data-validation\SKILL.md"><LogicalName>OMNIX.Skills.data-validation.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\farm\SKILL.md"><LogicalName>OMNIX.Skills.farm.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\formula-audit\SKILL.md"><LogicalName>OMNIX.Skills.formula-audit.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\fuel-station-ops\SKILL.md"><LogicalName>OMNIX.Skills.fuel-station-ops.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\gold-shop-ops\SKILL.md"><LogicalName>OMNIX.Skills.gold-shop-ops.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\government-registry\SKILL.md"><LogicalName>OMNIX.Skills.government-registry.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\grocery-ops\SKILL.md"><LogicalName>OMNIX.Skills.grocery-ops.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\hotel\SKILL.md"><LogicalName>OMNIX.Skills.hotel.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\invoice-design\SKILL.md"><LogicalName>OMNIX.Skills.invoice-design.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\jalali-dates\SKILL.md"><LogicalName>OMNIX.Skills.jalali-dates.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\library\SKILL.md"><LogicalName>OMNIX.Skills.library.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\livestock\SKILL.md"><LogicalName>OMNIX.Skills.livestock.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\mail-merge\SKILL.md"><LogicalName>OMNIX.Skills.mail-merge.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\meeting-minutes-advanced\SKILL.md"><LogicalName>OMNIX.Skills.meeting-minutes-advanced.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\mobile-shop\SKILL.md"><LogicalName>OMNIX.Skills.mobile-shop.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\official-letter-advanced\SKILL.md"><LogicalName>OMNIX.Skills.official-letter-advanced.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\payroll-advanced\SKILL.md"><LogicalName>OMNIX.Skills.payroll-advanced.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\pharmacy\SKILL.md"><LogicalName>OMNIX.Skills.pharmacy.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\pivot-analysis\SKILL.md"><LogicalName>OMNIX.Skills.pivot-analysis.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\presentation-design\SKILL.md"><LogicalName>OMNIX.Skills.presentation-design.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\presentation-story\SKILL.md"><LogicalName>OMNIX.Skills.presentation-story.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\print-setup\SKILL.md"><LogicalName>OMNIX.Skills.print-setup.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\printing\SKILL.md"><LogicalName>OMNIX.Skills.printing.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\procurement-advanced\SKILL.md"><LogicalName>OMNIX.Skills.procurement-advanced.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\proposal-writing\SKILL.md"><LogicalName>OMNIX.Skills.proposal-writing.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\real-estate\SKILL.md"><LogicalName>OMNIX.Skills.real-estate.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\receipt-design\SKILL.md"><LogicalName>OMNIX.Skills.receipt-design.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\repair-workshop\SKILL.md"><LogicalName>OMNIX.Skills.repair-workshop.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\report-design\SKILL.md"><LogicalName>OMNIX.Skills.report-design.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\restaurant\SKILL.md"><LogicalName>OMNIX.Skills.restaurant.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\rtl-document\SKILL.md"><LogicalName>OMNIX.Skills.rtl-document.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\sales-deck\SKILL.md"><LogicalName>OMNIX.Skills.sales-deck.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\school-management\SKILL.md"><LogicalName>OMNIX.Skills.school-management.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\tailor\SKILL.md"><LogicalName>OMNIX.Skills.tailor.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\training-deck\SKILL.md"><LogicalName>OMNIX.Skills.training-deck.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\warehouse-advanced\SKILL.md"><LogicalName>OMNIX.Skills.warehouse-advanced.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\wedding-hall\SKILL.md"><LogicalName>OMNIX.Skills.wedding-hall.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\aging-report\SKILL.md"><LogicalName>OMNIX.Skills.aging-report.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\ambulance-service\SKILL.md"><LogicalName>OMNIX.Skills.ambulance-service.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\auto-parts\SKILL.md"><LogicalName>OMNIX.Skills.auto-parts.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\bakery-ops\SKILL.md"><LogicalName>OMNIX.Skills.bakery-ops.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\barber-salon\SKILL.md"><LogicalName>OMNIX.Skills.barber-salon.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\beauty-salon\SKILL.md"><LogicalName>OMNIX.Skills.beauty-salon.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\bibliography\SKILL.md"><LogicalName>OMNIX.Skills.bibliography.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\blood-bank\SKILL.md"><LogicalName>OMNIX.Skills.blood-bank.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\break-even\SKILL.md"><LogicalName>OMNIX.Skills.break-even.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\brochure\SKILL.md"><LogicalName>OMNIX.Skills.brochure.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\building-materials\SKILL.md"><LogicalName>OMNIX.Skills.building-materials.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\butcher-shop\SKILL.md"><LogicalName>OMNIX.Skills.butcher-shop.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\captions-crossrefs\SKILL.md"><LogicalName>OMNIX.Skills.captions-crossrefs.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\car-wash\SKILL.md"><LogicalName>OMNIX.Skills.car-wash.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\carpentry-shop\SKILL.md"><LogicalName>OMNIX.Skills.carpentry-shop.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\carpet-shop\SKILL.md"><LogicalName>OMNIX.Skills.carpet-shop.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\cash-flow-forecast\SKILL.md"><LogicalName>OMNIX.Skills.cash-flow-forecast.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\certificate-design\SKILL.md"><LogicalName>OMNIX.Skills.certificate-design.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\charity-fund\SKILL.md"><LogicalName>OMNIX.Skills.charity-fund.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\circular-reference\SKILL.md"><LogicalName>OMNIX.Skills.circular-reference.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\clothing-shop\SKILL.md"><LogicalName>OMNIX.Skills.clothing-shop.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\comparison-slides\SKILL.md"><LogicalName>OMNIX.Skills.comparison-slides.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\computer-course\SKILL.md"><LogicalName>OMNIX.Skills.computer-course.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\computer-shop\SKILL.md"><LogicalName>OMNIX.Skills.computer-shop.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\construction-company\SKILL.md"><LogicalName>OMNIX.Skills.construction-company.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\cosmetics-shop\SKILL.md"><LogicalName>OMNIX.Skills.cosmetics-shop.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\courier-service\SKILL.md"><LogicalName>OMNIX.Skills.courier-service.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\cover-letter\SKILL.md"><LogicalName>OMNIX.Skills.cover-letter.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\cv-resume\SKILL.md"><LogicalName>OMNIX.Skills.cv-resume.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\date-arithmetic\SKILL.md"><LogicalName>OMNIX.Skills.date-arithmetic.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\dental-clinic\SKILL.md"><LogicalName>OMNIX.Skills.dental-clinic.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\driving-school\SKILL.md"><LogicalName>OMNIX.Skills.driving-school.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\duplicate-detection\SKILL.md"><LogicalName>OMNIX.Skills.duplicate-detection.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\dynamic-arrays\SKILL.md"><LogicalName>OMNIX.Skills.dynamic-arrays.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\electrician-service\SKILL.md"><LogicalName>OMNIX.Skills.electrician-service.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\electronics-shop\SKILL.md"><LogicalName>OMNIX.Skills.electronics-shop.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\error-diagnosis\SKILL.md"><LogicalName>OMNIX.Skills.error-diagnosis.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\event-planning\SKILL.md"><LogicalName>OMNIX.Skills.event-planning.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\external-links\SKILL.md"><LogicalName>OMNIX.Skills.external-links.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\eye-clinic\SKILL.md"><LogicalName>OMNIX.Skills.eye-clinic.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\financial-deck\SKILL.md"><LogicalName>OMNIX.Skills.financial-deck.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\financial-functions\SKILL.md"><LogicalName>OMNIX.Skills.financial-functions.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\footnotes-endnotes\SKILL.md"><LogicalName>OMNIX.Skills.footnotes-endnotes.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\form-controls\SKILL.md"><LogicalName>OMNIX.Skills.form-controls.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\form-design-word\SKILL.md"><LogicalName>OMNIX.Skills.form-design-word.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\furniture-shop\SKILL.md"><LogicalName>OMNIX.Skills.furniture-shop.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\goal-seek-solver\SKILL.md"><LogicalName>OMNIX.Skills.goal-seek-solver.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\gym-management\SKILL.md"><LogicalName>OMNIX.Skills.gym-management.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\handbook\SKILL.md"><LogicalName>OMNIX.Skills.handbook.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\hardware-store\SKILL.md"><LogicalName>OMNIX.Skills.hardware-store.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\headers-footers\SKILL.md"><LogicalName>OMNIX.Skills.headers-footers.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\infographic-slides\SKILL.md"><LogicalName>OMNIX.Skills.infographic-slides.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\insurance-records\SKILL.md"><LogicalName>OMNIX.Skills.insurance-records.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\internet-cafe\SKILL.md"><LogicalName>OMNIX.Skills.internet-cafe.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\inventory-valuation\SKILL.md"><LogicalName>OMNIX.Skills.inventory-valuation.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\invitation-letter\SKILL.md"><LogicalName>OMNIX.Skills.invitation-letter.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\job-application\SKILL.md"><LogicalName>OMNIX.Skills.job-application.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\kindergarten\SKILL.md"><LogicalName>OMNIX.Skills.kindergarten.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\labels-envelopes\SKILL.md"><LogicalName>OMNIX.Skills.labels-envelopes.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\language-course\SKILL.md"><LogicalName>OMNIX.Skills.language-course.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\laundry-service\SKILL.md"><LogicalName>OMNIX.Skills.laundry-service.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\lesson-plan-deck\SKILL.md"><LogicalName>OMNIX.Skills.lesson-plan-deck.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\long-document\SKILL.md"><LogicalName>OMNIX.Skills.long-document.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\lookup-mastery\SKILL.md"><LogicalName>OMNIX.Skills.lookup-mastery.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\menu-design\SKILL.md"><LogicalName>OMNIX.Skills.menu-design.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\microfinance\SKILL.md"><LogicalName>OMNIX.Skills.microfinance.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\money-exchange\SKILL.md"><LogicalName>OMNIX.Skills.money-exchange.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\mosque-admin\SKILL.md"><LogicalName>OMNIX.Skills.mosque-admin.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\named-ranges\SKILL.md"><LogicalName>OMNIX.Skills.named-ranges.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\newsletter\SKILL.md"><LogicalName>OMNIX.Skills.newsletter.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\ngo-project\SKILL.md"><LogicalName>OMNIX.Skills.ngo-project.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\notice-announcement\SKILL.md"><LogicalName>OMNIX.Skills.notice-announcement.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\paint-shop\SKILL.md"><LogicalName>OMNIX.Skills.paint-shop.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\phone-directory\SKILL.md"><LogicalName>OMNIX.Skills.phone-directory.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\photo-story-slides\SKILL.md"><LogicalName>OMNIX.Skills.photo-story-slides.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\photocopy-shop\SKILL.md"><LogicalName>OMNIX.Skills.photocopy-shop.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\pitch-deck\SKILL.md"><LogicalName>OMNIX.Skills.pitch-deck.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\plumbing-service\SKILL.md"><LogicalName>OMNIX.Skills.plumbing-service.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\policy-manual\SKILL.md"><LogicalName>OMNIX.Skills.policy-manual.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\power-query-cleaning\SKILL.md"><LogicalName>OMNIX.Skills.power-query-cleaning.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\price-list-doc\SKILL.md"><LogicalName>OMNIX.Skills.price-list-doc.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\project-status-deck\SKILL.md"><LogicalName>OMNIX.Skills.project-status-deck.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\quiz-deck\SKILL.md"><LogicalName>OMNIX.Skills.quiz-deck.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\reconciliation\SKILL.md"><LogicalName>OMNIX.Skills.reconciliation.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\shoe-shop\SKILL.md"><LogicalName>OMNIX.Skills.shoe-shop.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\slicers-timelines\SKILL.md"><LogicalName>OMNIX.Skills.slicers-timelines.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\sparklines\SKILL.md"><LogicalName>OMNIX.Skills.sparklines.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\speaker-notes\SKILL.md"><LogicalName>OMNIX.Skills.speaker-notes.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\sports-club\SKILL.md"><LogicalName>OMNIX.Skills.sports-club.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\statistical-analysis\SKILL.md"><LogicalName>OMNIX.Skills.statistical-analysis.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\styles-formatting\SKILL.md"><LogicalName>OMNIX.Skills.styles-formatting.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\sumifs-reporting\SKILL.md"><LogicalName>OMNIX.Skills.sumifs-reporting.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\table-of-contents\SKILL.md"><LogicalName>OMNIX.Skills.table-of-contents.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\table-styles\SKILL.md"><LogicalName>OMNIX.Skills.table-styles.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\work-tracker\SKILL.md"><LogicalName>OMNIX.Skills.work-tracker.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\taxi-fleet\SKILL.md"><LogicalName>OMNIX.Skills.taxi-fleet.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\text-functions\SKILL.md"><LogicalName>OMNIX.Skills.text-functions.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\thesis-formatting\SKILL.md"><LogicalName>OMNIX.Skills.thesis-formatting.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\timeline-slides\SKILL.md"><LogicalName>OMNIX.Skills.timeline-slides.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\track-changes-review\SKILL.md"><LogicalName>OMNIX.Skills.track-changes-review.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\translation-fa-en\SKILL.md"><LogicalName>OMNIX.Skills.translation-fa-en.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\transport-company\SKILL.md"><LogicalName>OMNIX.Skills.transport-company.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\travel-agency\SKILL.md"><LogicalName>OMNIX.Skills.travel-agency.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\tyre-shop\SKILL.md"><LogicalName>OMNIX.Skills.tyre-shop.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\university-admin\SKILL.md"><LogicalName>OMNIX.Skills.university-admin.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\veterinary-clinic\SKILL.md"><LogicalName>OMNIX.Skills.veterinary-clinic.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\watch-repair\SKILL.md"><LogicalName>OMNIX.Skills.watch-repair.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\welding-workshop\SKILL.md"><LogicalName>OMNIX.Skills.welding-workshop.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\what-if-analysis\SKILL.md"><LogicalName>OMNIX.Skills.what-if-analysis.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\skills\workbook-protection\SKILL.md"><LogicalName>OMNIX.Skills.workbook-protection.md</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="..\..\knowledge\excel-training-corpus.jsonl"><LogicalName>OMNIX.KnowledgeCorpus.jsonl</LogicalName></EmbeddedResource>
   </ItemGroup>
 </Project>

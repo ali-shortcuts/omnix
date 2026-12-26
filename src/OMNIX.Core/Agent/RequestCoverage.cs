@@ -9,6 +9,12 @@ namespace OMNIX.Core.Agent
     // Conservative, deterministic obligations from explicit wording. Not a general NLP judge.
     public static class RequestCoverage
     {
+        private static string Str(JToken token)
+        {
+            return token != null && token.Type == JTokenType.String
+                ? (string)token : null;
+        }
+
         private static string ExplicitTitle(string request)
         {
             var match = Regex.Match(request ?? "", "(?:نام دکان|اسم دکان|نام فروشنده|اسم فروشنده|shop name|seller name)\\s*(?:[:=]|is|است)?\\s*[«\"“]([^»\"”\\r\\n]{1,200})[»\"”]", RegexOptions.IgnoreCase);
@@ -38,18 +44,18 @@ namespace OMNIX.Core.Agent
                 foreach (var step in steps.OfType<JObject>())
                 {
                     var nativeChecks=((JArray)step["checks"]).OfType<JObject>();
-                    string tool=(string)step["tool"];
+                    string tool=Str(step["tool"]);
                     if ((tool=="rewrite_selected_text" || tool=="insert_slide") &&
                         !nativeChecks.Any(c => (string)c["kind"]=="text" && (bool?)c["exact"]==true))
                         return "REQUEST COVERAGE: writing document/slide text requires an exact native text check for this step; counts or substring checks alone are insufficient. Split large content into bounded targets.";
-                    if(host==HostType.Word && tool=="execute_office_capability" && (string)step["args"]["capability"]=="paragraph.write")
+                    if(host==HostType.Word && tool=="execute_office_capability" && Str(step["args"]["capability"])=="paragraph.write")
                     {
                         var args=step["args"]["args"] as JObject;
                         Tools.WordParagraphWriter.Validate(args);
-                        int paragraph=(int)args["paragraph"]; string text=(string)args["text"], role=(string)args["role"];
-                        bool rtl=(bool?)args["rtl"]??true;
+                        int paragraph=(int)args["paragraph"]; string text=Str(args["text"]), role=Str(args["role"]);
+                        bool rtl=args["rtl"]!=null&&args["rtl"].Type==JTokenType.Boolean?(bool)args["rtl"]:true;
                         if(!nativeChecks.Any(c => (string)c["kind"]=="text" && (int?)c["paragraph"]==paragraph &&
-                            (bool?)c["exact"]==true && (string)c["text"]==text) ||
+                            (bool?)c["exact"]==true && Str(c["text"])==text) ||
                            !nativeChecks.Any(c => (string)c["kind"]=="paragraph_style" && (int?)c["paragraph"]==paragraph &&
                             (int?)c["styleId"]==Tools.WordParagraphWriter.StyleId(role)) ||
                            !nativeChecks.Any(c => (string)c["kind"]=="paragraph_format" && (int?)c["paragraph"]==paragraph &&
@@ -59,21 +65,36 @@ namespace OMNIX.Core.Agent
                     }
                     if(tool=="rewrite_selected_text")
                     {
-                        string expected=(string)step["args"]["text"];
-                        if(!string.IsNullOrEmpty(expected) && expected.IndexOfAny(new[]{'\r','\n'})<0 &&
-                            !nativeChecks.Any(c => (string)c["kind"]=="text" && (bool?)c["exact"]==true && (string)c["text"]==expected))
-                            return "REQUEST COVERAGE: a single-paragraph rewrite requires an exact check of the actual requested replacement text.";
+                        string expected=Str(step["args"]["text"]);
+                        // Every line of the replacement needs its own
+                        // exact native text check. Previously a
+                        // multiline (or empty) rewrite skipped the
+                        // actual-text comparison entirely, so any
+                        // unrelated exact check satisfied coverage
+                        // and the written content was never verified
+                        // against the plan.
+                        if(string.IsNullOrEmpty(expected))
+                            return "REQUEST COVERAGE: an empty rewrite cannot be verified against native text checks; submit the exact replacement text or a bounded paragraph.write step.";
+                        string normalized=expected.Replace("\r\n","\n").Replace('\r','\n');
+                        foreach(string line in normalized.Split('\n'))
+                        {
+                            if(line.Length==0) continue;
+                            if(!nativeChecks.Any(c => (string)c["kind"]=="text" && (bool?)c["exact"]==true &&
+                                Str(c["text"])!=null &&
+                                Str(c["text"]).Replace("\r\n","\n").Replace('\r','\n')==line))
+                                return "REQUEST COVERAGE: a rewrite requires an exact native text check for every line of the actual requested replacement text.";
+                        }
                     }
                     if(tool=="insert_slide")
                     {
                         int index;
-                        if(!int.TryParse((string)step["args"]["index"], out index) || index<1)
+                        if(!int.TryParse(Str(step["args"]["index"]) ?? (step["args"]["index"]!=null&&step["args"]["index"].Type==JTokenType.Integer?((long)step["args"]["index"]).ToString():null), out index) || index<1)
                             return "REQUEST COVERAGE: inspect the presentation and specify the exact positive insertion index before planning a slide.";
                         foreach(string field in new[]{"title","body"})
                         {
-                            string expected=(string)step["args"][field];
+                            string expected=Str(step["args"][field]);
                             if(!string.IsNullOrEmpty(expected) && !nativeChecks.Any(c => (string)c["kind"]=="text" &&
-                                (bool?)c["exact"]==true && OfficePostconditions.TextMatches((string)c["text"],expected,true) && (int?)c["slide"]==index))
+                                (bool?)c["exact"]==true && OfficePostconditions.TextMatches(Str(c["text"]),expected,true) && (int?)c["slide"]==index))
                                 return "REQUEST COVERAGE: the inserted slide requires an exact check of its requested "+field+" on the insertion slide.";
                         }
                     }

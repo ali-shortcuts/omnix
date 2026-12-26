@@ -347,11 +347,30 @@ namespace OMNIX.Core.Tools
                    " Execute exactly one OMNIX tool call per provider turn; do not issue parallel tool calls.";
         }
 
+        // Speed lane: a capability probe only ever asks for ONE tool
+        // (read_office_access), yet it used to ship all 31 schemas
+        // (~19k chars) per model — 33 models meant ~627k chars of
+        // schema prefill on slow/free endpoints before any answer.
+        // A non-null name filter builds only those schemas; null
+        // keeps the full catalog for real Office turns. Filtering
+        // never widens the whitelist: unknown names match nothing.
+        private static IEnumerable<Tool> Filtered(ICollection<string> onlyNames)
+        {
+            if (onlyNames == null) return Catalog;
+            var wanted = new HashSet<string>(onlyNames, StringComparer.Ordinal);
+            return Catalog.Where(t => wanted.Contains(t.Name)).ToList();
+        }
+
         /// <summary>OpenAI-compatible tools array (also the Ollama shape).</summary>
         public static JArray BuildOpenAiTools()
         {
+            return BuildOpenAiTools(null);
+        }
+
+        public static JArray BuildOpenAiTools(ICollection<string> onlyNames)
+        {
             var tools = new JArray();
-            foreach (Tool tool in Catalog)
+            foreach (Tool tool in Filtered(onlyNames))
                 tools.Add(new JObject
                 {
                     ["type"] = "function",
@@ -368,8 +387,13 @@ namespace OMNIX.Core.Tools
         /// <summary>Anthropic tools array (input_schema dialect).</summary>
         public static JArray BuildAnthropicTools()
         {
+            return BuildAnthropicTools(null);
+        }
+
+        public static JArray BuildAnthropicTools(ICollection<string> onlyNames)
+        {
             var tools = new JArray();
-            foreach (Tool tool in Catalog)
+            foreach (Tool tool in Filtered(onlyNames))
                 tools.Add(new JObject
                 {
                     ["name"] = tool.Name,
@@ -464,8 +488,13 @@ namespace OMNIX.Core.Tools
         /// tool), to embed as tools:[{functionDeclarations:[...]}].</summary>
         public static JArray BuildGeminiTools()
         {
+            return BuildGeminiTools(null);
+        }
+
+        public static JArray BuildGeminiTools(ICollection<string> onlyNames)
+        {
             var tools = new JArray();
-            foreach (Tool tool in Catalog)
+            foreach (Tool tool in Filtered(onlyNames))
                 tools.Add(new JObject
                 {
                     ["name"] = tool.Name,

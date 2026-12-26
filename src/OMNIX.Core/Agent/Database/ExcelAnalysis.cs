@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json.Linq;
 
@@ -87,6 +88,11 @@ namespace OMNIX.Core.Agent.Database
     {
         /// <summary>Same bound the pivot capability enforces on its source.</summary>
         public const int MaxCells = 200000;
+        /// <summary>Bound every non-pivot capability enforces on its
+        /// range (ExcelCapabilityPlan.MaxRangeCells): chart/sort/
+        /// filter/table/conditional/validation plans above it passed
+        /// preview+confirmation, then threw at apply.</summary>
+        public const int MaxCapabilityCells = 10000;
         public const int MaxHeaders = 64;
         private const int MaxColumn = 16384;   // XFD
         private const int MaxRow = 1048576;
@@ -96,8 +102,6 @@ namespace OMNIX.Core.Agent.Database
             RegexOptions.Compiled);
         private static readonly Regex ColumnPattern = new Regex(
             @"^[A-Z]{1,3}$", RegexOptions.Compiled);
-        private static readonly Regex CellPattern = new Regex(
-            @"^\$?[A-Z]{1,3}\$?[0-9]+$", RegexOptions.Compiled);
         private static readonly Regex ColorPattern = new Regex(
             @"^#[0-9A-Fa-f]{6}$", RegexOptions.Compiled);
 
@@ -110,9 +114,12 @@ namespace OMNIX.Core.Agent.Database
             sheet = sheet.Trim();
             if (sheet.Length > 31)
                 throw new ArgumentException("sheet name exceeds Excel's 31 characters.", "sheet");
+            if (string.Equals(sheet, "History", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException(
+                    "sheet name \"History\" is reserved by Excel.", "sheet");
             foreach (char c in sheet)
-                if (c < 0x20 || c == '[' || c == ']' || c == ':' || c == '*' ||
-                    c == '?' || c == '/' || c == '\\')
+                if (c < 0x20 || c == 0x7F || c == '[' || c == ']' || c == ':' ||
+                    c == '*' || c == '?' || c == '/' || c == '\\')
                     throw new ArgumentException(
                         "sheet name contains a character Excel forbids: " + sheet, "sheet");
             if (sheet.StartsWith("'") || sheet.EndsWith("'"))
@@ -140,9 +147,16 @@ namespace OMNIX.Core.Agent.Database
         /// external-workbook and oversized ranges fail closed.</summary>
         public static RangeBounds ParseRange(string address, bool needHeaderPlusData)
         {
+            return ParseRange(address, needHeaderPlusData, MaxCells);
+        }
+
+        public static RangeBounds ParseRange(string address,
+            bool needHeaderPlusData, int maxCells)
+        {
             if (string.IsNullOrWhiteSpace(address))
                 throw new ArgumentException("range address is required.", "address");
-            string text = address.Trim().ToUpperInvariant();
+            string text = JalaliCalendar.NormalizeDigits(address.Trim())
+                .ToUpperInvariant();
             var match = AddressPattern.Match(text);
             if (!match.Success)
                 throw new ArgumentException(
@@ -151,12 +165,12 @@ namespace OMNIX.Core.Agent.Database
             var bounds = new RangeBounds
             {
                 StartColumn = ColumnIndex(match.Groups[1].Value),
-                StartRow = int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture)
+                StartRow = ParseRow(match.Groups[2].Value)
             };
             if (match.Groups[3].Success)
             {
                 bounds.EndColumn = ColumnIndex(match.Groups[3].Value);
-                bounds.EndRow = int.Parse(match.Groups[4].Value, CultureInfo.InvariantCulture);
+                bounds.EndRow = ParseRow(match.Groups[4].Value);
             }
             else
             {
@@ -168,21 +182,36 @@ namespace OMNIX.Core.Agent.Database
                 throw new ArgumentException("address is outside the Excel grid.", "address");
             if (bounds.EndColumn < bounds.StartColumn || bounds.EndRow < bounds.StartRow)
                 throw new ArgumentException("address end precedes its start.", "address");
-            if (bounds.Cells > MaxCells)
+            if (bounds.Cells > maxCells)
                 throw new ArgumentException(
-                    "range exceeds the " + MaxCells + "-cell analysis limit.", "address");
+                    "range exceeds the " + maxCells + "-cell analysis limit.", "address");
             if (needHeaderPlusData && bounds.Rows < 2)
                 throw new ArgumentException(
                     "range needs a header row plus at least one data row.", "address");
             return bounds;
         }
 
+        // Row digits without int.Parse overflow: a 17-digit row is a
+        // repairable ArgumentException, never an OverflowException.
+        private static int ParseRow(string digits)
+        {
+            string trimmed = digits.TrimStart('0');
+            int row;
+            if (trimmed.Length == 0 || trimmed.Length > 7 ||
+                !int.TryParse(trimmed, NumberStyles.None,
+                    CultureInfo.InvariantCulture, out row))
+                throw new ArgumentException(
+                    "address row is outside the Excel grid.", "address");
+            return row;
+        }
+
         public static int ColumnIndex(string letters)
         {
-            if (letters == null || !ColumnPattern.IsMatch(letters.ToUpperInvariant()))
+            if (letters == null ||
+                !ColumnPattern.IsMatch(letters.Trim().ToUpperInvariant()))
                 throw new ArgumentException("column letters like F expected.", "letters");
             int index = 0;
-            foreach (char c in letters.ToUpperInvariant())
+            foreach (char c in letters.Trim().ToUpperInvariant())
                 index = index * 26 + (c - 'A' + 1);
             if (index > MaxColumn)
                 throw new ArgumentException("column is outside the Excel grid.", "letters");
@@ -277,10 +306,15 @@ namespace OMNIX.Core.Agent.Database
             var rows = new List<string>();
             foreach (string field in rowFields)
             {
-                FieldIndex(clean, field, "rowFields");
-                if (rows.Contains(field.Trim()))
+                // Canonical header spelling: matching is
+                // case-insensitive, so Province+province is one
+                // field twice, not two row fields.
+                string canonical = clean[FieldIndex(clean, field,
+                    "rowFields") - 1];
+                if (rows.Exists(r => string.Equals(r, canonical,
+                        StringComparison.OrdinalIgnoreCase)))
                     throw new ArgumentException("duplicate pivot row field: " + field, "rowFields");
-                rows.Add(field.Trim());
+                rows.Add(canonical);
             }
             FieldIndex(clean, valueField, "valueField");
             string fn = (function ?? "").Trim().ToLowerInvariant();
@@ -299,11 +333,15 @@ namespace OMNIX.Core.Agent.Database
                 dest.StartRow <= bounds.EndRow && dest.EndRow >= bounds.StartRow)
                 throw new ArgumentException(
                     "pivot destination is inside the source range.", "destinationAddress");
-            if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 64)
-                throw new ArgumentException("pivot name (1..64 chars) is required.", "name");
+            if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 64 ||
+                name.IndexOfAny(new[] { '[', ']', '\'', '!' }) >= 0 ||
+                name.Any(char.IsControl))
+                throw new ArgumentException(
+                    "pivot name (1..64 chars, no [ ] ' ! or control) is required.", "name");
 
             var plan = Plan(AnalysisOp.Pivot, "pivot.create", sheet, bounds);
-            Arg(plan, "rowFields", string.Join(",", rows));
+            Arg(plan, "rowFields", new JArray(rows).ToString(
+                Newtonsoft.Json.Formatting.None));
             Arg(plan, "valueField", valueField.Trim());
             Arg(plan, "function", fn);
             Arg(plan, "destinationSheet", destSheet);
@@ -335,7 +373,7 @@ namespace OMNIX.Core.Agent.Database
             string chartType, string title, string name)
         {
             sheet = ValidateSheet(sheet);
-            var bounds = ParseRange(address, true);
+            var bounds = ParseRange(address, true, MaxCapabilityCells);
             var clean = ValidateHeaders(headers, bounds.Columns);
             FieldIndex(clean, categoryField, "categoryField");
             if (valueFields == null || valueFields.Count == 0 || valueFields.Count > 6)
@@ -343,11 +381,18 @@ namespace OMNIX.Core.Agent.Database
             var values = new List<string>();
             foreach (string field in valueFields)
             {
-                FieldIndex(clean, field, "valueFields");
-                if (values.Contains(field.Trim()))
+                string canonical = clean[FieldIndex(clean, field,
+                    "valueFields") - 1];
+                if (values.Exists(v => string.Equals(v, canonical,
+                        StringComparison.OrdinalIgnoreCase)))
                     throw new ArgumentException("duplicate chart value field: " + field, "valueFields");
-                values.Add(field.Trim());
+                values.Add(canonical);
             }
+            if (values.Exists(v => string.Equals(v, categoryField.Trim(),
+                    StringComparison.OrdinalIgnoreCase)))
+                throw new ArgumentException(
+                    "chart categoryField cannot also be a value field.",
+                    "valueFields");
             string type = (chartType ?? "").Trim().ToLowerInvariant();
             if (Array.IndexOf(ChartTypes, type) < 0)
                 throw new ArgumentException(
@@ -363,7 +408,8 @@ namespace OMNIX.Core.Agent.Database
 
             var plan = Plan(AnalysisOp.Chart, "chart.create", sheet, bounds);
             Arg(plan, "categoryField", categoryField.Trim());
-            Arg(plan, "valueFields", string.Join(",", values));
+            Arg(plan, "valueFields", new JArray(values).ToString(
+                Newtonsoft.Json.Formatting.None));
             Arg(plan, "type", type);
             Arg(plan, "title", cleanTitle);
             Arg(plan, "name", name.Trim());
@@ -397,14 +443,24 @@ namespace OMNIX.Core.Agent.Database
             IList<string> headers, string name, string style)
         {
             sheet = ValidateSheet(sheet);
-            var bounds = ParseRange(address, true);
+            var bounds = ParseRange(address, true, MaxCapabilityCells);
             ValidateHeaders(headers, bounds.Columns);
             string cleanName = (name ?? "").Trim();
+            // Same defined-name rules the capability enforces
+            // (HostGuards.IsValidDefinedName): R1C1 form, single
+            // C/R and reserved Print_Area/Print_Titles/_FilterDatabase
+            // passed the planner regex, then threw after preview.
             if (!Regex.IsMatch(cleanName, @"^[A-Za-z_\\][A-Za-z0-9_.]{0,254}$") ||
-                Regex.IsMatch(cleanName.ToUpperInvariant(), @"^[A-Z]{1,3}[0-9]+$"))
+                Regex.IsMatch(cleanName.ToUpperInvariant(), @"^[A-Z]{1,3}[0-9]+$") ||
+                Regex.IsMatch(cleanName, @"^[Rr][0-9]+[Cc][0-9]+$") ||
+                cleanName == "C" || cleanName == "c" ||
+                cleanName == "R" || cleanName == "r" ||
+                string.Equals(cleanName, "Print_Area", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(cleanName, "Print_Titles", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(cleanName, "_FilterDatabase", StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException(
                     "table name must start with a letter/underscore, contain no spaces, " +
-                    "and not look like a cell address.", "name");
+                    "and not look like a cell address (A1/R1C1, C, R, Print_Area).", "name");
             string cleanStyle = string.IsNullOrWhiteSpace(style)
                 ? "TableStyleMedium2" : style.Trim();
             if (!Regex.IsMatch(cleanStyle,
@@ -432,7 +488,7 @@ namespace OMNIX.Core.Agent.Database
             IList<string> headers, string keyField, bool descending)
         {
             sheet = ValidateSheet(sheet);
-            var bounds = ParseRange(address, true);
+            var bounds = ParseRange(address, true, MaxCapabilityCells);
             var clean = ValidateHeaders(headers, bounds.Columns);
             int key = FieldIndex(clean, keyField, "keyField");
 
@@ -460,7 +516,7 @@ namespace OMNIX.Core.Agent.Database
             IList<string> headers, string field, string criteria)
         {
             sheet = ValidateSheet(sheet);
-            var bounds = ParseRange(address, true);
+            var bounds = ParseRange(address, true, MaxCapabilityCells);
             var clean = ValidateHeaders(headers, bounds.Columns);
             int index = FieldIndex(clean, field, "field");
             string cleanCriteria = (criteria ?? "").Trim();
@@ -475,7 +531,13 @@ namespace OMNIX.Core.Agent.Database
             var plan = Plan(AnalysisOp.Filter, "filter.apply", sheet, bounds);
             Arg(plan, "field", index.ToString(CultureInfo.InvariantCulture));
             Arg(plan, "fieldName", field.Trim());
-            Arg(plan, "criteria", cleanCriteria);
+            // Preview promises a LITERAL match; AutoFilter reads
+            // * ? ~ as wildcards and a leading > < as comparison.
+            // Escape wildcards (~* ~? ~~) and prefix "=" (exact
+            // match) so احمد* / >100 filter literally as previewed.
+            Arg(plan, "criteria", "=" + cleanCriteria
+                .Replace("~", "~~").Replace("*", "~*")
+                .Replace("?", "~?"));
             plan.PreviewFa = "در " + Fa(sheet) + " " + bounds.Address + " فقط سطرهایی نشان داده " +
                 "می‌شوند که " + Fa(field.Trim()) + " آن‌ها «" + cleanCriteria +
                 "» است؛ هیچ سطری حذف نمی‌شود.";
@@ -495,6 +557,8 @@ namespace OMNIX.Core.Agent.Database
             string fillColor)
         {
             sheet = ValidateSheet(sheet);
+            // Source may exceed the capability cap: only the emitted
+            // data column is written, and that is capped below.
             var bounds = ParseRange(address, true);
             var clean = ValidateHeaders(headers, bounds.Columns);
             int index = FieldIndex(clean, field, "field");
@@ -513,7 +577,7 @@ namespace OMNIX.Core.Agent.Database
                 (bounds.StartRow + 1) + ":" + DatabaseCompiler.ColumnLetter(column) +
                 bounds.EndRow;
             var plan = Plan(AnalysisOp.ConditionalFormat, "conditional.cell_value",
-                sheet, ParseRange(dataAddress, false));
+                sheet, ParseRange(dataAddress, false, MaxCapabilityCells));
             Arg(plan, "fieldName", field.Trim());
             Arg(plan, "operator", cleanOp);
             Arg(plan, "minOrValue", threshold.ToString(CultureInfo.InvariantCulture));
@@ -539,7 +603,7 @@ namespace OMNIX.Core.Agent.Database
             IList<string> choices)
         {
             sheet = ValidateSheet(sheet);
-            var bounds = ParseRange(address, false);
+            var bounds = ParseRange(address, false, MaxCapabilityCells);
             if (choices == null || choices.Count == 0 || choices.Count > 50)
                 throw new ArgumentException("validation list needs 1..50 choices.", "choices");
             var clean = new List<string>();
@@ -551,11 +615,22 @@ namespace OMNIX.Core.Agent.Database
                 if (item.IndexOf(',') >= 0 || item.IndexOf('"') >= 0)
                     throw new ArgumentException(
                         "validation choice must not contain a comma or quote: " + item, "choices");
+                // Capability parity: a first choice starting =/+/@/-
+                // turns the joined source into a range/formula Excel
+                // reinterprets (preview promised only that literal),
+                // and '|' is the DDE pipe the capability refuses.
+                if (item.IndexOf('|') >= 0 ||
+                    (clean.Count == 0 && item.Length > 0 &&
+                     (item[0] == '=' || item[0] == '+' ||
+                      item[0] == '@' || item[0] == '-')))
+                    throw new ArgumentException(
+                        "validation choice must not start with =/+/@/- or contain '|': " + item, "choices");
                 foreach (char c in item)
                     if (c < 0x20)
                         throw new ArgumentException(
                             "validation choice contains a control character.", "choices");
-                if (clean.Contains(item))
+                if (clean.Exists(x => string.Equals(x, item,
+                        StringComparison.OrdinalIgnoreCase)))
                     throw new ArgumentException("duplicate validation choice: " + item, "choices");
                 clean.Add(item);
             }
@@ -579,7 +654,11 @@ namespace OMNIX.Core.Agent.Database
             bool wholeNumber, decimal min, decimal max)
         {
             sheet = ValidateSheet(sheet);
-            var bounds = ParseRange(address, false);
+            var bounds = ParseRange(address, false, MaxCapabilityCells);
+            if (min < -1000000000000000m || min > 1000000000000000m ||
+                max < -1000000000000000m || max > 1000000000000000m)
+                throw new ArgumentException(
+                    "validation bounds must be within ±1e15 (capability limit).", "min");
             if (min > max)
                 throw new ArgumentException("min must not exceed max.", "min");
             if (wholeNumber && (min != decimal.Truncate(min) || max != decimal.Truncate(max)))
@@ -613,11 +692,12 @@ namespace OMNIX.Core.Agent.Database
             string matchColumn, string valueColumn, int dataStartRow, int dataEndRow,
             string valueHeadingFa)
         {
-            if (keyCell == null || !CellPattern.IsMatch(keyCell))
-                throw new ArgumentException("key cell like $C5 expected.", "keyCell");
+            keyCell = FormulaCatalog.ValidateCellReference(keyCell, "keyCell");
             string sheet = ValidateSheet(targetSheet);
             ColumnIndex(matchColumn);
             ColumnIndex(valueColumn);
+            matchColumn = matchColumn.Trim().ToUpperInvariant();
+            valueColumn = valueColumn.Trim().ToUpperInvariant();
             if (dataStartRow < 1 || dataEndRow < dataStartRow || dataEndRow > MaxRow)
                 throw new ArgumentException("lookup data rows are invalid.", "dataStartRow");
             if ((long)(dataEndRow - dataStartRow + 1) > MaxCells)
@@ -631,8 +711,11 @@ namespace OMNIX.Core.Agent.Database
                 Op = AnalysisOp.Lookup,
                 CapabilityId = "formula.write",
                 Sheet = sheet,
-                Address = matchColumn.ToUpperInvariant() + dataStartRow + ":" +
-                          valueColumn.ToUpperInvariant() + dataEndRow,
+                // Ordered columns: match F / value B emitted the
+                // reversed "F5:B204" no consumer could parse.
+                Address = (ColumnIndex(matchColumn) <= ColumnIndex(valueColumn)
+                    ? matchColumn + dataStartRow + ":" + valueColumn + dataEndRow
+                    : valueColumn + dataStartRow + ":" + matchColumn + dataEndRow),
                 Formula = formula
             };
             Arg(plan, "keyCell", keyCell);
@@ -679,6 +762,7 @@ namespace OMNIX.Core.Agent.Database
                     string.Join(", ", AggregationFunctions), "function");
             sheet = ValidateSheet(sheet);
             ColumnIndex(column);
+            column = column.Trim().ToUpperInvariant();
             if (dataStartRow < 1 || dataEndRow < dataStartRow || dataEndRow > MaxRow)
                 throw new ArgumentException("aggregation data rows are invalid.", "dataStartRow");
             string range = FormulaCatalog.Range(sheet, column.ToUpperInvariant(),
@@ -704,6 +788,7 @@ namespace OMNIX.Core.Agent.Database
                 }
             }
             ColumnIndex(currencyColumn);
+            currencyColumn = currencyColumn.Trim().ToUpperInvariant();
             // Normalise افغانی/دالر to the stored choice label the caller
             // passes; criteria escaping is FormulaCatalog's job.
             string currencyRange = FormulaCatalog.Range(sheet,
@@ -717,12 +802,16 @@ namespace OMNIX.Core.Agent.Database
             {
                 case "sum":
                     return FormulaCatalog.SumIfs(sheet, column.ToUpperInvariant(),
-                        dataStartRow, dataEndRow, criteria);
+                        dataStartRow, dataEndRow, criteria, true);
                 case "count":
-                    return FormulaCatalog.CountIfs(sheet, dataStartRow, dataEndRow, criteria);
+                    // COUNT(range) counts numbers only; the separated
+                    // count must not count blank/text amounts either.
+                    return "=SUMPRODUCT(ISNUMBER(" + range + ")*(" +
+                        currencyRange + "=" +
+                        QuoteLiteral(currency.Trim()) + "))";
                 case "average":
                     return FormulaCatalog.AverageIfs(sheet, column.ToUpperInvariant(),
-                        dataStartRow, dataEndRow, criteria);
+                        dataStartRow, dataEndRow, criteria, true);
                 default:
                     // AGGREGATE array forms (14=LARGE, 15=SMALL,
                     // 16=PERCENTILE.INC; option 6 ignores the #DIV/0!
@@ -731,17 +820,31 @@ namespace OMNIX.Core.Agent.Database
                     // 1..13 AGGREGATE functions do not process arrays.
                     int aggregateFn = fn == "max" ? 14 : fn == "min" ? 15 : 16;
                     string k = fn == "median" ? "0.5" : "1";
-                    string match = FormulaCatalog.CountIfs(sheet, dataStartRow,
-                        dataEndRow, criteria).Substring(1);
-                    return "=IF(" + match + "=0,\"\",AGGREGATE(" + aggregateFn +
-                        ",6," + range + "/(" + currencyRange + "=" +
-                        QuoteLiteral(currency.Trim()) + ")," + k + "))";
+                    // Blank amounts on matching rows must not enter as
+                    // 0 (MIN/MEDIAN, and MAX over negatives), and a
+                    // currency with rows but no number shows blank,
+                    // not AGGREGATE's #NUM!: divide by
+                    // (match AND ISNUMBER) so blanks become ignored
+                    // #DIV/0!, and guard on the numeric-match count.
+                    string match = currencyRange + "=" +
+                        QuoteLiteral(currency.Trim());
+                    // IFERROR: one error cell in the currency column
+                    // poisoned the guard (and with it the whole
+                    // min/max/median) though AGGREGATE option 6
+                    // already ignores that row in the value array.
+                    string guard = "SUMPRODUCT(ISNUMBER(" + range +
+                        ")*(IFERROR((" + match + "),0)))";
+                    return "=IF(" + guard + "=0,\"\",AGGREGATE(" + aggregateFn +
+                        ",6," + range + "/((" + match + ")*ISNUMBER(" + range +
+                        "))," + k + "))";
             }
         }
 
         private static string QuoteLiteral(string value)
         {
-            return "\"" + value.Replace("\"", "\"\"") + "\"";
+            // Chunked: one formula string literal is capped at 255
+            // characters, so a long currency label must be joined.
+            return FormulaCatalog.TextLiteral(value);
         }
 
         public static AnalysisPlan Aggregation(string function, string sheet,
@@ -755,8 +858,8 @@ namespace OMNIX.Core.Agent.Database
                 Op = AnalysisOp.Aggregation,
                 CapabilityId = "formula.write",
                 Sheet = ValidateSheet(sheet),
-                Address = column.ToUpperInvariant() + dataStartRow + ":" +
-                          column.ToUpperInvariant() + dataEndRow,
+                Address = column.Trim().ToUpperInvariant() + dataStartRow + ":" +
+                          column.Trim().ToUpperInvariant() + dataEndRow,
                 Formula = formula
             };
             Arg(plan, "function", function.Trim().ToLowerInvariant());
@@ -814,8 +917,10 @@ namespace OMNIX.Core.Agent.Database
                     "=IF(COUNT($F5)=0,\"\",RANK.EQ($F5,$F$5:$F$204,0))",
                     "RANK.EQ is Office 2010+; ties share a rank."),
                 Pattern("summary", "Distinct count", "تعداد یکتا",
-                    "=SUMPRODUCT(('فروش'!$B$5:$B$204<>\"\")/COUNTIF('فروش'!$B$5:$B$204,'فروش'!$B$5:$B$204&\"\"))",
-                    "Unique customers/items without UNIQUE (newer Office).")
+                    FormulaCatalog.DistinctCount("فروش", "B", 5, 204),
+                    "Unique customers/items without UNIQUE (newer Office); " +
+                    "equality-based, so * ? in names and >255-char values " +
+                    "count correctly where COUNTIF would not.")
             };
         }
 
@@ -887,12 +992,18 @@ namespace OMNIX.Core.Agent.Database
     {
         public static int Decimals(MoneyCurrency currency)
         {
-            return currency == MoneyCurrency.Usd ? 2 : 0;
+            // Fail closed: an out-of-range enum cast must not silently
+            // become AFN whole-unit money.
+            if (currency == MoneyCurrency.Usd) return 2;
+            if (currency == MoneyCurrency.Afn) return 0;
+            throw new ArgumentException("unknown currency: " + (int)currency, "currency");
         }
 
         public static string LabelFa(MoneyCurrency currency)
         {
-            return currency == MoneyCurrency.Usd ? "دالر" : "افغانی";
+            if (currency == MoneyCurrency.Usd) return "دالر";
+            if (currency == MoneyCurrency.Afn) return "افغانی";
+            throw new ArgumentException("unknown currency: " + (int)currency, "currency");
         }
 
         public static bool TryParseCurrency(string text, out MoneyCurrency currency)
@@ -901,20 +1012,30 @@ namespace OMNIX.Core.Agent.Database
             if (string.IsNullOrWhiteSpace(text)) return false;
             switch (text.Trim().ToLowerInvariant())
             {
-                case "afn": case "افغانی": case "afghani":
+                case "afn": case "افغانی": case "افغاني": case "afghani":
+                case "؋":
                     currency = MoneyCurrency.Afn; return true;
                 case "usd": case "دالر": case "دلار": case "dollar":
+                case "$": case "دالر امریکایی": case "دالر امريكايي":
                     currency = MoneyCurrency.Usd; return true;
                 default: return false;
             }
         }
 
-        /// <summary>Excel ROUND(value, digits): half away from zero.</summary>
+        /// <summary>Excel ROUND(value, digits): half away from zero.
+        /// Negative digits round left of the decimal point
+        /// (ROUND(1250,-2)=1300), which Math.Round(decimal,int)
+        /// refuses, so scale through a power of ten instead.</summary>
         public static decimal RoundExcel(decimal value, int digits)
         {
             if (digits < -10 || digits > 10)
                 throw new ArgumentException("digits must be -10..10.", "digits");
-            return Math.Round(value, digits, MidpointRounding.AwayFromZero);
+            if (digits >= 0)
+                return Math.Round(value, digits, MidpointRounding.AwayFromZero);
+            decimal factor = 1m;
+            for (int i = 0; i < -digits; i++) factor *= 10m;
+            return Math.Round(value / factor, 0,
+                MidpointRounding.AwayFromZero) * factor;
         }
 
         public static decimal Round(decimal value, MoneyCurrency currency)
@@ -974,26 +1095,40 @@ namespace OMNIX.Core.Agent.Database
         {
             if (weights == null || weights.Count == 0)
                 throw new ArgumentException("weights are required.", "weights");
-            decimal weightSum = 0m;
+            decimal maxWeight = 0m;
             foreach (decimal weight in weights)
             {
                 if (weight < 0m)
                     throw new ArgumentException("weights must not be negative.", "weights");
-                weightSum += weight;
+                if (weight > maxWeight) maxWeight = weight;
             }
-            if (weightSum <= 0m)
+            if (maxWeight <= 0m)
                 throw new ArgumentException("at least one weight must be positive.", "weights");
+            // Normalize by the largest weight first: summing raw
+            // weights overflowed decimal for huge-but-equal weights
+            // whose allocation is trivially even.
+            var normalized = new decimal[weights.Count];
+            decimal weightSum = 0m;
+            for (int i = 0; i < weights.Count; i++)
+            {
+                normalized[i] = weights[i] / maxWeight;
+                weightSum += normalized[i];
+            }
             int decimals = Decimals(currency);
             decimal scale = decimals == 0 ? 1m : 100m;
             decimal roundedTotal = Round(total, currency);
-            long totalUnits = (long)(roundedTotal * scale);
+            decimal unitsDecimal = roundedTotal * scale;
+            if (unitsDecimal > long.MaxValue || unitsDecimal < long.MinValue)
+                throw new ArgumentOutOfRangeException("total",
+                    "total is beyond the allocatable unit range.");
+            long totalUnits = (long)unitsDecimal;
             int n = weights.Count;
             var units = new long[n];
             var remainders = new decimal[n];
             long assigned = 0;
             for (int i = 0; i < n; i++)
             {
-                decimal exact = totalUnits * weights[i] / weightSum;
+                decimal exact = totalUnits * normalized[i] / weightSum;
                 // Floor toward negative infinity so negative totals also
                 // distribute their remainder units consistently.
                 long floor = (long)Math.Floor(exact);
@@ -1021,6 +1156,7 @@ namespace OMNIX.Core.Agent.Database
         public static decimal Convert(decimal amount, MoneyCurrency from,
             MoneyCurrency to, decimal rate)
         {
+            Decimals(from); Decimals(to); // reject invalid enum casts
             if (from == to) return Round(amount, to);
             if (rate <= 0m)
                 throw new ArgumentException(
@@ -1092,15 +1228,20 @@ namespace OMNIX.Core.Agent.Database
             if (string.IsNullOrWhiteSpace(key)) return false;
             string[] parts = JalaliCalendar.NormalizeDigits(key.Trim()).Split('/');
             if (parts.Length != 2) return false;
+            if (parts[0].Length != 4 || parts[1].Length == 0 ||
+                parts[1].Length > 2) return false;
             foreach (string part in parts)
             {
-                if (part.Length == 0) return false;
                 foreach (char c in part)
                     if (c < '0' || c > '9') return false;
             }
-            return int.TryParse(parts[0], out year) &&
-                   int.TryParse(parts[1], out month) &&
-                   JalaliCalendar.IsValid(year, month, 1);
+            int parsedYear, parsedMonth;
+            if (!int.TryParse(parts[0], out parsedYear) ||
+                !int.TryParse(parts[1], out parsedMonth) ||
+                !JalaliCalendar.IsValid(parsedYear, parsedMonth, 1))
+                return false;
+            year = parsedYear; month = parsedMonth;
+            return true;
         }
 
         /// <summary>First/last day of a Jalali month, as Jalali strings.</summary>
@@ -1146,10 +1287,13 @@ namespace OMNIX.Core.Agent.Database
     /// execute_office_capability argument shape ({capability, args}).
     /// Planner Args are preview-oriented strings and do NOT match the
     /// capability descriptors verbatim (pivot rowFields/valueField,
-    /// chart categoryField/valueFields, sort keyField, filter
-    /// fieldName are preview metadata), so this adapter restructures
-    /// them: pivot fields become arrays/objects, preview-only keys are
-    /// dropped, numeric/boolean strings become typed JSON values.
+    /// sort keyField, filter fieldName are preview metadata), so this
+    /// adapter restructures them: pivot/chart fields become arrays/
+    /// objects (chart categoryField/valueFields ARE capability
+    /// arguments — dropping them plotted the whole range instead of
+    /// the approved selection), preview-only keys are dropped,
+    /// numeric/boolean strings become typed JSON values. Field lists
+    /// travel JSON-encoded so a header containing a comma survives.
     /// formula.write plans (lookup/aggregation) have no capability id
     /// and no destination cell, so they fail closed here instead of
     /// guessing where the formula belongs. Pure; no Office access.
@@ -1174,16 +1318,23 @@ namespace OMNIX.Core.Agent.Database
                     // Preview-only metadata, not capability arguments.
                     case "keyField":
                     case "fieldName":
-                    case "categoryField":
-                    case "valueFields":
                     case "valueField":
                     case "function":
                         break;
+                    case "categoryField":
+                        args["categoryField"] = pair.Value;
+                        break;
+                    case "valueFields":
+                        // Chart selection is a real capability argument;
+                        // a pivot plan's valueFields never reaches here
+                        // (it is rebuilt from valueField/function below).
+                        if (plan.CapabilityId == "chart.create")
+                            args["valueFields"] =
+                                new JArray(ParseFieldList(pair.Value));
+                        break;
                     case "rowFields":
-                        var rows = new JArray();
-                        foreach (string field in pair.Value.Split(','))
-                            if (field.Trim().Length > 0) rows.Add(field.Trim());
-                        args["rowFields"] = rows;
+                        args["rowFields"] =
+                            new JArray(ParseFieldList(pair.Value));
                         break;
                     case "keyColumn":
                     case "field":
@@ -1224,6 +1375,25 @@ namespace OMNIX.Core.Agent.Database
                 { "capability", plan.CapabilityId },
                 { "args", args }
             };
+        }
+
+        // Planner field lists are JSON arrays (a header may contain a
+        // comma); a hand-built plan's comma-joined list still parses.
+        private static List<string> ParseFieldList(string value)
+        {
+            string text = (value ?? "").Trim();
+            if (text.StartsWith("["))
+            {
+                var parsed = JArray.Parse(text);
+                var fields = new List<string>();
+                foreach (var token in parsed)
+                    fields.Add(token.ToString());
+                return fields;
+            }
+            var split = new List<string>();
+            foreach (string field in text.Split(','))
+                if (field.Trim().Length > 0) split.Add(field.Trim());
+            return split;
         }
     }
 }

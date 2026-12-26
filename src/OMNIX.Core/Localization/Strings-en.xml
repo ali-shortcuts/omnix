@@ -12,6 +12,7 @@
     <sys:String x:Key="S.Menu">Menu</sys:String>
     <sys:String x:Key="S.Pane.Menu">Pane</sys:String>
     <sys:String x:Key="S.Pane.Close">Close pane</sys:String>
+    <sys:String x:Key="S.Pane.Default">Default</sys:String>
     <sys:String x:Key="S.Pane.DockRight">Dock right</sys:String>
     <sys:String x:Key="S.Pane.DockLeft">Dock left</sys:String>
     <sys:String x:Key="S.Pane.Float">Float (undock)</sys:String>
@@ -23,7 +24,6 @@
 
     <!-- === Chat === -->
     <sys:String x:Key="S.Chat.Send">Send</sys:String>
-    <sys:String x:Key="S.Chat.Stop">Stop</sys:String>
     <sys:String x:Key="S.Chat.Stopping">Stopping…</sys:String>
     <sys:String x:Key="S.Chat.SendHint">Enter to send, Shift+Enter for a new line</sys:String>
     <sys:String x:Key="S.Chat.NewChat">New Chat</sys:String>
@@ -31,6 +31,10 @@
     <sys:String x:Key="S.Chat.DeleteChat">Delete chat</sys:String>
     <sys:String x:Key="S.Chat.ClearAllChats">Clear all chats</sys:String>
     <sys:String x:Key="S.Chat.NoChats">No saved chats yet</sys:String>
+    <sys:String x:Key="S.Chat.LoadFailed">Saved chats could not be loaded. Please try again.</sys:String>
+    <sys:String x:Key="S.Chat.ImageTooLarge">The image is too large (limit 20 MB / 24 megapixels).</sys:String>
+    <sys:String x:Key="S.Chat.ImageInvalid">That file is not a valid PNG, JPEG or BMP image.</sys:String>
+    <sys:String x:Key="S.Chat.ImageMissing">The selected image file no longer exists.</sys:String>
     <sys:String x:Key="S.Chat.Untitled">Untitled chat</sys:String>
     <sys:String x:Key="S.Chat.Copy">Copy</sys:String>
     <sys:String x:Key="S.Chat.Retry">Retry</sys:String>
@@ -87,17 +91,22 @@
     <sys:String x:Key="S.Chat.Copied">Copied to clipboard</sys:String>
     <sys:String x:Key="S.Chat.RetryEmpty">Nothing to retry yet</sys:String>
     <sys:String x:Key="S.Chat.Cleared">Conversation cleared</sys:String>
+    <sys:String x:Key="S.Chat.SaveFailed">Could not save the current chat, so it was kept open to avoid losing it. Please try again.</sys:String>
+    <sys:String x:Key="S.Chat.DeleteFailed">Could not delete the chat; it may reappear in All chats. Please try again.</sys:String>
     <sys:String x:Key="S.Chat.NewSession">New conversation started</sys:String>
 
     <!-- === Privacy === -->
     <sys:String x:Key="S.Privacy.ConfirmTitle">Send to Cloud AI?</sys:String>
     <sys:String x:Key="S.Privacy.ConfirmText">The current request (which may include parts of this document) would be sent to the cloud provider "{0}". Do you allow this?</sys:String>
     <sys:String x:Key="S.Privacy.SessionRemember">Don't ask again for this session</sys:String>
+    <sys:String x:Key="S.Privacy.ProbeConfirmText">Detect/Test would contact the cloud provider "{0}" with your API key and a synthetic probe (no document content). Privacy Mode is "Ask before sending". Do you allow this?</sys:String>
+    <sys:String x:Key="S.Privacy.ProbeDeclined">Not sent: you declined contacting the cloud provider. Change Privacy Mode in Settings to allow Detect/Test.</sys:String>
     <sys:String x:Key="S.Privacy.LocalOnlyBlocked">Privacy Mode is "Local Only" — this request was blocked because the selected provider "{0}" is a cloud provider. Switch to a local AI provider (Ollama / LM Studio) or change Privacy Mode in Settings.</sys:String>
 
     <!-- === Settings === -->
     <sys:String x:Key="S.Settings.Provider">AI Provider</sys:String>
     <sys:String x:Key="S.Settings.Models">Models</sys:String>
+    <sys:String x:Key="S.Settings.SearchModels">Search models</sys:String>
     <sys:String x:Key="S.Settings.ApiKey">API Key</sys:String>
     <sys:String x:Key="S.Settings.ShowApiKey">Show API key</sys:String>
     <sys:String x:Key="S.Settings.HideApiKey">Hide API key</sys:String>
@@ -119,6 +128,9 @@
     <sys:String x:Key="S.Settings.CustomProvider">Custom provider (OpenAI-compatible)</sys:String>
     <sys:String x:Key="S.Settings.CustomName">Name</sys:String>
     <sys:String x:Key="S.Settings.CustomBaseUrl">Base URL</sys:String>
+    <sys:String x:Key="S.Settings.ApiType.OpenAI">OpenAI-compatible</sys:String>
+    <sys:String x:Key="S.Settings.ApiType.Anthropic">Anthropic-compatible</sys:String>
+    <sys:String x:Key="S.Settings.ApiType.Gemini">Gemini-compatible</sys:String>
     <sys:String x:Key="S.Settings.Saved">Settings saved</sys:String>
 
     <!-- === Tools === -->
@@ -152,12 +164,13 @@
 
     <!-- === About (exact, fixed content — spec Section 8) === -->
     <sys:String x:Key="S.About.Title">Powered by Mr Ali</sys:String>
+    <sys:String x:Key="S.About.Email">Email</sys:String>
+    <sys:String x:Key="S.About.TelegramChannel">Telegram Channel</sys:String>
     <sys:String x:Key="S.About.GitHub">GitHub</sys:String>
-    <sys:String x:Key="S.About.Text">Created and developed by Mr Ali, an independent developer building practical digital tools, automation solutions, and useful projects. Follow the channels below for updates, new projects, and useful content.</sys:String>
+    <sys:String x:Key="S.About.Text">Created and developed by Mr Ali, an independent developer building practical digital tools, automation solutions, and useful projects. Follow the channels below for updates, new projects, and useful content. Guide: press Ctrl+C to stop a running request.</sys:String>
 
     <!-- === Installer / misc === -->
     <sys:String x:Key="S.Misc.Version">Version</sys:String>
-    <sys:String x:Key="S.System">System</sys:String>
     <sys:String x:Key="S.Learning.Title">Learning &amp; memory</sys:String>
     <sys:String x:Key="S.Learning.Explain">Build recipes (table structure only — no names or data) are saved on this PC. Nothing is uploaded unless you share it yourself.</sys:String>
     <sys:String x:Key="S.Learning.Status">Saved recipes: {0} · Knowledge version: {1}</sys:String>
@@ -201,7 +214,7 @@
     <sys:String x:Key="S.Chat.Collapsed">Collapsed</sys:String>
     <sys:String x:Key="S.Chat.JumpToBottom">Bottom</sys:String>
     <sys:String x:Key="S.Chat.ShowEarlier">Earlier messages</sys:String>
-    <sys:String x:Key="S.Settings.Endpoint">Endpoint</sys:String>
+    <sys:String x:Key="S.Settings.Endpoint">API type</sys:String>
     <sys:String x:Key="S.Settings.AccountId">Account ID</sys:String>
     <sys:String x:Key="S.Settings.DetectModels">Detect models</sys:String>
     <sys:String x:Key="S.Settings.ExactModelId">Exact model ID</sys:String>
@@ -233,7 +246,18 @@
     <sys:String x:Key="S.Settings.ApiKeyOptional">API key (optional)</sys:String>
     <sys:String x:Key="S.Settings.BlockedLink">Blocked an unverified provider link. No page was opened.</sys:String>
     <sys:String x:Key="S.Settings.OpenPageFailed">Could not open the provider's official page: {0}</sys:String>
+    <sys:String x:Key="S.Settings.NoModelsListed">No models listed. Type an exact model ID; it can still be tested and selected.</sys:String>
+    <sys:String x:Key="S.Settings.MoreModelsNotShown">+{0} more not shown</sys:String>
+    <sys:String x:Key="S.Settings.NoModelsMatchSearch">No model matches the search.</sys:String>
+    <sys:String x:Key="S.Settings.KeptModelsFull">Kept list is full (limit: {0}). Unkeep one first; this model was not kept.</sys:String>
+    <sys:String x:Key="S.Settings.ModelsNotTested">{0} more not tested</sys:String>
+    <sys:String x:Key="S.Settings.ModelsNotProbed">{0} not probed</sys:String>
+    <sys:String x:Key="S.Settings.ModelsCached">{0} cached</sys:String>
     <sys:String x:Key="S.Settings.ModelsFound">{0} models</sys:String>
+    <sys:String x:Key="S.Settings.ModelsMoreMenu">More models ({0})</sys:String>
+    <sys:String x:Key="S.Settings.TestedFirstOf">tested first {0} of {1}</sys:String>
+    <sys:String x:Key="S.Settings.ModelsShowMore">Show more ({0})</sys:String>
+    <sys:String x:Key="S.Settings.ModelFound">1 model</sys:String>
     <sys:String x:Key="S.Settings.DiscoveryTimeout">Model discovery timed out. Your model ID was kept.</sys:String>
     <sys:String x:Key="S.Settings.LoadingModelsFailed">Loading models failed: {0}</sys:String>
     <sys:String x:Key="S.Settings.SelectModelFirst">Detect models first, or select/type a model ID.</sys:String>
@@ -249,9 +273,13 @@
     <sys:String x:Key="S.Chat.NoCaptureView">No capturable Office view is available.</sys:String>
     <sys:String x:Key="S.Chat.CaptureFailed">Capture failed</sys:String>
     <sys:String x:Key="S.Chat.UploadFailed">Upload failed</sys:String>
-    <sys:String x:Key="S.Chat.MoreRows">… {0} more rows</sys:String>
+    <sys:String x:Key="S.Chat.MoreRows">… more rows: {0}</sys:String>
     <sys:String x:Key="S.Privacy.Cancel">Cancel</sys:String>
     <sys:String x:Key="S.Privacy.AllowOnce">Allow once</sys:String>
+    <sys:String x:Key="S.Privacy.Declined">You declined sending this request to the cloud provider, so nothing was sent.</sys:String>
+    <sys:String x:Key="S.Privacy.NoHandler">Cloud send needs your confirmation, but no confirmation dialog is available, so nothing was sent.</sys:String>
+    <sys:String x:Key="S.Privacy.DeclinedFix">Use a local AI provider, or change Privacy Mode in Settings.</sys:String>
+    <sys:String x:Key="S.Settings.CloudflareAccountId">Enter your Cloudflare account ID (32 hexadecimal characters).</sys:String>
     <sys:String x:Key="S.Tools.UndoSheet">To reverse this, delete the new worksheet. Ctrl+Z is not guaranteed.</sys:String>
     <sys:String x:Key="S.Tools.UndoDepends">Undo availability depends on this Office operation.</sys:String>
     <sys:String x:Key="S.Journal.ReviewTitle">Review changes</sys:String>
@@ -280,11 +308,8 @@
     <sys:String x:Key="S.Dialog.Details">Exact details</sys:String>
     <sys:String x:Key="S.Dialog.SafeNewSheets">New sheets only — existing data stays untouched. You can undo this build afterwards.</sys:String>
     <sys:String x:Key="S.Dialog.ResultTitle">Build result</sys:String>
-    <sys:String x:Key="S.About.SystemFailed">System detection failed</sys:String>
-    <sys:String x:Key="S.About.NoRecentErrors">No recent errors ✅</sys:String>
-    <sys:String x:Key="S.About.RecentErrors">Recent errors: {0}</sys:String>
     <sys:String x:Key="S.About.PreparingReport">Preparing report…</sys:String>
-    <sys:String x:Key="S.About.ReportSaved">Report saved: {0} traces.</sys:String>
+    <sys:String x:Key="S.About.ReportSaved">Report saved. Traces: {0}.</sys:String>
     <sys:String x:Key="S.Execution.Phase.Waiting">Waiting for model</sys:String>
     <sys:String x:Key="S.Activity.Context">Context</sys:String>
     <sys:String x:Key="S.Activity.Skill">Skill</sys:String>
@@ -305,12 +330,23 @@
     <sys:String x:Key="S.Activity.Preview">preview</sys:String>
     <sys:String x:Key="S.Activity.Complete">complete</sys:String>
     <sys:String x:Key="S.Activity.Failed">failed</sys:String>
+    <sys:String x:Key="S.Activity.Trimmed">…{0} earlier activity lines trimmed.</sys:String>
     <sys:String x:Key="S.Activity.Cancelled">cancelled</sys:String>
     <sys:String x:Key="S.Activity.Visual">visual check</sys:String>
     <sys:String x:Key="S.Activity.At">at</sys:String>
     <sys:String x:Key="S.Activity.Why">why</sys:String>
     <sys:String x:Key="S.Activity.NoValidAnswer">No valid answer</sys:String>
     <sys:String x:Key="S.Activity.TextToolProtocol">Text tool protocol</sys:String>
+    <sys:String x:Key="S.Activity.AlignmentExecute">alignment · execute now, no more listing</sys:String>
+    <sys:String x:Key="S.Activity.RepairingToolCall">repairing tool call</sys:String>
+    <sys:String x:Key="S.Activity.ReadingModelReply">reading model reply</sys:String>
+    <sys:String x:Key="S.Activity.PlanRequired">plan required</sys:String>
+    <sys:String x:Key="S.Activity.Alignment">Alignment</sys:String>
+    <sys:String x:Key="S.Activity.Attempt">attempt</sys:String>
+    <sys:String x:Key="S.Activity.ExecuteNow">execute now, no more listing</sys:String>
+    <sys:String x:Key="S.Activity.ReadingReply">Reading model reply</sys:String>
+    <sys:String x:Key="S.Activity.Retrying">Retrying</sys:String>
+    <sys:String x:Key="S.Activity.Settings">Settings</sys:String>
     <sys:String x:Key="S.Activity.Step">step</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Inspect">Inspect the actual target before changing it.</sys:String>
     <sys:String x:Key="S.Execution.Lesson.Preview">Prepare the target range and proposed change.</sys:String>
@@ -353,6 +389,7 @@
     <sys:String x:Key="S.A11y.BugFilePath">Bug monitor file path</sys:String>
     <sys:String x:Key="S.Settings.Milliseconds">{0} ms</sys:String>
     <sys:String x:Key="S.Settings.ModelState.Working">Working</sys:String>
+    <sys:String x:Key="S.Settings.ModelState.NotWorking">Not working</sys:String>
     <sys:String x:Key="S.Settings.ModelState.TextOnly">Text only</sys:String>
     <sys:String x:Key="S.Settings.ModelState.AccessDenied">Access denied</sys:String>
     <sys:String x:Key="S.Settings.ModelState.NotFound">Not found</sys:String>
@@ -365,4 +402,50 @@
     <sys:String x:Key="S.Settings.ModelState.Testing">Testing…</sys:String>
     <sys:String x:Key="S.Settings.ModelState.PaymentRequired">Payment/credit required</sys:String>
     <sys:String x:Key="S.Settings.ModelState.Cancelled">Stopped</sys:String>
+    <sys:String x:Key="S.Preview.Badge">Preview</sys:String>
+    <sys:String x:Key="S.Preview.Note">Preview — OMNIX is still growing, so this may change.</sys:String>
+    <sys:String x:Key="S.Chat.EmptyTitle">How can OMNIX help?</sys:String>
+    <sys:String x:Key="S.Update.Menu">Check for updates</sys:String>
+    <sys:String x:Key="S.Update.Checking">Checking for updates…</sys:String>
+    <sys:String x:Key="S.Update.UpToDate">OMNIX {0} is up to date.</sys:String>
+    <sys:String x:Key="S.Update.Available">OMNIX {0} is available.</sys:String>
+    <sys:String x:Key="S.Update.Badge">Update {0}</sys:String>
+    <sys:String x:Key="S.Update.Now">Update now</sys:String>
+    <sys:String x:Key="S.Update.Downloading">Downloading OMNIX {0}…</sys:String>
+    <sys:String x:Key="S.Update.DownloadingProgress">Downloading OMNIX {0}… {1}%</sys:String>
+    <sys:String x:Key="S.Update.DownloadingBytes">Downloading OMNIX {0}… {1} MB so far</sys:String>
+    <sys:String x:Key="S.Update.Cancelled">Update download cancelled; nothing was installed. Click Update now to start again.</sys:String>
+    <sys:String x:Key="S.Update.Verifying">Verifying download…</sys:String>
+    <sys:String x:Key="S.Update.StartedWithPath">Verified installer started: {0} — close Excel, Word and PowerPoint when Setup asks, then choose Retry. If you cancel Setup, run that file later or click Update now again.</sys:String>
+    <sys:String x:Key="S.Update.Failed">Update check failed. Check your connection and try again.</sys:String>
+    <sys:String x:Key="S.Update.DownloadFailed">Update download failed. Check your connection and try again.</sys:String>
+    <sys:String x:Key="S.Update.StartFailed">The verified installer could not be started. Try Update now again.</sys:String>
+    <sys:String x:Key="S.Update.AlreadyInstalling">The OMNIX installer is already running.</sys:String>
+    <sys:String x:Key="S.Update.Starting">Starting the verified installer…</sys:String>
+    <sys:String x:Key="S.Update.VersionUnknown">OMNIX cannot read its own version, so it cannot check for updates safely.</sys:String>
+    <sys:String x:Key="S.A11y.CloseTools">Close tools</sys:String>
+    <sys:String x:Key="S.About.ActionFailed">That action failed. Try again.</sys:String>
+    <sys:String x:Key="S.Update.ChecksumFailed">Download did not match its checksum, so nothing was run.</sys:String>
+    <sys:String x:Key="S.Tools.Menu">Tools</sys:String>
+    <sys:String x:Key="S.Tools.Title">OMNIX tools</sys:String>
+    <sys:String x:Key="S.Tools.Search">Search tools…</sys:String>
+    <sys:String x:Key="S.Tools.Count">Tools: {0}</sys:String>
+    <sys:String x:Key="S.Tools.None">No tools match your search.</sys:String>
+    <sys:String x:Key="S.Tools.UsePrompt">Use the {0} tool: </sys:String>
+    <sys:String x:Key="S.Tools.Showing">showing first {0}</sys:String>
+    <sys:String x:Key="S.A11y.CloseUpdate">Close update message</sys:String>
+    <sys:String x:Key="S.Settings.KeyUndecryptable">A stored key exists but cannot be decrypted on this account. Type a new key to replace it, or save with the box empty to clear it.</sys:String>
+    <sys:String x:Key="S.Chat.ChatsMoreMenu">More chats ({0}–{1})</sys:String>
+    <sys:String x:Key="S.Chat.ImageUnavailable">Image could not be displayed.</sys:String>
+    <sys:String x:Key="S.About.LinkFailed">Could not open the link. Please try again.</sys:String>
+    <sys:String x:Key="S.Chat.RenderTruncated">…answer too long to display in full; use Copy to get the complete text.</sys:String>
+    <sys:String x:Key="S.Flags.Title">Feature switches</sys:String>
+    <sys:String x:Key="S.Flags.DeterministicBuild">Deterministic database build</sys:String>
+    <sys:String x:Key="S.Flags.DualMonitorExport">Dual bug-monitor export</sys:String>
+    <sys:String x:Key="S.Flags.AutoUpdateInstall">Automatic update install</sys:String>
+    <sys:String x:Key="S.Flags.Channel">Update channel</sys:String>
+    <sys:String x:Key="S.Flags.Channel.Stable">Stable</sys:String>
+    <sys:String x:Key="S.Flags.Channel.Canary">Canary (early, may have bugs)</sys:String>
+    <sys:String x:Key="S.Flags.DisabledByRemote">Turned off remotely for safety</sys:String>
+    <sys:String x:Key="S.Flags.Disabled">Turned off in Settings (Feature switches)</sys:String>
 </ResourceDictionary>

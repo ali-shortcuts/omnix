@@ -11,7 +11,7 @@ This gate simulates the two ISCC stages that produced those failures:
    quoted value keeps its quote characters), #define/#ifndef/#ifdef,
    StringChange normalization into the *Text forms, {#...} emission,
    #include of runtime-policy.iss. Expanded for Lite/Offline x
-   release 0.1 / smoke 0.1-smoke, plus the quoted-caller regression
+   release 0.2 / smoke 0.2-smoke, plus the quoted-caller regression
    and the no-defines default, and the expanded [Setup]/[Code] lines
    are checked for stray quotes and exact expected values.
 
@@ -231,15 +231,15 @@ def expand(cli_defines, label):
 HASH = "0123456789abcdef" * 4
 SCENARIOS = [
     # label, cli defines, version, suffix, hash-in-code (None = not in Lite code path check)
-    ("lite-release", {"MyAppVersion": "0.1", "VstoSha256": HASH}, "0.1", "-Lite", HASH),
-    ("lite-smoke", {"MyAppVersion": "0.1-smoke", "VstoSha256": HASH}, "0.1-smoke", "-Lite", HASH),
-    ("offline-release", {"MyAppVersion": "0.1", "OfflineBundle": None}, "0.1", "-Offline", None),
-    ("offline-smoke", {"MyAppVersion": "0.1-smoke", "OfflineBundle": None}, "0.1-smoke", "-Offline", None),
-    ("default-no-defines", {}, "0.1", "-Lite", ""),
+    ("lite-release", {"MyAppVersion": "0.2", "VstoSha256": HASH}, "0.2", "-Lite", HASH),
+    ("lite-smoke", {"MyAppVersion": "0.2-smoke", "VstoSha256": HASH}, "0.2-smoke", "-Lite", HASH),
+    ("offline-release", {"MyAppVersion": "0.2", "OfflineBundle": None}, "0.2", "-Offline", None),
+    ("offline-smoke", {"MyAppVersion": "0.2-smoke", "OfflineBundle": None}, "0.2-smoke", "-Offline", None),
+    ("default-no-defines", {}, "0.2", "-Lite", ""),
     # Regression: a caller that quotes the /D values anyway. The quote
     # characters become part of the raw value; *Text must strip them.
-    ("lite-quoted-caller", {"MyAppVersion": "'0.1-smoke'", "VstoSha256": "'" + HASH + "'"},
-     "0.1-smoke", "-Lite", HASH),
+    ("lite-quoted-caller", {"MyAppVersion": "'0.2-smoke'", "VstoSha256": "'" + HASH + "'"},
+     "0.2-smoke", "-Lite", HASH),
 ]
 
 
@@ -270,7 +270,7 @@ def check_scenario(label, cli, version, suffix, hash_in_code):
         if hash_in_code is not None and ("'%s'" % hash_in_code) not in text:
             fail("[%s] pinned VSTO hash not emitted bare inside its Pascal "
                  "string (expected '%s')" % (label, hash_in_code))
-        if "OMNIX-Setup-%s-Offline.exe" % version in text and version not in ("0.1",):
+        if "OMNIX-Setup-%s-Offline.exe" % version in text and version not in ("0.2",):
             pass  # error messages name the Offline file; expected
     else:
         if "ExtractTemporaryFile('vstor_redist.exe')" not in text:
@@ -294,23 +294,34 @@ SUPPORT = {
     "expandconstant": (1, {}), "extracttemporaryfile": (1, {}),
     "fileexists": (1, {}), "filesize64": (2, {1: "Int64"}),
     "forcedirectories": (1, {}), "format": (2, {}),
+    # FmtMessage(S, Args): documented Inno support function expanding
+    # %1..%n in CustomMessage text (ui2107 bilingual PrepareToInstall).
+    "fmtmessage": (2, {}),
     "getarraylength": (1, {0: "TArrayOfString"}), "getdatetimestring": (3, {}),
-    "getexceptionmessage": (0, {}),
+    "getexceptionmessage": (0, {}), "getenv": (1, {}),
     "getwindowsversionex": (1, {0: "TWindowsVersion"}),
     "inttostr": (1, {}),
     "isdotnetinstalled": (2, {}), "length": (1, {}), "log": (1, {}),
     "loadstringfromfile": (2, {1: "AnsiString"}),
-    "lowercase": (1, {}), "msgbox": (3, {}), "ord": (1, {}),
+    "lowercase": (1, {}), "msgbox": (3, {}), "ord": (1, {}), "chr": (1, {}),
+    "getcmdtail": (0, {}),
     "pos": (2, {}),
+    "findfirst": (2, {1: "TFindRec"}), "findnext": (1, {0: "TFindRec"}),
+    "findclose": (1, {0: "TFindRec"}),
     "regdeletekeyincludingsubkeys": (2, {}), "regdeletevalue": (3, {}),
     "reggetsubkeynames": (3, {2: "TArrayOfString"}),
+    "reggetvaluenames": (3, {2: "TArrayOfString"}),
     "regkeyexists": (2, {}),
+    # RegValueExists/StringChangeEx: Inno support functions
+    # (official Pascal Scripting support-functions reference).
+    "regvalueexists": (3, {}),
     "regquerydwordvalue": (4, {3: "Cardinal"}),
     "regquerystringvalue": (4, {3: "String"}),
     "regwritedwordvalue": (4, {}), "regwritestringvalue": (4, {}),
-    "removequotes": (1, {}), "renamefile": (2, {}),
+    "removequotes": (1, {}), "removedir": (1, {}), "paramstr": (1, {}), "renamefile": (2, {}), "raiseexception": (1, {}),
     "savestringtofile": (3, {}), "shellexec": (7, {6: "Integer"}),
     "strtointdef": (2, {}), "stringchange": (3, {0: "String"}),
+    "stringchangeex": (4, {0: "String"}),
     "suppressiblemsgbox": (4, {}), "trim": (1, {}), "uppercase": (1, {}),
 }
 # Forbidden outright: 32-bit FileSize (var Integer) -- line 223 class;
@@ -330,19 +341,27 @@ FORBIDDEN_CALLS = {
 # (a local named High was unproven past the line-840 abort).
 ROPS_SPECIALS = {"high", "low", "sizeof", "succ", "pred", "inc", "dec",
                  "include", "exclude", "chr", "ord", "exit", "result"}
-# ExpandConstant names this script may use (renamed pf32/pf64 aliases
-# are deprecated in Inno 6; commonpf32/commonpf64 are canonical).
-# NOTE: {appdata} is NOT an Inno constant (ISCC: Unknown constant);
-# the roaming profile constant is {userappdata}.
+# ExpandConstant names this script may use. {pf32}/{pf64} are the
+# Program Files folders where Microsoft Office lives; {commonpf32}/
+# {commonpf64} are Common Files -- using them for Office detection
+# was dead code that never matched a real install, so they are
+# forbidden here, not canonical (ui1107). {commonprograms} is the
+# all-users Start Menu group swept for known OMNIX shortcuts.
+# NOTE: {appdata} and {userprofile} are NOT Inno constants
+# (ExpandConstant raises Unknown constant at runtime; round 12
+# Phase B died on {userprofile} in PrepareToInstall). The roaming
+# profile constant is {userappdata}; the profile folder itself is
+# UserProfilePath() ({%USERPROFILE} env, AppData-parent fallback).
 ALLOWED_CONSTANTS = {"app", "tmp", "sys", "cmd", "localappdata",
-                     "commonpf32", "commonpf64", "userappdata",
-                     "userprograms", "group", "uninstallexe"}
+                     "pf32", "pf64", "userappdata", "commonprograms",
+                     "userprograms", "group", "uninstallexe", "userdesktop"}
 KEYWORDS = {"if", "then", "else", "while", "for", "to", "downto", "do",
             "and", "or", "not", "div", "mod", "shr", "shl", "begin",
             "end", "var", "const", "function", "procedure", "exit",
             "try", "except", "finally", "case", "of", "in", "is"}
 EVENT_SIGNATURES = [
     "function InitializeSetup(): Boolean;",
+    "procedure DeinitializeSetup();",
     "function PrepareToInstall(var NeedsRestart: Boolean): String;",
     "function GetCustomSetupExitCode(): Integer;",
     "procedure CurStepChanged(CurStep: TSetupStep);",
@@ -351,7 +370,7 @@ EVENT_SIGNATURES = [
     # UpdateReadyMemo spans two lines in the source; checked by regex below.
 ]
 TYPES = ("String|AnsiString|Integer|Int64|Cardinal|Boolean|Char|"
-         "TStringList|TArrayOfString|TWindowsVersion|TSetupStep|TUninstallStep")
+         "TStringList|TArrayOfString|TWindowsVersion|TSetupStep|TUninstallStep|TFindRec")
 
 
 def strip_code(lines):
@@ -471,6 +490,80 @@ def check_code(lines, label):
     if not code:
         fail("[%s] no [Code] section after expansion" % label)
         return
+    # ISCC parses any line whose first non-space char is '[' as a
+    # section tag, even inside [Code] (array literal at line start
+    # aborted CI: "Invalid section tag" installer.iss:1190).
+    for where, text in code:
+        if text.lstrip().startswith("["):
+            fail("[%s] %s: line starts with '[' inside [Code] "
+                 "(ISCC section-tag trap): %s" % (label, where, text.strip()))
+    # Duplicate routine headers: a spliced-in function header left
+    # without its begin (RunSetupPowerShell declared, then
+    # OmnixMsgBox spliced in, then RunSetupPowerShell again) made
+    # ISCC fail "'BEGIN' expected" at the second routine. Pascal
+    # Script here has no overloads/forwards, so a repeated routine
+    # name is always a splice.
+    seen_routines = {}
+    for where, text in code:
+        m = re.match(r"\s*(?:function|procedure)\s+(\w+)", text, re.I)
+        if m:
+            name = m.group(1).lower()
+            if name in seen_routines:
+                fail("[%s] %s: duplicate routine %s (first at %s); "
+                     "spliced header without begin?"
+                     % (label, where, m.group(1), seen_routines[name]))
+            seen_routines[name] = where
+    # cmd-wrapper quote trap: cmd strips the first and last quote
+    # of a multi-quote command line, so a quoted exe path plus a
+    # quoted argument reached tasklist mangled; the fail-closed
+    # Office probe then read every host as running and silent
+    # installs aborted in PrepareToInstall (exit 7). Execute
+    # system tools directly ({sys}-qualified), never via cmd.
+    for where, text in code:
+        if "'/C \"" in text:
+            fail("[%s] %s: cmd-wrapper quoted command (quote-strip "
+                 "trap); exec the {sys} tool directly: %s"
+                 % (label, where, text.strip()))
+    # Office-probe INFO trap + refusal visibility: tasklist's clean
+    # no-match INFO line can arrive on stderr; if the probe counts
+    # it as an error, every absent host reads as running and silent
+    # installs abort exit 7. And every PrepareToInstall refusal
+    # must name itself in install-debug.log (InstallLog + stage
+    # marker), or a CI refusal is anonymous.
+    whole = "\n".join(t for _, t in code)
+    if "NO TASKS ARE RUNNING" not in whole or \
+            "((ResultCode <> 0) and not ProbeNoMatch)" not in whole or \
+            "ProbeFound or ProbeSawError or" not in whole:
+        fail("[%s] Office probe INFO exemption must cover only the "
+             "exit code; a real error line fails closed even beside "
+             "INFO, and absent must not read as running" % label)
+    # Command policy: taskkill.exe is blocked on locked-down
+    # machines, so a timeout cleanup depending on it leaves the
+    # helper tree alive. Descendants are killed via CIM instead.
+    if "taskkill" in whole.lower():
+        fail("[%s] taskkill.exe in [Code]; kill descendants via "
+             "CIM (command policy blocks taskkill)" % label)
+    if "OFFICE_PROBE:" not in whole:
+        fail("[%s] Office probe outcome is not logged" % label)
+    refused = whole.count("InstallStage('PrepareRefused")
+    # Round 11: Phase B exit 7 with NO refused marker -- the
+    # different-folder, VSTO-start and exception exits were
+    # anonymous. Every PrepareToInstall exit names itself now.
+    for marker in ("PrepareRefusedDifferentFolder",
+                   "PrepareRefusedVstoStart",
+                   "PrepareRefusedException",
+                   "PrepareHostsDetected",
+                   "PrepareOfficeClosed",
+                   "PreparePrerequisitesOk"):
+        if marker not in whole:
+            fail("[%s] PrepareToInstall marker %s missing; an "
+                 "anonymous exit 7 cannot be diagnosed" % (label, marker))
+    if refused < 14:
+        fail("[%s] only %d PrepareRefused stage markers; every "
+             "PrepareToInstall refusal must name itself" %
+             (label, refused))
+    if "NO_OFFICE_BLOCK:" not in whole:
+        fail("[%s] no-Office refusal lost its InstallLog line" % label)
     stripped = strip_code(code)
     flat = "\n".join(t for _, t in stripped)
     wheres = [w for w, _ in stripped]
@@ -696,6 +789,69 @@ def check_code(lines, label):
         fail("[%s] LogHelperOutput callback signature changed" % label)
 
 
+def check_uninstall_completeness():
+    text = INSTALLER.read_text(encoding="utf-8", errors="replace")
+    required = [
+        # [UninstallDelete] trees
+        # usPostUninstall second-chance sweeps
+        "RemoveTreeWithRetry(ExpandConstant('{app}'))",
+        "RemoveTreeWithRetry(ExpandConstant('{userappdata}') + '\\OMNIX')",
+        # Start Menu: known OMNIX shortcuts in every group (custom
+        # /GROUP=, per-user, all-users); never a recursive tree
+        # delete that would remove user files in the group (ui1107).
+        "RemoveStartMenuShortcuts(ExpandConstant('{group}'))",
+        "RemoveStartMenuShortcuts(ExpandConstant('{userprograms}') + '\\OMNIX')",
+        "RemoveStartMenuShortcuts(ExpandConstant('{commonprograms}') + '\\OMNIX')",
+        "ProfileDir := UserProfilePath();",
+        "not RemoveTreeWithRetry(ProfileDir + '\\OMNIX')",
+        "RemoveTreeWithRetry(ExpandConstant('{localappdata}') + '\\OMNIX')",
+        "RemoveTreeWithRetry(TempDir + '\\OMNIX')",
+        "RemoveTreeWithRetry(TmpDir + '\\OMNIX')",
+        # registry / task / certificate / deployment removal
+        "RemoveMaintenanceTask();",
+        "RemoveDevCertificate();",
+        "RemoveAddinRegistry();",
+        "DeleteRegKeyVerified('Software\\OMNIX');",
+        "-Uninstall -Silent",
+        "WarnIfOfficeReopened();",
+        "VerifyUninstallComplete();",
+        # fail-closed probes: failed registry enumeration is not
+        # "empty", and tree deletion refuses unrooted paths
+        "if not RegGetValueNames(HKCU, Key, Names) then exit;",
+        "if not RegGetSubkeyNames(HKCU, Key, Names) then exit;",
+        "(Pos(':\\', Path) <> 2)",
+    ]
+    for needle in required:
+        if needle not in text:
+            fail("uninstall completeness: missing %r -- uninstall must "
+                 "remove everything OMNIX created" % needle)
+    # Declaration + call(s): a pin that only matches the procedure
+    # declaration would stay green with the call deleted.
+    for needle, minimum in [("RemoveMaintenanceTask();", 2),
+                            ("RemoveDevCertificate();", 2),
+                            ("RemoveAddinRegistry();", 2),
+                            ("WarnIfOfficeReopened();", 3),
+                            ("VerifyUninstallComplete();", 2)]:
+        if text.count(needle) < minimum:
+            fail("uninstall completeness: %r appears %d time(s), need "
+                 "declaration + call(s) >= %d"
+                 % (needle, text.count(needle), minimum))
+    # Version is always exactly two numbers (v0.2, never v0.2.0), in the
+    # installer default and the build.bat caller alike.
+    version_re = re.compile(r"^\d+\.\d+(-smoke)?$")
+    for where, pattern in [
+            ("installer.iss", r'#define MyAppVersion "([^"]+)"'),
+            ("build/build.bat", r"/DMyAppVersion=(\S+)")]:
+        path = ROOT / where
+        if not path.exists():
+            continue
+        for value in re.findall(pattern, path.read_text(
+                encoding="utf-8", errors="replace")):
+            if not version_re.match(value):
+                fail("%s: version %r is not exactly two numbers "
+                     "(v0.2 form, optional -smoke)" % (where, value))
+
+
 def main():
     if not INSTALLER.exists() or not RUNTIME.exists():
         print("FAIL: installer.iss / runtime-policy.iss not found under %s" % ROOT)
@@ -707,12 +863,13 @@ def main():
     # (the #ifdef branches differ; both must compile-shape cleanly).
     check_code(expanded["lite-smoke"], "lite-smoke")
     check_code(expanded["offline-release"], "offline-release")
+    check_uninstall_completeness()
     if FAILURES:
         print("FAIL: installer.iss preflight (%d problem(s))" % len(FAILURES))
         for problem in FAILURES:
             print(" -", problem)
         return 1
-    print("OK: installer.iss ISPP expansion (Lite/Offline x 0.1/0.1-smoke, "
+    print("OK: installer.iss ISPP expansion (Lite/Offline x 0.2/0.2-smoke, "
           "quoted-caller, defaults) + Pascal Script signature/type shape")
     return 0
 

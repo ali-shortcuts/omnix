@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 using OMNIX.Core.AiGateway;
 using OMNIX.Core.AiGateway.Http;
 
-// Settings model-flow tests (v0.1): one Test model(s) action for preset
+// Settings model-flow tests (v0.2): one Test model(s) action for preset
 // and Custom providers. The pipeline is exercised with a mocked provider
 // (no network/key/Office): connection + selected + every detected model,
 // exactly one probe each, bounded concurrency, per-model timeout, Stop
@@ -346,7 +346,9 @@ internal static class SettingsModelTests
             "settings: clean layout, count + names only, tested state per row");
         check(code.Contains("RememberModel(captured.ModelId, true, true)") &&
               code.Contains("bool select = false") &&
-              code.Contains("if (select) current = model;") &&
+              code.Contains("if (select)") &&
+              code.Contains("current = model;") &&
+              code.Contains("settings.Models[_displayedProviderId] = model;") &&
               code.IndexOf("ModelCombo.Text = captured.ModelId;") <
                   code.IndexOf("RememberModel(captured.ModelId, true, true)") &&
               code.Contains("settings.SelectedProviderId = _displayedProviderId") &&

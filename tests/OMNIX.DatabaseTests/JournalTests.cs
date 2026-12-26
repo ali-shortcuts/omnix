@@ -281,8 +281,10 @@ internal static class JournalTests
         {
             Kind = JournalRevertKind.ExcelRange, Sheet = "Data", Address = "A1"
         };
-        Check(!excelRange.ForPartialFailure().Truncated,
-            "partial: excel range restore is safe when nothing landed");
+        // db0107: without stamped after-cells a partial ExcelRange
+        // cannot prove what landed, so it is evidence-only.
+        Check(excelRange.ForPartialFailure().Truncated,
+            "partial: excel range without after-state is evidence-only");
 
         var partialEntry = ExcelEntry("partial", now, JournalState.PendingReview);
         partialEntry.PartialFailure = new string('e', 900);

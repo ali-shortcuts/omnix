@@ -124,7 +124,12 @@ internal static class MonitorCoverageTests
                   (string)lastFailure["operation"] == "tool_execute_end" &&
                   utcMs.IsMatch((string)lastFailure["tsUtc"] ?? "") &&
                   localMs.IsMatch((string)lastFailure["tsLocal"] ?? ""),
-                "monitor: summary lastFailure with exact timestamps");
+                "monitor: summary lastFailure with exact timestamps [" +
+                  (lastFailure == null ? "null"
+                      : lastFailure["operation"] + " " +
+                        ("" + lastFailure["tsUtc"]).Replace("-", "/") + " " +
+                        ("" + lastFailure["tsLocal"]).Replace("-", "/")) +
+                  "]");
             check(summary["waitPhaseMs"] != null &&
                   (long)summary["waitPhaseMs"]["provider"] == 4200,
                 "monitor: summary wait-phase attribution");
@@ -200,8 +205,9 @@ internal static class MonitorCoverageTests
         if (root != null)
         {
             string chat = Read(root, "src/OMNIX.Core/Ui/Views/ChatView.xaml.cs");
-            check(chat.Contains("ActivityDisplay(\"shown\"") &&
-                  chat.Contains("ActivityDisplay(\"not_shown\"") &&
+            check(chat.Contains("ActivityDisplay(activityId,") &&
+                  chat.Contains("\"shown\"") &&
+                  chat.Contains("\"not_shown\"") &&
                   chat.Contains("detailsVisible=") &&
                   chat.Contains("on_send_enter"),
                 "monitor: activity shown/not_shown + Enter-send recorded");

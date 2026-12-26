@@ -8,9 +8,15 @@ namespace OMNIX.Core.Util
     /// <summary>Opens URLs/mailto with the OS default handler (spec Section 8 requirement: UseShellExecute=true).</summary>
     public static class ProcessLauncher
     {
-        public static void Open(string url)
+        // True only when the OS handler was actually started: the
+        // markdown click particle records the truthful outcome.
+        public static bool Open(string url) { return TryOpen(url); }
+
+        /// <summary>True only when the shell actually launched the
+        /// target, so callers can show a failure instead of silence.</summary>
+        public static bool TryOpen(string url)
         {
-            if (string.IsNullOrWhiteSpace(url)) return;
+            if (string.IsNullOrWhiteSpace(url)) return false;
             // Defense in depth at the shell boundary itself: model output
             // reaches this via markdown links, so only web/mail targets
             // may ever reach UseShellExecute (no file:, ms-* handlers,
@@ -40,7 +46,10 @@ namespace OMNIX.Core.Util
             if (!allowed)
             {
                 Logging.Logger.Error("ui", "Refused to open non-web link.", null);
-                return;
+                Logging.RuntimeDiagnosticJournal.Ui("open_link_outcome",
+                    "outcome=refused;scheme=" +
+                    (uri != null ? uri.Scheme : "unknown"));
+                return false;
             }
             try
             {
@@ -49,11 +58,22 @@ namespace OMNIX.Core.Util
                     FileName = trimmed,
                     UseShellExecute = true
                 };
-                Process.Start(psi);
+                using (Process.Start(psi)) { }
+                Logging.RuntimeDiagnosticJournal.Ui("open_link_outcome",
+                    "outcome=opened;scheme=" + uri.Scheme +
+                    (string.IsNullOrEmpty(uri.Host)
+                        ? "" : ";host=" + uri.Host));
+                return true;
             }
             catch (Exception ex)
             {
-                Logging.Logger.Error("ui", "Could not open link: " + trimmed, ex);
+                // Scheme/host only: the full model-supplied URL can
+                // carry query tokens and must never reach the log.
+                Logging.Logger.Error("ui", "Could not open link scheme=" +
+                    uri.Scheme + " host=" + uri.Host, ex);
+                Logging.RuntimeDiagnosticJournal.Ui("open_link_outcome",
+                    "outcome=failed;type=" + ex.GetType().Name);
+                return false;
             }
         }
 
@@ -104,6 +124,20 @@ namespace OMNIX.Core.Util
     /// </summary>
     public static class ImageNormalizer
     {
+        // Machine codes in Exception.Data so the UI can show a
+        // localized reason; the English Message is log-only and
+        // used to be shown verbatim in the Persian pane.
+        public const string CodeTooLarge = "image_too_large";
+        public const string CodeInvalid = "image_invalid";
+        public const string CodeMissing = "image_missing";
+
+        private static InvalidDataException Coded(string code, string message)
+        {
+            var ex = new InvalidDataException(message);
+            ex.Data["OmnixCode"] = code;
+            return ex;
+        }
+
         public const long MaxInputBytes = 20L * 1024L * 1024L;
         public const long MaxOutputBytes = 20L * 1024L * 1024L;
         public const long MaxPixels = 24L * 1024L * 1024L;
@@ -112,11 +146,11 @@ namespace OMNIX.Core.Util
         public static byte[] LoadFileAsPng(string path)
         {
             if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-                throw new InvalidDataException("Selected image file does not exist.");
+                throw Coded(CodeMissing, "Selected image file does not exist.");
 
             var info = new FileInfo(path);
             if (info.Length <= 0 || info.Length > MaxInputBytes)
-                throw new InvalidDataException("Image must be between 1 byte and 20 MB.");
+                throw Coded(CodeTooLarge, "Image must be between 1 byte and 20 MB.");
 
             try
             {
@@ -124,7 +158,28 @@ namespace OMNIX.Core.Util
                 // with DelayCreation the frame's pixels are not decoded at
                 // Create time, and encoding after the stream closed throws
                 // COMException from WIC (CI image-normalization failure).
-                using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                // Bounded byte read first: the length check above
+                // races a growing file, and decoding straight from
+                // the file stream could then allocate unbounded
+                // memory inside Office. Cap re-checked on bytes read.
+                byte[] raw;
+                using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var ms = new MemoryStream())
+                {
+                    var buffer = new byte[81920];
+                    int read;
+                    while ((read = file.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        if (ms.Length + read > MaxInputBytes)
+                            throw Coded(CodeTooLarge,
+                                "Image must be between 1 byte and 20 MB.");
+                        ms.Write(buffer, 0, read);
+                    }
+                    raw = ms.ToArray();
+                }
+                if (raw.Length == 0)
+                    throw Coded(CodeInvalid, "Image file is empty.");
+                using (var input = new MemoryStream(raw))
                 {
                     // DelayCreation: dimensions are checked BEFORE the
                     // pixels decode, so a small compressed image cannot
@@ -135,7 +190,7 @@ namespace OMNIX.Core.Util
                         System.Windows.Media.Imaging.BitmapCreateOptions.DelayCreation,
                         System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
                     if (decoder.Frames == null || decoder.Frames.Count == 0)
-                        throw new InvalidDataException("The selected file contains no decodable image frame.");
+                        throw Coded(CodeInvalid, "The selected file contains no decodable image frame.");
                     var frame = decoder.Frames[0];
 
                     ValidateDimensions(frame.PixelWidth, frame.PixelHeight);
@@ -146,7 +201,7 @@ namespace OMNIX.Core.Util
                     {
                         encoder.Save(output);
                         if (output.Length <= 0 || output.Length > MaxOutputBytes)
-                            throw new InvalidDataException("Normalized PNG exceeds the 20 MB OMNIX safety limit.");
+                            throw Coded(CodeTooLarge, "Normalized PNG exceeds the 20 MB OMNIX safety limit.");
                         byte[] bytes = output.ToArray();
                         ValidatePngBytes(bytes, "normalized image");
                         return bytes;
@@ -159,11 +214,11 @@ namespace OMNIX.Core.Util
             }
             catch (NotSupportedException)
             {
-                throw new InvalidDataException("Unsupported or invalid image format. Use PNG, JPEG or BMP.");
+                throw Coded(CodeInvalid, "Unsupported or invalid image format. Use PNG, JPEG or BMP.");
             }
             catch (Exception ex)
             {
-                throw new InvalidDataException("The selected image could not be decoded safely: " + ex.GetType().Name + ".");
+                throw Coded(CodeInvalid, "The selected image could not be decoded safely: " + ex.GetType().Name + ".");
             }
         }
 
@@ -182,12 +237,12 @@ namespace OMNIX.Core.Util
         private static void ValidateDimensions(int width, int height)
         {
             if (width <= 0 || height <= 0)
-                throw new InvalidDataException("Image dimensions are invalid.");
+                throw Coded(CodeInvalid, "Image dimensions are invalid.");
             if (width > MaxDimension || height > MaxDimension)
-                throw new InvalidDataException("Image dimensions exceed the 10,000-pixel OMNIX safety limit.");
+                throw Coded(CodeTooLarge, "Image dimensions exceed the 10,000-pixel OMNIX safety limit.");
             long pixels = (long)width * (long)height;
             if (pixels > MaxPixels)
-                throw new InvalidDataException("Image exceeds the 24-megapixel OMNIX safety limit.");
+                throw Coded(CodeTooLarge, "Image exceeds the 24-megapixel OMNIX safety limit.");
         }
     }
 

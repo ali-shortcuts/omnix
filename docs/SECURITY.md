@@ -104,7 +104,7 @@ intent — but not every address is a legitimate AI server:
   sharing opens the prefilled `recipe.yml` issue form for the user to
   review, confirm and submit themselves (docs/LEARNING.md).
 
-## Lane 14 security-deep pass (v0.1, local)
+## Lane 14 security-deep pass (v0.2, local)
 
 - Edit-mode confirmation classifies the **decoded** capability id, so
   JSON escapes (`worksheet\u002edelete`) cannot hide a destructive call;

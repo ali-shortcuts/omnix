@@ -1,0 +1,44 @@
+root = true
+
+# Lane B (mutation/quality): analyzer errors are scoped to Security and
+# Reliability only. Style/performance/design rules are suggestions so the
+# net48-era codebase is not blocked by cosmetic debt, while real bug
+# classes (injection, weak crypto, undisposed resources, swallowed
+# cancellation, ...) fail the build via TreatWarningsAsErrors in the
+# test harness project.
+[*.cs]
+dotnet_analyzer_diagnostic.category-Security.severity = error
+dotnet_analyzer_diagnostic.category-Reliability.severity = error
+dotnet_analyzer_diagnostic.category-Performance.severity = suggestion
+dotnet_analyzer_diagnostic.category-Usage.severity = suggestion
+dotnet_analyzer_diagnostic.category-Design.severity = suggestion
+dotnet_analyzer_diagnostic.category-Maintainability.severity = suggestion
+dotnet_analyzer_diagnostic.category-Naming.severity = none
+dotnet_analyzer_diagnostic.category-Style.severity = none
+dotnet_analyzer_diagnostic.category-Globalization.severity = suggestion
+dotnet_analyzer_diagnostic.category-Interoperability.severity = suggestion
+
+# Justified suppressions (net48 shipped code, verified false positives):
+# CA2016: ReadAsStreamAsync(CancellationToken) does not exist on net48;
+#   cancellation is checked in the read loop instead.
+# CA5364/CA5386: deliberate TLS 1.2 floor that preserves newer protocols
+#   (see HttpClientFactory.EnsureTls); SystemDefault on net48 can allow
+#   TLS 1.0/1.1, which is the bug this code fixes.
+# CA5392: P/Invokes target system DLLs only (crypt32/kernel32).
+# CA5399: HttpClientHandler.CheckCertificateRevocationList is not
+#   available on the net48 handler; platform validation stays default.
+# SYSLIB0014: WebRequest.Create is the shipped net48 update-download
+#   path (Abort-able blocking read); obsolete only on the net8 harness.
+[*.cs]
+dotnet_diagnostic.CA2016.severity = suggestion
+dotnet_diagnostic.CA5364.severity = suggestion
+dotnet_diagnostic.CA5386.severity = suggestion
+dotnet_diagnostic.CA5392.severity = suggestion
+dotnet_diagnostic.CA5399.severity = suggestion
+dotnet_diagnostic.SYSLIB0014.severity = suggestion
+
+# Test code: seeded Random is for reproducible fuzzing, not security;
+# mock streams are intentionally handed to the reader under test.
+[tests/**.cs]
+dotnet_diagnostic.CA5394.severity = none
+dotnet_diagnostic.CA2000.severity = suggestion

@@ -108,5 +108,33 @@ public static class OldUiTests
         string en = Read("src", "OMNIX.Core", "Localization", "Strings-en.xml");
         check(en.Contains("Follow the channels below"),
             "old-ui: About channels are below the text, not above");
+
+        // --- Compile contract: WorkspaceView.Settings property shadows
+        // the OMNIX.Core.Settings namespace, so the theme toggle must
+        // use unqualified SettingsManager/ThemeMode via the using.
+        // The qualified form is CS1061 on Windows (CI, v0.2) and the
+        // Linux harness never compiles this WPF file, hence the pin.
+        string workspaceCode = Read("src", "OMNIX.Core", "Ui", "Views",
+            "WorkspaceView.xaml.cs");
+        // Theme toggle moved into the menu (ChatView): the top row is
+        // exactly Chat/Templates/Settings/menu. ChatView has no
+        // Settings property shadowing the namespace, so the qualified
+        // form is safe there; WorkspaceView must still never use it.
+        string chatCode = Read("src", "OMNIX.Core", "Ui", "Views",
+            "ChatView.xaml.cs");
+        check(chatCode.Contains("OnMenuToggleTheme")
+            && chatCode.Contains("OMNIX.Core.Settings.ThemeMode.Light")
+            && !workspaceCode.Contains("ThemeToggleButton"),
+            "old-ui: theme toggle in menu, top row exact, no shadowed types");
+        check(!workspaceCode.Contains("Settings.SettingsManager")
+            && !workspaceCode.Contains("Settings.ThemeMode"),
+            "old-ui: WorkspaceView never qualifies via shadowed Settings property");
+        check(settings.Contains("public void ApplyExternalSettings(")
+            && settings.Contains("public void FocusProviderApiKey(")
+            && settings.Contains("public void ApplyProviderPreset(")
+            && settings.Contains("public void MarkConnectionTestSuccess(")
+            && settings.Contains("public void MarkConnectionTestFailure(")
+            && settings.Contains("public void MarkConnectionTestStale("),
+            "old-ui: SettingsView exposes external-settings/preset/test-state API");
     }
 }

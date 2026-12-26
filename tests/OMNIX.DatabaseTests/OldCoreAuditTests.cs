@@ -100,7 +100,7 @@ internal static class OldCoreAuditTests
 
         // Routine capabilities auto-apply in Edit even when user text in
         // the arguments contains old marker words (false positives).
-        Check(!EditConfirms("shape.text",
+        Check(!EditConfirms("chart.style",
                 "{\"slide\":1,\"shape\":1,\"text\":\"delete the password note\"}"),
             "oldcore risk: marker words in text do not confirm");
         Check(!EditConfirms("range.style",

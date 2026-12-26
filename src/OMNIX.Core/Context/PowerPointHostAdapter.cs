@@ -30,10 +30,23 @@ namespace OMNIX.Core.Context
         // Without it, Reject matched slides by title — ambiguous in
         // any deck that reuses a title, and impossible for slide.add.
         private JournalSnapshot _pendingNewSlideSnapshot;
+        private string _pendingNewSlideArgs;
         // Same stamping pattern for a shape-creating capability: the new
         // shape's stable id is the one id present after apply that was
         // not present at preview (PowerPointFidelity.CreatedShapeId).
         private JournalSnapshot _pendingCreatedShapeSnapshot;
+        private string _pendingCreatedShapeArgs;
+        // Align/zorder landing values are PowerPoint's: stamp the
+        // exact live after-state post-apply so the revert guard is
+        // exact (a later user move refuses; a no-op passes).
+        private JournalSnapshot _pendingAlignSnapshot;
+        private string _pendingAlignArgs;
+        // Approved add_speaker_notes target (slide identity, not just
+        // index): if slides were inserted/deleted while confirmation
+        // was open, the index now names a different slide and Apply
+        // must refuse instead of overwriting its notes.
+        private string _pendingNotesArgs;
+        private int _pendingNotesSlideId;
 
         public PowerPointHostAdapter(Ppt.Application app, Func<int> maxChars)
         {
@@ -81,7 +94,7 @@ namespace OMNIX.Core.Context
                     string capability = args.Get("capability", "");
                     var nested = args.Token("args") as Newtonsoft.Json.Linq.JObject;
                     int slideIndex = 0;
-                    if (nested != null && nested["slide"] != null) int.TryParse(nested["slide"].ToString(), out slideIndex);
+                    if (nested != null && nested["slide"] != null) HostGuards.TryParseIntArg(nested["slide"].ToString(), out slideIndex);
                     ActivateCapabilityRibbonTab(capability);
                     if (slideIndex > 0 && _app.ActiveWindow != null && CapabilityArgs.ActivePresentation(_app) != null &&
                         slideIndex <= CapabilityArgs.ActivePresentation(_app).Slides.Count)
@@ -97,13 +110,19 @@ namespace OMNIX.Core.Context
                 if (pres == null || win == null) return;
 
                 int slideIndex = 0;
+                string explicitRaw = null;
                 if (toolName == ToolNames.ReadDocumentSection || toolName == ToolNames.CaptureSlideAsImage ||
                     toolName == ToolNames.AddSpeakerNotes)
-                    int.TryParse(args.Get("slide", "0"), out slideIndex);
+                    explicitRaw = args.Get("slide", "");
                 else if (toolName == ToolNames.InsertSlide && stage == OfficeExecutionStage.Verify)
-                    int.TryParse(args.Get("index", "0"), out slideIndex);
+                    explicitRaw = args.Get("index", "");
+                bool explicitIndex = !string.IsNullOrWhiteSpace(explicitRaw);
+                if (explicitIndex)
+                    HostGuards.TryParseIntArg(explicitRaw.Trim(), out slideIndex);
 
-                if (slideIndex <= 0)
+                // An explicitly named but invalid slide must not
+                // silently reveal/select the active slide instead.
+                if (slideIndex <= 0 && !explicitIndex)
                 {
                     var active = ResolveActiveSlide();
                     if (active != null) slideIndex = active.SlideIndex;
@@ -116,7 +135,7 @@ namespace OMNIX.Core.Context
                 if (toolName == ToolNames.ReadDocumentSection)
                 {
                     int shapeIndex = 0;
-                    int.TryParse(args.Get("shape", "0"), out shapeIndex);
+                    HostGuards.TryParseIntArg(args.Get("shape", "0"), out shapeIndex);
                     if (shapeIndex >= 1 && shapeIndex <= slide.Shapes.Count)
                     {
                         try { slide.Shapes[shapeIndex].Select(Office.MsoTriState.msoFalse); } catch { }
@@ -723,6 +742,7 @@ namespace OMNIX.Core.Context
         public string ListCapabilities(string query, int offset) { return OfficeCapabilityRegistry.Search(HostType.PowerPoint, query, offset); }
         public WritePreview PrepareCapability(string argumentsJson)
         {
+            ValidateCapabilityPreviewTarget(argumentsJson);
             var preview = PowerPointCapabilityEngine.Prepare(_app, argumentsJson);
             try
             {
@@ -736,15 +756,15 @@ namespace OMNIX.Core.Context
                 // snapshot must resolve the same slide — resolving the
                 // active slide here journalled the wrong target.
                 var root = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(argumentsJson ?? "{}");
-                string capability = ((string)root["capability"] ?? "").Trim().ToLowerInvariant();
+                string capability = Convert.ToString(root["capability"]).Trim().ToLowerInvariant();
                 var args = root["args"] as Newtonsoft.Json.Linq.JObject ?? root;
                 int slideIndex = 0;
-                int.TryParse(Convert.ToString(args["slide"]), out slideIndex);
+                slideIndex = PowerPointFidelity.ArgInt(args, "slide", 0);
                 var slide = GetSlide(slideIndex > 0 ? slideIndex : 1);
                 if (capability == "slide.add")
                 {
                     int index = 0;
-                    int.TryParse(Convert.ToString(args["index"]), out index);
+                    index = PowerPointFidelity.ArgInt(args, "index", 0);
                     if (index < 1) index = ActiveSlideCount() + 1;
                     preview.JournalSnapshot = new JournalSnapshot
                     {
@@ -752,6 +772,7 @@ namespace OMNIX.Core.Context
                         SlideIndex = index
                     };
                     _pendingNewSlideSnapshot = preview.JournalSnapshot;
+                    _pendingNewSlideArgs = argumentsJson;
                 }
                 else if (slide != null && (capability == "notes.set" || capability == "notes.clear"))
                 {
@@ -775,8 +796,8 @@ namespace OMNIX.Core.Context
                     if (shape != null)
                     {
                         int row = 0, column = 0;
-                        int.TryParse(Convert.ToString(args["row"]), out row);
-                        int.TryParse(Convert.ToString(args["column"]), out column);
+                        row = PowerPointFidelity.ArgInt(args, "row", 0);
+                        column = PowerPointFidelity.ArgInt(args, "column", 0);
                         if (capability == "table.cell_text")
                         {
                             if (row < 1) row = 1;
@@ -815,11 +836,64 @@ namespace OMNIX.Core.Context
                     if (preview.JournalSnapshot != null &&
                         preview.JournalSnapshot.Kind ==
                             JournalRevertKind.PowerPointCreatedShape)
-                        _pendingCreatedShapeSnapshot = preview.JournalSnapshot;
+                    {
+                        _pendingCreatedShapeSnapshot =
+                            preview.JournalSnapshot;
+                        _pendingCreatedShapeArgs = argumentsJson;
+                    }
+                    if (preview.JournalSnapshot != null &&
+                        (capability == "shape.align" ||
+                         capability == "shape.zorder"))
+                    {
+                        _pendingAlignSnapshot = preview.JournalSnapshot;
+                        _pendingAlignArgs = argumentsJson;
+                    }
                 }
             }
             catch { /* targeting/snapshot is best-effort; preview still valid */ }
             return preview;
+        }
+
+        /// <summary>Live-target checks the pure preview cannot make:
+        /// a slide index past the end of the deck and a notes.append
+        /// that would exceed the notes cap must fail BEFORE the user
+        /// confirms, not at apply after approval.</summary>
+        private void ValidateCapabilityPreviewTarget(string argumentsJson)
+        {
+            var pres = CapabilityArgs.ActivePresentation(_app);
+            if (pres == null) return; // engine Prepare reports it
+            Newtonsoft.Json.Linq.JObject root;
+            try
+            {
+                root = OMNIX.Core.AiGateway.Http.ProviderProtocol
+                    .ParseObjectBounded(argumentsJson ?? "{}");
+            }
+            catch { return; } // engine Prepare reports invalid JSON
+            string capability = Convert.ToString(root["capability"])
+                .Trim().ToLowerInvariant();
+            var args = root["args"] as Newtonsoft.Json.Linq.JObject;
+            if (args == null) return;
+            int slideIndex = PowerPointFidelity.ArgInt(args, "slide", 0);
+            if (PowerPointFidelity.HasArg(args, "slide") &&
+                (slideIndex < 1 || slideIndex > pres.Slides.Count))
+                throw new ArgumentException("slide must be between 1 and " +
+                    pres.Slides.Count + ".");
+            if (capability != "notes.append") return;
+            var textToken = args["text"];
+            if (textToken == null ||
+                textToken.Type != Newtonsoft.Json.Linq.JTokenType.String)
+                return; // DescribePreview judges the text argument
+            var slide = GetSlide(slideIndex > 0 ? slideIndex : 1);
+            var notes = slide == null ? null : GetNotesBodyShape(slide);
+            if (notes == null || notes.TextFrame == null) return;
+            int existing = 0;
+            try { existing = notes.TextFrame.TextRange.Length; }
+            catch { return; }
+            if (existing + ((string)textToken).Length + 1 >
+                    MaxSpeakerNotesChars)
+                throw new ArgumentException(
+                    "Speaker notes would exceed " +
+                    MaxSpeakerNotesChars + " characters.");
         }
 
         /// <summary>Resolve the shape argument exactly as the capability
@@ -834,7 +908,7 @@ namespace OMNIX.Core.Context
             int index;
             try
             {
-                if (int.TryParse(raw, out index))
+                if (PowerPointFidelity.TryShapeIndex(raw, out index))
                     return index >= 1 && index <= slide.Shapes.Count
                         ? slide.Shapes[index] : null;
                 return slide.Shapes[raw];
@@ -849,7 +923,12 @@ namespace OMNIX.Core.Context
 
         private static int TriState(Office.MsoTriState value)
         {
-            return value == Office.MsoTriState.msoTrue ? 1 : 0;
+            // msoMixed is unknown (-1), never "no": capturing mixed
+            // bold/visibility as 0 made revert restore uniform off
+            // and report success.
+            if (value == Office.MsoTriState.msoTrue) return 1;
+            if (value == Office.MsoTriState.msoFalse) return 0;
+            return -1;
         }
 
         private static Office.MsoTriState TriStateOf(int value)
@@ -888,12 +967,13 @@ namespace OMNIX.Core.Context
                 state.FillTransparency = shape.Fill.Transparency;
             }
             catch { }
-            try
-            {
-                state.LineVisible = TriState(shape.Line.Visible);
-                state.LineColorOle = OleText(shape.Line.ForeColor.RGB);
-                state.LineWeight = shape.Line.Weight;
-            }
+            // Separate tries: an unreadable line colour (no line)
+            // must not also lose the captured line weight/visibility.
+            try { state.LineVisible = TriState(shape.Line.Visible); }
+            catch { }
+            try { state.LineColorOle = OleText(shape.Line.ForeColor.RGB); }
+            catch { }
+            try { state.LineWeight = shape.Line.Weight; }
             catch { }
             try
             {
@@ -901,6 +981,12 @@ namespace OMNIX.Core.Context
                 {
                     var range = shape.TextFrame.TextRange;
                     try { state.FontName = range.Font.Name; } catch { }
+                    try
+                    {
+                        state.FontNameComplexScript =
+                            range.Font.NameComplexScript;
+                    }
+                    catch { }
                     try { state.FontSize = range.Font.Size; } catch { }
                     try { state.Bold = TriState(range.Font.Bold); } catch { }
                     try { state.Italic = TriState(range.Font.Italic); } catch { }
@@ -1279,8 +1365,8 @@ namespace OMNIX.Core.Context
                     before, capability, args);
                 if (after == null) return null;
                 int row = 0, column = 0;
-                int.TryParse(Convert.ToString(args["row"]), out row);
-                int.TryParse(Convert.ToString(args["column"]), out column);
+                row = PowerPointFidelity.ArgInt(args, "row", 0);
+                column = PowerPointFidelity.ArgInt(args, "column", 0);
                 bool truncated = before.CellTexts.Count > 400;
                 int totalChars = 0;
                 foreach (string cellText in before.CellTexts)
@@ -1294,9 +1380,10 @@ namespace OMNIX.Core.Context
                     SlideId = SafeSlideId(slide),
                     ShapeName = shape.Name,
                     ShapeId = SafeShapeId(shape),
-                    TableRow = capability == "table.delete_row" ? row : 0,
-                    TableColumn = capability == "table.delete_column"
-                        ? column : 0,
+                    TableRow = capability == "table.delete_row" ||
+                        capability == "table.row_height" ? row : 0,
+                    TableColumn = capability == "table.delete_column" ||
+                        capability == "table.column_width" ? column : 0,
                     TableBefore = before,
                     TableAfter = after,
                     Truncated = truncated
@@ -1309,8 +1396,8 @@ namespace OMNIX.Core.Context
             Ppt.Shape target = shape;
             if (capability == "table.cell_format")
             {
-                int.TryParse(Convert.ToString(args["row"]), out cellRow);
-                int.TryParse(Convert.ToString(args["column"]), out cellColumn);
+                cellRow = PowerPointFidelity.ArgInt(args, "row", 0);
+                cellColumn = PowerPointFidelity.ArgInt(args, "column", 0);
                 if (cellRow < 1) cellRow = 1;
                 if (cellColumn < 1) cellColumn = 1;
                 try
@@ -1391,6 +1478,204 @@ namespace OMNIX.Core.Context
             };
         }
 
+        /// <summary>Fail closed BEFORE mutating when a before-state
+        /// field is unknown/corrupt (unreadable at capture, or a
+        /// tampered journal): restoring field-by-field and throwing
+        /// halfway (e.g. int.Parse on a colour) leaves a partial
+        /// revert whose guard can never match again. Returns an error
+        /// message, or null when every changed field is restorable.</summary>
+        private static string ValidateRestoreShapeFields(
+            JournalPptShapeState before, IList<string> changedFields)
+        {
+            if (before == null || changedFields == null ||
+                changedFields.Count == 0)
+                return "No before-state exists for this change.";
+            foreach (string field in changedFields)
+            {
+                bool ok;
+                int ole;
+                switch (field)
+                {
+                    case "Name":
+                        ok = !string.IsNullOrEmpty(before.Name); break;
+                    case "Left": ok = IsFinite(before.Left); break;
+                    case "Top": ok = IsFinite(before.Top); break;
+                    case "Width":
+                        ok = IsFinite(before.Width) && before.Width > 0;
+                        break;
+                    case "Height":
+                        ok = IsFinite(before.Height) && before.Height > 0;
+                        break;
+                    case "Rotation": ok = IsFinite(before.Rotation); break;
+                    case "Visible": ok = IsTri(before.Visible); break;
+                    case "LockAspect": ok = IsTri(before.LockAspect); break;
+                    case "ShadowVisible":
+                        ok = IsTri(before.ShadowVisible); break;
+                    case "HorizontalFlip":
+                        ok = IsTri(before.HorizontalFlip); break;
+                    case "VerticalFlip":
+                        ok = IsTri(before.VerticalFlip); break;
+                    case "FillType":
+                        ok = before.FillType ==
+                                (int)Office.MsoFillType.msoFillBackground ||
+                            (before.FillType ==
+                                (int)Office.MsoFillType.msoFillSolid &&
+                             int.TryParse(before.FillColorOle, out ole));
+                        break;
+                    case "FillColorOle":
+                        // No-fill before state has no colour to parse;
+                        // FillType restore (background) covers it.
+                        ok = before.FillType ==
+                                (int)Office.MsoFillType.msoFillBackground ||
+                            int.TryParse(before.FillColorOle, out ole);
+                        break;
+                    case "FillTransparency":
+                        ok = before.FillTransparency >= 0 &&
+                            before.FillTransparency <= 1; break;
+                    case "LineVisible": ok = IsTri(before.LineVisible); break;
+                    case "LineColorOle":
+                        ok = int.TryParse(before.LineColorOle, out ole);
+                        break;
+                    case "LineWeight": ok = before.LineWeight >= 0; break;
+                    case "FontName":
+                        ok = !string.IsNullOrEmpty(before.FontName); break;
+                    case "FontNameComplexScript":
+                        ok = !string.IsNullOrEmpty(
+                            before.FontNameComplexScript); break;
+                    case "FontSize": ok = before.FontSize > 0; break;
+                    case "Bold": ok = IsTri(before.Bold); break;
+                    case "Italic": ok = IsTri(before.Italic); break;
+                    case "FontColorOle":
+                        ok = int.TryParse(before.FontColorOle, out ole);
+                        break;
+                    case "Alignment":
+                        ok = before.Alignment >= 1 &&
+                            before.Alignment <= 7; break;
+                    case "BulletVisible":
+                        ok = IsTri(before.BulletVisible); break;
+                    case "AutoSize":
+                        ok = before.AutoSize >= 0 &&
+                            before.AutoSize <= 2; break;
+                    case "MarginLeft": ok = before.MarginLeft >= 0; break;
+                    case "MarginRight": ok = before.MarginRight >= 0; break;
+                    case "MarginTop": ok = before.MarginTop >= 0; break;
+                    case "MarginBottom":
+                        ok = before.MarginBottom >= 0; break;
+                    case "ZOrderPosition":
+                        ok = before.ZOrderPosition >= 1; break;
+                    case "AlternativeText":
+                        ok = before.AlternativeText != null; break;
+                    case "TextDirection":
+                        ok = IsTri(before.TextDirection); break;
+                    case "CropLeft": ok = before.CropLeft >= 0; break;
+                    case "CropRight": ok = before.CropRight >= 0; break;
+                    case "CropTop": ok = before.CropTop >= 0; break;
+                    case "CropBottom": ok = before.CropBottom >= 0; break;
+                    case "ChartHasTitle":
+                        ok = IsTri(before.ChartHasTitle) &&
+                            (before.ChartHasTitle == 0 ||
+                             before.ChartTitle != null); break;
+                    case "ChartTitle":
+                        ok = IsTri(before.ChartHasTitle) &&
+                            (before.ChartHasTitle == 0 ||
+                             before.ChartTitle != null); break;
+                    case "ChartHasLegend":
+                        ok = IsTri(before.ChartHasLegend); break;
+                    case "ChartLegendPosition":
+                        // No legend before: position is moot once the
+                        // legend is hidden again.
+                        ok = before.ChartHasLegend == 0 ||
+                            before.ChartLegendPosition == -4107 ||
+                            before.ChartLegendPosition == -4160 ||
+                            before.ChartLegendPosition == -4131 ||
+                            before.ChartLegendPosition == -4152; break;
+                    case "ChartType": ok = before.ChartType != 0; break;
+                    case "ChartDataLabels":
+                        ok = IsTri(before.ChartDataLabels); break;
+                    case "HyperlinkAddress":
+                        ok = before.HyperlinkAddress != null; break;
+                    default: ok = false; break;
+                }
+                if (!ok)
+                    return "The before-state for " + field +
+                        " was not captured; not reverting.";
+            }
+            return null;
+        }
+
+        /// <summary>Slide-state analogue of
+        /// ValidateRestoreShapeFields: refuse before mutating when a
+        /// changed field's before-value is unknown/corrupt.</summary>
+        private static string ValidateRestoreSlideFields(
+            JournalPptSlideState before, IList<string> changedFields)
+        {
+            if (before == null || changedFields == null ||
+                changedFields.Count == 0)
+                return "No before-state exists for this change.";
+            foreach (string field in changedFields)
+            {
+                bool ok;
+                int ole;
+                switch (field)
+                {
+                    case "LayoutName":
+                        ok = !string.IsNullOrEmpty(before.LayoutName);
+                        break;
+                    case "LayoutIndex": ok = before.LayoutIndex >= 1; break;
+                    case "FollowMasterBackground":
+                        ok = IsTri(before.FollowMasterBackground); break;
+                    case "BackgroundFillType":
+                    case "BackgroundColorOle":
+                        ok = before.FollowMasterBackground == 1 ||
+                            before.BackgroundFillType ==
+                                (int)Office.MsoFillType.msoFillBackground ||
+                            int.TryParse(before.BackgroundColorOle,
+                                out ole);
+                        break;
+                    case "Hidden": ok = IsTri(before.Hidden); break;
+                    case "FollowMasterGraphics":
+                        ok = IsTri(before.FollowMasterGraphics); break;
+                    case "FooterVisible":
+                        ok = IsTri(before.FooterVisible) &&
+                            before.FooterText != null; break;
+                    case "FooterText":
+                        ok = before.FooterText != null &&
+                            IsTri(before.FooterVisible); break;
+                    case "SlideNumberVisible":
+                        ok = IsTri(before.SlideNumberVisible); break;
+                    case "NotesAlignment":
+                        ok = before.NotesAlignment >= 1 &&
+                            before.NotesAlignment <= 7 &&
+                            IsTri(before.NotesTextDirection); break;
+                    case "NotesTextDirection":
+                        ok = IsTri(before.NotesTextDirection) &&
+                            before.NotesAlignment >= 1 &&
+                            before.NotesAlignment <= 7; break;
+                    case "SlideWidth":
+                        ok = IsFinite(before.SlideWidth) &&
+                            before.SlideWidth > 0; break;
+                    case "SlideHeight":
+                        ok = IsFinite(before.SlideHeight) &&
+                            before.SlideHeight > 0; break;
+                    default: ok = false; break;
+                }
+                if (!ok)
+                    return "The before-state for " + field +
+                        " was not captured; not reverting.";
+            }
+            return null;
+        }
+
+        private static bool IsTri(int value)
+        {
+            return value == 0 || value == 1;
+        }
+
+        private static bool IsFinite(double value)
+        {
+            return !double.IsNaN(value) && !double.IsInfinity(value);
+        }
+
         /// <summary>Write back exactly the changed fields from the
         /// before-state. The caller has already verified the after-guard.</summary>
         private static void RestoreShapeFields(Ppt.Shape shape,
@@ -1459,6 +1744,10 @@ namespace OMNIX.Core.Context
                         break;
                     case "FontName":
                         shape.TextFrame.TextRange.Font.Name = before.FontName;
+                        break;
+                    case "FontNameComplexScript":
+                        shape.TextFrame.TextRange.Font.NameComplexScript =
+                            before.FontNameComplexScript;
                         break;
                     case "FontSize":
                         shape.TextFrame.TextRange.Font.Size =
@@ -1662,6 +1951,13 @@ namespace OMNIX.Core.Context
                             return false;
                         }
                         shape.TextFrame.TextRange.Text = snapshot.BeforeText ?? "";
+                        if (!PowerPointFidelity.SameText(
+                                shape.TextFrame.TextRange.Text,
+                                snapshot.BeforeText ?? ""))
+                        {
+                            error = "Journal revert read-back verification failed; inspect the notes before retrying.";
+                            return false;
+                        }
                         return true;
                     }
                     case JournalRevertKind.PowerPointShapeText:
@@ -1685,6 +1981,12 @@ namespace OMNIX.Core.Context
                             return false;
                         }
                         range.Text = snapshot.BeforeText ?? "";
+                        if (!PowerPointFidelity.SameText(range.Text,
+                                snapshot.BeforeText ?? ""))
+                        {
+                            error = "Journal revert read-back verification failed; inspect the shape before retrying.";
+                            return false;
+                        }
                         return true;
                     }
                     case JournalRevertKind.PowerPointNewSlide:
@@ -1710,7 +2012,15 @@ namespace OMNIX.Core.Context
                                 : "Several slides share that title; delete the inserted one manually.";
                             return false;
                         }
+                        int deletedId = SafeSlideId(match);
                         match.Delete();
+                        if (deletedId != 0)
+                            foreach (Ppt.Slide slide in pres.Slides)
+                                if (SafeSlideId(slide) == deletedId)
+                                {
+                                    error = "Journal revert read-back verification failed; the inserted slide is still present.";
+                                    return false;
+                                }
                         return true;
                     }
                     case JournalRevertKind.PowerPointShapeState:
@@ -1746,8 +2056,33 @@ namespace OMNIX.Core.Context
                             error = "The shape has changed since OMNIX applied this change; not reverting.";
                             return false;
                         }
+                        string restoreError = ValidateRestoreShapeFields(
+                            snapshot.ShapeBefore, snapshot.ChangedFields);
+                        if (restoreError != null)
+                        {
+                            error = restoreError;
+                            return false;
+                        }
                         RestoreShapeFields(target, snapshot.ShapeBefore,
                             snapshot.ChangedFields);
+                        // Read back the restored fields (hyperlink
+                        // excluded: an unsafe before-address is
+                        // deliberately reverted to no link).
+                        var restored = CaptureShapeState(target);
+                        foreach (string field in snapshot.ChangedFields)
+                        {
+                            if (field == "HyperlinkAddress") continue;
+                            if (field == "ChartLegendPosition" &&
+                                snapshot.ShapeBefore.ChartHasLegend == 0)
+                                continue;
+                            if (!PowerPointFidelity.ShapeFieldEquals(
+                                    restored, snapshot.ShapeBefore, field))
+                            {
+                                error = "Journal revert read-back verification failed for " +
+                                    field + "; inspect the shape before retrying.";
+                                return false;
+                            }
+                        }
                         return true;
                     }
                     case JournalRevertKind.PowerPointTableState:
@@ -1768,7 +2103,65 @@ namespace OMNIX.Core.Context
                             return false;
                         }
                         var before = snapshot.TableBefore;
+                        // Fail closed before mutating on a corrupt/
+                        // partial before-state (missing cell texts
+                        // would otherwise be restored as blanks).
+                        if (before == null || before.Rows < 1 ||
+                            before.Columns < 1 || before.CellTexts == null ||
+                            before.CellTexts.Count !=
+                                before.Rows * before.Columns ||
+                            (before.RowHeights != null &&
+                             before.RowHeights.Count != before.Rows) ||
+                            (before.ColumnWidths != null &&
+                             before.ColumnWidths.Count != before.Columns))
+                        {
+                            error = "The table before-state was not captured completely; not reverting.";
+                            return false;
+                        }
                         var table = shape.Table;
+                        var restorePlan = PowerPointFidelity
+                            .TableRestorePlan(snapshot.CapabilityId);
+                        // Fail closed BEFORE mutating on an owned
+                        // before-value that was never captured: this
+                        // check used to run after dimensions were
+                        // already restored, leaving a half-revert.
+                        var after = snapshot.TableAfter;
+                        bool unknownBefore = false;
+                        if (restorePlan.RestoreBanding &&
+                            (before.HorzBanding < 0 ||
+                             before.VertBanding < 0 ||
+                             before.FirstRow < 0 || before.LastRow < 0 ||
+                             before.FirstColumn < 0 ||
+                             before.LastColumn < 0))
+                            unknownBefore = true;
+                        if (after != null)
+                        {
+                            if (restorePlan.RestoreHeights &&
+                                before.RowHeights != null &&
+                                after.RowHeights != null &&
+                                before.RowHeights.Count ==
+                                    after.RowHeights.Count)
+                                for (int i = 0;
+                                     i < before.RowHeights.Count; i++)
+                                    if (before.RowHeights[i] <= 0 &&
+                                        after.RowHeights[i] > 0)
+                                        unknownBefore = true;
+                            if (restorePlan.RestoreWidths &&
+                                before.ColumnWidths != null &&
+                                after.ColumnWidths != null &&
+                                before.ColumnWidths.Count ==
+                                    after.ColumnWidths.Count)
+                                for (int i = 0;
+                                     i < before.ColumnWidths.Count; i++)
+                                    if (before.ColumnWidths[i] <= 0 &&
+                                        after.ColumnWidths[i] > 0)
+                                        unknownBefore = true;
+                        }
+                        if (unknownBefore)
+                        {
+                            error = "The table before-state was not captured completely; not reverting.";
+                            return false;
+                        }
                         // Restore dimensions first: a deleted row/column
                         // goes back at its original position, an added
                         // one (appended at the end) is removed there.
@@ -1790,31 +2183,22 @@ namespace OMNIX.Core.Context
                         }
                         while (table.Columns.Count > before.Columns)
                             table.Columns[table.Columns.Count].Delete();
-                        for (int r = 1; r <= before.Rows; r++)
-                        {
-                            if (before.RowHeights != null &&
-                                r - 1 < before.RowHeights.Count &&
-                                before.RowHeights[r - 1] > 0)
-                            {
-                                try
-                                {
-                                    table.Rows[r].Height =
-                                        (float)before.RowHeights[r - 1];
-                                }
-                                catch { }
-                            }
-                            for (int c = 1; c <= before.Columns; c++)
-                            {
-                                int index = (r - 1) * before.Columns + (c - 1);
-                                string text = index < before.CellTexts.Count
-                                    ? before.CellTexts[index] ?? "" : "";
-                                table.Cell(r, c).Shape.TextFrame
-                                    .TextRange.Text = text;
-                            }
-                        }
-                        if (before.ColumnWidths != null)
+                        // Capability-scoped size restore (TableRestorePlan):
+                        // banding/add-row reverts must not reset size
+                        // edits made after apply; row_height restores
+                        // only its row, delete_row only the re-added
+                        // row's height. Column widths first (narrower
+                        // columns rewrap text taller), texts, heights
+                        // last (layout re-grows earlier heights).
+                        string sizeFailure = null;
+                        // Restore column widths
+                        if (restorePlan.RestoreWidths &&
+                            before.ColumnWidths != null)
                             for (int c = 1; c <= before.Columns &&
                                  c - 1 < before.ColumnWidths.Count; c++)
+                            {
+                                if (snapshot.TableColumn >= 1 &&
+                                    c != snapshot.TableColumn) continue;
                                 if (before.ColumnWidths[c - 1] > 0)
                                 {
                                     try
@@ -1822,27 +2206,91 @@ namespace OMNIX.Core.Context
                                         table.Columns[c].Width =
                                             (float)before.ColumnWidths[c - 1];
                                     }
-                                    catch { }
+                                    catch (Exception ex)
+                                    {
+                                        sizeFailure = "column " + c +
+                                            " width: " + ex.Message;
+                                    }
                                 }
-                        try
+                            }
+                        // Restore cell texts
+                        for (int r = 1; r <= before.Rows; r++)
+                            for (int c = 1; c <= before.Columns; c++)
+                            {
+                                int index = (r - 1) * before.Columns + (c - 1);
+                                string text = index < before.CellTexts.Count
+                                    ? before.CellTexts[index] ?? "" : "";
+                                // Only rewrite cells whose text actually
+                                // differs: banding/size reverts must not
+                                // flatten mixed runs/hyperlinks in cells
+                                // the change never touched.
+                                var cellRange = table.Cell(r, c).Shape
+                                    .TextFrame.TextRange;
+                                if (!string.Equals(cellRange.Text ?? "",
+                                        text, StringComparison.Ordinal))
+                                    cellRange.Text = text;
+                            }
+                        // Restore row heights last
+                        if (restorePlan.RestoreHeights &&
+                            before.RowHeights != null)
+                            for (int r = 1; r <= before.Rows &&
+                                 r - 1 < before.RowHeights.Count; r++)
+                            {
+                                if (snapshot.TableRow >= 1 &&
+                                    r != snapshot.TableRow) continue;
+                                if (before.RowHeights[r - 1] > 0)
+                                {
+                                    try
+                                    {
+                                        table.Rows[r].Height =
+                                            (float)before.RowHeights[r - 1];
+                                    }
+                                    catch (Exception ex)
+                                    {
+                                        sizeFailure = "row " + r +
+                                            " height: " + ex.Message;
+                                    }
+                                }
+                            }
+                        if (restorePlan.RestoreBanding)
                         {
-                            if (before.HorzBanding >= 0)
+                            try
+                            {
                                 table.HorizBanding =
                                     before.HorzBanding == 1;
-                            if (before.VertBanding >= 0)
                                 table.VertBanding =
                                     before.VertBanding == 1;
-                            if (before.FirstRow >= 0)
                                 table.FirstRow = before.FirstRow == 1;
-                            if (before.LastRow >= 0)
                                 table.LastRow = before.LastRow == 1;
-                            if (before.FirstColumn >= 0)
                                 table.FirstCol =
                                     before.FirstColumn == 1;
-                            if (before.LastColumn >= 0)
-                                table.LastCol = before.LastColumn == 1;
+                                table.LastCol =
+                                    before.LastColumn == 1;
+                            }
+                            catch (Exception ex)
+                            {
+                                sizeFailure = "banding: " + ex.Message;
+                            }
                         }
-                        catch { }
+                        if (sizeFailure != null)
+                        {
+                            error = "Journal revert partially reverted: size restore failed (" +
+                                sizeFailure +
+                                "); inspect the table before retrying.";
+                            return false;
+                        }
+                        // Exact read-back of owned fields, not guard
+                        // semantics: heights-as-minimums verified a
+                        // row still at 40 against before=10.
+                        var restoredTable = CaptureTableState(shape);
+                        if (!PowerPointFidelity.VerifyRestoredTable(
+                                restoredTable, before,
+                                snapshot.CapabilityId,
+                                snapshot.TableRow, snapshot.TableColumn))
+                        {
+                            error = "Journal revert partially reverted: read-back verification failed; inspect the table before retrying.";
+                            return false;
+                        }
                         return true;
                     }
                     case JournalRevertKind.PowerPointSlideState:
@@ -1858,10 +2306,52 @@ namespace OMNIX.Core.Context
                                 error = "The slide size has changed since OMNIX applied it; not reverting.";
                                 return false;
                             }
-                            pres.PageSetup.SlideWidth =
-                                (float)before.SlideWidth;
-                            pres.PageSetup.SlideHeight =
-                                (float)before.SlideHeight;
+                            string sizeError =
+                                ValidateRestoreSlideFields(before,
+                                    snapshot.ChangedFields);
+                            if (sizeError != null)
+                            {
+                                error = sizeError;
+                                return false;
+                            }
+                            try
+                            {
+                                var setup = pres.PageSetup;
+                                OMNIX.Core.Logging.PageSetupGuard
+                                    .Execute("change_journal_revert",
+                                        "undo", "presentation",
+                                        "unknown",
+                                        "presentation.size", true, new[]
+                                        {
+                                            new OMNIX.Core.Logging
+                                                .PageSetupSpec(
+                                                "SlideWidth",
+                                                OMNIX.Core.Logging
+                                                    .PageSetupValue.Double,
+                                                (float)before.SlideWidth,
+                                                () => setup.SlideWidth,
+                                                v => setup.SlideWidth =
+                                                    Convert.ToSingle(v)),
+                                            new OMNIX.Core.Logging
+                                                .PageSetupSpec(
+                                                "SlideHeight",
+                                                OMNIX.Core.Logging
+                                                    .PageSetupValue.Double,
+                                                (float)before.SlideHeight,
+                                                () => setup.SlideHeight,
+                                                v => setup.SlideHeight =
+                                                    Convert.ToSingle(v))
+                                        });
+                            }
+                            catch { return false; }
+                            if (Math.Abs(pres.PageSetup.SlideWidth -
+                                        before.SlideWidth) > 0.5 ||
+                                Math.Abs(pres.PageSetup.SlideHeight -
+                                        before.SlideHeight) > 0.5)
+                            {
+                                error = "Journal revert read-back verification failed; inspect the slide size before retrying.";
+                                return false;
+                            }
                             return true;
                         }
                         var slide = ResolveSnapshotSlide(snapshot);
@@ -1875,6 +2365,14 @@ namespace OMNIX.Core.Context
                                 snapshot.SlideAfter, snapshot.ChangedFields))
                         {
                             error = "The slide has changed since OMNIX applied this change; not reverting.";
+                            return false;
+                        }
+                        string slideRestoreError =
+                            ValidateRestoreSlideFields(before,
+                                snapshot.ChangedFields);
+                        if (slideRestoreError != null)
+                        {
+                            error = slideRestoreError;
                             return false;
                         }
                         foreach (string field in snapshot.ChangedFields)
@@ -1987,6 +2485,26 @@ namespace OMNIX.Core.Context
                                 }
                             }
                         }
+                        // Read back restored fields (background fill/
+                        // colour excluded when following the master:
+                        // the master owns those values then).
+                        var verifyFields = new List<string>();
+                        foreach (string field in snapshot.ChangedFields)
+                        {
+                            if (before.FollowMasterBackground == 1 &&
+                                (field == "BackgroundFillType" ||
+                                 field == "BackgroundColorOle"))
+                                continue;
+                            verifyFields.Add(field);
+                        }
+                        if (verifyFields.Count > 0 &&
+                            !PowerPointFidelity.GuardMatchesSlide(
+                                CaptureSlideState(slide), before,
+                                verifyFields))
+                        {
+                            error = "Journal revert read-back verification failed; inspect the slide before retrying.";
+                            return false;
+                        }
                         return true;
                     }
                     case JournalRevertKind.PowerPointCreatedShape:
@@ -2004,6 +2522,11 @@ namespace OMNIX.Core.Context
                             return false;
                         }
                         shape.Delete();
+                        if (ResolveSnapshotShape(slide, snapshot) != null)
+                        {
+                            error = "Journal revert read-back verification failed; the created shape is still present.";
+                            return false;
+                        }
                         return true;
                     }
                     default:
@@ -2015,59 +2538,97 @@ namespace OMNIX.Core.Context
         }
         public void ApplyCapability(string argumentsJson)
         {
+            // Capture and clear the pending snapshots BEFORE applying:
+            // a failed or cancelled preview must never leave a stale
+            // snapshot that a later, unrelated apply stamps with its
+            // slide/shape id (Reject would then delete that later
+            // slide/shape). Only the exact previewed arguments stamp.
+            var newSlideSnapshot = string.Equals(_pendingNewSlideArgs,
+                    argumentsJson, StringComparison.Ordinal)
+                ? _pendingNewSlideSnapshot : null;
+            var createdShapeSnapshot = string.Equals(
+                    _pendingCreatedShapeArgs, argumentsJson,
+                    StringComparison.Ordinal)
+                ? _pendingCreatedShapeSnapshot : null;
+            _pendingNewSlideSnapshot = null;
+            _pendingNewSlideArgs = null;
+            _pendingCreatedShapeSnapshot = null;
+            _pendingCreatedShapeArgs = null;
+            var alignSnapshot = string.Equals(_pendingAlignArgs,
+                    argumentsJson, StringComparison.Ordinal)
+                ? _pendingAlignSnapshot : null;
+            _pendingAlignSnapshot = null;
+            _pendingAlignArgs = null;
             try { _app.StartNewUndoEntry(); } catch { }
             PowerPointCapabilityEngine.Apply(_app, argumentsJson);
             // Stamp the inserted slide's stable id into the previewed
             // journal snapshot (slide.add only; see field comment).
             try
             {
-                if (_pendingNewSlideSnapshot != null)
+                if (newSlideSnapshot != null)
                 {
-                    var slide = GetSlide(_pendingNewSlideSnapshot.SlideIndex);
+                    var slide = GetSlide(newSlideSnapshot.SlideIndex);
                     if (slide != null)
                     {
-                        _pendingNewSlideSnapshot.SlideId = SafeSlideId(slide);
-                        _pendingNewSlideSnapshot.SlideIndex = slide.SlideIndex;
+                        newSlideSnapshot.SlideId = SafeSlideId(slide);
+                        newSlideSnapshot.SlideIndex = slide.SlideIndex;
                     }
-                    _pendingNewSlideSnapshot = null;
                 }
             }
-            catch { _pendingNewSlideSnapshot = null; }
+            catch { }
             // Stamp the created shape's stable id the same way: exactly
             // one new id on the target slide, or Reject stays disabled.
             try
             {
-                if (_pendingCreatedShapeSnapshot != null)
+                if (createdShapeSnapshot != null)
                 {
                     var slide = ResolveSnapshotSlide(
-                        _pendingCreatedShapeSnapshot);
+                        createdShapeSnapshot);
                     if (slide != null)
                     {
                         var afterIds = new List<int>();
                         foreach (Ppt.Shape shape in slide.Shapes)
                             afterIds.Add(SafeShapeId(shape));
                         int createdId = PowerPointFidelity.CreatedShapeId(
-                            _pendingCreatedShapeSnapshot.ExistingShapeIds,
+                            createdShapeSnapshot.ExistingShapeIds,
                             afterIds);
                         if (createdId != 0)
                         {
-                            _pendingCreatedShapeSnapshot.ShapeId = createdId;
+                            createdShapeSnapshot.ShapeId = createdId;
                             foreach (Ppt.Shape shape in slide.Shapes)
                                 if (SafeShapeId(shape) == createdId)
-                                    _pendingCreatedShapeSnapshot.ShapeName =
+                                    createdShapeSnapshot.ShapeName =
                                         shape.Name;
                         }
-                        else _pendingCreatedShapeSnapshot.Truncated = true;
+                        else createdShapeSnapshot.Truncated = true;
                     }
-                    else _pendingCreatedShapeSnapshot.Truncated = true;
-                    _pendingCreatedShapeSnapshot = null;
+                    else createdShapeSnapshot.Truncated = true;
                 }
             }
             catch
             {
-                if (_pendingCreatedShapeSnapshot != null)
-                    _pendingCreatedShapeSnapshot.Truncated = true;
-                _pendingCreatedShapeSnapshot = null;
+                if (createdShapeSnapshot != null)
+                    createdShapeSnapshot.Truncated = true;
+            }
+            // Stamp align/zorder exact landing state; without the
+            // stamp the guard would compare against the before-copy
+            // and refuse every real landing, so failure truncates.
+            try
+            {
+                if (alignSnapshot != null)
+                {
+                    var slide = ResolveSnapshotSlide(alignSnapshot);
+                    var shape = slide == null ? null
+                        : ResolveSnapshotShape(slide, alignSnapshot);
+                    if (shape != null)
+                        alignSnapshot.ShapeAfter = CaptureShapeState(shape);
+                    else alignSnapshot.Truncated = true;
+                }
+            }
+            catch
+            {
+                if (alignSnapshot != null)
+                    alignSnapshot.Truncated = true;
             }
         }
 
@@ -2079,9 +2640,9 @@ namespace OMNIX.Core.Context
             {
                 case ToolNames.InsertSlide:
                 {
-                    string title = RequireBounded(args.Get("title", "") ?? "", MaxSlideTitleChars, "slide title", toolName);
-                    string body = RequireBounded(args.Get("body", "") ?? "", MaxSlideBodyChars, "slide body", toolName);
-                    int requested = ParseInt(args.Get("index", "0"), 0);
+                    string title = RequireTextArg(args, "title", MaxSlideTitleChars, "slide title", toolName);
+                    string body = RequireTextArg(args, "body", MaxSlideBodyChars, "slide body", toolName);
+                    int requested = InsertIndexArg(args);
                     int resolved = NormalizeInsertIndex(requested);
                     // Always snapshot (even an empty-title slide is
                     // revertible once Apply stamps its SlideID).
@@ -2092,11 +2653,27 @@ namespace OMNIX.Core.Context
                         AfterText = title
                     };
                     _pendingNewSlideSnapshot = snapshot;
+                    _pendingNewSlideArgs = argumentsJson;
+                    int slideCount = ActiveSlideCount();
                     return new WritePreview
                     {
                         ToolName = toolName,
                         Title = "PowerPoint — insert slide",
-                        Before = "Presentation currently has " + ActiveSlideCount() + " slides.",
+                        TitleFa = "PowerPoint — درج اسلاید",
+                        SummaryEn = "Insert a new slide at position " + resolved,
+                        SummaryFa = "درج اسلاید جدید در موقعیت " +
+                            Localization.BidiText.LocalizeDigits(resolved.ToString(), true),
+                        DetailsEn = "Before: presentation currently has " + slideCount +
+                            " slides.\nAfter — exact changes: a new slide at position " +
+                            resolved + " with title: " +
+                            TextUtil.Truncate(string.IsNullOrEmpty(title) ? "(empty)" : title, 500),
+                        DetailsFa = "قبل: ارائه اکنون " +
+                            Localization.BidiText.LocalizeDigits(slideCount.ToString(), true) +
+                            " اسلاید دارد.\nبعد — تغییرات دقیق: اسلاید جدید در موقعیت " +
+                            Localization.BidiText.LocalizeDigits(resolved.ToString(), true) +
+                            " با عنوان: " +
+                            TextUtil.Truncate(string.IsNullOrEmpty(title) ? "(خالی)" : title, 500),
+                        Before = "Presentation currently has " + slideCount + " slides.",
                         After = "A new slide will be added at position " + resolved +
                                 " with title: " + TextUtil.Truncate(string.IsNullOrEmpty(title) ? "(empty)" : title, 500) +
                                 (string.IsNullOrEmpty(body) ? "" : Environment.NewLine +
@@ -2121,12 +2698,28 @@ namespace OMNIX.Core.Context
                     Ppt.Slide slide = GetSlide(idx);
                     if (slide == null)
                         throw new OmnixException(ErrorCode.CORE_ERROR, "Cannot resolve target slide.", toolName, "Open or select the target slide.");
-                    string notes = RequireBounded(args.Get("notes", "") ?? "", MaxSpeakerNotesChars, "speaker notes", toolName);
+                    string notes = RequireTextArg(args, "notes", MaxSpeakerNotesChars, "speaker notes", toolName);
+                    _pendingNotesArgs = argumentsJson;
+                    _pendingNotesSlideId = SafeSlideId(slide);
                     string before = GetNotes(slide, PreviewChars);
                     return new WritePreview
                     {
                         ToolName = toolName,
                         Title = "PowerPoint — add speaker notes",
+                        TitleFa = "PowerPoint — افزودن یادداشت سخنران",
+                        SummaryEn = "Add speaker notes to slide " + slide.SlideIndex,
+                        SummaryFa = "افزودن یادداشت سخنران به اسلاید " +
+                            Localization.BidiText.LocalizeDigits(slide.SlideIndex.ToString(), true),
+                        DetailsEn = "Before: current notes of slide " + slide.SlideIndex +
+                            ": " + TextUtil.Truncate(before, PreviewChars) +
+                            "\nAfter — exact changes: new notes characters: " + notes.Length +
+                            Environment.NewLine + TextUtil.Truncate(notes, PreviewChars),
+                        DetailsFa = "قبل: یادداشت‌های کنونی اسلاید " +
+                            Localization.BidiText.LocalizeDigits(slide.SlideIndex.ToString(), true) +
+                            ": " + TextUtil.Truncate(before, PreviewChars) +
+                            "\nبعد — تغییرات دقیق: نویسه‌های یادداشت جدید: " +
+                            Localization.BidiText.LocalizeDigits(notes.Length.ToString(), true) +
+                            Environment.NewLine + TextUtil.Truncate(notes, PreviewChars),
                         Before = "Current notes of slide " + slide.SlideIndex + ": " + TextUtil.Truncate(before, PreviewChars),
                         After = "New notes characters: " + notes.Length + Environment.NewLine + TextUtil.Truncate(notes, PreviewChars) +
                                 (notes.Length > PreviewChars ? Environment.NewLine + "…[notes preview truncated]" : ""),
@@ -2165,9 +2758,9 @@ namespace OMNIX.Core.Context
             {
                 case ToolNames.InsertSlide:
                 {
-                    string title = RequireBounded(args.Get("title", "") ?? "", MaxSlideTitleChars, "slide title", toolName);
-                    string body = RequireBounded(args.Get("body", "") ?? "", MaxSlideBodyChars, "slide body", toolName);
-                    int requested = ParseInt(args.Get("index", "0"), 0);
+                    string title = RequireTextArg(args, "title", MaxSlideTitleChars, "slide title", toolName);
+                    string body = RequireTextArg(args, "body", MaxSlideBodyChars, "slide body", toolName);
+                    int requested = InsertIndexArg(args);
                     int index = NormalizeInsertIndex(requested);
                     var slide = PowerPointMasterCom.AddSlide(pres, index,
                         !string.IsNullOrEmpty(title),
@@ -2175,13 +2768,18 @@ namespace OMNIX.Core.Context
                         Ppt.PpSlideLayout.ppLayoutText);
                     // Stamp the stable id immediately: if a later COM
                     // call in this apply fails, the partial journal
-                    // entry can still delete exactly this slide.
-                    if (_pendingNewSlideSnapshot != null)
+                    // entry can still delete exactly this slide. Only
+                    // the exact previewed arguments stamp; a stale
+                    // pending snapshot is cleared, never stamped.
+                    if (_pendingNewSlideSnapshot != null &&
+                        string.Equals(_pendingNewSlideArgs, argumentsJson,
+                            StringComparison.Ordinal))
                     {
                         _pendingNewSlideSnapshot.SlideId = SafeSlideId(slide);
                         _pendingNewSlideSnapshot.SlideIndex = slide.SlideIndex;
-                        _pendingNewSlideSnapshot = null;
                     }
+                    _pendingNewSlideSnapshot = null;
+                    _pendingNewSlideArgs = null;
                     Ppt.Shape titleShape, bodyShape;
                     PowerPointMasterCom.FindTitleBody(slide,
                         out titleShape, out bodyShape);
@@ -2252,7 +2850,20 @@ namespace OMNIX.Core.Context
                     Ppt.Slide slide = GetSlide(idx);
                     if (slide == null)
                         throw new OmnixException(ErrorCode.CORE_ERROR, "Cannot resolve target slide.", toolName, "Open or select the target slide.");
-                    string notes = RequireBounded(args.Get("notes", "") ?? "", MaxSpeakerNotesChars, "speaker notes", toolName);
+                    // Identity guard for the previewed target: slides
+                    // inserted/deleted while confirmation was open make
+                    // the index name a different slide.
+                    bool pendingMatches = string.Equals(_pendingNotesArgs,
+                        argumentsJson, StringComparison.Ordinal);
+                    int pendingSlideId = _pendingNotesSlideId;
+                    _pendingNotesArgs = null;
+                    _pendingNotesSlideId = 0;
+                    if (pendingMatches && pendingSlideId != 0 &&
+                        SafeSlideId(slide) != pendingSlideId)
+                        throw new OmnixException(ErrorCode.CORE_ERROR,
+                            "The target slide changed after the preview was approved; nothing was written.",
+                            toolName, "Re-preview the notes for the intended slide.");
+                    string notes = RequireTextArg(args, "notes", MaxSpeakerNotesChars, "speaker notes", toolName);
                     var noteShape = GetNotesBodyShape(slide);
                     if (noteShape == null || noteShape.TextFrame == null)
                         throw new OmnixException(ErrorCode.CORE_ERROR,
@@ -2309,8 +2920,53 @@ namespace OMNIX.Core.Context
 
         private static int ParseInt(string s, int fallback)
         {
+            // Persian/Arabic digits ("۲") are how Dari requests name a
+            // slide; plain int.TryParse failed and the caller silently
+            // fell back (append / active slide).
             int v;
-            return int.TryParse(s, out v) ? v : fallback;
+            return HostGuards.TryParseIntArg(s, out v) ? v : fallback;
+        }
+
+        /// <summary>insert_slide index: absent/empty = append (0). An
+        /// explicitly supplied but invalid index (unparsable, zero or
+        /// negative) must refuse, never silently append at the end.</summary>
+        private static int InsertIndexArg(ToolArguments args)
+        {
+            string raw = args.Get("index", "");
+            if (string.IsNullOrWhiteSpace(raw)) return 0;
+            int v;
+            if (!HostGuards.TryParseIntArg(raw.Trim(), out v) || v < 1)
+                throw new ArgumentException(
+                    "index must be a one-based slide position; " +
+                    "omit it to append at the end. No slide was created.");
+            return v;
+        }
+
+        /// <summary>Strict bounded plain-text argument: a JSON object/
+        /// array/number must not be stringified into slide text, and
+        /// control/bidi-override characters are refused (see
+        /// PowerPointFidelity.ValidatePlainText).</summary>
+        private static string RequireTextArg(ToolArguments args, string key,
+            int limit, string label, string toolName)
+        {
+            var token = args.Token(key);
+            if (token != null &&
+                token.Type != Newtonsoft.Json.Linq.JTokenType.Null &&
+                token.Type != Newtonsoft.Json.Linq.JTokenType.String)
+                throw new OmnixException(ErrorCode.CORE_ERROR,
+                    "PowerPoint " + label + " must be a string.", toolName,
+                    "Send " + key + " as a JSON string.");
+            string value = token == null ||
+                token.Type == Newtonsoft.Json.Linq.JTokenType.Null
+                ? "" : (string)token;
+            try { PowerPointFidelity.ValidatePlainText(value, label); }
+            catch (ArgumentException ex)
+            {
+                throw new OmnixException(ErrorCode.CORE_ERROR,
+                    ex.Message, toolName,
+                    "Remove invisible control characters and retry.");
+            }
+            return RequireBounded(value, limit, label, toolName);
         }
 
         private static string RequireBounded(string value, int limit, string label, string toolName)
@@ -2631,6 +3287,10 @@ namespace OMNIX.Core.Context
                 {
                     var plan = Agent.Database.DesignSystem.Ppt.PlanFor(persian);
                     range.Font.Name = plan.FontName;
+                    // Complex-script font: Persian runs render with
+                    // NameComplexScript, so Font.Name alone left
+                    // Dari text in the theme's complex-script font.
+                    range.Font.NameComplexScript = plan.FontName;
                     range.Font.Size = title
                         ? plan.TitleFontSizePt : plan.BodyFontSizePt;
                     range.Font.Bold = title
@@ -2640,9 +3300,63 @@ namespace OMNIX.Core.Context
                         title ? plan.TitleColorHex : plan.BodyColorHex);
                 }
                 if (PowerPointFidelity.ApplyScriptAlignment(design, persian))
+                {
                     range.ParagraphFormat.Alignment = persian
                         ? Ppt.PpParagraphAlignment.ppAlignRight
                         : Ppt.PpParagraphAlignment.ppAlignLeft;
+                    // Alignment alone leaves paragraph direction
+                    // LTR: embedded numbers/Latin/punctuation in a
+                    // new Persian slide ordered wrongly.
+                    try
+                    {
+                        shape.TextFrame2.TextRange.ParagraphFormat
+                            .TextDirection = persian
+                            ? Office.MsoTextDirection
+                                .msoTextDirectionRightToLeft
+                            : Office.MsoTextDirection
+                                .msoTextDirectionLeftToRight;
+                    }
+                    catch { }
+                }
+            }
+            catch { /* design is cosmetic; text already written */ }
+        }
+
+        /// <summary>Per-cell script design: Persian cells align
+        /// right with RTL paragraph direction (alignment alone
+        /// orders embedded numbers/Latin wrongly), English cells
+        /// left/LTR. Table design runs on the empty table, so
+        /// table.cell_text re-runs this once real text lands.
+        /// </summary>
+        public static void ApplyCellTextDesign(
+            Ppt.Shape cellShape, bool persian)
+        {
+            try
+            {
+                if (cellShape == null ||
+                    cellShape.HasTextFrame !=
+                        Office.MsoTriState.msoTrue) return;
+                var range = cellShape.TextFrame.TextRange;
+                range.ParagraphFormat.Alignment = persian
+                    ? Ppt.PpParagraphAlignment.ppAlignRight
+                    : Ppt.PpParagraphAlignment.ppAlignLeft;
+                try
+                {
+                    cellShape.TextFrame2.TextRange.ParagraphFormat
+                        .TextDirection = persian
+                        ? Office.MsoTextDirection
+                            .msoTextDirectionRightToLeft
+                        : Office.MsoTextDirection
+                            .msoTextDirectionLeftToRight;
+                }
+                catch { }
+                if (persian)
+                {
+                    string font = Agent.Database.DesignSystem
+                        .Ppt.PlanFor(true).FontName;
+                    range.Font.Name = font;
+                    range.Font.NameComplexScript = font;
+                }
             }
             catch { /* design is cosmetic; text already written */ }
         }
@@ -2679,12 +3393,19 @@ namespace OMNIX.Core.Context
                             r == 1 ? headerFill : (r % 2 == 0 ? bandFill : paper);
                         cell.Shape.Fill.Solid();
                         var range = cell.Shape.TextFrame.TextRange;
+                        bool cellPersian = Agent.Database.DesignSystem
+                            .IsPersianText(range.Text ?? "");
+                        string cellFont = Agent.Database.DesignSystem
+                            .Ppt.PlanFor(cellPersian).FontName;
+                        range.Font.Name = cellFont;
+                        range.Font.NameComplexScript = cellFont;
                         range.Font.Size =
                             Agent.Database.DesignSystem.Ppt.MinimumFontSize;
                         range.Font.Bold = r == 1
                             ? Office.MsoTriState.msoTrue
                             : Office.MsoTriState.msoFalse;
                         range.Font.Color.RGB = r == 1 ? headerFont : ink;
+                        ApplyCellTextDesign(cell.Shape, cellPersian);
                     }
             }
             catch { /* design is cosmetic; the table itself already exists */ }

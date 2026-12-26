@@ -60,6 +60,7 @@ internal static class LaneMathTests
         CurrencySeparation();
         CancelledSemantics();
         StockAndBalanceFuzz();
+        OptionalOperandGuards();
         GuardsAndCatalogue();
     }
 
@@ -254,7 +255,7 @@ internal static class LaneMathTests
             var entity = spec.Entity("pay");
             Check(AccountingSemantics.IsMoneyLike(entity, entity.Field("balance")),
                 "math currency: derived balance is money despite bare label");
-            Check(spec.Summary.Metrics.Where(m => m.SumField == "balance").Count() == 2 &&
+            Check(spec.Summary.Metrics.Where(m => m.SumField == "balance").Count() == 3 &&
                   spec.Summary.Metrics.All(m => m.Aggregate != "sum" ||
                       m.Field != "balance"),
                 "math currency: auto-summary splits balance per currency");
@@ -269,8 +270,7 @@ internal static class LaneMathTests
                 .SelectMany(s => s.Checks.OfType<JObject>())
                 .Where(c => (string)c["kind"] == "formula")
                 .Select(c => Convert.ToDouble(c["value"])).OrderBy(v => v).ToList();
-            Check(balanceTotals.Count == 2 && balanceTotals[0] == 30 &&
-                  balanceTotals[1] == 600,
+            Check(balanceTotals.Count == 2 && balanceTotals[0] == 30 && balanceTotals[1] == 600,
                 "math currency: balance totals 600 AFN / 30 USD, لغو excluded",
                 string.Join(",", balanceTotals));
         }
@@ -440,6 +440,127 @@ internal static class LaneMathTests
             "math balance: balance=ROUND(ROUND(qty*rate)-paid) (n=500, seeded)");
     }
 
+    // ---------- optional additive operands ----------
+
+    private static void OptionalOperandGuards()
+    {
+        // Overload shape: only required cells gate the COUNT guard;
+        // empty required falls back to every input (capacity rows
+        // stay blank); a required cell outside the inputs throws.
+        _eq("=IF(COUNT($F5)<1,\"\",IFERROR($F5-$G5,\"\"))",
+            FormulaCatalog.GuardedArithmetic("$F5-$G5",
+                new List<string> { "$F5", "$G5" },
+                new List<string> { "$F5" }),
+            "math optional: overload guards required cells only");
+        _eq("=IF(COUNT($F5,$G5)<2,\"\",IFERROR($F5-$G5,\"\"))",
+            FormulaCatalog.GuardedArithmetic("$F5-$G5",
+                new List<string> { "$F5", "$G5" }, new List<string>()),
+            "math optional: empty required means all inputs required");
+        bool subsetThrows = false;
+        try
+        {
+            FormulaCatalog.GuardedArithmetic("$F5-$G5",
+                new List<string> { "$F5", "$G5" },
+                new List<string> { "$H5" });
+        }
+        catch (ArgumentException) { subsetThrows = true; }
+        Check(subsetThrows,
+            "math optional: required cell outside inputs throws");
+
+        // Full-credit sale: paid blank is 0, balance = total, and the
+        // evaluator mirrors Excel so totals postconditions count it.
+        var credit = Parse(SalesSpec(
+            "{\"item\":\"الف\",\"qty\":2,\"rate\":1000,\"status\":\"تکمیل\"}"),
+            "math optional: full-credit spec parses");
+        if (credit != null)
+        {
+            var e = credit.Entity("sales");
+            _eq("=IF(COUNT($E5)<1,\"\",IFERROR(ROUND($E5-IF(COUNT($F5)=0,0,$F5),0),\"\"))",
+                DatabaseCompiler.FormulaFor(credit, e, e.Field("balance"), 5, 204),
+                "math optional: balance guard requires total only, paid blank = 0");
+            double balance;
+            Check(DatabaseCompiler.TryEvaluateFormula(credit, e,
+                    e.Field("balance"), e.Rows[0], out balance) && balance == 2000,
+                "math optional: evaluator balance = total when paid omitted",
+                balance.ToString(CultureInfo.InvariantCulture));
+        }
+        // Anchor missing: paid present but no qty/rate -> total blank,
+        // balance must stay blank (evaluator refuses).
+        var anchorless = Parse(SalesSpec(
+            "{\"item\":\"الف\",\"paid\":500,\"status\":\"تکمیل\"}"),
+            "math optional: anchorless spec parses");
+        if (anchorless != null)
+        {
+            var e = anchorless.Entity("sales");
+            double balance;
+            Check(!DatabaseCompiler.TryEvaluateFormula(anchorless, e,
+                    e.Field("balance"), e.Rows[0], out balance),
+                "math optional: balance blank when total itself is missing");
+        }
+
+        // Baselines are not optional: blank meter_start / computed
+        // book_stock is an incomplete row, never 0.
+        var fuel = Parse(
+            "{\"title\":\"تانک\",\"language\":\"fa\",\"entities\":[{" +
+            "\"key\":\"pumps\",\"sheet\":\"پمپ‌ها\",\"title\":\"پمپ‌ها\",\"fields\":[" +
+            "{\"key\":\"meter_current\",\"label\":\"میتر فعلی\",\"type\":\"number\"}," +
+            "{\"key\":\"meter_start\",\"label\":\"میتر شروع\",\"type\":\"number\"}," +
+            "{\"key\":\"litres\",\"label\":\"لیتر\",\"type\":\"formula\"," +
+            "\"formula\":\"{meter_current}-{meter_start}\"}]," +
+            "\"rows\":[{\"meter_current\":123456}]}]}",
+            "math optional: fuel spec parses");
+        if (fuel != null)
+        {
+            var e = fuel.Entity("pumps");
+            string formula = DatabaseCompiler.FormulaFor(fuel, e,
+                e.Field("litres"), 5, 204);
+            Check(formula.Contains("COUNT($B5,$C5)<2"),
+                "math optional: meter_start stays required", formula);
+            double litres;
+            Check(!DatabaseCompiler.TryEvaluateFormula(fuel, e,
+                    e.Field("litres"), e.Rows[0], out litres),
+                "math optional: litres blank when meter_start omitted");
+        }
+
+        // Multiplicative context: discount inside qty*(sell-discount)
+        // stays required; a typed making_total after a product is
+        // optional, its product operands are not.
+        var mixed = Parse(
+            "{\"title\":\"طلا\",\"language\":\"fa\",\"entities\":[{" +
+            "\"key\":\"sales\",\"sheet\":\"فروش\",\"title\":\"فروش\",\"fields\":[" +
+            "{\"key\":\"qty\",\"label\":\"مقدار\",\"type\":\"number\"}," +
+            "{\"key\":\"sell_price\",\"label\":\"قیمت فروش (افغانی)\",\"type\":\"money\"}," +
+            "{\"key\":\"discount\",\"label\":\"تخفیف (افغانی)\",\"type\":\"money\"}," +
+            "{\"key\":\"profit\",\"label\":\"مفاد (افغانی)\",\"type\":\"formula\"," +
+            "\"formula\":\"{qty}*({sell_price}-{discount})\"}," +
+            "{\"key\":\"making_total\",\"label\":\"اجرت (افغانی)\",\"type\":\"money\"}," +
+            "{\"key\":\"approx_total\",\"label\":\"مجموع (افغانی)\",\"type\":\"formula\"," +
+            "\"formula\":\"{qty}*{sell_price}+{making_total}\"}]," +
+            "\"rows\":[{\"qty\":2,\"sell_price\":1000}]}]}",
+            "math optional: mixed spec parses");
+        if (mixed != null)
+        {
+            var e = mixed.Entity("sales");
+            string profit = DatabaseCompiler.FormulaFor(mixed, e,
+                e.Field("profit"), 5, 204);
+            Check(profit.Contains("COUNT($B5,$C5,$D5)<3"),
+                "math optional: discount inside a product stays required", profit);
+            string approx = DatabaseCompiler.FormulaFor(mixed, e,
+                e.Field("approx_total"), 5, 204);
+            Check(approx.Contains("COUNT($B5,$C5)<2"),
+                "math optional: typed making_total after product is optional",
+                approx);
+            double value;
+            Check(DatabaseCompiler.TryEvaluateFormula(mixed, e,
+                    e.Field("approx_total"), e.Rows[0], out value) && value == 2000,
+                "math optional: evaluator approx_total without making_total",
+                value.ToString(CultureInfo.InvariantCulture));
+            Check(!DatabaseCompiler.TryEvaluateFormula(mixed, e,
+                    e.Field("profit"), e.Rows[0], out value),
+                "math optional: evaluator profit blank without discount");
+        }
+    }
+
     // ---------- guards / catalogue ----------
 
     private static void GuardsAndCatalogue()
@@ -453,10 +574,10 @@ internal static class LaneMathTests
             FormulaCatalog.GuardedArithmetic("$A5*$B5",
                 new List<string> { "$A5", "$B5" }),
             "math guard: multiplication overflow IFERROR");
-        _eq("=IF(COUNT($A5,$B5)<2,\"\",$A5-$B5)",
+        _eq("=IF(COUNT($A5,$B5)<2,\"\",IFERROR($A5-$B5,\"\"))",
             FormulaCatalog.GuardedArithmetic("$A5-$B5",
                 new List<string> { "$A5", "$B5" }),
-            "math guard: subtraction unguarded (cannot overflow)");
+            "math guard: subtraction overflow IFERROR");
 
         var overflow = Parse(SalesSpec(
             "{\"item\":\"الف\",\"qty\":999999999999999,\"rate\":999999999999999," +

@@ -39,14 +39,24 @@ namespace OMNIX.Core.Ui
         private readonly Image _image;
         private readonly FlowDocument _doc;
         private string _rawText = "";
+        private Run _streamingRun; // single isolate over _rawText while streaming
+        private int _streamingPaintedLength; // _rawText length at last streaming paint
+        private DateTime _streamingPaintedUtc; // last streaming paint time
         private bool _markdownDirty = true; // text changed while hidden/unloaded
         private readonly DateTime _timestampUtc;
         private DispatcherTimer _copyFeedbackTimer;
+        private DispatcherTimer _streamingFlushTimer;
 
         public string RawText { get { return _rawText; } }
         internal RichTextBox BodyForSelection { get { return _body; } }
+        private bool _rangeSelected;
         internal void SetRangeSelected(bool selected)
         {
+            // Drag-selection calls this for every bubble on every
+            // mouse-move; an unchanged state must not invalidate
+            // style/layout 100x per move.
+            if (_rangeSelected == selected) return;
+            _rangeSelected = selected;
             if (selected) SetResourceReference(Border.BackgroundProperty, "B.Surface");
             else Background = Brushes.Transparent;
         }
@@ -84,7 +94,8 @@ namespace OMNIX.Core.Ui
         private string TimeText(string lang)
         {
             return Localization.BidiText.LocalizeDigits(
-                _timestampUtc.ToLocalTime().ToString("HH:mm"),
+                _timestampUtc.ToLocalTime().ToString("HH:mm",
+                    System.Globalization.CultureInfo.InvariantCulture),
                 Localization.Strings.IsPersian(lang));
         }
 
@@ -118,6 +129,15 @@ namespace OMNIX.Core.Ui
                 System.Windows.Automation.AutomationProperties.SetName(
                     _image, Localization.Strings.T("S.Chat.AttachedImage", lang));
             bool persian = Localization.Strings.IsPersian(lang);
+            // Bubble/time side was fixed at construction: after an
+            // fa/en switch existing bubbles stayed on the old side.
+            HorizontalAlignment = IsUser
+                ? (persian ? HorizontalAlignment.Left
+                           : HorizontalAlignment.Right)
+                : (persian ? HorizontalAlignment.Right
+                           : HorizontalAlignment.Left);
+            if (_timeLabel != null)
+                _timeLabel.HorizontalAlignment = HorizontalAlignment;
             if (!string.IsNullOrEmpty(_resultSummaryFa) ||
                 !string.IsNullOrEmpty(_resultSummaryEn))
                 SetResultSummary(_resultSummaryFa, _resultSummaryEn, persian);
@@ -149,7 +169,12 @@ namespace OMNIX.Core.Ui
             Margin = new Thickness(2, 2, 2, 2);
             MaxWidth = 560; // ChatView narrows this to a fraction of the pane width.
             Background = Brushes.Transparent;
-            HorizontalAlignment = IsUser ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+            // End side for own messages, start side for AI: physical
+            // Right/Left swap in Persian RTL.
+            bool persianPane = Localization.Strings.IsPersian(lang);
+            HorizontalAlignment = IsUser
+                ? (persianPane ? HorizontalAlignment.Left : HorizontalAlignment.Right)
+                : (persianPane ? HorizontalAlignment.Right : HorizontalAlignment.Left);
 
             var stack = new StackPanel();
 
@@ -158,7 +183,7 @@ namespace OMNIX.Core.Ui
             // message text itself copies it.
             _header = new TextBlock
             {
-                FontSize = 10.5,
+                FontSize = 11,
                 FontWeight = FontWeights.SemiBold,
                 Margin = new Thickness(2, 0, 2, 2),
                 TextTrimming = TextTrimming.CharacterEllipsis,
@@ -191,6 +216,7 @@ namespace OMNIX.Core.Ui
                 Padding = new Thickness(0),
                 VerticalContentAlignment = VerticalAlignment.Top,
                 Cursor = Cursors.Hand,
+                SelectionOpacity = 0.85,
                 ToolTip = Localization.Strings.T("S.Chat.Copy", lang)
             };
             System.Windows.Automation.AutomationProperties.SetAutomationId(
@@ -203,6 +229,7 @@ namespace OMNIX.Core.Ui
             _body.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
             _body.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
             _body.IsDocumentEnabled = true;
+            _body.IsTabStop = false;
             _body.PreviewMouseLeftButtonUp += OnBodyClicked;
             stack.Children.Add(_body);
 
@@ -210,10 +237,11 @@ namespace OMNIX.Core.Ui
             _timeLabel = new TextBlock
             {
                 Text = TimeText(lang),
-                FontSize = 9,
+                FontSize = 11,
                 Margin = new Thickness(2, 1, 2, 0),
                 HorizontalAlignment = IsUser
-                    ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+                    ? (persianPane ? HorizontalAlignment.Left : HorizontalAlignment.Right)
+                    : (persianPane ? HorizontalAlignment.Right : HorizontalAlignment.Left),
                 Visibility = IsUser ? Visibility.Visible : Visibility.Collapsed
             };
             System.Windows.Automation.AutomationProperties.SetAutomationId(
@@ -266,6 +294,9 @@ namespace OMNIX.Core.Ui
                 _image, Localization.Strings.T("S.Chat.AttachedImage", lang));
             stack.Children.Add(_image);
 
+            // Themed selection (forced-colors Highlight in HC).
+            _body.SetResourceReference(RichTextBox.SelectionBrushProperty, "B.Selection");
+            _body.SetResourceReference(RichTextBox.SelectionTextBrushProperty, "B.SelectionForeground");
             _body.SetResourceReference(Control.ForegroundProperty,
                 IsUser ? "B.BubbleUserForeground" : "B.BubbleAiForeground");
             Child = stack;
@@ -287,7 +318,10 @@ namespace OMNIX.Core.Ui
             Loaded += (sender, args) =>
             {
                 ApplyResolvedThemeResources();
-                if(IsVisible) AppendMarkdown(_rawText);
+                // Reparenting (float/dock, tab switch) re-fires Loaded
+                // without Unloaded: re-rendering every bubble there
+                // destroyed selection and cost a full markdown pass.
+                if(IsVisible && _markdownDirty) AppendMarkdown(_rawText);
                 // Loaded can re-fire on reparenting without an intervening
                 // Unloaded; never stack duplicate singleton subscriptions.
                 Theming.ThemeManager.Instance.ThemeChanged -= RefreshTheme;
@@ -388,20 +422,31 @@ namespace OMNIX.Core.Ui
             {
                 var citation = citations[i];
                 if (citation == null) continue;
-                string text = (string.IsNullOrEmpty(citation.Label) ? "" : citation.Label + " · ")
-                              + citation.Format(persian);
+                // Approval-adjacent surface: bidi spoofing controls
+                // (U+202E etc.) in document/model text must not
+                // visually reverse the cited target, same strip as
+                // the write-preview dialogs.
+                string text = Localization.BidiText.StripSpoofingControls(
+                    (string.IsNullOrEmpty(citation.Label) ? "" : citation.Label + " · ")
+                    + citation.Format(persian));
                 var chip = new Button
                 {
-                    Content = Localization.BidiText.ForUi(text, persian),
-                    FontSize = 10.5,
+                    // Sheet/range text is data: a single '_' would
+                    // become an access key (hidden, Alt-activated),
+                    // so the chip would not show the cited target.
+                    Content = Localization.BidiText.ForUi(
+                        text.Replace("_", "__"), persian),
+                    FontSize = 11,
                     MinHeight = 24,
                     Padding = new Thickness(7, 2, 7, 3),
                     Margin = new Thickness(2, 0, 2, 4),
                     BorderThickness = new Thickness(1),
                     Cursor = Cursors.Hand,
-                    ToolTip = string.IsNullOrEmpty(citation.Explanation)
-                        ? Localization.BidiText.ForUi(citation.Format(persian), persian)
-                        : Localization.BidiText.ForUi(citation.Explanation, persian)
+                    ToolTip = Localization.BidiText.ForUi(
+                        Localization.BidiText.StripSpoofingControls(
+                            string.IsNullOrEmpty(citation.Explanation)
+                                ? citation.Format(persian)
+                                : citation.Explanation), persian)
                 };
                 FlatButton.Apply(chip);
                 chip.SetResourceReference(Control.BackgroundProperty, "B.Surface");
@@ -427,7 +472,7 @@ namespace OMNIX.Core.Ui
                 {
                     Text = "+" + Localization.BidiText.LocalizeDigits(
                         (citations.Count - shown).ToString(), persian),
-                    FontSize = 10.5,
+                    FontSize = 11,
                     VerticalAlignment = VerticalAlignment.Center,
                     Margin = new Thickness(2, 0, 2, 4)
                 };
@@ -446,6 +491,13 @@ namespace OMNIX.Core.Ui
         /// honest reason when no before-snapshot exists. Callbacks run on
         /// the UI thread; onReject returns true when the revert succeeded.
         /// </summary>
+        private static string TruncateForTooltip(string text)
+        {
+            if (string.IsNullOrEmpty(text) || text.Length <= 400) return text ?? "";
+            return text.Substring(0,
+                char.IsHighSurrogate(text[399]) ? 399 : 400) + "…";
+        }
+
         public void SetJournalEntries(IList<Tools.JournalEntry> entries, bool persian,
             Action<Tools.JournalEntry> onAccept,
             Func<Tools.JournalEntry, bool> onReject,
@@ -477,19 +529,33 @@ namespace OMNIX.Core.Ui
             title.SetResourceReference(TextBlock.ForegroundProperty, "B.Foreground");
             _journalPanel.Children.Add(title);
 
+            int shownJournal = 0;
             foreach (var entry in entries)
             {
                 if (entry == null) continue;
+                // Bounded rows: a many-write build built hundreds of
+                // 5-control rows (full Before/After retained in each
+                // tooltip), rebuilt on every language switch.
+                if (++shownJournal > 50) break;
                 var row = new StackPanel { Margin = new Thickness(0, 0, 0, 4) };
-                string target = !string.IsNullOrEmpty(entry.TargetLabel)
-                    ? entry.TargetLabel : (entry.Title ?? entry.ToolName ?? "");
+                // Accept/Reject decision surface: strip bidi spoofing
+                // controls from target and Before/After, exactly as
+                // the modal write preview does — a U+202E here could
+                // reverse the sheet/range/value being reverted.
+                string target = Localization.BidiText.StripSpoofingControls(
+                    !string.IsNullOrEmpty(entry.TargetLabel)
+                        ? entry.TargetLabel
+                        : (entry.Title ?? entry.ToolName ?? ""));
                 var label = new TextBlock
                 {
                     Text = Localization.BidiText.ForUi(target, persian),
                     FontSize = 11,
                     TextWrapping = TextWrapping.Wrap,
                     ToolTip = Localization.BidiText.ForUi(
-                        (entry.Before ?? "") + "\n→\n" + (entry.After ?? ""), persian)
+                        Localization.BidiText.StripSpoofingControls(
+                            TruncateForTooltip(entry.Before)) + "\n→\n" +
+                        Localization.BidiText.StripSpoofingControls(
+                            TruncateForTooltip(entry.After)), persian)
                 };
                 label.SetResourceReference(TextBlock.ForegroundProperty, "B.Foreground");
                 System.Windows.Automation.AutomationProperties.SetAutomationId(
@@ -505,7 +571,7 @@ namespace OMNIX.Core.Ui
                 {
                     FontSize = 11,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(6, 0, 0, 0),
+                    Margin = new Thickness(3, 0, 3, 0),
                     TextWrapping = TextWrapping.Wrap
                 };
                 stateText.SetResourceReference(TextBlock.ForegroundProperty, "B.ForegroundDim");
@@ -514,20 +580,33 @@ namespace OMNIX.Core.Ui
                 System.Windows.Automation.AutomationProperties.SetLiveSetting(
                     stateText, System.Windows.Automation.AutomationLiveSetting.Polite);
 
+                // SR name carries the target: rows of bare
+                // Accept/Reject are indistinguishable by ear.
                 var accept = MakeJournalButton(
-                    Localization.Strings.T("S.Journal.Accept", lang), "OMNIX.JournalAccept");
+                    Localization.Strings.T("S.Journal.Accept", lang),
+                    "OMNIX.JournalAccept", target);
                 var reject = MakeJournalButton(
-                    Localization.Strings.T("S.Journal.Reject", lang), "OMNIX.JournalReject");
+                    Localization.Strings.T("S.Journal.Reject", lang),
+                    "OMNIX.JournalReject", target);
                 if (!entry.Reversible)
                 {
                     reject.IsEnabled = false;
                     reject.ToolTip = Localization.Strings.T("S.Journal.NotReversible", lang);
+                    // Disabled controls swallow tooltips by default:
+                    // the reason it cannot be rejected never showed.
+                    System.Windows.Controls.ToolTipService.SetShowOnDisabled(reject, true);
                 }
 
                 Action refresh = () =>
                 {
                     bool decided = entry.State == Tools.JournalState.Accepted ||
                                    entry.State == Tools.JournalState.Rejected;
+                    // Deciding disables the just-activated button:
+                    // move focus to the row label's panel first so
+                    // keyboard focus is not dropped to the document.
+                    if (decided && (accept.IsKeyboardFocused ||
+                                    reject.IsKeyboardFocused))
+                        _body.Focus();
                     accept.IsEnabled = !decided;
                     reject.IsEnabled = !decided && entry.Reversible;
                     stateText.Text =
@@ -566,10 +645,26 @@ namespace OMNIX.Core.Ui
                 refresh();
                 _journalPanel.Children.Add(row);
             }
+            if (entries.Count > 50)
+            {
+                var more = new TextBlock
+                {
+                    Text = string.Format(
+                        Localization.Strings.T("S.Review.More", lang),
+                        Localization.BidiText.LocalizeDigits(
+                            (entries.Count - 50).ToString(), persian)),
+                    FontSize = 11,
+                    TextWrapping = TextWrapping.Wrap
+                };
+                more.SetResourceReference(TextBlock.ForegroundProperty,
+                    "B.ForegroundDim");
+                _journalPanel.Children.Add(more);
+            }
             _journalPanel.Visibility = Visibility.Visible;
         }
 
-        private Button MakeJournalButton(string text, string automationId)
+        private Button MakeJournalButton(string text,
+            string automationId, string target)
         {
             var button = new Button
             {
@@ -586,7 +681,11 @@ namespace OMNIX.Core.Ui
             button.SetResourceReference(Control.ForegroundProperty, "B.Foreground");
             button.SetResourceReference(Control.BorderBrushProperty, "B.Border");
             System.Windows.Automation.AutomationProperties.SetAutomationId(button, automationId);
-            System.Windows.Automation.AutomationProperties.SetName(button, text);
+            System.Windows.Automation.AutomationProperties.SetName(button,
+                string.IsNullOrEmpty(target)
+                    ? text
+                    : text + " " + Localization.BidiText
+                        .StripSpoofingControls(target));
             return button;
         }
 
@@ -595,16 +694,38 @@ namespace OMNIX.Core.Ui
             // Clicking the message text copies it; a real text
             // selection is left alone so partial copy still works.
             if (_body != null && !_body.Selection.IsEmpty) return;
+            // A markdown link click navigates; it must not also
+            // overwrite the clipboard with the whole message.
+            var source = e.OriginalSource as DependencyObject;
+            while (source != null)
+            {
+                if (source is System.Windows.Documents.Hyperlink) return;
+                var fce = source as FrameworkContentElement;
+                source = fce != null ? fce.Parent
+                    : source is System.Windows.Media.Visual
+                        ? System.Windows.Media.VisualTreeHelper.GetParent(source)
+                        : null;
+            }
             RuntimeDiagnosticJournal.Ui("copy_message",
                 "chars=" + (_rawText != null ? _rawText.Length : 0));
             if (string.IsNullOrEmpty(_rawText)) return;
-            try { Clipboard.SetText(_rawText); }
-            catch { return; }
             string lang = UiLanguage;
+            bool copied = true;
+            try { Clipboard.SetText(_rawText); }
+            catch (Exception ex)
+            {
+                // Visible failure: a silent return looked exactly
+                // like a successful copy (clipboard unchanged).
+                Logger.Error("ui", "Copy message failed", ex);
+                copied = false;
+            }
+            string feedback = copied
+                ? "✓ " + Localization.Strings.T("S.Chat.Copied", lang)
+                : Localization.Strings.T("S.Chat.CopyFailed", lang);
             if (IsUser && _timeLabel != null)
-                _timeLabel.Text = "✓ " + Localization.Strings.T("S.Chat.Copied", lang);
+                _timeLabel.Text = feedback;
             else
-                _header.Text = "✓ " + Localization.Strings.T("S.Chat.Copied", lang);
+                _header.Text = feedback;
             if (_copyFeedbackTimer == null)
             {
                 _copyFeedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
@@ -645,6 +766,9 @@ namespace OMNIX.Core.Ui
                 {
                     image.BeginInit();
                     image.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                    // Display cap is MaxHeight=160 in a narrow pane:
+                    // bound the decode instead of retaining 24 MP.
+                    image.DecodePixelWidth = 800;
                     image.StreamSource = ms;
                     image.EndInit();
                 }
@@ -681,7 +805,11 @@ namespace OMNIX.Core.Ui
         /// Only this bubble's last paragraph grows — no list rebuild per token.</summary>
         public void AppendStreamingText(string chunk)
         {
-            if (string.IsNullOrEmpty(chunk)) return;
+            // Empty chunk is the flush-timer tick: paint the
+            // throttled tail even if no further chunk arrives.
+            if (string.IsNullOrEmpty(chunk) &&
+                (_streamingRun == null ||
+                 _streamingPaintedLength >= _rawText.Length)) return;
             if (!Dispatcher.CheckAccess())
             {
                 // BeginInvoke preserves order, so queued chunks stay sequenced.
@@ -693,24 +821,88 @@ namespace OMNIX.Core.Ui
             RaiseTextUpdated(true);
             if (!IsLoaded || !IsVisible) { _markdownDirty = true; return; }
             _markdownDirty = false;
+            // Paint throttle for very long answers: assigning the
+            // whole text to the run re-lays-out the full paragraph
+            // every 150ms flush (O(n^2) layout over the stream).
+            // Past 32k chars, repaint only every 4k new chars; the
+            // final markdown render always paints everything.
+            // Time flush too: a stream pausing (tool phase, slow
+            // provider) after crossing the threshold left up to
+            // 4k received chars invisible indefinitely.
+            if (_streamingRun != null && _rawText.Length > 32768 &&
+                _rawText.Length - _streamingPaintedLength < 4096 &&
+                (DateTime.UtcNow - _streamingPaintedUtc).TotalSeconds < 1)
+            {
+                _markdownDirty = true; // tab-away/back repaints too
+                // The 1s flush was only re-checked on the NEXT
+                // chunk: a provider/tool pause left up to ~4k
+                // received chars invisible indefinitely.
+                ScheduleStreamingFlush();
+                return;
+            }
             var paragraph = _doc.Blocks.LastBlock as Paragraph;
             if (paragraph == null)
             {
                 paragraph = new Paragraph { Margin = new Thickness(0), LineHeight = BodyLineHeight };
                 _doc.Blocks.Add(paragraph);
             }
-            var streamingRun = new Run(Localization.BidiText.ForUi(chunk, _doc.FlowDirection == FlowDirection.RightToLeft));
-            streamingRun.SetResourceReference(
-                TextElement.BackgroundProperty,
-                IsUser ? "B.BubbleUser" : "B.BubbleAi");
-            streamingRun.SetResourceReference(
-                TextElement.ForegroundProperty,
-                IsUser ? "B.BubbleUserForeground" : "B.BubbleAiForeground");
-            paragraph.Inlines.Add(streamingRun);
-            if (firstChunk)
-                _doc.FlowDirection = MarkdownRenderer.DetectFlowDirection(chunk);
+            // ONE isolate over the accumulated text, re-detected per
+            // flush: isolating each ~150ms chunk separately laid the
+            // isolates out right-to-left in an RTL bubble (scrambled
+            // stream), and locking direction to chunk 1 pinned a
+            // Persian body LTR behind an English/code intro.
+            _doc.FlowDirection = MarkdownRenderer.DetectFlowDirection(_rawText);
+            if (_streamingRun == null || !paragraph.Inlines.Contains(_streamingRun))
+            {
+                // A tab switch / theme flip mid-stream re-rendered
+                // the partial answer as markdown (AppendMarkdown
+                // nulls _streamingRun); appending a fresh whole-text
+                // run after it showed the answer TWICE until the
+                // final render. The streaming preview is plain text
+                // over the whole _rawText, so it replaces the doc.
+                _doc.Blocks.Clear();
+                paragraph = new Paragraph { Margin = new Thickness(0), LineHeight = BodyLineHeight };
+                _doc.Blocks.Add(paragraph);
+                _streamingRun = new Run();
+                _streamingRun.SetResourceReference(
+                    TextElement.BackgroundProperty,
+                    IsUser ? "B.BubbleUser" : "B.BubbleAi");
+                _streamingRun.SetResourceReference(
+                    TextElement.ForegroundProperty,
+                    IsUser ? "B.BubbleUserForeground" : "B.BubbleAiForeground");
+                paragraph.Inlines.Add(_streamingRun);
+            }
+            // Bounded: re-isolating the WHOLE answer with regex on
+            // every flush is O(n^2) over a long stream. Past 32k
+            // chars the plain text (WPF bidi still applies, doc
+            // direction already detected) is shown; the final
+            // markdown render re-isolates per paragraph.
+            _streamingRun.Text = _rawText.Length > 32768
+                ? _rawText
+                : Localization.BidiText.ForUi(_rawText,
+                    _doc.FlowDirection == FlowDirection.RightToLeft);
+            _streamingPaintedLength = _rawText.Length;
+            _streamingPaintedUtc = DateTime.UtcNow;
             // No ScrollToEnd here: the bubble sizes to content inside the outer
             // ScrollViewer, which ChatView follows only while pinned to the bottom.
+        }
+
+        private void ScheduleStreamingFlush()
+        {
+            if (_streamingFlushTimer == null)
+            {
+                _streamingFlushTimer = new DispatcherTimer
+                    { Interval = TimeSpan.FromSeconds(1) };
+                _streamingFlushTimer.Tick += (s, args) =>
+                {
+                    _streamingFlushTimer.Stop();
+                    if (IsLoaded && IsVisible)
+                        AppendStreamingText(string.Empty);
+                    else _markdownDirty = true;
+                };
+            }
+            _streamingFlushTimer.Stop();
+            _streamingFlushTimer.Start();
         }
 
         public void ReplaceText(string fullText)
@@ -720,6 +912,9 @@ namespace OMNIX.Core.Ui
                 PostToUi(() => ReplaceText(fullText));
                 return;
             }
+            // UI thread only: DispatcherTimer.Stop off-thread throws.
+            if (_streamingFlushTimer != null)
+                _streamingFlushTimer.Stop();
             _rawText = fullText ?? "";
             RaiseTextUpdated(false);
             if (!IsLoaded || !IsVisible) { _markdownDirty = true; return; }
@@ -729,6 +924,9 @@ namespace OMNIX.Core.Ui
         private void AppendMarkdown(string text)
         {
             _markdownDirty = false;
+            _streamingRun = null; // doc rebuilt below; run is detached
+            if (string.Equals(text, _rawText, StringComparison.Ordinal))
+                _streamingPaintedLength = _rawText.Length;
             try
             {
                 ApplyResolvedThemeResources();
@@ -772,6 +970,16 @@ namespace OMNIX.Core.Ui
                 if (list != null)
                     foreach (ListItem li in list.ListItems)
                         ApplyLineTint(li.Blocks);
+                // Table body cells: without recursion their runs kept
+                // the white user foreground on the transparent body --
+                // white-on-white in Light theme (only the header cell
+                // background was remapped).
+                var table = item as Table;
+                if (table != null)
+                    foreach (TableRowGroup group in table.RowGroups)
+                        foreach (TableRow row in group.Rows)
+                            foreach (TableCell cell in row.Cells)
+                                ApplyLineTint(cell.Blocks);
             }
         }
 
@@ -787,9 +995,15 @@ namespace OMNIX.Core.Ui
                     run.SetResourceReference(
                         TextElement.BackgroundProperty,
                         IsUser ? "B.BubbleUser" : "B.BubbleAi");
-                    run.SetResourceReference(
-                        TextElement.ForegroundProperty,
-                        IsUser ? "B.BubbleUserForeground" : "B.BubbleAiForeground");
+                    // Runs with their own foreground (markdown
+                    // links, list markers) keep it: tinting every
+                    // run flattened links/markers to plain text.
+                    if (run.ReadLocalValue(
+                            TextElement.ForegroundProperty) ==
+                        DependencyProperty.UnsetValue)
+                        run.SetResourceReference(
+                            TextElement.ForegroundProperty,
+                            IsUser ? "B.BubbleUserForeground" : "B.BubbleAiForeground");
                 }
             }
         }
@@ -807,7 +1021,11 @@ namespace OMNIX.Core.Ui
                 "B.Foreground", "B.ForegroundDim", "B.Border", "B.Accent", "B.Link",
                 "B.CodeBackground", "B.CodeKeyword", "B.CodeString", "B.CodeComment",
                 "B.CodeNumber", "B.BubbleUserForeground", "B.BubbleAiForeground",
-                "B.BubbleUser", "B.BubbleAi"
+                "B.BubbleUser", "B.BubbleAi",
+                // Table headers / danger / success / accent text
+                // resolve inside the document too; missing keys
+                // fell back to black (unreadable in Light theme).
+                "B.Surface", "B.Danger", "B.Success", "B.AccentForeground"
             };
             foreach (string key in keys)
             {

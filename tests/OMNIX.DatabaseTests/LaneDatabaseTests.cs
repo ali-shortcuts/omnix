@@ -179,8 +179,9 @@ internal static class LaneDatabaseTests
         Check(sum.Contains("<>لغو") && sum.Contains("<>حذف‌شده"),
             "lane cancelled: summary sum excludes both status fields", sum);
         string count = SummaryFormula(plan, 1);
-        Check(count.Contains("COUNTIFS") && count.Contains("<>لغو") &&
-              count.Contains("<>حذف‌شده"),
+        Check((count.Contains("COUNTIFS") || count.Contains("SUMPRODUCT")) &&
+              count.Contains("لغو") && count.Contains("حذف‌شده") &&
+              count.Contains("IFERROR"),
             "lane cancelled: summary count excludes cancelled/deleted", count);
         string countif = SummaryFormula(plan, 2);
         Check(countif.Contains("<>حذف‌شده"),

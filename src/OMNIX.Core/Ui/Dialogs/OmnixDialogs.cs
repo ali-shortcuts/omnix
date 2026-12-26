@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
@@ -32,6 +33,30 @@ namespace OMNIX.Core.Ui.Dialogs
         // thread affinity), like Strings.DictionaryFor.
         [ThreadStatic] private static ResourceDictionary _theme;
 
+        // Brush re-resolvers for the dialog being built/shown.
+        // Safe() snapshots colours into local brushes, so swapping
+        // the merged dictionary alone never recoloured the code-
+        // built controls: toggling Windows High Contrast or dark
+        // mode while a confirmation was open left the modal in the
+        // old palette (the pane flipped, the dialog did not).
+        // Every themed property registers here; BuildShell
+        // subscribes to ThemeChanged and re-runs them.
+        [ThreadStatic] private static List<Action> _themeRefreshers;
+
+        private static void Themed(DependencyObject element,
+            DependencyProperty property, string key, Brush fallback)
+        {
+            element.SetValue(property, Safe(key, fallback));
+            if (_themeRefreshers != null)
+                _themeRefreshers.Add(() =>
+                    element.SetValue(property, Safe(key, fallback)));
+        }
+
+        private static void RegisterThemeRefresh(Action refresh)
+        {
+            if (_themeRefreshers != null) _themeRefreshers.Add(refresh);
+        }
+
         private static ResourceDictionary LoadTheme()
         {
             try
@@ -53,6 +78,7 @@ namespace OMNIX.Core.Ui.Dialogs
         private static Window BuildShell(string title)
         {
             _theme = LoadTheme();
+            _themeRefreshers = new List<Action>();
             var w = new Window
             {
                 Title = title,
@@ -66,11 +92,76 @@ namespace OMNIX.Core.Ui.Dialogs
                 MinWidth = Math.Min(380, SystemParameters.WorkArea.Width * 0.95),
                 MaxWidth = Math.Min(460, SystemParameters.WorkArea.Width * 0.95),
                 MaxHeight = Math.Max(320, SystemParameters.WorkArea.Height * 0.92),
+                // Arial-like like every pane view (dialogs used to
+                // fall back to Segoe UI, smaller than the pane).
+                FontFamily = new System.Windows.Media.FontFamily("Arial, Tahoma"),
+                FontSize = 13.5,
                 Background = Safe("B.Background"),
                 Foreground = Safe("B.Foreground", Brushes.Black),
                 UseLayoutRounding = true
             };
             w.Resources.MergedDictionaries.Add(_theme);
+            Themed(w, Control.BackgroundProperty, "B.Background",
+                Brushes.White);
+            Themed(w, Control.ForegroundProperty, "B.Foreground",
+                Brushes.Black);
+            // Follow day/night + High Contrast flips while open:
+            // reload the dictionary (DynamicResource template parts
+            // follow it) and re-resolve every snapshot brush.
+            // Capture THIS dialog's refresher list: the ThreadStatic
+            // slot is another thread's (or another dialog's) when
+            // ThemeManager raises off the UI thread, which every
+            // other subscriber already marshals against.
+            var refreshers = _themeRefreshers;
+            Action onThemeChanged = null;
+            onThemeChanged = delegate
+            {
+                if (!w.Dispatcher.CheckAccess())
+                {
+                    w.Dispatcher.BeginInvoke(onThemeChanged);
+                    return;
+                }
+                try
+                {
+                    var fresh = LoadTheme();
+                    w.Resources.MergedDictionaries.Remove(_theme);
+                    _theme = fresh;
+                    w.Resources.MergedDictionaries.Add(_theme);
+                    foreach (var refresh in refreshers)
+                    {
+                        // One throwing refresher must not abort
+                        // the rest of the palette.
+                        try { refresh(); } catch { }
+                    }
+                    // Title bar follows the flip too, not only
+                    // SourceInitialized.
+                    var hwnd = new System.Windows.Interop
+                        .WindowInteropHelper(w).Handle;
+                    if (hwnd != IntPtr.Zero)
+                    {
+                        bool dark = Theming.ThemeManager.Instance
+                                .IsDarkEffective &&
+                            !Theming.ThemeManager.Instance
+                                .IsHighContrastEffective;
+                        int useDark = dark ? 1 : 0;
+                        if (DwmSetWindowAttribute(hwnd, 20,
+                                ref useDark, 4) != 0)
+                            DwmSetWindowAttribute(hwnd, 19,
+                                ref useDark, 4);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error("ui", "Dialog theme refresh failed", ex);
+                }
+            };
+            Theming.ThemeManager.Instance.ThemeChanged += onThemeChanged;
+            w.Closed += delegate
+            {
+                Theming.ThemeManager.Instance.ThemeChanged -= onThemeChanged;
+                if (object.ReferenceEquals(_themeRefreshers, refreshers))
+                    _themeRefreshers = null;
+            };
             try
             {
                 w.Resources.MergedDictionaries.Add(new ResourceDictionary
@@ -145,6 +236,9 @@ namespace OMNIX.Core.Ui.Dialogs
                 Foreground = Safe(dim ? "B.ForegroundDim" : "B.Foreground", Brushes.Black);
                 TextWrapping = TextWrapping.Wrap;
                 Margin = new Thickness(0, 2, 0, 2);
+                Themed(this, TextBlock.ForegroundProperty,
+                    dim ? "B.ForegroundDim" : "B.Foreground",
+                    Brushes.Black);
             }
         }
 
@@ -160,19 +254,39 @@ namespace OMNIX.Core.Ui.Dialogs
             };
             if (accent)
             {
-                b.Background = Safe("B.Accent", Brushes.MediumPurple);
-                b.Foreground = Safe("B.AccentForeground", Brushes.White);
-                b.BorderBrush = b.Background;
+                Themed(b, Control.BackgroundProperty, "B.Accent",
+                    Brushes.MediumPurple);
+                Themed(b, Control.ForegroundProperty,
+                    "B.AccentForeground", Brushes.White);
+                Themed(b, Control.BorderBrushProperty, "B.Accent",
+                    Brushes.MediumPurple);
             }
             else
             {
-                b.Background = Safe("B.Surface");
-                b.Foreground = Safe("B.Foreground", Brushes.Black);
-                b.BorderBrush = Safe("B.Border", Brushes.Gray);
+                Themed(b, Control.BackgroundProperty, "B.Surface",
+                    Brushes.White);
+                Themed(b, Control.ForegroundProperty, "B.Foreground",
+                    Brushes.Black);
+                Themed(b, Control.BorderBrushProperty, "B.Border",
+                    Brushes.Gray);
             }
             System.Windows.Automation.AutomationProperties.SetName(b, label);
             FlatButton.Apply(b); // themed hover/focus, 24px target
             return b;
+        }
+
+        private static void ApplyPreviewTheme(TextBox box)
+        {
+            Themed(box, Control.BackgroundProperty, "B.Surface",
+                Brushes.White);
+            Themed(box, Control.ForegroundProperty, "B.Foreground",
+                Brushes.Black);
+            Themed(box, TextBox.CaretBrushProperty, "B.Foreground",
+                Brushes.Black);
+            box.Style = PreviewBoxStyle();
+            // Style setters snapshot brushes and seal on apply:
+            // rebuild the style on a theme flip.
+            RegisterThemeRefresh(() => box.Style = PreviewBoxStyle());
         }
 
         /// <summary>Preview text boxes: border lives in a style (not a
@@ -186,6 +300,17 @@ namespace OMNIX.Core.Ui.Dialogs
                 Safe("B.Border", Brushes.Gray)));
             style.Setters.Add(new Setter(Control.BorderThicknessProperty,
                 new Thickness(1)));
+            // Themed selection like every pane text surface: the
+            // default system-blue selection escaped Dark/HC themes.
+            style.Setters.Add(new Setter(
+                System.Windows.Controls.Primitives.TextBoxBase.SelectionBrushProperty,
+                Safe("B.Accent", Brushes.MediumPurple)));
+            style.Setters.Add(new Setter(
+                System.Windows.Controls.Primitives.TextBoxBase.SelectionTextBrushProperty,
+                Safe("B.AccentForeground", Brushes.White)));
+            style.Setters.Add(new Setter(
+                System.Windows.Controls.Primitives.TextBoxBase.SelectionOpacityProperty,
+                1.0));
             var focused = new Trigger
             { Property = UIElement.IsKeyboardFocusedProperty, Value = true };
             focused.Setters.Add(new Setter(Control.BorderBrushProperty,
@@ -198,8 +323,21 @@ namespace OMNIX.Core.Ui.Dialogs
 
         /// <summary>
         /// Privacy "Ask before sending" dialog. Returns Tuple(allowed, rememberForSession).
+        /// Stop (pane button via ct, or Ctrl+C inside the modal —
+        /// the pane is unreachable while a modal is open) closes it
+        /// with the safe choice immediately.
         /// </summary>
-        public static Tuple<bool, bool> ConfirmCloudSend(string providerDisplayName, string detailLine)
+        public static Tuple<bool, bool> ConfirmCloudSend(string providerDisplayName, string detailLine,
+            string textKey = "S.Privacy.ConfirmText")
+        {
+            return ConfirmCloudSend(providerDisplayName, detailLine,
+                System.Threading.CancellationToken.None, null, textKey);
+        }
+
+        public static Tuple<bool, bool> ConfirmCloudSend(
+            string providerDisplayName, string detailLine,
+            System.Threading.CancellationToken ct, Action onStop,
+            string textKey = "S.Privacy.ConfirmText")
         {
             bool allowed = false;
             bool remember = false;
@@ -210,23 +348,32 @@ namespace OMNIX.Core.Ui.Dialogs
             window.FlowDirection = fa ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
             var panel = new StackPanel { Margin = new Thickness(16) };
 
+            // Provider name can be user-typed (Custom endpoint) and
+            // the detail line names the document: strip bidi
+            // override controls like every other approval surface,
+            // so neither can visually reverse what is approved.
             panel.Children.Add(new ThemeText(
-                string.Format(Localization.Strings.T("S.Privacy.ConfirmText", lang),
-                    Localization.BidiText.ForUi(providerDisplayName, fa)), 13, bold: true));
+                string.Format(Localization.Strings.T(textKey, lang),
+                    Localization.BidiText.ForUi(
+                        Localization.BidiText.StripSpoofingControls(
+                            providerDisplayName), fa)), 13, bold: true));
             if (!string.IsNullOrEmpty(detailLine))
                 panel.Children.Add(new ThemeText(
-                    Localization.BidiText.ForUi(detailLine, fa), 11, dim: true));
+                    Localization.BidiText.ForUi(
+                        Localization.BidiText.StripSpoofingControls(
+                            detailLine), fa), 11, dim: true));
 
             var rememberBox = new CheckBox
             {
                 Content = Localization.Strings.T("S.Privacy.SessionRemember", lang),
-                Foreground = Safe("B.Foreground", Brushes.Black),
                 FontSize = 12,
                 MinHeight = 24,
                 VerticalContentAlignment = VerticalAlignment.Center,
                 FocusVisualStyle = FlatButton.FocusVisualStyle,
                 Margin = new Thickness(0, 8, 0, 4)
             };
+            Themed(rememberBox, Control.ForegroundProperty,
+                "B.Foreground", Brushes.Black);
             panel.Children.Add(rememberBox);
 
             var buttons = new StackPanel
@@ -245,10 +392,10 @@ namespace OMNIX.Core.Ui.Dialogs
             System.Windows.Automation.AutomationProperties.SetAutomationId(no, "OMNIX.PrivacyCancel");
             System.Windows.Automation.AutomationProperties.SetAutomationId(yes, "OMNIX.PrivacyAllow");
             System.Windows.Automation.AutomationProperties.SetAutomationId(rememberBox, "OMNIX.PrivacyRemember");
-            no.Click += delegate { window.DialogResult = false; window.Close(); };
-            yes.Click += delegate { allowed = true; window.DialogResult = true; window.Close(); };
-            rememberBox.Checked += delegate { remember = true; };
-            rememberBox.Unchecked += delegate { remember = false; };
+            no.Click += delegate { RuntimeDiagnosticJournal.Ui("dialog_cloud_send_cancel"); window.DialogResult = false; window.Close(); };
+            yes.Click += delegate { RuntimeDiagnosticJournal.Ui("dialog_cloud_send_allow"); allowed = true; window.DialogResult = true; window.Close(); };
+            rememberBox.Checked += delegate { RuntimeDiagnosticJournal.Ui("dialog_cloud_send_remember_on"); remember = true; };
+            rememberBox.Unchecked += delegate { RuntimeDiagnosticJournal.Ui("dialog_cloud_send_remember_off"); remember = false; };
             buttons.Children.Add(no);
             buttons.Children.Add(yes);
             panel.Children.Add(buttons);
@@ -256,15 +403,20 @@ namespace OMNIX.Core.Ui.Dialogs
             window.Content = panel;
             try
             {
-                ShowOwned(window, no);
+                ShowOwned(window, no, ct, onStop);
             }
             catch (Exception ex)
             {
                 // Privacy confirmation fails CLOSED: a dialog that could
                 // not be shown is a "no", never an implicit allow.
                 Logger.Error("ui", "Cloud-send confirmation dialog failed", ex);
+                RuntimeDiagnosticJournal.Ui("dialog_cloud_send_outcome",
+                    "allowed=False;remember=False;failed=True");
                 return Tuple.Create(false, false);
             }
+            // Outcome particle also covers the window X (no click).
+            RuntimeDiagnosticJournal.Ui("dialog_cloud_send_outcome",
+                "allowed=" + allowed + ";remember=" + remember);
             return Tuple.Create(allowed, remember);
         }
 
@@ -281,14 +433,24 @@ namespace OMNIX.Core.Ui.Dialogs
             int choice = 0;
             string lang = Lang;
             bool fa = Localization.Strings.IsPersian(lang);
-            var window = BuildShell(title);
+            // Approval dialogs strip bidi spoofing like
+            // ConfirmWritePreview: title/explanation/preview are
+            // caller/model/document text a U+202E could reverse.
+            string safeTitle = Localization.BidiText
+                .StripSpoofingControls(title);
+            var window = BuildShell(safeTitle);
             window.FlowDirection = fa ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
             var panel = new StackPanel { Margin = new Thickness(16), MinWidth = Math.Min(380, SystemParameters.WorkArea.Width * 0.9) };
-            panel.Children.Add(new ThemeText(title, 14, bold: true));
-            panel.Children.Add(new ThemeText(explanation, 11.5, dim: true));
+            panel.Children.Add(new ThemeText(
+                Localization.BidiText.ForUi(safeTitle, fa), 14, bold: true));
+            panel.Children.Add(new ThemeText(
+                Localization.BidiText.ForUi(
+                    Localization.BidiText.StripSpoofingControls(
+                        explanation), fa), 11.5, dim: true));
             var previewBox = new TextBox
             {
-                Text = preview ?? "",
+                Text = Localization.BidiText.StripSpoofingControls(
+                    preview ?? ""),
                 IsReadOnly = true,
                 TextWrapping = TextWrapping.Wrap,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -296,16 +458,15 @@ namespace OMNIX.Core.Ui.Dialogs
                 FontSize = 11.5,
                 Margin = new Thickness(0, 8, 0, 4),
                 FlowDirection = Markdown.MarkdownRenderer.DetectFlowDirection(preview),
-                Background = Safe("B.Surface"),
-                Foreground = Safe("B.Foreground", Brushes.Black),
-                CaretBrush = Safe("B.Foreground", Brushes.Black),
-                Style = PreviewBoxStyle(),
+                // brushes/style applied (and theme-registered)
+                // right after construction below
                 Padding = new Thickness(8, 6, 8, 6)
             };
+            ApplyPreviewTheme(previewBox);
             System.Windows.Automation.AutomationProperties.SetAutomationId(
                 previewBox, "OMNIX.HandoffPreview");
             System.Windows.Automation.AutomationProperties.SetName(
-                previewBox, title);
+                previewBox, safeTitle);
             panel.Children.Add(previewBox);
             var buttons = new StackPanel
             {
@@ -318,18 +479,18 @@ namespace OMNIX.Core.Ui.Dialogs
             var cancel = MakeButton(Localization.Strings.T("S.Privacy.Cancel", lang), false);
             cancel.IsCancel = true; cancel.IsDefault = true;
             System.Windows.Automation.AutomationProperties.SetAutomationId(cancel, "OMNIX.HandoffCancel");
-            cancel.Click += delegate { window.DialogResult = false; window.Close(); };
+            cancel.Click += delegate { RuntimeDiagnosticJournal.Ui("dialog_handoff_cancel"); window.DialogResult = false; window.Close(); };
             buttons.Children.Add(cancel);
             if (offerDiscard)
             {
                 var discard = MakeButton(Localization.Strings.T("S.Handoff.Discard", lang), false);
                 System.Windows.Automation.AutomationProperties.SetAutomationId(discard, "OMNIX.HandoffDiscard");
-                discard.Click += delegate { choice = 2; window.DialogResult = true; window.Close(); };
+                discard.Click += delegate { RuntimeDiagnosticJournal.Ui("dialog_handoff_discard"); choice = 2; window.DialogResult = true; window.Close(); };
                 buttons.Children.Add(discard);
             }
             var confirm = MakeButton(confirmLabel, true);
             System.Windows.Automation.AutomationProperties.SetAutomationId(confirm, "OMNIX.HandoffConfirm");
-            confirm.Click += delegate { choice = 1; window.DialogResult = true; window.Close(); };
+            confirm.Click += delegate { RuntimeDiagnosticJournal.Ui("dialog_handoff_confirm"); choice = 1; window.DialogResult = true; window.Close(); };
             buttons.Children.Add(confirm);
             panel.Children.Add(buttons);
             window.Content = panel;
@@ -337,18 +498,35 @@ namespace OMNIX.Core.Ui.Dialogs
             catch (Exception ex)
             {
                 Logger.Error("ui", "Handoff confirmation dialog failed", ex);
+                RuntimeDiagnosticJournal.Ui("dialog_handoff_outcome",
+                    "choice=0;failed=True");
                 return 0;
             }
+            RuntimeDiagnosticJournal.Ui("dialog_handoff_outcome",
+                "choice=" + choice);
             return choice;
         }
 
-        /// <summary>Write tool preview (before/after) — returns true when user applies.</summary>
+        /// <summary>Write tool preview (before/after) — returns true when user applies.
+        /// Stop (ct, or Ctrl+C inside the modal) closes it unapplied.</summary>
         public static bool ConfirmWritePreview(Tools.WritePreview preview)
+        {
+            return ConfirmWritePreview(preview,
+                System.Threading.CancellationToken.None, null);
+        }
+
+        public static bool ConfirmWritePreview(Tools.WritePreview preview,
+            System.Threading.CancellationToken ct, Action onStop)
         {
             if (preview == null) return false; // fail closed
             bool confirmed = false;
             string lang = Lang;
-            string safeTitle = Localization.BidiText.StripSpoofingControls(preview.Title);
+            // One language only: Persian title where the adapter
+            // supplied one, never the English phrase in a fa dialog.
+            string safeTitle = Localization.BidiText.StripSpoofingControls(
+                Localization.Strings.IsPersian(lang) &&
+                !string.IsNullOrEmpty(preview.TitleFa)
+                    ? preview.TitleFa : preview.Title);
             var window = BuildShell(safeTitle.Length > 0 ? safeTitle : Localization.Strings.T("S.Tools.ConfirmTitle", lang));
             // Long diffs scroll inside their text area; BuildShell caps
             // the dialog itself to the work area.
@@ -399,7 +577,7 @@ namespace OMNIX.Core.Ui.Dialogs
                     ? "S.Dialog.SafeNewSheets"
                     : journalled ? "S.Journal.WillJournal"
                     : preview.ToolName == Tools.ToolNames.CreateDataTable
-                        ? "S.Tools.UndoSheet" : "S.Tools.UndoDepends", lang), 10.5, dim: true));
+                        ? "S.Tools.UndoSheet" : "S.Tools.UndoDepends", lang), 11, dim: true));
 
             string details = fa ? preview.DetailsFa : preview.DetailsEn;
             if (string.IsNullOrEmpty(details) && hasDiff)
@@ -411,7 +589,11 @@ namespace OMNIX.Core.Ui.Dialogs
                           (preview.After ?? "");
             var after = new TextBox
             {
-                FlowDirection = fa ? FlowDirection.RightToLeft : FlowDirection.LeftToRight,
+                // Direction follows the DETAILS text, not the UI
+                // language (like the handoff preview): English sheet
+                // data in a fa dialog rendered RTL and scrambled
+                // punctuation/numbers, and vice versa.
+                FlowDirection = Markdown.MarkdownRenderer.DetectFlowDirection(details, fa),
                 Text = Localization.BidiText.StripSpoofingControls(details),
                 IsReadOnly = true,
                 FontSize = 11,
@@ -419,12 +601,11 @@ namespace OMNIX.Core.Ui.Dialogs
                 MaxHeight = 160,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                Background = Safe("B.Surface"),
-                Foreground = Safe("B.Foreground", Brushes.Black),
-                CaretBrush = Safe("B.Foreground", Brushes.Black),
-                Style = PreviewBoxStyle(),
+                // brushes/style applied (and theme-registered)
+                // right after construction below
                 Padding = new Thickness(8, 6, 8, 6)
             };
+            ApplyPreviewTheme(after);
             System.Windows.Automation.AutomationProperties.SetAutomationId(after, "OMNIX.WritePreviewAfter");
             System.Windows.Automation.AutomationProperties.SetName(
                 after, Localization.Strings.T("S.Dialog.Details", lang));
@@ -432,11 +613,13 @@ namespace OMNIX.Core.Ui.Dialogs
             {
                 Header = Localization.Strings.T("S.Dialog.Details", lang),
                 FontSize = 11.5,
-                Foreground = Safe("B.ForegroundDim", Brushes.Gray),
+                // foreground theme-registered below
                 Margin = new Thickness(0, 6, 0, 0),
                 IsExpanded = false,
                 Content = after
             };
+            Themed(expander, Control.ForegroundProperty,
+                "B.ForegroundDim", Brushes.Gray);
             System.Windows.Automation.AutomationProperties.SetAutomationId(
                 expander, "OMNIX.WritePreviewDetails");
             panel.Children.Add(expander);
@@ -455,8 +638,10 @@ namespace OMNIX.Core.Ui.Dialogs
             cancel.IsCancel = true; cancel.IsDefault = true;
             System.Windows.Automation.AutomationProperties.SetAutomationId(cancel, "OMNIX.WritePreviewCancel");
             System.Windows.Automation.AutomationProperties.SetAutomationId(apply, "OMNIX.WritePreviewApply");
-            cancel.Click += delegate { window.DialogResult = false; window.Close(); };
-            apply.Click += delegate { confirmed = true; window.DialogResult = true; window.Close(); };
+            cancel.Click += delegate { RuntimeDiagnosticJournal.Ui("dialog_write_preview_cancel"); window.DialogResult = false; window.Close(); };
+            apply.Click += delegate { RuntimeDiagnosticJournal.Ui("dialog_write_preview_apply"); confirmed = true; window.DialogResult = true; window.Close(); };
+            expander.Expanded += delegate { RuntimeDiagnosticJournal.Ui("dialog_write_preview_details_expanded"); };
+            expander.Collapsed += delegate { RuntimeDiagnosticJournal.Ui("dialog_write_preview_details_collapsed"); };
             buttons.Children.Add(cancel);
             buttons.Children.Add(apply);
             panel.Children.Add(buttons);
@@ -464,14 +649,18 @@ namespace OMNIX.Core.Ui.Dialogs
             window.Content = panel;
             try
             {
-                ShowOwned(window, cancel);
+                ShowOwned(window, cancel, ct, onStop);
             }
             catch (Exception ex)
             {
                 // Write confirmation fails CLOSED.
                 Logger.Error("ui", "Write-preview dialog failed", ex);
+                RuntimeDiagnosticJournal.Ui("dialog_write_preview_outcome",
+                    "confirmed=False;failed=True");
                 return false;
             }
+            RuntimeDiagnosticJournal.Ui("dialog_write_preview_outcome",
+                "confirmed=" + confirmed);
             return confirmed;
         }
 
@@ -518,7 +707,10 @@ namespace OMNIX.Core.Ui.Dialogs
             panel.Children.Add(new ThemeText(
                 Localization.Strings.T(titleKey, lang), 13, bold: true));
             if (!string.IsNullOrWhiteSpace(detailText))
-                panel.Children.Add(new ThemeText(detailText, 12));
+                panel.Children.Add(new ThemeText(
+                    Localization.BidiText.ForUi(
+                        Localization.BidiText.StripSpoofingControls(
+                            detailText), fa), 12));
             var buttons = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
@@ -531,8 +723,8 @@ namespace OMNIX.Core.Ui.Dialogs
             cancel.IsCancel = true; cancel.IsDefault = true;
             System.Windows.Automation.AutomationProperties.SetAutomationId(cancel, "OMNIX.DestructiveCancel");
             System.Windows.Automation.AutomationProperties.SetAutomationId(confirm, "OMNIX.DestructiveConfirm");
-            cancel.Click += delegate { window.DialogResult = false; window.Close(); };
-            confirm.Click += delegate { confirmed = true; window.DialogResult = true; window.Close(); };
+            cancel.Click += delegate { RuntimeDiagnosticJournal.Ui("dialog_destructive_cancel"); window.DialogResult = false; window.Close(); };
+            confirm.Click += delegate { RuntimeDiagnosticJournal.Ui("dialog_destructive_confirm"); confirmed = true; window.DialogResult = true; window.Close(); };
             buttons.Children.Add(cancel);
             buttons.Children.Add(confirm);
             panel.Children.Add(buttons);
@@ -541,14 +733,68 @@ namespace OMNIX.Core.Ui.Dialogs
             catch (Exception ex)
             {
                 Logger.Error("ui", "Destructive confirmation dialog failed", ex);
+                RuntimeDiagnosticJournal.Ui("dialog_destructive_outcome",
+                    "confirmed=False;failed=True");
                 return false;
             }
+            RuntimeDiagnosticJournal.Ui("dialog_destructive_outcome",
+                "confirmed=" + confirmed);
             return confirmed;
         }
 
         private static void ShowOwned(Window window, Button safeButton)
         {
+            ShowOwned(window, safeButton,
+                System.Threading.CancellationToken.None, null);
+        }
+
+        private static void ShowOwned(Window window, Button safeButton,
+            System.Threading.CancellationToken ct, Action onStop)
+        {
             MakeScrollable(window);
+            // Stop must work while a modal is open: the pane's Stop
+            // button is unreachable behind ShowDialog, so the dialog
+            // itself honours the request token and Ctrl+C (copy wins
+            // only when text is actually selected, same rule as the
+            // pane). Closing always takes the SAFE choice.
+            System.Threading.CancellationTokenRegistration registration =
+                default(System.Threading.CancellationTokenRegistration);
+            if (ct.CanBeCanceled)
+            {
+                registration = ct.Register(delegate
+                {
+                    try
+                    {
+                        window.Dispatcher.BeginInvoke(new Action(delegate
+                        {
+                            RuntimeDiagnosticJournal.Ui("dialog_stop_close");
+                            try { window.DialogResult = false; } catch { }
+                            window.Close();
+                        }));
+                    }
+                    catch { }
+                });
+            }
+            if (onStop != null)
+            {
+                window.PreviewKeyDown += delegate(object sender,
+                    System.Windows.Input.KeyEventArgs e)
+                {
+                    if (e.Key != System.Windows.Input.Key.C ||
+                        System.Windows.Input.Keyboard.Modifiers !=
+                            System.Windows.Input.ModifierKeys.Control)
+                        return;
+                    var box = System.Windows.Input.Keyboard.FocusedElement
+                        as TextBox;
+                    if (box != null && box.SelectionLength > 0)
+                        return; // copy intent
+                    e.Handled = true;
+                    RuntimeDiagnosticJournal.Ui("dialog_ctrl_c_stop");
+                    try { onStop(); } catch { }
+                    try { window.DialogResult = false; } catch { }
+                    window.Close();
+                };
+            }
             // Predictable keyboard/screen-reader start: focus lands on
             // the SAFE choice (also the default), not on whichever
             // checkbox/preview box happens to be first in tab order.
@@ -564,7 +810,15 @@ namespace OMNIX.Core.Ui.Dialogs
                 // Centre on the Office window's monitor, not always primary.
                 window.WindowStartupLocation = WindowStartupLocation.CenterOwner;
             }
-            window.ShowDialog();
+            try { window.ShowDialog(); }
+            finally
+            {
+                registration.Dispose();
+                // If showing threw before Closed, the ThemeChanged
+                // subscription would root this window forever.
+                try { if (!window.IsVisible) window.Close(); }
+                catch { }
+            }
         }
 
         private static Window GetActiveWindow()

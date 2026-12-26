@@ -168,6 +168,7 @@ namespace OMNIX.Core.Agent.Database
         {
             pack = null;
             error = null;
+            json = Util.TextFileDecoder.StripBom(json);
             if (string.IsNullOrWhiteSpace(json)) { error = "knowledge pack is empty"; return false; }
             if (json.Length > MaxPackChars) { error = "knowledge pack exceeds size limit"; return false; }
             JObject root;
@@ -493,7 +494,7 @@ namespace OMNIX.Core.Agent.Database
                 var spec = DatabaseTemplates.Load(name, new JObject(), out errors);
                 if (spec == null) continue; // a broken template must not break the pack
                 pack.Recipes.Add(RecipeMemory.FromSpec(spec, name, verified: true,
-                    corrections: 0, stageCount: 0, appVersion: "0.1", utcStamp: stamp));
+                    corrections: 0, stageCount: 0, appVersion: "0.2", utcStamp: stamp));
                 pack.TemplateDefaults[name + ".language"] = spec.Language;
                 pack.TemplateDefaults[name + ".capacity"] =
                     spec.Capacity.ToString(CultureInfo.InvariantCulture);

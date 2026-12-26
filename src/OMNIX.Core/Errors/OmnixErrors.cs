@@ -112,18 +112,42 @@ namespace OMNIX.Core.Errors
                     ex.GetType().Name + ": " + ex.Message, Strings.T("Err.GenericFix"));
             }
 
+            // PrivacyGate (gateway) throws two fixed English
+            // sentences; in a Persian pane they were the only
+            // unlocalized error text. Map exactly those two to the
+            // string tables here, UI-side. The LocalOnly message is
+            // already localized (with the provider name) and passes
+            // through unchanged.
+            string message = om.Message;
+            string fix = om.SuggestedFix;
+            if (om.Code == ErrorCode.PRIVACY_BLOCKED)
+            {
+                if (message != null && message.StartsWith(
+                        "You declined sending", StringComparison.Ordinal))
+                {
+                    message = Strings.T("S.Privacy.Declined");
+                    fix = Strings.T("S.Privacy.DeclinedFix");
+                }
+                else if (message != null && message.StartsWith(
+                        "Cloud send requires confirmation",
+                        StringComparison.Ordinal))
+                {
+                    message = Strings.T("S.Privacy.NoHandler");
+                    fix = Strings.T("S.Privacy.DeclinedFix");
+                }
+            }
             var sb = new StringBuilder();
             sb.AppendLine("[" + om.Code + "]");
-            sb.AppendLine(om.Message);
+            sb.AppendLine(message);
             if (!string.IsNullOrEmpty(om.TechnicalDetails))
             {
                 sb.AppendLine();
                 sb.AppendLine(Strings.T("Err.TechnicalDetails") + " " + om.TechnicalDetails);
             }
-            if (!string.IsNullOrEmpty(om.SuggestedFix))
+            if (!string.IsNullOrEmpty(fix))
             {
                 sb.AppendLine();
-                sb.AppendLine(Strings.T("Err.SuggestedFix") + " " + om.SuggestedFix);
+                sb.AppendLine(Strings.T("Err.SuggestedFix") + " " + fix);
             }
             return sb.ToString();
         }
@@ -131,15 +155,25 @@ namespace OMNIX.Core.Errors
         public static void Show(Exception ex, string context)
         {
             Logging.Logger.Error("error", "Error in " + context, ex);
+#if !OMNIX_PURE_TEST
             try
             {
+                // Persian UI: right-aligned RTL reading order, or the
+                // fa message (with embedded English technical details)
+                // renders left-aligned with scrambled line order.
+                bool fa = Strings.IsPersian(Strings.CurrentLanguage);
                 System.Windows.MessageBox.Show(Format(ex), "OMNIX — " + context,
-                    System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+                    System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning,
+                    System.Windows.MessageBoxResult.OK,
+                    fa ? System.Windows.MessageBoxOptions.RightAlign |
+                         System.Windows.MessageBoxOptions.RtlReading
+                       : System.Windows.MessageBoxOptions.None);
             }
             catch
             {
                 // If even the message box fails (no UI thread), the log entry is all we can do.
             }
+#endif
         }
     }
 }

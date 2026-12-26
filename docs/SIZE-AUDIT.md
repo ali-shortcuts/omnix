@@ -80,10 +80,10 @@ around offline; Lite is for direct downloads. Both are published side by side
 so the choice is the user's, and the Lite failure message names the Offline
 file explicitly.
 
-## Measured audit (v0.1, base `be606a7`)
+## Measured audit (v0.2, base `be606a7`)
 
 Exact bytes measured from the repo; compiled-assembly and final-installer
-sizes exist only in Windows CI (`size-report.json`). Released v0.1 assets for
+sizes exist only in Windows CI (`size-report.json`). Released v0.2 assets for
 scale: Lite 3,316,255 bytes, Offline 44,965,475 bytes — the difference,
 41,649,220 bytes (39.72 MiB), is the stored `vstor_redist.exe`.
 

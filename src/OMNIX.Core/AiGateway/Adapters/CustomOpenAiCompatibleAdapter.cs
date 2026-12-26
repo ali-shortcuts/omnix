@@ -22,7 +22,6 @@ namespace OMNIX.Core.AiGateway.Adapters
     public sealed class CustomOpenAiCompatibleAdapter : IProviderAdapter
     {
         private ProviderCredentials _creds;
-        private bool? _visionProbeResult;
         private string _baseUrl;
         private CustomApiMode _mode = CustomApiMode.OpenAi;
 
@@ -51,12 +50,14 @@ namespace OMNIX.Core.AiGateway.Adapters
             // later SendAsync would ship key+document to the stale URL.
             var creds = credentials ?? new ProviderCredentials();
             string url = creds.BaseUrl;
-            var cp = SettingsManager.Instance.Settings.EndpointConfig(Info.Id);
-            if (string.IsNullOrWhiteSpace(url) && cp != null) url = cp.BaseUrl;
-
-            var mode = ProviderProtocol.ParseMode(
-                !string.IsNullOrWhiteSpace(creds.ApiType) ? creds.ApiType
-                : cp != null ? cp.ApiType : null);
+            // No saved-settings fallback: Configure receives either
+            // the gateway's BuildCredentials (which already supplies
+            // the saved endpoint/model) or Settings' transient
+            // displayed fields. Falling back here sent a typed key
+            // to the OLD saved endpoint when the displayed Base URL
+            // box was blank, and probed the saved model instead of
+            // the displayed one. Blank fails validation honestly.
+            var mode = ProviderProtocol.ParseMode(creds.ApiType);
             Uri parsed = new Uri(NormalizeBaseUrl(url, mode));
             string baseUrl = parsed.AbsoluteUri.TrimEnd('/');
             var kind = IsLoopbackEndpoint(parsed) ? ProviderKind.Local : ProviderKind.Cloud;
@@ -65,8 +66,6 @@ namespace OMNIX.Core.AiGateway.Adapters
                 : EndpointPolicy.Classify(parsed.Host) == EndpointClass.PrivateLan
                     ? "Private-LAN custom endpoint: data goes to that LAN server (clear-text HTTP allowed only because you configured it); OMNIX cloud privacy rules apply."
                     : "Remote HTTPS custom endpoint: treated as Cloud; OMNIX cloud privacy rules apply. Cost, retention and limits are defined by the endpoint owner.";
-
-            if (string.IsNullOrWhiteSpace(creds.Model) && cp != null) creds.Model = cp.Model;
 
             _creds = creds;
             _mode = mode;
@@ -95,6 +94,13 @@ namespace OMNIX.Core.AiGateway.Adapters
                 var models = await ListModelsAsync(ct).ConfigureAwait(false);
                 return models != null && models.Count > 0;
             }
+            catch (OperationCanceledException)
+            {
+                // Stop/timeout of the caller is not "connection failed":
+                // swallowing it mislabels the model/provider as broken.
+                if (ct.IsCancellationRequested) throw;
+                return false;
+            }
             catch
             {
                 return false;
@@ -104,11 +110,20 @@ namespace OMNIX.Core.AiGateway.Adapters
         public bool SupportsVisionNow()
         {
             bool flag;
-            if (_visionProbeResult.HasValue) flag = _visionProbeResult.Value;
-            else
             {
                 var cp = SettingsManager.Instance.Settings.EndpointConfig(Info.Id);
-                flag = cp != null && cp.SupportsVision == true;
+                // Vision evidence is bound to the exact model+endpoint
+                // it was measured on: rotating either (row select, chat
+                // menu, pending apply, hand edit) must not carry the
+                // flag to a text-only model/host.
+                string currentModel = _creds != null
+                    ? (_creds.Model ?? "").Trim() : "";
+                flag = cp != null && cp.SupportsVision == true &&
+                    string.Equals((cp.Model ?? "").Trim(), currentModel,
+                        StringComparison.Ordinal) &&
+                    string.Equals((cp.BaseUrl ?? "").Trim().TrimEnd('/'),
+                        (_baseUrl ?? "").Trim().TrimEnd('/'),
+                        StringComparison.OrdinalIgnoreCase);
             }
             return VisionCapability.Effective(Info.Id,
                 _creds != null ? _creds.Model : null, flag, false);
@@ -186,12 +201,9 @@ namespace OMNIX.Core.AiGateway.Adapters
         {
             if (string.IsNullOrWhiteSpace(_baseUrl))
             {
-                var cp = SettingsManager.Instance.Settings.EndpointConfig(Info.Id);
+                // Same no-fallback rule as Configure: only the
+                // credentials this adapter was configured with.
                 string raw = _creds != null ? _creds.BaseUrl : null;
-                if (string.IsNullOrWhiteSpace(raw) && cp != null)
-                    raw = cp.BaseUrl;
-                if ((_creds == null || string.IsNullOrWhiteSpace(_creds.ApiType)) && cp != null)
-                    _mode = ProviderProtocol.ParseMode(cp.ApiType);
                 Uri parsed = new Uri(NormalizeBaseUrl(raw, _mode));
                 _baseUrl = parsed.AbsoluteUri.TrimEnd('/');
                 Info.Kind = IsLoopbackEndpoint(parsed) ? ProviderKind.Local : ProviderKind.Cloud;

@@ -32,7 +32,8 @@ namespace OMNIX.Core.AiGateway.Adapters
         private static readonly string[] KnownVisionMarkers =
         {
             "llava", "bakllava", "moondream", "minicpm-v", "qwen2-vl", "qwen2.5vl",
-            "llama3.2-vision", "vision", "gemma3", "mistral-small3.1", "granite3.1-moe"
+            "llama3.2-vision", "vision", "gemma3", "gemma3n",
+            "mistral-small3.1", "granite3.2-vision", "llava", "qwen2.5vl"
         };
 
         public OllamaAdapter()
@@ -101,35 +102,27 @@ namespace OMNIX.Core.AiGateway.Adapters
             string functionName = ProviderProtocol.SafeString(call.SelectToken("function.name")) ?? "";
             JToken arguments = call.SelectToken("function.arguments");
 
-            if (string.Equals(functionName, "omnix_tool", StringComparison.OrdinalIgnoreCase))
+            // Scalar/array arguments are malformed, never {} or "5".
+            string argsJson = ProviderProtocol.NativeToolArgumentsJson(arguments);
+            if (string.Equals(functionName, "omnix_tool", StringComparison.OrdinalIgnoreCase) &&
+                argsJson != ProviderProtocol.MalformedNativeToolArguments) // __MALFORMED_NATIVE_TOOL_ARGUMENTS__
             {
-                var root = arguments as JObject;
-                if (root == null && arguments != null && arguments.Type == JTokenType.String)
-                {
-                    try { root = ProviderProtocol.ParseObjectBounded((string)arguments); } catch { }
-                }
-                root = root ?? new JObject();
+                var root = ProviderProtocol.ParseObjectBounded(argsJson);
                 string tool = ToolNames.Normalize(ProviderProtocol.SafeString(root["tool"]) ?? "");
-                JToken args = root["args"];
-                string wrappedArgs = args == null ? "{}" :
-                    args.Type == JTokenType.String ? (string)args : args.ToString(Formatting.None);
                 return new ProviderToolCall
                 {
                     Id = "",
                     Name = tool,
-                    ArgumentsJson = wrappedArgs.Length > ProviderProtocol.MaxFunctionArgChars
-                        ? "__MALFORMED_NATIVE_TOOL_ARGUMENTS__" : wrappedArgs
+                    ArgumentsJson =
+                        ProviderProtocol.NativeToolArgumentsJson(root["args"])
                 };
             }
 
-            string directArgs = arguments == null ? "{}" :
-                arguments.Type == JTokenType.String ? (string)arguments : arguments.ToString(Formatting.None);
             return new ProviderToolCall
             {
                 Id = "",
                 Name = ToolNames.Normalize(functionName),
-                ArgumentsJson = directArgs.Length > ProviderProtocol.MaxFunctionArgChars
-                    ? "__MALFORMED_NATIVE_TOOL_ARGUMENTS__" : directArgs
+                ArgumentsJson = argsJson
             };
         }
 
@@ -142,8 +135,11 @@ namespace OMNIX.Core.AiGateway.Adapters
                 messages.Add(new JObject { { "role", "system" }, { "content", request.SystemPrompt } });
             if (request.History != null)
                 foreach (var t in request.History)
-                    messages.Add(BuildMessage(t));
-            if (request.UserTurn != null)
+                    if (t != null && t.Role != ChatRole.System &&
+                        !ProviderProtocol.IsEmptyTurn(t.Text, t.HasImages))
+                        messages.Add(BuildMessage(t));
+            if (request.UserTurn != null &&
+                !ProviderProtocol.IsEmptyTurn(request.UserTurn.Text, request.UserTurn.HasImages))
                 messages.Add(BuildMessage(request.UserTurn));
 
             var payload = new JObject
@@ -153,7 +149,12 @@ namespace OMNIX.Core.AiGateway.Adapters
                 { "stream", true }
             };
             if (request.UseNativeTools)
-                payload["tools"] = ToolSchemas.BuildOpenAiTools(); // per-tool typed schemas; wrapper decode kept for compatibility
+                payload["tools"] = ToolSchemas.BuildOpenAiTools(request.NativeToolNames); // per-tool typed schemas; wrapper decode kept for compatibility
+            if (request.MaxOutputTokens > 0)
+                payload["options"] = new JObject
+                {
+                    { "num_predict", Math.Min(request.MaxOutputTokens, 65536) }
+                };
             return payload.ToString(Formatting.None);
         }
 
@@ -178,7 +179,8 @@ namespace OMNIX.Core.AiGateway.Adapters
                         SystemPrompt = request.SystemPrompt,
                         History = request.History,
                         UserTurn = request.UserTurn,
-                        UseNativeTools = false
+                        UseNativeTools = false,
+                        MaxOutputTokens = request.MaxOutputTokens
                     };
                     return await SendOnceAsync(fallback, tracked, ct).ConfigureAwait(false);
                 }
@@ -209,12 +211,21 @@ namespace OMNIX.Core.AiGateway.Adapters
                                 OpenAiCompatibleClient.RetryAfterSeconds(response));
                         }
 
+                        if (ProviderProtocol.IsHtmlContentType(
+                                response.Content.Headers.ContentType != null
+                                    ? response.Content.Headers.ContentType.MediaType : null))
+                            throw OmnixException.Provider(
+                                "Ollama returned an HTML page instead of an API response (wrong port or proxy?)." +
+                                "; category=unexpected_html_response; provider_response_body=REDACTED");
                         var sb = new StringBuilder();
                         var nativeCalls = new List<ProviderToolCall>();
                         var tracker = new ProviderStreamTracker();
+                        int reasoningChars = 0;
+                        int promptTokens = 0, completionTokens = 0;
                         using (var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
                         {
-                            foreach (string line in SseLineReader.ReadNdjsonLines(stream, ct))
+                            foreach (string line in SseLineReader.ReadNdjsonLines(stream, ct,
+                                onDelta == null ? (Action)null : () => onDelta("")))
                             {
                                 JObject obj;
                                 var streamEvent = tracker.Observe(line, out obj);
@@ -230,6 +241,17 @@ namespace OMNIX.Core.AiGateway.Adapters
                                         "; provider_response_body=REDACTED");
                                 }
                                 if (obj == null) break;
+                                // Chunk activity for the gateway watchdog:
+                                // tool-call chunks are provider life.
+                                // Null = real chunk; "" = keepalive only.
+                                if (onDelta != null) onDelta(null);
+                                string thinking = ProviderProtocol.ExtractReasoningText(
+                                    obj.SelectToken("message"));
+                                if (thinking != null) reasoningChars += thinking.Length;
+                                int? chunkPrompt, chunkCompletion;
+                                ProviderProtocol.ExtractUsage(obj, out chunkPrompt, out chunkCompletion);
+                                if (chunkPrompt.HasValue) promptTokens = chunkPrompt.Value;
+                                if (chunkCompletion.HasValue) completionTokens = chunkCompletion.Value;
 
                                 string delta = ProviderProtocol.SafeString(obj.SelectToken("message.content"));
                                 if (!string.IsNullOrEmpty(delta))
@@ -243,11 +265,15 @@ namespace OMNIX.Core.AiGateway.Adapters
                                 var toolCalls = obj.SelectToken("message.tool_calls") as JArray;
                                 if (toolCalls != null)
                                 {
+                                    // Cross-chunk repeats dedupe;
+                                    // identical parallel calls inside
+                                    // one chunk are two calls.
+                                    var priorCalls = new List<ProviderToolCall>(nativeCalls);
                                     foreach (JObject toolCall in toolCalls.OfType<JObject>())
                                     {
                                         var decoded = DecodeOllamaToolCall(toolCall);
                                         if (decoded != null &&
-                                            !nativeCalls.Any(x => string.Equals(x.Name, decoded.Name, StringComparison.Ordinal) &&
+                                            !priorCalls.Any(x => string.Equals(x.Name, decoded.Name, StringComparison.Ordinal) &&
                                                                   string.Equals(x.ArgumentsJson, decoded.ArgumentsJson, StringComparison.Ordinal)))
                                         {
                                             if (nativeCalls.Count >= 16)
@@ -278,6 +304,10 @@ namespace OMNIX.Core.AiGateway.Adapters
                             Text = sb.ToString(),
                             Model = Model,
                             FinishReason = tracker.FinishReason,
+                            HttpStatus = (int)response.StatusCode,
+                            ReasoningChars = reasoningChars,
+                            PromptTokens = promptTokens,
+                            CompletionTokens = completionTokens,
                             ToolCalls = nativeCalls.Count > 0 ? nativeCalls : null
                         };
                     }
@@ -290,10 +320,16 @@ namespace OMNIX.Core.AiGateway.Adapters
                 throw;
             }
             catch (HttpRequestException ex)
-            { throw OmnixException.Network(ProviderProtocol.TransportErrorDetails("Ollama", ex.GetType().Name)); }
+            { throw OmnixException.Network(ProviderProtocol.TransportErrorDetails("Ollama", ex)); }
+            catch (System.IO.InvalidDataException)
+            { throw OmnixException.Provider("Ollama returned a malformed or over-sized response.; category=invalid_response; provider_response_body=REDACTED"); }
+            catch (JsonException)
+            { throw OmnixException.Provider("Ollama returned a malformed response.; category=invalid_response; provider_response_body=REDACTED"); }
+            catch (System.IO.IOException)
+            { throw OmnixException.Provider("Ollama response was cut off mid-stream.; category=stream_truncated; provider_response_body=REDACTED"); }
             catch (OmnixException) { throw; }
             catch (Exception ex)
-            { throw OmnixException.Provider(ProviderProtocol.TransportErrorDetails("Ollama", ex.GetType().Name)); }
+            { throw OmnixException.Provider(ProviderProtocol.TransportErrorDetails("Ollama", ex)); }
         }
 
         public async Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct)
@@ -313,6 +349,13 @@ namespace OMNIX.Core.AiGateway.Adapters
 
                     string json = await SseLineReader.ReadBodyBoundedAsync(response.Content, MaxJsonBodyBytes, ct).ConfigureAwait(false);
                     var root = ProviderProtocol.ParseObjectBounded(json);
+                    int? catalogError = ProviderProtocol.EmbeddedErrorStatus(root);
+                    if (catalogError.HasValue)
+                        throw HttpStatusMapper.Map(catalogError.Value, "", "Ollama",
+                            ProviderProtocol.EmbeddedRetryAfterSeconds(root));
+                    if (ProviderProtocol.HasEmbeddedError(root))
+                        throw OmnixException.Provider(
+                            "Ollama model catalog returned an embedded error.; category=embedded_error; provider_response_body=REDACTED");
                     var list = new List<string>();
                     var seenModels = new HashSet<string>(StringComparer.Ordinal);
                     var models = root["models"] as JArray;
@@ -320,9 +363,9 @@ namespace OMNIX.Core.AiGateway.Adapters
                     foreach (var m in models.OfType<JObject>())
                     {
                         if (list.Count >= MaxModels) break;
-                        string name = ProviderProtocol.SafeString(m["name"]);
-                        if (!string.IsNullOrWhiteSpace(name) &&
-                            name.Length <= ProviderProtocol.MaxModelIdChars && seenModels.Add(name))
+                        string name = ProviderProtocol.NormalizeModelId(
+                            ProviderProtocol.SafeString(m["name"]));
+                        if (name != null && seenModels.Add(name))
                             list.Add(name);
                     }
                     return list;
@@ -337,11 +380,11 @@ namespace OMNIX.Core.AiGateway.Adapters
             catch (HttpRequestException ex)
             {
                 throw OmnixException.Network(
-                    ProviderProtocol.TransportErrorDetails("Ollama", ex.GetType().Name));
+                    ProviderProtocol.TransportErrorDetails("Ollama", ex));
             }
             catch (OmnixException) { throw; }
             catch (Exception ex)
-            { throw OmnixException.Provider(ProviderProtocol.TransportErrorDetails("Ollama", ex.GetType().Name)); }
+            { throw OmnixException.Provider(ProviderProtocol.TransportErrorDetails("Ollama", ex)); }
         }
 
         public async Task<bool> TestConnectionAsync(CancellationToken ct)
@@ -351,6 +394,13 @@ namespace OMNIX.Core.AiGateway.Adapters
                 var models = await ListModelsAsync(ct).ConfigureAwait(false);
                 return models != null && models.Count > 0;
             }
+            catch (OperationCanceledException)
+            {
+                // Stop/timeout of the caller is not "connection failed":
+                // swallowing it mislabels the model/provider as broken.
+                if (ct.IsCancellationRequested) throw;
+                return false;
+            }
             catch
             {
                 return false;
@@ -359,8 +409,10 @@ namespace OMNIX.Core.AiGateway.Adapters
 
         public bool SupportsVisionNow()
         {
-            string m = (Model ?? "").ToLowerInvariant();
-            bool flag = KnownVisionMarkers.Any(marker => m.Contains(marker));
+            // granite3.1-moe was listed here: it is a text MoE, so
+            // claiming vision sent images to a model that cannot see.
+            bool flag = VisionCapability.HasMarker(Model,
+                KnownVisionMarkers);
             return VisionCapability.Effective(Info.Id, Model, flag, false);
         }
     }

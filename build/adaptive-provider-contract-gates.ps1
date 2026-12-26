@@ -41,27 +41,27 @@ foreach ($needle in @(
     'CircuitOpenUntilUtc',
     'ShouldOpenCircuit(OmnixException error)',
     'RecordFailure(string providerId, string model, OmnixException error)',
-    'category=provider_unavailable',
-    'category=rate_limit_or_quota'
+    'case "provider_unavailable":',
+    'case "rate_limit_or_quota":'
 )) { Require $health $needle 'adaptive provider state/classification drifted.' }
 Forbid $health 'ChatRequest' 'health telemetry must never retain request/prompt content.'
 Forbid $health 'ApiKey' 'health telemetry must never retain provider secrets.'
 
 foreach ($needle in @(
     'ProviderHealthTracker _health',
-    '_health.RecordFailure(provider.Info.Id, providerCredentials.Model, ex)',
+    '_health.RecordFailure(ProviderHealthTracker.HostKey(provider.Info.Id, providerCredentials.BaseUrl), providerCredentials.Model, ex)',
     '_health.RecordSuccess(provider.Info.Id, providerCredentials.Model, sw.ElapsedMilliseconds)',
-    '_health.IsCircuitOpen(provider.Info.Id, providerCredentials.Model)',
+    '_health.IsCircuitOpen(ProviderHealthTracker.HostKey(provider.Info.Id, providerCredentials.BaseUrl), providerCredentials.Model)',
     'No automatic routing/switching and no switch'
 )) { Require $gateway $needle 'Gateway must use the adaptive provider engine without silent cloud failover.' }
 
-$privacyIndex = (Read-Repo $gateway).IndexOf('await _privacy.EnsureAllowedAsync(provider)',[StringComparison]::Ordinal)
+$privacyIndex = (Read-Repo $gateway).IndexOf('await _privacy.EnsureAllowedAsync(provider,',[StringComparison]::Ordinal)
 $sendIndex = (Read-Repo $gateway).IndexOf('provider.SendAsync(req',[StringComparison]::Ordinal)
 if ($privacyIndex -lt 0 -or $sendIndex -lt 0 -or $privacyIndex -gt $sendIndex) {
     $failures.Add('AiGateway privacy ordering changed: privacy confirmation must remain before provider SendAsync.')
 }
 
-Require $router 'ThenBy(x => _health != null ? _health.GetRoutingPenalty(x.Info.Id, LocalModel(x.Info.Id)) : 0)' 'compatible local providers must be health-ranked.'
+Require $router 'Math.Max(_health.GetRoutingPenalty(x.Info.Id, LocalModel(x.Info.Id)),' 'compatible local providers must be health-ranked.'
 Require $router '_health.IsCircuitOpen(provider.Info.Id, LocalModel(provider.Info.Id))' 'router must exclude local providers with an open circuit.'
 Require $resilience 'IsRetryable(OmnixException ex)' 'retry classification must remain centralized.'
 Require $resilience 'provider_response_body=REDACTED' 'unexpected transport diagnostics must remain redacted.'

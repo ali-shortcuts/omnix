@@ -90,7 +90,7 @@ public static class NightProviderTests
               ProviderProtocol.NormalizeFinishReason(null) == null &&
               ProviderProtocol.NormalizeFinishReason("  ") == null,
             "night provider: finish reasons normalize across dialects");
-        check(ProviderProtocol.NormalizeFinishReason("Some New Reason!") == "somenewreason",
+        check(ProviderProtocol.NormalizeFinishReason("Some New Reason!") == "some_new_reason",
             "night provider: unknown finish reason stays visible, label-safe");
 
         check(ProviderProtocol.ExtractFinishReason(JObject.Parse(

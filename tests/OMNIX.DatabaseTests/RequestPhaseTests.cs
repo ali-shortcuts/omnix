@@ -12,6 +12,9 @@ internal static class RequestPhaseTests
         var t = new RequestPhaseTracker(() => now);
         t.SetProvider("Kilo Gateway", "model-x");
         now += 250;
+        // First transition: previous phase is pane idle, elapsed 0.
+        t.Transition("context_read");
+        now += 250;
         string d = t.Transition("provider_request_sent", "round=1 api_key=SECRET https://x.example/y");
         check(d.Contains("phase=provider_request_sent") && d.Contains("previousElapsedMs=250"), "phase: transition elapsed recorded");
         check(d.Contains("waitingFor=provider_first_token"), "phase: exact waiting-for reason");
@@ -69,14 +72,17 @@ internal static class RequestPhaseTests
         string ds = File.ReadAllText(Path.Combine(root, "src/OMNIX.Core/Agent/Database/DesignSystem.cs"));
         check(ds.Contains("JValue.CreateNull()"), "phase: design numberFormat true JSON null at source");
         string iss = File.ReadAllText(Path.Combine(root, "installer/installer.iss"));
+        // Link-safe [Code] sweep (no declarative UninstallDelete:
+        // it followed junctions and expanded unset TEMP root-relative).
         check(iss.Contains("RemoveTreeWithRetry") &&
-              iss.Contains("{userappdata}\\OMNIX") &&
-              iss.Contains("{localappdata}\\OMNIX") &&
-              !iss.Contains("{appdata}"),
+              iss.Contains("ExpandConstant('{userappdata}')") &&
+              iss.Contains("ExpandConstant('{localappdata}')") &&
+              !iss.Contains("[UninstallDelete]") &&
+              !iss.Contains("{appdata}") && !iss.Contains("{userprofile}"),
             "uninstall: complete AppData removal with valid Inno constants");
         var allowedInno = new System.Collections.Generic.HashSet<string> {
-            "app","cmd","commonpf32","commonpf64","group","localappdata",
-            "sys","tmp","uninstallexe","userappdata","userprograms" };
+            "app","cmd","pf32","pf64","group","localappdata","commonprograms",
+            "sys","tmp","uninstallexe","userappdata","userdesktop","userprograms" };
         foreach (Match m in Regex.Matches(iss, @"\{([a-zA-Z0-9_]+)\}"))
             check(allowedInno.Contains(m.Groups[1].Value),
                 "installer: valid Inno constant {" + m.Groups[1].Value + "}");

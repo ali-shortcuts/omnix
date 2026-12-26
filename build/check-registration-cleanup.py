@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Preflight gate: stale OMNIX registration cleanup (v0.1, PR209).
+"""Preflight gate: stale OMNIX registration cleanup (v0.2, PR209).
 
 Root cause this pins: the VSTO build registers development add-ins
 (HKCU\\Software\\Microsoft\\Office\\<Host>\\Addins\\OMNIX.<Host>, manifest

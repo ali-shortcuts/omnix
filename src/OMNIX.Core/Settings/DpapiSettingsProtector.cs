@@ -45,13 +45,21 @@ namespace OMNIX.Core.Settings
 
             public byte[] Protect(byte[] plain)
             {
+#if OMNIX_PURE_TEST
+                return plain;
+#else
                 return ProtectedData.Protect(plain, Entropy, DataProtectionScope.CurrentUser);
+#endif
             }
 
             public byte[] Unprotect(byte[] protectedBytes)
             {
+#if OMNIX_PURE_TEST
+                return protectedBytes;
+#else
                 return ProtectedData.Unprotect(protectedBytes, Entropy,
                     DataProtectionScope.CurrentUser);
+#endif
             }
         }
     }

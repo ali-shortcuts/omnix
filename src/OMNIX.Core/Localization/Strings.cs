@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+#if !OMNIX_PURE_TEST
 using System.Windows;
+#endif
 using System.Xml;
+using OMNIX.Core.Logging;
 
 namespace OMNIX.Core.Localization
 {
@@ -12,8 +15,8 @@ namespace OMNIX.Core.Localization
     /// </summary>
     public static class Strings
     {
-        public const string English = "en";
-        public const string Persian = "fa";
+        public const string English = LanguageTag.English;
+        public const string Persian = LanguageTag.Persian;
 
         private static readonly Lazy<Dictionary<string, string>> ValuesEn =
             new Lazy<Dictionary<string, string>>(() => LoadValues("OMNIX.Core.Localization.Strings-en.xml"), true);
@@ -28,22 +31,7 @@ namespace OMNIX.Core.Localization
 
         public static string Normalize(string language)
         {
-            // Accept culture forms ("fa-AF", "fa_IR") as well as the bare
-            // "fa" the settings store, so a language tag coming from
-            // Windows/Office culture info cannot silently fall to English.
-            string tag = (language ?? "").Trim();
-            if (string.Equals(tag, Persian, StringComparison.OrdinalIgnoreCase) ||
-                tag.StartsWith(Persian + "-", StringComparison.OrdinalIgnoreCase) ||
-                tag.StartsWith(Persian + "_", StringComparison.OrdinalIgnoreCase) ||
-                // Dari (prs) and bibliographic Persian (per) are the same UI.
-                string.Equals(tag, "prs", StringComparison.OrdinalIgnoreCase) ||
-                tag.StartsWith("prs-", StringComparison.OrdinalIgnoreCase) ||
-                tag.StartsWith("prs_", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(tag, "per", StringComparison.OrdinalIgnoreCase) ||
-                tag.StartsWith("per-", StringComparison.OrdinalIgnoreCase) ||
-                tag.StartsWith("per_", StringComparison.OrdinalIgnoreCase))
-                return Persian;
-            return English;
+            return LanguageTag.Normalize(language);
         }
 
         public static bool IsPersian(string language)
@@ -82,7 +70,14 @@ namespace OMNIX.Core.Localization
             foreach (Action<string> handler in handlers.GetInvocationList())
             {
                 try { handler(normalized); }
-                catch { /* a listener must never break the language switch */ }
+                catch (Exception ex)
+                {
+                    // Isolated, but never silent: a failing ribbon/pane
+                    // relabel handler left no monitor particle at all
+                    // (ThemeManager already logs its handlers).
+                    Logger.Error("ui",
+                        "LanguageChanged handler failed", ex);
+                }
             }
         }
 
@@ -143,17 +138,33 @@ namespace OMNIX.Core.Localization
             return result;
         }
 
+#if !OMNIX_PURE_TEST
         public static ResourceDictionary Dictionary
         {
-            get { return DictionaryFor(English); }
+            get { return DictionaryFor(_currentLanguage); }
         }
 
         public static ResourceDictionary DictionaryFor(string language)
         {
             // Fresh instance per call: see the DispatcherObject note above.
             var dictionary = new ResourceDictionary();
-            foreach (var item in (IsPersian(language) ? ValuesFa.Value : ValuesEn.Value))
-                dictionary.Add(item.Key, item.Value);
+            var selected = IsPersian(language) ? ValuesFa.Value : ValuesEn.Value;
+            // Same fallback as T(): iterate the UNION of keys so a key
+            // missing in fa still renders its English value instead of
+            // a blank DynamicResource, and a blank value everywhere
+            // renders the raw key, never an empty label.
+            var keys = new HashSet<string>(selected.Keys);
+            keys.UnionWith(ValuesEn.Value.Keys);
+            foreach (string key in keys)
+            {
+                string value, english;
+                if (!selected.TryGetValue(key, out value) ||
+                    string.IsNullOrWhiteSpace(value))
+                    value = ValuesEn.Value.TryGetValue(key, out english) &&
+                            !string.IsNullOrWhiteSpace(english)
+                        ? english : key;
+                dictionary.Add(key, value);
+            }
             return dictionary;
         }
 
@@ -164,6 +175,7 @@ namespace OMNIX.Core.Localization
         {
             return dictionary != null && dictionary.Contains("S.Tab.Chat");
         }
+#endif
 
         public static string T(string key)
         {

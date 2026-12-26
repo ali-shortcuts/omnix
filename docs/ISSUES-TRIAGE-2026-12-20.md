@@ -11,10 +11,10 @@ and no feature requests in the list.
 | TEMP VSTO diagnostic | 98 | Obsolete — bulk-close |
 | CI build failure | 35 | Already fixed / obsolete — bulk-close |
 | CI SILENT-INSTALL failure | 10 | Cascade / expected behaviour — bulk-close |
-| Production release gate (#53) | 1 | Keep open, rewrite for v0.1 |
+| Production release gate (#53) | 1 | Keep open, rewrite for v0.2 |
 | **Total** | **144** | **143 close, 1 keep** |
 
-Version stays **v0.1** (two numbers) through upgrade rounds until proven
+Version stays **v0.2** (two numbers) through upgrade rounds until proven
 on real Office; no version bump, tag or new release is part of this triage.
 Closing the 143 does **not** claim real-Office proof — that remains #53.
 
@@ -63,7 +63,7 @@ Exact-duplicate body groups: {#22,#24}, {#17,#21,#26,#28,#30},
 ## #53 production gate — keep, rewrite
 
 Keep #53 open: its core claim is still true (hosted CI ≠ real Office
-proof; real Windows/Office behaviour unproven). Rewrite it for v0.1:
+proof; real Windows/Office behaviour unproven). Rewrite it for v0.2:
 drop the v3/dev-preview identity block and mandatory old provider list;
 bind to the then-current exact commit + Lite/Offline SHA-256; free-first
 provider tiers (Kilo keyless, one keyed free tier, custom
@@ -94,5 +94,5 @@ never one issue per run.
    as the remaining real-Office gate.
 2. Rewrite #53 as above; keep it open.
 3. Push this triage + guard script via PR, CI green, merge.
-4. Refresh the same **v0.1** release assets only if code changed;
+4. Refresh the same **v0.2** release assets only if code changed;
    docs/guard-only changes need no asset refresh and no new tag.

@@ -15,11 +15,24 @@ $ErrorActionPreference = 'Stop'
 try {
     if (-not (Test-Path -LiteralPath $CertPath)) { throw "Certificate not found." }
     $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($CertPath)
+    # A passwordless PFX renamed OMNIX.cer loads here and would be
+    # distributed in the installer: public certificate only.
+    if ($cert.HasPrivateKey) {
+        throw "Certificate file contains a private key; refusing to stage it. Export the public .cer only."
+    }
 
     $isSelfSigned = [string]::Equals(
         $cert.Subject,
         $cert.Issuer,
         [StringComparison]::OrdinalIgnoreCase)
+
+    # Identity must agree with remove-dev-cert.ps1: it only removes a
+    # self-signed CN=OMNIX certificate. Staging a marker for any other
+    # self-signed cert stranded it at uninstall (identity exit 10).
+    $isOmnixSubject = ($cert.Subject -match '(^|,\s*)CN=OMNIX(,|$)')
+    if ($isSelfSigned -and -not $isOmnixSubject) {
+        throw "Self-signed certificate subject is not CN=OMNIX; refusing to stage a dev-cert marker the uninstaller would reject."
+    }
 
     if (-not $isSelfSigned) {
         # A production/CA-signed publisher certificate relies on the normal Windows trust chain.
@@ -28,7 +41,7 @@ try {
     }
 
     $dir = Split-Path -Parent $OutputPath
-    if ($dir) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    if ($dir) { [void][IO.Directory]::CreateDirectory($dir) }
     Set-Content -LiteralPath $OutputPath -Value $cert.Thumbprint -Encoding ASCII
     exit 0
 }

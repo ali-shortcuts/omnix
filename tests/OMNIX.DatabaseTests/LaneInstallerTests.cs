@@ -6,7 +6,7 @@ using OMNIX.Core.Diagnostics;
 using OMNIX.Core.Logging;
 using OMNIX.Core.Settings;
 
-// Lane 6 (installer/settings/bug monitor) regression tests, v0.1.
+// Lane 6 (installer/settings/bug monitor) regression tests, v0.2.
 // Structural checks pin installer/PowerShell shapes that cannot execute on
 // Linux; behavioural checks run the exact production C# logic.
 internal static class LaneInstallerTests
@@ -49,6 +49,7 @@ internal static class LaneInstallerTests
         string task = Read(root, "build/install-maintenance-task.ps1");
         string maintenance = Read(root, "build/office-registration-maintenance.ps1");
         string package = Read(root, "build/package.ps1");
+        string verify = Read(root, "build/post-install-verify.ps1");
 
         // Default Windows client execution policy is Restricted: the rescan
         // shortcut and logon task were dead without process-only RemoteSigned
@@ -60,11 +61,41 @@ internal static class LaneInstallerTests
 
         // Uninstall clean removal: installer-owned setup state and the
         // Uri-encoded manifest form maintenance writes.
-        check(installer.Contains("RegDeleteKeyIncludingSubkeys(HKCU, 'Software\\OMNIX')"),
+        check(installer.Contains("DeleteRegKeyVerified('Software\\OMNIX')"),
             "lane-installer: uninstall removes stale RuntimeRecoveryRequested state");
         check(installer.Contains("ManifestUriEncoded") &&
               installer.Contains("CompareText(Actual, EncodedExpected)"),
             "lane-installer: uninstall recognises Uri-encoded manifest form");
+
+        // Uninstall must not report false-complete success: warnings are
+        // counted, final read-back verification reports residue outside
+        // the swept log folder, registry deletes are verified, the
+        // schtasks fallback exit is checked, the Office-running probe
+        // fails closed, and both TEMP/TMP screenshot trees are swept.
+        check(installer.Contains("procedure UninstallWarn") &&
+              installer.Contains("procedure VerifyUninstallComplete") &&
+              installer.Contains("OMNIX-uninstall-residue.txt") &&
+              installer.Contains("VerifyUninstallComplete();"),
+            "lane-installer: uninstall verification reports residue, never silent success");
+        check(installer.Contains("procedure DeleteRegKeyVerified") &&
+              installer.Contains("REGISTRY_WARNING: key could not be removed"),
+            "lane-installer: registry deletes read back, no false removed log");
+        check(installer.Contains("schtasks delete exit=") &&
+              installer.Contains("Fail closed: if the probe itself cannot run"),
+            "lane-installer: schtasks fallback checked, Office probe fails closed");
+        check(installer.Contains("{%%TMP}\\OMNIX") || installer.Contains("{%TMP}"),
+            "lane-installer: TMP screenshot tree swept as well as TEMP");
+        check(installer.Contains("FriendlyReadBack") &&
+              installer.Contains("DescriptionReadBack"),
+            "lane-installer: RegisterHost read-backs FriendlyName/Description");
+        check(installer.Contains("manifest referencing this host's OMNIX deployment"),
+            "lane-installer: pair+OMNIX-manifest canonical key owned on uninstall");
+        check(installer.Contains("function IsSafeAppDir") &&
+              installer.Contains("APP_DIR_BLOCK"),
+            "lane-installer: /DIR into existing non-OMNIX folder refused");
+        check(installer.Contains("ResultCode = 10") &&
+              installer.Contains("identity check failed (exit 10)"),
+            "lane-installer: cert identity refusal never falls back to certutil");
 
         // README-first must state the real fresh-install privacy default.
         check(package.Contains("Privacy Mode default on a fresh install is \"Cloud Allowed\"") &&
@@ -143,7 +174,8 @@ internal static class LaneInstallerTests
         try
         {
             var keys = new JObject();
-            for (int i = 0; i < 600; i++) keys["provider" + i] = "AAAA";
+            for (int i = 0; i < 600; i++) keys["provider" + i] =
+                    "dpapi1:" + Convert.ToBase64String(new byte[64]);
             var dto = new JObject
             {
                 ["settings"] = new JObject(),
@@ -284,5 +316,173 @@ internal static class LaneInstallerTests
         string logger = Read(root, "src/OMNIX.Core/Logging/Logger.cs");
         check(logger.Contains("MaxLogLineChars"),
             "lane-bug: log lines capped before redaction");
+
+        // --- Installer lane 04:07: uninstall/upgrade/detection particles --
+        // Undefined TEMP/TMP expands to empty in Inno constants, turning an
+        // UninstallDelete entry into a root-relative recursive delete.
+        check(!installer.Contains("Name: \"{%TEMP}\\OMNIX\"") &&
+              !installer.Contains("Name: \"{%TMP}\\OMNIX\"") &&
+              installer.Contains("root-relative"),
+            "lane-installer: no unguarded TEMP/TMP UninstallDelete entry");
+        // Upgrade must not keep payload files newer builds no longer ship.
+        check(installer.Contains("[InstallDelete]") &&
+              installer.Contains("Type: files; Name: \"{app}\\classify-dev-cert.ps1\""),
+            "lane-installer: stale staged classify script removed on upgrade");
+        // Office-running probe fails closed on probe error, not only on
+        // launch failure (tasklist error used to look like "not running").
+        check(installer.Contains("ProcessProbeOutput") &&
+              installer.Contains("ProbeFound or ProbeSawError or") &&
+              installer.Contains("((ResultCode <> 0) and not ProbeNoMatch)"),
+            "lane-installer: Office probe error fails closed");
+        // Installer detection parity with the maintenance scan: per-host
+        // and HKCU InstallRoot, ClientVersionToReport.
+        check(installer.Contains("Leaf := Host") &&
+              installer.Contains("'Software\\Microsoft\\Office\\' + Ver + '\\' + Leaf + '\\InstallRoot'") &&
+              installer.Contains("ClientVersionToReport"),
+            "lane-installer: detection parity per-host/HKCU InstallRoot + ClientVersionToReport");
+        // schtasks fallback: absent task is clean, present-after-delete warns.
+        check(installer.Contains("Maintenance task not present; nothing to remove by name.") &&
+              installer.Contains("still present after schtasks delete"),
+            "lane-installer: schtasks fallback query-verified, no false residue");
+        // Upgrade stops a running maintenance instance, keeps registration.
+        check(installer.Contains("'/End /TN \"' + MaintenanceTaskName") &&
+              installer.Contains("task registration preserved"),
+            "lane-installer: running maintenance instance stopped before upgrade");
+        // Final uninstall verification covers TEMP/TMP trees and owned
+        // duplicate keys, not only canonical/legacy registration.
+        check(installer.Contains("TEMP OMNIX folder remains") &&
+              installer.Contains("duplicate OMNIX add-in registration remains"),
+            "lane-installer: uninstall verification covers TEMP/TMP + duplicates");
+        // LOCALAPPDATA-unset defaults must never become root-relative paths.
+        check(!maintenance.Contains("[string]$InstallDir = \"$env:LOCALAPPDATA") &&
+              !maintenance.Contains("[string]$OutputPath = \"$env:LOCALAPPDATA") &&
+              maintenance.Contains("refusing to guess a root-relative install folder"),
+            "lane-installer: maintenance defaults fail closed without LOCALAPPDATA");
+        check(!task.Contains("[string]$ReportPath = \"$env:LOCALAPPDATA") &&
+              task.Contains("skipping the file report"),
+            "lane-installer: task report default never root-relative");
+        // Install guide states the hard .NET Framework 4.8 gate.
+        string installDoc = Read(root, "docs/INSTALL.md");
+        check(installer.Contains(
+              "schtasks could not run; maintenance task presence unknown"),
+            "lane-installer: schtasks launch failure warns, never claims absent");
+        check(installDoc.Contains(".NET Framework 4.8 or later"),
+            "lane-installer: INSTALL.md states .NET Framework 4.8 requirement");
+
+        // --- Bughunt 19:37 installer/startup lane (ported v0.2) ---------
+        // LoadBehavior=3 armed before Manifest existed: an Office start
+        // in between flips 3 -> 2 on the load error (Microsoft Learn,
+        // Registry entries for VSTO Add-ins) and the finished
+        // registration stays disabled. Manifest first, LoadBehavior last,
+        // in both writers.
+        int issManifest = installer.IndexOf(
+            "RegWriteStringValue(HKCU, Key, 'Manifest', Manifest);",
+            StringComparison.Ordinal);
+        int issLoad = installer.IndexOf(
+            "RegWriteDWordValue(HKCU, Key, 'LoadBehavior', 3);",
+            StringComparison.Ordinal);
+        check(issManifest >= 0 && issLoad > issManifest,
+            "bughunt-install: installer writes Manifest before LoadBehavior=3");
+        int psManifest = maintenance.IndexOf(
+            "-Name 'Manifest' -Value $Manifest", StringComparison.Ordinal);
+        int psLoad = maintenance.IndexOf(
+            "-Name 'LoadBehavior' -Value 3", StringComparison.Ordinal);
+        check(psManifest >= 0 && psLoad > psManifest,
+            "bughunt-install: maintenance writes Manifest before LoadBehavior=3");
+
+        // Repair task must survive a failed install: gating re-install
+        // on registration/scan success left broken installs with no
+        // logon repair mechanism installed or refreshed.
+        check(installer.Contains(
+                "MaintenanceTaskInstalled := InstallMaintenanceTask();") &&
+              !installer.Contains("MAINTENANCE_SKIPPED"),
+            "bughunt-install: maintenance task installed even when registration/scan failed");
+
+        // Office opened during the VSTO prerequisite phase (after the
+        // first running check) must still abort before file copy: the
+        // recheck sits inside PrepareToInstall, before its completion
+        // stage marker (the third probe is InitializeUninstall).
+        int recheck = installer.IndexOf(
+            "Office may have been opened while the VSTO prerequisite",
+            StringComparison.Ordinal);
+        int prepareDone = installer.IndexOf(
+            "InstallStage('PrepareToInstallComplete')",
+            StringComparison.Ordinal);
+        check(recheck >= 0 && prepareDone > recheck,
+            "bughunt-install: Office-running rechecked after prerequisite phase");
+
+        // REG_EXPAND_SZ registry evidence: installer expands %VAR% like
+        // maintenance, or the two detectors disagree on custom folders.
+        // Four sites: App Paths loop (all hives, ui1107) +
+        // InstallRoot (3 hives).
+        check(installer.Contains("function ExpandEnvVars") &&
+              installer.Split(new[] { "ExpandEnvVars(RemoveQuotes(P))" },
+                  StringSplitOptions.None).Length - 1 == 4,
+            "bughunt-install: installer expands env vars in Office registry evidence");
+
+        // Uninstall ownership: trimmed/plain/file:// /suffix-less forms
+        // of THIS install's manifest are removed, not stranded.
+        check(installer.Contains("Actual := Trim(Actual);") &&
+              installer.Contains("PlainExpected + '|vstolocal'") &&
+              installer.Contains("ShortExpected"),
+            "bughunt-install: uninstall recognises own-manifest shape variants");
+
+        // Upgrade-over-old dead payload: a vstor_redist.exe left inside
+        // the app folder by an older install is removed on upgrade.
+        // (The stale dev-cert-marker deletion from the source lane was
+        // NOT ported: remove-dev-cert.ps1 identity-checks the marker
+        // against the bundled OMNIX.cer, and deleting the marker would
+        // strand the previous install's certificate in the store.)
+        check(installer.Contains("[InstallDelete]") &&
+              installer.Contains("{app}\\vstor_redist.exe"),
+            "bughunt-install: upgrade removes dead vstor payload from app folder");
+
+        // Evidence honesty when the add-in never loads: missing
+        // LoadBehavior is null (0 is a real do-not-load value),
+        // manifestFile is the actual basename, and a cancelled Setup
+        // does not leave a previous installed_verified as latest.
+        check(installer.Contains("LoadJson := 'null'") &&
+              installer.Contains("BugJsonEscape(ManifestBase)") &&
+              installer.Contains("'setup_started'") &&
+              installer.Contains("'setup_incomplete_or_cancelled'") &&
+              installer.Contains("procedure DeinitializeSetup();"),
+            "bughunt-install: pre-managed evidence honest + latest-attempt");
+
+        // install-debug.log bounded like install-events.jsonl.
+        check(installer.Contains("install-debug.log") &&
+              installer.Contains("RenameFile(Full, Full + '.1')"),
+            "bughunt-install: install-debug.log rotates at 1 MB");
+
+        // Verify must never hide/quit the user's running Office
+        // (PowerPoint is single-instance; COM attaches to theirs).
+        check(verify.Contains("$preExisting") &&
+              verify.Contains("if ($null -ne $app -and -not $preExisting) { $app.Quit() }") &&
+              verify.Contains("skipping Connect=true diagnostic"),
+            "bughunt-install: verify leaves pre-existing Office instance untouched");
+
+        // Empty special-folder must never yield a relative OMNIX tree
+        // under Office's cwd (split settings, survives uninstall).
+        check(OmnixDataPaths.ResolveAppData("", "", @"C:\Users\Ali",
+                "Local", null) == @"C:\Users\Ali\AppData\Local",
+            "bughunt-install: empty LocalAppData falls back to user profile");
+        check(OmnixDataPaths.ResolveAppData(null, @"D:\Profiles\Ali\AppData\Local",
+                null, "Local", null) == @"D:\Profiles\Ali\AppData\Local",
+            "bughunt-install: env LocalAppData used when special folder empty");
+        check(OmnixDataPaths.ResolveAppData("relative\\path", "",
+                @"C:\Users\Ali", "Roaming", null) ==
+                @"C:\Users\Ali\AppData\Roaming",
+            "bughunt-install: relative special folder rejected as evidence");
+        check(OmnixDataPaths.ResolveAppData("", "", "",
+                "Roaming", @"C:\Users\Ali\AppData\Local\OMNIX") ==
+                @"C:\Users\Ali\AppData\Local",
+            "bughunt-install: roaming falls back inside swept local OMNIX tree");
+        check(OmnixDataPaths.IsRooted(@"C:\Users\Ali") &&
+              OmnixDataPaths.IsRooted(@"\\server\share\Ali") &&
+              !OmnixDataPaths.IsRooted("OMNIX\\logs") &&
+              !OmnixDataPaths.IsRooted(""),
+            "bughunt-install: rooted-path predicate (drive/UNC vs relative)");
+        check(Path.IsPathRooted(Logger.BaseDir) &&
+              Path.IsPathRooted(BugMonitor.LogsDir),
+            "bughunt-install: logger/bug-monitor dirs are absolute");
     }
 }

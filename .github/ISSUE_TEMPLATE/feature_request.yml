@@ -33,7 +33,7 @@ body:
       label: Problem or task
       description: >-
         What are you trying to do today, and what is slow, difficult, or
-        impossible with OMNIX v0.1?
+        impossible with OMNIX v0.2?
     validations:
       required: true
 

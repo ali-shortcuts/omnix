@@ -20,7 +20,7 @@ current behaviour; other rows remain the 2026-12-19 snapshot.
 
 **Lane integration round (2026-12-21):** database/Afghan, providers/
 security, UI fa/en RTL, installer/settings/bug-monitor, learning and
-About-socials lanes integrated onto the reconciled v0.1 base; pure-logic
+About-socials lanes integrated onto the reconciled v0.2 base; pure-logic
 suite **5,502 passed, 0 failed**; localization **328 keys fa+en**.
 Word/PPT, docs-sweep and competitor-implementation lanes were not
 included (awaiting Ali's go-ahead). Real Windows/Office behaviour remains
@@ -28,7 +28,7 @@ included (awaiting Ali's go-ahead). Real Windows/Office behaviour remains
 
 **Lane integration round 2 (2026-12-21):** math, skill-eval, perf,
 security-deep, startup/memory, old-hosts, old-UI, old-build, old-core and
-size-payload lanes integrated onto the reconciled v0.1 base; pure-logic
+size-payload lanes integrated onto the reconciled v0.2 base; pure-logic
 suite **7,082 passed, 0 failed**; localization **328 keys fa+en**.
 Word/PPT, docs-sweep, competitor-implementation, capability and compat
 lanes were not included. Real Windows/Office behaviour remains
@@ -49,11 +49,11 @@ expansion + analysis planner, Word lane, PowerPoint expansion, docs sweep,
 competitor gaps (tracked-changes review list, per-app standing
 instructions, @skill), coverage guard, Office compatibility, price
 snapshot (نرخ ثابت هر فروش — past sales frozen), db/skill, provider/
-security, UI and installer lanes integrated onto the reconciled v0.1
+security, UI and installer lanes integrated onto the reconciled v0.2
 base. Registry **323 capabilities** (Excel 161 / Word 83 / PowerPoint 79,
 zero duplicates; `review.accept_one`/`review.reject_one` exist once, with
 the identity-key guard and pane review list); pure-logic
-suite **10,301 passed, 0 failed**; localization **342 keys fa+en**.
+suite **49,390 passed, 0 failed**; localization **425 keys fa+en**.
 ExcelAnalysis planner is library-only (adapter to capability JSON tested;
 no model/UI entry point yet). Real Windows/Office behaviour remains
 **UNPROVEN**.
@@ -67,8 +67,8 @@ typed schema, whitelist now 27 tools) and privacy evidence binding from
 `TimestampUtc` + `CoreEvidenceBinding` source/Core hash; final gate
 passes `-PrivacyReport` to the binding guard, which now accepts and
 validates it — schema/freshness ≤72h/source/Core — fail-closed).
-Capability registry unchanged (323); localization 342 keys;
-pure-logic suite **10,301 passed, 0 failed**.
+Capability registry unchanged (323); localization 425 keys;
+pure-logic suite **49,390 passed, 0 failed**.
 Real Windows/Office search behaviour remains **UNPROVEN** (#53).
 
 Legend: DONE = in code + tested · PARTIAL = works with stated limits ·
@@ -76,7 +76,7 @@ UNPROVEN = needs real Windows/Office.
 
 | # | Requirement | Status | Evidence / notes |
 |---|---|---|---|
-| 1 | Reliable database, weak model | DONE / UNPROVEN | Deterministic compiler (`DatabaseCompiler`), spec validation with `Fix:` repair hints, code-enforced retry budget 3, dependency-ordered stages + 1–12 postconditions/stage, partial-failure report. **Critical fix:** 80-stage cap would have rejected 5 templates (83–113 stages) in real Excel → bound 160 + regression test. Formula cycles, duplicate choices now rejected. |
+| 1 | Reliable database, weak model | DONE / UNPROVEN | Deterministic compiler (`DatabaseCompiler`), spec validation with `Fix:` repair hints, code-enforced retry budget 3, dependency-ordered stages + 1–12 postconditions/stage, partial-failure report. **Critical fix:** 80-stage cap would have rejected 5 templates (83–113 stages) in real Excel → bound 192 + regression test. Formula cycles, duplicate choices now rejected. |
 | 2 | Visible step-by-step, speed, Stop, click map | DONE / UNPROVEN | Inspect→Preview→Apply→Verify with reveal+pace per stage; pace chosen in Settings (stage-pause slider) or by the model settings tool — no speed button in the shipped composer (Instant = no timer); Stop cancels via CTS checked around preview/confirm/apply; action indicator with concrete target; click maps now in all 5 skills. Teaching mode floors pace at 700ms (`VisualLoop.EffectivePaceMs`). |
 | 3 | Windows 10/11, Office 2013+ | DONE / UNPROVEN | Lane 8 matrix (`docs/OFFICE-COMPATIBILITY.md`, `LaneCompatTests`): 2013/2016/2019/2021/2024/365 classified by ProductReleaseIds (16.0 build alone never proves family; no ids = 2016 floor), 32/64-bit AnyCPU, detector probes both registry views. Installer hard gate Office≥15 + Windows build≥10240 (fa/en); runtime gate stays passive in pre-2013 side-by-side host with fa/en ribbon message; model formulas gated per release (TEXTJOIN≥2019, XLOOKUP/FILTER≥2021, TEXTSPLIT/LAMBDA≥2024, GROUPBY 365-only) with fallbacks, catalog stays ≤2013. PIA interop types embedded (no GAC dependency). Real Office + Inno compile UNPROVEN locally — Windows CI + Ali's machine must prove. |
 | 4 | Afghan templates + lexicon | DONE | 13 templates (school, clinic, attendance/payroll, shop, تانگ تیل, طلا فروشی, خوراکه فروشی, دواخانه, موبایل فروشی, رستورانت + government gov_payroll/correspondence/warehouse), 158 aliases tested (بنزین فروشی→تانگ تیل), Jalali, AFN, 34 provinces, phone validation now wired, units, قرض/باقی, forbidden terms, no invented prices, عیار as choice. Stock derived (opening + purchases − sales, لغو/برگشتی excluded) in grocery/pharmacy/mobile/shop/clinic; fuel tank received/sold remain typed period figures reconciled against dip measurement. |

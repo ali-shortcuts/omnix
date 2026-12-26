@@ -5,7 +5,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using OMNIX.Core.Tools;
 
-// Capability-coverage guard tests (v0.1): the registry in
+// Capability-coverage guard tests (v0.2): the registry in
 // OfficeCapabilityEngine/Extensions/Media is the advertised catalog
 // (list_office_capabilities) and the Apply switches are the implemented
 // surface. These source-contract checks pin registry == dispatch per host
@@ -235,8 +235,8 @@ internal static class LaneCoverageTests
         int highRiskEntries = caps.Count(c => AgentModePolicy.IsHighRisk(
             ToolNames.ExecuteOfficeCapability,
             "{\"capability\":\"" + c.Id + "\",\"args\":{}}"));
-        check(highRiskEntries == 99,
-            "coverage: 99 of 323 host entries are high-risk/confirm-in-Edit (got " +
+        check(highRiskEntries == 149,
+            "coverage: 149 of 323 host entries are high-risk/confirm-in-Edit (got " +
             highRiskEntries + ")");
 
         // Preview class: bespoke pre-confirmation validation/detail ids must

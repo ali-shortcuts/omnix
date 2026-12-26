@@ -146,7 +146,7 @@ namespace OMNIX.Core.Context
                     // Read-only citation chip ("¶n"): select that paragraph
                     // and scroll it into view; nothing is written.
                     int paragraphIndex = 0;
-                    if (int.TryParse(args.Get("paragraph", "0"), out paragraphIndex)
+                    if (HostGuards.TryParseIntArg(args.Get("paragraph", "0"), out paragraphIndex)
                         && paragraphIndex >= 1)
                     {
                         if (paragraphIndex > doc.Paragraphs.Count) return;
@@ -698,28 +698,94 @@ namespace OMNIX.Core.Context
                 // style/format of the before paragraph are not captured
                 // (documented snapshot subset).
                 var root = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(argumentsJson ?? "{}");
-                string capability = ((string)root["capability"] ?? "").Trim().ToLowerInvariant();
+                string capability = Convert.ToString(root["capability"])
+                    .Trim().ToLowerInvariant();
                 var args = root["args"] as Newtonsoft.Json.Linq.JObject;
                 if (capability == "paragraph.write")
                 {
                     var doc = CapabilityArgs.ActiveWordDocument(_app);
-                    int index = args != null && args["paragraph"] != null
-                        ? (int)args["paragraph"] : 0;
-                    string after = args != null ? (string)args["text"] : null;
+                    // Parse, don't cast: the engines accept a numeric
+                    // string paragraph, and a cast here silently
+                    // dropped the journal snapshot for that shape.
+                    int index = 0;
+                    if (args != null)
+                        HostGuards.TryParseIntArg(
+                            Convert.ToString(args["paragraph"]), out index);
+                    string after = StringArg(args, "text");
                     if (doc != null && index >= 1 && after != null)
                     {
                         if (index <= doc.Paragraphs.Count)
                         {
-                            var range = doc.Paragraphs[index].Range;
+                            var paragraph = doc.Paragraphs[index];
+                            var range = paragraph.Range;
                             string before = Agent.OfficePostconditions.WordText(range.Text ?? "");
-                            preview.JournalSnapshot = new JournalSnapshot
+                            // Structures Range.Text would destroy and the
+                            // snapshot cannot restore: no Reject offered.
+                            bool unrestorable = false;
+                            try
+                            {
+                                unrestorable =
+                                    range.Fields.Count > 0 ||
+                                    range.Hyperlinks.Count > 0 ||
+                                    range.Bookmarks.Count > 0 ||
+                                    range.Footnotes.Count > 0 ||
+                                    range.ContentControls.Count > 0;
+                            }
+                            catch { unrestorable = true; }
+                            var snap = new JournalSnapshot
                             {
                                 Kind = JournalRevertKind.WordRangeText,
                                 WordStart = range.Start,
                                 BeforeText = before,
                                 AfterText = after,
-                                Truncated = before.Length > 20000 || after.Length > 20000
+                                Truncated = unrestorable ||
+                                    before.Length > 20000 ||
+                                    after.Length > 20000 ||
+                                    doc.TrackRevisions ||
+                                    doc.Revisions.Count > 0
                             };
+                            CaptureWordAnchors(doc, snap, before.Length);
+                            try
+                            {
+                                var style = range.get_Style()
+                                    as Word.Style;
+                                snap.HasWordParaState = true;
+                                snap.WordParaStyle = style == null
+                                    ? null : style.NameLocal;
+                                snap.WordParaAlignment =
+                                    (int)paragraph.Format.Alignment;
+                                snap.WordParaReadingOrder =
+                                    (int)paragraph.Format.ReadingOrder;
+                                snap.WordParaSpaceAfter =
+                                    paragraph.Format.SpaceAfter;
+                                snap.HasWordParaSpaceBefore = true;
+                                snap.WordParaSpaceBefore =
+                                    paragraph.Format.SpaceBefore;
+                                snap.WordParaLineSpacing =
+                                    paragraph.Format.LineSpacing;
+                                snap.WordParaLineSpacingRule =
+                                    (int)paragraph.Format.LineSpacingRule;
+                                snap.WordParaFontSize = range.Font.Size;
+                                snap.WordParaFontBold = range.Font.Bold;
+                                snap.WordParaFontName = range.Font.Name;
+                                snap.WordParaFontColorOle =
+                                    (int)range.Font.Color;
+                                // Mixed/undefined format (part-bold,
+                                // mixed size/name/colour) cannot be
+                                // restored from one value: revert used
+                                // to skip it silently and claim success
+                                // on a uniform paragraph.
+                                if ((snap.WordParaFontBold != -1 &&
+                                     snap.WordParaFontBold != 0) ||
+                                    snap.WordParaFontSize <= 0 ||
+                                    snap.WordParaFontSize >= 1000 ||
+                                    string.IsNullOrEmpty(
+                                        snap.WordParaFontName) ||
+                                    snap.WordParaFontColorOle == 9999999)
+                                    snap.Truncated = true;
+                            }
+                            catch { snap.HasWordParaState = false; }
+                            preview.JournalSnapshot = snap;
                         }
                         else
                         {
@@ -727,14 +793,23 @@ namespace OMNIX.Core.Context
                             // final paragraph mark. Revert clears its
                             // text (guarded by exact after-text); the
                             // empty paragraph itself remains.
-                            preview.JournalSnapshot = new JournalSnapshot
+                            var appendSnap = new JournalSnapshot
                             {
                                 Kind = JournalRevertKind.WordRangeText,
                                 WordStart = Math.Max(0, doc.Content.End - 1),
                                 BeforeText = "",
-                                AfterText = after,
-                                Truncated = after.Length > 20000
+                                // Apply inserts "\r" at WordStart first,
+                                // so the landed range starts with it;
+                                // without it the revert guard read
+                                // "\r"+text-minus-last-char and could
+                                // never match.
+                                AfterText = "\r" + after,
+                                Truncated = after.Length > 20000 ||
+                                    doc.TrackRevisions ||
+                                    doc.Revisions.Count > 0
                             };
+                            CaptureWordAnchors(doc, appendSnap, 0);
+                            preview.JournalSnapshot = appendSnap;
                         }
                     }
                 }
@@ -755,7 +830,7 @@ namespace OMNIX.Core.Context
                             doc.InlineShapes.Count == 0;
                         string after = (blank ? "" : "\r") +
                             plan.JoinedText + "\r";
-                        preview.JournalSnapshot = new JournalSnapshot
+                        var templateSnap = new JournalSnapshot
                         {
                             Kind = JournalRevertKind.WordRangeText,
                             WordStart = blank ? 0 :
@@ -765,6 +840,8 @@ namespace OMNIX.Core.Context
                             Truncated = after.Length > 20000 ||
                                 doc.TrackRevisions || doc.Revisions.Count > 0
                         };
+                        CaptureWordAnchors(doc, templateSnap, 0);
+                        preview.JournalSnapshot = templateSnap;
                     }
                 }
                 string story = WordReview.HeaderFooterStory(capability);
@@ -775,11 +852,18 @@ namespace OMNIX.Core.Context
                     // text; revert resolves the same header/footer (a
                     // main-story offset would overwrite body text).
                     var doc = CapabilityArgs.ActiveWordDocument(_app);
-                    string after = (string)args["text"] ?? "";
+                    // Every header/footer apply writes CleanField
+                    // (trimmed) text; snapshot the exact after-state
+                    // or the revert guard compares against padded
+                    // text and always refuses.
+                    string rawAfter = StringArg(args, "text");
+                    string after = rawAfter == null ? null :
+                        WordReview.AppliedHeaderFooterText(capability,
+                            rawAfter);
                     var section = _app.Selection.Sections[1];
                     var target = doc == null ? null :
                         WordReviewCom.HeaderFooter(doc, section.Index, story);
-                    if (target != null)
+                    if (target != null && after != null)
                     {
                         string before = WordReviewCom.TrimStoryText(
                             target.Range.Text ?? "");
@@ -788,6 +872,8 @@ namespace OMNIX.Core.Context
                             Kind = JournalRevertKind.WordHeaderFooterText,
                             WordSectionIndex = section.Index,
                             WordStory = story,
+                            WordHeaderLinkToPrevious =
+                                target.LinkToPrevious ? 1 : 0,
                             BeforeText = before,
                             AfterText = after,
                             // Fields/shapes/tables/tracked revisions are
@@ -796,6 +882,58 @@ namespace OMNIX.Core.Context
                             Truncated = WordReviewCom.HeaderFooterSnapshotBlocker(
                                 doc, target.Range, before, after) != null
                         };
+                    }
+                }
+                if (capability == "table.cell_text" && args != null)
+                {
+                    // Word table cell text had no snapshot (the PPT
+                    // equivalent is fully journalled): capture the
+                    // cell range start + before/after text; revert
+                    // reuses the guarded WordRangeText path.
+                    var doc = CapabilityArgs.ActiveWordDocument(_app);
+                    string after = StringArg(args, "text");
+                    int row = CapabilityArgs.I(args, "row", 0, 0, 100000);
+                    int column = CapabilityArgs.I(args, "column", 0, 0, 100000);
+                    if (doc != null && after != null &&
+                        _app.Selection.Tables.Count >= 1)
+                    {
+                        var table = _app.Selection.Tables[1];
+                        if (row >= 1 && row <= table.Rows.Count &&
+                            column >= 1 &&
+                            column <= table.Columns.Count)
+                        {
+                            var cell = table.Cell(row, column);
+                            string before = (cell.Range.Text ?? "")
+                                .TrimEnd('\r', '\a');
+                            bool unrestorable = false;
+                            try
+                            {
+                                unrestorable =
+                                    cell.Range.Fields.Count > 0 ||
+                                    cell.Range.Hyperlinks.Count > 0 ||
+                                    cell.Range.Bookmarks.Count > 0 ||
+                                    cell.Range.ContentControls.Count > 0 ||
+                                    cell.Range.Footnotes.Count > 0 ||
+                                    cell.Range.InlineShapes.Count > 0 ||
+                                    cell.Range.Tables.Count > 0;
+                            }
+                            catch { unrestorable = true; }
+                            var cellSnap = new JournalSnapshot
+                            {
+                                Kind = JournalRevertKind.WordRangeText,
+                                WordStart = cell.Range.Start,
+                                BeforeText = before,
+                                AfterText = after,
+                                Truncated = unrestorable ||
+                                    before.Length > 20000 ||
+                                    after.Length > 20000 ||
+                                    doc.TrackRevisions ||
+                                    doc.Revisions.Count > 0
+                            };
+                            CaptureWordAnchors(doc, cellSnap,
+                                before.Length);
+                            preview.JournalSnapshot = cellSnap;
+                        }
                     }
                 }
                 if (capability == "text.find_replace" && args != null)
@@ -807,8 +945,8 @@ namespace OMNIX.Core.Context
                     // tracked changes, fields, huge documents) gets no
                     // snapshot and the preview already said why.
                     var doc = CapabilityArgs.ActiveWordDocument(_app);
-                    string find = (string)args["find"] ?? "";
-                    string replace = (string)args["replace"] ?? "";
+                    string find = CapabilityArgs.S(args, "find", "");
+                    string replace = CapabilityArgs.S(args, "replace", "");
                     int length = doc == null ? 0 :
                         Math.Max(0, doc.Content.End - doc.Content.Start);
                     if (doc != null && length <= WordReview.MaxSimulatedChars &&
@@ -817,7 +955,8 @@ namespace OMNIX.Core.Context
                     {
                         var plan = WordReview.SimulateFindReplace(
                             doc.Content.Text ?? "", find, replace,
-                            BoolArg(args, "matchCase"), BoolArg(args, "wholeWord"));
+                            CapabilityArgs.B(args, "matchCase"),
+                            CapabilityArgs.B(args, "wholeWord"));
                         if (plan.Reversible)
                             preview.JournalSnapshot = new JournalSnapshot
                             {
@@ -830,16 +969,152 @@ namespace OMNIX.Core.Context
                             };
                     }
                 }
+                if (capability == "bookmark.delete" && args != null)
+                {
+                    // Kind 13: capture the bookmark's exact range so
+                    // Reject can recreate it. Main-story, non-column
+                    // bookmarks only; anything else stays evidence.
+                    var doc = CapabilityArgs.ActiveWordDocument(_app);
+                    string name = StringArg(args, "name");
+                    if (doc != null && name != null &&
+                        doc.Bookmarks.Exists(name.Trim()))
+                    {
+                        var bookmark = doc.Bookmarks[name.Trim()];
+                        var range = bookmark.Range;
+                        string text = range.Text ?? "";
+                        string whole = doc.Content.Text ?? "";
+                        bool column = false;
+                        try { column = bookmark.Column; } catch { }
+                        preview.JournalSnapshot = new JournalSnapshot
+                        {
+                            Kind = JournalRevertKind.WordBookmark,
+                            BookmarkName = name.Trim(),
+                            WordStart = range.Start,
+                            WordEnd = range.End,
+                            BeforeText = text,
+                            WordGuardHash = WordReview.GuardHash(whole),
+                            WordGuardLength = whole.Length,
+                            Truncated = column ||
+                                range.StoryType !=
+                                    Word.WdStoryType.wdMainTextStory ||
+                                text.Length > 20000 ||
+                                whole.Length > WordReview.MaxSimulatedChars ||
+                                doc.TrackRevisions ||
+                                doc.Revisions.Count > 0
+                        };
+                    }
+                }
             }
             catch { /* targeting/snapshot is best-effort; preview still valid */ }
             return preview;
         }
 
-        private static bool BoolArg(Newtonsoft.Json.Linq.JObject args, string key)
+        // Snapshot arg parsing must be apply's parsing
+        // (CapabilityArgs.B/I): matchCase:1 previewed reversible
+        // while the bool.TryParse snapshot simulated case-
+        // insensitively, and row "2.0"/Persian digits applied with
+        // no snapshot at all.
+
+        /// <summary>Capture ±64-char surrounding anchors (main story)
+        /// so revert can prove identity, not just offset+text.</summary>
+        private static void CaptureWordAnchors(Word.Document doc,
+            JournalSnapshot snap, int beforeLength)
+        {
+            try
+            {
+                int start = snap.WordStart;
+                int contentStart = doc.Content.Start;
+                int contentEnd = doc.Content.End;
+                int beforeFrom = Math.Max(contentStart,
+                    start - WordReview.AnchorChars);
+                snap.WordAnchorBefore = beforeFrom < start
+                    ? NormalizeWordText(
+                        doc.Range(beforeFrom, start).Text ?? "")
+                    : "";
+                int afterFrom = Math.Min(contentEnd,
+                    start + Math.Max(0, beforeLength));
+                int afterTo = Math.Min(contentEnd,
+                    afterFrom + WordReview.AnchorChars);
+                snap.WordAnchorAfter = afterFrom < afterTo
+                    ? NormalizeWordText(
+                        doc.Range(afterFrom, afterTo).Text ?? "")
+                    : "";
+            }
+            catch
+            {
+                snap.WordAnchorBefore = null;
+                snap.WordAnchorAfter = null;
+                snap.Truncated = true;
+            }
+        }
+
+        private static bool WordAnchorsMatch(Word.Document doc,
+            JournalSnapshot snap, string after)
+        {
+            if (snap.WordAnchorBefore == null &&
+                snap.WordAnchorAfter == null)
+                return WordReview.AnchorMatches("", 0, after, null, null);
+            try
+            {
+                int start = snap.WordStart;
+                int beforeFrom = Math.Max(doc.Content.Start,
+                    start - WordReview.AnchorChars);
+                string liveBefore = beforeFrom < start
+                    ? NormalizeWordText(
+                        doc.Range(beforeFrom, start).Text ?? "")
+                    : "";
+                int afterFrom = start + after.Length;
+                int afterTo = Math.Min(doc.Content.End,
+                    afterFrom + WordReview.AnchorChars);
+                string liveAfter = afterFrom < afterTo
+                    ? NormalizeWordText(
+                        doc.Range(afterFrom, afterTo).Text ?? "")
+                    : "";
+                return WordReview.AnchorMatches(
+                    liveBefore + after + liveAfter, liveBefore.Length,
+                    after, snap.WordAnchorBefore, snap.WordAnchorAfter);
+            }
+            catch { return false; }
+        }
+
+        /// <summary>String token only, else null (no snapshot): a cast
+        /// or ToString would journal JSON/number text the apply never
+        /// wrote, and the revert guard would then never match.</summary>
+        private static string StringArg(
+            Newtonsoft.Json.Linq.JObject args, string key)
         {
             var token = args == null ? null : args[key];
-            bool value;
-            return token != null && bool.TryParse(token.ToString(), out value) && value;
+            return token != null &&
+                token.Type == Newtonsoft.Json.Linq.JTokenType.String
+                ? (string)token : null;
+        }
+
+        /// <summary>Word round-trips paragraph breaks as \r whatever
+        /// line ending was written, so a multi-line after-text guard
+        /// compared ordinally against the model argument (\n) always
+        /// claimed the text had changed and Reject never worked.</summary>
+        internal static string NormalizeWordText(string text)
+        {
+            return (text ?? "").Replace("\r\n", "\r").Replace("\n", "\r");
+        }
+
+        /// <summary>Model text must stay plain text: no C0 controls
+        /// other than tab/line breaks (field/cell marks are document
+        /// structure, not text) and no bidi-override spoofing — the
+        /// Word analogue of the Excel formula-injection guard.</summary>
+        private static void RejectTextInjection(string text, string toolName)
+        {
+            foreach (char c in text ?? "")
+            {
+                if (c == '\t' || c == '\r' || c == '\n') continue;
+                if (char.IsControl(c) ||
+                    (c >= '\u202A' && c <= '\u202E') ||
+                    (c >= '\u2066' && c <= '\u2069') || c == '\uFEFF')
+                    throw new OmnixException(ErrorCode.CORE_ERROR,
+                        "Replacement text must be plain text (no control " +
+                        "or bidi-override characters).", toolName,
+                        "Remove invisible control characters and retry.");
+            }
         }
 
         /// <summary>Undo journal revert for Word rewrites: restore the before
@@ -852,7 +1127,8 @@ namespace OMNIX.Core.Context
             if (snapshot == null || snapshot.Truncated ||
                 (snapshot.Kind != JournalRevertKind.WordRangeText &&
                  snapshot.Kind != JournalRevertKind.WordHeaderFooterText &&
-                 snapshot.Kind != JournalRevertKind.WordFindReplace))
+                 snapshot.Kind != JournalRevertKind.WordFindReplace &&
+                 snapshot.Kind != JournalRevertKind.WordBookmark))
             {
                 error = "No before-snapshot exists for this change.";
                 return false;
@@ -868,26 +1144,198 @@ namespace OMNIX.Core.Context
                 return TryRevertHeaderFooter(snapshot, out error);
             if (snapshot.Kind == JournalRevertKind.WordFindReplace)
                 return TryRevertFindReplace(snapshot, out error);
+            if (snapshot.Kind == JournalRevertKind.WordBookmark)
+                return TryRevertBookmark(snapshot, out error);
             try
             {
                 var doc = CapabilityArgs.ActiveWordDocument(_app);
                 if (doc == null) { error = "No active Word document."; return false; }
-                string after = snapshot.AfterText ?? "";
-                var range = doc.Range(snapshot.WordStart, snapshot.WordStart + after.Length);
-                string current = (range.Text ?? "").TrimEnd('\r', '\a');
-                if (!string.Equals(current, after.TrimEnd('\r', '\a'), StringComparison.Ordinal))
+                string after = NormalizeWordText(snapshot.AfterText);
+                if (snapshot.WordStart < 0 ||
+                    snapshot.WordStart + after.Length > doc.Content.End)
                 {
                     error = "The rewritten text has changed since OMNIX applied it; not reverting.";
+                    return false;
+                }
+                if (doc.TrackRevisions || doc.Revisions.Count > 0)
+                {
+                    error = "Tracked changes are present; not reverting (the restore would land as a revision).";
+                    return false;
+                }
+                var range = doc.Range(snapshot.WordStart, snapshot.WordStart + after.Length);
+                string current = NormalizeWordText(range.Text)
+                    .TrimEnd('\r', '\a');
+                if (!string.Equals(current, after.TrimEnd('\r', '\a'), StringComparison.Ordinal) ||
+                    !WordAnchorsMatch(doc, snapshot, after))
+                {
+                    error = "The rewritten text has changed since OMNIX applied it; not reverting.";
+                    return false;
+                }
+                // Validate every format value BEFORE mutating: a
+                // setter throw after range.Text landed left a half-
+                // revert whose retry failed the after-guard forever.
+                if (snapshot.HasWordParaState &&
+                    (snapshot.WordParaAlignment < 0 ||
+                     snapshot.WordParaAlignment > 9 ||
+                     snapshot.WordParaReadingOrder < 0 ||
+                     snapshot.WordParaReadingOrder > 1 ||
+                     snapshot.WordParaLineSpacingRule < 0 ||
+                     snapshot.WordParaLineSpacingRule > 5 ||
+                     double.IsNaN(snapshot.WordParaSpaceAfter) ||
+                     double.IsInfinity(snapshot.WordParaSpaceAfter) ||
+                     double.IsNaN(snapshot.WordParaLineSpacing) ||
+                     double.IsInfinity(snapshot.WordParaLineSpacing) ||
+                     snapshot.WordParaFontColorOle == 9999999))
+                {
+                    error = "The captured paragraph format is not restorable; not reverting.";
+                    return false;
+                }
+                string before = NormalizeWordText(snapshot.BeforeText);
+                string partialFailure = null;
+                Word.UndoRecord undo = null;
+                try
+                {
+                    try { undo = _app.UndoRecord; if (undo != null) undo.StartCustomRecord("OMNIX journal revert"); } catch { undo = null; }
+                    range.Text = before;
+                    try
+                    {
+                    // Restore the before paragraph format too:
+                    // paragraph.write restyled it, text-only restore
+                    // left the old text in the new Title/centred look.
+                    if (snapshot.HasWordParaState)
+                    {
+                        var restored = doc.Range(snapshot.WordStart,
+                            Math.Min(doc.Content.End,
+                                snapshot.WordStart +
+                                Math.Max(1, before.Length)));
+                        if (!string.IsNullOrEmpty(snapshot.WordParaStyle))
+                            restored.set_Style(
+                                (object)snapshot.WordParaStyle);
+                        if (restored.Paragraphs.Count >= 1)
+                        {
+                            var fmt = restored.Paragraphs[1].Format;
+                            fmt.Alignment = (Word.WdParagraphAlignment)
+                                snapshot.WordParaAlignment;
+                            fmt.ReadingOrder = (Word.WdReadingOrder)
+                                snapshot.WordParaReadingOrder;
+                            fmt.SpaceAfter =
+                                (float)snapshot.WordParaSpaceAfter;
+                            if (snapshot.HasWordParaSpaceBefore)
+                                fmt.SpaceBefore =
+                                    (float)snapshot.WordParaSpaceBefore;
+                            fmt.LineSpacingRule = (Word.WdLineSpacing)
+                                snapshot.WordParaLineSpacingRule;
+                            fmt.LineSpacing =
+                                (float)snapshot.WordParaLineSpacing;
+                        }
+                        if (snapshot.WordParaFontSize > 0 &&
+                            snapshot.WordParaFontSize < 1000)
+                        {
+                            restored.Font.Size =
+                                (float)snapshot.WordParaFontSize;
+                            restored.Font.SizeBi =
+                                (float)snapshot.WordParaFontSize;
+                        }
+                        if (snapshot.WordParaFontBold == -1 ||
+                            snapshot.WordParaFontBold == 0)
+                        {
+                            restored.Font.Bold =
+                                snapshot.WordParaFontBold;
+                            restored.Font.BoldBi =
+                                snapshot.WordParaFontBold;
+                        }
+                        if (!string.IsNullOrEmpty(
+                                snapshot.WordParaFontName))
+                        {
+                            restored.Font.Name =
+                                snapshot.WordParaFontName;
+                            restored.Font.NameBi =
+                                snapshot.WordParaFontName;
+                        }
+                        restored.Font.Color = (Word.WdColor)
+                            snapshot.WordParaFontColorOle;
+                    }
+                    }
+                    catch (Exception formatEx)
+                    {
+                        // Honest partial: text already restored.
+                        partialFailure = formatEx.Message;
+                    }
+                }
+                finally { if (undo != null) { try { undo.EndCustomRecord(); } catch { } } }
+                if (partialFailure != null)
+                {
+                    error = "Journal revert partially reverted: text restored, paragraph format failed (" +
+                        partialFailure + "); inspect the document before retrying.";
+                    return false;
+                }
+                // Read back: a silent no-op restore must not report
+                // success and close the journal entry.
+                var landed = doc.Range(snapshot.WordStart,
+                    Math.Min(doc.Content.End,
+                        snapshot.WordStart + before.Length));
+                if (!string.Equals(
+                        NormalizeWordText(landed.Text)
+                            .TrimEnd('\r', '\a'),
+                        before.TrimEnd('\r', '\a'),
+                        StringComparison.Ordinal))
+                {
+                    error = "Journal revert read-back verification failed; inspect the document before retrying.";
+                    return false;
+                }
+                try { range.Select(); } catch { }
+                return true;
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+        /// <summary>Recreate a deleted bookmark (kind 13) only while
+        /// it is still absent and the main-story text is byte-exact
+        /// as captured; a later edit refuses rather than anchoring
+        /// the bookmark at stale offsets.</summary>
+        private bool TryRevertBookmark(JournalSnapshot snapshot,
+            out string error)
+        {
+            error = null;
+            try
+            {
+                var doc = CapabilityArgs.ActiveWordDocument(_app);
+                if (doc == null)
+                { error = "No active Word document."; return false; }
+                if (string.IsNullOrEmpty(snapshot.BookmarkName) ||
+                    doc.Bookmarks.Exists(snapshot.BookmarkName))
+                {
+                    error = "That bookmark exists again; not reverting.";
+                    return false;
+                }
+                string whole = doc.Content.Text ?? "";
+                if (whole.Length != snapshot.WordGuardLength ||
+                    !string.Equals(WordReview.GuardHash(whole),
+                        snapshot.WordGuardHash, StringComparison.Ordinal) ||
+                    snapshot.WordStart < 0 ||
+                    snapshot.WordEnd < snapshot.WordStart ||
+                    snapshot.WordEnd > doc.Content.End)
+                {
+                    error = "The document text has changed since the " +
+                        "bookmark was deleted; not reverting.";
                     return false;
                 }
                 Word.UndoRecord undo = null;
                 try
                 {
                     try { undo = _app.UndoRecord; if (undo != null) undo.StartCustomRecord("OMNIX journal revert"); } catch { undo = null; }
-                    range.Text = snapshot.BeforeText ?? "";
+                    doc.Bookmarks.Add(snapshot.BookmarkName,
+                        doc.Range(snapshot.WordStart, snapshot.WordEnd));
                 }
                 finally { if (undo != null) { try { undo.EndCustomRecord(); } catch { } } }
-                try { range.Select(); } catch { }
+                if (!doc.Bookmarks.Exists(snapshot.BookmarkName) ||
+                    doc.Bookmarks[snapshot.BookmarkName].Range.Start !=
+                        snapshot.WordStart ||
+                    doc.Bookmarks[snapshot.BookmarkName].Range.End !=
+                        snapshot.WordEnd)
+                {
+                    error = "Bookmark revert read-back verification failed.";
+                    return false;
+                }
                 return true;
             }
             catch (Exception ex) { error = ex.Message; return false; }
@@ -910,9 +1358,18 @@ namespace OMNIX.Core.Context
                     error = "The section this change targeted no longer exists; not reverting.";
                     return false;
                 }
+                if (snapshot.WordHeaderLinkToPrevious >= 0 &&
+                    (target.LinkToPrevious ? 1 : 0) !=
+                        snapshot.WordHeaderLinkToPrevious)
+                {
+                    error = "The " + snapshot.WordStory +
+                        " link-to-previous changed since OMNIX applied it; not reverting.";
+                    return false;
+                }
                 string current = WordReviewCom.TrimStoryText(target.Range.Text ?? "");
-                if (!string.Equals(current,
-                        WordReviewCom.TrimStoryText(snapshot.AfterText),
+                if (!string.Equals(NormalizeWordText(current),
+                        NormalizeWordText(WordReviewCom.TrimStoryText(
+                            snapshot.AfterText)),
                         StringComparison.Ordinal))
                 {
                     error = "The " + snapshot.WordStory +
@@ -934,6 +1391,17 @@ namespace OMNIX.Core.Context
                     target.Range.Text = snapshot.BeforeText ?? "";
                 }
                 finally { if (undo != null) { try { undo.EndCustomRecord(); } catch { } } }
+                if (!string.Equals(
+                        NormalizeWordText(WordReviewCom.TrimStoryText(
+                            target.Range.Text ?? "")),
+                        NormalizeWordText(WordReviewCom.TrimStoryText(
+                            snapshot.BeforeText)),
+                        StringComparison.Ordinal))
+                {
+                    error = "Journal revert read-back verification failed; inspect the " +
+                        snapshot.WordStory + " before retrying.";
+                    return false;
+                }
                 return true;
             }
             catch (Exception ex) { error = ex.Message; return false; }
@@ -998,14 +1466,54 @@ namespace OMNIX.Core.Context
                     }
                 }
                 Word.UndoRecord undo = null;
+                int reverted = 0;
                 try
                 {
                     try { undo = _app.UndoRecord; if (undo != null) undo.StartCustomRecord("OMNIX journal revert"); } catch { undo = null; }
                     for (int i = positions.Count - 1; i >= 0; i--)
+                    {
                         doc.Range(baseStart + positions[i],
                             baseStart + positions[i] + replace.Length).Text = find;
+                        reverted++;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    error = "Journal revert partially reverted: " + reverted +
+                        " of " + positions.Count +
+                        " occurrences restored (" + ex.Message +
+                        "); inspect the document before retrying.";
+                    return false;
                 }
                 finally { if (undo != null) { try { undo.EndCustomRecord(); } catch { } } }
+                // Read back like the other revert paths: every
+                // occurrence must now hold the find text and the
+                // story length must be the exact before length.
+                string landedText = doc.Content.Text ?? "";
+                int expectedLength = snapshot.WordGuardLength -
+                    positions.Count * (replace.Length - find.Length);
+                bool landedOk = landedText.Length == expectedLength;
+                if (landedOk)
+                {
+                    var sorted = new List<int>(positions);
+                    sorted.Sort();
+                    int shift = 0;
+                    foreach (int position in sorted)
+                    {
+                        int at = position + shift;
+                        if (at < 0 || at + find.Length > landedText.Length ||
+                            !string.Equals(
+                                landedText.Substring(at, find.Length),
+                                find, StringComparison.Ordinal))
+                        { landedOk = false; break; }
+                        shift += find.Length - replace.Length;
+                    }
+                }
+                if (!landedOk)
+                {
+                    error = "Journal revert read-back verification failed; inspect the document before retrying.";
+                    return false;
+                }
                 return true;
             }
             catch (Exception ex) { error = ex.Message; return false; }
@@ -1036,6 +1544,8 @@ namespace OMNIX.Core.Context
 
             var args = ToolArguments.Parse(argumentsJson);
             var sel = RequireBoundedRewriteSelection(toolName);
+            OfficeCapabilityWordLane.RequireWritable(
+                CapabilityArgs.ActiveWordDocument(_app));
             string after = RequireBoundedReplacement(args, toolName);
             int selectedChars = Math.Max(0, sel.End - sel.Start);
             string before = ReadRangeTextBounded(sel.Range, PreviewChars);
@@ -1047,11 +1557,51 @@ namespace OMNIX.Core.Context
             _pendingRewriteStart = sel.Start;
             _pendingRewriteEnd = sel.End;
             _pendingRewriteBefore = beforeFull;
+            JournalSnapshot rewriteSnap = null;
+            if (beforeFull != null)
+            {
+                rewriteSnap = new JournalSnapshot
+                {
+                    Kind = JournalRevertKind.WordRangeText,
+                    WordStart = sel.Start,
+                    BeforeText = beforeFull,
+                    AfterText = after,
+                    // WordStart is a main-story offset: a header/
+                    // footer/footnote selection cannot be reverted
+                    // through doc.Range, so offer no revert there.
+                    // Tracked changes likewise make the after-state
+                    // a revision, not plain text.
+                    Truncated = beforeFull.Length > 20000 ||
+                        after.Length > 20000 ||
+                        sel.Range.StoryType !=
+                            Word.WdStoryType.wdMainTextStory ||
+                        (pendingDoc != null &&
+                         (pendingDoc.TrackRevisions ||
+                          pendingDoc.Revisions.Count > 0))
+                };
+                if (pendingDoc != null &&
+                    sel.Range.StoryType == Word.WdStoryType.wdMainTextStory)
+                    CaptureWordAnchors(pendingDoc, rewriteSnap,
+                        beforeFull.Length);
+            }
 
             return new WritePreview
             {
                 ToolName = toolName,
                 Title = "Word — rewrite selected text",
+                TitleFa = "Word — بازنویسی متن انتخاب‌شده",
+                SummaryEn = "Rewrite the selected text in Word",
+                SummaryFa = "بازنویسی متن انتخاب‌شده در Word",
+                DetailsEn = "Before: selected characters: " + selectedChars +
+                            Environment.NewLine + TextUtil.Truncate(before, PreviewChars) +
+                            "\nAfter — exact changes: replacement characters: " + after.Length +
+                            Environment.NewLine + TextUtil.Truncate(after, PreviewChars),
+                DetailsFa = "قبل: نویسه‌های انتخاب‌شده: " +
+                            Localization.BidiText.LocalizeDigits(selectedChars.ToString(), true) +
+                            Environment.NewLine + TextUtil.Truncate(before, PreviewChars) +
+                            "\nبعد — تغییرات دقیق: نویسه‌های جایگزین: " +
+                            Localization.BidiText.LocalizeDigits(after.Length.ToString(), true) +
+                            Environment.NewLine + TextUtil.Truncate(after, PreviewChars),
                 Before = "Selected characters: " + selectedChars + Environment.NewLine +
                          TextUtil.Truncate(before, PreviewChars) +
                          (selectedChars > PreviewChars ? Environment.NewLine + "…[preview truncated; mutation remains bounded to the selected range]" : ""),
@@ -1069,14 +1619,7 @@ namespace OMNIX.Core.Context
                         Kind = Agent.Database.CitationKind.GeneralTarget
                     }
                 },
-                JournalSnapshot = beforeFull == null ? null : new JournalSnapshot
-                {
-                    Kind = JournalRevertKind.WordRangeText,
-                    WordStart = sel.Start,
-                    BeforeText = beforeFull,
-                    AfterText = after,
-                    Truncated = beforeFull.Length > 20000 || after.Length > 20000
-                }
+                JournalSnapshot = rewriteSnap
             };
         }
 
@@ -1089,6 +1632,8 @@ namespace OMNIX.Core.Context
             var args = ToolArguments.Parse(argumentsJson);
             string newText = RequireBoundedReplacement(args, toolName);
             var sel = RequireBoundedRewriteSelection(toolName);
+            OfficeCapabilityWordLane.RequireWritable(
+                CapabilityArgs.ActiveWordDocument(_app));
             try
             {
                 var doc = CapabilityArgs.ActiveWordDocument(_app);
@@ -1111,6 +1656,9 @@ namespace OMNIX.Core.Context
                 _pendingRewriteDocument = null;
             }
 
+            int rewriteStart = sel.Start;
+            bool mainStory = sel.Range.StoryType ==
+                Word.WdStoryType.wdMainTextStory;
             Word.UndoRecord undo = null;
             try
             {
@@ -1125,6 +1673,25 @@ namespace OMNIX.Core.Context
                     try { undo.EndCustomRecord(); } catch { }
                 }
             }
+            // Read back exactly what landed (line endings normalized):
+            // a protected/partial write must fail loudly, not log
+            // success.
+            var writtenDoc = CapabilityArgs.ActiveWordDocument(_app);
+            string expected = NormalizeWordText(newText);
+            string landed = mainStory ? "" : expected;
+            if (mainStory && writtenDoc != null)
+            {
+                int end = Math.Min(writtenDoc.Content.End,
+                    rewriteStart + expected.Length);
+                if (end >= rewriteStart)
+                    landed = NormalizeWordText(
+                        writtenDoc.Range(rewriteStart, end).Text);
+            }
+            if (!string.Equals(landed.TrimEnd('\r', '\a'),
+                    expected.TrimEnd('\r', '\a'),
+                    StringComparison.Ordinal))
+                throw new InvalidOperationException(
+                    "Rewrite read-back verification failed; inspect the document before retrying.");
             Logging.Logger.Install("Word write tool applied: rewrite_selected_text (replacement chars=" + newText.Length + ")");
         }
 
@@ -1152,7 +1719,20 @@ namespace OMNIX.Core.Context
 
         private static string RequireBoundedReplacement(ToolArguments args, string toolName)
         {
-            string text = args.Get("text", args.Get("value", "")) ?? "";
+            // String token only: ToolArguments.Get stringifies any
+            // JSON value, so {"text":{...}} would insert JSON into
+            // the document.
+            var token = args.Token("text") ?? args.Token("value");
+            if (token != null &&
+                token.Type != Newtonsoft.Json.Linq.JTokenType.Null &&
+                token.Type != Newtonsoft.Json.Linq.JTokenType.String)
+                throw new OmnixException(ErrorCode.CORE_ERROR,
+                    "Replacement text must be a string.", toolName,
+                    "Send text as a JSON string.");
+            string text = token == null ||
+                token.Type == Newtonsoft.Json.Linq.JTokenType.Null
+                ? "" : (string)token;
+            RejectTextInjection(text, toolName);
             if (text.Length > MaxRewriteReplacementChars)
                 throw new OmnixException(ErrorCode.CORE_ERROR,
                     "Replacement text is too large for one AI-approved rewrite.",

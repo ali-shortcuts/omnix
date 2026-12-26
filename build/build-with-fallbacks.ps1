@@ -1,4 +1,4 @@
-﻿# ============================================================================
+# ============================================================================
 # build-with-fallbacks.ps1
 #
 # OMNIX uses Ribbon XML through Office.IRibbonExtensibility in all three Office
@@ -316,21 +316,65 @@ function Stage-ValidatedArtifacts {
     $sourceCommit = ''
     $sourceDirty = $true
     try {
-        $candidate = (& git -C $root rev-parse HEAD 2>$null | Select-Object -First 1)
-        if ($LASTEXITCODE -eq 0 -and [string]$candidate -match '^[0-9a-fA-F]{40}$') {
-            $sourceCommit = ([string]$candidate).Trim().ToLowerInvariant()
-            $porcelain = @(& git -C $root status --porcelain --untracked-files=no 2>$null)
-            $sourceDirty = ($LASTEXITCODE -ne 0 -or $porcelain.Count -gt 0)
+        # Direct capture + 40-hex shape as proof (no Select-Object
+        # pipeline / $LASTEXITCODE gate: that form resolved ''
+        # under EAP='Stop' in package.ps1 on the CI runner).
+        # package.ps1 Resolve-OmnixHeadCommit mirrors this, with
+        # the same OMNIX_SOURCE_SHA/GITHUB_SHA CI fallback.
+        $candidate = & git -C $root rev-parse HEAD 2>$null
+        foreach ($line in @($candidate)) {
+            $text = ([string]$line).Trim().ToLowerInvariant()
+            if ($text -match '^[0-9a-f]{40}$') { $sourceCommit = $text; break }
+        }
+        if ($sourceCommit -eq '') {
+            foreach ($envName in @('OMNIX_SOURCE_SHA', 'GITHUB_SHA')) {
+                $value = [Environment]::GetEnvironmentVariable($envName)
+                if (-not [string]::IsNullOrWhiteSpace($value) -and
+                    $value.Trim() -match '^[0-9a-fA-F]{40}$') {
+                    $sourceCommit = $value.Trim().ToLowerInvariant()
+                    break
+                }
+            }
+        }
+        if ($sourceCommit -ne '') {
+            # Identical dirty probe to package.ps1 (keep in sync):
+            # tracked CONTENT vs HEAD, CR-only rewrites ignored,
+            # untracked build output excluded. The porcelain form
+            # stamped this handoff dirty on the windows-smoke
+            # runner after a clean checkout + build, unnamed.
+            $dirtyPaths = @(& git -C $root diff --name-only --ignore-cr-at-eol HEAD -- 2>$null |
+                Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+            $sourceDirty = ($LASTEXITCODE -ne 0 -or $dirtyPaths.Count -gt 0)
+            if ($sourceDirty) {
+                Write-Host ("Dirty tracked paths vs HEAD (git exit $LASTEXITCODE): " +
+                    (@($dirtyPaths | Select-Object -First 20) -join ', '))
+            }
         }
     } catch { }
+    # Every handoff file hash, not only Core: package.ps1 must be
+    # able to prove each staged host DLL/manifest is the exact
+    # file this build produced (a swapped/stale host DLL with an
+    # untouched Core previously got stamped as HEAD identity).
+    $handoffFiles = @(Get-ChildItem -LiteralPath $handoffRoot -Recurse -File |
+        Sort-Object FullName | ForEach-Object {
+            [ordered]@{
+                Host = $_.Directory.Name
+                Name = $_.Name
+                Sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
+            }
+        })
     $handoff = [ordered]@{
         TestId = 'OMNIX-COMPILED-HANDOFF-001'
         SourceCommit = $sourceCommit
         SourceDirty = [bool]$sourceDirty
         Configuration = $Config
         CoreSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $coreMatches[0].FullName).Hash.ToLowerInvariant()
+        ExcelSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath (Get-ChildItem -LiteralPath $handoffRoot -Recurse -File -Filter 'OMNIX.Excel.dll' | Select-Object -First 1).FullName).Hash.ToLowerInvariant()
+        WordSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath (Get-ChildItem -LiteralPath $handoffRoot -Recurse -File -Filter 'OMNIX.Word.dll' | Select-Object -First 1).FullName).Hash.ToLowerInvariant()
+        PowerPointSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath (Get-ChildItem -LiteralPath $handoffRoot -Recurse -File -Filter 'OMNIX.PowerPoint.dll' | Select-Object -First 1).FullName).Hash.ToLowerInvariant()
+        Files = $handoffFiles
     }
-    $handoff | ConvertTo-Json -Depth 4 |
+    $handoff | ConvertTo-Json -Depth 5 |
         Set-Content -LiteralPath (Join-Path $handoffRoot 'handoff.json') -Encoding ASCII
     if ($sourceDirty) {
         Write-Host 'WARNING: working tree is dirty or unresolvable; handoff is stamped SourceDirty=true and must not be used as release evidence.'

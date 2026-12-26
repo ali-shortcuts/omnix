@@ -7,6 +7,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using OMNIX.Core.Context;
 using OMNIX.Core.Tools;
+using OMNIX.Core.Logging;
 
 namespace OMNIX.Core.Agent
 {
@@ -29,20 +30,143 @@ namespace OMNIX.Core.Agent
         private readonly HashSet<string> _started = new HashSet<string>(StringComparer.Ordinal);
         private readonly HashSet<string> _applied = new HashSet<string>(StringComparer.Ordinal);
         private readonly HashSet<string> _passed = new HashSet<string>(StringComparer.Ordinal);
+        // Steps waived as warnings by the compiled stage runner
+        // (cosmetic COM failure, or verification still failing after
+        // repair). They are done for ORDERING (next write must not be
+        // compared against them) but never count as passed: final
+        // VerifyAll rechecks them — a cosmetic step may stay waived,
+        // a functional step keeps Complete false until it passes.
+        private readonly HashSet<string> _warningContinued = new HashSet<string>(StringComparer.Ordinal);
+
+        private static bool IsCosmetic(JObject step)
+        {
+            return step != null && step["cosmetic"] != null &&
+                step["cosmetic"].Type == JTokenType.Boolean &&
+                (bool)step["cosmetic"];
+        }
+
+        /// <summary>Compiled-runner seam: a warned stage is waived so
+        /// the next stage is not plan-rejected against it. Only steps
+        /// in the current plan can be waived; model plans carry no
+        /// cosmetic flag (stripped in SubmitCore), so a model can
+        /// never waive its own verification this way.</summary>
+        public void WaiveStep(string id)
+        {
+            if (id == null || _plan == null) return;
+            if (!Steps.Any(st => (string)st["id"] == id)) return;
+            _warningContinued.Add(id); _applied.Add(id); Checkpoint();
+        }
+
+        private JObject NextPendingStep()
+        {
+            return Steps.FirstOrDefault(s => !_passed.Contains((string)s["id"]) &&
+                !_warningContinued.Contains((string)s["id"]));
+        }
+
         private readonly Dictionary<string,int> _attempts = new Dictionary<string,int>(StringComparer.Ordinal);
+        // Transition-ledger dedupe: VerifyAll re-checks every applied
+        // step after each write; ledger particles emit on state
+        // change (and first sight), never O(steps^2) repeats.
+        private readonly Dictionary<string,string> _ledgerState =
+            new Dictionary<string,string>(StringComparer.Ordinal);
+        private readonly HashSet<string> _ledgerChecks =
+            new HashSet<string>(StringComparer.Ordinal);
+        private string _currentStepId;
+        private string _lastCompletedSegment;
         public string OriginalRequest { get; private set; }
         public bool Required { get; private set; }
         public string LastPlanRejectionDetail { get; private set; }
         public int VerifiedStepCount { get { return _passed.Count; } }
-        public bool Complete { get { return _plan != null && Steps.All(s => _passed.Contains((string)s["id"])); } }
+        public bool Complete { get { return _plan != null && Steps.All(s => _passed.Contains((string)s["id"]) || (_warningContinued.Contains((string)s["id"]) && IsCosmetic(s))); } }
         public string PreviousCheckpoint { get; set; }
         public Action<string> SaveCheckpoint { get; set; }
         private IEnumerable<JObject> Steps { get { return _plan == null ? Enumerable.Empty<JObject>() : ((JArray)_plan["steps"]).Cast<JObject>(); } }
 
+        /// <summary>Complete plan transition ledger particle: step
+        /// identity (id/index/count), tool, capability, check kinds
+        /// and count, check provenance (model / native_synthesized /
+        /// compiled_native), from/to states and attempt number.
+        /// Never args or document content.</summary>
+        private void Ledger(JObject step, string transition,
+            string fromState, string toState, string extra)
+        {
+            try
+            {
+                if (step == null)
+                {
+                    RuntimeDiagnosticJournal.Transition("plan",
+                        transition, null,
+                        "fromState=" + fromState + ";toState=" + toState +
+                        (string.IsNullOrEmpty(extra) ? "" : ";" + extra));
+                    return;
+                }
+                var steps = Steps.ToList();
+                int index = steps.IndexOf(step);
+                string id = (string)step["id"] ?? "unknown";
+                string tool = (string)step["tool"] ?? "unknown";
+                var args = step["args"] as JObject;
+                string capability = args != null &&
+                    args["capability"] != null &&
+                    args["capability"].Type == JTokenType.String
+                    ? (string)args["capability"] : null;
+                var checks = step["checks"] as JArray;
+                var kinds = new List<string>();
+                var provenances = new List<string>();
+                if (checks != null)
+                    foreach (var token in checks)
+                    {
+                        var c = token as JObject;
+                        if (c == null) continue;
+                        string kind = (string)c["kind"] ?? "unknown";
+                        if (!kinds.Contains(kind)) kinds.Add(kind);
+                        string prov = (string)c["provenance"] ??
+                            "model";
+                        if (!provenances.Contains(prov))
+                            provenances.Add(prov);
+                    }
+                int attempt;
+                _attempts.TryGetValue(id, out attempt);
+                RuntimeDiagnosticJournal.Transition("plan", transition,
+                    tool,
+                    "stepId=" + id +
+                    ";step=" + id +
+                    ";stepIndex=" + (index + 1) +
+                    ";stepCount=" + steps.Count +
+                    ";tool=" + tool +
+                    (capability == null ? ""
+                        : ";capability=" + capability) +
+                    ";checkKinds=" + (kinds.Count == 0 ? "none"
+                        : string.Join("+", kinds.ToArray())) +
+                    ";checkCount=" + (checks == null ? 0 : checks.Count) +
+                    ";provenance=" + (provenances.Count == 0 ? "none"
+                        : string.Join("+", provenances.ToArray())) +
+                    ";fromState=" + fromState +
+                    ";toState=" + toState +
+                    ";attempt=" + attempt +
+                    (string.IsNullOrEmpty(extra) ? "" : ";" + extra));
+                _ledgerState[id] = toState;
+            }
+            catch { /* ledger must never break execution */ }
+        }
+
+        private bool LedgerStateChanged(JObject step, string state)
+        {
+            string id = step == null ? null : (string)step["id"];
+            if (id == null) return true;
+            string prior;
+            return !_ledgerState.TryGetValue(id, out prior) ||
+                   prior != state;
+        }
+
         public void Begin(string request, bool required)
         {
             OriginalRequest = request ?? ""; Required = required; _plan = null; _host = null;
-            _applied.Clear(); _started.Clear(); _passed.Clear(); _attempts.Clear();
+            _applied.Clear(); _started.Clear(); _passed.Clear(); _warningContinued.Clear(); _attempts.Clear();
+            _ledgerState.Clear(); _ledgerChecks.Clear();
+            _currentStepId = null; _lastCompletedSegment = null;
+            LastPlanRejectionDetail = null;
+            Ledger(null, "begin", "none", "awaiting_plan",
+                "required=" + required);
         }
 
         public string Submit(string json, HostType host) { return Submit(json,host,null); }
@@ -61,12 +185,12 @@ namespace OMNIX.Core.Agent
         // validation (ids, tools, checks, coverage, destinations)
         // is identical, so a tampered checkpoint gains nothing.
         private string SubmitCore(string json, HostType host, Func<string,bool> targetExists,
-            int maxSteps, int maxChars)
+            int maxSteps, int maxChars, bool preserveProvenance = false)
         {
             if (json == null || json.Length > maxChars) throw new ArgumentException("Plan exceeds " + maxChars + " characters.");
             var plan = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(json);
             var steps = plan["steps"] as JArray;
-            bool append = (bool?)plan["append"] == true;
+            bool append = Truthy(plan["append"]);
             if (append)
             {
                 if (_plan == null || steps == null || steps.Count < 1 || steps.Count > 12)
@@ -88,20 +212,50 @@ namespace OMNIX.Core.Agent
                 (host == HostType.Word || host == HostType.PowerPoint) &&
                 steps != null && steps.Count >= 1 &&
                 steps.Count <= PlanLimits.MaxInitialModelSteps;
-            if (steps == null || steps.Count < 1 || steps.Count > (append ? maxSteps : _plan != null && !freshSegment ? maxSteps : PlanLimits.MaxInitialModelSteps)) throw new ArgumentException("Initial plan requires 1–12 steps; append at most 12 per segment, " + maxSteps + " total.");
+            // A replacement plan submitted before anything executed
+            // is still an initial plan: allowing maxSteps there let
+            // a model submit 12 steps, then immediately replace them
+            // with a 36-step plan, bypassing the 1-12 initial bound
+            // (append segments are the only growth path). The full
+            // bound applies only once execution has started (retain
+            // guard below) or on checkpoint resume, which passes a
+            // larger maxSteps than the model-plan bound.
+            int stepLimit = append ? maxSteps
+                : freshSegment ? PlanLimits.MaxInitialModelSteps
+                : (_applied.Count > 0 || _started.Count > 0 ||
+                   maxSteps != PlanLimits.MaxModelPlanSteps)
+                    ? maxSteps : PlanLimits.MaxInitialModelSteps;
+            if (steps == null || steps.Count < 1 || steps.Count > stepLimit) throw new ArgumentException("Initial plan requires 1–12 steps; append at most 12 per segment, " + maxSteps + " total.");
             var ids = new HashSet<string>(StringComparer.Ordinal);
             var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var priorStepIds = new HashSet<string>(
+                Steps.Select(x => (string)x["id"]));
             foreach (var token in steps)
             {
                 var step = token as JObject;
                 if (step == null) throw new ArgumentException("Each step must be an object.");
-                string id = (string)step["id"], tool = (string)step["tool"];
+                string id = Str(step["id"]), tool = Str(step["tool"]);
+                // Cosmetic waiver is a compiled-plan privilege only:
+                // a model must never mark its own step cosmetic to
+                // skip verification. Steps already in the plan (an
+                // append merging a compiled plan) keep their flag;
+                // checkpoint resume re-enters with an empty plan and
+                // loses it — cosmetic steps then verify normally,
+                // never silently waived.
+                if (!priorStepIds.Contains(id)) step.Remove("cosmetic");
                 if (string.IsNullOrWhiteSpace(id) || id.Length > 40 || !ids.Add(id)) throw new ArgumentException("Step IDs must be unique, nonempty and at most 40 characters.");
-                if (!ToolNames.IsWriteTool(tool) || !(step["args"] is JObject)) throw new ArgumentException("Step requires a real write tool and args object.");
-                SanitizeChecks(step, host);
-                if(host==HostType.Word && tool==ToolNames.ExecuteOfficeCapability && (string)step["args"]["capability"]=="paragraph.write")
+                // build_database/update_omnix_settings dispatch around
+                // BeforeWrite/AfterWrite (compiled-plan replacement /
+                // settings confirmation), so as plan steps they would
+                // execute unverified, never mark passed, and orphan the
+                // remaining steps. They stay direct tools, never steps.
+                if (!ToolNames.IsWriteTool(tool) || tool == ToolNames.BuildDatabase ||
+                    tool == ToolNames.UpdateOmnixSettings || !(step["args"] is JObject))
+                    throw new ArgumentException("Step requires a real Office write tool (not build_database/update_omnix_settings) and args object.");
+                SanitizeChecks(step, host, preserveProvenance);
+                if(host==HostType.Word && tool==ToolNames.ExecuteOfficeCapability && Str(step["args"]["capability"])=="paragraph.write")
                     WordParagraphWriter.Validate(step["args"]["args"] as JObject);
-                if (tool == ToolNames.CreateDataTable && (bool?)step["args"]["uniqueName"] == true)
+                if (tool == ToolNames.CreateDataTable && Truthy(step["args"]["uniqueName"]))
                     throw new ArgumentException("Planned creation requires an exact, unused sheet name; automatic suffixes are not allowed.");
                 if (tool == ToolNames.CreateDataTable && host == HostType.Excel)
                 {
@@ -116,10 +270,20 @@ namespace OMNIX.Core.Agent
             if (coverage != null) throw new ArgumentException(coverage);
             if (freshSegment)
             {
+                // A weak model resubmitting the just-verified segment
+                // verbatim would duplicate every paragraph/slide: the
+                // tracking reset below erases the additive-replay
+                // guard. Exact repeats (ids aside) are rejected; a
+                // genuinely new segment differs in target or content.
+                string segment = SegmentIdentity(steps);
+                if (segment == _lastCompletedSegment ||
+                    segment == SegmentIdentity(new JArray(Steps.Select(x => x.DeepClone()))))
+                    throw new ArgumentException("This segment is identical to the segment just verified. Do not repeat it; submit only new steps or report completion.");
+                _lastCompletedSegment = SegmentIdentity(new JArray(Steps.Select(x => x.DeepClone())));
                 // Previous segment is fully verified; its checkpoint is
                 // superseded by this segment's. Tracking resets so the
                 // retain-old-steps guard below cannot block continuation.
-                _started.Clear(); _applied.Clear(); _passed.Clear(); _attempts.Clear();
+                _started.Clear(); _applied.Clear(); _passed.Clear(); _warningContinued.Clear(); _attempts.Clear();
             }
             // A model cannot erase already-executed goals or weaken checks to declare success.
             if (_plan != null && (_applied.Count > 0 || _started.Count > 0))
@@ -134,14 +298,76 @@ namespace OMNIX.Core.Agent
                 }
             }
             if (plan.ToString(Formatting.None).Length > maxChars) throw new ArgumentException("Combined plan exceeds " + maxChars + " characters.");
+            var priorIds = new HashSet<string>(
+                Steps.Select(x => (string)x["id"]));
+            _currentStepId = null;
             _plan = plan;
             _host = host.ToString();
+            foreach (var step in Steps)
+                if (!priorIds.Contains((string)step["id"]) ||
+                    LedgerStateChanged(step, "submitted"))
+                    Ledger(step, "submitted",
+                        priorIds.Contains((string)step["id"])
+                            ? "planned" : "none", "submitted",
+                        "append=" + append +
+                        ";freshSegment=" + freshSegment);
             Checkpoint();
-            return "Plan accepted. Execute the next pending step exactly; a native check follows each write. " + Summary();
+            return "Plan accepted. OMNIX executes every pending step itself deterministically; the model must not re-call them. " + Summary();
+        }
+
+        // Deterministic self-execution (Ali photo 2026-12-22): after
+        // submit_execution_plan the model often never called the next
+        // execute_office_capability step, so Excel stayed unchanged.
+        // OMNIX now runs the accepted plan itself; each step still
+        // passes mode/confirmation/skill gates and native checks.
+        public List<ToolCall> PendingStepCalls()
+        {
+            return Steps.Where(s => !_passed.Contains((string)s["id"]) && !_warningContinued.Contains((string)s["id"]))
+                .Select(s => new ToolCall { Name = (string)s["tool"],
+                    ArgumentsJson = s["args"].ToString(Formatting.None) }).ToList();
         }
 
         public bool HasStartedOrApplied { get { return _started.Count > 0 || _applied.Count > 0; } }
         public bool HasPlan { get { return _plan != null; } }
+
+        /// <summary>Id of the next unverified step, or null.</summary>
+        public string NextPendingStepId
+        {
+            get
+            {
+                // Same pending definition as NextPendingStep /
+                // PendingStepCalls: a warning-continued step is done
+                // for ordering, so reporting it here made
+                // NextPendingStartedOrApplied (and the executor's
+                // mismatch auto-continue) act on the wrong step.
+                var step = NextPendingStep();
+                return step == null ? null : (string)step["id"];
+            }
+        }
+
+        /// <summary>Tool of the next unverified step, or null.</summary>
+        public string NextPendingTool
+        {
+            get
+            {
+                var step = NextPendingStep();
+                return step == null ? null : (string)step["tool"];
+            }
+        }
+
+        /// <summary>True when the next pending step may already have
+        /// applied (repair semantics; never auto-replay it). A fresh
+        /// pending step the model called differently can instead be
+        /// executed deterministically by OMNIX itself.</summary>
+        public bool NextPendingStartedOrApplied
+        {
+            get
+            {
+                string id = NextPendingStepId;
+                return id != null &&
+                    (_started.Contains(id) || _applied.Contains(id));
+            }
+        }
 
         /// <summary>
         /// Registers a deterministically compiled plan (database engine). Same tool,
@@ -159,7 +385,10 @@ namespace OMNIX.Core.Agent
             // step still blocks replacement.
             if (_applied.Count > 0)
                 throw new ArgumentException("A previous plan already started executing; finish or verify it before a compiled build.");
-            _started.Clear(); _attempts.Clear();
+            // Validate first, clear after: clearing started/attempts
+            // before validation meant a rejected compiled plan
+            // (duplicate destination, existing sheet) silently erased
+            // the previous plan's additive-replay guard.
             // Bound mirrors DatabaseCompiler.MaxCompiledStages. It was 80,
             // which silently rejected 5 of the 10 shipped Afghan templates
             // (83-113 base stages) before any write started.
@@ -171,7 +400,7 @@ namespace OMNIX.Core.Agent
             {
                 var step = token as JObject;
                 if (step == null) throw new ArgumentException("Each compiled step must be an object.");
-                string id = (string)step["id"], tool = (string)step["tool"];
+                string id = Str(step["id"]), tool = Str(step["tool"]);
                 if (string.IsNullOrWhiteSpace(id) || id.Length > 40 || !ids.Add(id))
                     throw new ArgumentException("Compiled step IDs must be unique and at most 40 characters.");
                 if (!ToolNames.IsWriteTool(tool) || tool == ToolNames.BuildDatabase || !(step["args"] is JObject))
@@ -179,7 +408,13 @@ namespace OMNIX.Core.Agent
                 var checks = step["checks"] as JArray;
                 if (checks == null || checks.Count < 1 || checks.Count > 12)
                     throw new ArgumentException("Each compiled step requires 1-12 native postconditions.");
-                foreach (var c in checks) ValidateCheck(c as JObject, host);
+                foreach (var c in checks)
+                {
+                    var checkObj = c as JObject;
+                    if (checkObj != null)
+                        checkObj["provenance"] = "compiled_native";
+                    ValidateCheck(checkObj, host);
+                }
                 if (tool == ToolNames.CreateDataTable && host == HostType.Excel)
                 {
                     var table = ExcelTableBuilder.ValidatePlan(step["args"].ToString(Formatting.None));
@@ -201,7 +436,12 @@ namespace OMNIX.Core.Agent
                 new JObject { ["steps"] = steps.DeepClone() }
                     .ToString(Formatting.None));
             _host = host.ToString();
-            _started.Clear(); _applied.Clear(); _passed.Clear(); _attempts.Clear();
+            _started.Clear(); _applied.Clear(); _passed.Clear(); _warningContinued.Clear(); _attempts.Clear();
+            _currentStepId = null;
+            _ledgerState.Clear(); _ledgerChecks.Clear();
+            foreach (var step in Steps)
+                Ledger(step, "submitted", "none", "submitted",
+                    "provenance=compiled_native");
             Checkpoint();
             return "Compiled plan accepted (" + steps.Count + " stages). " + Summary();
         }
@@ -213,7 +453,8 @@ namespace OMNIX.Core.Agent
         // Repair deterministically: alias known kinds, drop invalid
         // checks, synthesize one native check if none survive. The
         // write itself is still verified by read-back.
-        private static void SanitizeChecks(JObject step, HostType host)
+        private static void SanitizeChecks(JObject step, HostType host,
+            bool preserveProvenance = false)
         {
             var kept = new JArray();
             var checks = step["checks"] as JArray;
@@ -227,31 +468,101 @@ namespace OMNIX.Core.Agent
                     if (kind == "errors" || kind == "error") kind = "no_errors";
                     if (kind == "header") kind = "heading";
                     c["kind"] = kind;
+                    // Check provenance is OMNIX-stamped, never
+                    // model-claimed (checkpoint resume preserves the
+                    // stamp OMNIX itself wrote).
+                    if (!preserveProvenance ||
+                        !new[]{"model","native_synthesized",
+                            "compiled_native"}.Contains(
+                                (string)c["provenance"]))
+                        c["provenance"] = "model";
                     try { ValidateCheck(c, host); }
-                    catch (ArgumentException) { continue; }
+                    catch (Exception ex) when (ex is ArgumentException ||
+                        ex is InvalidCastException || ex is OverflowException ||
+                        ex is FormatException) { continue; }
                     kept.Add(c);
                     if (kept.Count >= 12) break;
                 }
+            // insert_slide with an exact index: synthesize the exact
+            // title/body text checks request coverage requires, so a
+            // one-step auto-plan (model or known-intent route) is not
+            // rejected PLAN REQUIRED for checks OMNIX can derive
+            // deterministically from the step's own arguments.
+            if (host == HostType.PowerPoint &&
+                (string)step["tool"] == ToolNames.InsertSlide)
+            {
+                var slideArgs = step["args"] as JObject;
+                int slideIndex = slideArgs != null &&
+                    slideArgs["index"] != null &&
+                    slideArgs["index"].Type == JTokenType.Integer
+                    ? (int)slideArgs["index"] : 0;
+                if (slideIndex >= 1)
+                {
+                    foreach (string field in new[] { "title", "body" })
+                    {
+                        string expected = slideArgs[field] != null &&
+                            slideArgs[field].Type == JTokenType.String
+                            ? (string)slideArgs[field] : null;
+                        if (string.IsNullOrEmpty(expected)) continue;
+                        bool present = kept.OfType<JObject>().Any(c =>
+                            (string)c["kind"] == "text" &&
+                            (string)c["placeholder"] == field &&
+                            c["slide"] != null &&
+                            c["slide"].Type == JTokenType.Integer &&
+                            (int)c["slide"] == slideIndex &&
+                            (bool?)c["exact"] == true &&
+                            (string)c["text"] == expected);
+                        if (!present && kept.Count < 12)
+                            kept.Add(new JObject
+                            {
+                                ["kind"] = "text",
+                                ["slide"] = slideIndex,
+                                ["placeholder"] = field,
+                                ["text"] = expected,
+                                ["exact"] = true,
+                                ["provenance"] = "native_synthesized"
+                            });
+                    }
+                }
+            }
             if (kept.Count == 0)
             {
                 var args = step["args"] as JObject;
                 if (host == HostType.Excel)
                 {
-                    string sheet = args != null && args["sheet"] != null &&
-                        args["sheet"].Type == JTokenType.String ? (string)args["sheet"] : null;
-                    string address = args != null && args["address"] != null &&
-                        args["address"].Type == JTokenType.String ? (string)args["address"] : null;
-                    kept.Add(new JObject
-                    {
-                        ["kind"] = "no_errors",
-                        ["sheet"] = string.IsNullOrWhiteSpace(sheet) ? "Sheet1" : sheet,
-                        ["address"] = string.IsNullOrWhiteSpace(address) ? "A1" : address
-                    });
+                    // Derive the check from the step's own exact
+                    // target (nested capability args included).
+                    // Never invent Sheet1!A1: verifying the wrong
+                    // sheet passes/fails spuriously. When no target
+                    // is derivable, reject with the exact repair so
+                    // the model resubmits real checks instead of
+                    // OMNIX guessing (verified-write gate). The
+                    // derived check is OMNIX-synthesized, so stamp
+                    // its provenance for the plan ledger.
+                    var derived = PlanCheckSynthesis.DeriveExcelCheck(
+                        (string)step["tool"], args);
+                    if (derived == null)
+                        throw new ArgumentException(
+                            "Step " + (string)step["id"] +
+                            " has no valid checks and OMNIX cannot derive its exact sheet/address from its args. Resubmit submit_execution_plan with checks:[{kind:\"no_errors\",sheet:\"<exact sheet>\",address:\"<exact address>\"}] for this step; do not guess Sheet1.");
+                    derived["provenance"] = "native_synthesized";
+                    kept.Add(derived);
                 }
                 else if (host == HostType.Word)
-                    kept.Add(new JObject { ["kind"] = "table_count", ["count"] = 0 });
+                    kept.Add(new JObject { ["kind"] = "table_count", ["count"] = 0, ["provenance"] = "native_synthesized" });
                 else
-                    kept.Add(new JObject { ["kind"] = "slide_count", ["count"] = 1 });
+                {
+                    int slideIndex = args != null &&
+                        args["index"] != null &&
+                        args["index"].Type == JTokenType.Integer
+                        ? (int)args["index"] : 0;
+                    kept.Add(new JObject
+                    {
+                        ["kind"] = "slide_count",
+                        ["count"] = slideIndex >= 1 ? slideIndex : 1,
+                        ["provenance"] = "native_synthesized"
+                    });
+                }
             }
             step["checks"] = kept;
         }
@@ -259,15 +570,47 @@ namespace OMNIX.Core.Agent
         public static void ValidateCheck(JObject c, HostType host)
         {
             if (c == null) throw new ArgumentException("Postcondition must be an object.");
-            string kind = (string)c["kind"];
-            string[] allowed = host == HostType.Excel ? new[]{"cell_value","formula","heading","table","no_errors","format"} :
+            string kind = Str(c["kind"]);
+            string[] allowed = host == HostType.Excel ? new[]{"cell_value","formula","heading","table","no_errors","format","page_setup"} :
                 host == HostType.Word ? new[]{"text","paragraph_style","table_count","table_content","paragraph_format"} : new[]{"text","slide_count","shape_bounds","table_content","text_alignment"};
             if (!allowed.Contains(kind)) throw new ArgumentException("Unsupported postcondition for " + host + ": " + kind);
-            if (host == HostType.Excel && (string.IsNullOrWhiteSpace((string)c["sheet"]) || string.IsNullOrWhiteSpace((string)c["address"])))
+            if (c["provenance"] != null &&
+                !new[]{"model","native_synthesized","compiled_native"}
+                    .Contains(Str(c["provenance"])))
+                throw new ArgumentException("Unknown check provenance.");
+            if (host == HostType.Excel && kind == "page_setup")
+            {
+                // Typed PageSetup postcondition: exact sheet, property,
+                // value kind and typed expected value.
+                if (string.IsNullOrWhiteSpace(Str(c["sheet"])))
+                    throw new ArgumentException("PageSetup checks require exact sheet.");
+                string property = Str(c["property"]);
+                if (!PageSetupCheck.IsProperty(property))
+                    throw new ArgumentException("Unsupported PageSetup property: " + property);
+                string valueKind = Str(c["valueKind"]);
+                if (!new[]{"bool","int","double","enum","range","text","string"}
+                        .Contains(valueKind))
+                    throw new ArgumentException("PageSetup check requires a typed valueKind.");
+                if (c["value"] == null)
+                    throw new ArgumentException("PageSetup check requires the exact expected value.");
+                JToken v = c["value"];
+                string valueType = v.Type == JTokenType.Boolean
+                    ? "boolean" : v.Type == JTokenType.Integer
+                    ? "integer" : v.Type == JTokenType.Float
+                    ? "float" : v.Type == JTokenType.String
+                    ? "string" : "other";
+                bool typed = PageSetupCheck.IsTypedValue(valueKind,
+                    valueType,
+                    v.Type == JTokenType.String
+                        ? ((string)v).Length : 0);
+                if (!typed)
+                    throw new ArgumentException("PageSetup check value does not match its valueKind.");
+            }
+            else if (host == HostType.Excel && (string.IsNullOrWhiteSpace(Str(c["sheet"])) || string.IsNullOrWhiteSpace(Str(c["address"]))))
                 throw new ArgumentException("Excel checks require exact sheet and address.");
             if ((kind == "cell_value" || kind == "formula") && c["value"] == null)
                 throw new ArgumentException("Cell/formula checks require the expected computed value.");
-            if ((kind == "heading" || kind == "text") && string.IsNullOrWhiteSpace((string)c["text"]))
+            if ((kind == "heading" || kind == "text") && string.IsNullOrWhiteSpace(Str(c["text"])))
                 throw new ArgumentException("Text checks require expected nonempty text.");
             if (kind == "heading" && c["aboveTable"] != null &&
                 (c["aboveTable"].Type != JTokenType.String || string.IsNullOrWhiteSpace((string)c["aboveTable"])))
@@ -309,10 +652,10 @@ namespace OMNIX.Core.Agent
                 if (c["numberFormat"] != null && (c["numberFormat"].Type != JTokenType.String || ((string)c["numberFormat"]).Length > 80))
                     throw new ArgumentException("numberFormat format check must be short text.");
                 if (c["horizontalAlignment"] != null &&
-                    !new[]{"general","left","center","right"}.Contains((string)c["horizontalAlignment"]))
+                    !new[]{"general","left","center","right"}.Contains(Str(c["horizontalAlignment"])))
                     throw new ArgumentException("horizontalAlignment must be general, left, center or right.");
                 if (c["verticalAlignment"] != null &&
-                    !new[]{"top","center","bottom"}.Contains((string)c["verticalAlignment"]))
+                    !new[]{"top","center","bottom"}.Contains(Str(c["verticalAlignment"])))
                     throw new ArgumentException("verticalAlignment must be top, center or bottom.");
             }
             // PowerPoint text/shape_bounds checks may name the title/body
@@ -334,17 +677,17 @@ namespace OMNIX.Core.Agent
                     if(c["styleId"].Type!=JTokenType.Integer || !new[]{-63,-2,-67,-1}.Contains((int)c["styleId"]))
                         throw new ArgumentException("styleId supports Title, Heading1, BodyText or Normal.");
                 }
-                else if(string.IsNullOrWhiteSpace((string)c["style"])) throw new ArgumentException("Style check requires style or styleId.");
+                else if(string.IsNullOrWhiteSpace(Str(c["style"]))) throw new ArgumentException("Style check requires style or styleId.");
             }
             if(kind=="paragraph_format")
             {
                 if(c["paragraph"]==null || c["paragraph"].Type!=JTokenType.Integer || (int)c["paragraph"]<1 ||
                     c["fontSize"]==null || c["fontSize"].Type!=JTokenType.Integer || (int)c["fontSize"]<6 || (int)c["fontSize"]>96 ||
                     c["bold"]==null || c["bold"].Type!=JTokenType.Boolean || c["rtl"]==null || c["rtl"].Type!=JTokenType.Boolean ||
-                    !new[]{"left","right","center"}.Contains((string)c["alignment"]))
+                    !new[]{"left","right","center"}.Contains(Str(c["alignment"])))
                     throw new ArgumentException("Paragraph formatting requires paragraph, bounded fontSize, bold, rtl and alignment.");
             }
-            if (kind == "formula" && string.IsNullOrWhiteSpace((string)c["formula"]))
+            if (kind == "formula" && string.IsNullOrWhiteSpace(Str(c["formula"])))
                 throw new ArgumentException("Formula checks require the exact formula and expected result.");
             if (kind == "text")
             {
@@ -378,41 +721,202 @@ namespace OMNIX.Core.Agent
             }
             if(kind=="text_alignment" && (c["slide"]==null || c["slide"].Type!=JTokenType.Integer || (int)c["slide"]<1 ||
                 c["shape"]==null || c["shape"].Type!=JTokenType.Integer || (int)c["shape"]<1 ||
-                !new[]{"left","right","center","justify"}.Contains((string)c["alignment"])))
+                !new[]{"left","right","center","justify"}.Contains(Str(c["alignment"]))))
                 throw new ArgumentException("Text alignment requires exact slide/shape indices and alignment.");
             if (kind == "table_count" || kind == "slide_count")
                 if (c["count"] == null || c["count"].Type != JTokenType.Integer || (int)c["count"] < 0)
                     throw new ArgumentException("Count checks require an explicit nonnegative integer.");
         }
 
+        private static string Str(JToken token)
+        {
+            return token != null && token.Type == JTokenType.String
+                ? (string)token : null;
+        }
+
+        private static bool Truthy(JToken token)
+        {
+            return token != null &&
+                ((token.Type == JTokenType.Boolean && (bool)token) ||
+                 (token.Type == JTokenType.String &&
+                  string.Equals(((string)token).Trim(), "true",
+                      StringComparison.OrdinalIgnoreCase)));
+        }
+
+        private static string SegmentIdentity(JArray steps)
+        {
+            var stripped = new JArray(steps.OfType<JObject>().Select(x =>
+                new JObject
+                {
+                    ["tool"] = x["tool"] == null ? null : x["tool"].DeepClone(),
+                    ["args"] = x["args"] == null ? null : x["args"].DeepClone(),
+                    ["checks"] = x["checks"] == null ? null : x["checks"].DeepClone()
+                }));
+            return PlanStepIdentity.Canonical(stripped);
+        }
+
+        private JObject CurrentStep()
+        {
+            if (_currentStepId != null)
+            {
+                var current = Steps.FirstOrDefault(s =>
+                    (string)s["id"] == _currentStepId &&
+                    !_passed.Contains(_currentStepId));
+                if (current != null) return current;
+            }
+            return NextPendingStep();
+        }
+
+        // Truthful verdict: this step passing does not erase an
+        // earlier applied step that this write regressed (VerifyAll
+        // un-passed it). Reporting PASSED there counted a verified
+        // write and let StageRunner/gateway treat the build as
+        // progressing cleanly while the plan was actually broken.
+        private string AfterWriteVerdict(string id, List<string> failures, HashSet<string> previouslyPassed)
+        {
+            if (failures.Count > 0)
+                return "CHANGE APPLIED, POSTCONDITIONS FAILED: " + id +
+                    ". Repair existing content. " +
+                    string.Join("; ", failures);
+            var regressed = Steps
+                .Where(s => (string)s["id"] != id &&
+                            previouslyPassed.Contains((string)s["id"]) &&
+                            !_passed.Contains((string)s["id"]))
+                .Select(s => (string)s["id"]).ToList();
+            if (regressed.Count > 0)
+                return "CHANGE APPLIED, POSTCONDITIONS FAILED: " + id +
+                    " passed but earlier applied step(s) regressed: " +
+                    string.Join(", ", regressed.ToArray()) + ". " + Summary();
+            return "POSTCONDITIONS PASSED: " + id + ". " + Summary();
+        }
+
         public string BeforeWrite(ToolCall call)
         {
             if (!Required) return null;
-            if (_plan == null) return "PLAN REQUIRED: submit_execution_plan before any write. Include exact tool arguments and native postconditions.";
-            var step = Steps.FirstOrDefault(s => !_passed.Contains((string)s["id"]));
-            if (step == null) return "Plan already completed. Do not repeat writes. In Word/PowerPoint a further segment may be submitted as a new 1-12 step plan.";
+            if (_plan == null)
+            {
+                Ledger(null, "before_write_rejected", "awaiting_plan",
+                    "awaiting_plan", "reason=plan_required;tool=" +
+                    (call == null ? "unknown" : call.Name));
+                return "PLAN REQUIRED: submit_execution_plan before any write. Include exact tool arguments and native postconditions.";
+            }
+            var step = NextPendingStep();
+            if (step == null)
+            {
+                // No pending step is not the same as complete: a
+                // waived functional step keeps Complete false.
+                // Claiming completion here contradicted
+                // NextAction/Summary and invited a false final answer.
+                if (!Complete)
+                    return "Plan is NOT complete: a waived functional step has not passed its native checks. Do not repeat writes or claim completion. Inspect the target, verify_execution_plan, then submit a revised repair segment retaining the original checks.";
+                Ledger(null, "before_write_rejected", "verified",
+                    "verified", "reason=plan_completed;tool=" +
+                    (call == null ? "unknown" : call.Name));
+                return "Plan already completed. Do not repeat writes. In Word/PowerPoint a further segment may be submitted as a new 1-12 step plan.";
+            }
+            if (call == null) return "Invalid write arguments.";
             JObject args;
             try { args = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(call.ArgumentsJson ?? "{}"); } catch { return "Invalid write arguments."; }
             if (!PlanStepIdentity.Matches((string)step["tool"], step["args"],
                     call.Name, args))
             {
+                // Compiled-build progression: a stage whose write
+                // applied but whose postconditions warned (possible
+                // false negative) must not dead-end every later stage
+                // with a mismatch rejection — StageRunner continues
+                // and final VerifyAll gates success. A later step may
+                // run only when every earlier pending step already
+                // applied; skipping an unapplied step stays rejected.
+                var later = Steps.SkipWhile(x => x != step).Skip(1)
+                    .FirstOrDefault(x => !_passed.Contains((string)x["id"]) &&
+                        PlanStepIdentity.Matches((string)x["tool"], x["args"],
+                            call.Name, args));
+                bool earlierApplied = Steps.TakeWhile(x => x != later)
+                    .Where(x => !_passed.Contains((string)x["id"]))
+                    .All(x => _applied.Contains((string)x["id"]));
+                if (later == null || !earlierApplied)
+                {
+                _currentStepId = null;
                 LastPlanRejectionDetail = "stage=" + (string)step["id"] + ";" +
                     PlanStepIdentity.DifferenceDetail((string)step["tool"],
                         step["args"], call.Name, args);
+                Ledger(step, "before_write_rejected", "submitted",
+                    "submitted", "reason=plan_mismatch;tool=" +
+                    call.Name);
                 return "Write differs from the next pending plan step (" +
                     (string)step["id"] + "). Inspect the current state, then revise the pending operation if needed.";
+                }
+                step = later;
             }
             LastPlanRejectionDetail = null;
             string id = (string)step["id"];
             int attempts; _attempts.TryGetValue(id,out attempts);
-            if (attempts >= 3) return "Step exhausted its three execution attempts. Stop and report incomplete; do not create a duplicate deliverable.";
+            if (attempts >= 3)
+            {
+                // A rejected write must not leave a stale current
+                // step for a later MarkApplying/AfterWrite to
+                // attribute an unrelated write to.
+                _currentStepId = null;
+                Ledger(step, "before_write_rejected", "submitted",
+                    "exhausted", "reason=attempts_exhausted");
+                return "Step exhausted its three execution attempts. Stop and report incomplete; do not create a duplicate deliverable.";
+            }
             // Replaying an additive write after successful apply but failed verification duplicates content.
             if ((_applied.Contains(id) || _started.Contains(id)) && IsAdditive(call))
+            {
+                _currentStepId = null;
+                Ledger(step, "before_write_rejected", "applied",
+                    "needs_repair", "reason=additive_replay_blocked");
                 return "This additive operation may already have applied. Inspect the existing target; revise the pending step to an idempotent repair while retaining its checks. Do not replay creation.";
+            }
+            _currentStepId = id;
+            if (LedgerStateChanged(step, "before_write_accepted"))
+                Ledger(step, "before_write_accepted", "submitted",
+                    "before_write_accepted", null);
             // Attempts are counted in MarkApplying, not here: BeforeWrite
             // also runs before preview/confirmation, so counting here let
             // three user cancels (nothing applied) exhaust the step.
             return null;
+        }
+
+        // Self-execution (v0.2): OMNIX runs accepted plan steps itself,
+        // so a model that then re-calls the exact same step (the old
+        // habit from before self-execution) must not mutate twice.
+        // True only for an exact tool+args match with a step that has
+        // already applied (verified or not); a distinct repair write
+        // with different arguments is never suppressed here.
+        public bool IsExactAppliedStep(ToolCall call, out bool verified)
+        {
+            verified = false;
+            if (!Required || _plan == null || call == null) return false;
+            JObject args;
+            try { args = OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(call.ArgumentsJson ?? "{}"); }
+            catch { return false; }
+            // Two identical steps are a legitimate plan (same write
+            // twice, e.g. two identical paragraphs): while an
+            // identical step is still pending, the call may be that
+            // step, not a duplicate of the applied one.
+            foreach (var step in Steps)
+            {
+                string pid = (string)step["id"];
+                if (!_passed.Contains(pid) &&
+                    !_warningContinued.Contains(pid) &&
+                    !_applied.Contains(pid) &&
+                    !_started.Contains(pid) &&
+                    PlanStepIdentity.Matches((string)step["tool"],
+                        step["args"], call.Name, args))
+                    return false;
+            }
+            foreach (var step in Steps)
+            {
+                string id = (string)step["id"];
+                if (!_applied.Contains(id) && !_passed.Contains(id)) continue;
+                if (!PlanStepIdentity.Matches((string)step["tool"], step["args"],
+                        call.Name, args)) continue;
+                verified = _passed.Contains(id);
+                return true;
+            }
+            return false;
         }
 
         private static bool IsAdditive(ToolCall call)
@@ -423,8 +927,14 @@ namespace OMNIX.Core.Agent
             {
                 try
                 {
-                    string id = (string)OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(call.ArgumentsJson ?? "{}")["capability"];
-                    if (new[]{"sheet.heading","shape.text","shape.format","table.cell_text","table.cell_shading","table.cell_alignment","paragraph.write"}.Contains(id)) return false;
+                    string id = Str(OMNIX.Core.AiGateway.Http.ProviderProtocol.ParseObjectBounded(call.ArgumentsJson ?? "{}")["capability"]);
+                    // Same replayable set as StageRunner.IsReplaySafe:
+                    // replace-style capabilities may be re-executed on
+                    // resume/repair; additive ones (conditional rules,
+                    // creation) may not.
+                    // sheet.heading excluded: it refuses a non-empty
+                    // target, so replaying a landed heading throws.
+                    if (new[]{"shape.text","shape.format","table.cell_text","table.cell_shading","table.cell_alignment","paragraph.write","range.fill_down","validation.list","window.freeze_panes","worksheet.tab_color","page.orientation","conditional.clear"}.Contains(id)) return false;
                 }
                 catch { }
             }
@@ -435,13 +945,16 @@ namespace OMNIX.Core.Agent
         public void MarkApplying()
         {
             if (!Required || _plan == null) return;
-            var step = Steps.FirstOrDefault(s => !_passed.Contains((string)s["id"]));
+            var step = CurrentStep();
             if (step != null)
             {
                 string id = (string)step["id"];
                 int attempts; _attempts.TryGetValue(id, out attempts);
                 _attempts[id] = attempts + 1;
-                _started.Add(id); Checkpoint();
+                _started.Add(id);
+                Ledger(step, "applying", "before_write_accepted",
+                    "applying", null);
+                Checkpoint();
             }
         }
 
@@ -475,18 +988,31 @@ namespace OMNIX.Core.Agent
                 // Submit's normal validation also guards duplicate IDs/tools/arguments.
                 _plan = new JObject { ["steps"] = new JArray() };
                 SubmitCore(candidate.ToString(Formatting.None), host, null,
-                    PlanLimits.MaxCheckpointSteps, PlanLimits.MaxCheckpointChars);
+                    PlanLimits.MaxCheckpointSteps, PlanLimits.MaxCheckpointChars,
+                    preserveProvenance: true);
                 var ids = new HashSet<string>(Steps.Select(s => (string)s["id"]));
                 foreach (string id in (saved["applied"] as JArray ?? new JArray()).Values<string>())
                     if (ids.Contains(id)) _applied.Add(id);
                 foreach (string id in (saved["started"] as JArray ?? new JArray()).Values<string>())
                     if (ids.Contains(id)) _started.Add(id);
+                // Warning-continued steps were applied but never
+                // passed. Without restoring them, resume treated
+                // them as fresh pending steps and PendingStepCalls
+                // replayed an already-applied (possibly additive)
+                // stage. They re-enter read-back via _applied and
+                // still block Complete until they actually pass.
+                foreach (string id in (saved["warning"] as JArray ?? new JArray()).Values<string>())
+                    if (ids.Contains(id))
+                    { _warningContinued.Add(id); _applied.Add(id); }
                 var attempts = saved["attempts"] as JObject;
                 if (attempts != null) foreach (var a in attempts.Properties())
                     if (ids.Contains(a.Name)) _attempts[a.Name] = Math.Max(0, Math.Min(3, (int)a.Value));
                 // Include uncertain writes in read-back, never assume their old passed status.
                 foreach (var id in _started) _applied.Add(id);
                 SaveCheckpoint = checkpointWriter;
+                Ledger(null, "resumed", "checkpoint", "submitted",
+                    "applied=" + _applied.Count +
+                    ";started=" + _started.Count);
                 if (revalidate) VerifyAll(verifier);
                 return true;
             }
@@ -501,45 +1027,84 @@ namespace OMNIX.Core.Agent
         public string AfterWrite(IPlanVerificationHost host)
         {
             if (!Required || _plan == null) return "";
-            var step = Steps.FirstOrDefault(s => !_passed.Contains((string)s["id"]));
+            var step = CurrentStep();
             if (step == null) return Summary();
             string id = (string)step["id"]; _applied.Add(id);
             var failures = Check(host, step);
             if (failures.Count == 0) _passed.Add(id);
+            Ledger(step, failures.Count == 0
+                    ? "applied_verified" : "applied_needs_repair",
+                "applying",
+                failures.Count == 0 ? "verified" : "needs_repair",
+                "checkFailures=" + failures.Count);
+            var previouslyPassed = new HashSet<string>(_passed);
             VerifyAll(host); // A later write can invalidate an earlier accepted result.
-            return failures.Count == 0 ? "POSTCONDITIONS PASSED: " + id + ". " + Summary() :
-                "CHANGE APPLIED, POSTCONDITIONS FAILED: " + id + ". Repair existing content. " + string.Join("; ", failures);
+            _currentStepId = null;
+            return AfterWriteVerdict(id, failures, previouslyPassed);
         }
 
         public async Task<string> AfterWriteAsync(IPlanVerificationHost host, CancellationToken ct, Action validateScope)
         {
             if (!Required || _plan == null) return "";
-            var step = Steps.FirstOrDefault(s => !_passed.Contains((string)s["id"]));
+            var step = CurrentStep();
             if (step == null) return Summary();
             string id = (string)step["id"]; _applied.Add(id);
-            var failures = await CheckAsync(host, step, ct, validateScope).ConfigureAwait(true);
-            if (failures.Count == 0) _passed.Add(id);
-            await VerifyAllAsync(host, ct, validateScope).ConfigureAwait(true);
-            return failures.Count == 0 ? "POSTCONDITIONS PASSED: " + id + ". " + Summary() :
-                "CHANGE APPLIED, POSTCONDITIONS FAILED: " + id + ". Repair existing content. " + string.Join("; ", failures);
+            try
+            {
+                var failures = await CheckAsync(host, step, ct, validateScope).ConfigureAwait(true);
+                if (failures.Count == 0) _passed.Add(id);
+                Ledger(step, failures.Count == 0
+                        ? "applied_verified" : "applied_needs_repair",
+                    "applying",
+                    failures.Count == 0 ? "verified" : "needs_repair",
+                    "checkFailures=" + failures.Count);
+                var previouslyPassed = new HashSet<string>(_passed);
+                await VerifyAllAsync(host, ct, validateScope).ConfigureAwait(true);
+                return AfterWriteVerdict(id, failures, previouslyPassed);
+            }
+            finally
+            {
+                // Stop during verification: the step stays applied
+                // (never assumed passed), but the stale current-step
+                // pointer must not attribute the next write to it,
+                // and the applied state must reach the checkpoint.
+                _currentStepId = null;
+                Checkpoint();
+            }
         }
 
         public async Task<string> VerifyAllAsync(IPlanVerificationHost host, CancellationToken ct, Action validateScope)
         {
             if (_plan == null) return "No execution plan exists.";
             var details = new List<string>();
+            try
+            {
             foreach (var step in Steps)
             {
                 string id = (string)step["id"];
                 if (!_applied.Contains(id)) continue;
                 var failures = await CheckAsync(host, step, ct, validateScope).ConfigureAwait(true);
-                if (failures.Count == 0) _passed.Add(id);
-                else { _passed.Remove(id); details.Add(id + ": " + string.Join("; ", failures)); }
+                if (failures.Count == 0) { _passed.Add(id); _warningContinued.Remove(id); }
+                else { _passed.Remove(id); if (!(_warningContinued.Contains(id) && IsCosmetic(step))) details.Add(id + ": " + string.Join("; ", failures)); }
+                string state = failures.Count == 0
+                    ? "verified" : "needs_repair";
+                if (LedgerStateChanged(step, state))
+                    Ledger(step, failures.Count == 0
+                            ? "verified_step" : "needs_repair",
+                        "applied", state,
+                        "checkFailures=" + failures.Count);
             }
-            Checkpoint(); return Summary() + (details.Count == 0 ? "" : "\n" + string.Join("\n", details));
+            }
+            finally
+            {
+                // Cancellation mid-verify still checkpoints the
+                // pass/fail state established so far.
+                Checkpoint();
+            }
+            return Summary() + (details.Count == 0 ? "" : "\n" + string.Join("\n", details));
         }
 
-        private static async Task<List<string>> CheckAsync(IPlanVerificationHost host, JObject step, CancellationToken ct, Action validateScope)
+        private async Task<List<string>> CheckAsync(IPlanVerificationHost host, JObject step, CancellationToken ct, Action validateScope)
         {
             var failures = new List<string>();
             foreach (var token in (JArray)step["checks"])
@@ -547,7 +1112,11 @@ namespace OMNIX.Core.Agent
                 // Yield between native operations so UI can paint/Stop; never move
                 // Office COM to worker threads. Task.Yield, not Delay(1): Windows
                 // timer granularity makes Delay(1) cost ~15ms per check.
+#if OMNIX_PURE_TEST
+                await Task.Yield();
+#else
                 if (host is IVisibleOfficeExecutionHost) await Task.Yield();
+#endif
                 ct.ThrowIfCancellationRequested();
                 validateScope?.Invoke();
                 ct.ThrowIfCancellationRequested();
@@ -565,23 +1134,70 @@ namespace OMNIX.Core.Agent
                 string id = (string)step["id"];
                 if (!_applied.Contains(id)) continue;
                 var failures = Check(host,step);
-                if (failures.Count == 0) _passed.Add(id);
-                else { _passed.Remove(id); details.Add(id + ": " + string.Join("; ", failures)); }
+                if (failures.Count == 0) { _passed.Add(id); _warningContinued.Remove(id); }
+                else { _passed.Remove(id); if (!(_warningContinued.Contains(id) && IsCosmetic(step))) details.Add(id + ": " + string.Join("; ", failures)); }
+                string state = failures.Count == 0
+                    ? "verified" : "needs_repair";
+                if (LedgerStateChanged(step, state))
+                    Ledger(step, failures.Count == 0
+                            ? "verified_step" : "needs_repair",
+                        "applied", state,
+                        "checkFailures=" + failures.Count);
             }
             Checkpoint(); return Summary() + (details.Count == 0 ? "" : "\n" + string.Join("\n", details));
         }
-        private static List<string> Check(IPlanVerificationHost host,JObject step)
+        private List<string> Check(IPlanVerificationHost host,JObject step)
         {
             var failures=new List<string>();
             foreach(var token in (JArray)step["checks"])
             {
-                try { string failure=host.CheckPostcondition((JObject)token); if(failure!=null) {
-                    OMNIX.Core.Logging.RuntimeDiagnosticJournal.Event("postcondition_failed", (string)token["kind"], "failed", null, null, null);
-                    failures.Add(failure);
-                } }
+                var check = (JObject)token;
+                string kind = (string)check["kind"] ?? "unknown";
+                string provenance = (string)check["provenance"] ??
+                    "model";
+                string detail = "stepId=" + (string)step["id"] +
+                    ";step=" + (string)step["id"] +
+                    ";checkKind=" + kind +
+                    ";provenance=" + provenance +
+                    (check["property"] == null ? ""
+                        : ";property=" + (string)check["property"]) +
+                    (check["sheet"] == null ? ""
+                        : ";sheet=" + (string)check["sheet"]);
+                try {
+                    string failure=host.CheckPostcondition(check);
+                    string result = failure == null
+                        ? "check_passed" : "check_failed";
+                    // Per-check ledger particle, deduped on repeat
+                    // VerifyAll passes with the same result.
+                    string key = (string)step["id"] + "|" + kind +
+                        "|" + provenance + "|" + result;
+                    if (_ledgerChecks.Add(key))
+                        RuntimeDiagnosticJournal.Transition("plan",
+                            result, kind, detail +
+                            ";fromState=applied;toState=" +
+                            (failure == null ? "verified"
+                                             : "needs_repair"));
+                    if(failure!=null) {
+                        RuntimeDiagnosticJournal.Event(
+                            "postcondition_failed", kind, "failed",
+                            null, null, detail);
+                        failures.Add(failure);
+                    }
+                }
                 catch(Exception ex) {
-                    OMNIX.Core.Logging.RuntimeDiagnosticJournal.ExceptionEvent("postcondition_error", (string)token["kind"], "failed", null, ex);
-                    failures.Add("Native check could not complete for " + (string)token["kind"] + "; inspect the target.");
+                    string key = (string)step["id"] + "|" + kind +
+                        "|" + provenance + "|check_error";
+                    if (_ledgerChecks.Add(key))
+                        RuntimeDiagnosticJournal.Transition("plan",
+                            "check_error", kind, detail +
+                            ";fromState=applied;toState=needs_repair" +
+                            ";exceptionType=" + ex.GetType().Name +
+                            ";hresultHex=0x" +
+                            ex.HResult.ToString("X8"));
+                    RuntimeDiagnosticJournal.ExceptionEvent(
+                        "postcondition_error", kind, "failed",
+                        null, ex);
+                    failures.Add("Native check could not complete for " + kind + "; inspect the target.");
                 }
             }
             return failures;
@@ -589,11 +1205,11 @@ namespace OMNIX.Core.Agent
         public string Summary()
         {
             return _plan == null ? "Plan: required before writing." : "Plan status: " + (Complete ? "verified" : _applied.Count>0 ? "partial" : "planned") + "; " +
-                string.Join(", ",Steps.Select(s=>(string)s["id"]+":"+(_passed.Contains((string)s["id"])?"verified":_applied.Contains((string)s["id"])?"needs_repair":"pending")));
+                string.Join(", ",Steps.Select(s=>(string)s["id"]+":"+(_passed.Contains((string)s["id"])?"verified":_warningContinued.Contains((string)s["id"])?(IsCosmetic(s)?"waived_cosmetic":"waived_unverified"):_applied.Contains((string)s["id"])?"needs_repair":"pending")));
         }
         public string Snapshot()
         {
-            return new JObject { ["version"]=2, ["host"]=_host, ["request"]=OriginalRequest, ["plan"]=_plan, ["applied"]=new JArray(_applied), ["started"]=new JArray(_started), ["attempts"]=JObject.FromObject(_attempts), ["status"]=Summary() }.ToString(Formatting.None);
+            return new JObject { ["version"]=2, ["host"]=_host, ["request"]=OriginalRequest, ["plan"]=_plan, ["applied"]=new JArray(_applied), ["started"]=new JArray(_started), ["warning"]=new JArray(_warningContinued), ["attempts"]=JObject.FromObject(_attempts), ["status"]=Summary() }.ToString(Formatting.None);
         }
         private void Checkpoint()
         {
@@ -609,7 +1225,10 @@ namespace OMNIX.Core.Agent
                 // cap it so a large checkpoint cannot blow the prompt.
                 (string.IsNullOrEmpty(PreviousCheckpoint)?"":"\nPrevious task checkpoint (context only; re-inspect before resuming): " +
                     (PreviousCheckpoint.Length <= 12000 ? PreviousCheckpoint
-                        : PreviousCheckpoint.Substring(0, 12000) + "…[checkpoint truncated in prompt]")) +
+                        : PreviousCheckpoint.Substring(0,
+                            char.IsHighSurrogate(PreviousCheckpoint[11999])
+                                ? 11999 : 12000) +
+                          "…[checkpoint truncated in prompt]")) +
                 "\n" + NextAction();
         }
         public string NextAction()
@@ -617,8 +1236,20 @@ namespace OMNIX.Core.Agent
             if (!Required) return "NEXT ACTION: invoke one documented Office tool, then read back any changed state.";
             if (_plan == null)
                 return "NEXT ACTION: call submit_execution_plan BEFORE any write. Its args is a JSON object with a steps array. Each step requires id (unique text), tool (exact write tool), args (documented JSON object) and checks (nonempty array of host-specific native postcondition objects). You may inspect the target or get_office_template first; retrieving a template does NOT submit its plan. Do not send the write until submission is accepted.";
-            var step = Steps.FirstOrDefault(s => !_passed.Contains((string)s["id"]));
-            if (step == null) return "NEXT ACTION: all planned steps passed native checks. Report the verified result without repeating writes" + (_host == "Word" || _host == "PowerPoint" ? ", or submit a new 1-12 step plan for the next segment of a longer document/deck." : ".");
+            var step = NextPendingStep();
+            // Self-execution (v0.2): OMNIX runs accepted steps itself,
+            // so after submit_execution_plan the recovery state is
+            // normally complete here — report-without-repeating, NOT
+            // "execute exactly this next accepted step" (that phrase
+            // is only for a pending, not-yet-started step below).
+            if (step == null)
+            {
+                // A waived functional step is neither pending nor
+                // passed: never claim it passed.
+                if (!Complete)
+                    return "NEXT ACTION: plan is NOT complete — a waived functional step has not passed its native checks. Inspect the target and verify_execution_plan, then submit a revised repair segment retaining the original checks. Do not repeat writes or claim completion.";
+                return "NEXT ACTION: OMNIX executed the accepted plan itself and all planned steps passed native checks. Report the verified result without repeating writes" + (_host == "Word" || _host == "PowerPoint" ? ", or submit a new 1-12 step plan for the next segment of a longer document/deck." : ".");
+            }
             string id = (string)step["id"];
             if (_started.Contains(id) || _applied.Contains(id))
                 return "NEXT ACTION: inspect the target and verify_execution_plan before repairing step " + id + ". It may already have applied. Retain the original checks; do not replay additive creation.";

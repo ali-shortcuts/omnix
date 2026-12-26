@@ -401,9 +401,12 @@ namespace OMNIX.Core.Security
 
         private static readonly HashSet<string> ReservedNames =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            { "CON", "PRN", "AUX", "NUL",
-              "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-              "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9" };
+            { "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+              "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+              "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+              // Superscript forms Windows also treats as the device.
+              "COM\u00B9", "COM\u00B2", "COM\u00B3",
+              "LPT\u00B9", "LPT\u00B2", "LPT\u00B3" };
 
         /// <summary>Structural check for a model-supplied local file path. Returns error or null.</summary>
         public static string ValidateModelLocalPath(string path)
@@ -482,6 +485,7 @@ namespace OMNIX.Core.Security
                 return false;
             string dir = NormalizeForCompare(directory);
             string cand = NormalizeForCompare(candidate);
+            if (dir == null || cand == null) return false;
             if (dir.Length == 0 || cand.Length <= dir.Length) return false;
             return cand.StartsWith(dir + "\\", StringComparison.OrdinalIgnoreCase);
         }
@@ -500,14 +504,27 @@ namespace OMNIX.Core.Security
         {
             string p = path.Trim().Replace('/', '\\');
             var segments = new List<string>();
-            foreach (string segment in p.Split('\\'))
+            foreach (string rawSegment in p.Split('\\'))
             {
-                if (segment.Length == 0 || segment == ".") continue;
-                if (segment == "..")
+                if (rawSegment.Length == 0) continue;
+                // Windows strips trailing dots/spaces per segment, so
+                // "temp.\\a.png" IS "temp\\a.png"; comparing the raw
+                // spelling let alias spellings dodge the prefix check
+                // (and "temp .\\..\\secret" dodge it the other way).
+                // ".." (even ".. " after the space strip) is the parent
+                // segment and must pop BEFORE trailing dots are removed,
+                // or "temp\..\secret" would compare as inside temp.
+                if (rawSegment.TrimEnd(' ') == "..")
                 {
                     if (segments.Count > 1) segments.RemoveAt(segments.Count - 1);
                     continue;
                 }
+                string segment = rawSegment.TrimEnd(' ', '.');
+                if (segment.Length == 0 || segment == ".") continue;
+                // A colon past the drive segment is an ADS/device
+                // spelling ("a.png:evil"), never a plain child file.
+                if (segments.Count > 0 && segment.IndexOf(':') >= 0)
+                    return null;
                 segments.Add(segment);
             }
             return string.Join("\\", segments.ToArray());
@@ -559,9 +576,198 @@ namespace OMNIX.Core.Security
     public static class LegacyKeyMigration
     {
         private static readonly string[] KeyMapFields =
-            { "apiKeys", "plainKeys", "plaintextKeys", "keys" };
+            { "apiKeys", "api_keys", "plainKeys", "plain_keys",
+              "plaintextKeys", "plaintext_keys", "keys", "credentials",
+              "secrets" };
         private static readonly string[] SingleKeyFields =
             { "apiKey", "api_key", "key" };
+
+        // Prefixes whose shape can never be a DPAPI blob in this file:
+        // protectedKeys values are standard base64, whose alphabet has
+        // no '-' or '_', so any value starting with one of these is a
+        // raw key someone (hand edit, foreign tool, older build)
+        // wrote into the protected store. It must be migrated into
+        // DPAPI storage, never preserved verbatim as "ciphertext"
+        // (which left the plaintext on disk forever and the key
+        // unusable).
+        private static readonly string[] NonBase64KeyPrefixes =
+        {
+            "sk-", "sk_", "gsk_", "xai-", "hf_", "nvapi-", "csk-",
+            "pplx-", "r8_", "fw_", "pa-", "ghp_", "gho_", "ghu_",
+            "ghs_", "ghr_", "github_pat_", "xoxb-", "xoxp-",
+            "glpat-", "ya29."
+        };
+
+        /// <summary>True when a protectedKeys value is recognizably a
+        /// raw API key, not DPAPI base64: a known non-base64 prefix,
+        /// or a base64-alphabet prefix with its exact issued shape
+        /// (Google AIza+35, AWS AKIA/ASIA+16) — a DPAPI blob is far
+        /// longer than those exact lengths, so no real ciphertext
+        /// matches. Length/charset bounded like a stored key.</summary>
+        public static bool LooksLikeRawApiKey(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return false;
+            string v = value.Trim();
+            if (v.Length < 12 || v.Length > 4096) return false;
+            foreach (char c in v)
+                if (c <= ' ' || c == 0x7f) return false;
+            string lower = v.ToLowerInvariant();
+            foreach (string prefix in NonBase64KeyPrefixes)
+                if (lower.StartsWith(prefix, StringComparison.Ordinal))
+                    return v.Length > prefix.Length + 4;
+            if (v.Length == 39 &&
+                v.StartsWith("AIza", StringComparison.Ordinal))
+                return IsKeyCharset(v, 4);
+            if (v.Length == 20 &&
+                (v.StartsWith("AKIA", StringComparison.Ordinal) ||
+                 v.StartsWith("ASIA", StringComparison.Ordinal)))
+                return IsKeyCharset(v, 4);
+            // Unknown-prefix raw key: protectedKeys values are
+            // standard base64 (alphabet A-Za-z0-9+/=). A key-shaped
+            // value containing '-'/'_'/'.'/'~' (JWTs, custom-provider
+            // keys) can NEVER be that ciphertext — preserving it
+            // verbatim left plaintext on disk forever and the key
+            // unusable. Migrate it like a known-prefix key.
+            bool hasNonBase64 = false;
+            bool keyCharset = true;
+            foreach (char c in v)
+            {
+                bool alnum = (c >= 'A' && c <= 'Z') ||
+                    (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+                if (!alnum && c != '+' && c != '/' && c != '=')
+                    hasNonBase64 = true;
+                if (!alnum && c != '-' && c != '_' && c != '.' &&
+                    c != '~' && c != '+' && c != '/' && c != '=')
+                    keyCharset = false;
+            }
+            if (hasNonBase64 && keyCharset) return true;
+            // Base64-alphabet-only unknown key (hex/base62, 20-512
+            // chars): a real DPAPI blob is 180+ base64 chars with
+            // the fixed AQAAANCMnd8 prefix, so a short alnum-only
+            // value in protectedKeys cannot be OMNIX ciphertext.
+            // Preserving it kept possible plaintext on disk forever;
+            // migrating it makes it usable (or visibly wrong, and
+            // re-enterable) instead of silently dead.
+            if (v.Length >= 20 && v.Length <= 512 &&
+                !v.StartsWith("AQAAANCMnd8", StringComparison.Ordinal) &&
+                // Known exact-shape prefixes with the wrong length
+                // are truncated keys: dropped by HasRawKeyPrefix,
+                // never migrated as usable keys.
+                !v.StartsWith("AIza", StringComparison.Ordinal) &&
+                !v.StartsWith("AKIA", StringComparison.Ordinal) &&
+                !v.StartsWith("ASIA", StringComparison.Ordinal) &&
+                IsKeyCharset(v, 0))
+                return true;
+            // Long base64-alphabet raw key (513-4096 chars): it was
+            // called indistinguishable from another user's DPAPI
+            // blob and preserved verbatim forever. It is not: every
+            // DPAPI blob starts with the fixed AQAAANCMnd8 prefix,
+            // so a long base64 value without it cannot be OMNIX
+            // ciphertext (another user's blob keeps the prefix and
+            // stays preserved). Migrate it like the short form.
+            if (v.Length > 512 && v.Length <= 4096 &&
+                !v.StartsWith("AQAAANCMnd8", StringComparison.Ordinal) &&
+                IsBase64Charset(v))
+                return true;
+            return false;
+        }
+
+        private static bool IsBase64Charset(string v)
+        {
+            foreach (char c in v)
+            {
+                bool ok = (c >= 'A' && c <= 'Z') ||
+                    (c >= 'a' && c <= 'z') ||
+                    (c >= '0' && c <= '9') ||
+                    c == '+' || c == '/' || c == '=';
+                if (!ok) return false;
+            }
+            return true;
+        }
+
+        /// <summary>Known raw-key prefix but not a usable key shape
+        /// (oversized paste, truncated): still plaintext that must
+        /// never be preserved in protectedKeys; caller drops it and
+        /// flags the purge re-save.</summary>
+        public static bool HasRawKeyPrefix(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return false;
+            string v = value.Trim();
+            string lower = v.ToLowerInvariant();
+            // Truncated exact-shape keys (AIza/AKIA/ASIA wrong
+            // length): plaintext that must drop + purge. Exact
+            // shapes migrate via LooksLikeRawApiKey before this.
+            if (v.StartsWith("AIza", StringComparison.Ordinal) ||
+                v.StartsWith("AKIA", StringComparison.Ordinal) ||
+                v.StartsWith("ASIA", StringComparison.Ordinal))
+                return true;
+            foreach (string prefix in NonBase64KeyPrefixes)
+                if (lower.StartsWith(prefix, StringComparison.Ordinal))
+                    return true;
+            // Oversized/truncated unknown-prefix raw key: key
+            // charset with non-base64 characters can never be
+            // DPAPI ciphertext at any length, so it must drop +
+            // purge instead of being preserved as plaintext.
+            // (A real oversized DPAPI blob starts AQAAANCMnd8 and
+            // is base64-alphabet only.)
+            if (v.StartsWith("AQAAANCMnd8", StringComparison.Ordinal))
+                return false;
+            // Oversized long-base64 raw key (>4096, no DPAPI prefix):
+            // unusable shape, still plaintext — drop + purge instead
+            // of preserving it as supposed ciphertext.
+            if (v.Length > 4096 && IsBase64Charset(v)) return true;
+            bool hasNonBase64 = false;
+            foreach (char c in v)
+            {
+                bool alnum = (c >= 'A' && c <= 'Z') ||
+                    (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+                if (!alnum && c != '+' && c != '/' && c != '=')
+                {
+                    if (c != '-' && c != '_' && c != '.' && c != '~')
+                        return false;
+                    hasNonBase64 = true;
+                }
+            }
+            return hasNonBase64 && v.Length >= 12;
+        }
+
+        /// <summary>True only for a KNOWN secret prefix/shape
+        /// (sk-, gsk_, AIza exact, JWT header): safe to apply to
+        /// model-id fields, where a wrong-field key paste must not
+        /// persist plaintext or be sent as the model, while
+        /// legitimate model ids (meta-llama/llama-3.1-70b) pass.</summary>
+        public static bool HasKnownSecretPrefix(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return false;
+            string v = value.Trim();
+            string lower = v.ToLowerInvariant();
+            foreach (string prefix in NonBase64KeyPrefixes)
+                if (lower.StartsWith(prefix, StringComparison.Ordinal) &&
+                    v.Length > prefix.Length + 8)
+                    return true;
+            if (v.Length == 39 &&
+                v.StartsWith("AIza", StringComparison.Ordinal))
+                return true;
+            // JWT: three base64url segments, header starts eyJ.
+            if (v.StartsWith("eyJ", StringComparison.Ordinal) &&
+                v.Split('.').Length == 3 && v.Length > 40)
+                return true;
+            return false;
+        }
+
+        private static bool IsKeyCharset(string v, int from)
+        {
+            for (int i = from; i < v.Length; i++)
+            {
+                char c = v[i];
+                bool ok = (c >= 'A' && c <= 'Z') ||
+                    (c >= 'a' && c <= 'z') ||
+                    (c >= '0' && c <= '9') ||
+                    c == '-' || c == '_';
+                if (!ok) return false;
+            }
+            return true;
+        }
 
         /// <summary>
         /// Returns providerId -> plaintext key found in legacy fields, and sets
@@ -604,16 +810,27 @@ namespace OMNIX.Core.Security
 
         private static readonly string[] SecretFieldNames =
         {
-            "apiKey", "api_key", "apikey", "key", "accessToken", "access_token",
+            "apiKey", "api_key", "apikey", "api-key", "key", "accessToken", "access_token",
             "authToken", "auth_token", "bearerToken", "refreshToken",
-            "refresh_token", "x-api-key", "x-goog-api-key", "authorization",
-            "clientSecret", "client_secret", "password"
+            "refresh_token", "x-api-key", "x_api_key", "x-goog-api-key", "authorization",
+            "clientSecret", "client_secret", "secretKey", "secret_key",
+            "sessionToken", "session_token", "password"
         };
 
         private static void ScanRecursive(JToken token, string parentName, int depth,
             Dictionary<string, string> result, ref bool found, ref int budget)
         {
-            if (token == null || depth > 8 || budget-- <= 0) return;
+            if (token == null) return;
+            if (depth > 8 || budget-- <= 0)
+            {
+                // Incomplete scan must fail CLOSED: an unscanned tail
+                // may hold a plaintext key, so flag for the purge
+                // re-save (which drops unknown fields) instead of
+                // silently leaving the file as-is. A large kept-model
+                // list alone could exhaust the old budget.
+                found = true;
+                return;
+            }
             var obj = token as JObject;
             if (obj != null)
             {
@@ -627,7 +844,76 @@ namespace OMNIX.Core.Security
                 {
                     if (string.Equals(prop.Name, "protectedKeys",
                             StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Only the ROOT protectedKeys is the DPAPI
+                        // store SettingsManager loads. A nested one
+                        // (settings.protectedKeys, providers[].protectedKeys)
+                        // was exempt from the sweep AND never loaded,
+                        // so raw keys inside it stayed plaintext on
+                        // disk forever with no purge re-save. Treat a
+                        // nested map exactly like a legacy key map:
+                        // migrate its entries, flag the purge.
+                        if (depth == 0) continue;
+                        found = true;
+                        var nested = prop.Value as JObject;
+                        if (nested != null)
+                            foreach (JProperty entry in nested.Properties())
+                            {
+                                string nestedValue = entry.Value != null &&
+                                    entry.Value.Type == JTokenType.String
+                                    ? ((string)entry.Value).Trim() : "";
+                                // A DPAPI-looking blob is not a
+                                // plaintext key to migrate (it would
+                                // be stored as the key itself); the
+                                // purge re-save still drops the
+                                // nested container.
+                                if (nestedValue.Length > 0 &&
+                                    nestedValue.Length <= 8192 &&
+                                    !nestedValue.StartsWith(
+                                        "AQAAANCMnd8", StringComparison.Ordinal) &&
+                                    entry.Name.Length > 0 &&
+                                    entry.Name.Length <= 64 &&
+                                    !result.ContainsKey(entry.Name))
+                                    result[entry.Name] = nestedValue;
+                            }
                         continue;
+                    }
+                    // Known non-secret containers whose values are
+                    // model ids / instruction text: recursing into
+                    // thousands of kept-model strings burned the scan
+                    // budget before real secret shapes were reached.
+                    // Their DTO types cannot carry a nested key field.
+                    if (IsSkippedContainer(prop.Name))
+                        continue;
+                    // A key-map container at ANY depth
+                    // ({"api_keys":{"groq":"..."}}): its string values
+                    // are plaintext keys keyed by provider; the bare
+                    // provider-named strings match no secret field
+                    // name, so without this they were never flagged
+                    // or migrated and lingered on disk.
+                    if (IsKeyMapField(prop.Name))
+                    {
+                        found = true;
+                        var map = prop.Value as JObject;
+                        if (map != null)
+                            foreach (JProperty entry in map.Properties())
+                            {
+                                string mapValue = entry.Value != null &&
+                                    entry.Value.Type == JTokenType.String
+                                    ? ((string)entry.Value).Trim() : "";
+                                if (mapValue.Length > 0 &&
+                                    mapValue.Length <= 8192 &&
+                                    entry.Name.Length > 0 &&
+                                    entry.Name.Length <= 64 &&
+                                    !result.ContainsKey(entry.Name))
+                                    result[entry.Name] = mapValue;
+                                else if (entry.Value is JObject)
+                                    ScanRecursive(entry.Value, entry.Name,
+                                        depth + 2, result, ref found,
+                                        ref budget);
+                            }
+                        continue;
+                    }
                     if (IsSecretFieldName(prop.Name))
                     {
                         found = true;
@@ -675,13 +961,135 @@ namespace OMNIX.Core.Security
             }
         }
 
+        private static bool IsKeyMapField(string name)
+        {
+            foreach (string field in KeyMapFields)
+                if (string.Equals(name, field, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
+        }
+
+        private static bool IsSkippedContainer(string name)
+        {
+            // savedModels: provider -> string[] of kept model ids
+            // (up to 500 per provider). No property can hide inside a
+            // string array, and its size alone exhausted the budget.
+            return string.Equals(name, "savedModels",
+                StringComparison.OrdinalIgnoreCase);
+        }
+
         private static bool IsSecretFieldName(string name)
         {
             foreach (string field in SecretFieldNames)
                 if (string.Equals(name, field, StringComparison.OrdinalIgnoreCase))
                     return true;
-            return false;
+            // Variant spellings hand-edited/foreign files use:
+            // apiKeyValue, providerApiKey, access-token,
+            // client_secret_value. Normalized (separators/case
+            // removed), a long secret stem as prefix or suffix is
+            // secret-named; short stems (key/token) match exactly
+            // only, so keyConfigured/tokenCount metadata survives.
+            if (string.IsNullOrEmpty(name)) return false;
+            string normalized = name.Replace("_", "").Replace("-", "")
+                .Replace(" ", "").ToLowerInvariant();
+            string[] stems =
+            {
+                "apikey", "accesstoken", "authtoken", "bearertoken",
+                "refreshtoken", "clientsecret", "secretkey",
+                "privatekey", "password", "xapikey", "xgoogapikey",
+                "authorization"
+            };
+            foreach (string stem in stems)
+                if (normalized.StartsWith(stem, StringComparison.Ordinal) ||
+                    normalized.EndsWith(stem, StringComparison.Ordinal))
+                    return true;
+            return normalized == "key" || normalized == "token" ||
+                   normalized == "secret" || normalized == "pwd";
         }
+
+
+        public static bool HasKnownKeyPrefix(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return false;
+            string v = value.Trim();
+            foreach (string prefix in NonBase64KeyPrefixes)
+                if (v.StartsWith(prefix, StringComparison.Ordinal))
+                    return true;
+            return v.StartsWith("AIza", StringComparison.Ordinal) ||
+                   v.StartsWith("AKIA", StringComparison.Ordinal) ||
+                   v.StartsWith("ASIA", StringComparison.Ordinal);
+        }
+
+        // Classic DPAPI blob header: version DWORD 1 + provider GUID
+        // {df9d8cd0-1501-11d1-8c7a-00c04fc297eb} in wire byte order.
+        // Every CryptProtectData blob (any user/machine) begins with
+        // these 20 bytes, which separates another user's ciphertext
+        // from a raw base64-alphabet API key structurally instead of
+        // by alphabet guessing.
+        private static readonly byte[] DpapiBlobHeader =
+        {
+            0x01, 0x00, 0x00, 0x00, 0xD0, 0x8C, 0x9D, 0xDF,
+            0x01, 0x15, 0xD1, 0x11, 0x8C, 0x7A, 0x00, 0xC0,
+            0x4F, 0xC2, 0x97, 0xEB
+        };
+
+        /// <summary>True when a stored value decodes (standard or
+        /// URL-safe base64) to a classic DPAPI blob. OMNIX's own
+        /// current writes additionally carry a "dpapi1:" marker.</summary>
+        public static bool IsDpapiBlobValue(string value)
+        {
+            byte[] bytes;
+            if (!TryDecodeBase64Loose(value, out bytes)) return false;
+            try
+            {
+                if (bytes.Length < DpapiBlobHeader.Length + 40) return false;
+                for (int i = 0; i < DpapiBlobHeader.Length; i++)
+                    if (bytes[i] != DpapiBlobHeader[i]) return false;
+                return true;
+            }
+            finally { Array.Clear(bytes, 0, bytes.Length); }
+        }
+
+        public static bool TryDecodeBase64Loose(string value,
+            out byte[] bytes)
+        {
+            bytes = null;
+            if (string.IsNullOrWhiteSpace(value)) return false;
+            string v = value.Trim();
+            if (v.StartsWith("dpapi1:", StringComparison.Ordinal))
+                v = v.Substring(7);
+            v = v.Replace('-', '+').Replace('_', '/');
+            int remainder = v.Length % 4;
+            if (remainder == 1) return false;
+            if (remainder > 0) v = v.PadRight(v.Length + (4 - remainder), '=');
+            try { bytes = Convert.FromBase64String(v); return true; }
+            catch (FormatException) { return false; }
+        }
+
+        /// <summary>
+        /// True when a stored protectedKeys value is recognizably a raw
+        /// plaintext API key rather than a DPAPI blob: a known key
+        /// prefix, a whitespace-free token with characters outside the
+        /// base64 alphabets, or a base64-alphabet token that does NOT
+        /// decode to a DPAPI blob header (a long raw key with no known
+        /// prefix was previously preserved verbatim forever — plaintext
+        /// at rest and unavailable). A real other-user DPAPI blob is
+        /// recognized by its header and never claimed here.
+        /// </summary>
+        public static bool LooksLikePlaintextKey(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return false;
+            string v = value.Trim();
+            if (v.Length < 8 || v.Length > 4096) return false;
+            if (v.StartsWith("dpapi1:", StringComparison.Ordinal))
+                return false;
+            if (HasKnownKeyPrefix(v)) return true;
+            if (IsDpapiBlobValue(v)) return false;
+            foreach (char c in v)
+                if (char.IsWhiteSpace(c) || char.IsControl(c)) return false;
+            return true;
+        }
+
 
         private static string SiblingProviderId(JObject obj)
         {
@@ -775,6 +1183,110 @@ namespace OMNIX.Core.Security
             foreach (JProperty prop in obj.Properties())
                 if (string.Equals(prop.Name, name, StringComparison.OrdinalIgnoreCase))
                     return prop;
+            return null;
+        }
+    }
+    /// <summary>
+    /// Content check for model-supplied picture files: the extension alone
+    /// proves nothing, so the file head must carry the signature of the
+    /// claimed format. A renamed executable/document/script must never
+    /// reach an Office picture parser, and an SVG must not carry script,
+    /// event handlers, entities or external references (Office renders
+    /// SVG; an external href would fetch on open). Pure: caller supplies
+    /// the first bytes (64 KB is ample for every signature and for the
+    /// SVG prolog checks).
+    /// </summary>
+    public static class PictureContentPolicy
+    {
+        public const int HeadBytes = 64 * 1024;
+
+        /// <summary>Returns error or null when head matches extension.</summary>
+        public static string Validate(string path, byte[] head)
+        {
+            string ext = System.IO.Path.GetExtension(path ?? "")
+                .ToLowerInvariant();
+            if (head == null || head.Length < 4)
+                return "picture file is too small to be a real image.";
+            switch (ext)
+            {
+                case ".png":
+                    return StartsWith(head, 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+                        ? null : Mismatch(ext);
+                case ".jpg":
+                case ".jpeg":
+                    return StartsWith(head, 0xFF, 0xD8, 0xFF) ? null : Mismatch(ext);
+                case ".gif":
+                    return StartsWith(head, (byte)'G', (byte)'I', (byte)'F', (byte)'8')
+                        ? null : Mismatch(ext);
+                case ".bmp":
+                    return StartsWith(head, (byte)'B', (byte)'M') ? null : Mismatch(ext);
+                case ".tif":
+                case ".tiff":
+                    return StartsWith(head, 0x49, 0x49, 0x2A, 0x00) ||
+                           StartsWith(head, 0x4D, 0x4D, 0x00, 0x2A)
+                        ? null : Mismatch(ext);
+                case ".emf":
+                    // EMR_HEADER: iType=1 then " EMF" signature at offset 40.
+                    return head.Length >= 44 &&
+                           head[0] == 1 && head[1] == 0 && head[2] == 0 && head[3] == 0 &&
+                           head[40] == 0x20 && head[41] == (byte)'E' &&
+                           head[42] == (byte)'M' && head[43] == (byte)'F'
+                        ? null : Mismatch(ext);
+                case ".wmf":
+                    return StartsWith(head, 0xD7, 0xCD, 0xC6, 0x9A) ||
+                           StartsWith(head, 0x01, 0x00, 0x09, 0x00)
+                        ? null : Mismatch(ext);
+                case ".svg":
+                    return ValidateSvg(head);
+                default:
+                    return "unsupported picture type '" + ext + "'.";
+            }
+        }
+
+        private static string Mismatch(string ext)
+        {
+            return "picture file content does not match its '" + ext +
+                   "' extension; refusing to insert a renamed non-image file.";
+        }
+
+        private static bool StartsWith(byte[] head, params byte[] sig)
+        {
+            if (head.Length < sig.Length) return false;
+            for (int i = 0; i < sig.Length; i++)
+                if (head[i] != sig[i]) return false;
+            return true;
+        }
+
+        private static string ValidateSvg(byte[] head)
+        {
+            string text = System.Text.Encoding.UTF8.GetString(head);
+            string lower = text.ToLowerInvariant();
+            if (!lower.Contains("<svg"))
+                return Mismatch(".svg");
+            string[] banned =
+            {
+                "<script", "<!entity", "<foreignobject", "<iframe",
+                "javascript:", "data:text/html", "@import"
+            };
+            foreach (string b in banned)
+                if (lower.Contains(b))
+                    return "SVG contains script, entities or external " +
+                           "references and is refused; use a plain local SVG " +
+                           "or a raster image (png/jpg).";
+            // External references with any spacing/quoting:
+            // href = 'https://..', xlink:href="//..", url( file:.. ).
+            if (System.Text.RegularExpressions.Regex.IsMatch(lower,
+                    @"(href|src)\s*=\s*[\""']\s*(https?:|file:|//)") ||
+                System.Text.RegularExpressions.Regex.IsMatch(lower,
+                    @"url\(\s*[\""']?\s*(https?:|file:|//)"))
+                return "SVG contains script, entities or external " +
+                       "references and is refused; use a plain local SVG " +
+                       "or a raster image (png/jpg).";
+            // Event-handler attributes (onload=, onclick=, ...).
+            if (System.Text.RegularExpressions.Regex.IsMatch(lower,
+                    @"\son[a-z]+\s*="))
+                return "SVG contains event-handler attributes and is " +
+                       "refused; use a plain local SVG or a raster image (png/jpg).";
             return null;
         }
     }

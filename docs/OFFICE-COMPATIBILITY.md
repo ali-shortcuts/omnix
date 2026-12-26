@@ -1,4 +1,4 @@
-# OMNIX v0.1 — Office / Windows compatibility matrix
+# OMNIX v0.2 — Office / Windows compatibility matrix
 
 Supported floor: **Windows 10/11 (build ≥ 10240)** and **Office 2013 or
 newer**, **32-bit and 64-bit** Office. Everything below is enforced in

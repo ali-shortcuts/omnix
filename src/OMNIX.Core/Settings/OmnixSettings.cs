@@ -34,17 +34,49 @@ namespace OMNIX.Core.Settings
     /// </summary>
     public sealed class OmnixSettings
     {
+        /// <summary>Kept-model cap per provider, enforced on load and
+        /// save. The Settings keep-checkbox checks the same constant
+        /// so the 501st keep is refused with a message instead of
+        /// being silently dropped by the next save.</summary>
+        public const int MaxSavedModelsPerProvider = 500;
+
         public int SchemaVersion { get; set; }
 
         public PrivacyMode Privacy { get; set; }
-        public ThemeMode Theme { get; set; }
+        // Dark initializer: a partial settings file omitting Theme
+        // must get the black default, not System (light on light
+        // Windows). An explicit System in the file still wins.
+        public ThemeMode Theme { get; set; } = ThemeMode.Dark;
         public string UiLanguage { get; set; }
         public string SelectedProviderId { get; set; }
         /// <summary>Confirmed model-requested provider/model switch,
         /// applied only at next request start (never mid-write).</summary>
         public string PendingProviderId { get; set; }
         public string PendingModel { get; set; }
+        /// <summary>Selection the pending switch was confirmed from;
+        /// a newer manual provider/model choice drops the pending
+        /// switch instead of being overridden by it.</summary>
+        public string PendingProviderFrom { get; set; }
+        public string PendingModelFrom { get; set; }
+        /// <summary>Confirmed model-requested LOOSENING of mode/privacy
+        /// (Plan-&gt;Full, LocalOnly/AskBefore-&gt;CloudAllowed), deferred
+        /// to next request start like provider/model: applied mid-request
+        /// it silently turned later Plan-confirmed writes into Full
+        /// auto-apply and later rounds into unasked cloud sends. The
+        /// *From value is the state the loosening was confirmed from;
+        /// if the user changed mode/privacy meanwhile, the pending
+        /// loosening is dropped instead of overriding that choice.
+        /// Tightening always applies immediately and clears pending.</summary>
+        public string PendingAgentMode { get; set; }
+        public string PendingAgentModeFrom { get; set; }
+        public string PendingPrivacy { get; set; }
+        public string PendingPrivacyFrom { get; set; }
         public string PreferredLocalProviderId { get; set; }
+        /// <summary>Selected model per provider id. Product decision
+        /// (documented, not silently changed): Custom/AgentRouter are
+        /// single slots, so the pinned model carries across endpoint
+        /// host changes; catalog/Working evidence does NOT carry
+        /// (Settings fingerprint), and health cooldowns are per-host.</summary>
         public Dictionary<string, string> Models { get; set; }
         public Dictionary<string, List<string>> SavedModels { get; set; }
         private int _executionStepDelayMs;
@@ -68,6 +100,12 @@ namespace OMNIX.Core.Settings
         {
             get { return MonitorFullChatText != false; }
         }
+        /// <summary>Local feature-flag kill switches (pro-quality lane C):
+        /// key -> enabled. Missing = default ON. Explicit false disables
+        /// the feature immediately, overriding any remote manifest.</summary>
+        public Dictionary<string, bool> FeatureFlagOverrides { get; set; }
+        /// <summary>"stable" (default) or "canary" update channel.</summary>
+        public string UpdateChannelName { get; set; }
         /// <summary>Vision override for the final-result screenshot check:
         /// Auto (known-model table + provider flags), Yes (model sees images),
         /// No (never send an image; structural layout check instead).
@@ -107,6 +145,20 @@ namespace OMNIX.Core.Settings
         }
         public CustomProviderConfig CustomProvider { get; set; }
         public CustomProviderConfig AgentRouter { get; set; }
+
+        /// <summary>The endpoint config OWNED by this provider id, or
+        /// null for preset providers. EndpointConfig falls back to
+        /// the Custom config for any id (display convenience), so
+        /// mutating its result for a preset — e.g. clearing vision
+        /// evidence on a Groq key rotation — silently wiped the
+        /// Custom endpoint's evidence. Mutations must use this.</summary>
+        public CustomProviderConfig TryEndpointConfig(string id)
+        {
+            if (string.Equals(id, "custom", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(id, "agentrouter", StringComparison.OrdinalIgnoreCase))
+                return EndpointConfig(id);
+            return null;
+        }
         public CustomProviderConfig EndpointConfig(string id)
         {
             if (string.Equals(id, "agentrouter", StringComparison.OrdinalIgnoreCase))
@@ -165,6 +217,22 @@ namespace OMNIX.Core.Settings
         /// the middle of the host window. ClampLimits sanitizes.</summary>
         public string TaskPaneDock { get; set; } = "Right";
 
+        /// <summary>One-time legacy speed-preset migration for
+        /// pre-schema-6 files: Slow 1500→700, Normal 800→250,
+        /// Fast 300→100, Instant 1→0. Called by SettingsManager
+        /// migration before the schema bump; never on save.</summary>
+        public bool MigrateLegacySpeedPreset()
+        {
+            int legacySpeed = _executionStepDelayMs == 1500 ? 700
+                : _executionStepDelayMs == 800 ? 250
+                : _executionStepDelayMs == 300 ? 100
+                : _executionStepDelayMs == 1 ? 0
+                : _executionStepDelayMs;
+            if (legacySpeed == _executionStepDelayMs) return false;
+            _executionStepDelayMs = legacySpeed;
+            return true;
+        }
+
         /// <summary>
         /// Floors AND ceilings for every numeric limit. Only floors existed,
         /// and they ran only during old-schema migration: a current-schema
@@ -181,15 +249,11 @@ namespace OMNIX.Core.Settings
             changed |= Clamp(ref _contextMaxCells, 2000, 10, 50000);
             changed |= Clamp(ref _contextMaxChars, 6000, 500, 128 * 1024);
             changed |= Clamp(ref _contextMaxTokens, 3000, 100, 128 * 1024);
-            // Legacy speed presets migrate to the faster clear presets:
-            // Slow 1500→700, Normal 800→250, Fast 300→100, Instant 1→0.
-            int legacySpeed = _executionStepDelayMs == 1500 ? 700
-                : _executionStepDelayMs == 800 ? 250
-                : _executionStepDelayMs == 300 ? 100
-                : _executionStepDelayMs == 1 ? 0
-                : _executionStepDelayMs;
-            if (legacySpeed != _executionStepDelayMs)
-            { _executionStepDelayMs = legacySpeed; changed = true; }
+            // No legacy speed-preset remap here: ClampLimits runs on
+            // every load/save, and the current slider legitimately
+            // offers 300/800/1500 while teaching mode's 800ms floor
+            // must survive a save. The one-time remap lives in
+            // MigrateLegacySpeedPreset (pre-schema-6 files only).
             changed |= Clamp(ref _executionStepDelayMs, 250, 0, 5000);
             // Pane width: 0 (never resized) is a real value and must
             // survive; only out-of-range hand-edited values are clamped.
@@ -216,26 +280,313 @@ namespace OMNIX.Core.Settings
             // must not smuggle an unbounded prompt block or a fourth app.
             if (StandingInstructions != null)
                 changed |= Agent.StandingInstructions.Sanitize(StandingInstructions);
-            if (Models != null && Models.Count > 100)
+            // No pre-trim here: capping before NormalizeModels
+            // deduped dropped valid entries past the cap while
+            // duplicates/blanks inside it were removed afterwards.
+            // NormalizeModels/NormalizeSavedModels cap AFTER dedupe.
+            // Endpoint URLs are stored plaintext (only keys are DPAPI):
+            // an embedded secret (https://user:pass@host/v1?key=...) must
+            // never persist. Strip userinfo/query/fragment on every
+            // normalize (load and save); the adapter still refuses such
+            // endpoints at send time, this keeps them off disk entirely.
+            changed |= SanitizeEndpointUrl(CustomProvider);
+            changed |= SanitizeEndpointUrl(AgentRouter);
+            // Same for SavedModels: NormalizeSavedModels dedupes
+            // before its 500 cap; pre-trimming lost unique models
+            // sitting behind duplicates.
+            // String lengths were uncapped: one huge paste (custom model,
+            // endpoint, locale) or a hand-edited file could push
+            // settings.dat past the loader's 4 MB gate, after which the
+            // next start reads it as corrupt and every stored API key is
+            // unreachable. Cap every persisted string here (load + save
+            // both pass through migration) and normalize the model maps:
+            // JSON deserialization gives case-sensitive dictionaries, so
+            // {"Gemini":..,"gemini":..} survived as two entries and the
+            // winner depended on serialization order.
+            changed |= CapAssign(UiLanguage, 32, delegate(string v) { UiLanguage = v; });
+            // Provider ids are exact-match keys (registry, API-key
+            // store, pending apply): a padded " groq " from a
+            // hand/foreign-written file resolved to nothing and
+            // every send failed "not registered". Trim like the
+            // endpoint/model fields already do.
+            changed |= CapTrimAssign(SelectedProviderId, 128, delegate(string v) { SelectedProviderId = v; });
+            changed |= CapTrimAssign(PendingProviderId, 128, delegate(string v) { PendingProviderId = v; });
+            // CapAssign only assigns when the length cap bites, so a
+            // short secret-shaped pending model would survive a
+            // DropSecretModel inside its delegate: drop explicitly.
+            if (!string.IsNullOrEmpty(PendingModel) &&
+                DropSecretModel(PendingModel) == "")
+            { PendingModel = ""; changed = true; }
+            if (!string.IsNullOrEmpty(PendingModelFrom) &&
+                DropSecretModel(PendingModelFrom) == "")
+            { PendingModelFrom = ""; changed = true; }
+            changed |= CapAssign(PendingModel, 512, delegate(string v) { PendingModel = v; });
+            changed |= CapTrimAssign(PendingProviderFrom, 128, delegate(string v) { PendingProviderFrom = v; });
+            changed |= CapAssign(PendingModelFrom, 512, delegate(string v) { PendingModelFrom = v; });
+            changed |= CapAssign(PendingAgentMode, 32, delegate(string v) { PendingAgentMode = v; });
+            changed |= CapAssign(PendingAgentModeFrom, 32, delegate(string v) { PendingAgentModeFrom = v; });
+            changed |= CapAssign(PendingPrivacy, 32, delegate(string v) { PendingPrivacy = v; });
+            changed |= CapAssign(PendingPrivacyFrom, 32, delegate(string v) { PendingPrivacyFrom = v; });
+            changed |= CapTrimAssign(PreferredLocalProviderId, 128, delegate(string v) { PreferredLocalProviderId = v; });
+            changed |= CapAssign(BusinessLocale, 512, delegate(string v) { BusinessLocale = v; });
+            changed |= CapAssign(CloudflareAccountId, 256, delegate(string v) { CloudflareAccountId = v; });
+            changed |= CapEndpoint(CustomProvider);
+            changed |= CapEndpoint(AgentRouter);
+            changed |= NormalizeModels();
+            changed |= NormalizeSavedModels();
+            // Feature-flag kill switches: only the three known keys
+            // survive (a hand-edited file must not smuggle unbounded
+            // entries); channel is stable|canary, anything else
+            // normalizes to stable (null = default stable).
+            if (FeatureFlagOverrides != null)
             {
-                var excess = new List<string>();
-                foreach (var key in Models.Keys)
-                    if (excess.Count < Models.Count - 100) excess.Add(key);
-                foreach (var key in excess) Models.Remove(key);
+                var known = new Dictionary<string, bool>(
+                    StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in FeatureFlagOverrides)
+                    foreach (var flag in FeatureFlagRegistry.All)
+                    {
+                        string key = FeatureFlagRegistry.Key(flag);
+                        if (string.Equals(kv.Key, key,
+                                StringComparison.OrdinalIgnoreCase))
+                            known[key] = kv.Value;
+                    }
+                if (known.Count != FeatureFlagOverrides.Count)
+                    changed = true;
+                FeatureFlagOverrides = known;
+            }
+            if (UpdateChannelName != null &&
+                !string.Equals(UpdateChannelName, "stable",
+                    StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(UpdateChannelName, "canary",
+                    StringComparison.OrdinalIgnoreCase))
+            { UpdateChannelName = "stable"; changed = true; }
+            else if (UpdateChannelName != null &&
+                UpdateChannelName != UpdateChannelName.ToLowerInvariant())
+            {
+                UpdateChannelName =
+                    UpdateChannelName.ToLowerInvariant();
                 changed = true;
             }
-            if (SavedModels != null)
-            {
-                foreach (var kv in SavedModels)
-                {
-                    if (kv.Value != null && kv.Value.Count > 500)
-                    {
-                        kv.Value.RemoveRange(500, kv.Value.Count - 500);
-                        changed = true;
-                    }
-                }
-            }
             return changed;
+        }
+
+        private static string CapString(string value, int max)
+        {
+            if (value == null || value.Length <= max) return value;
+            int cut = max;
+            if (cut > 0 && char.IsHighSurrogate(value[cut - 1])) cut--;
+            return value.Substring(0, cut);
+        }
+
+        private static bool CapAssign(string value, int max,
+            Action<string> assign)
+        {
+            string capped = CapString(value, max);
+            if (capped == value) return false;
+            assign(capped);
+            return true;
+        }
+
+        // A known-secret-shaped value in a model field is a
+        // wrong-field key paste: persisting it writes the key in
+        // clear into settings.dat and sends it as "model" to the
+        // selected provider (cross-provider leak). Drop it on
+        // normalize; legitimate model ids never carry these prefixes.
+        private static string DropSecretModel(string model)
+        {
+            return Security.LegacyKeyMigration.HasKnownSecretPrefix(model)
+                ? "" : model;
+        }
+
+        private static bool CapTrimAssign(string value, int max,
+            Action<string> assign)
+        {
+            if (value == null) return false;
+            string capped = CapString(value.Trim(), max);
+            if (capped == value) return false;
+            assign(capped);
+            return true;
+        }
+
+        private static bool CapEndpoint(CustomProviderConfig config)
+        {
+            if (config == null) return false;
+            bool changed = false;
+            // Trim paste padding like SavedModels entries: a padded
+            // model id (" model-a ") was sent verbatim and 404'd,
+            // while the catalog form of the same model worked.
+            string name = CapString((config.Name ?? "").Trim(), 128);
+            if (name != config.Name) { config.Name = name; changed = true; }
+            string url = CapString((config.BaseUrl ?? "").Trim(), 2048);
+            if (url != config.BaseUrl) { config.BaseUrl = url; changed = true; }
+            string model = DropSecretModel(CapString((config.Model ?? "").Trim(), 512));
+            if (model != config.Model) { config.Model = model; changed = true; }
+            string apiType = CapString((config.ApiType ?? "").Trim(), 32);
+            if (apiType != config.ApiType) { config.ApiType = apiType; changed = true; }
+            return changed;
+        }
+
+        private bool NormalizeModels()
+        {
+            if (Models == null) return false;
+            var normalized = new Dictionary<string, string>(
+                StringComparer.OrdinalIgnoreCase);
+            bool changed = false;
+            foreach (var kv in Models)
+            {
+                if (string.IsNullOrWhiteSpace(kv.Key) || kv.Key.Length > 128)
+                { changed = true; continue; }
+                string key = kv.Key.Trim();
+                if (key != kv.Key) changed = true;
+                // Trim the model id too: " model-a " stored verbatim
+                // never matched catalog/probe ids and read as a
+                // different (broken) selection.
+                string value = DropSecretModel(CapString((kv.Value ?? "").Trim(), 512));
+                if (value != (kv.Value ?? "")) changed = true;
+                string existing;
+                if (normalized.TryGetValue(key, out existing))
+                {
+                    changed = true;
+                    // Keep the non-empty choice when case variants collide.
+                    if (string.IsNullOrWhiteSpace(existing) &&
+                        !string.IsNullOrWhiteSpace(value))
+                        normalized[key] = value;
+                    continue;
+                }
+                normalized[key] = value;
+            }
+            if (normalized.Count > 100)
+            {
+                var excess = new List<string>();
+                foreach (var key in normalized.Keys)
+                    if (excess.Count < normalized.Count - 100) excess.Add(key);
+                foreach (var key in excess) normalized.Remove(key);
+                changed = true;
+            }
+            if (!object.Equals(Models.Comparer, StringComparer.OrdinalIgnoreCase))
+                changed = true;
+            if (changed) Models = normalized;
+            return changed;
+        }
+
+        private bool NormalizeSavedModels()
+        {
+            if (SavedModels == null) return false;
+            var normalized = new Dictionary<string, List<string>>(
+                StringComparer.OrdinalIgnoreCase);
+            bool changed = false;
+            foreach (var kv in SavedModels)
+            {
+                if (string.IsNullOrWhiteSpace(kv.Key) || kv.Key.Length > 128)
+                { changed = true; continue; }
+                string key = kv.Key.Trim();
+                if (key != kv.Key) changed = true;
+                var entries = new List<string>();
+                // Model ids are case-sensitive on several providers:
+                // "Model-A" and "model-a" are distinct kept models,
+                // matching the ordinal catalog/pipeline dedup.
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                if (kv.Value != null)
+                    foreach (string entry in kv.Value)
+                    {
+                        if (string.IsNullOrWhiteSpace(entry)) { changed = true; continue; }
+                        string capped = CapString(entry.Trim(), 512);
+                        if (DropSecretModel(capped).Length == 0)
+                        { changed = true; continue; }
+                        if (capped != entry) changed = true;
+                        if (!seen.Add(capped)) { changed = true; continue; }
+                        entries.Add(capped);
+                        if (entries.Count >= MaxSavedModelsPerProvider)
+                        {
+                            // Truncation is a change: without this
+                            // the normalized (capped) map was never
+                            // assigned when the kept prefix was clean.
+                            if (kv.Value.Count > entries.Count)
+                                changed = true;
+                            break;
+                        }
+                    }
+                List<string> existing;
+                if (normalized.TryGetValue(key, out existing))
+                {
+                    changed = true;
+                    foreach (string entry in entries)
+                        if (!existing.Contains(entry) && existing.Count < MaxSavedModelsPerProvider)
+                            existing.Add(entry);
+                    continue;
+                }
+                normalized[key] = entries;
+            }
+            if (normalized.Count > 100)
+            {
+                var excess = new List<string>();
+                foreach (var key in normalized.Keys)
+                    if (excess.Count < normalized.Count - 100) excess.Add(key);
+                foreach (var key in excess) normalized.Remove(key);
+                changed = true;
+            }
+            if (!object.Equals(SavedModels.Comparer, StringComparer.OrdinalIgnoreCase))
+                changed = true;
+            if (changed) SavedModels = normalized;
+            return changed;
+        }
+
+        private static bool SanitizeEndpointUrl(CustomProviderConfig config)
+        {
+            if (config == null || string.IsNullOrWhiteSpace(config.BaseUrl))
+                return false;
+            string raw = config.BaseUrl.Trim();
+            Uri uri;
+            if (!Uri.TryCreate(raw, UriKind.Absolute, out uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp &&
+                 uri.Scheme != Uri.UriSchemeHttps))
+            {
+                // Unparseable/non-http endpoint kept for adapter
+                // validation — but an embedded credential in it
+                // (scheme://user:pass@host?api_key=...) must still
+                // never persist plaintext.
+                string stripped = StripEmbeddedUrlSecret(raw);
+                if (stripped == raw) return false;
+                config.BaseUrl = stripped;
+                return true;
+            }
+            if (string.IsNullOrEmpty(uri.UserInfo) &&
+                string.IsNullOrEmpty(uri.Query) &&
+                string.IsNullOrEmpty(uri.Fragment))
+                return false;
+            var clean = new UriBuilder(uri)
+            {
+                UserName = "",
+                Password = "",
+                Query = "",
+                Fragment = ""
+            };
+            config.BaseUrl = clean.Uri.ToString().TrimEnd('/');
+            return true;
+        }
+
+        private static string StripEmbeddedUrlSecret(string raw)
+        {
+            string result = raw;
+            if (result.StartsWith("//", StringComparison.Ordinal))
+                result = "https:" + result;
+            int schemeEnd = result.IndexOf("://", StringComparison.Ordinal);
+            if (schemeEnd > 0)
+            {
+                int authorityStart = schemeEnd + 3;
+                int pathStart = result.IndexOf('/', authorityStart);
+                int authorityEnd = pathStart < 0 ? result.Length : pathStart;
+                int at = result.LastIndexOf('@', authorityEnd - 1,
+                    authorityEnd - authorityStart);
+                if (at >= authorityStart)
+                    result = result.Substring(0, authorityStart) +
+                             result.Substring(at + 1);
+            }
+            int query = result.IndexOf('?');
+            if (query >= 0) result = result.Substring(0, query);
+            int frag = result.IndexOf('#');
+            if (frag >= 0) result = result.Substring(0, frag);
+            return result;
         }
 
         private static bool Clamp(ref int value, int fallback, int min, int max)
@@ -253,10 +604,10 @@ namespace OMNIX.Core.Settings
             var s = new OmnixSettings();
             s.SchemaVersion = 6;
             s.Privacy = PrivacyMode.CloudAllowed;
-            s.SavedModels = new Dictionary<string, List<string>>();
+            s.SavedModels = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
             s.ExecutionStepDelayMs = 250;
             s.BusinessLocale = "Afghanistan; Dari; currency AFN";
-            s.StandingInstructions = new Dictionary<string, string>();
+            s.StandingInstructions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             s.Theme = ThemeMode.Dark; // default black chat background (Ali)
             s.UiLanguage = "en";
             s.SelectedProviderId = "kilo"; // keyless free-first: works on first run without an API key
@@ -264,7 +615,7 @@ namespace OMNIX.Core.Settings
             // No preselected/default model for any provider (incl.
             // NVIDIA Nemotron): Settings shows only "Custom model"
             // until the user selects a detected model or types one.
-            s.Models = new Dictionary<string, string>
+            s.Models = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
                 { "gemini", "" },
                 { "groq", "" },
@@ -288,6 +639,7 @@ namespace OMNIX.Core.Settings
             {
                 Name = "My Endpoint",
                 BaseUrl = "http://localhost:8080/v1",
+                ApiType = "OpenAI",
                 Model = ""
             };
             s.HistoryMaxMessages = 500;

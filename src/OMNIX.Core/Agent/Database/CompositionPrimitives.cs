@@ -43,6 +43,13 @@ namespace OMNIX.Core.Agent.Database
         // the live نرخ فعلی helper. Downgrades to a typed rate when the
         // catalogue digit was not composed in.
         public string SnapshotPrimitive;
+        // Live pull from the catalogue digit (unit helper: sale.unit
+        // follows product.unit through the item lookup so quantity
+        // totals split per unit instead of summing دانه+کیلو+لیتر).
+        // Downgrades to no field when the catalogue digit is absent.
+        public string AutoFromPrimitive;
+        public string AutoFromMatchField;
+        public string AutoFromValueField;
         public string SnapshotMatchField;
         public string SnapshotValueField;
         public string SnapshotCurrentLabelFa;
@@ -65,14 +72,38 @@ namespace OMNIX.Core.Agent.Database
                 LookupPrimitiveAlternatives = LookupPrimitiveAlternatives,
                 LookupField = LookupField,
                 SnapshotPrimitive = SnapshotPrimitive,
+                AutoFromPrimitive = AutoFromPrimitive,
+                AutoFromMatchField = AutoFromMatchField,
+                AutoFromValueField = AutoFromValueField,
                 SnapshotFromMatchField = SnapshotMatchField,
                 SnapshotFromValueField = SnapshotValueField,
                 SnapshotCurrentLabel = persian
                     ? SnapshotCurrentLabelFa : SnapshotCurrentLabelEn,
                 AggregateBaseField = AggregateBaseField,
                 AggregateSelfMatchField = AggregateSelfMatchField,
+                // Deep clone: Normalize rewrites term.Entity in place;
+                // sharing the static catalogue's term objects poisoned
+                // every later parse in the process (renamed leave once,
+                // plain leave downgraded forever after).
                 AggregateTerms = AggregateTerms == null ? null
-                    : new List<AggregateTerm>(AggregateTerms),
+                    : AggregateTerms.Select(t => new AggregateTerm
+                    {
+                        Entity = t.Entity, MatchField = t.MatchField,
+                        ValueField = t.ValueField, Sign = t.Sign,
+                        ExcludeField = t.ExcludeField,
+                        ExcludeValues = t.ExcludeValues == null ? null
+                            : (string[])t.ExcludeValues.Clone(),
+                        AlsoMatchField = t.AlsoMatchField,
+                        AlsoSelfField = t.AlsoSelfField,
+                        Also2MatchField = t.Also2MatchField,
+                        Also2SelfField = t.Also2SelfField,
+                        // ExtraMatches is the warehouse/leave dimension:
+                        // dropping it in the clone re-merged units.
+                        ExtraMatches = t.ExtraMatches == null ? null
+                            : new List<KeyValuePair<string, string>>(
+                                t.ExtraMatches),
+                        ValueIsMoney = t.ValueIsMoney
+                    }).ToList(),
                 AggregateOptional = AggregateTerms != null
             };
             var choices = persian ? ChoicesFa : ChoicesEn;
@@ -124,16 +155,34 @@ namespace OMNIX.Core.Agent.Database
                 {
                     new AggregateTerm { Entity = "purchase", MatchField = "item",
                         ValueField = "qty", Sign = 1,
+                        AlsoMatchField = "unit", AlsoSelfField = "unit",
                         ExcludeField = "status",
                         ExcludeValues = new[] { "لغو", "برگشتی", "Cancelled", "Returned" } },
                     new AggregateTerm { Entity = "sale", MatchField = "item",
                         ValueField = "qty", Sign = -1,
+                        AlsoMatchField = "unit", AlsoSelfField = "unit",
                         ExcludeField = "status",
                         ExcludeValues = new[] { "لغو", "برگشتی", "Cancelled", "Returned" } }
                 }
             };
         }
 
+
+        // Unit helper column: live pull of product.unit through the
+        // item lookup. Without it, sale/purchase/inventory/delivery
+        // quantity totals summed دانه+کیلو+لیتر into one number
+        // because the unit lived only on the product sheet.
+        // Choices ride along so AccountingSemantics.UnitField can
+        // split totals/summary per unit; the field itself is
+        // computed (autoFrom), never typed, never a drop-down.
+        private static PrimitiveField UnitHelperField()
+        {
+            return F("unit", "واحد جنس", "Item unit", "text",
+                choicesFa: new[] { "دانه", "کیلو", "سیر", "چارک", "کارتن", "بوجی", "لیتر", "متر" },
+                choicesEn: new[] { "piece", "kg", "seer", "charak", "carton", "sack", "litre", "metre" },
+                autoFromPrimitive: "product", autoFromMatchField: "name",
+                autoFromValueField: "unit");
+        }
 
         // Cumulative register field: base (same row, may be null = 0) plus
         // signed SUMIFS over movement rows matched on a key — مانده رخصتی
@@ -160,7 +209,9 @@ namespace OMNIX.Core.Agent.Database
             bool required = false, string[] lookupAlternatives = null,
             string snapshotPrimitive = null, string snapshotMatchField = null,
             string snapshotValueField = null,
-            string snapshotCurrentFa = null, string snapshotCurrentEn = null)
+            string snapshotCurrentFa = null, string snapshotCurrentEn = null,
+            string autoFromPrimitive = null, string autoFromMatchField = null,
+            string autoFromValueField = null)
         {
             return new PrimitiveField
             {
@@ -174,7 +225,10 @@ namespace OMNIX.Core.Agent.Database
                 SnapshotMatchField = snapshotMatchField,
                 SnapshotValueField = snapshotValueField,
                 SnapshotCurrentLabelFa = snapshotCurrentFa,
-                SnapshotCurrentLabelEn = snapshotCurrentEn
+                SnapshotCurrentLabelEn = snapshotCurrentEn,
+                AutoFromPrimitive = autoFromPrimitive,
+                AutoFromMatchField = autoFromMatchField,
+                AutoFromValueField = autoFromValueField
             };
         }
 
@@ -195,7 +249,7 @@ namespace OMNIX.Core.Agent.Database
         private static readonly string[] PayStatusEn =
             { "Paid", "On credit", "Part paid", "Cancelled" };
 
-        public static readonly SkillPrimitive[] All =
+        private static readonly SkillPrimitive[] CoreAll =
         {
             new SkillPrimitive
             {
@@ -266,12 +320,13 @@ namespace OMNIX.Core.Agent.Database
                 TitleFa = "انبار", TitleEn = "Inventory",
                 SheetFa = "انبار", SheetEn = "Inventory",
                 When = "stock levels: in, out, remaining, reorder point",
-                Keywords = new[] { "انبار", "موجودی", "inventory", "stock", "گدام" },
+                Keywords = new[] { "انبار", "موجودی", "inventory", "stock", "گدام", "مالداری", "livestock", "ورکشاپ", "workshop" },
                 Forbidden = "remaining is a formula {stock_in}-{stock_out}, never typed",
                 Fields = new[]
                 {
                     F("item", "جنس", "Item", "lookup",
                       lookupPrimitive: "product", lookupField: "name", required: true),
+                    UnitHelperField(),
                     F("stock_in", "ورودی", "Stock in", "number", total: true),
                     F("stock_out", "خروجی", "Stock out", "number", total: true),
                     F("remaining", "باقی‌مانده موجودی", "Remaining", "formula",
@@ -296,6 +351,7 @@ namespace OMNIX.Core.Agent.Database
                       lookupPrimitive: "customer", lookupField: "name"),
                     F("item", "جنس", "Item", "lookup",
                       lookupPrimitive: "product", lookupField: "name"),
+                    UnitHelperField(),
                     F("qty", "مقدار", "Quantity", "number", total: true),
                     F("rate", "نرخ ثابت هر فروش فی واحد (افغانی)",
                       "Fixed rate for this sale (AFN)", "money",
@@ -321,7 +377,7 @@ namespace OMNIX.Core.Agent.Database
                 TitleFa = "خرید", TitleEn = "Purchases",
                 SheetFa = "خرید", SheetEn = "Purchases",
                 When = "buying from a supplier: qty x rate, paid, باقی‌مانده",
-                Keywords = new[] { "خرید", "purchase", "خریداری", "واردات" },
+                Keywords = new[] { "خرید", "purchase", "خریداری", "واردات", "مالداری", "livestock" },
                 Forbidden = "supplier balance is a formula, never typed; نرخ خرید is a per-row snapshot so later buy-price changes never rewrite old purchases",
                 Fields = new[]
                 {
@@ -330,6 +386,7 @@ namespace OMNIX.Core.Agent.Database
                       lookupPrimitive: "supplier", lookupField: "name"),
                     F("item", "جنس", "Item", "lookup",
                       lookupPrimitive: "product", lookupField: "name"),
+                    UnitHelperField(),
                     F("qty", "مقدار", "Quantity", "number", total: true),
                     F("rate", "نرخ ثابت هر خرید فی واحد (افغانی)",
                       "Fixed rate for this purchase (AFN)", "money",
@@ -386,7 +443,7 @@ namespace OMNIX.Core.Agent.Database
                 TitleFa = "مصارف", TitleEn = "Expenses",
                 SheetFa = "مصارف", SheetEn = "Expenses",
                 When = "daily costs: کرایه دکان, برق, تیل, معاش روزانه",
-                Keywords = new[] { "مصرف", "مصارف", "expense", "هزینه", "کرایه دکان", "برق" },
+                Keywords = new[] { "مصرف", "مصارف", "expense", "هزینه", "کرایه دکان", "برق", "مالداری", "livestock" },
                 Forbidden = "expenses never hide inside sales; own sheet, own total",
                 Fields = new[]
                 {
@@ -540,6 +597,7 @@ namespace OMNIX.Core.Agent.Database
                       lookupPrimitive: "customer", lookupField: "name"),
                     F("item", "جنس", "Item", "lookup",
                       lookupPrimitive: "product", lookupField: "name"),
+                    UnitHelperField(),
                     F("qty", "مقدار", "Quantity", "number", total: true),
                     F("fee", "کرایه حمل (افغانی)", "Delivery fee (AFN)", "money", total: true),
                     F("status", "حالت", "Status", "choice",
@@ -583,7 +641,7 @@ namespace OMNIX.Core.Agent.Database
                 TitleFa = "موترها", TitleEn = "Vehicles",
                 SheetFa = "موترها", SheetEn = "Vehicles",
                 When = "vehicles: موتر, پلیت, مدل, کرایه روزانه",
-                Keywords = new[] { "موتر", "vehicle", "car", "پلیت", "موتر فروشی", "ترانسپورت", "transport" },
+                Keywords = new[] { "موتر", "vehicle", "car", "پلیت", "موتر فروشی", "ترانسپورت", "transport", "ورکشاپ", "workshop", "ترمیم" },
                 Forbidden = "پلیت is text, never a number (leading zeros/letters)",
                 Fields = new[]
                 {
@@ -814,19 +872,35 @@ namespace OMNIX.Core.Agent.Database
                     F("leave_type", "نوع رخصتی", "Leave type", "choice",
                       choicesFa: new[] { "تفریحی", "مریضی", "ضروری", "بدون معاش", "حج", "ولادی" },
                       choicesEn: new[] { "Recreational", "Sick", "Urgent", "Unpaid", "Hajj", "Maternity" }),
+                    F("year", "سال", "Year", "number", required: true),
                     F("from_date", "از تاریخ", "From", "jalali-date"),
                     F("to_date", "تا تاریخ", "To", "jalali-date"),
-                    F("days", "تعداد روز", "Days", "number", total: true),
+                    F("days", "تعداد روز", "Days", "number"),
                     F("entitlement", "استحقاق سالانه (روز)", "Annual entitlement (days)", "number"),
                     AggregateField("remaining", "مانده رخصتی (روز)",
                       "Leave remaining (days)", "entitlement", "employee",
                       new[]
                       {
+                          // Per employee AND year AND type: last
+                          // year's days and مریضی/حج leave must not
+                          // deduct from this year's تفریحی balance
+                          // (20 - 23 = -3 on the first 1404 row).
                           new AggregateTerm { Entity = "leave",
                               MatchField = "employee", ValueField = "days",
+                              AlsoMatchField = "leave_type",
+                              AlsoSelfField = "leave_type",
+                              Also2MatchField = "year",
+                              Also2SelfField = "year",
                               Sign = -1, ExcludeField = "approved",
-                              ExcludeValues = new[] { "رد", "در انتظار",
-                                  "Rejected", "Pending" } }
+                              ExcludeValues = new[] { "", "رد", "در انتظار",
+                                  "Rejected", "Pending" },
+                              ExtraMatches = new List<KeyValuePair<string, string>>
+                              {
+                                  new KeyValuePair<string, string>(
+                                      "year", "year"),
+                                  new KeyValuePair<string, string>(
+                                      "leave_type", "leave_type")
+                              } }
                       }),
                     F("approved", "منظور شده؟", "Approved?", "choice",
                       choicesFa: new[] { "منظور", "در انتظار", "رد" },
@@ -834,6 +908,7 @@ namespace OMNIX.Core.Agent.Database
                     F("remarks", "ملاحظات", "Remarks")
                 },
                 Sample = Row("employee", "محمد یوسف (نمونه)", "leave_type", "تفریحی",
+                             "year", 1403,
                              "from_date", "1403/07/01", "to_date", "1403/07/05",
                              "days", 5, "entitlement", 20, "approved", "منظور")
             },
@@ -968,24 +1043,43 @@ namespace OMNIX.Core.Agent.Database
                     F("id", "نمبر", "No.", "id"),
                     F("date", "تاریخ", "Date", "jalali-date"),
                     F("item", "جنس", "Item", required: true),
-                    F("unit", "واحد", "Unit"),
+                    F("unit", "واحد", "Unit", "choice",
+                      choicesFa: new[] { "دانه", "کیلو", "سیر", "چارک", "کارتن", "بوجی", "لیتر", "متر", "بسته" },
+                      choicesEn: new[] { "piece", "kg", "seer", "charak", "carton", "sack", "litre", "metre", "pack" }),
                     F("qty_in", "تحویل گرفته‌شده", "Received in", "number", total: true),
                     F("qty_out", "تسلیم داده‌شده", "Issued out", "number", total: true),
                     AggregateField("remaining", "موجودی", "On hand", null,
                       "item",
                       new[]
                       {
+                          // Item AND unit: 100 بسته in and 500 دانه
+                          // out of the same item never merge into
+                          // one -400 on-hand.
                           new AggregateTerm { Entity = "warehouse_issue",
                               MatchField = "item", ValueField = "qty_in",
-                              Sign = 1 },
+                              Sign = 1,
+                              ExtraMatches = new List<KeyValuePair<string, string>>
+                              {
+                                  new KeyValuePair<string, string>(
+                                      "unit", "unit")
+                              } },
                           new AggregateTerm { Entity = "warehouse_issue",
                               MatchField = "item", ValueField = "qty_out",
-                              Sign = -1 }
+                              Sign = -1,
+                              ExtraMatches = new List<KeyValuePair<string, string>>
+                              {
+                                  new KeyValuePair<string, string>(
+                                      "unit", "unit")
+                              } }
                       }),
                     F("party", "از کی / به کی", "From / to"),
                     F("unit_price", "قیمت فی واحد (افغانی)", "Unit price (AFN)", "money"),
-                    F("total_value", "مجموع قیمت (افغانی)", "Total value (AFN)", "formula",
-                      formula: "{remaining}*{unit_price}"),
+                    // Per-row received value, never cumulative
+                    // remaining x this row's price (that repeated
+                    // today's whole stock value on every movement
+                    // row and rewrote old rows as stock moved).
+                    F("total_value", "قیمت ورودی (افغانی)", "Received value (AFN)", "formula",
+                      formula: "{qty_in}*{unit_price}"),
                     F("signature", "امضای معتمد", "Storekeeper signature"),
                     F("remarks", "ملاحظات", "Remarks")
                 },
@@ -1134,6 +1228,9 @@ namespace OMNIX.Core.Agent.Database
                 Sample = null
             }
         };
+
+        public static readonly SkillPrimitive[] All =
+            CoreAll.Concat(ExpandedPrimitives.All).ToArray();
 
         // Indexes over the compile-time catalogue, built once: ById was
         // a linear scan called per compose token / completion companion,
@@ -1722,10 +1819,26 @@ namespace OMNIX.Core.Agent.Database
                           "prices/rates — نمونه sample rows only. Ask ONE question " +
                           "only if a price/rate or the core transaction is unknown; " +
                           "otherwise proceed and state assumptions.";
+            // The skeleton compose list must itself parse: the
+            // spec caps entities at 8, but selection+companions
+            // can reach 9 (livestock: product+inventory+livestock
+            // +sale+purchase+expense+customer+supplier+payment).
+            // Keep every digit taught above; the copyable compose
+            // list drops the lowest-priority thing digits first,
+            // never actors/transactions/money/essentials.
+            var composeIds = selected
+                .Select((p, i) => new { Primitive = p, Index = i })
+                .OrderBy(x => x.Primitive.Category == "thing" &&
+                    x.Primitive.Id != "product" &&
+                    x.Primitive.Id != "inventory" ? 1 : 0)
+                .ThenBy(x => x.Index)
+                .Take(8)
+                .OrderBy(x => x.Index)
+                .Select(x => x.Primitive.Id).ToList();
             string build = "Build: call build_database ONCE with " +
                           "{\"spec\":{\"title\":\"دیتابیس ...\",\"language\":\"" +
                           (persian ? "fa" : "en") + "\",\"compose\":[" +
-                          string.Join(",", selected.Select(p => "\"" + p.Id + "\"").ToArray()) +
+                          string.Join(",", composeIds.Select(id => "\"" + id + "\"").ToArray()) +
                           "]}} — or entities:[{\"primitive\":\"customer\"},...] " +
                           "adding extra fields/rows per entity. Code expands " +
                           "headings, formulas, lookups, design and گزارش summary. " +
