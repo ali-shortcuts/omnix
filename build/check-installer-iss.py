@@ -347,12 +347,14 @@ ROPS_SPECIALS = {"high", "low", "sizeof", "succ", "pred", "inc", "dec",
 # was dead code that never matched a real install, so they are
 # forbidden here, not canonical (ui1107). {commonprograms} is the
 # all-users Start Menu group swept for known OMNIX shortcuts.
-# NOTE: {appdata} is NOT an Inno constant (ISCC: Unknown constant);
-# the roaming profile constant is {userappdata}.
+# NOTE: {appdata} and {userprofile} are NOT Inno constants
+# (ExpandConstant raises Unknown constant at runtime; round 12
+# Phase B died on {userprofile} in PrepareToInstall). The roaming
+# profile constant is {userappdata}; the profile folder itself is
+# UserProfilePath() ({%USERPROFILE} env, AppData-parent fallback).
 ALLOWED_CONSTANTS = {"app", "tmp", "sys", "cmd", "localappdata",
                      "pf32", "pf64", "userappdata", "commonprograms",
-                     "userprograms", "group", "uninstallexe", "userdesktop",
-                     "userprofile"}
+                     "userprograms", "group", "uninstallexe", "userdesktop"}
 KEYWORDS = {"if", "then", "else", "while", "for", "to", "downto", "do",
             "and", "or", "not", "div", "mod", "shr", "shl", "begin",
             "end", "var", "const", "function", "procedure", "exit",
@@ -800,7 +802,8 @@ def check_uninstall_completeness():
         "RemoveStartMenuShortcuts(ExpandConstant('{group}'))",
         "RemoveStartMenuShortcuts(ExpandConstant('{userprograms}') + '\\OMNIX')",
         "RemoveStartMenuShortcuts(ExpandConstant('{commonprograms}') + '\\OMNIX')",
-        "RemoveTreeWithRetry(ExpandConstant('{userprofile}') + '\\OMNIX')",
+        "ProfileDir := UserProfilePath();",
+        "not RemoveTreeWithRetry(ProfileDir + '\\OMNIX')",
         "RemoveTreeWithRetry(ExpandConstant('{localappdata}') + '\\OMNIX')",
         "RemoveTreeWithRetry(TempDir + '\\OMNIX')",
         "RemoveTreeWithRetry(TmpDir + '\\OMNIX')",

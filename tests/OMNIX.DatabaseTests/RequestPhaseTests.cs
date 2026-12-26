@@ -78,11 +78,11 @@ internal static class RequestPhaseTests
               iss.Contains("ExpandConstant('{userappdata}')") &&
               iss.Contains("ExpandConstant('{localappdata}')") &&
               !iss.Contains("[UninstallDelete]") &&
-              !iss.Contains("{appdata}"),
+              !iss.Contains("{appdata}") && !iss.Contains("{userprofile}"),
             "uninstall: complete AppData removal with valid Inno constants");
         var allowedInno = new System.Collections.Generic.HashSet<string> {
             "app","cmd","pf32","pf64","group","localappdata","commonprograms",
-            "sys","tmp","uninstallexe","userappdata","userdesktop","userprograms","userprofile" };
+            "sys","tmp","uninstallexe","userappdata","userdesktop","userprograms" };
         foreach (Match m in Regex.Matches(iss, @"\{([a-zA-Z0-9_]+)\}"))
             check(allowedInno.Contains(m.Groups[1].Value),
                 "installer: valid Inno constant {" + m.Groups[1].Value + "}");

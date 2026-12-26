@@ -889,13 +889,16 @@ class WorkspaceStartupRegression {
         public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct){return Task.FromResult<IReadOnlyList<string>>(new string[0]);}
         public Task<bool> TestConnectionAsync(CancellationToken ct){return Task.FromResult(true);}
         public Task<ChatResponse> SendAsync(ChatRequest request,Action<string> delta,CancellationToken ct) {
-            // Page the document map with a distinct offset per round: this
-            // fixture isolates the 24-round segment gate, so its filler
-            // reads must not be identical calls. Identical reads are the
-            // DuplicateCallBreaker's job (warn on the 3rd, trip on the 4th,
-            // unit-tested) and would end the request long before round 24
-            // in both arms, masking the segment boundary under test.
-            Calls++; string tool=ToolNames.ReadDocumentMap, args="{\"offset\":"+Calls+"}";
+            // Filler must isolate the 24-round segment gate. Read-tool
+            // filler cannot: the alignment guard (correctly) stops a
+            // no-progress read loop at call 9 (directive at 6 same-tool
+            // reads, two guided intercepts, then exhausted) long before
+            // round 24 in both arms, masking the segment boundary.
+            // verify_execution_plan is exempt from both the alignment
+            // guard and the duplicate breaker by design and is
+            // deterministic: no plan -> honest failure text, completed
+            // plan -> re-verified, never a write either way.
+            Calls++; string tool=ToolNames.VerifyExecutionPlan, args="{}";
             if(Progress && Calls==1) {tool=ToolNames.SubmitExecutionPlan;args=PlanEnvelope(new Newtonsoft.Json.Linq.JArray(PlanStep("one"))).ToString();}
             else if(Progress && Calls==2){tool=ToolNames.WriteToCell;args=PlanStep("one")["args"].ToString();}
             if(Progress && Calls==26)return Task.FromResult(new ChatResponse {Text="Finished after checkpoint."});

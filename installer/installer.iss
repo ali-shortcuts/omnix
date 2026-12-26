@@ -387,6 +387,28 @@ begin
   S := ReplaceCI(S, Variant, Placeholder);
 end;
 
+{ Inno Setup has NO userprofile constant: ExpandConstant with that
+  name raises Unknown constant at runtime (Phase B PrepareRefused
+  exception, round 12). The profile folder is the USERPROFILE
+  environment variable, falling back to the parent of the roaming
+  AppData folder when the variable is unset. Returns '' only when
+  neither source is available; callers must not build root-relative
+  paths from an empty result. }
+function UserProfilePath(): String;
+var
+  AppData: String;
+begin
+  Result := ExpandConstant('{%USERPROFILE}');
+  if Result <> '' then exit;
+  AppData := ExpandConstant('{userappdata}');
+  if (Length(AppData) > 16) and
+     (CompareText(Copy(AppData, Length(AppData) - 15, 16),
+        '\AppData\Roaming') = 0) then
+    Result := Copy(AppData, 1, Length(AppData) - 16)
+  else
+    Result := '';
+end;
+
 function RedactProfilePaths(const Line: String): String;
 var S: String;
 begin
@@ -397,11 +419,7 @@ begin
   RedactOnePath(S, ExpandConstant('{localappdata}'),
     '%LOCALAPPDATA%');
   RedactOnePath(S, ExpandConstant('{userappdata}'), '%APPDATA%');
-  RedactOnePath(S, ExpandConstant('{userprofile}'),
-    '%USERPROFILE%');
-  if ExpandConstant('{%USERPROFILE}') <> '' then
-    RedactOnePath(S, ExpandConstant('{%USERPROFILE}'),
-      '%USERPROFILE%');
+  RedactOnePath(S, UserProfilePath(), '%USERPROFILE%');
   if ExpandConstant('{%USERNAME}') <> '' then
   begin
     S := ReplaceCI(S,
@@ -2033,11 +2051,11 @@ begin
   if Length(App) <= 3 then exit;
   { Never a user-content folder, even with an OMNIX marker dropped
     in it: uninstall recursively deletes the install folder. }
-  if (CompareText(App, ExpandConstant('{userprofile}')) = 0) or
+  if (CompareText(App, UserProfilePath()) = 0) or
      (CompareText(App, ExpandConstant('{userdesktop}')) = 0) or
-     (Pos(Uppercase(ExpandConstant('{userprofile}') + '\Documents'),
+     (Pos(Uppercase(UserProfilePath() + '\Documents'),
           Uppercase(App)) = 1) or
-     (Pos(Uppercase(ExpandConstant('{userprofile}') + '\Downloads'),
+     (Pos(Uppercase(UserProfilePath() + '\Downloads'),
           Uppercase(App)) = 1) then exit;
   if not DirExists(App) then
   begin
@@ -3300,7 +3318,7 @@ begin
     Residue := Residue + '- Start Menu OMNIX group remains' + #13#10;
   { Path.GetTempPath falls back to the user profile when TMP/TEMP are
     unset, so captures can live in the profile OMNIX tree. }
-  if DirExists(ExpandConstant('{userprofile}') + '\OMNIX') then
+  if (UserProfilePath() <> '') and DirExists(UserProfilePath() + '\OMNIX') then
     Residue := Residue + '- user-profile OMNIX folder remains (captures/cache may remain)' + #13#10;
   { TEMP/TMP capture trees, with the same empty-value guard as the
     sweep: an undefined variable must not become a root-relative check. }
@@ -3556,8 +3574,10 @@ begin
           Residue := Residue + TmpDir + '\OMNIX-Update (unsafe TMP base, not swept)' + #13#10;
       end;
     end;
-    if not RemoveTreeWithRetry(ExpandConstant('{userprofile}') + '\OMNIX') then
-      Residue := Residue + ExpandConstant('{userprofile}') + '\OMNIX' + #13#10;
+    ProfileDir := UserProfilePath();
+    if (ProfileDir <> '') and
+       not RemoveTreeWithRetry(ProfileDir + '\OMNIX') then
+      Residue := Residue + ProfileDir + '\OMNIX' + #13#10;
     { Path.GetTempPath() falls back to USERPROFILE when TMP and TEMP
       are both unset: runtime captures then live in USERPROFILE OMNIX,
       which no other sweep covered. }

@@ -505,7 +505,8 @@ internal static class InstallerContractTests
               installer.Contains("function ReplaceCI") &&
               installer.Contains("S := ReplaceCI(S, Path, Placeholder)") &&
               installer.Contains("RedactOnePath(S, ExpandConstant('{localappdata}')") &&
-              installer.Contains("RedactOnePath(S, ExpandConstant('{userprofile}')"),
+              installer.Contains("RedactOnePath(S, UserProfilePath()") &&
+              !installer.Contains("{userprofile}"),
             "installer: sendable events redact the user-profile path");
         // PR209 windows-smoke, ISCC 6.7.1 line 223 col 68 "Type
         // mismatch": Pascal Script FileSize takes var Integer, while
