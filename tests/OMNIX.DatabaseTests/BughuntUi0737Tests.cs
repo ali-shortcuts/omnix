@@ -81,7 +81,13 @@ internal static class BughuntUi0737Tests
             "function Test-VstoInstallerIdentity", "\ntry {");
         check(Has(identity, "Get-AuthenticodeSignature") &&
               Has(identity, "O=Microsoft Corporation") &&
-              Has(identity, "$signature.Status -eq 'Valid'"),
+              Has(identity, "$signature.Status -eq 'Valid'") &&
+              // Round 15: Status alone rejected the real tool at the
+              // canonical path (exists=True identity=False); a
+              // non-Valid status now needs a signer chain building
+              // to a Microsoft root, and the probe names sigStatus.
+              Has(identity, "Microsoft Root Certificate Authority") &&
+              Has(trust, "sigStatus="),
             "ui0737: VSTOInstaller must be Microsoft-signed, not just shaped");
 
         // --- Backlog: IsProcessRunning fail-open ---

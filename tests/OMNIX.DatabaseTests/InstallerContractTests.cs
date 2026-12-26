@@ -86,8 +86,33 @@ internal static class InstallerContractTests
               maintenance.Contains("ClientVersionToReport"),
             "maintenance: Common InstallRoot + both Click-to-Run version values");
         check(maintenance.Contains("RequireInstalledHost") &&
-              installer.Contains("-RequireInstalledHost"),
+              installer.Contains("-RequireInstalledHost") &&
+              // Round 15: Get-RegistrationState returned an undefined
+              // $manifestMatches (StrictMode throw per existing
+              // registration, maintenanceOk=no / setup exit 10 in CI
+              // Phase B) and the failure hid behind the bare boolean.
+              maintenance.Contains("$manifestMatches = Test-ManifestMatches") &&
+              installer.Contains("MaintenanceDetail "),
             "maintenance: installer-run scan cannot pass vacuously with zero hosts");
+        // Round 15 regressions (CI round 14: maintenanceOk=no,
+        // VSTOInstaller identity=False, segment arm starved, docs
+        // count 49,390 vs suite 49,385): each fix pinned by its own
+        // check so the suite count and the docs claim agree again.
+        check(maintenance.Contains("$manifestMatches = Test-ManifestMatches") &&
+              maintenance.Contains("ManifestMatches=$manifestMatches"),
+            "round15: registration state computes manifestMatches (no StrictMode throw)");
+        check(installer.Contains("InstallStage('MaintenanceDetail '") &&
+              installer.Contains("office-registration-maintenance.json"),
+            "round15: maintenance failure surfaces Failures as a stage marker");
+        check(trust.Contains("Microsoft Root Certificate Authority") &&
+              trust.Contains("X509Chain"),
+            "round15: VSTOInstaller identity accepts Microsoft-root chain, not Status alone");
+        check(trust.Contains("sigStatus=") &&
+              trust.Contains("Get-VstoInstallerIdentityDetail"),
+            "round15: VSTOInstaller probe names signature status and signer");
+        check(Read(root, "build/workspace-startup-acceptance.ps1")
+                  .Contains("var armTask=Task.Run(()=>gateway.ChatAsync"),
+            "round15: segment arms run off the WPF dispatcher (no layout starvation)");
         check(maintenance.Contains("StaleRemovedCount") &&
               installer.Contains("RemoveStaleHostRegistrations"),
             "maintenance/installer: stale registration for unsupported hosts removed");

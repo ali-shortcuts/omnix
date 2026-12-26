@@ -537,8 +537,14 @@ function Get-RegistrationState([string]$HostName, [string]$ExpectedManifest) {
             $regKey.GetValueKind('FriendlyName') -eq 'String' -and
             $regKey.GetValueKind('Description') -eq 'String')
     } catch { $kindsOk = $false }
+    # Compute once and reuse in the returned object: the return used
+    # an undefined $manifestMatches, which under StrictMode threw for
+    # every existing registration, so the immediate maintenance scan
+    # failed (maintenanceOk=no, setup exit 10) even when registration
+    # was exactly correct (CI round 14 Phase B).
+    $manifestMatches = Test-ManifestMatches ([string]$values.Manifest) $ExpectedManifest
     $correct = ($kindsOk -and $values.LoadBehavior -eq 3 -and
-        (Test-ManifestMatches ([string]$values.Manifest) $ExpectedManifest) -and
+        $manifestMatches -and
         [string]::Equals([string]$values.FriendlyName, 'OMNIX', [StringComparison]::OrdinalIgnoreCase) -and
         [string]::Equals([string]$values.Description, 'OMNIX AI Office', [StringComparison]::OrdinalIgnoreCase) -and
         $legacyCount -eq 0 -and $duplicateCount -eq 0)

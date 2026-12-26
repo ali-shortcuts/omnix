@@ -123,10 +123,49 @@ function Test-VstoInstallerIdentity {
     # executed. A candidate that fails falls through to the next.
     try {
         $signature=Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
-        return ($signature.Status -eq 'Valid' -and
-            $null -ne $signature.SignerCertificate -and
-            $signature.SignerCertificate.Subject -match '(^|,\s*)O=Microsoft Corporation(,|$)')
+        if($null -eq $signature.SignerCertificate){return $false}
+        if($signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)'){return $false}
+        if($signature.Status -eq 'Valid'){return $true}
+        # Status alone rejected the real tool in CI (exists=True
+        # identity=False at the canonical Program Files path): a
+        # revocation-offline or catalog-chain status is not proof of
+        # a planted binary, and a self-signed lookalike with
+        # O=Microsoft Corporation must still never run. Accept only
+        # when the signer chain builds to a Microsoft root with no
+        # failure beyond revocation being unknown/offline.
+        $chain=New-Object System.Security.Cryptography.X509Certificates.X509Chain
+        try {
+            $chain.ChainPolicy.RevocationMode=[System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
+            $chain.ChainPolicy.VerificationFlags=([System.Security.Cryptography.X509Certificates.X509VerificationFlags]::IgnoreNotTimeNested -bor [System.Security.Cryptography.X509Certificates.X509VerificationFlags]::IgnoreNotTimeValid)
+            if(-not $chain.Build($signature.SignerCertificate)){return $false}
+            foreach($status in $chain.ChainStatus){
+                if($status.Status -notin @(
+                    [System.Security.Cryptography.X509Certificates.X509ChainStatusFlags]::NoError,
+                    [System.Security.Cryptography.X509Certificates.X509ChainStatusFlags]::RevocationStatusUnknown,
+                    [System.Security.Cryptography.X509Certificates.X509ChainStatusFlags]::OfflineRevocation,
+                    # A timestamped signature outlives the signer
+                    # certificate; chain.Build checks the cert at
+                    # wall-clock time, not signing time. The
+                    # Microsoft-root requirement below is the gate.
+                    [System.Security.Cryptography.X509Certificates.X509ChainStatusFlags]::NotTimeValid,
+                    [System.Security.Cryptography.X509Certificates.X509ChainStatusFlags]::NotTimeNested)){return $false}
+            }
+            $root=$chain.ChainElements[$chain.ChainElements.Count-1].Certificate
+            return ($root.Subject -match '(^|,\s*)O=Microsoft Corporation(,|$)' -or
+                $root.Subject -match 'CN=Microsoft Root Certificate Authority(,|$)')
+        } finally { $chain.Dispose() }
     } catch { return $false }
+}
+
+# Probe detail for the not-found diagnostic: name the exact signature
+# status/subject instead of a bare identity=False (CI round 14).
+function Get-VstoInstallerIdentityDetail {
+    param([string]$Path)
+    try {
+        $signature=Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
+        $subject=if($null -ne $signature.SignerCertificate){$signature.SignerCertificate.Subject}else{'none'}
+        return (' sigStatus=' + $signature.Status + ' signer=' + $subject)
+    } catch { return (' sigStatus=error:' + $_.Exception.Message) }
 }
 
 try {
@@ -159,7 +198,7 @@ try {
     if(-not $installer){
         $probe=@($candidates | ForEach-Object {
             $exists=Test-Path -LiteralPath $_ -PathType Leaf
-            $_ + ' exists=' + $exists + $(if($exists){' identity=' + (Test-VstoInstallerIdentity $_)}else{''})
+            $_ + ' exists=' + $exists + $(if($exists){' identity=' + (Test-VstoInstallerIdentity $_) + (Get-VstoInstallerIdentityDetail $_)}else{''})
         }) -join '; '
         throw ('Microsoft VSTOInstaller.exe was not found. Repair the VSTO Runtime. Candidates: ' + $probe)
     }

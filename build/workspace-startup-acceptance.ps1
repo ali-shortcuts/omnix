@@ -884,6 +884,7 @@ class WorkspaceStartupRegression {
 
     sealed class SegmentProvider : IProviderAdapter {
         public bool Progress; public int Calls;
+        public readonly Stopwatch Watch=Stopwatch.StartNew();
         public ProviderInfo Info {get {return new ProviderInfo {Id="custom",DisplayName="Segment fixture",Kind=ProviderKind.Cloud,Vision=VisionSupport.No};}}
         public void Configure(ProviderCredentials c) {} public bool SupportsVisionNow(){return false;}
         public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct){return Task.FromResult<IReadOnlyList<string>>(new string[0]);}
@@ -898,7 +899,7 @@ class WorkspaceStartupRegression {
             // guard and the duplicate breaker by design and is
             // deterministic: no plan -> honest failure text, completed
             // plan -> re-verified, never a write either way.
-            Calls++; if(Calls%8==0){Console.WriteLine("SEGMENT progress="+(Progress?"yes":"no")+" calls="+Calls);Console.Out.Flush();} string tool=ToolNames.VerifyExecutionPlan, args="{}";
+            Calls++; if(Calls%4==0){Console.WriteLine("SEGMENT progress="+(Progress?"yes":"no")+" calls="+Calls+" elapsed-ms="+Watch.ElapsedMilliseconds);Console.Out.Flush();} string tool=ToolNames.VerifyExecutionPlan, args="{}";
             if(Progress && Calls==1) {tool=ToolNames.SubmitExecutionPlan;args=PlanEnvelope(new Newtonsoft.Json.Linq.JArray(PlanStep("one"))).ToString();}
             else if(Progress && Calls==2){tool=ToolNames.WriteToCell;args=PlanStep("one")["args"].ToString();}
             if(Progress && Calls==26)return Task.FromResult(new ChatResponse {Text="Finished after checkpoint."});
@@ -925,7 +926,20 @@ class WorkspaceStartupRegression {
                 var gateway=new OMNIX.Core.AiGateway.AiGateway(registry);
                 var host=new ContractHost {AllowWrites=true,Accept=true};
                 var executor=new ToolExecutor {WriteConfirmation = (preview, token) =>Task.FromResult(true)};
-                var result=WaitPumped(gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write one into A1"}},host,part=>{},executor,CancellationToken.None),100000,"segment gateway round progress="+progress+" calls="+provider.Calls);
+                // Run the arm on the threadpool, not the WPF
+                // dispatcher: 24-26 rounds of ConfigureAwait(true)
+                // continuations queued behind layout/timer work from
+                // earlier ChatView phases starved the no-progress arm
+                // past 100s in CI round 14 (progress arm markers show
+                // the rounds themselves are cheap). The fixture host
+                // is not a visible Office host and no UI observer is
+                // wired, so nothing here needs dispatcher affinity;
+                // WaitPumped still pumps the UI while waiting. The
+                // timeout name no longer snapshots provider.Calls at
+                // call time (always ~0, misleading); SEGMENT markers
+                // carry the live call count and elapsed time.
+                var armTask=Task.Run(()=>gateway.ChatAsync(new ChatRequest {UserTurn=new ChatTurn {Role=ChatRole.User,Text="Write one into A1"}},host,part=>{},executor,CancellationToken.None));
+                var result=WaitPumped(armTask,100000,"segment gateway round progress="+progress);
                 Check(provider.Calls==(progress?26:24),"Segments must continue only with native verified progress: progress="+progress+" calls="+provider.Calls+" expected="+(progress?26:24)+" verified="+executor.Execution.VerifiedStepCount+" writes="+host.Writes+" text="+(result.Text??""));
                 Check(host.Writes==(progress?1:0),"Segment continuation repeated a write: progress="+progress+" writes="+host.Writes+" calls="+provider.Calls);
                 Check((result.Text=="Finished after checkpoint.")==progress,"No-progress loop falsely completed: progress="+progress+" calls="+provider.Calls+" text="+(result.Text??""));

@@ -2650,6 +2650,26 @@ begin
       InstallLog('MAINTENANCE_ERROR: current-user re-scan task was not installed; ' +
         'registration would not be repaired at logon, so this install is not verified.');
     InstallStage('MaintenanceDone maintenanceOk=' + B2S(MaintenanceOk) + ' taskInstalled=' + B2S(MaintenanceTaskInstalled));
+    if not MaintenanceOk then
+    begin
+      { Surface the maintenance report's Failures as a stage marker
+        (same pattern as VstoDeploymentDetail): exit 10 with only
+        maintenanceOk=no hid the exact failure in CI round 14. }
+      DeploymentDetailRaw := '';
+      if LoadStringFromFile(ExpandConstant('{localappdata}') + '\OMNIX\logs\office-registration-maintenance.json', DeploymentDetailRaw) then
+      begin
+        DeploymentDetail := DeploymentDetailRaw;
+        I := Pos('"Failures"', DeploymentDetail);
+        if I > 0 then DeploymentDetail := Copy(DeploymentDetail, I, Length(DeploymentDetail));
+        StringChange(DeploymentDetail, #13#10, ' ');
+        StringChange(DeploymentDetail, #10, ' ');
+        StringChange(DeploymentDetail, '%', '%25');
+        if Length(DeploymentDetail) > 700 then
+          DeploymentDetail := Copy(DeploymentDetail, 1, 700);
+        if Trim(DeploymentDetail) <> '' then
+          InstallStage('MaintenanceDetail ' + Trim(DeploymentDetail));
+      end;
+    end;
 
     { AllOk must include the task: previously a failed/missing task
       helper still produced verified success (exit 0, "installed and
