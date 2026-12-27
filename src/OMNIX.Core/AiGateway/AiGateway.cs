@@ -3591,8 +3591,8 @@ namespace OMNIX.Core.AiGateway
                 // Governed access upfront without ~3k ID dump slowing
                 // prefill: count + discovery tool; IDs on demand.
                 try {
-                    int count = 0;
-                    foreach (var d in Context.OfficeCapabilityRegistry.ForHost(hostAdapter.Host)) count++;
+                    int count = Context.OfficeCapabilityRegistry
+                        .CountForHost(hostAdapter.Host);
                     sb.AppendLine("CAPABILITIES: " + count + " governed host capabilities via execute_office_capability; call list_office_capabilities for exact IDs/args when needed.");
                 } catch { }
                 sb.AppendLine("SKILL PACKS: afghan-business, excel-database, excel-formulas, word-document, powerpoint-deck (load_skill by domain; matching skill may already be auto-loaded below).");

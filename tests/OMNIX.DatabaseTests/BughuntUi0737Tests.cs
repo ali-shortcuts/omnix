@@ -87,6 +87,12 @@ internal static class BughuntUi0737Tests
               // non-Valid status now needs a signer chain building
               // to a Microsoft root, and the probe names sigStatus.
               Has(identity, "Microsoft Root Certificate Authority") &&
+              // Round 16: NoCheck revocation still failed Build()
+              // without the Ignore*RevocationUnknown flags, and the
+              // probe must name chain status/root/product.
+              Has(identity, "IgnoreEndRevocationUnknown") &&
+              Has(identity, "IgnoreRootRevocationUnknown") &&
+              Has(trust, "chainStatus=") &&
               Has(trust, "sigStatus="),
             "ui0737: VSTOInstaller must be Microsoft-signed, not just shaped");
 

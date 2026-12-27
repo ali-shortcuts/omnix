@@ -155,7 +155,11 @@ internal static class OldBuildAuditTests
                 "old-build: " + wf + " cannot auto-file issues");
         }
         string smoke = Read(root, ".github/workflows/windows-smoke.yml");
-        check(smoke.Contains("SMOKE_VERSION: 0.2-smoke") && smoke.Contains("SIZE_GUARD: Lite installer"),
+        check(smoke.Contains("SMOKE_VERSION: 0.2-smoke") && smoke.Contains("SIZE_GUARD: Lite installer") &&
+              // Round 16: payload identity must be stamped with the
+              // installer version or verify exits 22 (Phase B 10
+              // instead of trust-pending 11).
+              smoke.Contains("package.ps1 -Version $env:SMOKE_VERSION"),
             "old-build: smoke uses two-number version and enforces Lite size gate");
         string buildYml = Read(root, ".github/workflows/build.yml");
         check(buildYml.Contains("10MB") && buildYml.Contains("48MB") &&

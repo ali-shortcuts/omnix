@@ -9,6 +9,13 @@ namespace OMNIX.Core.Agent
 {
     public static class OfficePlaybooks
     {
+        // Embedded resources are immutable for the process life;
+        // re-reading contract/host/business every gateway round
+        // (round 16 segment slowness) was pure repeated IO+decode.
+        private static readonly Dictionary<string, string> Cache =
+            new Dictionary<string, string>();
+        private static readonly object CacheGate = new object();
+
         private static string Read(string name)
         {
             using(var stream=typeof(OfficePlaybooks).Assembly.GetManifestResourceStream("OMNIX.Agent."+name))
@@ -19,11 +26,20 @@ namespace OMNIX.Core.Agent
         }
         public static string Load(HostType host,string request)
         {
-            string result=Read("contract.md")+"\n"+Read(host+".md");
             string q=(request??"").ToLowerInvariant();
+            bool business=false;
             foreach(string term in new[]{"shop","sale","invoice","stock","gold","inventory","business","school","clinic","payroll","attendance","دکان","طلا","فروش","مشتری","انبار","دیتابیس","مکتب","کلینیک","معاش","حاضری","database"})
-                if(q.Contains(term)) { result+="\n"+Read("business.md"); break; }
-            return result;
+                if(q.Contains(term)) { business=true; break; }
+            string key=host+"|"+(business?"business":"plain");
+            lock(CacheGate)
+            {
+                string cached;
+                if(Cache.TryGetValue(key,out cached)) return cached;
+                string result=Read("contract.md")+"\n"+Read(host+".md");
+                if(business) result+="\n"+Read("business.md");
+                Cache[key]=result;
+                return result;
+            }
         }
         public static string Template(JObject options,HostType host)
         {

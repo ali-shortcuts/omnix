@@ -232,6 +232,7 @@ namespace OMNIX.Core.Agent.Database
         public BuildRecipe RecordBuild(DatabaseSpec spec, string templateName,
             bool verified, int corrections, int stageCount, string appVersion)
         {
+            InvalidateHintCache();
             if (IsPaused) return null;
             try
             {
@@ -245,6 +246,7 @@ namespace OMNIX.Core.Agent.Database
         /// <summary>Forget every local recipe. Knowledge pack is untouched.</summary>
         public bool DeleteAllRecipes()
         {
+            InvalidateHintCache();
             try { return OpenRecipes().Clear(); }
             catch { return false; }
         }
@@ -257,6 +259,7 @@ namespace OMNIX.Core.Agent.Database
         /// </summary>
         public int ImportRecipesJson(string json)
         {
+            InvalidateHintCache();
             try
             {
                 json = Util.TextFileDecoder.StripBom(json);
@@ -338,15 +341,61 @@ namespace OMNIX.Core.Agent.Database
         }
 
         /// <summary>Bounded proven-template hint for the system prompt, or null.</summary>
+        private static readonly object HintCacheLock = new object();
+        private static string _cachedHintKey;
+        private static string _cachedHint;
+
         public string PromptHint()
         {
             if (IsPaused) return null;
             try
             {
-                return RecipeAdvisor.PromptHint(
+                // Round 16: the system prompt is rebuilt every
+                // gateway round, and this reloaded/reparsed the
+                // recipe store, JSON-cloned the pack and re-merged
+                // every recipe each time. Cache against the file
+                // stamps (path+length+mtime of recipes and pack);
+                // a recorded build, import, delete or pack update
+                // changes a stamp and recomputes. Pause is checked
+                // above on every call, never cached.
+                string key = HintStamp(_recipesPath) + "|" +
+                    HintStamp(_packPath);
+                lock (HintCacheLock)
+                {
+                    if (_cachedHintKey == key) return _cachedHint;
+                }
+                string hint = RecipeAdvisor.PromptHint(
                     OpenRecipes().Recipes, LoadCurrentPackCached());
+                lock (HintCacheLock)
+                {
+                    _cachedHintKey = key;
+                    _cachedHint = hint;
+                }
+                return hint;
             }
             catch { return null; }
+        }
+
+        private static void InvalidateHintCache()
+        {
+            lock (HintCacheLock)
+            {
+                _cachedHintKey = null;
+                _cachedHint = null;
+            }
+        }
+
+        private static string HintStamp(string path)
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                return path + "|" + (info.Exists
+                    ? info.Length + "|" +
+                      info.LastWriteTimeUtc.Ticks
+                    : "absent");
+            }
+            catch { return path + "|unknown"; }
         }
 
         private static readonly object PackCacheLock = new object();

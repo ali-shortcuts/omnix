@@ -160,7 +160,22 @@ namespace OMNIX.Core.Agent.Database
         /// Short, strict model-facing contract for build_database. Replaces the
         /// hand-computed create_data_table instructions for database requests.
         /// </summary>
+        private static string _promptSection;
+        private static readonly object PromptSectionGate = new object();
+
         public static string PromptSection()
+        {
+            // Static contract text; rebuilt (with the Afghan
+            // template list) on every gateway round before round 16.
+            lock (PromptSectionGate)
+            {
+                if (_promptSection != null) return _promptSection;
+                _promptSection = BuildPromptSection();
+                return _promptSection;
+            }
+        }
+
+        private static string BuildPromptSection()
         {
             return
 "DATABASE BUILDS (Excel): when the user asks to build a database/system (دیتابیس بساز, school/clinic/shop/payroll/attendance records, multi-sheet system), call build_database ONCE. Do NOT submit_execution_plan first and do NOT hand-build sheets with create_data_table; OMNIX validates, compiles and executes the whole build in visible stages after one user confirmation.\n" +

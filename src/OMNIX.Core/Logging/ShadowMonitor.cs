@@ -44,7 +44,18 @@ namespace OMNIX.Core.Logging
         private static readonly Queue<JObject> Queue =
             new Queue<JObject>();
         private static Timer _timer;
-        private static bool _timerArmed;
+        // Round 16: the 250ms timer rewrote the WHOLE shadow
+        // document (parse + summary + indented serialize + fsync)
+        // four times a second while events flowed, starving the
+        // gateway rounds it was supposed to merely witness (CI
+        // segment arm: 12 calls in 78s). Debounce like the primary
+        // deferred-info path: flush after 5s quiet, never hold
+        // longer than 30s; explicit Flush (export/shutdown/tests)
+        // still drains immediately.
+        internal const int FlushQuietDelayMs = 5000;
+        internal const int FlushMaxAgeMs = 30000;
+        private static long _firstQueuedUtcTicks;
+        private static long _lastQueuedUtcTicks;
         private static long _shadowSequence;
         private static int _droppedQueued;
         private static int _corruptRecoveries;
@@ -72,11 +83,12 @@ namespace OMNIX.Core.Logging
             lock (Gate)
             {
                 Queue.Clear();
+                _firstQueuedUtcTicks = 0;
+                _lastQueuedUtcTicks = 0;
                 _droppedQueued = 0;
                 _corruptRecoveries = 0;
                 _shadowSequence = 0;
                 _lastDivergenceSignature = null;
-                _timerArmed = false;
             }
         }
 
@@ -105,15 +117,48 @@ namespace OMNIX.Core.Logging
                             _droppedQueued++;
                         }
                     }
+                    long nowTicks = DateTime.UtcNow.Ticks;
+                    if (_firstQueuedUtcTicks == 0)
+                        _firstQueuedUtcTicks = nowTicks;
+                    _lastQueuedUtcTicks = nowTicks;
                     if (_timer == null)
-                        _timer = new Timer(delegate { Flush(); },
-                            null, Timeout.Infinite, Timeout.Infinite);
-                    if (!_timerArmed)
+                        _timer = new Timer(delegate
+                        {
+                            int waitMs;
+                            lock (Gate)
+                            {
+                                if (Queue.Count == 0)
+                                {
+                                    return;
+                                }
+                                long now = DateTime.UtcNow.Ticks;
+                                double quietMs = (now -
+                                    _lastQueuedUtcTicks) / 10000.0;
+                                double ageMs = (now -
+                                    _firstQueuedUtcTicks) / 10000.0;
+                                if (quietMs < FlushQuietDelayMs &&
+                                    ageMs < FlushMaxAgeMs)
+                                {
+                                    waitMs = (int)Math.Min(
+                                        FlushQuietDelayMs - quietMs,
+                                        FlushMaxAgeMs - ageMs) + 1;
+                                    try
+                                    {
+                                        _timer.Change(waitMs,
+                                            Timeout.Infinite);
+                                    }
+                                    catch { }
+                                    return;
+                                }
+                            }
+                            Flush();
+                        }, null, Timeout.Infinite, Timeout.Infinite);
+                    try
                     {
-                        _timerArmed = true;
-                        try { _timer.Change(250, Timeout.Infinite); }
-                        catch { _timerArmed = false; }
+                        _timer.Change(FlushQuietDelayMs,
+                            Timeout.Infinite);
                     }
+                    catch { }
                 }
             }
             catch { }
@@ -133,9 +178,10 @@ namespace OMNIX.Core.Logging
                     List<JObject> taken;
                     lock (Gate)
                     {
-                        _timerArmed = false;
                         taken = new List<JObject>(Queue);
                         Queue.Clear();
+                        _firstQueuedUtcTicks = 0;
+                        _lastQueuedUtcTicks = 0;
                     }
                     if (taken.Count == 0) return true;
                     bool persisted;
@@ -148,6 +194,10 @@ namespace OMNIX.Core.Logging
                         // only the exception path requeued.
                         lock (Gate)
                         {
+                            _firstQueuedUtcTicks =
+                                DateTime.UtcNow.Ticks;
+                            _lastQueuedUtcTicks =
+                                _firstQueuedUtcTicks;
                             var rest = new List<JObject>(Queue);
                             Queue.Clear();
                             foreach (JObject ev in taken)

@@ -174,6 +174,10 @@ internal static class HardeningTests
                 Check(!sinkText.Contains("zzz123456789"),
                     "logwriter: api_key assignment redacted at sink", sinkText);
                 Check(LogRedactor.ContainsKnownSecret("x " + sinkCanary) &&
+                        LogRedactor.ContainsKnownSecret(
+                            new string('a', 4096) + sinkCanary) &&
+                        !LogRedactor.ContainsKnownSecret(
+                            "x " + sinkCanary.Substring(0, 20)) &&
                         !LogRedactor.ContainsKnownSecret(sinkText),
                     "logwriter: ContainsKnownSecret detects verbatim secret");
             }

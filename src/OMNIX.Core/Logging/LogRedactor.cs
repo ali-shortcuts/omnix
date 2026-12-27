@@ -443,6 +443,17 @@ namespace OMNIX.Core.Logging
                 string, System.Collections.Generic.HashSet<string>>(
                 StringComparer.Ordinal);
         private static string _registeringOwner;
+        // Bumped on every registry mutation; the ContainsKnownSecret
+        // Aho-Corasick automaton is cached against it (round 16: the
+        // sink scan ran one IndexOf per registered form over the
+        // whole multi-MB bug document on every warning persist --
+        // O(forms x document) on the gateway thread).
+        private static long _knownRegistryVersion;
+        private static long _automatonVersion = -1;
+        private static List<Dictionary<char, int>> _automatonNext;
+        private static int[] _automatonFail;
+        private static bool[] _automatonOutput;
+        private static string[] _automatonShorts;
 
         private static void NoteFormOwnerLocked(string form)
         {
@@ -471,6 +482,7 @@ namespace OMNIX.Core.Logging
             if (s.Length < 4) return;
             lock (KnownGate)
             {
+                _knownRegistryVersion++;
                 _registeringOwner = s;
                 if (s.Length < 8)
                 {
@@ -837,6 +849,7 @@ namespace OMNIX.Core.Logging
             if (s.Length < 4) return;
             lock (KnownGate)
             {
+                _knownRegistryVersion++;
                 ShortSecrets.Remove(s);
                 if (s.Length < 8) return;
                 // Union (mon+net): owner-tracked forms plus every
@@ -1099,6 +1112,7 @@ namespace OMNIX.Core.Logging
         {
             lock (KnownGate)
             {
+                _knownRegistryVersion++;
                 KnownSecrets.Clear();
                 KnownPrimarySecrets.Clear();
                 ShortSecrets.Clear();
@@ -1473,28 +1487,127 @@ namespace OMNIX.Core.Logging
         internal static bool ContainsKnownSecret(string text)
         {
             if (string.IsNullOrEmpty(text)) return false;
-            string[] secrets;
+            List<Dictionary<char, int>> next;
+            int[] fail;
+            bool[] output;
+            string[] shorts;
             lock (KnownGate)
             {
                 if (KnownSecrets.Count == 0 &&
                     KnownSecretVariants.Count == 0) return false;
-                secrets = new string[KnownSecrets.Count +
-                    KnownSecretVariants.Count];
-                KnownSecrets.CopyTo(secrets, 0);
-                KnownSecretVariants.CopyTo(
-                    secrets, KnownSecrets.Count);
+                if (_automatonVersion != _knownRegistryVersion)
+                    BuildKnownSecretAutomatonLocked();
+                next = _automatonNext;
+                fail = _automatonFail;
+                output = _automatonOutput;
+                shorts = _automatonShorts;
             }
-            foreach (string secret in secrets)
+            // One Aho-Corasick pass for every long form: the old
+            // per-form IndexOf loop rescanned the whole serialized
+            // bug document (MBs) once per registered form on every
+            // warning persist, which is what made each no-progress
+            // gateway round take seconds in CI round 15.
+            int state = 0;
+            for (int i = 0; i < text.Length; i++)
             {
-                if (secret.Length >= 8)
-                {
-                    if (text.IndexOf(secret, StringComparison.Ordinal) >= 0)
-                        return true;
-                }
-                else if (RemoveShortKnownSecret(text, secret) != text)
+                char c = text[i];
+                int target;
+                while (state != 0 &&
+                       !next[state].TryGetValue(c, out target))
+                    state = fail[state];
+                state = next[state].TryGetValue(c, out target)
+                    ? target : 0;
+                if (output[state]) return true;
+            }
+            if (shorts.Length == 0) return false;
+            // Short forms keep boundary semantics; bigram-gate them
+            // so a large document is not rescanned per short secret.
+            var present = new HashSet<int>();
+            for (int i = 0; i + 1 < text.Length; i++)
+                present.Add((text[i] << 16) | text[i + 1]);
+            foreach (string secret in shorts)
+            {
+                if (secret.Length >= 2 &&
+                    !present.Contains(
+                        (secret[0] << 16) | secret[1]))
+                    continue;
+                if (RemoveShortKnownSecret(text, secret) != text)
                     return true;
             }
             return false;
+        }
+
+        // Caller holds KnownGate. Long forms (>=8) go into the
+        // automaton; short forms are snapshotted for the gated
+        // boundary check above.
+        private static void BuildKnownSecretAutomatonLocked()
+        {
+            var next = new List<Dictionary<char, int>>
+            {
+                new Dictionary<char, int>()
+            };
+            var output = new List<bool> { false };
+            var shorts = new List<string>();
+            foreach (string secret in KnownSecrets)
+                AddAutomatonPattern(next, output, secret, shorts);
+            foreach (string secret in KnownSecretVariants)
+                AddAutomatonPattern(next, output, secret, shorts);
+            var fail = new int[next.Count];
+            var queue = new Queue<int>();
+            foreach (var pair in next[0])
+            {
+                fail[pair.Value] = 0;
+                queue.Enqueue(pair.Value);
+            }
+            while (queue.Count > 0)
+            {
+                int state = queue.Dequeue();
+                foreach (var pair in next[state])
+                {
+                    char c = pair.Key;
+                    int child = pair.Value;
+                    int f = fail[state];
+                    int target;
+                    while (f != 0 &&
+                           !next[f].TryGetValue(c, out target))
+                        f = fail[f];
+                    fail[child] = next[f].TryGetValue(c, out target)
+                        ? target : 0;
+                    if (output[fail[child]]) output[child] = true;
+                    queue.Enqueue(child);
+                }
+            }
+            _automatonNext = next;
+            _automatonFail = fail;
+            _automatonOutput = output.ToArray();
+            _automatonShorts = shorts.ToArray();
+            _automatonVersion = _knownRegistryVersion;
+        }
+
+        private static void AddAutomatonPattern(
+            List<Dictionary<char, int>> next, List<bool> output,
+            string secret, List<string> shorts)
+        {
+            if (string.IsNullOrEmpty(secret)) return;
+            if (secret.Length < 8)
+            {
+                shorts.Add(secret);
+                return;
+            }
+            int state = 0;
+            foreach (char c in secret)
+            {
+                int target;
+                if (!next[state].TryGetValue(c, out target))
+                {
+                    target = next.Count;
+                    next[state][c] = target;
+                    next.Add(new Dictionary<char, int>());
+                    output.Add(false);
+                }
+                state = target;
+            }
+            output[state] = true;
         }
 
         // Whitespace-normalized split-secret pass (net0707 union).

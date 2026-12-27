@@ -70,6 +70,23 @@ namespace OMNIX.Core.Context
             return Items.Where(x => x.Host == host).ToList();
         }
 
+        private static readonly Dictionary<HostType, int> Counts =
+            new Dictionary<HostType, int>();
+
+        public static int CountForHost(HostType host)
+        {
+            lock (Counts)
+            {
+                int count;
+                if (!Counts.TryGetValue(host, out count))
+                {
+                    count = CountForHost(host);
+                    Counts[host] = count;
+                }
+                return count;
+            }
+        }
+
         public static bool Exists(HostType host, string id)
         {
             return Items.Any(x => x.Host == host && string.Equals(x.Id, id, StringComparison.OrdinalIgnoreCase));
@@ -104,11 +121,11 @@ namespace OMNIX.Core.Context
             if (fa)
                 sb.AppendLine(Localization.BidiText.LocalizeDigits(
                     "برنامه=" + host + "؛ قابلیت‌های پیاده‌سازی‌شده=" +
-                    Items.Count(x => x.Host == host) +
+                    CountForHost(host) +
                     "؛ نتیجه‌ها=" + matches.Count +
                     "؛ شروع صفحه=" + offset, true));
             else
-                sb.AppendLine("Host=" + host + "; implementedCapabilities=" + Items.Count(x => x.Host == host) +
+                sb.AppendLine("Host=" + host + "; implementedCapabilities=" + CountForHost(host) +
                               "; matches=" + matches.Count + "; offset=" + offset);
             foreach (var item in matches.Skip(offset).Take(take))
                 sb.AppendLine(item.Id + " | " + item.Category + " | " +

@@ -136,7 +136,16 @@ function Test-VstoInstallerIdentity {
         $chain=New-Object System.Security.Cryptography.X509Certificates.X509Chain
         try {
             $chain.ChainPolicy.RevocationMode=[System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
-            $chain.ChainPolicy.VerificationFlags=([System.Security.Cryptography.X509Certificates.X509VerificationFlags]::IgnoreNotTimeNested -bor [System.Security.Cryptography.X509Certificates.X509VerificationFlags]::IgnoreNotTimeValid)
+            # Round 16: NoCheck alone still left Build()=$false on
+            # the real tool (identity=False again in round 15):
+            # with revocation unchecked, every element reports
+            # RevocationStatusUnknown and Build fails unless the
+            # Ignore*RevocationUnknown flags say that is the one
+            # tolerated unknown. The status allowlist + trusted
+            # Microsoft-root check below remain the gate, so a
+            # self-signed O=Microsoft lookalike (untrusted root,
+            # chain length 1) still never runs.
+            $chain.ChainPolicy.VerificationFlags=([System.Security.Cryptography.X509Certificates.X509VerificationFlags]::IgnoreNotTimeNested -bor [System.Security.Cryptography.X509Certificates.X509VerificationFlags]::IgnoreNotTimeValid -bor [System.Security.Cryptography.X509Certificates.X509VerificationFlags]::IgnoreEndRevocationUnknown -bor [System.Security.Cryptography.X509Certificates.X509VerificationFlags]::IgnoreCertificateAuthorityRevocationUnknown -bor [System.Security.Cryptography.X509Certificates.X509VerificationFlags]::IgnoreRootRevocationUnknown)
             if(-not $chain.Build($signature.SignerCertificate)){return $false}
             foreach($status in $chain.ChainStatus){
                 if($status.Status -notin @(
@@ -150,7 +159,9 @@ function Test-VstoInstallerIdentity {
                     [System.Security.Cryptography.X509Certificates.X509ChainStatusFlags]::NotTimeValid,
                     [System.Security.Cryptography.X509Certificates.X509ChainStatusFlags]::NotTimeNested)){return $false}
             }
+            if($chain.ChainElements.Count -lt 2){return $false}
             $root=$chain.ChainElements[$chain.ChainElements.Count-1].Certificate
+            if($root.Thumbprint -eq $signature.SignerCertificate.Thumbprint){return $false}
             return ($root.Subject -match '(^|,\s*)O=Microsoft Corporation(,|$)' -or
                 $root.Subject -match 'CN=Microsoft Root Certificate Authority(,|$)')
         } finally { $chain.Dispose() }
@@ -164,7 +175,24 @@ function Get-VstoInstallerIdentityDetail {
     try {
         $signature=Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
         $subject=if($null -ne $signature.SignerCertificate){$signature.SignerCertificate.Subject}else{'none'}
-        return (' sigStatus=' + $signature.Status + ' signer=' + $subject)
+        $detail=' sigStatus=' + $signature.Status + ' signer=' + $subject
+        try {
+            $version=[Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
+            $detail+=' product=' + $version.ProductVersion + ' company=' + $version.CompanyName
+        } catch { }
+        if($null -ne $signature.SignerCertificate -and $signature.Status -ne 'Valid'){
+            $chain=New-Object System.Security.Cryptography.X509Certificates.X509Chain
+            try {
+                $chain.ChainPolicy.RevocationMode=[System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
+                $chain.ChainPolicy.VerificationFlags=([System.Security.Cryptography.X509Certificates.X509VerificationFlags]::IgnoreNotTimeNested -bor [System.Security.Cryptography.X509Certificates.X509VerificationFlags]::IgnoreNotTimeValid -bor [System.Security.Cryptography.X509Certificates.X509VerificationFlags]::IgnoreEndRevocationUnknown -bor [System.Security.Cryptography.X509Certificates.X509VerificationFlags]::IgnoreCertificateAuthorityRevocationUnknown -bor [System.Security.Cryptography.X509Certificates.X509VerificationFlags]::IgnoreRootRevocationUnknown)
+                $built=$chain.Build($signature.SignerCertificate)
+                $statuses=@($chain.ChainStatus | ForEach-Object { $_.Status.ToString() }) -join '+'
+                $rootSubject=if($chain.ChainElements.Count -gt 0){$chain.ChainElements[$chain.ChainElements.Count-1].Certificate.Subject}else{'none'}
+                $detail+=' chainBuilt=' + $built + ' chainLen=' + $chain.ChainElements.Count + ' chainStatus=' + $statuses + ' root=' + $rootSubject
+            } catch { $detail+=' chainStatus=error:' + $_.Exception.Message }
+            finally { $chain.Dispose() }
+        }
+        return $detail
     } catch { return (' sigStatus=error:' + $_.Exception.Message) }
 }
 
@@ -192,6 +220,12 @@ try {
     # candidate, so a planted copy is never executed.
     foreach($root in @($env:ProgramW6432,${env:ProgramFiles(x86)},$env:ProgramFiles)) {
         if($root){$candidates+=(Join-Path $root 'Common Files\Microsoft Shared\VSTO\10.0\VSTOInstaller.exe')}
+    }
+    # Known-folder roots come from the shell-folder registry, not
+    # process environment a launcher can redirect: probe them too
+    # so the canonical tool is found even with spoofed env vars.
+    foreach($folder in @([Environment]::GetFolderPath('CommonProgramFiles'),[Environment]::GetFolderPath('CommonProgramFilesX86'))) {
+        if($folder){$candidates+=(Join-Path $folder 'Microsoft Shared\VSTO\10.0\VSTOInstaller.exe')}
     }
     $candidates=@($candidates | Select-Object -Unique)
     $installer=$candidates | Where-Object {(Test-Path -LiteralPath $_ -PathType Leaf) -and (Test-VstoInstallerIdentity $_)} | Select-Object -First 1
