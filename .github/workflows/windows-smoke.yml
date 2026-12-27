@@ -247,7 +247,13 @@ jobs:
 
       - name: Stage installer payload and enforce complete Office payload
         shell: pwsh
-        run: ./build/package.ps1
+        # Round 16: stamp the payload identity with the SAME
+        # version the installer is compiled with. package.ps1
+        # defaulted to 0.2 while ISCC got 0.2-smoke, so the
+        # installer's -ExpectedVersion check failed payload
+        # identity (verify exit 22) and Phase B exited 10
+        # instead of the trust-pending 11.
+        run: ./build/package.ps1 -Version $env:SMOKE_VERSION
 
       - name: Verify staged payload before installer compilation
         shell: pwsh
@@ -271,6 +277,9 @@ jobs:
           $identity = Get-Content 'installer\payload\OMNIX-build-identity.json' -Raw | ConvertFrom-Json
           if ([string]$identity.SourceCommit -ne '${{ steps.source.outputs.sha }}') {
             throw "Payload build identity source $($identity.SourceCommit) does not match tested commit ${{ steps.source.outputs.sha }}."
+          }
+          if ([string]$identity.Version -ne $env:SMOKE_VERSION) {
+            throw "Payload build identity version $($identity.Version) does not match installer version $env:SMOKE_VERSION (post-install verify would exit 22)."
           }
           Write-Host "Complete OMNIX payload verified for source $($identity.SourceCommit)."
 
