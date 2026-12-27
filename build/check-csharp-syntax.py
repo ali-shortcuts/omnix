@@ -204,6 +204,83 @@ def strip_comments_strings(text):
     return "".join(out)
 
 
+def _match_delim(text, start, open_ch, close_ch):
+    depth = 0
+    for j in range(start, len(text)):
+        if text[j] == open_ch:
+            depth += 1
+        elif text[j] == close_ch:
+            depth -= 1
+            if depth == 0:
+                return j
+    return -1
+
+
+# --- Static self-recursion scan ----------------------------------------
+# Round 16 cache CountForHost computed its cache miss by calling
+# CountForHost(host) with the identical argument: unbounded recursion,
+# StackOverflowException in the Windows workspace-startup Prelude
+# (OfficeReference.Search -> OfficeCapabilityRegistry.Search ->
+# CountForHost -> itself; lock(Counts) is re-entrant on one thread so
+# nothing stops it). The file is COM-adjacent and never compiles into
+# the Linux test harness, so no local test could catch it. A static
+# method calling itself with exactly its own parameter list can never
+# make progress toward a base case on argument values (instance
+# dispatcher re-posts and parser recursion on mutable state are the
+# legitimate same-args shapes, hence static-only). Zero false
+# positives on the tree when added.
+STATIC_DECL = re.compile(
+    r"(?m)^[ \t]*(?:public|private|protected|internal)?[ \t]*"
+    r"(?:static[ \t]+(?:async[ \t]+|unsafe[ \t]+)?)"
+    r"[\w<>\[\],\?\.]+\s+(\w+)\s*(?:<[^;{}()]*>)?\s*\(")
+
+
+def static_self_recursion_errors(files):
+    errors = []
+    for rel in files:
+        if not rel.startswith("src/"):
+            continue
+        text = strip_comments_strings(
+            (ROOT / rel).read_text(encoding="utf-8", errors="replace"))
+        for decl in STATIC_DECL.finditer(text):
+            name = decl.group(1)
+            paren = text.find("(", decl.start())
+            close = _match_delim(text, paren, "(", ")")
+            if close < 0:
+                continue
+            params = text[paren + 1:close]
+            rest = text[close + 1:close + 80].lstrip()
+            if not (rest.startswith("{") or rest.startswith("where")):
+                continue
+            brace = text.find("{", close)
+            end = _match_delim(text, brace, "{", "}") if brace >= 0 else -1
+            if end < 0:
+                continue
+            pnames = []
+            for part in params.split(","):
+                toks = re.findall(r"\w+", re.sub(r"=.*", "", part))
+                if toks:
+                    pnames.append(toks[-1])
+            if not pnames:
+                continue
+            body = text[brace:end]
+            for call in re.finditer(
+                    r"(?<!new )(?<![\w.])" + name + r"\s*\(", body):
+                cp = body.find("(", call.start())
+                cc = _match_delim(body, cp, "(", ")")
+                if cc < 0:
+                    continue
+                inner = body[cp + 1:cc].strip()
+                args = [a.strip() for a in inner.split(",")] if inner else []
+                if args == pnames:
+                    line = text.count("\n", 0, brace + call.start()) + 1
+                    errors.append(
+                        "%s(%d): static %s calls itself with identical "
+                        "arguments (unbounded recursion / stack overflow)"
+                        % (rel, line, name))
+    return errors
+
+
 def missing_using_errors(files):
     type_ns = {}
     for ns, names in WPF_TYPES.items():
@@ -340,6 +417,7 @@ def main():
                 if SYNTAX.search(line):
                     tag = define or "plain"
                     errors.append("[%s] %s" % (tag, line.strip()))
+    errors.extend(static_self_recursion_errors(files))
     errors.extend(missing_using_errors(files))
     errors.extend(logredactor_replace_errors())
     errors.extend(xaml_duplicate_resource_errors())
@@ -351,7 +429,8 @@ def main():
         return 1
     print("check-csharp-syntax: OK (%d .cs files parsed, plain + "
           "OMNIX_PURE_TEST, LangVersion 7.3; missing-using scan clean; "
-          "CS0501/CS0136 splice scan clean; LogRedactor Replace ban clean; "
+          "CS0501/CS0136 splice scan clean; static self-recursion scan "
+          "clean; LogRedactor Replace ban clean; "
           "XAML duplicate-resource scan clean)"
           % len(files))
     return 0

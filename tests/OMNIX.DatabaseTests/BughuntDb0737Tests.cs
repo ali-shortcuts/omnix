@@ -105,7 +105,13 @@ internal static class BughuntDb0737Tests
         string engine = Source(
             "src/OMNIX.Core/Context/OfficeCapabilityEngine.cs");
         Check(engine.Contains("categoryField") &&
-              engine.Contains("NewSeries"),
+              engine.Contains("NewSeries") &&
+              // Round 17: CountForHost cache miss must count Items,
+              // never call itself with the identical argument
+              // (StackOverflowException in workspace-startup
+              // Prelude via OfficeReference.Search).
+              engine.Contains("count = Items.Count(x => x.Host == host)") &&
+              !engine.Contains("count = CountForHost(host)"),
             "bughunt-db0737: chart.create builds series from selected fields");
     }
 

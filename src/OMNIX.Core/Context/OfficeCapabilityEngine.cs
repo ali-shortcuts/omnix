@@ -80,7 +80,12 @@ namespace OMNIX.Core.Context
                 int count;
                 if (!Counts.TryGetValue(host, out count))
                 {
-                    count = CountForHost(host);
+                    // Round 17: this computed the miss as
+                    // CountForHost(host) -- identical-argument
+                    // self-recursion, StackOverflowException in
+                    // the workspace-startup Prelude via
+                    // OfficeReference.Search. Count Items directly.
+                    count = Items.Count(x => x.Host == host);
                     Counts[host] = count;
                 }
                 return count;
