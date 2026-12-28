@@ -172,12 +172,13 @@ public static class BughuntNet0107Tests
             var ev = tracker.Observe(
                 "{\"type\":\"message_delta\",\"delta\":" +
                 "{\"stop_reason\":\"tool_use\"},\"usage\":{}}", out chunk);
-            // message_delta carries stop_reason but message_stop is
-            // the terminal marker (net1737/night lanes).
-            check(ev == ProviderStreamEvent.Chunk &&
+            // Superseded by net0337/net1007 (later): message_delta
+            // stop_reason is a terminal verdict (gateways close after
+            // it; payload after it splices), message_stop still clean.
+            check(ev == ProviderStreamEvent.Terminal &&
                   tracker.FinishReason == ProviderProtocol.FinishToolCalls &&
-                  !tracker.IsComplete,
-                "net0107: Anthropic message_delta stop_reason captured, not terminal");
+                  tracker.IsComplete,
+                "net0107: Anthropic message_delta stop_reason is terminal verdict");
             var ev2 = tracker.Observe("{\"type\":\"message_stop\"}", out chunk);
             check(ev2 == ProviderStreamEvent.Terminal && tracker.IsComplete,
                 "net0107: message_stop after stop_reason accepted");
@@ -448,7 +449,7 @@ public static class BughuntNet0107Tests
         {
             string client = Source("src", "OMNIX.Core", "AiGateway", "Http",
                 "OpenAiCompatibleClient.cs");
-            check(client.Contains("ReadDataLines(stream, ct,") &&
+            check(client.Contains("ReadDataLines(stream, streamCts.Token,") &&
                   client.Contains("emitDelta(null)"),
                 "net0107: client forwards keepalive + chunk activity");
             check(client.Contains("AccumulatorForDelta") &&

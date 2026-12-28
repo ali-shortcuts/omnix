@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System;
 using System.IO;
 using System.Linq;
@@ -189,8 +190,11 @@ public static class BughuntNet0237Tests
         {
             string client = Source("src", "OMNIX.Core", "AiGateway",
                 "Http", "OpenAiCompatibleClient.cs");
+            // Provenance (NET3): index-reuse accumulator is now
+            // `replacement` remapped via accumulators[key]
+            // (pinned by net2037); same sequential routing.
             check(client.Contains("candidate.Index == index.Value") &&
-                  client.Contains("accumulators[\"i\" + index.Value] = fresh") &&
+                  client.Contains("accumulators[key] = replacement") &&
                   client.Contains("content_block.text") &&
                   client.Contains("bare object, not a 1-element array"),
                 "net0237: sequential index reuse routes to current call");
@@ -207,5 +211,190 @@ public static class BughuntNet0237Tests
             check(gateway.Contains(".Where(c => c != null).ToList()"),
                 "net0237: null native tool-call entries filtered");
         }
+    }
+}
+
+// ---- Lane-side counterpart (post-freeze net lane, same cycle name,
+// different checks): kept whole as BughuntNet0237LaneTests so neither side's
+// checks are lost in the merge. ----
+
+// Provider/mode/settings bug-hunt lane (2026-12-25 02:37). Mocked shapes
+// only; no live provider calls, no real keys.
+public static class BughuntNet0237LaneTests
+{
+    private static string Source(params string[] parts)
+    {
+        var dir = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "OMNIX.sln")))
+            dir = dir.Parent;
+        string path = dir != null ? dir.FullName : Directory.GetCurrentDirectory();
+        foreach (string part in parts) path = Path.Combine(path, part);
+        return File.Exists(path) ? File.ReadAllText(path) : "";
+    }
+
+    private static string Feed(CumulativeDeltaMerger merger, params string[] deltas)
+    {
+        string text = "";
+        foreach (string delta in deltas) text += merger.Append(delta);
+        text += merger.Flush();
+        return text;
+    }
+
+    private static int ReasoningCount(params string[] deltas)
+    {
+        var merger = new CumulativeDeltaMerger();
+        int chars = 0;
+        foreach (string delta in deltas) chars += merger.Append(delta).Length;
+        chars += merger.Flush().Length;
+        return chars;
+    }
+
+    public static void Run(Action<bool, string> check)
+    {
+        // ---- Short (<8 char) exact resend on cumulative gateways ----
+        // "Hel" resent whole, then extended: the repeat was appended
+        // ("HelHel") and the later cumulative chunk no longer matched
+        // the accumulated text, duplicating the whole answer. The
+        // ambiguous repeat is held one chunk; the next chunk decides.
+        check(Feed(new CumulativeDeltaMerger(),
+                  "Hel", "Hel", "Hello", "Hello world") == "Hello world",
+            "net0237 short cumulative resend then extend merges once");
+        check(Feed(new CumulativeDeltaMerger(),
+                  "Hello", "Hello", "Hello world") == "Hello world",
+            "net0237 5-char cumulative resend then extend merges once");
+        // Legitimate short repeats survive: a following ordinary delta
+        // or end-of-stream flush proves the repeat was real content.
+        check(Feed(new CumulativeDeltaMerger(), "ha", "ha", "ha") == "hahaha" &&
+              Feed(new CumulativeDeltaMerger(), "ab", "ab", "cd") == "ababcd" &&
+              Feed(new CumulativeDeltaMerger(), "test", "test") == "testtest",
+            "net0237 legitimate short repeats are preserved");
+        // Held repeat, then a chunk extending the doubled text: the
+        // repeat was content and the stream is cumulative from there.
+        check(Feed(new CumulativeDeltaMerger(),
+                  "Hel", "Hel", "HelHello") == "HelHello",
+            "net0237 held repeat confirmed by doubled cumulative chunk");
+
+        // ---- Reasoning char count on cumulative gateways ----
+        // reasoningChars summed every chunk's full reasoning text, so a
+        // cumulative gateway inflated it once per chunk. Counting only
+        // merger suffixes gives the real reasoning length; ordinary
+        // reasoning deltas count unchanged.
+        check(ReasoningCount("think", "thinking", "thinking hard") ==
+                  "thinking hard".Length &&
+              ReasoningCount("think", "ing") == "thinking".Length &&
+              ReasoningCount("think", "think", "thinking") ==
+                  "thinking".Length,
+            "net0237 reasoning chars count cumulative reasoning once");
+        string client = Source("src", "OMNIX.Core", "AiGateway", "Http",
+            "OpenAiCompatibleClient.cs");
+        string gemini = Source("src", "OMNIX.Core", "AiGateway",
+            "Adapters", "GeminiAdapter.cs");
+        string ollama = Source("src", "OMNIX.Core", "AiGateway",
+            "Adapters", "OllamaAdapter.cs");
+        check(client.IndexOf("reasoningMerger", StringComparison.Ordinal) >= 0 &&
+              gemini.IndexOf("reasoningMerger", StringComparison.Ordinal) >= 0 &&
+              ollama.IndexOf("reasoningMerger", StringComparison.Ordinal) >= 0,
+            "net0237 client/gemini/ollama count reasoning via merger");
+        check(client.IndexOf("textMerger.Flush()", StringComparison.Ordinal) >= 0 &&
+              gemini.IndexOf("textMerger.Flush()", StringComparison.Ordinal) >= 0 &&
+              ollama.IndexOf("textMerger.Flush()", StringComparison.Ordinal) >= 0,
+            "net0237 stream end flushes held ambiguous repeat");
+
+        // ---- Custom-Gemini thought parts counted as reasoning ----
+        // The dedicated Gemini adapter counts thought parts; the custom
+        // Gemini client path dropped them, reporting reasoningChars=0.
+        var root = JObject.Parse(
+            "{\"candidates\":[{\"content\":{\"parts\":[" +
+            "{\"text\":\"secret plan\",\"thought\":true}," +
+            "{\"text\":\"visible answer\"}]}}]}");
+        check(ProviderProtocol.ParseGeminiThoughtText(root) == "secret plan" &&
+              ProviderProtocol.ParseGeminiText(root) == "visible answer",
+            "net0237 gemini thought text extracted separately from answer");
+        check(client.IndexOf("ParseGeminiThoughtText",
+                  StringComparison.Ordinal) >= 0,
+            "net0237 custom-gemini path counts thought reasoning");
+
+        // ---- Error classification: permanent 5xx vs 425 ----
+        // 501/505/510/511 are deterministic (not implemented / HTTP
+        // version / not extended / captive-portal auth): classifying
+        // them provider_unavailable earned two resends of the heavy
+        // request plus a circuit cooldown. 425 Too Early explicitly
+        // means retry later, yet was never retried.
+        check(ProviderProtocol.CategoryForHttpStatus(501) != "provider_unavailable" &&
+              ProviderProtocol.CategoryForHttpStatus(505) != "provider_unavailable" &&
+              ProviderProtocol.CategoryForHttpStatus(510) != "provider_unavailable" &&
+              ProviderProtocol.CategoryForHttpStatus(511) != "provider_unavailable" &&
+              ProviderProtocol.CategoryForHttpStatus(503) == "provider_unavailable" &&
+              ProviderProtocol.CategoryForHttpStatus(529) == "provider_unavailable",
+            "net0237 permanent 5xx not retryable-unavailable, transient stays");
+        check(ProviderProtocol.CategoryForHttpStatus(425) == "provider_unavailable",
+            "net0237 425 too-early is retryable");
+
+        // ---- Max-tokens parameter-name rejection, single-name body ----
+        // Detection required BOTH parameter names in the 400 body; a
+        // gateway naming only the rejected parameter never triggered
+        // the flip resend and failed every capped request permanently.
+        // A value-too-large 400 mentioning both names must not flip.
+        check(ProviderProtocol.LooksLikeMaxTokensRejection(400,
+                  "'max_completion_tokens' is not supported for this model") &&
+              ProviderProtocol.LooksLikeMaxTokensRejection(400,
+                  "Unknown parameter: max_tokens") &&
+              ProviderProtocol.LooksLikeMaxTokensRejection(422,
+                  "max_tokens is unsupported for this model"),
+            "net0237 single-name max-tokens rejection detected");
+        check(!ProviderProtocol.LooksLikeMaxTokensRejection(400,
+                  "max_tokens value too large; maximum max_completion_tokens is 4096") &&
+              !ProviderProtocol.LooksLikeMaxTokensRejection(400,
+                  "max_completion_tokens exceeds the model limit"),
+            "net0237 max-tokens value error does not flip parameter name");
+
+        // ---- Non-comment SSE keepalives heartbeat the watchdog ----
+        // Only ": comment" keepalives surfaced as heartbeats; a gateway
+        // keepaliving with bare event:/id:/retry: frames through long
+        // reasoning prefill looked stalled and was killed.
+        int heartbeats = 0;
+        using (var ms = new MemoryStream(Encoding.UTF8.GetBytes(
+                   "event: ping\n\nid: 42\nretry: 1000\ndata: {\"a\":1}\n\n")))
+        {
+            var lines = new List<string>(SseLineReader.ReadDataLines(
+                ms, CancellationToken.None, () => heartbeats++));
+            check(heartbeats >= 3 && lines.Count == 1,
+                "net0237 event/id/retry keepalive frames heartbeat");
+        }
+        // Ollama NDJSON blank keepalive lines likewise.
+        int ndHeartbeats = 0;
+        using (var ms = new MemoryStream(Encoding.UTF8.GetBytes(
+                   "\n\n{\"done\":true}\n")))
+        {
+            var lines = new List<string>(SseLineReader.ReadNdjsonLines(
+                ms, CancellationToken.None, () => ndHeartbeats++));
+            check(ndHeartbeats == 2 && lines.Count == 1,
+                "net0237 ndjson blank keepalive lines heartbeat");
+        }
+        check(ollama.IndexOf("ReadNdjsonLines(stream, ct,",
+                  StringComparison.Ordinal) >= 0,
+            "net0237 ollama wires ndjson heartbeat to watchdog");
+
+        // ---- Explicit selection supersedes unseen remote pending ----
+        // Host B saved a pending switch; host A (base still pre-pending)
+        // explicitly selects another provider, cancelling pending to
+        // null — identical to base, so the merge resurrected B's
+        // pending switch over A's latest explicit pick.
+        var mergedPick = OMNIX.Core.Settings.SettingsMerge.MergeSettings(
+            JObject.Parse("{\"SelectedProviderId\":\"groq\",\"PendingProviderId\":null,\"PendingModel\":null,\"Models\":{\"groq\":\"m1\"}}"),
+            JObject.Parse("{\"SelectedProviderId\":\"gemini\",\"PendingProviderId\":null,\"PendingModel\":null,\"Models\":{\"groq\":\"m1\",\"gemini\":\"g1\"}}"),
+            JObject.Parse("{\"SelectedProviderId\":\"groq\",\"PendingProviderId\":\"groq\",\"PendingModel\":\"model-x\",\"Models\":{\"groq\":\"m1\"}}"));
+        check((string)mergedPick["SelectedProviderId"] == "gemini" &&
+              mergedPick["PendingProviderId"].Type == JTokenType.Null &&
+              mergedPick["PendingModel"].Type == JTokenType.Null,
+            "net0237 explicit selection drops unseen remote pending switch");
+        // No local selection change: remote pending survives as before.
+        var mergedIdle = OMNIX.Core.Settings.SettingsMerge.MergeSettings(
+            JObject.Parse("{\"SelectedProviderId\":\"groq\",\"PendingProviderId\":null,\"PendingModel\":null,\"UiLanguage\":\"en\"}"),
+            JObject.Parse("{\"SelectedProviderId\":\"groq\",\"PendingProviderId\":null,\"PendingModel\":null,\"UiLanguage\":\"fa\"}"),
+            JObject.Parse("{\"SelectedProviderId\":\"groq\",\"PendingProviderId\":\"groq\",\"PendingModel\":\"model-x\",\"UiLanguage\":\"en\"}"));
+        check((string)mergedIdle["PendingProviderId"] == "groq" &&
+              (string)mergedIdle["PendingModel"] == "model-x",
+            "net0237 remote pending kept when selection untouched locally");
     }
 }

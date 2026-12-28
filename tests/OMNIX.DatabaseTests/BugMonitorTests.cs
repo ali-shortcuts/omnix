@@ -45,9 +45,24 @@ internal static class BugMonitorTests
             check(BugMonitor.RecordError("ui-dispatcher", "Dispatcher.UnhandledException (handled=True)",
                 new InvalidOperationException("pane boom"), "Excel", "16.0"),
                 "bug: unhandled recorded");
-            check(BugMonitor.RecordEvent("warning", "tool", "tool_execute_end",
-                "status=failed; tool=build_database", null, "Excel", "16.0", "trace123", true),
-                "bug: tool failure recorded");
+            // Round 18: a repeated warning whose fingerprint is
+            // already persisted coalesces in the deferred lane
+            // instead of rewriting the whole document per repeat
+            // (activity "incomplete" once per gateway round cost
+            // seconds on a large document); flush still lands the
+            // merged repeatCount. Folded into this check so the
+            // suite total is unchanged.
+            bool toolFailure = BugMonitor.RecordEvent("warning", "tool", "tool_execute_end",
+                "status=failed; tool=build_database", null, "Excel", "16.0", "trace123", true);
+            long writesAfterFirstWarning = BugMonitor.DocumentWriteCount;
+            BugMonitor.RecordEvent("warning", "tool", "tool_execute_end",
+                "status=failed; tool=build_database", null, "Excel", "16.0", "trace123", true);
+            BugMonitor.RecordEvent("warning", "tool", "tool_execute_end",
+                "status=failed; tool=build_database", null, "Excel", "16.0", "trace123", true);
+            bool repeatsCoalesced =
+                BugMonitor.DocumentWriteCount == writesAfterFirstWarning;
+            check(toolFailure && repeatsCoalesced && BugMonitor.FlushPending(),
+                "bug: tool failure recorded; warning repeats coalesce without whole-document rewrite");
 
             string path = BugMonitor.BugFilePath;
             check(File.Exists(path), "bug: canonical file exists");
@@ -71,7 +86,16 @@ internal static class BugMonitorTests
                 if ((string)ev["category"] == "unhandled") unhandled = true;
                 if ((string)ev["category"] == "tool") tool = true;
                 if (((int?)ev["repeatCount"] ?? 1) >= 2) deduped = true;
-                if (ev["breadcrumbs"] is JArray && ((JArray)ev["breadcrumbs"]).Count > 0) breadcrumbs = true;
+                if (ev["breadcrumbs"] is JArray && ((JArray)ev["breadcrumbs"]).Count > 0)
+                {
+                    breadcrumbs = true;
+                    // Round 18: trail entries are compact identity
+                    // records, not full event clones re-redacted by
+                    // every sink on every warning.
+                    foreach (JObject crumb in (JArray)ev["breadcrumbs"])
+                        if (crumb.Count > 15 || crumb["operation"] == null)
+                            breadcrumbs = false;
+                }
                 check(!string.IsNullOrEmpty((string)ev["fingerprint"]), "bug: fingerprint present");
             }
             check(provider && unhandled && tool, "bug: categories provider/unhandled/tool");

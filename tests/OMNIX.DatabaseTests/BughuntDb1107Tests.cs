@@ -18,6 +18,12 @@ internal static class BughuntDb1107Tests
         _check(ok, name, detail);
     }
 
+    private static bool Throws(Action action)
+    {
+        try { action(); return false; }
+        catch (ArgumentException) { return true; }
+    }
+
     public static void Run(Action<bool, string> check)
     {
         _check = (ok, name, detail) => check(ok, name);
@@ -68,10 +74,27 @@ internal static class BughuntDb1107Tests
             "db1107 lookup: branch measures escaped criteria length", lookup);
         Check(!lookup.Contains("LEN($C5)>255"),
             "db1107 lookup: raw-length branch gone", lookup);
+        // Excel *IF(S) rejects criteria >255 chars with #VALUE!;
+        // db0837: such literals take the chunked SUMPRODUCT twin
+        // instead of being refused.
+        Check(!Throws(() => FormulaCatalog.CountIf(
+                "فروش", "B", 5, 204, new string('x', 256))),
+            "bughunt-db1107: COUNTIF criteria over 255 twin");
+        Check(!Throws(() => FormulaCatalog.SumIfs(
+                "فروش", "F", 5, 204,
+                new List<KeyValuePair<string, string>>
+                {
+                    new KeyValuePair<string, string>(
+                        "B", new string('x', 256))
+                })),
+            "bughunt-db1107: SUMIFS criteria over 255 twin");
+        Check(!Throws(() => FormulaCatalog.CountIf(
+                "فروش", "B", 5, 204, new string('x', 255))),
+            "bughunt-db1107: 255-char criteria still allowed");
 
         string formula = StockFormula("لغو");
-        Check(formula.Contains("LEN(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($B5") &&
-              !formula.Contains("LEN($B5)>255"),
+        Check(formula.Contains("SUBSTITUTE($B5,\"*\",\"\")") &&
+              formula.Contains(">255"),
             "db1107 stock: branch measures escaped criteria length", formula);
         Check(formula.Contains("SUMIFS(") && formula.Contains("SUMPRODUCT(IF(--("),
             "db1107 stock: both branches retained for short exclusions",
@@ -80,11 +103,26 @@ internal static class BughuntDb1107Tests
 
     private static void LongExcludedValue()
     {
-        // The excluded status is a compile-time literal: when it (or
-        // its escaped form) exceeds 255, the SUMIFS branch can never
-        // work for any key, so the term must be SUMPRODUCT-only.
+        // Settled contract (db1637d26, DB3): excludeValues are
+        // 1-255 chars — the parser refuses longer values and the
+        // compiler mirrors that cap, so a raw 300-char value is a
+        // clean named refusal, never a compile. (This test used to
+        // mutate the spec past the parser and expect compilation;
+        // that crashed the shard once the guard enforced its
+        // message.) Within the cap, an excluded value whose
+        // ESCAPED "<>..." criteria exceeds 255 (200 '*' escapes to
+        // 402; a 255-char value makes "<>"+255=257) can never work
+        // on the SUMIFS branch for any key, so the term must be
+        // SUMPRODUCT-only.
+        string refusal = null;
+        try { StockFormula(new string('ل', 300)); }
+        catch (ArgumentException ex) { refusal = ex.Message; }
+        Check(refusal != null && refusal.Contains("excludeValues") &&
+              refusal.Contains("255"),
+            "db1107 stock: 300-char excludeValue refused cleanly",
+            refusal);
         foreach (string excluded in new[]
-                 { new string('ل', 300), new string('*', 200) })
+                 { new string('ل', 255), new string('*', 200) })
         {
             string formula = StockFormula(excluded);
             Check(formula.Length > 0 && !formula.Contains("SUMIFS(") &&

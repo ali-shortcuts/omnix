@@ -3,6 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:ui="clr-namespace:OMNIX.Core.Ui"
              mc:Ignorable="d"
              d:DesignWidth="360" d:DesignHeight="700"
              Background="{DynamicResource B.Background}" FontFamily="Arial, Tahoma" FontSize="14.5">
@@ -12,6 +13,7 @@
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="pack://application:,,,/OMNIX.Core;component/Ui/Resources/Controls.xaml" />
             </ResourceDictionary.MergedDictionaries>
+            <ui:SafeDisplayNameConverter x:Key="SafeDisplayName" />
         <Style x:Key="SetButton" TargetType="Button">
             <Setter Property="Background" Value="{DynamicResource B.Surface}" />
             <Setter Property="Foreground" Value="{DynamicResource B.Foreground}" />
@@ -215,7 +217,13 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <ComboBox x:Name="ModelCombo" FlowDirection="LeftToRight" AutomationProperties.Name="{DynamicResource S.Settings.Models}" Style="{StaticResource OmnixCombo}" IsEditable="True" SelectionChanged="OnModelChanged" />
+                <ComboBox x:Name="ModelCombo" FlowDirection="LeftToRight" AutomationProperties.Name="{DynamicResource S.Settings.Models}" Style="{StaticResource OmnixCombo}" IsEditable="True" SelectionChanged="OnModelChanged">
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding Converter={StaticResource SafeDisplayName}}" TextTrimming="CharacterEllipsis" />
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                </ComboBox>
                 <Button x:Name="LoadModelsButton" Grid.Column="1" Style="{StaticResource SetButton}"
                         AutomationProperties.Name="{DynamicResource S.Settings.DetectModels}"
                         Content="{DynamicResource S.Settings.DetectModels}" Margin="2,0,2,0" Click="OnLoadModels" />

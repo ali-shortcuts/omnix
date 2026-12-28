@@ -59,15 +59,24 @@ internal static class BughuntDb1937cTests
             ext.IndexOf("titleOrTag is required",
                 StringComparison.Ordinal) >= 0,
             "db1937c content_control.delete ambiguous/empty refused");
-        check(count(ext, "Tools.WordReview.AppliedHeaderFooterText(id,CapabilityArgs.RequiredText(a))") == 2,
+        // Provenance (DB4): the pin spelled the call
+        // Tools.WordReview.…; the file now imports
+        // OMNIX.Core.Tools, so the same
+        // WordReview.AppliedHeaderFooterText (CleanField inside)
+        // is written unqualified at both first-page sites.
+        check(count(ext, "WordReview.AppliedHeaderFooterText(id,CapabilityArgs.RequiredText(a))") == 2,
             "db1937c first-page header/footer text CleanField-cleaned");
 
         // 9: invalid Word enums error instead of silent defaults.
+        // Provenance (DB4): PPT text.paragraph alignment gained
+        // justify (catalog, plan RequireChoice and apply all
+        // list left|center|right|justify), so the rejection
+        // message names all four; invalid values still throw.
         foreach (string needle in new[] {
             "case must be upper, lower, title or sentence",
             "color must be none, yellow",
             "alignment must be top, center or bottom",
-            "alignment must be left, center or right" })
+            "alignment must be left, center, right or justify" })
             check(ext.IndexOf(needle, StringComparison.Ordinal) >= 0,
                 "db1937c invalid enum rejected: " + needle);
         check(ext.IndexOf("CapabilityArgs.S(a,\"case\",\"upper\")",

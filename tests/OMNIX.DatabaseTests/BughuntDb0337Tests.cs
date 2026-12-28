@@ -291,9 +291,12 @@ internal static class BughuntDb0337Tests
         }
         var grocery = Load("grocery");
         if (grocery != null)
-            foreach (string entityKey in new[] { "goods", "sales", "purchases" })
-                Check(grocery.Entity(entityKey).Field("unit").Required,
-                    "bughunt-db0337: grocery " + entityKey + " unit required");
+            Check(grocery.Entity("goods").Field("unit").Required,
+                "bughunt-db0337: grocery goods unit required");
+            foreach (string entityKey in new[] { "sales", "purchases" })
+                Check(grocery.Entity(entityKey).Field("unit")
+                          .AutoFromEntity == "goods",
+                    "bughunt-db0337: grocery " + entityKey + " unit helper");
     }
 
     // ---- 6. parallel-hunter findings (db + word/ppt lanes) ----
@@ -457,10 +460,36 @@ internal static class BughuntDb0337Tests
         Check(WordLane.CleanField("Ministry\tPage", "text", 200, true)
                   .Contains("\t"),
             "bughunt-db0337: tab allowed in Word lane text");
-        // Journal AfterCells capped like Cells.
+        // Journal AfterCells capped like Cells. (db0537d26:
+        // this shape also exceeds the total-cell-chars cap,
+        // which drops both lists as evidence-only — the old
+        // assertion dereferenced the nulled list. Per-list
+        // cap is proven with small values; the huge shape
+        // asserts the total cap instead.)
         var entry = new JournalEntry
         {
             Id = "after-cap",
+            Snapshot = new JournalSnapshot
+            {
+                Kind = JournalRevertKind.ExcelRange,
+                AfterCells = Enumerable.Range(
+                        0, ChangeJournalStore.MaxSnapshotCells + 10)
+                    .Select(i => new JournalCellSnapshot
+                    {
+                        Row = i + 1, Col = 1, Kind = "text",
+                        Value = "y"
+                    }).ToList()
+            }
+        };
+        ChangeJournalStore.Prepare(entry);
+        Check(entry.Snapshot.AfterCells != null &&
+              entry.Snapshot.AfterCells.Count ==
+                  ChangeJournalStore.MaxSnapshotCells &&
+              entry.Snapshot.Truncated,
+            "bughunt-db0337: journal AfterCells capped in Prepare");
+        var hugeEntry = new JournalEntry
+        {
+            Id = "after-cap-huge",
             Snapshot = new JournalSnapshot
             {
                 Kind = JournalRevertKind.ExcelRange,
@@ -474,12 +503,9 @@ internal static class BughuntDb0337Tests
                     }).ToList()
             }
         };
-        ChangeJournalStore.Prepare(entry);
-        Check(entry.Snapshot.AfterCells.Count ==
-                  ChangeJournalStore.MaxSnapshotCells &&
-              entry.Snapshot.Truncated &&
-              entry.Snapshot.AfterCells[0].Value.Length <=
-                  ChangeJournalStore.MaxCellValueChars + 1,
-            "bughunt-db0337: journal AfterCells capped in Prepare");
+        ChangeJournalStore.Prepare(hugeEntry);
+        Check(hugeEntry.Snapshot.Truncated &&
+              hugeEntry.Snapshot.AfterCells == null,
+            "bughunt-db0337: journal total cap drops AfterCells");
     }
 }

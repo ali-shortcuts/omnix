@@ -194,16 +194,22 @@ public static class AdapterContractTests
               !ProviderHealthTracker.IsAvailabilityFailure(ErrorCode.AUTH_ERROR),
             "coverage-a: availability failure classification");
 
-        // ---- Privacy gate: local always allowed, null safe ----
+        // ---- Privacy gate: local always allowed, null fail-closed ----
         var gate = new PrivacyGate();
         bool localOk = true;
         try
         {
             gate.EnsureAllowedAsync(registry.Get("ollama")).GetAwaiter().GetResult();
-            gate.EnsureAllowedAsync(null).GetAwaiter().GetResult();
         }
         catch { localOk = false; }
-        check(localOk, "coverage-a: privacy gate allows local + null");
+        bool nullBlocked = false;
+        try
+        {
+            gate.EnsureAllowedAsync(null).GetAwaiter().GetResult();
+        }
+        catch (OmnixException) { nullBlocked = true; }
+        check(localOk && nullBlocked,
+            "coverage-a: privacy gate allows local, null fail-closed");
         gate.ResetSession();
         check(true, "coverage-a: privacy gate session reset safe");
     }

@@ -49,6 +49,8 @@
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="bd" Property="Opacity" Value="0.9" />
                             </Trigger>
+                            <!-- Disabled Previous/Next looked fully
+                                 enabled (opaque, hand cursor). -->
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="bd" Property="Opacity" Value="0.45" />
                                 <Setter Property="Cursor" Value="Arrow" />
@@ -148,6 +150,7 @@
             <Grid MinHeight="20" VerticalAlignment="Center">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
@@ -160,7 +163,7 @@
                 <!-- Templates: ONE short top tab beside Chat holding
                      every ready-made action; opens a menu, not a page. -->
                 <Button x:Name="TemplatesButton" Grid.Column="1" Style="{StaticResource OmnixButton}"
-                        Click="OpenTemplatesMenu" Margin="2,0,2,0" Padding="5,0" MinHeight="20" FontSize="12.5" VerticalAlignment="Center" HorizontalAlignment="Stretch"
+                        Click="OpenTemplatesMenu" Margin="2,0,2,0" Padding="5,0" MinHeight="20" FontSize="12.5" VerticalAlignment="Center"
                         ToolTip="{DynamicResource S.Templates.Tip}"
                         AutomationProperties.AutomationId="OMNIX.TemplatesButton"
                         AutomationProperties.Name="{DynamicResource S.Tab.Templates}">
@@ -169,28 +172,28 @@
                         <TextBlock Text="▾" Margin="2,0,2,0" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
-                <RadioButton x:Name="TabSettings" Grid.Column="2" Style="{StaticResource TabToggle}" Margin="1,0,1,0" VerticalAlignment="Center"
+                <RadioButton x:Name="TabSettings" Grid.Column="3" Style="{StaticResource TabToggle}" IsTabStop="True" Margin="1,0,1,0" VerticalAlignment="Center"
                              GroupName="OmnixTabs" Content="{DynamicResource S.Tab.Settings}" Checked="ShowSettings"
                              AutomationProperties.AutomationId="OMNIX.SettingsTab" AutomationProperties.Name="{DynamicResource S.Tab.Settings}" />
-                <RadioButton x:Name="TabAbout" Visibility="Collapsed" Style="{StaticResource TabToggle}"
+                <RadioButton x:Name="TabAbout" Visibility="Collapsed" IsTabStop="False" Style="{StaticResource TabToggle}"
                              AutomationProperties.AutomationId="OMNIX.AboutTab"
                              AutomationProperties.Name="{DynamicResource S.Tab.About}"
                              GroupName="OmnixTabs" Content="{DynamicResource S.Tab.About}" Checked="ShowAbout" />
-                <RadioButton x:Name="TabLearn" Visibility="Collapsed" Style="{StaticResource TabToggle}" GroupName="OmnixTabs" Content="{DynamicResource S.Tab.Learn}" Checked="ShowLearn"
+                <RadioButton x:Name="TabLearn" Visibility="Collapsed" IsTabStop="False" Style="{StaticResource TabToggle}" GroupName="OmnixTabs" Content="{DynamicResource S.Tab.Learn}" Checked="ShowLearn"
                              AutomationProperties.AutomationId="OMNIX.LearnTab"
                              AutomationProperties.Name="{DynamicResource S.Tab.Learn}" />
                 <!-- Update check lives at the top, compact beside the
                      menu; it becomes an accent badge naming the new
                      version when one exists. The exact
                      Chat|Templates|Settings|menu order is unchanged. -->
-                <Button x:Name="UpdateButton" Grid.Column="3" Content="⬆"
+                <Button x:Name="UpdateButton" Grid.Column="4" Content="⬆"
                         FontFamily="Segoe UI Symbol" Style="{StaticResource OmnixButton}"
                         Click="OnUpdateButton" Margin="1,0,1,0" Padding="5,0"
                         MinHeight="20" FontSize="12.5" VerticalAlignment="Center"
                         ToolTip="{DynamicResource S.Update.Menu}"
                         AutomationProperties.AutomationId="OMNIX.UpdateButton"
                         AutomationProperties.Name="{DynamicResource S.Update.Menu}" />
-                <Button x:Name="WorkspaceMenuButton" Grid.Column="4" Content="☰" FontFamily="Segoe UI Symbol" Style="{StaticResource OmnixButton}"
+                <Button x:Name="WorkspaceMenuButton" Grid.Column="5" Content="☰" FontFamily="Segoe UI Symbol" Style="{StaticResource OmnixButton}"
                         Click="OpenWorkspaceMenu" Margin="1,0,1,0" Padding="5,0" MinHeight="20" FontSize="12.5" VerticalAlignment="Center" ToolTip="{DynamicResource S.Menu}"
                         AutomationProperties.AutomationId="OMNIX.WorkspaceMenu" AutomationProperties.Name="{DynamicResource S.Menu}" />
             </Grid>

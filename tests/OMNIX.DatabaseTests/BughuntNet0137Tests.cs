@@ -312,3 +312,98 @@ public static class BughuntNet0137Tests
         }
     }
 }
+
+// ---- Lane-side counterpart (post-freeze net lane, same cycle name,
+// different checks): kept whole as BughuntNet0137LaneTests so neither side's
+// checks are lost in the merge. ----
+
+// Provider/mode/settings bug-hunt lane (2026-12-25 01:37). Mocked shapes
+// only; no live provider calls, no real keys.
+public static class BughuntNet0137LaneTests
+{
+    private static string Source(params string[] parts)
+    {
+        var dir = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "OMNIX.sln")))
+            dir = dir.Parent;
+        string path = dir != null ? dir.FullName : Directory.GetCurrentDirectory();
+        foreach (string part in parts) path = Path.Combine(path, part);
+        return File.Exists(path) ? File.ReadAllText(path) : "";
+    }
+
+    private static string Feed(CumulativeDeltaMerger merger, params string[] deltas)
+    {
+        string text = "";
+        foreach (string delta in deltas) text += merger.Append(delta);
+        // Stream end: held ambiguous short repeat flushes as content
+        // (net0237); every production caller flushes the same way.
+        text += merger.Flush();
+        return text;
+    }
+
+    public static void Run(Action<bool, string> check)
+    {
+        // ---- Cumulative-delta gateways (text) ----
+        // Some OpenAI-compatible gateways resend the whole answer so far
+        // in every chunk instead of a delta; appending duplicated it.
+        check(Feed(new CumulativeDeltaMerger(),
+                  "Hel", "Hello", "Hello wor", "Hello world") ==
+              "Hello world",
+            "net0137 cumulative text chunks merge to the final answer once");
+        check(Feed(new CumulativeDeltaMerger(),
+                  "Hello world", "Hello world", "Hello world!") ==
+              "Hello world!",
+            "net0137 cumulative retransmit of the whole text adds nothing");
+        // Ordinary delta streams stay byte-identical, including a
+        // legitimately repeated short delta.
+        check(Feed(new CumulativeDeltaMerger(), "Hel", "lo ", "wor", "ld") ==
+                  "Hello world" &&
+              Feed(new CumulativeDeltaMerger(), "ha", "ha", "ha") == "hahaha" &&
+              Feed(new CumulativeDeltaMerger(), "ab", "cd", "ab") == "abcdab",
+            "net0137 ordinary deltas and short repeats are unchanged");
+
+        // ---- Cumulative tool-argument fragments ----
+        // JSON argument fragments that restart from the accumulated
+        // prefix are cumulative resends; appending corrupted the JSON.
+        check(ProviderProtocol.CumulativeSuffix(
+                  "{\"tool\":\"read\"", "{\"tool\":\"read\",\"args\":{}}") ==
+                  ",\"args\":{}}" &&
+              ProviderProtocol.CumulativeSuffix("{\"a\":1}", "{\"a\":1}") == "" &&
+              ProviderProtocol.CumulativeSuffix("{\"a\":", "1}") == null &&
+              ProviderProtocol.CumulativeSuffix("", "{\"a\":1}") == null,
+            "net0137 cumulative tool-argument suffix detection");
+        string client = Source("src", "OMNIX.Core", "AiGateway", "Http",
+            "OpenAiCompatibleClient.cs");
+        check(client.IndexOf("acc.Arguments.ToString(), fragment",
+                  StringComparison.Ordinal) >= 0 &&
+              client.IndexOf("new CumulativeDeltaMerger()",
+                  StringComparison.Ordinal) >= 0,
+            "net0137 client routes text and tool args through cumulative merge");
+
+        // ---- Gemini/Ollama tool-call dedupe scope ----
+        // Dedupe exists for a terminal chunk repeating an earlier call;
+        // it must not swallow a second identical call delivered in the
+        // SAME chunk (parallel calls), and the custom-Gemini client path
+        // must dedupe cross-chunk repeats like the dedicated adapter.
+        string gemini = Source("src", "OMNIX.Core", "AiGateway",
+            "Adapters", "GeminiAdapter.cs");
+        string ollama = Source("src", "OMNIX.Core", "AiGateway",
+            "Adapters", "OllamaAdapter.cs");
+        check(gemini.IndexOf("ToolCallChunkDeduper", StringComparison.Ordinal) >= 0 &&
+              ollama.IndexOf("ToolCallChunkDeduper", StringComparison.Ordinal) >= 0,
+            "net0137 gemini/ollama dedupe only against previous chunk");
+        check(client.IndexOf("geminiCallDeduper",
+                  StringComparison.Ordinal) >= 0,
+            "net0137 custom-gemini stream dedupes repeated function calls");
+
+        // ---- Output-cap clamp parity ----
+        // The shared client clamps MaxOutputTokens to 65536; the Gemini
+        // and Ollama adapters sent any caller value unclamped.
+check(gemini.IndexOf("Math.Min(request.MaxOutputTokens, 65536)",
+                  StringComparison.Ordinal) >= 0,
+            "net0137 gemini maxOutputTokens clamped to 65536");
+        check(ollama.IndexOf("Math.Min(request.MaxOutputTokens, 65536)",
+                  StringComparison.Ordinal) >= 0,
+            "net0137 ollama num_predict clamped to 65536");
+    }
+}

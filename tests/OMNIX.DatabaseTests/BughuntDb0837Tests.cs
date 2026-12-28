@@ -52,6 +52,7 @@ internal static class BughuntDb0837Tests
         Action<object, object, string> eq)
     {
         _check = check; _eq = eq;
+        LaneChunkedCriteria();
         NegatedStatusCounts();
         NumericLookupRefused();
         ExcludeValuesStrict();
@@ -448,4 +449,222 @@ internal static class BughuntDb0837Tests
               engine.Contains("slide.delete needs an explicit slide"),
             "bughunt-db0837: position read-back + explicit slide delete");
     }
+
+    private static string Source(params string[] parts)
+    {
+        string root = Directory.GetCurrentDirectory();
+        for (int i = 0; i < 8 && root != null; i++)
+        {
+            string path = root;
+            foreach (string p in parts) path = Path.Combine(path, p);
+            if (File.Exists(path)) return File.ReadAllText(path);
+            root = Path.GetDirectoryName(root);
+        }
+        return "";
+    }
+
+    // String literals in a formula, unescaped ("" -> ").
+
+    private static List<string> Literals(string formula)
+    {
+        var list = new List<string>();
+        for (int i = 0; i < formula.Length; i++)
+        {
+            if (formula[i] != '"') continue;
+            var sb = new System.Text.StringBuilder();
+            for (i++; i < formula.Length; i++)
+            {
+                if (formula[i] == '"')
+                {
+                    if (i + 1 < formula.Length && formula[i + 1] == '"')
+                    { sb.Append('"'); i++; continue; }
+                    break;
+                }
+                sb.Append(formula[i]);
+            }
+            list.Add(sb.ToString());
+        }
+        return list;
+    }
+
+    private static bool Chunked(string formula, string literal)
+    {
+        if (formula == null || !formula.Contains("SUMPRODUCT"))
+            return false;
+        var parts = Literals(formula);
+        foreach (string part in parts)
+            if (part.Length > 255) return false;
+        return string.Join("", parts.ToArray()).Contains(literal);
+    }
+
+    private static string Try(Func<string> make)
+    {
+        try { return make(); }
+        catch (Exception ex) { return "THREW:" + ex.Message; }
+    }
+
+    private static void LaneChunkedCriteria()
+    {
+        string long300 = new string('a', 300);
+        string stars = new string('*', 200);
+        string quoted = new string('b', 150) + "\"x\"" +
+                        new string('c', 150);
+
+        Check(Chunked(Try(() => FormulaCatalog.CountIf(
+                  "S", "A", 5, 104, long300)), long300),
+            "db0837: countif >255 literal chunked twin");
+        Check(Chunked(Try(() => FormulaCatalog.SumIf(
+                  "S", "A", "B", 5, 104, long300)), long300),
+            "db0837: sumif >255 literal chunked twin");
+        Check(Chunked(Try(() => FormulaCatalog.CountIf(
+                  "S", "A", 5, 104, stars)), stars),
+            "db0837: countif escaped-past-255 literal twin");
+        Check(Chunked(Try(() => FormulaCatalog.CountIf(
+                  "S", "A", 5, 104, quoted)), quoted),
+            "db0837: countif long quoted literal chunked");
+        var pairLong = new List<KeyValuePair<string, string>>
+        {
+            new KeyValuePair<string, string>("A", long300),
+            new KeyValuePair<string, string>("B", "x")
+        };
+        Check(Chunked(Try(() => FormulaCatalog.SumIfs(
+                  "S", "C", 5, 104, pairLong)), long300),
+            "db0837: sumifs >255 literal chunked twin");
+        Check(Chunked(Try(() => FormulaCatalog.CountIfs(
+                  "S", 5, 104, pairLong)), long300),
+            "db0837: countifs >255 literal chunked twin");
+        Check(Chunked(Try(() => FormulaCatalog.AverageIfs(
+                  "S", "C", 5, 104, pairLong)), long300),
+            "db0837: averageifs >255 literal+guard chunked");
+        Check(Chunked(Try(() => FormulaCatalog.SumIfsLocal(
+                  "C", 5, 104, pairLong)), long300),
+            "db0837: sumifslocal >255 literal chunked twin");
+        var pairExclude = new List<KeyValuePair<string, string>>
+        {
+            new KeyValuePair<string, string>(
+                "A", FormulaCatalog.Exclude(long300))
+        };
+        string excludeFormula = Try(() => FormulaCatalog.CountIfs(
+            "S", 5, 104, pairExclude));
+        Check(Chunked(excludeFormula, long300) &&
+              excludeFormula.Contains("<>"),
+            "db0837: countifs exclude >255 literal twin",
+            excludeFormula);
+        // Short literal still uses the plain *IF form.
+        string shortFormula = Try(() => FormulaCatalog.CountIf(
+            "S", "A", 5, 104, "حاضر"));
+        Check(shortFormula.Contains("COUNTIF("),
+            "db0837: short literal keeps COUNTIF", shortFormula);
+
+        // Word selection pin: preview pins, apply checks, for both
+        // selection-target lane capabilities.
+        string engine = Source("src", "OMNIX.Core", "Context",
+            "OfficeCapabilityEngine.cs");
+        int pinAt = engine.IndexOf(
+            "id == \"selection.direction\"",
+            StringComparison.Ordinal);
+        string pin = pinAt < 0 ? "" : engine.Substring(pinAt,
+            Math.Min(2600, engine.Length - pinAt));
+        Check(pin.Contains("hyperlink.bookmark") &&
+              pin.Contains("_expectedTargetHash") &&
+              pin.Contains("StoryType") &&
+              pin.Contains("sel.End"),
+            "db0837: word selection pin at preview");
+        string lane = Source("src", "OMNIX.Core", "Context",
+            "OfficeCapabilityWordLane.cs");
+        int dirAt = lane.IndexOf("case \"selection.direction\":\n                    ApplyDirection",
+            StringComparison.Ordinal);
+        if (dirAt < 0)
+            dirAt = lane.IndexOf("ApplyDirection(sel",
+                StringComparison.Ordinal);
+        string dir = dirAt < 0 ? "" : lane.Substring(
+            Math.Max(0, dirAt - 400),
+            Math.Min(800, lane.Length - Math.Max(0, dirAt - 400)));
+        Check(dir.Contains("CheckSelectionPin"),
+            "db0837: selection.direction checks pin", dir);
+        int linkAt = lane.IndexOf("doc.Hyperlinks.Add(sel.Range",
+            StringComparison.Ordinal);
+        string link = linkAt < 0 ? "" : lane.Substring(
+            Math.Max(0, linkAt - 900),
+            Math.Min(1000, lane.Length - Math.Max(0, linkAt - 900)));
+        Check(link.Contains("CheckSelectionPin"),
+            "db0837: hyperlink.bookmark checks pin");
+
+        // PPT cell formatting hash completeness (empty cells too:
+        // the loop already visits every row/column cell).
+        string ppt = Source("src", "OMNIX.Core", "Context",
+            "PowerPointHostAdapter.cs");
+        int cellAt = ppt.IndexOf("\"cellfill|\"",
+            StringComparison.Ordinal);
+        string cell = cellAt < 0 ? "" : ppt.Substring(cellAt,
+            Math.Min(14000, ppt.Length - cellAt));
+        Check(cell.Contains("cellFill.Transparency"),
+            "db0837: ppt cell fill transparency hashed");
+        Check(cell.Contains("NameComplexScript") &&
+              cell.Contains("Underline"),
+            "db0837: ppt cell complex font/underline hashed");
+        // Fresh slices (parallel hunt, verified in code):
+        // ^<digit> is literal math text, not a Word code.
+        var plan = WordReview.SimulateFindReplace(
+            "2^3 + 2^3", "2^3", "8", true, false);
+        Check(plan.MatchCount == 2 && plan.MatchCountReliable &&
+              plan.Reversible && plan.AfterText == "8 + 8",
+            "db0837: caret-digit find reliable+reversible",
+            plan.NotReversibleReason);
+        var plan2 = WordReview.SimulateFindReplace(
+            "x x", "x", "x^2", true, false);
+        Check(plan2.Reversible && plan2.AfterText == "x^2 x^2",
+            "db0837: caret-digit replace reversible",
+            plan2.NotReversibleReason);
+        // PPT bidi-spoof set: ALM + soft hyphen (WordLane parity).
+        Check(Try(() => PowerPointFidelity.ValidatePlainText(
+                  "Budget\u061C2026", "text")).StartsWith("THREW"),
+            "db0837: ppt ALM refused");
+        Check(Try(() => PowerPointFidelity.ValidateBoundedName(
+                  "Q1\u00ADReport", "name", 255)).StartsWith("THREW"),
+            "db0837: ppt soft hyphen refused");
+        Check(PowerPointFidelity.ValidatePlainText(
+                  "Budget 2026", "text") == "Budget 2026",
+            "db0837: ppt plain text still passes");
+        // Layout choice: text layout beats chart layout.
+        var layouts = new List<PowerPointFidelity.LayoutCandidate>
+        {
+            new PowerPointFidelity.LayoutCandidate
+            { Index = 1, Name = "A", HasTitle = true,
+              HasBody = true, HasNonTextPlaceholder = false,
+              PlaceholderCount = 2 },
+            new PowerPointFidelity.LayoutCandidate
+            { Index = 2, Name = "B", HasTitle = true,
+              HasBody = false, HasNonTextPlaceholder = true,
+              PlaceholderCount = 2 }
+        };
+        Check(PowerPointFidelity.ChooseLayout(layouts, true, false) == 1,
+            "db0837: title-only prefers text layout over chart");
+        Check(PowerPointFidelity.ChooseLayout(layouts, false, false) == 1,
+            "db0837: blank prefers text layout over chart");
+        // style.modify unknown keys refuse, not silently drop.
+        Check(Try(() => WordLane.PreviewText("style.modify",
+                  JObject.Parse(
+                      "{\"name\":\"X\",\"bold\":true,\"fontSzie\":14}")))
+              .StartsWith("THREW"),
+            "db0837: style.modify typo key refused");
+        Check(!Try(() => WordLane.PreviewText("style.modify",
+                  JObject.Parse(
+                      "{\"name\":\"X\",\"bold\":true,\"fontSize\":14}")))
+              .StartsWith("THREW"),
+            "db0837: style.modify valid keys pass");
+        // OneLine keeps manual line/page breaks visible.
+        Check(WordReview.OneLine("first\vsecond\fthird", 100) ==
+              "first¶second¶third",
+            "db0837: oneline breaks not glued",
+            WordReview.OneLine("first\vsecond\fthird", 100));
+
+        Check(cell.Contains("MarginLeft") &&
+              cell.Contains("MarginRight") &&
+              cell.Contains("MarginTop") &&
+              cell.Contains("MarginBottom") &&
+              cell.Contains("VerticalAnchor"),
+            "db0837: ppt cell margins/anchor hashed");
+    }
+
 }

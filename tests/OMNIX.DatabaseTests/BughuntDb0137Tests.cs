@@ -336,8 +336,8 @@ internal static class BughuntDb0137Tests
     {
         var kinds = Enum.GetValues(typeof(JournalRevertKind))
             .Cast<JournalRevertKind>().Select(k => (int)k).ToArray();
-        Check(kinds.Max() == 14 && kinds.Length == 15,
-            "bughunt-db0137: journal kinds 0..14 (13 = WordBookmark, 14 = ExcelShapeText db0737)",
+        Check(kinds.Max() == 15 && kinds.Length == 16,
+            "bughunt-db0137: journal kinds 0..15 (13 = ExcelShapeText, 14 = PowerPointSlideMove, 15 = WordBookmark)",
             string.Join(",", kinds));
         // Evidence-only: no snapshot / truncated / incomplete payload
         // must never claim reversible.
@@ -359,10 +359,10 @@ internal static class BughuntDb0137Tests
             "bughunt-db0137: truncated snapshot evidence-only");
         var unknown = new JournalEntry
         {
-            Snapshot = new JournalSnapshot { Kind = (JournalRevertKind)14 }
+            Snapshot = new JournalSnapshot { Kind = (JournalRevertKind)99 }
         };
         Check(!unknown.Reversible,
-            "bughunt-db0137: unknown kind 14 not reversible (not faked)");
+            "bughunt-db0137: unknown kind 99 not reversible (not faked)");
     }
 
     // ---- 10. summary formula checks carry expected values (P0) ----
@@ -469,6 +469,8 @@ internal static class BughuntDb0137Tests
         Check(!notesNoId.Reversible,
             "bughunt-db0137: notes revert needs stable SlideId");
         notesNoId.Snapshot.SlideId = 256;
+        notesNoId.DocumentKey = JournalEntry.DocumentKeyFor(
+            @"C:\Docs\Deck.pptx"); // db2207 guard, db0937b
         Check(notesNoId.Reversible,
             "bughunt-db0137: notes revert with SlideId reversible");
         var shapeNameOnly = new JournalEntry

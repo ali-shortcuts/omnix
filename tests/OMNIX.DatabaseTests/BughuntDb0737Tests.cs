@@ -321,6 +321,8 @@ internal static class BughuntDb0737Tests
         // in its args): Reject was silently unavailable.
         var entry = new JournalEntry
         {
+            DocumentKey = JournalEntry.DocumentKeyFor(
+                @"C:\docs\book.xlsx"),
             Snapshot = new JournalSnapshot
             {
                 Kind = JournalRevertKind.ExcelShapeText,

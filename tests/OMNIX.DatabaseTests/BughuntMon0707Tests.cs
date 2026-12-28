@@ -364,5 +364,44 @@ internal static class BughuntMon0707Tests
                 "mon0707 redact: short digit secret case-flip");
         }
         finally { LogRedactor.ClearKnownSecretsForTests(); }
+        // Aggregate overflow bucket collided with a real
+        // check literally named "other_omitted" (mon1337:
+        // bucket identity stable, real check escapes to _real).
+        var findings9 = new JArray();
+        for (int i = 0; i < 254; i++)
+            findings9.Add(new JObject
+            {
+                ["checkId"] = "a" + i.ToString("000"),
+                ["category"] = "c", ["severity"] = "info",
+                ["evidence"] = new JObject()
+            });
+        for (int i = 0; i < 5; i++)
+            findings9.Add(new JObject
+            {
+                ["checkId"] = "other_omitted",
+                ["category"] = "c", ["severity"] = "info",
+                ["evidence"] = new JObject()
+            });
+        findings9.Add(new JObject
+        {
+            ["checkId"] = "yyy", ["category"] = "c",
+            ["severity"] = "info",
+            ["evidence"] = new JObject()
+        });
+        for (int i = 0; i < 7; i++)
+            findings9.Add(new JObject
+            {
+                ["checkId"] = "zzz", ["category"] = "c",
+                ["severity"] = "info",
+                ["evidence"] = new JObject()
+            });
+        JObject byCheck9 = (JObject)BugMonitorAudit
+            .AuditAggregates(findings9)["byCheck"];
+        check(BugMonitor.SafeInt(byCheck9["other_omitted"], -1)
+                == 7 &&
+              BugMonitor.SafeInt(
+                  byCheck9["other_omitted_real"], -1) == 5,
+            "mon0707: aggregate bucket keeps real other_omitted");
+
     }
 }

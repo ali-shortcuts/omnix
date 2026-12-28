@@ -423,7 +423,13 @@ namespace OMNIX.Core.Ui
                     if (object.ReferenceEquals(_updateCts, cts))
                         _updateCts = null;
                     if (cts.IsCancellationRequested) return;
-                    UpdateCheckResult result = task.IsFaulted
+                    // Fully qualified: this file lives in
+                    // OMNIX.Core.Ui, whose own UpdateCheckResult
+                    // (About page parser) shadows the imported
+                    // OMNIX.Core.Updates.UpdateCheckResult that
+                    // UpdateService.CheckForUpdate returns.
+                    global::OMNIX.Core.Updates.UpdateCheckResult
+                        result = task.IsFaulted
                         ? null : task.Result;
                     if (result != null &&
                         (result.Status == UpdateStatus.UpdateAvailable ||

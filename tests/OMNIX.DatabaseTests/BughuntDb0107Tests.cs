@@ -311,6 +311,8 @@ internal static class BughuntDb0107Tests
         // fallback can delete a slide OMNIX did not create.
         var slideEntry = new JournalEntry
         {
+            DocumentKey = JournalEntry.DocumentKeyFor(
+                @"C:\docs\deck.pptx"),
             Snapshot = new JournalSnapshot
             {
                 Kind = JournalRevertKind.PowerPointNewSlide,
@@ -320,6 +322,7 @@ internal static class BughuntDb0107Tests
         Check(!slideEntry.Reversible,
             "bughunt-db0107: new-slide without SlideId not reversible");
         slideEntry.Snapshot.SlideId = 256;
+        slideEntry.Snapshot.PptCreatedContentHash = "abc"; // db0507
         Check(slideEntry.Reversible,
             "bughunt-db0107: new-slide with SlideId reversible");
         // Partial ExcelRange without an after-state cannot prove what

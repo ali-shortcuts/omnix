@@ -46,13 +46,33 @@ public static class Bughunt1837Tests
                   DesignSystem.MoneyFormatEn,
             "1837: USD/PKR/discount-amount money formats, cents kept");
 
+        // Merged monitor lane superseded the original source
+        // strings with stronger behaviour: a transient read
+        // failure queues instead of quarantining/overwriting
+        // history, and the deferred-info debounce flushes at
+        // a 10s max age (was 30s), not only after quiet.
         string monitor = ReadSource("src/OMNIX.Core/Logging/BugMonitor.cs");
-        check(monitor.Contains("Transient lock/IO errors are NOT corruption") &&
-              monitor.Contains("ageMs < 30000"),
+        DateTime now = DateTime.UtcNow;
+        check(monitor.Contains("transientFailure") &&
+              monitor.Contains("queue instead of writing") &&
+              BugMonitor.DeferredFlushDue(
+                  now.AddSeconds(-11), now, now) &&
+              !BugMonitor.DeferredFlushDue(
+                  now.AddSeconds(-5), now, now) &&
+              BugMonitor.DeferredFlushDue(
+                  now.AddSeconds(-5), now.AddSeconds(-2), now),
             "1837: file lock keeps history; debounce has max age");
+        // deterministic_build maps to outcome=success in the
+        // rich-event path (severity info follows from the
+        // success outcome) and is not a failure status; the
+        // old ternary string no longer exists in the merge.
         string journal = ReadSource(
             "src/OMNIX.Core/Logging/RuntimeDiagnosticJournal.cs");
-        check(journal.Contains("== \"deterministic_build\" ? \"info\""),
+        check(journal.Contains("status == \"deterministic_build\" ||") &&
+              !RuntimeDiagnosticJournal.IsFailureStatus(
+                  "deterministic_build") &&
+              RuntimeDiagnosticJournal.OutcomeOf(
+                  "deterministic_build", null) == "success",
             "1837: deterministic_build not recorded as warning/failure");
         string gateway = ReadSource("src/OMNIX.Core/AiGateway/AiGateway.cs");
         check(gateway.Contains("SalvagedTruncated write") &&

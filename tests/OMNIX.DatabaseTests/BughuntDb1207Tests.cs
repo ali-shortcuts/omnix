@@ -191,7 +191,11 @@ internal static class BughuntDb1207Tests
         var plan = DatabaseCompiler.Compile(spec);
         var summary = plan.Stages.FirstOrDefault(s => s.Id == "db-summary");
         string rows = summary == null ? "" : summary.Args["rows"].ToString();
-        Check(rows.Contains("COUNTIF(") && !rows.Contains("۵"),
+        // Typed criteria compile to the exact SUMPRODUCT twin
+        // (db1137), not COUNTIF; criteria stays invariant "5".
+        Check((rows.Contains("COUNTIF(") ||
+               rows.Contains("SUMPRODUCT(")) &&
+              rows.Contains("=5") && !rows.Contains("۵"),
             "bughunt-db1207: summary formula uses invariant criteria",
             rows);
         var check = summary == null ? null : summary.Checks

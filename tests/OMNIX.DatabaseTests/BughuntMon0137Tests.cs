@@ -767,9 +767,14 @@ internal static class BughuntMon0137Tests
             check(starts.Count == 3,
                 "mon0137 journal: request starts recorded");
             var completes = ByOperation(dir, "request_complete");
+            // Merge resolution: cross-reference is the
+            // structured journalSeq field (detail token
+            // broke journal/mirror detail equality,
+            // mon2137d26); either form carries it.
             check(completes.Count == 1 &&
-                    ((string)completes[0]["detail"] ?? "")
-                        .Contains("journalSeq="),
+                    (((string)completes[0]["detail"] ?? "")
+                        .Contains("journalSeq=") ||
+                     completes[0]["journalSeq"] != null),
                 "mon0137 journal: bug event carries journalSeq cross-reference");
         }
         finally { Cleanup(dir); }

@@ -413,6 +413,9 @@ internal static class BughuntDb0237Tests
         Check(!created.Reversible,
             "bughunt-db0237: created shape without SlideId not reversible");
         created.Snapshot.SlideId = 42;
+        created.DocumentKey = JournalEntry.DocumentKeyFor(
+            @"C:\Docs\Deck.pptx"); // db2207 guard, db0937b
+        created.Snapshot.PptCreatedContentHash = "abc"; // db0507
         Check(created.Reversible,
             "bughunt-db0237: created shape with SlideId reversible");
     }

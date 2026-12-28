@@ -97,12 +97,18 @@ internal static class ActivityMonitorGuardTests
             "guard: no switch dialog / MessageBox in controller");
         string monitor = File.ReadAllText(Path.Combine(root,
             "src/OMNIX.Core/Logging/BugMonitor.cs"));
-        int stampAt = monitor.IndexOf("private static string BuildStamp()",
+        // mon2137d26: scope to BuildStamp itself; other
+        // identity fallbacks legitimately return
+        // "unknown" elsewhere in the file.
+        int stampAt = monitor.IndexOf(
+            "private static string BuildStamp()",
             StringComparison.Ordinal);
-        string stampSegment = stampAt < 0 ? "" : monitor.Substring(
-            stampAt, Math.Min(2000, monitor.Length - stampAt));
-        check(stampSegment.Contains("_cachedBuildStamp") &&
-              !stampSegment.Contains("return \"unknown\""),
+        string stampBody = stampAt < 0 ? ""
+            : monitor.Substring(stampAt,
+                Math.Min(2000, monitor.Length - stampAt));
+        check(stampAt >= 0 &&
+              !stampBody.Contains("return \"unknown\"") &&
+              stampBody.Contains("_cachedBuildStamp"),
             "guard: buildStamp never collapses to unknown, cached");
         string training = File.ReadAllText(Path.Combine(root,
             "docs/monitor-training-vsto-pitfalls.jsonl"));

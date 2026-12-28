@@ -168,6 +168,12 @@ namespace OMNIX.Core.Ui
             new List<Tools.JournalEntry>();
         private string _pendingResultFa;
         private string _pendingResultEn;
+        // Journal entries already shown in this pane, so persisted
+        // pending entries re-offered after a restart are not
+        // re-attached under every later bubble.
+        private readonly HashSet<string> _shownJournalIds =
+            new HashSet<string>();
+        private string _journalLoadedForPath;
 
         public void NoteToolJournal(Tools.JournalEntry entry)
         {
@@ -240,7 +246,52 @@ namespace OMNIX.Core.Ui
                 entries = new List<Tools.JournalEntry>(_pendingJournal);
                 _pendingJournal.Clear();
             }
-            if (bubble == null || entries.Count == 0) return;
+            if (bubble == null) return;
+            // The journal was write-only: Load had no caller, so a
+            // pending Reject from before a restart sat on disk but
+            // was never offered again. Merge this document's
+            // undecided persisted entries (once per pane).
+            try
+            {
+                var identity = _adapter as
+                    Context.IRequestScopeIdentityHost;
+                string documentPath = identity == null ? null
+                    : identity.ReadScopeIdentity().DocumentPath;
+                // Reload only when the document identity changes
+                // (first bubble, Save As): Load decrypts the file.
+                var persisted = new List<Tools.JournalEntry>();
+                if (!string.Equals(_journalLoadedForPath,
+                        documentPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    persisted = Tools.ChangeJournalStore
+                        .PendingForDocument(
+                            Tools.ChangeJournalStore.Default.Load(),
+                            _adapter.Host.ToString(), documentPath);
+                    // Cache only after a successful load: Load throws
+                    // on a corrupt/oversize/undecryptable journal,
+                    // and caching first meant pending entries were
+                    // never re-offered in this pane even after the
+                    // file was repaired or replaced.
+                    _journalLoadedForPath = documentPath;
+                }
+                foreach (var entry in persisted)
+                {
+                    entry.Persisted = true;
+                    if (!entries.Any(e => e.Id == entry.Id))
+                        entries.Add(entry);
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("ui", "Journal reload failed", ex);
+            }
+            lock (_citationGate)
+            {
+                entries = entries.Where(e =>
+                    string.IsNullOrEmpty(e.Id) ||
+                    _shownJournalIds.Add(e.Id)).ToList();
+            }
+            if (entries.Count == 0) return;
             bool persian = Localization.Strings.IsPersian(
                 SettingsManager.Instance.Settings.UiLanguage);
             bubble.SetJournalEntries(entries, persian,
@@ -251,10 +302,22 @@ namespace OMNIX.Core.Ui
                     try
                     {
                     bool accepted = entry.Accept();
-                    if (accepted) Tools.ChangeJournalStore.Default.UpdateState(entry);
+                    bool persisted = !accepted ||
+                        Tools.ChangeJournalStore.Default.UpdateState(entry);
+                    if (accepted && !persisted)
+                    {
+                        // The decision stands in this pane but did
+                        // not reach disk: after a restart the entry
+                        // is pending again. Never swallow that.
+                        entry.Persisted = false;
+                        Logger.Error("ui",
+                            "Journal accept state not persisted", null);
+                    }
                     // Never record "accepted" for a refused accept.
                     RuntimeDiagnosticJournal.Event("change_journal", entry.ToolName,
-                        accepted ? "accepted" : "accept_refused",
+                        !accepted ? "accept_refused"
+                            : persisted ? "accepted"
+                            : "accept_persist_failed",
                         null, null, "host=" + entry.Host);
                     }
                     catch (Exception ex) { Logger.Error("ui", "Journal accept failed", ex); }
@@ -275,9 +338,18 @@ namespace OMNIX.Core.Ui
                         catch (Exception ex) { error = ex.Message; }
                     }
                     entry.MarkRejected(reverted, error);
-                    Tools.ChangeJournalStore.Default.UpdateState(entry);
+                    bool persisted = Tools.ChangeJournalStore.Default
+                        .UpdateState(entry);
+                    if (!persisted)
+                    {
+                        entry.Persisted = false;
+                        Logger.Error("ui",
+                            "Journal reject state not persisted", null);
+                    }
                     RuntimeDiagnosticJournal.Event("change_journal", entry.ToolName,
-                        reverted ? "rejected_reverted" : "revert_failed",
+                        !persisted ? "reject_persist_failed"
+                            : reverted ? "rejected_reverted"
+                            : "revert_failed",
                         null, null, "host=" + entry.Host);
                     return reverted;
                 },
@@ -486,7 +558,7 @@ namespace OMNIX.Core.Ui
                 // writes keep the explicit modal. Apply resumes the staged
                 // executor immediately — never a silent disappearance.
                 var mode = _toolExecutor.EffectiveMode();
-                if (!AgentModePolicy.RequiresConfirmation(mode, preview.ToolName, preview.ArgumentsJson))
+                if (!ConfirmationPresentation.RequiresConfirmation(mode, preview))
                 {
                     RuntimeDiagnosticJournal.Event("write_policy", preview.ToolName,
                         mode == AgentMode.Edit ? "edit_mode_auto_apply" : "ask_mode_blocked",
@@ -779,6 +851,9 @@ namespace OMNIX.Core.Ui
 
             _gateway.Privacy.ResetSession();
             _gateway.Privacy.CloudConfirmationCallback = null;
+            // Unsubscribe the gateway from the SettingsManager
+            // singleton so a disposed pane's gateway is not retained.
+            _gateway.Dispose();
             // Detach executor callbacks capturing this controller/View so a
             // retained gateway/executor cannot call into a disposed pane.
             _toolExecutor.ResultObserver = null;

@@ -222,7 +222,11 @@ public static class Bughunt1907DbTests
         check(summaryJson.Contains("#,##0.00"),
             "1907db average: two decimals, not hidden by whole-unit format");
 
-        // ---- D4 numeric criteria SUMPRODUCT semantics ----
+        // ---- D4 literal criteria SUMPRODUCT semantics ----
+        // FormulaCatalog criteria are literal text (db0807/
+        // db2307): "100" matches text "100" only in the twin;
+        // typed numeric summary criteria take the compiler's
+        // ISNUMBER form instead. Exclusion is Exclude(v).
         string longText = new string('x', 300);
         string countIfs = FormulaCatalog.CountIfs("S", 5, 204,
             new List<KeyValuePair<string, string>>
@@ -230,18 +234,19 @@ public static class Bughunt1907DbTests
                 new KeyValuePair<string, string>("A", "100"),
                 new KeyValuePair<string, string>("B", longText)
             });
-        check(countIfs.Contains("ISNUMBER('S'!$A$5:$A$204)") &&
-              countIfs.Contains("=100)") &&
-              countIfs.Contains("=\"100\""),
-            "1907db criteria: numeric criteria matches numeric and text cells in SUMPRODUCT form");
+        check(countIfs.Contains("SUMPRODUCT(") &&
+              countIfs.Contains("=\"100\"") &&
+              !countIfs.Contains("ISNUMBER('S'!$A$5:$A$204)"),
+            "1907db criteria: numeric-looking criteria stays literal in SUMPRODUCT form");
         string excluded = FormulaCatalog.CountIfs("S", 5, 204,
             new List<KeyValuePair<string, string>>
             {
-                new KeyValuePair<string, string>("A", "<>0"),
+                new KeyValuePair<string, string>("A",
+                    FormulaCatalog.Exclude("0")),
                 new KeyValuePair<string, string>("B", longText)
             });
-        check(excluded.Contains("ISNUMBER") && excluded.Contains("=0)"),
-            "1907db criteria: numeric exclusion is the exact complement (blanks kept)");
+        check(excluded.Contains("'S'!$A$5:$A$204<>\"0\""),
+            "1907db criteria: exclusion is the exact complement (blanks kept)");
 
         // ---- D12 create_data_table bidi / hiding formats ----
         check(Throws(() => ExcelTablePlanValidator.ValidatePlan(
@@ -298,7 +303,7 @@ public static class Bughunt1907DbTests
               wordLaneCom.Contains("public static void RequireWritable"),
             "1907word writable: precheck on engine/extensions/lane paths (contract)");
         check(wordEngine.Contains("WordReview.AppliedHeaderFooterText") &&
-              extensions.Contains("Tools.WordReview.AppliedHeaderFooterText"),
+              extensions.Contains("WordReview.AppliedHeaderFooterText"),
             "1837word header/footer: primary + first-page text cleaned (contract)");
         check(extensions.Contains("refusing an ambiguous delete") &&
               wordLaneCom.Contains("refusing to write a value outside the list"),

@@ -9,20 +9,24 @@ namespace OMNIX.Core.Util
     public static class ProcessLauncher
     {
         // True only when the OS handler was actually started: the
-        // markdown click particle records the truthful outcome.
-        public static bool Open(string url) { return TryOpen(url); }
-
-        /// <summary>True only when the shell actually launched the
-        /// target, so callers can show a failure instead of silence.</summary>
-        public static bool TryOpen(string url)
+        // markdown click particle used to record opened=true even
+        // for links refused here (metadata host, credentials).
+        /// <summary>The one link-openability predicate, shared
+        /// by the markdown renderer and this launcher: a link
+        /// the launcher would refuse (embedded credentials,
+        /// metadata host, hostless, mailto with prefilled
+        /// headers) must never render as a clickable dead link
+        /// with the credentials in its tooltip.</summary>
+        public static bool IsOpenable(string url)
         {
-            if (string.IsNullOrWhiteSpace(url)) return false;
-            // Defense in depth at the shell boundary itself: model output
-            // reaches this via markdown links, so only web/mail targets
-            // may ever reach UseShellExecute (no file:, ms-* handlers,
-            // UNC paths or executables), and never with embedded
-            // credentials disguising the real host.
             Uri uri;
+            return IsOpenable(url, out uri);
+        }
+
+        public static bool IsOpenable(string url, out Uri uri)
+        {
+            uri = null;
+            if (string.IsNullOrWhiteSpace(url)) return false;
             string trimmed = url.Trim();
             bool allowed = Uri.TryCreate(trimmed, UriKind.Absolute, out uri) &&
                 string.IsNullOrEmpty(uri.UserInfo) &&
@@ -43,6 +47,26 @@ namespace OMNIX.Core.Util
                           uri.Host.Length > 0 &&
                           !Security.EndpointPolicy.IsMetadataHost(uri.Host);
             }
+            return allowed;
+        }
+
+        /// <summary>True only when the shell actually launched the
+        /// target, so callers can show a failure instead of silence.
+        /// Open is the same truthful outcome (markdown click
+        /// particle records it).</summary>
+        public static bool TryOpen(string url) { return Open(url); }
+
+        public static bool Open(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return false;
+            // Defense in depth at the shell boundary itself: model output
+            // reaches this via markdown links, so only web/mail targets
+            // may ever reach UseShellExecute (no file:, ms-* handlers,
+            // UNC paths or executables), and never with embedded
+            // credentials disguising the real host.
+            Uri uri;
+            string trimmed = url.Trim();
+            bool allowed = IsOpenable(trimmed, out uri);
             if (!allowed)
             {
                 Logging.Logger.Error("ui", "Refused to open non-web link.", null);

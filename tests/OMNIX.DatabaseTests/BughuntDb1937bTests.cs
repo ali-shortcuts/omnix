@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using OMNIX.Core.Agent.Database;
 
-// Database lane B 19:37: numeric summary criteria in SUMPRODUCT form,
+// Database lane B 19:37: literal summary criteria in SUMPRODUCT form,
 // constant /0, duplicate aggregate terms, lookup/autoFrom key types,
 // NumberToWords rounding at 10^15, sample-number coercion, percent
 // convention. Average-decimals display lives in the compiler/design
@@ -44,9 +44,14 @@ internal static class BughuntDb1937bTests
     private static void NumericCriteria()
     {
         string longText = new string('ل', 300);
-        // A long second criteria pushes the metric into SUMPRODUCT;
-        // the numeric "5" must still match numeric cells (COUNTIFS
-        // coerces it), not only text "5".
+        // Literal-criteria contract (db0807/db2307, superseding
+        // the COUNTIFS-coercion reading): FormulaCatalog criteria
+        // are literal text — "5" is a code matching text "5"
+        // only, even when a long companion criteria forces the
+        // SUMPRODUCT twin. Typed numeric summary criteria are
+        // routed by the compiler to its ISNUMBER form before
+        // reaching this catalogue (db0807 G7), so no numeric
+        // column is silently counted as text here.
         string sumIfs = FormulaCatalog.SumIfs("S", "B", 5, 204,
             new List<KeyValuePair<string, string>>
             {
@@ -54,33 +59,37 @@ internal static class BughuntDb1937bTests
                 new KeyValuePair<string, string>("C", longText)
             });
         Check(sumIfs.Contains("SUMPRODUCT(") &&
-              sumIfs.Contains("ISNUMBER('S'!$A$5:$A$204)") &&
-              sumIfs.Contains("'S'!$A$5:$A$204=5") &&
-              sumIfs.Contains("'S'!$A$5:$A$204=\"5\""),
-            "db1937b numeric criteria: SUMPRODUCT matches numeric and text 5",
+              sumIfs.Contains("'S'!$A$5:$A$204=\"5\"") &&
+              !sumIfs.Contains("ISNUMBER('S'!$A$5:$A$204)"),
+            "db1937b numeric criteria: SUMPRODUCT matches literal text 5",
             sumIfs);
-        // Exclusion "<>5" must exclude numeric 5 too, blanks stay in.
+        // Exclusion is spelled Exclude(v) (plain "<>5" is the
+        // literal choice "<>5"); the exact complement keeps
+        // blanks in, as COUNTIFS "<>5" does.
         string countIfs = FormulaCatalog.CountIfs("S", 5, 204,
             new List<KeyValuePair<string, string>>
             {
-                new KeyValuePair<string, string>("A", "<>5"),
+                new KeyValuePair<string, string>("A",
+                    FormulaCatalog.Exclude("5")),
                 new KeyValuePair<string, string>("C", longText)
             });
-        Check(countIfs.Contains("ISNUMBER('S'!$A$5:$A$204)") &&
-              countIfs.Contains("=0)"),
-            "db1937b numeric criteria: SUMPRODUCT exclusion drops numeric 5",
+        Check(countIfs.Contains("'S'!$A$5:$A$204<>\"5\""),
+            "db1937b numeric criteria: SUMPRODUCT exclusion drops literal 5",
             countIfs);
-        // The AverageIfs guard is always SUMPRODUCT, even for short
-        // criteria: a numeric exclusion there zeroed the guard.
+        // The AverageIfs guard is always SUMPRODUCT: it must
+        // count exactly the rows the exact twin sums (literal
+        // exclusion in both), never a numeric-coercion guard
+        // over a literal value, and the value stays unrounded.
         string average = FormulaCatalog.AverageIfs("S", "B", 5, 204,
             new List<KeyValuePair<string, string>>
             {
-                new KeyValuePair<string, string>("A", "<>0")
+                new KeyValuePair<string, string>("A",
+                    FormulaCatalog.Exclude("0"))
             });
-        Check(average.Contains("ISNUMBER('S'!$A$5:$A$204)") &&
-              average.Contains("=0)") &&
+        Check(average.Contains("'S'!$A$5:$A$204<>\"0\"") &&
+              !average.Contains("ISNUMBER('S'!$A$5:$A$204)") &&
               !average.Contains("ROUND("),
-            "db1937b numeric criteria: average guard numeric, value unrounded",
+            "db1937b numeric criteria: average guard literal, value unrounded",
             average);
         // Text criteria keep the literal form.
         string text = FormulaCatalog.CountIfs("S", 5, 204,
@@ -213,7 +222,7 @@ internal static class BughuntDb1937bTests
             "{\"key\":\"price\",\"label\":\"نرخ\",\"type\":\"money\"," +
             "\"autoFrom\":{\"entity\":\"goods\",\"matchField\":\"name\",\"valueField\":\"unit\"}}]," +
             "\"rows\":[{\"good\":\"برنج\"}]}]}";
-        Check(Rejected(textPull, "must pull a numeric"),
+        Check(Rejected(textPull, "is not numeric"),
             "db1937b lookup: numeric autoFrom from text rejected");
         // Already fixed before this cycle: aggregate key-family check.
         string aggregateMismatch =

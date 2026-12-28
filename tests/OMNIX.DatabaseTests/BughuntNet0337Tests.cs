@@ -1,3 +1,4 @@
+using OMNIX.Core.AiGateway.Http;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -252,5 +253,171 @@ public static class BughuntNet0337Tests
                   manager.Contains("skipped_lock_held"),
                 "net0337: queued key-deletion overlay + save particles wired");
         }
+    }
+}
+
+// ---- Lane-side counterpart (post-freeze net lane, same cycle name,
+// different checks): kept whole as BughuntNet0337LaneTests so neither side's
+// checks are lost in the merge. ----
+
+// Provider/mode/settings bug-hunt lane (2026-12-25 03:37). Mocked shapes
+// only; no live provider calls, no real keys.
+public static class BughuntNet0337LaneTests
+{
+    private static string Source(params string[] parts)
+    {
+        var dir = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "OMNIX.sln")))
+            dir = dir.Parent;
+        string path = dir != null ? dir.FullName : Directory.GetCurrentDirectory();
+        foreach (string part in parts) path = Path.Combine(path, part);
+        return File.Exists(path) ? File.ReadAllText(path) : "";
+    }
+
+    public static void Run(Action<bool, string> check)
+    {
+        // Pasted Gemini tuned-model / model-resource URLs reduce to the
+        // version base, like the models/<id>:generateContent paste.
+        check(ProviderProtocol.NormalizeBaseUrlForMode(
+                  "https://generativelanguage.googleapis.com/v1beta/tunedModels/abc:generateContent",
+                  CustomApiMode.Gemini) ==
+              "https://generativelanguage.googleapis.com/v1beta" &&
+              ProviderProtocol.NormalizeBaseUrlForMode(
+                  "https://generativelanguage.googleapis.com/v1beta/tunedModels/abc:streamGenerateContent",
+                  CustomApiMode.Gemini) ==
+              "https://generativelanguage.googleapis.com/v1beta" &&
+              ProviderProtocol.NormalizeBaseUrlForMode(
+                  "https://generativelanguage.googleapis.com/v1beta/models/gemini-x",
+                  CustomApiMode.Gemini) ==
+              "https://generativelanguage.googleapis.com/v1beta" &&
+              ProviderProtocol.NormalizeBaseUrlForMode(
+                  "https://generativelanguage.googleapis.com/v1beta",
+                  CustomApiMode.Gemini) ==
+              "https://generativelanguage.googleapis.com/v1beta",
+            "net0337 gemini tuned/model paste reduces to base");
+
+        // Anthropic message_delta stop_reason and Ollama done_reason are
+        // terminal verdicts even when message_stop/done:true never comes
+        // (compatible gateways close right after the verdict); a tool_use
+        // verdict must not be discarded as a truncated stream.
+        var anthropic = new ProviderStreamTracker();
+        Newtonsoft.Json.Linq.JObject chunk;
+        anthropic.Observe("{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}", out chunk);
+        anthropic.Observe(
+            "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":3}}",
+            out chunk);
+        check(anthropic.IsComplete &&
+              anthropic.FinishReason == ProviderProtocol.FinishToolCalls &&
+              ProviderProtocol.ShouldAcceptEofWithVerdict(anthropic.FinishReason),
+            "net0337 anthropic verdict EOF accepted incl tool calls");
+        var ollama = new ProviderStreamTracker();
+        ollama.Observe(
+            "{\"message\":{\"content\":\"hi\"},\"done_reason\":\"stop\"}", out chunk);
+        check(ollama.FinishReason == ProviderProtocol.FinishStop &&
+              ProviderProtocol.ShouldAcceptEofWithVerdict(ollama.FinishReason) &&
+              !ProviderProtocol.ShouldAcceptEofWithVerdict(null) &&
+              !ProviderProtocol.ShouldAcceptEofWithVerdict(
+                  ProviderProtocol.FinishError) &&
+              !ProviderProtocol.ShouldAcceptEofWithVerdict("weird_reason"),
+            "net0337 ollama done_reason verdict EOF accepted, unknown strict");
+        check(Source("src", "OMNIX.Core", "AiGateway", "Http",
+                  "OpenAiCompatibleClient.cs")
+                  .Contains("ShouldAcceptEofWithVerdict") &&
+              Source("src", "OMNIX.Core", "AiGateway", "Adapters",
+                  "OllamaAdapter.cs").Contains("ShouldAcceptEofWithVerdict"),
+            "net0337 client/ollama wire verdict EOF acceptance");
+
+        string gateway = Source("src", "OMNIX.Core", "AiGateway", "AiGateway.cs");
+        string privacy = Source("src", "OMNIX.Core", "AiGateway", "PrivacyGate.cs");
+        string resilience0 = Source("src", "OMNIX.Core", "AiGateway", "Resilience.cs");
+
+        // Per-class retry budgets: two transient failures must not eat
+        // the 429's one short-Retry-After refill retry, and a transient
+        // failure must not eat the generic defensive retry.
+        // (transient, rateLimit, generic) retries already spent.
+        check(ProviderProtocol.RetryBudgetAllows(2, 0, 0, true, false) &&
+              !ProviderProtocol.RetryBudgetAllows(0, 1, 0, true, false) &&
+              !ProviderProtocol.RetryBudgetAllows(2, 0, 0, false, false) &&
+              ProviderProtocol.RetryBudgetAllows(1, 0, 0, false, true) &&
+              !ProviderProtocol.RetryBudgetAllows(0, 0, 1, false, true) &&
+              !ProviderProtocol.RetryBudgetAllows(2, 1, 0, false, true),
+            "net0337 per-class retry budgets with total ceiling");
+        check(resilience0.Contains("RetryBudgetAllows"),
+            "net0337 resilience wires per-class retry budget");
+
+
+        // Privacy tightening CloudAllowed -> AskBeforeSending during the
+        // retry wait: approval must be re-checked under the CURRENT
+        // mode identity, not the identity approved at round start.
+        check(ProviderProtocol.RetryResendBlocked(
+                  "AskBeforeSending", false, false) &&
+              !ProviderProtocol.RetryResendBlocked(
+                  "AskBeforeSending", true, false) &&
+              !ProviderProtocol.RetryResendBlocked(
+                  "AskBeforeSending", false, true) &&
+              ProviderProtocol.RetryResendBlocked("LocalOnly", true, true) &&
+              !ProviderProtocol.RetryResendBlocked("CloudAllowed", false, false) &&
+              gateway.Contains("RetryResendBlocked") &&
+              gateway.Contains("modeNowIdentity"),
+            "net0337 retry privacy recheck uses current mode identity");
+
+        // Round deadline: retry-wait extensions accumulate; the second
+        // wait must not shrink the deadline earned by the first.
+        check(ProviderProtocol.RoundDeadlineRemainingMs(
+                  180000, 205000, 60000, 600000) == 35000 &&
+              ProviderProtocol.RoundDeadlineRemainingMs(
+                  180000, 170000, 30000, 20000) == 20000 &&
+              gateway.Contains("RoundDeadlineRemainingMs") &&
+              gateway.Contains("retryWaitExtensionMs"),
+            "net0337 round deadline extensions accumulate");
+
+        // Health circuit is per destination in effect: changing the
+        // custom/agentrouter endpoint or Cloudflare account must reset
+        // it like an API-key change, or host B inherits host A's cooldown.
+        check(gateway.Contains("HasField(\"CustomProvider\")") &&
+              gateway.Contains("HasField(\"AgentRouter\")") &&
+              gateway.Contains("HasField(\"CloudflareAccountId\")"),
+            "net0337 endpoint/account change resets health circuit");
+
+        // Local probes record against the model-keyed health state the
+        // gateway actually consults, not model-less state.
+        check(privacy.Contains("RecordSuccess(p.Info.Id, LocalModel(p.Info.Id)") &&
+              privacy.Contains("RecordFailure(p.Info.Id, LocalModel(p.Info.Id)"),
+            "net0337 local probe health is model-keyed");
+
+        // EndpointConfig returns a clone: mutating it must not mutate
+        // live settings (destination change bypassing save/rollback).
+        var settings = new OmnixSettings();
+        var config = settings.EndpointConfig("custom");
+        string originalBase = config.BaseUrl;
+        config.BaseUrl = "https://evil.example/v1";
+        config.Model = "evil-model";
+        check(settings.EndpointConfig("custom").BaseUrl == originalBase &&
+              settings.EndpointConfig("custom").Model != "evil-model" &&
+              settings.EndpointConfig("agentrouter").BaseUrl ==
+                  "https://agentrouter.org/v1",
+            "net0337 endpoint config clone cannot mutate live settings");
+        var edited = settings.EndpointConfig("custom");
+        edited.Model = "chosen-model";
+        settings.SetEndpointConfig("custom", edited);
+        edited.Model = "later-mutation";
+        check(settings.EndpointConfig("custom").Model == "chosen-model",
+            "net0337 endpoint config explicit write-back persists clone");
+        check(Source("src", "OMNIX.Core", "AiGateway", "Adapters",
+                  "CompatiblePresetAdapter.cs")
+                  .Contains("RequiresApiKey") &&
+              Source("src", "OMNIX.Core", "Settings", "SettingsManager.cs")
+                  .Contains("priorPlain"),
+            "net0337 preset key guard + setapikey rollback wired");
+
+        // Null/empty replies are not health successes: they must not
+        // clear the circuit or the failure streak.
+        check(!ProviderProtocol.IsUsableReply(null, 0, "stop") &&
+              !ProviderProtocol.IsUsableReply("  ", 0, null) &&
+              ProviderProtocol.IsUsableReply("hi", 0, "stop") &&
+              ProviderProtocol.IsUsableReply(null, 1, "tool_calls") &&
+              ProviderProtocol.IsUsableReply(null, 0, "content_filter") &&
+              gateway.Contains("IsUsableReply"),
+            "net0337 empty reply not recorded as health success");
     }
 }

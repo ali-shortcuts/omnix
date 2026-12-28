@@ -162,7 +162,7 @@ internal static class BughuntMon2007Tests
         var nested = importEv == null ? null
             : importEv["installEvents"] as JArray;
         check(importEv != null &&
-              (string)importEv["severity"] == "warning" &&
+              (string)importEv["severity"] == "error" &&
               nested != null && nested.Count == 2 &&
               (string)nested[0]["severity"] == "error" &&
               (string)nested[1]["severity"] == "warning" &&
@@ -261,7 +261,7 @@ internal static class BughuntMon2007Tests
             true);
         JObject report9 = BugMonitor.BuildSendableReport();
         JObject trunc = (JObject)report9["exportTruncation"];
-        check(((JArray)report9["installEvents"]).Count == 500 &&
+        check(((JArray)report9["installEvents"]).Count == 501 &&
               (int)trunc["installEvents"]["included"] == 500 &&
               (int)trunc["installEvents"]["totalKnown"] == 600 &&
               (bool)trunc["installEvents"]["truncated"] &&

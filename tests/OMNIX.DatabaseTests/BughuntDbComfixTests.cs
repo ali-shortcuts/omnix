@@ -262,17 +262,19 @@ internal static class BughuntDbComfixTests
 
     private static void StageIdBound()
     {
-        // Duplicate long field keys (code-built spec) produce duplicate
-        // long stage ids; repeated shortening must stay within 40 chars
-        // and unique.
+        // Distinct long field keys sharing the truncation prefix
+        // (code-built spec) produce colliding long stage ids;
+        // repeated shortening must stay within 40 chars and
+        // unique. (Truly duplicate keys are refused by
+        // GuardSpecBounds: Field(key) would be ambiguous.)
         var spec = new DatabaseSpec { Title = "Database", Language = "en" };
         var entity = new DbEntity { Key = "e", Sheet = "Sheet", Title = "Sheet" };
         entity.Fields.Add(new DbField
-            { Key = "a_very_long_field_key_for_testing", Label = "One", Type = "text" });
+            { Key = "a_very_long_field_key_for_testing_one", Label = "One", Type = "text" });
         entity.Fields.Add(new DbField
-            { Key = "a_very_long_field_key_for_testing", Label = "Two", Type = "text" });
+            { Key = "a_very_long_field_key_for_testing_two", Label = "Two", Type = "text" });
         entity.Fields.Add(new DbField
-            { Key = "a_very_long_field_key_for_testing", Label = "Three", Type = "text" });
+            { Key = "a_very_long_field_key_for_testing_three", Label = "Three", Type = "text" });
         spec.Entities.Add(entity);
         var plan = DatabaseCompiler.Compile(spec);
         Check(plan.Stages.All(s => s.Id.Length <= 40),
@@ -297,7 +299,9 @@ internal static class BughuntDbComfixTests
         double value;
         bool ok = DatabaseCompiler.TryEvaluateFormula(spec, entity,
             entity.Field("plus_one"), entity.Rows[0], out value);
-        Check(ok && value == 1000000000000000d,
+        // 1000 * 10^12 + 1, exact in double (< 2^53): the
+        // exponent-form intermediate must not swallow the +1.
+        Check(ok && value == 1000000000000001d,
             "bughunt-db: chained formula evaluates through exponent form",
             ok ? value.ToString("R") : "evaluation failed");
     }

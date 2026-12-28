@@ -321,7 +321,8 @@ internal static class BughuntDb0607Tests
             "{\"key\":\"amount\",\"label\":\"مبلغ\",\"type\":\"money\"}]," +
             "\"rows\":[{\"student\":\"1\",\"amount\":100}]}]}",
             out errors);
-        Check(lookup == null && errors.Any(e => e.Contains("id sequence") || e.Contains("numeric (id)")), // HEAD wording
+        Check(lookup == null && errors.Any(e =>
+                e.Contains("id sequence") || e.Contains("is numeric (id)")),
             "bughunt-db0607: lookup on id sequence refused",
             string.Join("; ", errors));
         var total = DatabaseSpecParser.Parse(

@@ -20,10 +20,7 @@ internal static class BughuntMon1037Tests
         Logger.OfficeVersion = "16.0";
         BugMonitorAudit.ResetForTests();
         DualMonitor.Reset();
-        typeof(Logger).GetField("_baseDir",
-            System.Reflection.BindingFlags.NonPublic |
-            System.Reflection.BindingFlags.Static)
-            .SetValue(null, dir);
+        Logger.OverrideBaseDir = dir;
         return dir;
     }
 
@@ -32,10 +29,7 @@ internal static class BughuntMon1037Tests
         BugMonitor.OverrideLogsDir = null;
         BugMonitorAudit.ResetForTests();
         DualMonitor.Reset();
-        typeof(Logger).GetField("_baseDir",
-            System.Reflection.BindingFlags.NonPublic |
-            System.Reflection.BindingFlags.Static)
-            .SetValue(null, null);
+        Logger.OverrideBaseDir = null;
         try { Directory.Delete(dir, true); } catch { }
     }
 

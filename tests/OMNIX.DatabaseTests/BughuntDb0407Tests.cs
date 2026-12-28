@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json.Linq;
 using OMNIX.Core.Agent.Database;
+using System.IO;
+using OMNIX.Core.Context;
+using OMNIX.Core.Tools;
 
 // Database/formula leftovers (04:07 lane, base 02f6796): COUNTIF-family
 // criteria over Excel's 255-char limit, distinct-count wildcard/255
@@ -51,6 +54,11 @@ internal static class BughuntDb0407Tests
         Action<object, object, string> eq)
     {
         _check = check;
+        EvidenceOnlyPreview();
+        ShapeParagraphProbe();
+        FreshGuards();
+        CurrencyConversionRounding();
+        JalaliLookupCanonical();
         _eq = eq;
         LongCriteria();
         DistinctCountTests();
@@ -218,10 +226,12 @@ internal static class BughuntDb0407Tests
         var plan = DatabaseCompiler.Compile(spec);
         var stage = plan.Stages.FirstOrDefault(s => s.Id == "db-aggregate-goods-stock");
         string formula = stage != null ? (string)stage.Args["formula"] : "";
-        // db0607: "=" exact-match prefix counts toward the 255 cap,
-        // so the long-key branch threshold is >254, not >255.
-        Check(formula.Contains("LEN(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($B5") &&
-              formula.Contains(">254)") && formula.Contains("SUMPRODUCT(IF(--(") &&
+        // Long-key branch: raw key >240, or escaped criteria
+        // ("=" prefix + ~ * ? doubling) past the 255 cap.
+        Check(formula.Contains("LEN($B5)>240") &&
+              formula.Contains("LEN(SUBSTITUTE($B5,\"~\",\"\"))") &&
+              formula.Contains("+1>255") &&
+              formula.Contains("SUMPRODUCT(IF(--(") &&
               formula.Contains("<>\"لغو\"") && formula.Contains("SUMIFS("),
             "db0407 long key: stock aggregate branches, لغو excluded both ways",
             formula);
@@ -356,5 +366,287 @@ internal static class BughuntDb0407Tests
         Check(dup == null && errors.Any(e => e.Contains("duplicate label")),
             "db0407 duplicate: ي/ی headers rejected as duplicates",
             string.Join("; ", errors));
+    }
+
+    private static WritePreview Preview(JournalSnapshot snapshot)
+    {
+        return new WritePreview
+        {
+            ToolName = ToolNames.ExecuteOfficeCapability,
+            ArgumentsJson = "{\"capability\":\"notes.append\"}",
+            Safety = WriteSafety.Routine,
+            SummaryEn = "Set shape text",
+            SummaryFa = "تنظیم متن شکل",
+            DetailsEn = "Before: a\nAfter: b",
+            DetailsFa = "قبل: a\nبعد: b",
+            JournalSnapshot = snapshot
+        };
+    }
+
+    // A truncated (evidence-only) snapshot means Reject can never
+    // undo this write. The preview must say so visibly (summary, not
+    // collapsed details), force the explicit modal, and require
+    // confirmation even in Full access — previously a routine
+    // evidence-only write auto-applied in Edit with no warning.
+
+    private static void EvidenceOnlyPreview()
+    {
+        var truncated = Preview(new JournalSnapshot
+        {
+            Kind = JournalRevertKind.PowerPointShapeText,
+            Truncated = true
+        });
+        Check(ConfirmationPresentation.IsEvidenceOnly(truncated),
+            "bughunt-db0407: truncated snapshot is evidence-only");
+        Check(!ConfirmationPresentation.UseInlineComposer(truncated),
+            "bughunt-db0407: evidence-only never inline composer");
+        Check(ConfirmationPresentation.RequiresConfirmation(
+                AgentMode.Edit, truncated),
+            "bughunt-db0407: evidence-only confirms in Full access");
+        Check(ConfirmationPresentation.ApplyIrreversibleWarning(truncated),
+            "bughunt-db0407: warning applied to evidence-only");
+        Check(truncated.Safety == WriteSafety.DestructiveExisting,
+            "bughunt-db0407: evidence-only escalates safety");
+        Check(truncated.SummaryEn.Contains("cannot be undone") &&
+              truncated.SummaryFa.Contains("برگردانده"),
+            "bughunt-db0407: warning visible in both summaries",
+            truncated.SummaryEn);
+        string onceEn = truncated.SummaryEn;
+        ConfirmationPresentation.ApplyIrreversibleWarning(truncated);
+        Check(truncated.SummaryEn == onceEn,
+            "bughunt-db0407: warning idempotent");
+
+        var noneKind = Preview(new JournalSnapshot
+        {
+            Kind = JournalRevertKind.None
+        });
+        Check(ConfirmationPresentation.IsEvidenceOnly(noneKind),
+            "bughunt-db0407: kind-none snapshot is evidence-only");
+
+        var reversible = Preview(new JournalSnapshot
+        {
+            Kind = JournalRevertKind.PowerPointShapeText,
+            Truncated = false
+        });
+        Check(!ConfirmationPresentation.IsEvidenceOnly(reversible),
+            "bughunt-db0407: reversible snapshot not evidence-only");
+        Check(!ConfirmationPresentation.ApplyIrreversibleWarning(reversible),
+            "bughunt-db0407: no warning on reversible write");
+        Check(reversible.Safety == WriteSafety.Routine &&
+              !reversible.SummaryEn.Contains("cannot be undone"),
+            "bughunt-db0407: reversible preview untouched");
+        Check(!ConfirmationPresentation.RequiresConfirmation(
+                AgentMode.Edit, reversible),
+            "bughunt-db0407: routine reversible still auto in Full access");
+        Check(ConfirmationPresentation.RequiresConfirmation(
+                AgentMode.Plan, reversible),
+            "bughunt-db0407: Plan still confirms reversible");
+
+        var noSnapshot = Preview(null);
+        Check(!ConfirmationPresentation.IsEvidenceOnly(noSnapshot),
+            "bughunt-db0407: no snapshot is not evidence-only label");
+
+        string executor = Source("src", "OMNIX.Core", "Tools",
+            "ToolExecutor.cs");
+        Check(executor.Contains("ApplyIrreversibleWarning(preview)"),
+            "bughunt-db0407: executor applies preview warning");
+        string controller = Source("src", "OMNIX.Core", "Ui",
+            "WorkspaceController.cs");
+        Check(controller.Contains(
+                "ConfirmationPresentation.RequiresConfirmation("),
+            "bughunt-db0407: controller honours evidence-only confirm");
+        string en = Source("src", "OMNIX.Core", "Localization",
+            "Strings-en.xml");
+        string fa = Source("src", "OMNIX.Core", "Localization",
+            "Strings-fa.xml");
+        Check(en.Contains("S.Journal.EvidenceOnlyWarning") &&
+              fa.Contains("S.Journal.EvidenceOnlyWarning"),
+            "bughunt-db0407: evidence-only warning localized fa+en");
+        string dialogs = Source("src", "OMNIX.Core", "Ui", "Dialogs",
+            "OmnixDialogs.cs");
+        Check(dialogs.Contains("S.Journal.EvidenceOnlyWarning"),
+            "bughunt-db0407: modal shows evidence-only warning");
+    }
+
+    // Shape text snapshot stores plain text + whole-range design
+    // fields only: mixed paragraph alignment/bullet/indent (and a
+    // mixed complex-script font) flattened on Reject while the
+    // text read-back passed. Probe signatures must cover them.
+
+    private static void ShapeParagraphProbe()
+    {
+        Check(!PowerPointFidelity.ParagraphFormatUnrestorable(
+                new List<string> { "1|0|1", "1|0|1" }, false),
+            "bughunt-db0407: uniform paragraphs reversible");
+        Check(PowerPointFidelity.ParagraphFormatUnrestorable(
+                new List<string> { "1|0|1", "3|0|1" }, false),
+            "bughunt-db0407: mixed alignment unrestorable");
+        Check(PowerPointFidelity.ParagraphFormatUnrestorable(
+                new List<string> { "1|0|1", "1|1|1" }, false),
+            "bughunt-db0407: mixed bullet unrestorable");
+        Check(PowerPointFidelity.ParagraphFormatUnrestorable(
+                new List<string> { "1|0|1" }, true),
+            "bughunt-db0407: failed paragraph probe unrestorable");
+        Check(PowerPointFidelity.ParagraphFormatUnrestorable(null, false),
+            "bughunt-db0407: missing paragraph probe unrestorable");
+
+        string ppt = Source("src", "OMNIX.Core", "Context",
+            "PowerPointHostAdapter.cs");
+        Check(ppt.Contains("NameComplexScript") &&
+              ppt.Contains("ParagraphFormatUnrestorable(") &&
+              ppt.Contains("IndentLevel"),
+            "bughunt-db0407: PPT probe covers cs-font/para/indent");
+        string excel = Source("src", "OMNIX.Core", "Context",
+            "ExcelHostAdapter.cs");
+        Check(excel.Contains("ParagraphFormatUnrestorable(") &&
+              excel.Contains("ShapeHyperlinkUnrestorable(shape)"),
+            "bughunt-db0407: Excel probe covers para + hyperlink");
+    }
+
+    // Fresh hunt (parallel read-only hunter, verified in code):
+    // legacy ExcelNewSheets without identity markers deleted by
+    // name alone; marker stamp deleted another build's marker;
+    // Word mixed Bi font name undetected; PPT table cell read
+    // failure captured as empty text.
+
+    private static JournalEntry Entry(JournalSnapshot snapshot)
+    {
+        return new JournalEntry
+        {
+            Host = "Excel",
+            DocumentKey = JournalEntry.DocumentKeyFor(
+                "C:\\books\\data.xlsx"),
+            Snapshot = snapshot
+        };
+    }
+
+    private static void FreshGuards()
+    {
+        Check(!Entry(new JournalSnapshot
+            {
+                Kind = JournalRevertKind.ExcelNewSheets,
+                Sheets = new List<string> { "Data" }
+            }).Reversible,
+            "bughunt-db0407: legacy new-sheets no markers not reversible");
+        Check(!Entry(new JournalSnapshot
+            {
+                Kind = JournalRevertKind.ExcelNewSheets,
+                Sheets = new List<string> { "Data", "Sales" },
+                SheetMarkers = new List<string> { "only-one" }
+            }).Reversible,
+            "bughunt-db0407: marker count mismatch not reversible");
+        Check(Entry(new JournalSnapshot
+            {
+                Kind = JournalRevertKind.ExcelNewSheets,
+                Sheets = new List<string> { "Data" },
+                SheetMarkers = JournalSnapshot.SheetMarkersFor(
+                    new List<string> { "Data" }),
+                // db0507: content hash is also required now.
+                SheetContentHashes = new List<string> { "abc" }
+            }).Reversible,
+            "bughunt-db0407: marked new-sheets stays reversible");
+
+        string excel = Source("src", "OMNIX.Core", "Context",
+            "ExcelHostAdapter.cs");
+        Check(excel.Contains("MarkerRefersToSheet(") &&
+              excel.Contains("never steal"),
+            "bughunt-db0407: marker stamp never steals another build");
+        Check(!excel.Contains(
+                "if (snapshot.SheetMarkers != null &&"),
+            "bughunt-db0407: DeleteSheets marker check unconditional");
+        string word = Source("src", "OMNIX.Core", "Context",
+            "WordHostAdapter.cs");
+        Check(word.Contains("string.IsNullOrEmpty(nameBi)"),
+            "bughunt-db0407: Word mixed Bi font name detected");
+        string ppt = Source("src", "OMNIX.Core", "Context",
+            "PowerPointHostAdapter.cs");
+        Check(ppt.Contains("CellTexts.Exists(t => t == null)"),
+            "bughunt-db0407: PPT unread table cell truncates snapshot");
+    }
+
+    // AFN/USD conversion inherited the SOURCE currency precision:
+    // USD->AFN total stored ROUND(...,2) under a whole-AFN display
+    // (lines displayed 72+72 over a 143 total), AFN->USD quotient
+    // got no ROUND at all (division guard). Own heading naming
+    // exactly one currency decides; unit rates stay unrounded.
+
+    private static void CurrencyConversionRounding()
+    {
+        List<string> errors;
+        var spec = DatabaseSpecParser.Parse(
+            @"{""title"":""صرافی"",""language"":""fa"",""entities"":[" +
+            @"{""key"":""ex"",""sheet"":""تبادله"",""title"":""تبادله"",""fields"":[" +
+            @"{""key"":""amount_usd"",""label"":""مبلغ (دالر)"",""type"":""money""}," +
+            @"{""key"":""amount_afn"",""label"":""مبلغ (افغانی)"",""type"":""money""}," +
+            @"{""key"":""rate"",""label"":""نرخ دالر (افغانی)"",""type"":""money""}," +
+            @"{""key"":""qty"",""label"":""مقدار"",""type"":""number""}," +
+            @"{""key"":""total_afn"",""label"":""مجموع (افغانی)"",""type"":""formula""," +
+            @"""formula"":""{amount_usd}*{rate}"",""total"":true}," +
+            @"{""key"":""total_usd"",""label"":""مجموع (دالر)"",""type"":""formula""," +
+            @"""formula"":""{amount_afn}/{rate}"",""total"":true}," +
+            @"{""key"":""unit_rate"",""label"":""نرخ فی واحد (افغانی)"",""type"":""formula""," +
+            @"""formula"":""{amount_afn}/{qty}""}]," +
+            @"""rows"":[{""amount_usd"":1.02,""amount_afn"":99.68,""rate"":70.2,""qty"":3}]}]}",
+            out errors);
+        Check(spec != null, "bughunt-db0407: conversion spec parses",
+            string.Join("; ", errors));
+        if (spec == null) return;
+        var ex = spec.Entity("ex");
+        Check(AccountingSemantics.MoneyDecimals(
+                ex, ex.Field("total_afn")) == 0,
+            "bughunt-db0407: USD->AFN total rounds whole AFN",
+            Convert.ToString(AccountingSemantics.MoneyDecimals(
+                ex, ex.Field("total_afn"))));
+        Check(AccountingSemantics.MoneyDecimals(
+                ex, ex.Field("total_usd")) == 2,
+            "bughunt-db0407: AFN->USD total rounds cents",
+            Convert.ToString(AccountingSemantics.MoneyDecimals(
+                ex, ex.Field("total_usd"))));
+        Check(AccountingSemantics.MoneyDecimals(
+                ex, ex.Field("unit_rate")) == null,
+            "bughunt-db0407: per-unit rate stays unrounded");
+    }
+
+    private static void JalaliLookupCanonical()
+    {
+        int y, m, d;
+        Check(JalaliCalendar.TryParse("\uFEFF 1403/07/15",
+                out y, out m, out d) && y == 1403 && m == 7 && d == 15,
+            "bughunt-db0407: Jalali BOM-then-space parses");
+        int my, mm;
+        Check(JalaliGrouping.TryParseMonthKey("1403-07",
+                out my, out mm) && my == 1403 && mm == 7,
+            "bughunt-db0407: Jalali month key dash parses");
+        string formula = FormulaCatalog.LookupValueComposite(
+            "$B5", "$C5", "قیمت‌ها", "A", "B", "C", 5, 100,
+            false, true);
+        Check(formula.Contains("SUBSTITUTE"),
+            "bughunt-db0407: jalali lookup dimension canonicalised",
+            formula);
+        string plain = FormulaCatalog.LookupValueComposite(
+            "$B5", "$C5", "قیمت‌ها", "A", "B", "C", 5, 100);
+        Check(!plain.Contains("SUBSTITUTE"),
+            "bughunt-db0407: plain lookup unchanged");
+        string compiler = Source("src", "OMNIX.Core", "Agent",
+            "Database", "DatabaseCompiler.cs");
+        Check(compiler.Contains("LookupValueComposite3(") &&
+              compiler.Contains("IsJalaliField(spec, target.Field("),
+            "bughunt-db0407: compiler flags jalali lookup dims");
+    }
+
+    private static string Source(params string[] parts)
+    {
+        string dir = AppDomain.CurrentDomain.BaseDirectory;
+        for (int i = 0; i < 8 && dir != null; i++)
+        {
+            string candidate = dir;
+            foreach (string part in parts)
+                candidate = Path.Combine(candidate, part);
+            if (File.Exists(candidate))
+                return File.ReadAllText(candidate);
+            dir = Directory.GetParent(dir) == null
+                ? null : Directory.GetParent(dir).FullName;
+        }
+        throw new FileNotFoundException(string.Join("/", parts));
     }
 }

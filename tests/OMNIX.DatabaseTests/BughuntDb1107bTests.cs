@@ -94,9 +94,8 @@ internal static class BughuntDb1107bTests
             s => s.Id == "db-aggregate-cash_book-balance");
         string formula = agg == null ? "" : (string)agg.Args["formula"];
         Check(formula.Contains("SUMPRODUCT(") &&
-              formula.Contains(
-                  "LEN(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE($B5") &&
-              formula.Contains(")>254)") &&
+              formula.Contains("SUBSTITUTE($B5,\"*\",\"\")") &&
+              formula.Contains(">255") &&
               formula.Contains("SUMIFS("),
             "bughunt-db1107: long key uses SUMPRODUCT fallback",
             formula);

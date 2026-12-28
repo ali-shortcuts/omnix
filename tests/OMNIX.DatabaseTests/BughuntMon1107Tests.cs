@@ -121,6 +121,10 @@ internal static class BughuntMon1107Tests
                 "failed", "probe summary",
                 "tool=write_to_cell;provider=groq;model=m1", 0, null,
                 "Excel", "16.0", "t1", true);
+            // Round-18 coalescing: the repeat warning
+            // defers instead of rewriting the document;
+            // flush before reading, as export does.
+            BugMonitor.FlushPending();
             int probe = 0, probeRepeat = 0;
             foreach (JObject ev in
                 (JArray)JObject.Parse(File.ReadAllText(path))["events"])

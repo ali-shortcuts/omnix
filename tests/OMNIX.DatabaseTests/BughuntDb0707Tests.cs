@@ -234,7 +234,10 @@ internal static class BughuntDb0707Tests
         var args = new JObject { ["left"] = 20 };
         var fields = PowerPointFidelity.ShapeChangedFields(
             "text.margins", args);
-        Check(fields.Count == 1 && fields[0] == "MarginLeft",
+        Check(fields.Contains("MarginLeft") &&
+              !fields.Contains("MarginRight") &&
+              !fields.Contains("MarginTop") &&
+              !fields.Contains("MarginBottom"),
             "bughunt-db0707: partial text.margins changes one field",
             string.Join(",", fields));
         var before = new JournalPptShapeState

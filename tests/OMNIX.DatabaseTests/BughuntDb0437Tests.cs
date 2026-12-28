@@ -201,7 +201,10 @@ internal static class BughuntDb0437Tests
                    "../../../../src/OMNIX.Core/Tools/WordParagraphWriter.cs" })
             if (File.Exists(candidate)) { writer = File.ReadAllText(candidate); break; }
         Check(writer != null && writer.Contains("c != '\\t'") &&
-              writer.Contains("\\u202A") && writer.Contains("\\u2066"),
+              writer.Contains("WordLane.IsBidiSpoof") &&
+              WordLane.IsBidiSpoof('\u202A') &&
+              WordLane.IsBidiSpoof('\u2066') &&
+              !WordLane.IsBidiSpoof('\t'),
             "bughunt-db0437: paragraph.write allows tab, refuses bidi");
         // style.modify is document-wide + irreversible: confirm.
         Check(AgentModePolicy.IsHighRisk(

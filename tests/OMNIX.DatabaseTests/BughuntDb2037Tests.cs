@@ -4,6 +4,9 @@ using System.IO;
 using System.Linq;
 using Newtonsoft.Json.Linq;
 using OMNIX.Core.Agent.Database;
+using OMNIX.Core.Agent;
+using OMNIX.Core.Security;
+using OMNIX.Core.Tools;
 
 // Bug hunt 2026-12-23 20:37 (database/Excel lane): blank-required gap.
 // Excel data validation is evaluated only when a value is entered
@@ -18,18 +21,39 @@ using OMNIX.Core.Agent.Database;
 // Real Excel remains unproven on Linux.
 internal static class BughuntDb2037Tests
 {
-    private static Action<bool, string> _check;
+    private static Action<bool, string, string> _check;
 
-    private static void Check(bool ok, string name) { _check(ok, name); }
+    private static void Check(bool ok, string name, string detail = null) { _check(ok, name, detail); }
 
     public static void Run(Action<bool, string> check)
     {
-        _check = check;
+        _check = (ok, n, d) => check(ok, n);
+        OptionalZeroBlank();
+        ArabicFoldSemantics();
+        MoneyLikeCurrencies();
+        NumericLookupTarget();
+        TypePayloadContradiction();
+        SummaryCapWarning();
+        OfficeSupplyComposes();
+        DocumentCompilerInvisible();
+        JsonNullCells();
+        TextToColumnsUnterminated();
+        AfghanNormalizeWhitespace();
+        NumberFormatHiding();
+        CitationColumnBeyondZ();
+        AfghanReferenceFold();
+        WordCaretDigit();
+        JournalOversizeEntry();
+        SourceContracts();
         RequiredGuard();
         FormulaShapes();
         MoneyAndRatio();
         SourcePins();
     }
+
+    public static void Run(Action<bool, string, string> check,
+        Action<object, object, string> eq)
+    { Run((ok, name) => check(ok, name, null)); }
 
     private static DatabaseSpec Parse(string json)
     {
@@ -307,5 +331,391 @@ internal static class BughuntDb2037Tests
               !ext.Contains(".IgnoreBlank=true") &&
               !excel.Contains(".IgnoreBlank = true"),
             "db2037 no hardcoded IgnoreBlank=true remains");
+    }
+
+    private static DatabaseSpec Parse(string json, out List<string> errors)
+    { return DatabaseSpecParser.Parse(json, out errors); }
+
+    private static void OptionalZeroBlank()
+    {
+        // labour+parts are both optional-zero: the presence guard
+        // vanished, so every blank capacity row showed total 0
+        // (and summary averages counted ~199 zeros).
+        List<string> errors;
+        var spec = Parse(
+            @"{""title"":""کارها"",""language"":""fa"",""entities"":[" +
+            @"{""key"":""jobs"",""sheet"":""کارها"",""title"":""کارها"",""fields"":[" +
+            @"{""key"":""id"",""label"":""نمبر"",""type"":""id""}," +
+            @"{""key"":""labour"",""label"":""اجرت"",""type"":""money""}," +
+            @"{""key"":""parts"",""label"":""پرزه"",""type"":""money""}," +
+            @"{""key"":""total"",""label"":""مجموع"",""type"":""formula""," +
+            @"""formula"":""{labour}+{parts}"",""total"":true}],""rows"":[]}]}",
+            out errors);
+        Check(spec != null, "bughunt-db2037: optional-zero spec parses",
+            string.Join("; ", errors));
+        if (spec == null) return;
+        var plan = DatabaseCompiler.Compile(spec);
+        string formulas = plan.Stages
+            .Select(s => s.Args == null ? "" : s.Args.ToString())
+            .Aggregate("", (a, b) => a + b);
+        Check(formulas.Contains("COUNT($B") &&
+              formulas.Contains("COUNT($C"),
+            "bughunt-db2037: all-optional formula keeps a presence guard",
+            formulas.Length > 400 ? formulas.Substring(0, 400) : formulas);
+    }
+
+    private static DbField ChoiceField(params string[] choices)
+    {
+        return new DbField
+        {
+            Key = "status", Label = "حالت", Type = "choice",
+            Choices = new List<string>(choices)
+        };
+    }
+
+    private static void ArabicFoldSemantics()
+    {
+        // Arabic-keyboard ي/ك spellings are the same Dari words;
+        // برگشتي rows entered every total because exclusion matched
+        // only the Persian ی spelling.
+        Check(AccountingSemantics.ExcludedValuesFor(
+                ChoiceField("تکمیل", "برگشتي")).Length == 1,
+            "bughunt-db2037: Arabic-yeh برگشتي is excluded");
+        Check(AccountingSemantics.ExcludedValuesFor(
+                ChoiceField("لغو شده")).Length == 1,
+            "bughunt-db2037: NBSP لغو شده is excluded");
+        Check(AccountingSemantics.ExcludedValuesFor(
+                ChoiceField("لغو​")).Length == 1,
+            "bughunt-db2037: ZWSP لغو is excluded");
+        Check(AccountingSemantics.ExcludedValuesFor(
+                ChoiceField("مردود", "ردیف")).Length == 0,
+            "bughunt-db2037: مردود/ردیف still not excluded");
+        var percent = new DbField
+        { Key = "disc", Label = "تخفیف ٪", Type = "number" };
+        Check(AccountingSemantics.IsPercentLike(percent),
+            "bughunt-db2037: Arabic percent sign ٪ is percent-like");
+        var percentFa = new DbField
+        { Key = "disc", Label = "فيصدي تخفیف", Type = "number" };
+        Check(AccountingSemantics.IsPercentLike(percentFa),
+            "bughunt-db2037: Arabic-yeh فيصدي is percent-like");
+    }
+
+    private static void MoneyLikeCurrencies()
+    {
+        foreach (string label in new[]
+                 { "نرخ (پوند)", "نرخ (روپیه)", "نرخ (ریال)",
+                   "نرخ (£)", "نرخ (€)", "نرخ ($)", "نرخ (افغاني)" })
+        {
+            var field = new DbField
+            { Key = "rate", Label = label, Type = "number" };
+            Check(AccountingSemantics.IsMoneyLike(field),
+                "bughunt-db2037: money-like label " + label);
+        }
+    }
+
+    private static void NumericLookupTarget()
+    {
+        // Lookup cells are text; MATCH against a numeric code column
+        // is type-sensitive, so every pull stayed blank while the
+        // build reported success (the id case already refused).
+        List<string> errors;
+        var bad = Parse(
+            @"{""title"":""فروش"",""language"":""fa"",""entities"":[" +
+            @"{""key"":""products"",""sheet"":""اجناس"",""title"":""اجناس"",""fields"":[" +
+            @"{""key"":""id"",""label"":""نمبر"",""type"":""id""}," +
+            @"{""key"":""code"",""label"":""کد"",""type"":""number""}," +
+            @"{""key"":""price"",""label"":""نرخ"",""type"":""money""}]," +
+            @"""rows"":[{""code"":123,""price"":500}]}," +
+            @"{""key"":""sales"",""sheet"":""فروش"",""title"":""فروش"",""fields"":[" +
+            @"{""key"":""id"",""label"":""نمبر"",""type"":""id""}," +
+            @"{""key"":""item"",""label"":""جنس"",""type"":""lookup""," +
+            @"""lookup"":{""entity"":""products"",""field"":""code""}}]," +
+            @"""rows"":[{""item"":""123""}]}]}",
+            out errors);
+        Check(bad == null && errors.Any(e => e.Contains("lookup")),
+            "bughunt-db2037: lookup on numeric code refused",
+            string.Join("; ", errors));
+    }
+
+    private static void TypePayloadContradiction()
+    {
+        // Only type:"text" contradictions were refused; money+formula
+        // silently dropped the formula and built a blank column.
+        foreach (string fieldJson in new[]
+        {
+            @"{""key"":""total"",""label"":""مجموع"",""type"":""money"",""formula"":""{qty}*{rate}""}",
+            @"{""key"":""status"",""label"":""حالت"",""type"":""number"",""choices"":[""تکمیل"",""لغو""]}",
+            @"{""key"":""item"",""label"":""جنس"",""type"":""money"",""lookup"":{""entity"":""products"",""field"":""name""}}"
+        })
+        {
+            List<string> errors;
+            var bad = Parse(
+                @"{""title"":""فروش"",""language"":""fa"",""entities"":[" +
+                @"{""key"":""products"",""sheet"":""اجناس"",""title"":""اجناس"",""fields"":[" +
+                @"{""key"":""id"",""label"":""نمبر"",""type"":""id""}," +
+                @"{""key"":""name"",""label"":""نام"",""type"":""text""}],""rows"":[]}," +
+                @"{""key"":""sales"",""sheet"":""فروش"",""title"":""فروش"",""fields"":[" +
+                @"{""key"":""id"",""label"":""نمبر"",""type"":""id""}," +
+                @"{""key"":""qty"",""label"":""تعداد"",""type"":""number""}," +
+                @"{""key"":""rate"",""label"":""نرخ"",""type"":""money""}," +
+                fieldJson + @"],""rows"":[]}]}",
+                out errors);
+            Check(bad == null &&
+                  errors.Any(e => e.Contains("contradicts")),
+                "bughunt-db2037: type/payload contradiction refused: " +
+                    fieldJson.Substring(0, 40),
+                string.Join("; ", errors));
+        }
+    }
+
+    private static void SummaryCapWarning()
+    {
+        // 45 unit choices: per-unit metrics hit the 40 cap and the
+        // last units vanished from گزارش with no warning, because
+        // the warning only fired when a field had NO metric at all.
+        string choices = string.Join(",", Enumerable.Range(1, 45)
+            .Select(i => "\"واحد" + i + "\""));
+        List<string> errors;
+        var spec = Parse(
+            @"{""title"":""موجودی"",""language"":""fa"",""entities"":[" +
+            @"{""key"":""stock"",""sheet"":""موجودی"",""title"":""موجودی"",""fields"":[" +
+            @"{""key"":""id"",""label"":""نمبر"",""type"":""id""}," +
+            @"{""key"":""qty"",""label"":""مقدار"",""type"":""number"",""total"":true}," +
+            @"{""key"":""unit"",""label"":""واحد"",""type"":""choice""," +
+            @"""choices"":[" + choices + @"]}],""rows"":[]}]}",
+            out errors);
+        Check(spec != null, "bughunt-db2037: 45-unit spec parses",
+            string.Join("; ", errors));
+        if (spec == null) return;
+        Check(spec.Warnings.Any(w => w.Contains("40")),
+            "bughunt-db2037: truncated per-unit summary warns",
+            string.Join("; ", spec.Warnings));
+    }
+
+    private static void OfficeSupplyComposes()
+    {
+        // office_supply's detail label duplicated its unit label
+        // (واحد/Unit), so the bare digit could never compose.
+        List<string> errors;
+        var spec = Parse(
+            @"{""title"":""لوازم"",""language"":""fa""," +
+            @"""compose"":[""office_supply""]}",
+            out errors);
+        Check(spec != null,
+            "bughunt-db2037: office_supply composes (fa)",
+            string.Join("; ", errors));
+        var en = Parse(
+            @"{""title"":""Supplies"",""language"":""en""," +
+            @"""compose"":[""office_supply""]}",
+            out errors);
+        Check(en != null,
+            "bughunt-db2037: office_supply composes (en)",
+            string.Join("; ", errors));
+    }
+
+    private static bool Throws(Action action)
+    {
+        try { action(); return false; }
+        catch (ArgumentException) { return true; }
+    }
+
+    private static void DocumentCompilerInvisible()
+    {
+        // Compiler claimed to mirror WordParagraphWriter.Validate
+        // but compiled ZWNJ-only / LRM / ALM / soft-hyphen text the
+        // writer then rejected mid-plan (half-built document).
+        Check(Throws(() => DocumentCompiler.CompileWordParagraphs(
+                JArray.Parse(@"[{""text"":""Title"",""role"":""title""}," +
+                             @"{""text"":""‌"",""role"":""body""}]"),
+                false)),
+            "bughunt-db2037: ZWNJ-only paragraph refused at compile");
+        Check(Throws(() => DocumentCompiler.CompileWordParagraphs(
+                JArray.Parse(@"[{""text"":""a‎"",""role"":""body""}]"),
+                false)),
+            "bughunt-db2037: LRM paragraph refused at compile");
+        Check(Throws(() => DocumentCompiler.CompileWordParagraphs(
+                JArray.Parse(@"[{""text"":""a­"",""role"":""body""}]"),
+                false)),
+            "bughunt-db2037: soft-hyphen paragraph refused at compile");
+        Check(Throws(() => DocumentCompiler.CompileDeck(
+                JArray.Parse(@"[{""title"":""‌""}]"), 1)),
+            "bughunt-db2037: ZWNJ-only slide title refused at compile");
+        // Interior ZWNJ (می‌شود) stays legal.
+        Check(!Throws(() => DocumentCompiler.CompileWordParagraphs(
+                JArray.Parse(@"[{""text"":""می‌شود"",""role"":""body""}]"),
+                true)),
+            "bughunt-db2037: interior ZWNJ paragraph still compiles");
+    }
+
+    private static void JsonNullCells()
+    {
+        // {"formula":null,"date":...} is accepted by ValidatePlan
+        // (JSON null = absent) but ExcelCellBatch treated the null
+        // token as a formula and crashed / misformatted. COM file:
+        // source contract on the null-aware guards.
+        string batch = Source("src", "OMNIX.Core", "Tools",
+            "ExcelCellBatch.cs");
+        Check(batch.Contains("JTokenType.Null") &&
+              !batch.Contains("token[\"formula\"]!=null"),
+            "bughunt-db2037: cell batch treats JSON-null formula as absent");
+        string builder = Source("src", "OMNIX.Core", "Tools",
+            "ExcelTableBuilder.cs");
+        Check(!builder.Contains("plan[\"uniqueName\"] != null && (bool)"),
+            "bughunt-db2037: uniqueName JSON-null does not crash preview");
+        string pure = Source("src", "OMNIX.Core", "Tools",
+            "ExcelPureLogic.cs");
+        Check(pure.Contains("ValidateNumberFormat"),
+            "bughunt-db2037: table builder validates numberFormat shape");
+    }
+
+    private static void TextToColumnsUnterminated()
+    {
+        // Unterminated quoted field was never formula-checked: the
+        // scanner only checked fields at a delimiter.
+        Check(Throws(() =>
+                OfficeWriteSafety.RejectFormulaLikeTextToColumnsFields(
+                    "a,\"=WEBSERVICE(\"\"http://x\"\")", ',')),
+            "bughunt-db2037: unterminated quoted formula field refused");
+        Check(!Throws(() =>
+                OfficeWriteSafety.RejectFormulaLikeTextToColumnsFields(
+                    "a,\"متن عادی", ',')),
+            "bughunt-db2037: unterminated quoted plain field allowed");
+    }
+
+    private static void AfghanNormalizeWhitespace()
+    {
+        Check(AfghanIntent.Normalize("دیتابیس\tتیل\r\nبساز") ==
+              AfghanIntent.Normalize("دیتابیس تیل بساز"),
+            "bughunt-db2037: tab/CR/LF collapse like space in Normalize",
+            AfghanIntent.Normalize("دیتابیس\tتیل\r\nبساز"));
+        Check(AfghanIntent.Normalize("fuel\tstation") == "fuel station",
+            "bughunt-db2037: tab separates Latin words in Normalize");
+    }
+
+    private static void NumberFormatHiding()
+    {
+        // ";;;" renders every value blank; "\"Paid\"" displays a
+        // fixed word regardless of value. Preview never showed the
+        // format, so the spoof was approved unseen.
+        Check(Throws(() =>
+                OfficeWriteSafety.ValidateNumberFormat(";;;")),
+            "bughunt-db2037: hiding numberFormat ;;; refused");
+        Check(Throws(() =>
+                OfficeWriteSafety.ValidateNumberFormat("\"Paid\"")),
+            "bughunt-db2037: literal-only numberFormat refused");
+        Check(Throws(() =>
+                OfficeWriteSafety.ValidateNumberFormat("0;;")),
+            "bughunt-db2037: empty-section numberFormat refused");
+        Check(!Throws(() =>
+                OfficeWriteSafety.ValidateNumberFormat(
+                    "#,##0\" افغانی\";[Red](#,##0\" افغانی\")")),
+            "bughunt-db2037: AFN money format still allowed");
+        Check(!Throws(() =>
+                OfficeWriteSafety.ValidateNumberFormat("yyyy-mm-dd")),
+            "bughunt-db2037: date format still allowed");
+        Check(!Throws(() =>
+                OfficeWriteSafety.ValidateNumberFormat("0.00%")),
+            "bughunt-db2037: percent format still allowed");
+    }
+
+    private static void CitationColumnBeyondZ()
+    {
+        // AddressCoversColumn compared column letters as strings:
+        // "Z" > "AA" lexicographically, so grouped-fill citations
+        // past column Z were dropped / mis-gated.
+        string citation = Source("src", "OMNIX.Core", "Agent",
+            "Database", "CellCitation.cs");
+        Check(citation.Contains("ColumnNumber"),
+            "bughunt-db2037: citation column compare is numeric");
+    }
+
+    private static void AfghanReferenceFold()
+    {
+        Check(AfghanReference.IsProvince("كابل"),
+            "bughunt-db2037: Arabic-kaf كابل is a province");
+        Check(AfghanReference.IsProvince("هرات") &&
+              !AfghanReference.IsProvince("تهران"),
+            "bughunt-db2037: province lookup unchanged otherwise");
+        Check(AfghanReference.IsPhone("۰۷۹۹ ۱۲۳ ۴۵۶"),
+            "bughunt-db2037: phone with NBSP separators accepted");
+        Check(AfghanReference.IsPhone("+93‌799‌123‌456"),
+            "bughunt-db2037: phone with ZWNJ separators accepted");
+    }
+
+    private static void WordCaretDigit()
+    {
+        // ^3 is not a Word code; refusing it broke ordinary math
+        // text find/replace ("2^3") — a pre-existing red check.
+        Check(!Throws(() =>
+                OfficeWriteSafety.ValidateWordFindReplace("2^3", "c^^d")),
+            "bughunt-db2037: literal carets/digit caret allowed");
+        Check(Throws(() =>
+                OfficeWriteSafety.ValidateWordFindReplace("x", "^c")),
+            "bughunt-db2037: Word ^c still refused");
+    }
+
+    private static void JournalOversizeEntry()
+    {
+        // 2000 cells x 4000 chars in Cells AND AfterCells passed
+        // every per-list cap, wrote a >16MB journal file, and then
+        // every later load/append failed — journal permanently dead.
+        var entry = new JournalEntry
+        {
+            Snapshot = new JournalSnapshot
+            {
+                Kind = JournalRevertKind.ExcelRange,
+                Sheet = "Data", Address = "A1:B2000",
+                Cells = Enumerable.Range(0, 2000).Select(i =>
+                    new JournalCellSnapshot
+                    {
+                        Row = i + 1, Col = 1,
+                        Value = new string('م', 4000)
+                    }).ToList(),
+                AfterCells = Enumerable.Range(0, 2000).Select(i =>
+                    new JournalCellSnapshot
+                    {
+                        Row = i + 1, Col = 1,
+                        Value = new string('م', 4000)
+                    }).ToList()
+            }
+        };
+        ChangeJournalStore.Prepare(entry);
+        long chars = (entry.Snapshot.Cells ?? new List<JournalCellSnapshot>())
+                .Sum(c => (long)(c.Value ?? "").Length) +
+            (entry.Snapshot.AfterCells ?? new List<JournalCellSnapshot>())
+                .Sum(c => (long)(c.Value ?? "").Length);
+        Check(entry.Snapshot.Truncated && chars <= 1000000,
+            "bughunt-db2037: oversize single journal entry truncated",
+            "chars=" + chars);
+    }
+
+    private static string Source(params string[] parts)
+    {
+        string cwd = Directory.GetCurrentDirectory();
+        for (int i = 0; i < 8 && cwd != null; i++)
+        {
+            string path = cwd;
+            foreach (string part in parts)
+                path = Path.Combine(path, part);
+            if (File.Exists(path)) return File.ReadAllText(path);
+            cwd = Path.GetDirectoryName(cwd);
+        }
+        return "";
+    }
+
+    private static void SourceContracts()
+    {
+        string wordLane = Source("src", "OMNIX.Core", "Context",
+            "OfficeCapabilityWordLane.cs");
+        // Template failure cleanup started at Content.End, leaving
+        // an extra blank paragraph the journal could not remove.
+        Check(wordLane.Contains("cleanupStart = blank ? 0 : " +
+                                "doc.Content.End - 1"),
+            "bughunt-db2037: template cleanup starts at final mark");
+        // style.modify apply used raw Trim while validation used
+        // CleanField: invisible fontName reached COM.
+        Check(wordLane.Contains("WordLane.CleanField(") &&
+              wordLane.Contains("CapabilityArgs.S(a, \"fontName\", \"\"), \"fontName\", 100, false)"),
+            "bughunt-db2037: style.modify font uses CleanField in apply");
     }
 }
