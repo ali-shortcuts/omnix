@@ -1612,8 +1612,10 @@ namespace OMNIX.Core.Logging
                     try
                     {
                         byte[] bytes = new UTF8Encoding(false)
-                            .GetBytes(side.ToString(
-                                Formatting.Indented));
+                            .GetBytes(LogRedactor
+                                .ProtectDocumentTextForStorage(
+                                    side.ToString(
+                                        Formatting.Indented)));
                         using (var stream = new FileStream(
                                    temp, FileMode.Create,
                                    FileAccess.Write,
@@ -11883,6 +11885,13 @@ namespace OMNIX.Core.Logging
 
         private static bool WriteDocumentLocked(string serialized)
         {
+            // Last protection barrier before disk: a document read
+            // back or restored whole must never re-persist a
+            // registered secret in clear (see
+            // LogRedactor.ProtectDocumentTextForStorage). Clean
+            // documents pass byte-identical.
+            serialized = LogRedactor
+                .ProtectDocumentTextForStorage(serialized);
             string path = BugFilePath;
             string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try

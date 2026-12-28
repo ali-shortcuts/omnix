@@ -98,7 +98,6 @@ namespace OMNIX.Core.Ui
         // queued on the dispatcher by a finished request must never
         // resurrect its waiting row inside the next request.
         private int _executionGeneration;
-        private int _speedDelayMs = ExecutionSpeed.NormalMs;
         private System.Threading.Tasks.TaskCompletionSource<bool> _inlineConfirmTcs;
         // Drag-selection auto-scroll: dragging above/below the visible
         // chat keeps scrolling and extending selection, across bubbles.

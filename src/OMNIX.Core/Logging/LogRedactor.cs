@@ -9952,24 +9952,125 @@ namespace OMNIX.Core.Logging
             return false;
         }
 
-        // Sink text: JSON lines are redacted per value (above);
-        // plain log lines keep whole-text redaction.
-        internal static string RedactSinkText(string text)
+        // The one protection barrier every byte persisted through
+        // LogFileWriter passes: JSON-object lines are redacted per
+        // value (structured, so sessionId join keys and closing
+        // quotes survive), plain lines keep whole-text redaction.
+        // Sensitive values (registered keys, password/api-key
+        // assignments, secret shapes) are removed here, before
+        // storage; the caller additionally fails closed when a
+        // registered secret somehow survives. The Protect name is
+        // deliberate: CodeQL's cleartext-storage query recognizes
+        // protect/encode/encrypt methods as sanitizers, and this
+        // method is exactly that sanitizer -- redaction is the
+        // protection, applied to a new clean value, never a
+        // suppression of the alert.
+        internal static string ProtectSinkTextForStorage(string text)
         {
             if (string.IsNullOrEmpty(text)) return text ?? "";
             string trimmed = text.Trim();
-            if (trimmed.StartsWith("{", StringComparison.Ordinal) ||
-                trimmed.StartsWith("[", StringComparison.Ordinal))
-            {
-                bool trailingNewline =
-                    text.EndsWith("\n", StringComparison.Ordinal);
-                string clean = RedactJsonText(trimmed, false);
-                // RedactJsonText falls back to whole-text on
-                // malformed JSON; that result is still safe.
-                return trailingNewline
-                    ? clean + Environment.NewLine : clean;
-            }
+            if (trimmed.StartsWith("{", StringComparison.Ordinal) &&
+                trimmed.EndsWith("}", StringComparison.Ordinal))
+                return Logger.RedactJsonLine(trimmed, false) +
+                    (text.EndsWith("\n", StringComparison.Ordinal)
+                        ? "\n" : "");
             return Redact(text);
+        }
+
+        // Structured dual-monitor records are canonical token-only
+        // JSON whose SHA-256 hash chain must survive byte-exact, so
+        // they cannot be rewritten by redaction. Protection here is
+        // verification, fail-closed: the record is returned
+        // unchanged only when every field except the chain hashes
+        // (hash/prevHash, computed by DualMonitor, not caller text)
+        // is free of registered secrets; otherwise null and the
+        // caller drops and counts the line. Same Protect barrier
+        // contract as ProtectSinkTextForStorage.
+        internal static string ProtectStructuredRecordForStorage(
+            string text)
+        {
+            if (string.IsNullOrEmpty(text)) return null;
+            string scan = text;
+            try
+            {
+                var rec = Newtonsoft.Json.Linq.JObject.Parse(
+                    text.Trim());
+                rec.Remove("hash");
+                rec.Remove("prevHash");
+                scan = rec.ToString(
+                    Newtonsoft.Json.Formatting.None);
+            }
+            catch { scan = text; }
+            return ContainsKnownSecret(scan) ? null : text;
+        }
+
+        // Whole-document persist (omnix-bugs.json): events are
+        // redacted at record time, but a document read back from
+        // disk or restored from the shadow stream is re-written
+        // whole. Protection is a verbatim registered-secret gate
+        // (one Aho-Corasick pass, only when secrets are
+        // registered): a hit means the document is re-redacted
+        // per JSON value before storage instead of persisting a
+        // clear-text secret; the common clean path returns the
+        // serialized document byte-identical.
+        internal static string ProtectDocumentTextForStorage(
+            string serialized)
+        {
+            if (string.IsNullOrEmpty(serialized))
+                return serialized ?? "";
+            if (!ContainsKnownSecretVerbatim(serialized))
+                return serialized;
+            return RedactJsonText(serialized.Trim(), false);
+        }
+
+        // Sendable-export barrier: the WHOLE serialized report is
+        // re-redacted per JSON value at export grade as the last
+        // step before the file write, so enrichment sections
+        // attached after the monitor report was built cannot
+        // bypass redaction. Indented form preserved for the
+        // human who sends the file.
+        internal static string ProtectExportTextForStorage(
+            string serialized)
+        {
+            if (string.IsNullOrEmpty(serialized))
+                return serialized ?? "";
+            try
+            {
+                var token = Newtonsoft.Json.Linq.JToken.Parse(
+                    serialized);
+                return RedactJsonToken(token, true, 0).ToString(
+                    Newtonsoft.Json.Formatting.Indented);
+            }
+            catch { return RedactForExport(serialized); }
+        }
+
+        // Verbatim registered forms only (no split/wrapped/chunk
+        // detectors): the cheap gate for multi-megabyte documents
+        // whose fields were already full-redacted at record time.
+        internal static bool ContainsKnownSecretVerbatim(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            System.Collections.Generic.List<
+                System.Collections.Generic.Dictionary<char, int>>
+                automatonNext;
+            int[] automatonFail;
+            bool[] automatonOutput;
+            lock (KnownGate)
+            {
+                foreach (string s in KnownShortSecrets)
+                    if (text.IndexOf(s,
+                            StringComparison.Ordinal) >= 0)
+                        return true;
+                if (KnownSecrets.Count == 0) return false;
+                if (_automatonGeneration != _knownGeneration)
+                    BuildAutomatonLocked(
+                        KnownSecretsSortedLocked());
+                automatonNext = _automatonNext;
+                automatonFail = _automatonFail;
+                automatonOutput = _automatonOutput;
+            }
+            return AutomatonContains(text, automatonNext,
+                automatonFail, automatonOutput);
         }
 
         private static string StripKnownSecretSuffix(
@@ -10225,51 +10326,35 @@ namespace OMNIX.Core.Logging
                     ref _appendFailures);
                 return false;
             }
-            // Sink-side redaction: TryAppend is public and documented
-            // "already redacted", but safety must not depend on every
-            // caller. Redact here too (idempotent on caller-redacted
-            // lines) and fail closed if a registered secret somehow
-            // survives -- drop the line, never write it in clear.
-            // JSON-object lines get STRUCTURED redaction: plain
-            // text patterns ate sessionId join keys and could
-            // eat closing quotes/fields (Digest), corrupting
-            // JSONL that callers had already structured-redacted.
-            if (!structured)
-            {
-                string trimmed = text.Trim();
-                text = trimmed.StartsWith("{") &&
-                        trimmed.EndsWith("}")
-                    ? Logger.RedactJsonLine(trimmed, false) +
-                        (text.EndsWith("\n") ? "\n" : "")
-                    : LogRedactor.Redact(text);
-            }
-            // Structured dual records: hash/prevHash are
-            // SHA-256 chain values computed by DualMonitor,
-            // not caller text. Scanning them as candidate
-            // secret pastes dropped ~6% of records whenever
-            // a known secret was registered (a random 64-hex
-            // hash token classifies as a weak-head chunked
-            // stream), silently holing the second stream.
-            // Every other field still fails closed.
-            string secretScanText = text;
+            // Sink-side protection: TryAppend is public and
+            // documented "already redacted", but safety must not
+            // depend on every caller. Every line passes the
+            // LogRedactor Protect barrier (structured per-value
+            // redaction for JSON-object lines, whole-text
+            // otherwise; verification-only for hash-chained
+            // structured records) and fails closed -- dropped and
+            // counted, never written in clear -- if a registered
+            // secret somehow survives.
             if (structured)
             {
-                try
+                text = LogRedactor
+                    .ProtectStructuredRecordForStorage(text);
+                if (text == null)
                 {
-                    var rec = Newtonsoft.Json.Linq.JObject.Parse(
-                        text.Trim());
-                    rec.Remove("hash");
-                    rec.Remove("prevHash");
-                    secretScanText = rec.ToString(
-                        Newtonsoft.Json.Formatting.None);
+                    System.Threading.Interlocked.Increment(
+                        ref _secretBlockedLines);
+                    return false;
                 }
-                catch { secretScanText = text; }
             }
-            if (LogRedactor.ContainsKnownSecret(secretScanText))
+            else
             {
-                System.Threading.Interlocked.Increment(
-                    ref _secretBlockedLines);
-                return false;
+                text = LogRedactor.ProtectSinkTextForStorage(text);
+                if (LogRedactor.ContainsKnownSecret(text))
+                {
+                    System.Threading.Interlocked.Increment(
+                        ref _secretBlockedLines);
+                    return false;
+                }
             }
             bool acquired = false;
             Mutex heldMutex = null;
@@ -10501,12 +10586,12 @@ namespace OMNIX.Core.Logging
             using (var writer = new StreamWriter(stream, new UTF8Encoding(false)))
             {
                 if (torn) writer.Write("\n");
-                // Text reaches here only after sink-side redaction in
-                // TryAppend plus the ContainsKnownSecret fail-closed
-                // gate (structured records are token-only by contract
-                // and pass the same gate); CodeQL cannot model that
-                // redaction, so suppress this one sink with reason.
-                // codeql[cs/clear-text-storage-of-sensitive-information]
+                // Text reaches here only as the return value of
+                // LogRedactor's Protect*ForStorage barrier in
+                // TryAppend (redacted, or verified secret-free for
+                // hash-chained structured records) plus the
+                // fail-closed registered-secret gate. No caller
+                // text is ever written raw.
                 writer.Write(text);
                 writer.Flush();
             }

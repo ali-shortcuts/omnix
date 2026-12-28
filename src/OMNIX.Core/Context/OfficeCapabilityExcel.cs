@@ -316,7 +316,7 @@ namespace OMNIX.Core.Context
         internal static int[] DataBarParticles(Excel.Databar db)
         {
             var neg = db.NegativeBarFormat;
-            return new[]
+            return new int[]
             {
                 (int)db.BarFillType,
                 (int)db.BarBorder.Type,
@@ -345,9 +345,10 @@ namespace OMNIX.Core.Context
                     ? -1 : Convert.ToInt32(
                         ((Excel.FormatColor)db.AxisColor).Color,
                         CultureInfo.InvariantCulture),
-                db.Direction,
-                db.PercentMin,
-                db.PercentMax
+                Convert.ToInt32(db.Direction,
+                    CultureInfo.InvariantCulture),
+                CfIntOr(db.PercentMin, 0),
+                CfIntOr(db.PercentMax, 0)
             };
         }
 

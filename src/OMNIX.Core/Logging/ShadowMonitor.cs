@@ -423,6 +423,11 @@ namespace OMNIX.Core.Logging
 
         private static bool WriteAtomic(string path, string serialized)
         {
+            // Same last protection barrier as the primary bug
+            // document: never re-persist a registered secret in
+            // clear; clean documents pass byte-identical.
+            serialized = LogRedactor
+                .ProtectDocumentTextForStorage(serialized);
             string temp = path + "." +
                 Guid.NewGuid().ToString("N") + ".tmp";
             try

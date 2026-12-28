@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using OMNIX.Core.Logging;
 
 namespace OMNIX.Core.Agent.Database
 {
@@ -462,7 +463,14 @@ namespace OMNIX.Core.Agent.Database
                 if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') sb.Append(c);
             string key = sb.ToString().Trim('_');
             if (key.Length == 0 || (key[0] >= '0' && key[0] <= '9')) return fallback;
-            return key.Length > 40 ? key.Substring(0, 40) : key;
+            if (key.Length > 40) key = key.Substring(0, 40);
+            // A secret pasted as an entity/field key must not
+            // persist lowercased in recipes or their export:
+            // secret-shaped or registered-secret keys fall back.
+            if (LogRedactor.ContainsSecretShape(key) ||
+                LogRedactor.ContainsKnownSecretVerbatim(key))
+                return fallback;
+            return key;
         }
 
         /// <summary>

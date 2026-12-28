@@ -180,6 +180,74 @@ internal static class HardeningTests
                             "x " + sinkCanary.Substring(0, 20)) &&
                         !LogRedactor.ContainsKnownSecret(sinkText),
                     "logwriter: ContainsKnownSecret detects verbatim secret");
+                // Protect barrier (CodeQL cleartext-storage fix):
+                // every persisted byte is the return of a
+                // Protect*ForStorage method that redacts or
+                // verifies secret-free, fail-closed.
+                string protectedLine = LogRedactor
+                    .ProtectSinkTextForStorage(
+                        "password=" + sinkCanary + " ok\n");
+                Check(!protectedLine.Contains(sinkCanary) &&
+                        protectedLine.EndsWith("\n"),
+                    "protect: sink text redacts password assignment",
+                    protectedLine);
+                string protectedJson = LogRedactor
+                    .ProtectSinkTextForStorage(
+                        "{\"event\":\"x\",\"apiKey\":\"" +
+                        sinkCanary + "\"}\n");
+                Check(!protectedJson.Contains(sinkCanary) &&
+                        protectedJson.Contains("\"event\":\"x\""),
+                    "protect: sink JSON redacts per value",
+                    protectedJson);
+                string cleanRecord =
+                    "{\"seq\":1,\"hash\":\"" +
+                    new string('a', 64) +
+                    "\",\"prevHash\":\"" +
+                    new string('b', 64) + "\"}";
+                Eq(cleanRecord, LogRedactor
+                        .ProtectStructuredRecordForStorage(
+                            cleanRecord),
+                    "protect: structured record byte-exact when clean");
+                Check(LogRedactor
+                        .ProtectStructuredRecordForStorage(
+                            "{\"seq\":2,\"detail\":\"" +
+                            sinkCanary + "\"}") == null,
+                    "protect: structured record with secret refused");
+                string cleanDoc = "{\"events\":[]}";
+                Eq(cleanDoc, LogRedactor
+                        .ProtectDocumentTextForStorage(cleanDoc),
+                    "protect: clean document byte-identical");
+                string dirtyDoc = "{\"events\":[{\"chatText\":\"" +
+                    sinkCanary + "\"}]}";
+                string protectedDoc = LogRedactor
+                    .ProtectDocumentTextForStorage(dirtyDoc);
+                Check(!protectedDoc.Contains(sinkCanary),
+                    "protect: document secret re-redacted",
+                    protectedDoc);
+                Check(LogRedactor.ContainsKnownSecretVerbatim(
+                        "x " + sinkCanary) &&
+                    !LogRedactor.ContainsKnownSecretVerbatim(
+                        "x clean"),
+                    "protect: verbatim gate detects registered secret");
+                string structuredPath = Path.Combine(dir,
+                    "structured.jsonl");
+                Check(!LogFileWriter.TryAppendStructured(
+                        structuredPath,
+                        "{\"seq\":3,\"detail\":\"" +
+                        sinkCanary + "\"}\n") &&
+                    !File.Exists(structuredPath),
+                    "protect: structured sink drops secret record");
+                string protectedExport = LogRedactor
+                    .ProtectExportTextForStorage(
+                        "{\"enrichment\":{\"apiKey\":\"" +
+                        sinkCanary + "\"}}");
+                Check(!protectedExport.Contains(sinkCanary) &&
+                        protectedExport.Contains("enrichment"),
+                    "protect: export enrichment re-redacted whole",
+                    protectedExport);
+                Eq("entity", OMNIX.Core.Agent.Database.RecipeMemory
+                        .SanitizeKey(sinkCanary, "entity"),
+                    "protect: secret-shaped recipe key falls back");
             }
             finally { LogRedactor.ClearKnownSecretsForTests(); }
 

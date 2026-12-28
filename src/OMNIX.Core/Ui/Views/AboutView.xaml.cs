@@ -247,7 +247,10 @@ namespace OMNIX.Core.Ui
                     }
                     string temp = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
                     try {
-                        File.WriteAllText(temp, report.ToString(Formatting.Indented), new System.Text.UTF8Encoding(false));
+                        File.WriteAllText(temp,
+                            LogRedactor.ProtectExportTextForStorage(
+                                report.ToString(Formatting.Indented)),
+                            new System.Text.UTF8Encoding(false));
                         if (File.Exists(destination)) File.Replace(temp, destination, null);
                         else File.Move(temp, destination);
                     } finally { if (File.Exists(temp)) File.Delete(temp); }
